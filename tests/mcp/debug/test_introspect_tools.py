@@ -938,6 +938,37 @@ def test_script_writes_audit_row(migrated_url: str) -> None:
     asyncio.run(_run())
 
 
+@pytest.mark.parametrize(
+    ("reason", "transitions"),
+    [("helper_output_too_large", ["script_outcome_unknown"]), ("other_failure", [])],
+)
+def test_dispatched_script_overflow_records_unknown_outcome(
+    migrated_url: str, reason: str, transitions: list[str]
+) -> None:
+    async def _run() -> None:
+        err = CategorizedError(
+            "capture failed",
+            category=ErrorCategory.INFRASTRUCTURE_FAILURE,
+            details={"reason": reason},
+        )
+        async with _pool(migrated_url) as pool:
+            session_id = await _seed_live_drgn_session(pool)
+            resp = await introspect_live.introspect_script(
+                pool,
+                _live_ctx(),
+                session_id=session_id,
+                script="print(1)",
+                timeout_sec=5.0,
+                secret_registry=SecretRegistry(),
+                resolver=_live_resolver(_FakeLiveIntrospector(raises=err)),
+            )
+            rows = await _audit_rows(pool, session_id)
+        assert resp.data["reason"] == reason
+        assert [row[-1] for row in rows] == transitions
+
+    asyncio.run(_run())
+
+
 def test_script_failure_writes_no_audit_row(migrated_url: str) -> None:
     # A non-drgn-live session is rejected before the script runs; no audit row is written.
     async def _run() -> None:

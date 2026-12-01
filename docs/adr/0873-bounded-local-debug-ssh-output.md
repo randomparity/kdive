@@ -1,8 +1,8 @@
-# 0870 — Bound local debug SSH output during capture
+# 0873 — Bound local debug SSH output during capture
 
 ## Status
 
-Accepted (2026-12-01).
+Accepted (2026-12-01)
 
 ## Context
 
@@ -23,7 +23,9 @@ so existing retry classification and response assembly can consume their usual i
 Successful drgn output still passes through redaction and API truncation. Transport
 overflow returns an infrastructure failure with the combined byte limit and no
 guest output. Closing SSH leaves a dispatched guest mutation's outcome uncertain.
-The caller should read its state before retrying.
+The caller should read its state before retrying. When a dispatched drgn script exceeds
+the capture budget, record a DebugSession audit transition of `script_outcome_unknown`
+with the existing script argument digest. Successful executions retain `script`.
 
 ## Considered & rejected
 

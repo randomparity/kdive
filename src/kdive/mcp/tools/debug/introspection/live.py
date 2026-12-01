@@ -311,14 +311,26 @@ async def introspect_script(
             private_key=resolved.private_key,
         )
         if resp.error_category is None:
-            await _audit_introspect_script(pool, ctx, resolved.session, script)
+            transition = "script"
+        elif (
+            resp.error_category == ErrorCategory.INFRASTRUCTURE_FAILURE.value
+            and resp.data.get("reason") == "helper_output_too_large"
+        ):
+            transition = "script_outcome_unknown"
+        else:
+            return resp
+        await _audit_introspect_script(pool, ctx, resolved.session, script, transition)
         return resp
 
 
 async def _audit_introspect_script(
-    pool: AsyncConnectionPool, ctx: RequestContext, resolved: LiveDrgnSession, script: str
+    pool: AsyncConnectionPool,
+    ctx: RequestContext,
+    resolved: LiveDrgnSession,
+    script: str,
+    transition: str,
 ) -> None:
-    """Attribute a successful introspect.script (arbitrary in-guest drgn exec) to the caller."""
+    """Attribute a completed script or one whose output exceeded the capture limit."""
     async with pool.connection() as conn, conn.transaction():
         await audit.record(
             conn,
@@ -327,7 +339,7 @@ async def _audit_introspect_script(
                 tool="introspect.script",
                 object_kind="debug_sessions",
                 object_id=resolved.session_id,
-                transition="script",
+                transition=transition,
                 args={
                     "session_id": str(resolved.session_id),
                     "run_id": str(resolved.run_id),

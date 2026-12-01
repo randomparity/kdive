@@ -7,7 +7,7 @@ reply limits. Guest-controlled stdout and stderr can therefore exceed the servin
 
 ## Scope
 
-ADR-0870 covers the fixed drgn helper, caller drgn script and fault-injection helper.
+ADR-0873 covers the fixed drgn helper, caller drgn script and fault-injection helper.
 Their retry classifier, input encoding, result validation and response assembly retain
 their current ownership. Remote caller auditing belongs to remote-provider maintainers.
 Unrelated subprocess and systemd refactoring belongs to runtime maintainers.
@@ -18,6 +18,9 @@ Each SSH attempt charges both output pipes to one raw-byte budget. Exactly the b
 succeeds. Seeing a further byte kills and reaps the child and fails before decoding.
 The caller receives an infrastructure failure with the byte limit. Fault-injection
 mutations direct the operator to read the guest state before deciding whether to retry. For arbitrary drgn scripts, check prior effects before replay.
+
+For a dispatched drgn script that exceeds the capture limit, record a DebugSession
+audit transition of `script_outcome_unknown` with the existing argument digest.
 
 Preserve separate output streams for SSH exit classification and downstream redaction.
 Script input reaches stdin, including EOF. If SSH closes stdin early, stop writing and collect both streams and its exit status. Normal API truncation still applies within

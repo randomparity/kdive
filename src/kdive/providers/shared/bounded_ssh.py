@@ -1,4 +1,4 @@
-"""Provider-side pipe and deadline bounds for a single local debug SSH attempt (ADR-0870)."""
+"""Provider-side pipe and deadline bounds for a single local debug SSH attempt (ADR-0873)."""
 
 import io
 import os
