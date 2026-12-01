@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import math
+from concurrent.futures import Future
 from typing import NamedTuple, cast
 from uuid import UUID
 
 from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
-from starlette.concurrency import run_in_threadpool
 
 import kdive.config as config
 from kdive.config.core_settings import LIVE_SCRIPT_MAX_TIMEOUT_SECONDS
@@ -355,8 +355,10 @@ async def _run_live_script(
     """Clamp the timeout, run the script off-loop, shape the response."""
     clamped = _clamp_timeout(timeout_sec)
     loop = asyncio.get_running_loop()
+    overflow_audit: Future[None] | None = None
 
     def run_dispatched_script() -> LiveScriptOutput:
+        nonlocal overflow_audit
         try:
             with materialized_private_key(resolved.private_key) as key_path:
                 return resolved.runtime.live_introspector.run_script(
@@ -370,16 +372,18 @@ async def _run_live_script(
                 exc.category == ErrorCategory.INFRASTRUCTURE_FAILURE
                 and exc.details.get("reason") == "helper_output_too_large"
             ):
-                # The dispatched worker can outlive its request. It owns this audit through commit.
+                # Submit independently so request cancellation cannot discard this write.
                 write = _audit_introspect_script(
                     pool, ctx, resolved.session, script, "script_outcome_unknown"
                 )
-                asyncio.run_coroutine_threadsafe(write, loop).result()
+                overflow_audit = asyncio.run_coroutine_threadsafe(write, loop)
             raise
 
     try:
-        output = await run_in_threadpool(run_dispatched_script)
+        output = await asyncio.to_thread(run_dispatched_script)
     except CategorizedError as exc:
+        if overflow_audit is not None:
+            await asyncio.shield(asyncio.wrap_future(overflow_audit))
         return ToolResponse.failure_from_error(
             response_id, exc, data=_debuginfo_failure_data(resolved.session.missing_debuginfo)
         )

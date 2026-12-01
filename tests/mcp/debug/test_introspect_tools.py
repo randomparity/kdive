@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import threading
 from collections.abc import AsyncGenerator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -980,6 +981,10 @@ def test_cancelled_script_finishes_dispatched_overflow_audit(
         release = threading.Event()
         release_audit = asyncio.Event()
         loop = asyncio.get_running_loop()
+        # A cancelled request must leave its running provider on the same bounded executor.
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+        worker_thread = await asyncio.to_thread(threading.get_ident)
+        dispatched_threads: list[int] = []
         record = introspect_live._audit_introspect_script
 
         class DispatchedPort(_FakeLiveIntrospector):
@@ -993,6 +998,7 @@ def test_cancelled_script_finishes_dispatched_overflow_audit(
                         timeout_sec=timeout_sec,
                         key_path=key_path,
                     )
+                dispatched_threads.append(threading.get_ident())
                 if cancel_during == "provider":
                     loop.call_soon_threadsafe(entered.set)
                     assert release.wait(5)
@@ -1033,6 +1039,7 @@ def test_cancelled_script_finishes_dispatched_overflow_audit(
                 release.set()
                 release_audit.set()
             await asyncio.wait_for(committed.wait(), 5)
+            assert dispatched_threads == [worker_thread]
             assert [row[-1] for row in await _audit_rows(pool, session_id)] == [
                 "script_outcome_unknown"
             ]

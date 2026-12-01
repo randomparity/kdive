@@ -41,7 +41,9 @@ the larger drgn capture budget. The existing per-attempt timeouts cover I/O and 
 The guest supplies two untrusted byte streams to an existing provider boundary. Limit
 their combined bytes before appending, including when input blocks or either pipe
 closes early. Consume an overflow detection byte separately and discard partial output.
-The operator supplies the SSH program and key through the existing validated path.
+The server resolves the authorized DebugSession and loads the generated key for its System.
+A dispatched script that exceeds the limit records the original principal, resolved project and
+argument digest through the server event loop, including after the requesting task is cancelled.
 Retain fixed argv, stdin script transport and downstream redaction. This change adds
 no ingress and targets the three local calls identified in #3696.
 
