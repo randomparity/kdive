@@ -555,7 +555,8 @@ external-boot history that is mid-reprovision is refused with `conflict`
 (`current_status: reprovisioning`) and nothing is enqueued; retry once it settles.
 
 Ordinary teardown permits one automatic recovery admission per current request after
-explicitly retryable attempt exhaustion, using the job's existing attempt budget. This
+worker-confirmed retryable exhaustion or reaper-confirmed lease exhaustion, using the
+job's existing attempt budget. This
 is a durable admission limit, with no timed retry promise. Terminal or unknown failures
 and `teardown_automatic_replay_exhausted` stop automatic recovery. Inspect the job's
 failure details, correct the cause, then call systems.teardown with a new or omitted

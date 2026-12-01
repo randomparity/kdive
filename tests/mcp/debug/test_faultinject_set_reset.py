@@ -290,16 +290,23 @@ def test_missing_ssh_forward_is_ssh_not_provisioned(migrated_url: str, call: str
         (ErrorCategory.CONFIGURATION_ERROR, "helper_not_installed"),
         (ErrorCategory.TRANSPORT_FAILURE, "timeout"),
         (ErrorCategory.INFRASTRUCTURE_FAILURE, "helper_failed"),
+        (ErrorCategory.INFRASTRUCTURE_FAILURE, "helper_output_too_large"),
     ],
 )
 def test_port_errors_keep_their_category_and_audit_only_unknown_outcomes(
     migrated_url: str, call: str, category: ErrorCategory, reason: str
 ) -> None:
-    error = CategorizedError("remediation", category=category, details={"reason": reason})
+    details: dict[str, object] = {"reason": reason}
+    if reason == "helper_output_too_large":
+        details["max_output_bytes"] = 4096
+    error = CategorizedError("remediation", category=category, details=details)
     run = _set if call == "set" else _reset
     resp, audited = run(migrated_url, _resolver(_Port(raises=error)))
     assert resp.error_category == category.value
     assert resp.data["reason"] == reason
+    if reason == "helper_output_too_large":
+        assert resp.suggested_next_actions == ["faultinject.inspect"]
+        assert resp.data["max_output_bytes"] == 4096
     unknown = category is not ErrorCategory.CONFIGURATION_ERROR
     assert [tool for tool, _ in audited] == ([f"faultinject.{call}"] if unknown else [])
 

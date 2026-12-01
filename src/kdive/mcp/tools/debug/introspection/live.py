@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+from concurrent.futures import Future
 from typing import NamedTuple, cast
 from uuid import UUID
 
@@ -220,6 +221,7 @@ async def introspect_run(
             helper=helper,
             introspector=resolved.runtime.live_introspector,
             private_key=resolved.private_key,
+            supports_script=_LIVE_SCRIPT in resolved.runtime.support.introspection,
         )
 
 
@@ -230,6 +232,7 @@ async def _introspect_live_session(
     helper: str,
     introspector: LiveIntrospector,
     private_key: str,
+    supports_script: bool,
 ) -> ToolResponse:
     if helper not in _LIVE_HELPERS:
         return _config_error(response_id)
@@ -242,8 +245,16 @@ async def _introspect_live_session(
                 key_path=str(key_path),
             )
     except CategorizedError as exc:
+        actions = (
+            ["introspect.script"]
+            if supports_script and exc.details.get("reason") == "helper_output_too_large"
+            else []
+        )
         return ToolResponse.failure_from_error(
-            response_id, exc, data=_debuginfo_failure_data(resolved.missing_debuginfo)
+            response_id,
+            exc,
+            suggested_next_actions=actions,
+            data=_debuginfo_failure_data(resolved.missing_debuginfo),
         )
     sections = {"tasks": output.tasks, "modules": output.modules, "sysinfo": output.sysinfo}
     report = {helper: sections[helper]}
@@ -304,21 +315,25 @@ async def introspect_script(
             return resolved
         resp = await _run_live_script(
             session_id,
-            resolved=resolved.session,
+            pool=pool,
+            ctx=ctx,
+            resolved=resolved,
             script=script,
             timeout_sec=timeout_sec,
-            introspector=resolved.runtime.live_introspector,
-            private_key=resolved.private_key,
         )
         if resp.error_category is None:
-            await _audit_introspect_script(pool, ctx, resolved.session, script)
+            await _audit_introspect_script(pool, ctx, resolved.session, script, "script")
         return resp
 
 
 async def _audit_introspect_script(
-    pool: AsyncConnectionPool, ctx: RequestContext, resolved: LiveDrgnSession, script: str
+    pool: AsyncConnectionPool,
+    ctx: RequestContext,
+    resolved: LiveDrgnSession,
+    script: str,
+    transition: str,
 ) -> None:
-    """Attribute a successful introspect.script (arbitrary in-guest drgn exec) to the caller."""
+    """Attribute a completed script or one whose output exceeded the capture limit."""
     async with pool.connection() as conn, conn.transaction():
         await audit.record(
             conn,
@@ -327,7 +342,7 @@ async def _audit_introspect_script(
                 tool="introspect.script",
                 object_kind="debug_sessions",
                 object_id=resolved.session_id,
-                transition="script",
+                transition=transition,
                 args={
                     "session_id": str(resolved.session_id),
                     "run_id": str(resolved.run_id),
@@ -341,26 +356,46 @@ async def _audit_introspect_script(
 async def _run_live_script(
     response_id: str,
     *,
-    resolved: LiveDrgnSession,
+    pool: AsyncConnectionPool,
+    ctx: RequestContext,
+    resolved: LiveDrgnContext,
     script: str,
     timeout_sec: float,
-    introspector: LiveIntrospector,
-    private_key: str,
 ) -> ToolResponse:
     """Clamp the timeout, run the script off-loop, shape the response."""
     clamped = _clamp_timeout(timeout_sec)
+    loop = asyncio.get_running_loop()
+    overflow_audit: Future[None] | None = None
+
+    def run_dispatched_script() -> LiveScriptOutput:
+        nonlocal overflow_audit
+        try:
+            with materialized_private_key(resolved.private_key) as key_path:
+                return resolved.runtime.live_introspector.run_script(
+                    transport_handle=resolved.session.transport_handle,
+                    script=script,
+                    timeout_sec=clamped,
+                    key_path=str(key_path),
+                )
+        except CategorizedError as exc:
+            if (
+                exc.category == ErrorCategory.INFRASTRUCTURE_FAILURE
+                and exc.details.get("reason") == "helper_output_too_large"
+            ):
+                # Submit independently so request cancellation cannot discard this write.
+                write = _audit_introspect_script(
+                    pool, ctx, resolved.session, script, "script_outcome_unknown"
+                )
+                overflow_audit = asyncio.run_coroutine_threadsafe(write, loop)
+            raise
+
     try:
-        with materialized_private_key(private_key) as key_path:
-            output: LiveScriptOutput = await asyncio.to_thread(
-                introspector.run_script,
-                transport_handle=resolved.transport_handle,
-                script=script,
-                timeout_sec=clamped,
-                key_path=str(key_path),
-            )
+        output = await asyncio.to_thread(run_dispatched_script)
     except CategorizedError as exc:
+        if overflow_audit is not None:
+            await asyncio.shield(asyncio.wrap_future(overflow_audit))
         return ToolResponse.failure_from_error(
-            response_id, exc, data=_debuginfo_failure_data(resolved.missing_debuginfo)
+            response_id, exc, data=_debuginfo_failure_data(resolved.session.missing_debuginfo)
         )
     data: ResponseData = {
         "output": output.output,
@@ -371,5 +406,5 @@ async def _run_live_script(
         response_id,
         "succeeded",
         suggested_next_actions=["introspect.script", "debug.end_session"],
-        data=_with_debuginfo_warning(data, resolved.missing_debuginfo),
+        data=_with_debuginfo_warning(data, resolved.session.missing_debuginfo),
     )
