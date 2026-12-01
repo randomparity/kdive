@@ -153,7 +153,7 @@ def _backend() -> RecordingBackend:
 
 
 def _install(
-    handler: _Handler, store: _FakeStore, registry: SecretRegistry
+    handler: _Handler, store: _FakeStore, registry: SecretRegistry, *, install_timeout_s: float = 60
 ) -> RemoteLibvirtInstall:
     return RemoteLibvirtInstall(
         secret_registry=registry,
@@ -163,6 +163,7 @@ def _install(
         agent_command=_ScriptedAgent(handler),
         secret_backend_factory=_backend,
         sleep=lambda _s: None,
+        install_timeout_s=install_timeout_s,
     )
 
 
@@ -226,9 +227,16 @@ def test_install_stages_version_pinned_debug_object_and_masks_both_urls(
         debuginfo_ref="build/vmlinux",
         artifact_versions={"vmlinux": version} if version else None,
     )
-    _install(helper, store, registry).install(request)
+    _install(helper, store, registry, install_timeout_s=42.5).install(request)
     assert store.presigned[-1] == ("build/vmlinux", 3600, version or "current-version")
-    assert seen[0][-4:] == ["--debuginfo-url", _DEBUG_URL, "--debuginfo-bytes", "123"]
+    assert seen[0][-6:] == [
+        "--debuginfo-url",
+        _DEBUG_URL,
+        "--debuginfo-bytes",
+        "123",
+        "--install-timeout-seconds",
+        "42.5",
+    ]
     assert not {_URL, _DEBUG_URL} & registry.snapshot()
     assert all(url.encode() not in store.writes[0].data for url in (_URL, _DEBUG_URL))
 
@@ -252,10 +260,11 @@ def test_missing_vmlinux_version_fails_before_guest_exec(monkeypatch) -> None:
     assert not store.writes
 
 
-def test_old_image_explains_how_to_restore_vmlinux_support() -> None:
+@pytest.mark.parametrize("flag", ["--debuginfo-url", "--install-timeout-seconds"])
+def test_old_image_explains_how_to_restore_vmlinux_support(flag: str) -> None:
     def legacy(argv: list[str]) -> AgentExecResult:
         return AgentExecResult(
-            1, b"", b"kdive-install-kernel: unknown install arg: --debuginfo-url"
+            1, b"", f"kdive-install-kernel: unknown install arg: {flag}".encode()
         )
 
     request = replace(

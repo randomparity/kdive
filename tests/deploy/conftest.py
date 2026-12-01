@@ -1,5 +1,6 @@
 """Filesystem boundaries for exercising the baked kernel installers."""
 
+import shlex
 from collections.abc import Callable
 from pathlib import Path
 
@@ -22,8 +23,17 @@ def debug_args(tmp_path: Path) -> Callable[[Path], list[str]]:
 
     def configure(helper: Path) -> list[str]:
         helper.write_text(
-            helper.read_text().replace("/usr/local/sbin/kdive_stage_vmlinux.py", str(stager))
+            helper.read_text().replace(
+                "/usr/local/sbin/kdive_stage_vmlinux.py", shlex.quote(str(stager))
+            )
         )
-        return ["--debuginfo-url", upload.as_uri(), "--debuginfo-bytes", "5"]
+        return [
+            "--debuginfo-url",
+            upload.as_uri(),
+            "--debuginfo-bytes",
+            "5",
+            "--install-timeout-seconds",
+            "1800",
+        ]
 
     return configure

@@ -92,12 +92,13 @@ configure_kdump() {
 }
 
 do_install() (
-  local url="" cmdline="" method="" debug_url="" debug_bytes=""
+  local url="" cmdline="" method="" debug_url="" debug_bytes="" debug_timeout="" debug_deadline=""
   while [ $# -gt 0 ]; do
     [ $# -ge 2 ] || die "missing value for $1"
     case "$1" in
     --debuginfo-url) debug_url="$2" ;;
     --debuginfo-bytes) debug_bytes="$2" ;;
+    --install-timeout-seconds) debug_timeout="$2" ;;
     --url) url="$2" ;;
     --cmdline) cmdline="$2" ;;
     --method) method="$2" ;;
@@ -105,8 +106,10 @@ do_install() (
     esac
     shift 2
   done
-  if [ -n "$debug_url" ] || [ -n "$debug_bytes" ]; then
-    [ -n "$debug_url" ] && [ -n "$debug_bytes" ] || die "vmlinux requires both debuginfo arguments"
+  if [ -n "$debug_url$debug_bytes$debug_timeout" ]; then
+    [ -n "$debug_url" ] && [ -n "$debug_bytes" ] && [ -n "$debug_timeout" ] ||
+      die "vmlinux requires its URL, byte count and install timeout"
+    debug_deadline="$(python3 /usr/local/sbin/kdive_stage_vmlinux.py deadline "$debug_timeout")"
   fi
   [ -n "$url" ] || die "install requires --url"
   [ -n "$cmdline" ] || die "install requires --cmdline"
@@ -137,7 +140,7 @@ do_install() (
   dracut --force "$BOOT_DIR/initrd.img-$ver" "$ver" || die "dracut failed"
   [ -s "$BOOT_DIR/initrd.img-$ver" ] || die "dracut produced no initramfs"
   if [ -n "$debug_url" ]; then
-    python3 /usr/local/sbin/kdive_stage_vmlinux.py "$ver" "$debug_url" "$debug_bytes"
+    python3 /usr/local/sbin/kdive_stage_vmlinux.py "$ver" "$debug_url" "$debug_bytes" "$debug_deadline"
   fi
   write_generator "$tmp/42_kdive" "$ver" "$cmdline"
   install -m 0755 "$tmp/42_kdive" "$GRUB_SCRIPT"

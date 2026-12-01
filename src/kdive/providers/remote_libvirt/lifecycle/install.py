@@ -246,7 +246,16 @@ class RemoteLibvirtInstall:
                 ref, expires_in=self._get_expiry_s, version_id=head.version_id
             )
             urls.append(debug_url)
-            argv.extend(["--debuginfo-url", debug_url, "--debuginfo-bytes", str(head.size_bytes)])
+            argv.extend(
+                [
+                    "--debuginfo-url",
+                    debug_url,
+                    "--debuginfo-bytes",
+                    str(head.size_bytes),
+                    "--install-timeout-seconds",
+                    str(self._install_timeout_s),
+                ]
+            )
         channel = InTargetArtifactChannel(
             registry=self._secret_registry,
             agent_exec=self._agent_exec(self._install_timeout_s),
@@ -268,10 +277,12 @@ class RemoteLibvirtInstall:
             # on attempt 2 with a fresh presigned URL, while dracut/grubby are deterministic and
             # must dead-letter on attempt 1 (ADR-0489).
             message = "in-guest kernel install exited non-zero"
-            old_helper_error = b"kdive-install-kernel: unknown install arg: --debuginfo-url"
-            if (
-                request.debuginfo_ref is not None
-                and old_helper_error in output.result.stderr.splitlines()
+            old_helper_errors = {
+                b"kdive-install-kernel: unknown install arg: --debuginfo-url",
+                b"kdive-install-kernel: unknown install arg: --install-timeout-seconds",
+            }
+            if request.debuginfo_ref is not None and not old_helper_errors.isdisjoint(
+                output.result.stderr.splitlines()
             ):
                 message = (
                     "the guest install helper cannot stage vmlinux; rebuild and restage the "

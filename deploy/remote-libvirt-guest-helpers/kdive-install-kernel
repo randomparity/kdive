@@ -64,11 +64,15 @@ remove_kdive_slot() {
 }
 
 do_install() (
-  local url="" cmdline="" method="" debug_url="" debug_bytes=""
+  local url="" cmdline="" method="" debug_url="" debug_bytes="" debug_timeout="" debug_deadline=""
   while [ $# -gt 0 ]; do
     case "$1" in
     --debuginfo-url)
       debug_url="$2"
+      shift 2
+      ;;
+    --install-timeout-seconds)
+      debug_timeout="$2"
       shift 2
       ;;
     --debuginfo-bytes)
@@ -90,8 +94,10 @@ do_install() (
     *) die "unknown install arg: $1" ;;
     esac
   done
-  if [ -n "$debug_url" ] || [ -n "$debug_bytes" ]; then
-    [ -n "$debug_url" ] && [ -n "$debug_bytes" ] || die "vmlinux requires both debuginfo arguments"
+  if [ -n "$debug_url$debug_bytes$debug_timeout" ]; then
+    [ -n "$debug_url" ] && [ -n "$debug_bytes" ] && [ -n "$debug_timeout" ] ||
+      die "vmlinux requires its URL, byte count and install timeout"
+    debug_deadline="$(python3 /usr/local/sbin/kdive_stage_vmlinux.py deadline "$debug_timeout")"
   fi
   [ -n "$url" ] || die "install requires --url"
   [ -n "$cmdline" ] || die "install requires --cmdline"
@@ -135,7 +141,7 @@ do_install() (
   dracut --force "/boot/initramfs-$ver.img" "$ver" || die "dracut failed for $ver"
 
   if [ -n "$debug_url" ]; then
-    python3 /usr/local/sbin/kdive_stage_vmlinux.py "$ver" "$debug_url" "$debug_bytes"
+    python3 /usr/local/sbin/kdive_stage_vmlinux.py "$ver" "$debug_url" "$debug_bytes" "$debug_deadline"
   fi
   remove_kdive_slot
   grubby --add-kernel="/boot/vmlinuz-$ver" \
