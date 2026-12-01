@@ -237,7 +237,9 @@ class RemoteLibvirtInstall:
             head = store.head(ref, version_id=versions.get("vmlinux"))
             if head is None:
                 raise CategorizedError(
-                    "the uploaded vmlinux is missing; upload the matching build again",
+                    "The requested vmlinux version is missing. To reuse the same build, open a "
+                    "fresh Investigation, create a new Run there, then upload and complete "
+                    "the build.",
                     category=ErrorCategory.STALE_HANDLE,
                 )
             debug_url = store.presign_get(

@@ -237,13 +237,16 @@ def test_missing_vmlinux_version_fails_before_guest_exec(monkeypatch) -> None:
     store = _FakeStore()
     monkeypatch.setattr(store, "head", lambda *a, **kw: None)
     request = replace(
-        _request(CaptureMethod.HOST_DUMP, "console=hvc0"), debuginfo_ref="build/vmlinux"
+        _request(CaptureMethod.HOST_DUMP, "console=hvc0"),
+        debuginfo_ref="build/vmlinux",
+        artifact_versions={"vmlinux": "missing-version"},
     )
 
     def unexpected(argv: list[str]) -> AgentExecResult:
         pytest.fail("missing DWARF must fail before guest exec")
 
-    with pytest.raises(CategorizedError, match="upload the matching build") as caught:
+    recovery = r"vmlinux version is missing.*fresh Investigation.*new Run.*upload and complete"
+    with pytest.raises(CategorizedError, match=recovery) as caught:
         _install(unexpected, store, SecretRegistry()).install(request)
     assert caught.value.category is ErrorCategory.STALE_HANDLE
     assert not store.writes
