@@ -50,12 +50,10 @@ jobs:
     # 26.04 is a GitHub public-preview image: pin the explicit label so a preview-to-GA relabel
     # cannot move this job, and expect occasional capacity queueing.
     runs-on: ubuntu-26.04
-    # timeout-minutes is set from the measured boot-to-panic wall-time (ceil(measured x 1.5), floor
-    # 30) by the local TCG proof (#1293 plan Task 7); 30 is the floor default until measured.
-    # Raised from 30 to hold the host-dep step's own worst case alongside that floor: the bounded
-    # apt retry below can spend ~17 minutes before it gives up, and at 30 a total mirror outage
-    # would cut the job off instead of letting the step fail with the mirror named (#1978,
-    # ADR-0566). The boot-to-panic budget itself is unchanged.
+    # ADR-0389 records the hosted build and SSH proof timings (#1327). The longest observed
+    # non-apt job time was 21m08s. Allow 32 minutes with 50% headroom and rounding up, plus
+    # 18 minutes for the bounded apt retries (about 17 minutes, rounded up; ADR-0566/0571).
+    # Revisit this cap when bundle-backed boot-to-panic timings are available.
     timeout-minutes: 50
     concurrency:
       group: live-tcg-${{ github.ref }}
