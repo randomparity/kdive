@@ -486,14 +486,26 @@ async def test_ledger_write_rechecks_the_claim_after_its_row_lock_wait(
 async def test_readonly_nic_poll_keeps_its_deadline(
     migrated_url: str,
     authority_role_dsns: _RoleDsns,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    timed_out = asyncio.Event()
+    settle_timeout = devices._settle_timeout
+
+    def observe_timeout(window: devices._Window) -> CategorizedError:
+        error = settle_timeout(window)
+        timed_out.set()
+        return error
+
+    monkeypatch.setattr(devices, "_settle_timeout", observe_timeout)
     async with _attempt(migrated_url, authority_role_dsns, JobKind.UNPLUG_DEVICE) as env:
         gate = _Gate()
         task = asyncio.create_task(env.invoke(_Port("readonly", gate)))
         try:
             await asyncio.wait_for(gate.entered.wait(), 5)
+            # Observe the provider timeout before the handler settles the ledger.
+            await asyncio.wait_for(timed_out.wait(), 1)
             with pytest.raises(CategorizedError) as caught:
-                await asyncio.wait_for(asyncio.shield(task), 1)
+                await asyncio.wait_for(asyncio.shield(task), 5)
             assert caught.value.details["reason"] == "settle_timeout"
             assert not gate.finished.is_set()
             assert await env.lock_is_available()
