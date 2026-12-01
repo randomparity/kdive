@@ -110,7 +110,7 @@ def register(
         (bool, whether the output was byte-capped), and `data.transcript_sensitivity`. If the
         guest is missing debuginfo, `data.missing_debuginfo` is added as a non-fatal warning.
         Exceeding the local-libvirt SSH output limit fails with infrastructure_failure and
-        data.max_output_bytes. Reduce output before retrying.
+        data.max_output_bytes. Use introspect.script for a narrower query when supported.
         """
         return await introspect_run(
             pool,
