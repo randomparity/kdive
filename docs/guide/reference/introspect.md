@@ -30,11 +30,13 @@ Run live drgn introspection over a live drgn-live DebugSession. Requires contrib
 Returns `data.report` (the helper's output, keyed by helper name), `data.truncated`
 (bool, whether the output was byte-capped), and `data.transcript_sensitivity`. If the
 guest is missing debuginfo, `data.missing_debuginfo` is added as a non-fatal warning.
+Exceeding the local-libvirt SSH output limit fails with infrastructure_failure and
+data.max_output_bytes. Use introspect.script for a narrower query when supported.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `helper` | string | yes | In-tree drgn helper to run with operator-provided drgn: tasks, modules, or sysinfo. |
-| `session_id` | string | yes | A live drgn-live DebugSession id, opened with debug.start_session(transport="drgn-live") (not the default gdb transport). |
+| `session_id` | string | yes | A live drgn-live DebugSession id, opened with debug.start_session(transport="drgn-live") (not the default gdb transport). Local-libvirt accepts up to 4194304 bytes of combined stdout and stderr per SSH attempt. |
 
 ## `introspect.script`
 
@@ -45,9 +47,11 @@ Run a caller drgn script over a live drgn-live DebugSession. Requires contributo
 Returns `data.output` (the script's captured stdout, byte-capped), `data.truncated`
 (bool, whether the output was byte-capped), and `data.transcript_sensitivity`. If the
 guest is missing debuginfo, `data.missing_debuginfo` is added as a non-fatal warning.
+Exceeding the local-libvirt SSH output limit fails with infrastructure_failure and
+data.max_output_bytes. Check prior script effects, then reduce output before retrying.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `script` | string | yes | A drgn (Python) script run against the live guest kernel; `prog` is the live drgn.Program, already bound as a global in the script's namespace - do not `from drgn import prog` (it will fail; there is no such importable name). Example: `for t in prog.threads(): print(t.pid)`. Its stdout is returned (byte-capped). Each call is a fresh drgn process - put any multi-step work in one script. The script itself is capped at 256 KiB (a larger script is a configuration_error, data.reason=script_too_large). |
-| `session_id` | string | yes | A live drgn-live DebugSession id, opened with debug.start_session(transport="drgn-live") (not the default gdb transport). |
+| `session_id` | string | yes | A live drgn-live DebugSession id, opened with debug.start_session(transport="drgn-live") (not the default gdb transport). Local-libvirt accepts up to 4194304 bytes of combined stdout and stderr per SSH attempt. |
 | `timeout_sec` | number | no | In-guest execution bound (seconds); clamped to [1.0, operator ceiling]. Defaults to 30. A wedged script is recovered with debug.end_session. |

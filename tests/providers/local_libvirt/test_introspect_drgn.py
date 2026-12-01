@@ -8,6 +8,7 @@ and injected seams — never importing drgn.
 from __future__ import annotations
 
 import subprocess
+import sys
 from pathlib import Path
 from typing import cast
 
@@ -881,3 +882,20 @@ def test_live_ssh_failure_classifies_reason(returncode: int, stderr: bytes, reas
 
 def test_live_ssh_success_does_not_raise() -> None:
     _raise_on_live_ssh_failure(_live_proc(0, b""), "in-guest drgn helper failed")  # no error
+
+
+@pytest.mark.parametrize("script", [False, True])
+def test_real_live_drgn_capture_rejects_excess_combined_output(
+    monkeypatch: pytest.MonkeyPatch, script: bool
+) -> None:
+    from kdive.providers.local_libvirt.debug import live_introspect as live
+
+    monkeypatch.setattr(live, "LOCAL_LIVE_SSH_OUTPUT_BYTES", 3)
+    argv = [sys.executable, "-c", "import os; os.write(1, b'{}'); os.write(2, b'xx')"]
+    with pytest.raises(CategorizedError) as info:
+        if script:
+            live._exec_live_script(argv, "print(1)", 5)
+        else:
+            live._exec_live_helper(argv)
+    assert info.value.category is ErrorCategory.INFRASTRUCTURE_FAILURE
+    assert info.value.details["max_output_bytes"] == 3

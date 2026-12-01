@@ -11,8 +11,10 @@ from typing import cast
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.providers.ports.lifecycle import TransportHandleData
 from kdive.providers.ports.retrieve import IntrospectOutput, LiveIntrospector, LiveScriptOutput
+from kdive.providers.shared.bounded_ssh import run_bounded_ssh
 from kdive.providers.shared.debug_common.introspect import (
     _REPORT_BYTE_CAP,
+    LOCAL_LIVE_SSH_OUTPUT_BYTES,
     assemble_report,
     assemble_script_output,
 )
@@ -232,11 +234,10 @@ def _exec_live_helper(argv: list[str]) -> dict[str, object]:  # pragma: no cover
 
     def run_once() -> subprocess.CompletedProcess[bytes]:
         try:
-            return subprocess.run(  # noqa: S603 - fixed argv; helper prevalidated  # nosec B603
+            return run_bounded_ssh(
                 argv,
                 timeout=_LIVE_INTROSPECT_SSH_TIMEOUT_S,
-                check=False,
-                capture_output=True,
+                max_output_bytes=LOCAL_LIVE_SSH_OUTPUT_BYTES,
             )
         except subprocess.TimeoutExpired as exc:
             raise CategorizedError(
@@ -294,12 +295,11 @@ def _exec_live_script(  # pragma: no cover - live_vm
 
     def run_once() -> subprocess.CompletedProcess[bytes]:
         try:
-            return subprocess.run(  # noqa: S603 - fixed argv; script via stdin  # nosec B603
+            return run_bounded_ssh(
                 argv,
-                input=script.encode("utf-8"),
+                input_bytes=script.encode("utf-8"),
                 timeout=ssh_timeout_s,
-                check=False,
-                capture_output=True,
+                max_output_bytes=LOCAL_LIVE_SSH_OUTPUT_BYTES,
             )
         except subprocess.TimeoutExpired as exc:
             raise CategorizedError(
