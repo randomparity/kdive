@@ -9,12 +9,15 @@ import itertools
 import logging
 import os
 import subprocess
+import sys
 import time
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import Mock
 from uuid import UUID
 
 import libvirt
@@ -22,6 +25,7 @@ import pytest
 from defusedxml.ElementTree import fromstring as _safe_fromstring
 
 from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.domain.external_boot_values import RootSpecV1
 from kdive.profiles.provisioning import ProvisioningProfile
 from kdive.providers.local_libvirt.lifecycle import provisioning as provisioning_module
 from kdive.providers.local_libvirt.lifecycle import storage as storage_module
@@ -39,7 +43,10 @@ from kdive.providers.local_libvirt.lifecycle.provisioning import (
     overlay_path,
     render_domain_xml,
 )
-from kdive.providers.local_libvirt.lifecycle.rootfs.baseline_kernel import BaselineKernel
+from kdive.providers.local_libvirt.lifecycle.rootfs.baseline_kernel import (
+    BaselineKernel,
+    _real_extract_baseline_kernel,
+)
 from kdive.providers.local_libvirt.lifecycle.rootfs.materialize import (
     RootfsMaterializationContext,
     RootfsUploadContext,
@@ -1167,6 +1174,55 @@ def test_provision_reuses_present_baseline_dir_without_re_extracting() -> None:
     root = _safe_fromstring(conn.recorded_xml[-1])
     assert root.findtext("os/kernel") == f"{storage_module.baseline_dir(_SYS)}/kernel"
     assert root.findtext("os/initrd") == f"{storage_module.baseline_dir(_SYS)}/initrd"
+
+
+def test_kernel_only_retry_reproves_root_before_rejecting_retained_intent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conn = _ProvConn()
+    prov = _prov(
+        conn,
+        baseline_exists=lambda path: path.endswith("-baseline"),
+        overlay_exists=lambda _path: True,
+        extract_baseline_kernel=_real_extract_baseline_kernel,
+    )
+    guest = Mock()
+    guest.inspect_os.return_value = ["/dev/sda"]
+    guest.inspect_get_mountpoints.return_value = {"/": "/dev/sda"}
+    guest.mountable_device.return_value = "/dev/sda"
+    guest.vfs_uuid.return_value = "abcd-1234"
+    monkeypatch.setitem(sys.modules, "guestfs", SimpleNamespace(GuestFS=lambda **_: guest))
+    root = RootSpecV1(
+        architecture="x86_64",
+        root="UUID=abcd-1234",
+        arguments=("root=UUID=abcd-1234", "rootfstype=ext4"),
+        authority="stage-inspection",
+        source={"kind": "staged-image", "identity": "sha256:" + "1" * 64},
+    )
+    saved_arguments = ("root=/dev/vda",)
+    observed: list[BaselineKernel] = []
+
+    def check_saved_intent(selection: BaselineKernel) -> None:
+        observed.append(selection)
+        if selection.root_arguments != saved_arguments:
+            raise ValueError("retained intent disagrees with selected baseline")
+
+    profile = _profile()
+    with pytest.raises(CategorizedError) as failure:
+        prov.provision(_SYS, profile, root_spec=root, before_extract_baseline=check_saved_intent)
+
+    assert isinstance(failure.value.__cause__, ValueError)
+    assert str(failure.value.__cause__) == "retained intent disagrees with selected baseline"
+    guest.add_drive_opts.assert_called_once_with(
+        _VALID["provider"]["local-libvirt"]["rootfs"]["path"], format="qcow2", readonly=True
+    )
+    guest.mountable_device.assert_called_once_with("/dev/sda")
+    guest.vfs_uuid.assert_called_once_with("/dev/sda")
+    guest.download.assert_not_called()
+    assert [selected.root_arguments for selected in observed] == [
+        ("root=/dev/vda", "rootfstype=ext4")
+    ]
+    assert not conn.recorded_xml
 
 
 def test_provision_omits_initrd_when_baseline_dir_has_no_initrd() -> None:
