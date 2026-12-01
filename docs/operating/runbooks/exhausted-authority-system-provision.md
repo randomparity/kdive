@@ -125,8 +125,11 @@ restart or authority error in the unit journal. Check the System's final databas
 sequence using the query above and preserve the matching authority journal. A partial confirmed
 takeover blocks migration. Keep the old code, configuration, and a restorable coordinated backup
 of the database, object store, authority journal, private intent and provider storage including
-domain metadata and the backing chain. Use the site's supported snapshot procedure for an
-existing guest. Verify the backup and its restore procedure before changing the schema.
+domain metadata and the backing chain. Use the site's privileged backup service and supported
+snapshot procedure for an existing guest. Restrict access to the combined backup and restored
+copies to principals authorized for every data source it contains. Test the restore before
+changing the schema. Verify the restored System journal directories and files belong to the
+configured authority account, with exact modes `0700` for directories and `0600` for files.
 
 ### Upgrade and finish teardown
 
