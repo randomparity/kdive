@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -295,3 +296,13 @@ def test_a_reply_for_the_wrong_knob_is_invalid() -> None:
             transport_handle=_HANDLE, key_path="/k", knob="failslab"
         )
     assert caught.value.details["reason"] == "helper_output_invalid"
+
+
+def test_fault_helper_charges_stderr_to_capture_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    argv = [sys.executable, "-c", "import os; os.write(2, b'four')"]
+    monkeypatch.setattr(mod, "_live_ssh_argv", lambda *args, **kwargs: argv)
+    monkeypatch.setattr(mod, "REPLY_BYTE_CAP", 3)
+    with pytest.raises(CategorizedError) as info:
+        mod._real_run_helper(_HANDLE, "/unused", SecretRegistry(), ["read"])
+    assert info.value.category is ErrorCategory.INFRASTRUCTURE_FAILURE
+    assert info.value.details == {"reason": "helper_output_too_large", "max_output_bytes": 3}

@@ -16,8 +16,8 @@ verbose, and for fail_page_alloc min-order. A knob is armed when probability is 
 times is not 0: it can then fail allocations in every task in the guest, including sshd.
 suggested_next_actions adds faultinject.reset while any knob is armed.
 
-The helper reply is capped at 4096 bytes per call and is never truncated: an
-oversized or malformed reply is infrastructure_failure and retrying changes nothing. A
+Each SSH attempt accepts 4096 bytes of combined stdout and stderr. More fails with
+infrastructure_failure and data.max_output_bytes. Check the guest helper before retrying. A
 call takes at most about 25 seconds. While a knob is armed the guest can fail this
 call itself (transport_failure or infrastructure_failure).
 
@@ -49,11 +49,12 @@ partial failure never leaves injection armed. With knob omitted, a knob the kern
 is skipped; naming a knob the kernel lacks fails.
 
 Returns data.knobs for each knob touched, with present, armed (false after a successful
-reset) and the integers read back from the guest. The helper reply is capped at
-4096 bytes and a call takes at most about 25 seconds. If a knob is armed the
+reset) and the integers read back from the guest. Each SSH attempt accepts 4096 bytes
+across stdout and stderr. More fails with infrastructure_failure and data.max_output_bytes.
+A call takes at most about 25 seconds. If a knob is armed the
 guest may fail this call too (transport_failure): a fault set with faultinject.set stops
 by itself after its times count of failures, or on reboot, so retry after that. If the
-call fails with transport_failure after the command started, call faultinject.inspect
+call exceeds the output limit or times out after dispatch, call faultinject.inspect
 to see what is in effect. Concurrent calls on one System are not serialized.
 
 Errors: configuration_error with data.reason unknown_knob, knob_absent (the named knob
@@ -96,10 +97,10 @@ current guest values, so read them in the returned data before relying on them.
 
 Returns data.knobs.<knob> with present, armed and the integers probability, interval,
 times, space, verbose (and min-order for fail_page_alloc) read back from the guest after
-the write: the state actually in effect. The helper reply is capped at 4096 bytes
-and a call takes at most about 25 seconds. If the call fails with transport_failure
-after the command started (a timeout), the write may or may not have happened: call
-faultinject.inspect, and faultinject.reset if a knob is armed. Concurrent calls on one
+the write: the state actually in effect. Each SSH attempt accepts 4096 bytes across
+stdout and stderr. More fails with infrastructure_failure and data.max_output_bytes. A call
+takes at most about 25 seconds. A write may take effect before overflow or timeout.
+Call faultinject.inspect, and faultinject.reset if a knob is armed. Concurrent calls on one
 System are not serialized; the last write wins.
 
 Errors: configuration_error with data.reason unknown_knob (data.accepted_values lists the

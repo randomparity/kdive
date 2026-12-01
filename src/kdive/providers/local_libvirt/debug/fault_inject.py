@@ -19,6 +19,7 @@ from kdive.providers.ports.fault_injection import (
     validate_knob,
     validate_set_request,
 )
+from kdive.providers.shared.bounded_ssh import run_bounded_ssh
 from kdive.providers.shared.ssh_connect_retry import (
     SshRetryPolicy,
     classify_ssh_failure,
@@ -127,9 +128,7 @@ def _real_run_helper(  # pragma: no cover - live_vm
 
     def run_once() -> subprocess.CompletedProcess[bytes]:
         try:
-            return subprocess.run(  # noqa: S603 - fixed argv; no caller text  # nosec B603
-                argv, timeout=_SSH_TIMEOUT_S, check=False, capture_output=True
-            )
+            return run_bounded_ssh(argv, timeout=_SSH_TIMEOUT_S, max_output_bytes=REPLY_BYTE_CAP)
         except subprocess.TimeoutExpired as exc:
             raise CategorizedError(
                 (

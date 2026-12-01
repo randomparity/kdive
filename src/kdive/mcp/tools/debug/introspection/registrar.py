@@ -23,8 +23,16 @@ from kdive.mcp.tools.debug.introspection.offline import introspect_from_vmcore
 from kdive.mcp.tools.lifecycle.support._runtime_resolution import with_runtime_for_run
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import ProviderRuntime
+from kdive.providers.shared.debug_common.introspect import LOCAL_LIVE_SSH_OUTPUT_BYTES
 from kdive.security.authz.rbac import Role
 from kdive.security.secrets.secret_registry import SecretRegistry
+
+_LIVE_SESSION_DESCRIPTION = (
+    "A live drgn-live DebugSession id, opened with "
+    'debug.start_session(transport="drgn-live") (not the default gdb transport). '
+    f"Local-libvirt accepts up to {LOCAL_LIVE_SSH_OUTPUT_BYTES} bytes of combined stdout "
+    "and stderr per SSH attempt."
+)
 
 
 def register(
@@ -84,12 +92,7 @@ def register(
     async def introspect_run_tool(
         session_id: Annotated[
             str,
-            Field(
-                description=(
-                    "A live drgn-live DebugSession id, opened with "
-                    'debug.start_session(transport="drgn-live") (not the default gdb transport).'
-                )
-            ),
+            Field(description=_LIVE_SESSION_DESCRIPTION),
         ],
         helper: Annotated[
             str,
@@ -106,6 +109,8 @@ def register(
         Returns `data.report` (the helper's output, keyed by helper name), `data.truncated`
         (bool, whether the output was byte-capped), and `data.transcript_sensitivity`. If the
         guest is missing debuginfo, `data.missing_debuginfo` is added as a non-fatal warning.
+        Exceeding the local-libvirt SSH output limit fails with infrastructure_failure and
+        data.max_output_bytes. Reduce output before retrying.
         """
         return await introspect_run(
             pool,
@@ -124,12 +129,7 @@ def register(
     async def introspect_script_tool(
         session_id: Annotated[
             str,
-            Field(
-                description=(
-                    "A live drgn-live DebugSession id, opened with "
-                    'debug.start_session(transport="drgn-live") (not the default gdb transport).'
-                )
-            ),
+            Field(description=_LIVE_SESSION_DESCRIPTION),
         ],
         script: Annotated[
             str,
@@ -161,6 +161,8 @@ def register(
         Returns `data.output` (the script's captured stdout, byte-capped), `data.truncated`
         (bool, whether the output was byte-capped), and `data.transcript_sensitivity`. If the
         guest is missing debuginfo, `data.missing_debuginfo` is added as a non-fatal warning.
+        Exceeding the local-libvirt SSH output limit fails with infrastructure_failure and
+        data.max_output_bytes. Check prior script effects, then reduce output before retrying.
         """
         return await introspect_script(
             pool,
