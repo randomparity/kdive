@@ -719,7 +719,7 @@ def test_real_run_live_helper_threads_key_path_into_argv(
     key = tmp_path / "absent_id_ed25519"
     seen_argv: list[str] = []
     monkeypatch.setattr(
-        introspect_mod, "_exec_live_helper", lambda argv: seen_argv.extend(argv) or {}
+        introspect_mod, "_exec_live_helper", lambda argv, registry: seen_argv.extend(argv) or {}
     )
     introspect_mod._real_run_live_helper(
         "ssh://127.0.0.1:2222", "tasks", str(key), secret_registry=SecretRegistry()
@@ -874,14 +874,18 @@ def _live_proc(returncode: int, stderr: bytes) -> subprocess.CompletedProcess[by
 )
 def test_live_ssh_failure_classifies_reason(returncode: int, stderr: bytes, reason: str) -> None:
     with pytest.raises(CategorizedError) as excinfo:
-        _raise_on_live_ssh_failure(_live_proc(returncode, stderr), "in-guest drgn helper failed")
+        _raise_on_live_ssh_failure(
+            _live_proc(returncode, stderr), "in-guest drgn helper failed", SecretRegistry()
+        )
     assert excinfo.value.category is ErrorCategory.DEBUG_ATTACH_FAILURE
     assert excinfo.value.details["reason"] == reason
     assert excinfo.value.details["exit_status"] == returncode
 
 
 def test_live_ssh_success_does_not_raise() -> None:
-    _raise_on_live_ssh_failure(_live_proc(0, b""), "in-guest drgn helper failed")  # no error
+    _raise_on_live_ssh_failure(
+        _live_proc(0, b""), "in-guest drgn helper failed", SecretRegistry()
+    )  # no error
 
 
 @pytest.mark.parametrize("script", [False, True])
@@ -894,8 +898,8 @@ def test_real_live_drgn_capture_rejects_excess_combined_output(
     argv = [sys.executable, "-c", "import os; os.write(1, b'{}'); os.write(2, b'xx')"]
     with pytest.raises(CategorizedError) as info:
         if script:
-            live._exec_live_script(argv, "print(1)", 5)
+            live._exec_live_script(argv, "print(1)", 5, SecretRegistry())
         else:
-            live._exec_live_helper(argv)
+            live._exec_live_helper(argv, SecretRegistry())
     assert info.value.category is ErrorCategory.INFRASTRUCTURE_FAILURE
     assert info.value.details["max_output_bytes"] == 3
