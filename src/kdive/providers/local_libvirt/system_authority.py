@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Protocol, cast
 from uuid import UUID
 
+from kdive.domain.external_boot_values import RootSpecV1
 from kdive.profiles.provisioning import ProvisioningProfile
 from kdive.providers.local_libvirt.lifecycle.boot.owned_domain import owned_system_semantic_identity
 from kdive.providers.local_libvirt.lifecycle.boot.session import LocalSystemTeardownInspection
@@ -60,6 +61,7 @@ class _Provisioner(Protocol):
         system_id: UUID,
         profile: ProvisioningProfile,
         *,
+        root_spec: RootSpecV1,
         overlay_customizers: tuple[OverlayCustomizer, ...] = (),
         bootstrap_pubkey: str | None = None,
         selected_gdb_port: int | None = None,
@@ -405,6 +407,7 @@ class LocalAuthoritySystemProvider:
         self._provisioner.provision(
             request.system_id,
             snapshot.profile,
+            root_spec=snapshot.root_spec,
             bootstrap_pubkey=snapshot.bootstrap_public_key,
             overlay_customizers=(authorized_key_customizer(snapshot.bootstrap_public_key),),
             selected_gdb_port=intent.gdb_port,
@@ -601,24 +604,17 @@ class LocalAuthoritySystemProvider:
         self,
         intent: _Intent,
         snapshot: AuthoritySystemProvisionSnapshot,
-        baseline: BaselineKernel | None,
+        baseline: BaselineKernel,
     ) -> _Intent:
-        baseline_root = Path(intent.baseline)
-        if baseline is None:
-            kernel = baseline_root / "kernel"
-            possible_initrd = baseline_root / "initrd"
-            initrd = possible_initrd if possible_initrd.is_file() else None
-        else:
-            kernel = baseline.kernel
-            initrd = baseline.initrd
         xml = render_domain_xml(
             intent.system_id,
             snapshot.profile,
             disk_path=intent.overlay,
             gdb_port=intent.gdb_port,
             ssh_port=intent.ssh_port,
-            kernel_path=kernel,
-            initrd_path=initrd,
+            kernel_path=baseline.kernel,
+            initrd_path=baseline.initrd,
+            root_arguments=baseline.root_arguments,
             guest_egress=self._topology.guest_egress,
             accel=self._topology.accel,
             emulator=self._topology.emulator,

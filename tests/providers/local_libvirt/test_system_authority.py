@@ -23,11 +23,8 @@ from kdive.providers.local_libvirt.lifecycle.boot.session import (
     prove_no_foreign_system_storage_references,
 )
 from kdive.providers.local_libvirt.lifecycle.provisioning import LocalLibvirtProvisioning
-from kdive.providers.local_libvirt.lifecycle.rootfs.baseline_kernel import BaselineKernel
 from kdive.providers.local_libvirt.lifecycle.storage import (
     ProvisioningFiles,
-    baseline_dir,
-    overlay_path,
 )
 from kdive.providers.local_libvirt.system_authority import (
     LocalAuthoritySystemError,
@@ -141,52 +138,26 @@ def test_private_intent_is_fsynced_private_and_replay_is_exact(tmp_path: Path) -
 
 
 def test_authority_tcg_defined_domain_matches_retained_intent_identity(tmp_path: Path) -> None:
-    profile = ProvisioningProfile.parse(
-        {
-            "schema_version": 1,
-            "arch": "ppc64le",
-            "vcpu": 2,
-            "memory_mb": 2048,
-            "disk_gb": 20,
-            "boot_method": "direct-kernel",
-            "kernel_source_ref": "linux-test",
-            "provider": {
-                "local-libvirt": {
-                    "rootfs": {"kind": "local", "path": "/var/lib/kdive/rootfs/base.qcow2"}
-                }
-            },
-        }
-    )
     intent = _intent(tmp_path)
-    intent = replace(
-        intent,
-        overlay=overlay_path(intent.system_id),
-        baseline=baseline_dir(intent.system_id),
-    )
+    request, context, snapshot = _provision_inputs(intent, generation=1)
+    profile_values = snapshot.profile.model_dump(by_alias=True, exclude_none=True)
+    profile_values["memory_mb"] = 4096
+    profile_values["provider"]["local-libvirt"].update(crashkernel="512M", debug={"fadump": True})
+    profile = ProvisioningProfile.parse(profile_values)
     root_spec = RootSpecV1(
         architecture="ppc64le",
-        root="/dev/vda1",
-        arguments=("root=/dev/vda1",),
+        root="UUID=abcd-1234",
+        arguments=("root=UUID=abcd-1234", "rootfstype=btrfs", "rootflags=subvol=root"),
         authority="stage-inspection",
         source={"kind": "staged-image", "identity": _DIGEST},
     )
-    bootstrap_key = "ssh-ed25519 YWFhYQ== kdive-system"
-    snapshot = AuthoritySystemProvisionSnapshot(
-        system_id=intent.system_id,
-        allocation_id=intent.allocation_id,
-        resource_id=intent.resource_id,
-        project="project-a",
-        provider_kind="local-libvirt",
-        resource_name="local-a",
-        authority_instance=intent.authority_instance,
+    snapshot = replace(
+        snapshot,
         profile=profile,
         profile_identity="sha256:" + profile_digest(profile),
-        source_image_id=uuid4(),
-        root_identity=_DIGEST,
         root_spec=root_spec,
-        bootstrap_public_key=bootstrap_key,
-        bootstrap_identity="sha256:" + hashlib.sha256(bootstrap_key.encode()).hexdigest(),
     )
+    request = request.model_copy(update={"profile_identity": snapshot.profile_identity})
     conn = FakeLibvirtConn(
         caps_xml=(
             "<capabilities><host><cpu><arch>x86_64</arch></cpu></host>"
@@ -205,15 +176,14 @@ def test_authority_tcg_defined_domain_matches_retained_intent_identity(tmp_path:
             make_overlay=lambda _base, _overlay: None,
             remove_overlay=lambda _overlay: None,
             remove_baseline=lambda _baseline: None,
-            overlay_exists=lambda _overlay: False,
-            baseline_exists=lambda _baseline: False,
+            overlay_path_for=lambda _id: intent.overlay,
+            baseline_dir_for=lambda _id: intent.baseline,
+            overlay_exists=lambda _overlay: True,
+            baseline_exists=lambda _baseline: True,
             prepare_console_log=lambda _path: None,
             overlay_virtual_size=lambda _overlay: 1 << 60,
         ),
         materialize_rootfs=lambda _rootfs, _system_id, _arch, *, job_id=None: intent.base,
-        extract_baseline_kernel=lambda _base, dest, _hint=None: BaselineKernel(
-            kernel=dest / "kernel", initrd=None
-        ),
         free_port=lambda: 2200,
         authority_base=True,
     )
@@ -233,14 +203,18 @@ def test_authority_tcg_defined_domain_matches_retained_intent_identity(tmp_path:
         allocate_port=lambda: 2200,
     )
     try:
-        provider._provisioner.provision(
-            intent.system_id,
-            profile,
-            selected_ssh_port=intent.ssh_port,
+        asyncio.run(provider.execute_system_provision(request, context, snapshot))
+        intent_with_xml = provider._load_intent(intent.system_id)
+        assert intent_with_xml is not None
+        older_root = root_spec.model_copy(
+            update={"root": "/dev/vda", "arguments": ("root=/dev/vda",)}
         )
-        intent_with_xml = provider._intent_with_xml(
-            intent, snapshot, BaselineKernel(kernel=Path(intent.baseline) / "kernel", initrd=None)
-        )
+        with pytest.raises(LocalAuthoritySystemError, match="intent was replaced"):
+            asyncio.run(
+                provider.execute_system_provision(
+                    request, context, replace(snapshot, root_spec=older_root)
+                )
+            )
     finally:
         provider.close()
 
@@ -248,7 +222,12 @@ def test_authority_tcg_defined_domain_matches_retained_intent_identity(tmp_path:
     assert intent_with_xml.xml_digest == owned_system_semantic_identity(
         conn.defined_xml[0], intent.system_id, intent.overlay
     )
-    disk = _safe_fromstring(conn.defined_xml[0]).find("devices/disk")
+    domain = _safe_fromstring(conn.defined_xml[0])
+    assert domain.findtext("os/cmdline") == (
+        "root=UUID=abcd-1234 rootfstype=btrfs rootflags=subvol=root "
+        "console=hvc0 rw crashkernel=512M fadump=on"
+    )
+    disk = domain.find("devices/disk")
     assert disk is not None
     assert backing_store_projection(disk) == (
         "file",
