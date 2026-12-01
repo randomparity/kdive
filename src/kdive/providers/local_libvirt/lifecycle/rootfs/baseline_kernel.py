@@ -43,6 +43,7 @@ class BaselineKernel:
         if (
             arguments.count(f"root={spec.root}") != 1
             or len(set(keys)) != len(keys)
+            or ("rootflags" in keys and "rootfstype=btrfs" not in arguments)
             or not all(_valid_storage_argument(arg) for arg in arguments)
         ):
             raise CategorizedError(
@@ -214,9 +215,9 @@ def _real_extract_baseline_kernel(  # pragma: no cover - live_vm (libguestfs)
             if (
                 selected.initrd is None
                 and root_spec.root.startswith("UUID=")
-                and root_device == "/dev/sda"
+                and guest.mountable_device(root_device) == "/dev/sda"
             ):
-                whole_disk_uuid = guest.vfs_uuid(root_device)
+                whole_disk_uuid = guest.vfs_uuid("/dev/sda")
             selected = selected.with_inspected_root(root_spec, whole_disk_uuid=whole_disk_uuid)
         if before_extract is not None:
             # The authority-owned provisioner uses this last read-only boundary to persist the
