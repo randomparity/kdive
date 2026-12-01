@@ -682,6 +682,34 @@ def test_run_live_happy_path_returns_redacted_report(migrated_url: str) -> None:
     asyncio.run(_run())
 
 
+@pytest.mark.parametrize("supports_script", [True, False])
+def test_fixed_helper_overflow_suggests_only_supported_script(
+    migrated_url: str, supports_script: bool
+) -> None:
+    async def _run() -> None:
+        modes = frozenset({"live", "live-script"} if supports_script else {"live"})
+        err = CategorizedError(
+            "capture exceeded limit",
+            category=ErrorCategory.INFRASTRUCTURE_FAILURE,
+            details={"reason": "helper_output_too_large"},
+        )
+        async with _pool(migrated_url) as pool:
+            session_id = await _seed_live_drgn_session(pool)
+            response = await introspect_live.introspect_run(
+                pool,
+                _live_ctx(),
+                session_id=session_id,
+                helper="tasks",
+                resolver=_live_resolver(
+                    _FakeLiveIntrospector(raises=err), supported_introspection=modes
+                ),
+                secret_registry=SecretRegistry(),
+            )
+        assert response.suggested_next_actions == (["introspect.script"] if supports_script else [])
+
+    asyncio.run(_run())
+
+
 def test_run_tool_uses_already_resolved_live_session(
     migrated_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

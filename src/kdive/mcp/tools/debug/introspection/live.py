@@ -221,6 +221,7 @@ async def introspect_run(
             helper=helper,
             introspector=resolved.runtime.live_introspector,
             private_key=resolved.private_key,
+            supports_script=_LIVE_SCRIPT in resolved.runtime.support.introspection,
         )
 
 
@@ -231,6 +232,7 @@ async def _introspect_live_session(
     helper: str,
     introspector: LiveIntrospector,
     private_key: str,
+    supports_script: bool,
 ) -> ToolResponse:
     if helper not in _LIVE_HELPERS:
         return _config_error(response_id)
@@ -243,8 +245,16 @@ async def _introspect_live_session(
                 key_path=str(key_path),
             )
     except CategorizedError as exc:
+        actions = (
+            ["introspect.script"]
+            if supports_script and exc.details.get("reason") == "helper_output_too_large"
+            else []
+        )
         return ToolResponse.failure_from_error(
-            response_id, exc, data=_debuginfo_failure_data(resolved.missing_debuginfo)
+            response_id,
+            exc,
+            suggested_next_actions=actions,
+            data=_debuginfo_failure_data(resolved.missing_debuginfo),
         )
     sections = {"tasks": output.tasks, "modules": output.modules, "sysinfo": output.sysinfo}
     report = {helper: sections[helper]}
