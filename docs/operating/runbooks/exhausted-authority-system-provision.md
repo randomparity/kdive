@@ -69,3 +69,41 @@ holds the absence receipt digest. The job keeps its attempt count and receives n
 - **No manual state writes.** Writing `systems.state` or the job row directly skips the
   authority's absence proof and can let `allocations.release` free a host whose domain still
   runs.
+
+## Retained provision receipt followed by a takeover
+
+A different failure can leave the provision receipt at sequence 7 and the ownership head
+at sequence 10. A replacement provision worker allocated its attempt before the original
+task finished. The authority then journaled that replacement's takeover before the
+reconciler consumed the original retained quarantine. Teardown can exhaust all its attempts
+with the guest and storage still present.
+
+With authorized read-only database access, inspect the System and both attempts.
+
+```sql
+SELECT o.state, o.journal_sequence, o.journal_phase,
+       a.id = o.current_attempt_id AS current_owner, a.generation, a.operation,
+       a.state AS attempt_state, a.terminal_head_sequence, a.receipt_disposition, a.consumed_at
+FROM authority_system_ownership AS o
+JOIN authority_system_attempts AS a ON a.system_id = o.system_id
+WHERE o.system_id = '<system-id>'
+ORDER BY a.generation;
+```
+
+1. Before upgrading, stop admission of new authority work. Gracefully stop the provider
+   authority and allow its own requests to drain. A worker lease can expire while the authority
+   continues running its provision task. Check for a clean service exit. Keep the original
+   database and authority journal together throughout recovery.
+2. Apply the release containing migration 0207 through the normal migration runner. It refuses
+   a partial confirmed takeover that ended at `watermark-installed` or `takeover-superseded`
+   after an unconsumed terminal receipt. If migration reports a System in that state, retain
+   its journal and database and investigate the interrupted takeover before retrying.
+3. Restart the authority and application services. Once teardown is requested and the
+   provision lease has expired, allow the reconciler to run. Rerun the query. The original
+   retained provision should now be superseded and consumed. Its receipt and the three
+   takeover records remain available. A mismatch in receipt binding or journal ancestry
+   leaves the receipt pending. Preserve the evidence for investigation if it stays pending.
+4. If the teardown job exhausted its lease, use `systems.teardown` again as project admin.
+   Wait with `jobs.wait` and check `systems.get`. Release the Allocation only once the
+   authority has verified absence of the domain and storage and the System is `torn_down`.
+   The retained provision receipt alone leaves release fenced.
