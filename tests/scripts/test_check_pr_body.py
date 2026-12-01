@@ -23,6 +23,7 @@ import pytest
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "check-pr-body.sh"
 BASH = shutil.which("bash")
 GITLEAKS = shutil.which("gitleaks")
+JUST = shutil.which("just")
 
 # No requires_bash mark here on purpose. The checker sticks to bash 3.2 constructs, and it is
 # verified against /bin/bash 3.2.57 on macOS, so a version mark would skip this whole module on
@@ -70,6 +71,50 @@ def _run(*args: str, gitleaks: Path | str | None = None) -> subprocess.Completed
         check=False,
         env=env,
     )
+
+
+@pytest.mark.skipif(JUST is None, reason="just is required to run the recipe")
+@pytest.mark.parametrize(
+    ("filenames", "exit_code", "diagnostic"),
+    [
+        pytest.param(("clean body.md",), 0, "", id="single"),
+        pytest.param(("clean.md", "clean body.md"), 0, "", id="multiple"),
+        pytest.param(
+            ("clean.md", "rejected body.md"),
+            1,
+            "pasted process environment",
+            id="later-rejection",
+        ),
+        pytest.param(("missing body.md",), 2, "check-pr-body: no such file: ", id="missing"),
+    ],
+)
+def test_recipe_preserves_file_arguments(
+    tmp_path: Path, filenames: tuple[str, ...], exit_code: int, diagnostic: str
+) -> None:
+    assert JUST is not None
+    (tmp_path / "clean.md").write_text("Ordinary prose.\n")
+    (tmp_path / "clean body.md").write_text("More ordinary prose.\n")
+    rejected_body = "".join(f"VAR_NUMBER_{n}=value\n" for n in range(20))
+    (tmp_path / "rejected body.md").write_text(rejected_body)
+    files = [tmp_path / name for name in filenames]
+
+    env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "KDIVE_GITLEAKS": str(_stub_gitleaks(tmp_path))}
+
+    result = subprocess.run(
+        [JUST, "check-pr-body", *map(str, files)],
+        cwd=SCRIPT.parents[1],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == exit_code, result.stderr
+    if exit_code == 1:
+        assert f"{files[-1]}:" in result.stderr
+        assert diagnostic in result.stderr
+    if exit_code == 2:
+        assert f"{diagnostic}{files[-1]}\n" in result.stderr
 
 
 def test_a_normal_pr_body_passes_silently(tmp_path: Path) -> None:
