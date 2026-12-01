@@ -34,7 +34,8 @@ def test_extra_byte_discards_output_and_reaps_child(
     cmd = child(
         "import os, sys, time; from pathlib import Path; "
         "Path(sys.argv[1]).write_text(str(os.getpid())); "
-        "os.write(1, sys.argv[2].encode()); os.write(2, sys.argv[3].encode()); time.sleep(10)",
+        "os.write(1, sys.argv[2].encode()); os.write(2, sys.argv[3].encode()); time.sleep(10); "
+        "Path(sys.argv[1]).with_suffix('.finished').touch()",
         str(pidfile),
         stdout,
         stderr,
@@ -43,6 +44,7 @@ def test_extra_byte_discards_output_and_reaps_child(
         run_bounded_ssh(cmd, timeout=5, max_output_bytes=3)
     assert info.value.category is ErrorCategory.INFRASTRUCTURE_FAILURE
     assert info.value.details == {"reason": "helper_output_too_large", "max_output_bytes": 3}
+    assert not pidfile.with_suffix(".finished").exists()
     with pytest.raises(ChildProcessError):
         os.waitpid(int(pidfile.read_text()), os.WNOHANG)
 

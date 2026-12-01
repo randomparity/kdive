@@ -282,6 +282,8 @@ async def _audit_unknown_outcome(
     """
     if failure.error_category in _UNKNOWN_OUTCOME:
         await _audit(pool, ctx, system, transition, {**args, "outcome": "unknown"})
+        if failure.data.get("reason") == "helper_output_too_large":
+            failure.suggested_next_actions.append("faultinject.inspect")
     return failure
 
 
