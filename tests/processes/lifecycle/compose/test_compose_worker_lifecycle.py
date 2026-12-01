@@ -457,7 +457,56 @@ def test_bounded_command_kills_a_stalled_child_at_its_deadline() -> None:
     assert time.monotonic() - started < 2
 
 
-def test_bounded_command_raises_on_nonempty_stderr_with_exit_zero() -> None:
+_REMOVED = '{"id":"Network proof_default","status":"Done","text":"Removed"}'
+
+
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+@pytest.mark.parametrize(
+    ("diagnostic", "code"),
+    [
+        ("", 0),
+        (_REMOVED, 0),
+        (_REMOVED, 17),
+        ('{"id":"Network proof_default","status":"Warning","text":"Resource is still in use"}', 0),
+        ('{"id":"Volume data","status":"Error","text":"Removed"}', 0),
+        ('{"id":"Network proof_default","status":"Done","text":"Stopped"}', 0),
+        ('{"id":"Network proof_default","status":"Done","text":"unexpected"}', 0),
+        ('{"id":"Volume data","status":"Done","text":"Removed","detail":"failure"}', 0),
+        ('{"id":"Network proof_default","status":"Warning","status":"Done","text":"Removed"}', 0),
+        ("invalid JSON", 0),
+        ("daemon refused the operation", 17),
+        ("[]", 0),
+        ("unexpected\x1b[31m" + "x" * 2_000, 0),
+    ],
+)
+def test_compose_down_progress(stream: str, diagnostic: str, code: int) -> None:
+    events = _REMOVED + "\n" + diagnostic
+    argv = (
+        sys.executable,
+        "-c",
+        f"import sys; sys.{stream}.write(sys.argv[1]); sys.exit({code})",
+        events,
+    )
+
+    def run() -> str:
+        return compose_worker_lifecycle._bounded_command(
+            argv, None, timeout=5, max_stdout_bytes=4096, max_stderr_bytes=4096, compose_down=True
+        )
+
+    if not code and diagnostic in ("", _REMOVED):
+        assert run() == (events if stream == "stdout" else "")
+        return
+    with pytest.raises(subprocess.CalledProcessError) as raised:
+        run()
+    assert raised.value.returncode == code
+    assert getattr(raised.value, stream) == events
+    if diagnostic != _REMOVED:
+        note = raised.value.__notes__[0]
+        assert stream in note and ascii(diagnostic[:80])[1:-1] in note
+        assert "\x1b" not in note and len(note) < 1000
+
+
+def test_compose_down_refuses_plain_network_warning_on_exit_zero() -> None:
     with pytest.raises(subprocess.CalledProcessError) as raised:
         compose_worker_lifecycle._bounded_command(
             (
@@ -469,7 +518,7 @@ def test_bounded_command_raises_on_nonempty_stderr_with_exit_zero() -> None:
             timeout=5,
             max_stdout_bytes=1_048_576,
             max_stderr_bytes=1_048_576,
-            raise_on_nonempty_stderr=True,
+            compose_down=True,
         )
 
     assert raised.value.returncode == 0
@@ -558,7 +607,7 @@ def test_lifecycle_commands_use_operation_specific_deadlines(
         timeout: float,
         max_stdout_bytes: int,
         max_stderr_bytes: int,
-        raise_on_nonempty_stderr: bool = False,
+        compose_down: bool = False,
     ) -> str:
         deadlines[argv] = timeout
         return ""
@@ -580,7 +629,7 @@ def test_lifecycle_commands_use_operation_specific_deadlines(
         commands[0]: 600,
         commands[1]: 120,
         commands[2]: 30,
-        commands[3]: 120,
+        ("docker", "compose", "--progress", "json", "down"): 120,
         commands[4]: 30,
         commands[5]: 45,
         commands[6]: 30,

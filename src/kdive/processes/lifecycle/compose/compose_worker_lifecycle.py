@@ -186,6 +186,39 @@ class ComposeWorkerLifecycle:
             await asyncio.to_thread(self._cleanup_managed_volumes)
 
 
+def _routine_down_progress(line: str) -> bool:
+    try:
+        # Keep the pairs so duplicate or extra fields cannot hide a diagnostic.
+        fields = json.loads(line, object_pairs_hook=tuple)
+    except ValueError, RecursionError:
+        return False
+    if not isinstance(fields, tuple) or len(fields) != 3:
+        return False
+    event = dict(fields)
+    resource = event.get("id")
+    if not isinstance(resource, str) or not re.fullmatch(
+        r"(?:Container|Network|Volume) [a-zA-Z0-9][a-zA-Z0-9_.-]*", resource
+    ):
+        return False
+    step = (event.get("status"), event.get("text"))
+    if step in (("Working", "Removing"), ("Done", "Removed")):
+        return True
+    return resource.startswith("Container ") and step in (
+        ("Working", "Stopping"),
+        ("Done", "Stopped"),
+    )
+
+
+def _down_diagnostic(stdout: str, stderr: str) -> str | None:
+    for stream, output in (("stderr", stderr), ("stdout", stdout)):
+        for line in output.splitlines():
+            if line.strip() and not _routine_down_progress(line):
+                snippet = ascii(line[:512])
+                suffix = " (truncated)" if len(line) > 512 else ""
+                return f"Compose teardown {stream}: {snippet}{suffix}"
+    return None
+
+
 def _bounded_command(
     argv: tuple[str, ...],
     extra_env: dict[str, str] | None,
@@ -193,7 +226,7 @@ def _bounded_command(
     timeout: float,
     max_stdout_bytes: int,
     max_stderr_bytes: int,
-    raise_on_nonempty_stderr: bool = False,
+    compose_down: bool = False,
 ) -> str:
     process = subprocess.Popen(
         argv,
@@ -248,10 +281,12 @@ def _bounded_command(
                 stream.close()
     stdout = output["stdout"].decode("utf-8", errors="replace")
     stderr = output["stderr"].decode("utf-8", errors="replace")
-    if returncode != 0:
-        raise subprocess.CalledProcessError(returncode, argv, output=stdout, stderr=stderr)
-    if raise_on_nonempty_stderr and stderr.strip():
-        raise subprocess.CalledProcessError(0, argv, output=stdout, stderr=stderr)
+    diagnostic = _down_diagnostic(stdout, stderr) if compose_down else None
+    if returncode or diagnostic:
+        error = subprocess.CalledProcessError(returncode, argv, output=stdout, stderr=stderr)
+        if diagnostic:
+            error.add_note(diagnostic)
+        raise error
     return stdout
 
 
@@ -266,16 +301,17 @@ def _command_timeout(argv: tuple[str, ...]) -> int:
 
 
 def _command(argv: tuple[str, ...], extra_env: dict[str, str] | None = None) -> str:
-    # Compose teardown (down) may exit 0 while printing a network-removal failure to stderr;
-    # treat any stderr output from a down command as a hard failure.
+    # Compose can exit zero with a removal warning in the progress stream (ADR-0874).
     is_compose_down = len(argv) >= 3 and argv[:2] == _COMPOSE and "down" in argv[2:]
+    if is_compose_down:
+        argv = (*_COMPOSE, "--progress", "json", *argv[2:])
     return _bounded_command(
         argv,
         extra_env,
         timeout=_command_timeout(argv),
         max_stdout_bytes=_COMMAND_STDOUT_BYTES,
         max_stderr_bytes=_COMMAND_STDERR_BYTES,
-        raise_on_nonempty_stderr=is_compose_down,
+        compose_down=is_compose_down,
     )
 
 
