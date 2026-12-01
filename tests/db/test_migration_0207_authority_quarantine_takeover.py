@@ -197,7 +197,18 @@ def test_legacy_chain_repairs_before_normal_absence_and_release(
         assert reconciler.execute(_REPAIR).fetchone() == (0,)
         _apply_version(pg_conn, "0207")
         assert reconciler.execute(_REPAIR).fetchone() == (1,)
+        provision_state = (
+            "SELECT a.state, j.state, a.consumed_at FROM authority_system_attempts AS a "
+            "JOIN jobs AS j ON j.id=a.job_id WHERE a.system_id=%s AND a.job_id=%s "
+            "AND a.generation=1"
+        )
+        provision_key = (case["system_id"], case["job_id"])
+        repaired = pg_conn.execute(provision_state, provision_key).fetchone()
+        assert repaired is not None
+        assert repaired[:2] == ("superseded", "canceled")
+        assert repaired[2] is not None
         assert reconciler.execute(_REPAIR).fetchone() == (0,)
+        assert pg_conn.execute(provision_state, provision_key).fetchone() == repaired
     assert _evidence(pg_conn, case["system_id"]) == evidence
     assert _release(roles("kdive_server"), case["allocation_id"]).status == "error"
     case["head"] = head
