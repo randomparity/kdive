@@ -60,10 +60,17 @@ def test_early_stdin_close_preserves_exit_and_retry_diagnostic() -> None:
     assert classify_ssh_failure(proc.returncode, proc.stderr) == "connection_refused"
 
 
-def test_deadline_includes_wait_after_output_pipes_close() -> None:
+def test_deadline_includes_wait_after_output_pipes_close(tmp_path: Path) -> None:
+    pidfile = tmp_path / "closed.pid"
+    finished = tmp_path / "finished"
+    cmd = child(
+        "import os, sys, time; from pathlib import Path; os.close(1); os.close(2); "
+        "Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(10); Path(sys.argv[2]).touch()",
+        str(pidfile),
+        str(finished),
+    )
     with pytest.raises(subprocess.TimeoutExpired):
-        run_bounded_ssh(
-            child("import os, time; os.close(1); os.close(2); time.sleep(10)"),
-            timeout=0.5,
-            max_output_bytes=4,
-        )
+        run_bounded_ssh(cmd, timeout=2, max_output_bytes=4)
+    assert not finished.exists()
+    with pytest.raises(ChildProcessError):
+        os.waitpid(int(pidfile.read_text()), os.WNOHANG)

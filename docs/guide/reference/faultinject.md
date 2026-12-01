@@ -54,8 +54,9 @@ across stdout and stderr. More fails with infrastructure_failure and data.max_ou
 A call takes at most about 25 seconds. If a knob is armed the
 guest may fail this call too (transport_failure): a fault set with faultinject.set stops
 by itself after its times count of failures, or on reboot, so retry after that. If the
-call exceeds the output limit or times out after dispatch, call faultinject.inspect
-to see what is in effect. Concurrent calls on one System are not serialized.
+output exceeds the limit or the reply is lost after dispatch (including timeout), call
+faultinject.inspect to see what is in effect. Concurrent calls on one System are
+not serialized.
 
 Errors: configuration_error with data.reason unknown_knob, knob_absent (the named knob
 is missing from this kernel), fault_injection_unsupported (knob omitted and neither
@@ -99,9 +100,9 @@ Returns data.knobs.<knob> with present, armed and the integers probability, inte
 times, space, verbose (and min-order for fail_page_alloc) read back from the guest after
 the write: the state actually in effect. Each SSH attempt accepts 4096 bytes across
 stdout and stderr. More fails with infrastructure_failure and data.max_output_bytes. A call
-takes at most about 25 seconds. A write may take effect before overflow or timeout.
-Call faultinject.inspect, and faultinject.reset if a knob is armed. Concurrent calls on one
-System are not serialized; the last write wins.
+takes at most about 25 seconds. A write may take effect before output overflow,
+timeout or loss of the reply. Call faultinject.inspect, and faultinject.reset if a knob
+is armed. Concurrent calls on one System are not serialized; the last write wins.
 
 Errors: configuration_error with data.reason unknown_knob (data.accepted_values lists the
 knobs), parameter_out_of_range (data.parameter, data.minimum, data.maximum),
