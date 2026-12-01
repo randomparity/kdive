@@ -29,24 +29,37 @@ def stage(directory, url, size):
         )
 
     with tempfile.NamedTemporaryFile(dir=directory, prefix=".vmlinux-", delete=False) as partial:
-        name = partial.name
-    try:
-        result = subprocess.run(
-            ["curl", "-fsSL", "--retry", "3", "--max-filesize", str(size), "-o", name, "--", url],
-            stderr=subprocess.DEVNULL,
-            check=False,
-        )
-        if result.returncode == 23:
-            return fail("could not write vmlinux; check guest disk space and permissions")
-        if result.returncode:
-            return fail(f"vmlinux download failed (curl exit {result.returncode})", 75)
-        if os.stat(name).st_size != size:
-            return fail("vmlinux download did not match the expected object size", 75)
-        os.chmod(name, 0o644)
-        os.replace(name, directory / "vmlinux")
-    finally:
-        with suppress(FileNotFoundError):
-            os.unlink(name)
+        try:
+            result = subprocess.run(
+                [
+                    "curl",
+                    "-fsSL",
+                    "--retry",
+                    "3",
+                    "--max-filesize",
+                    str(size),
+                    "-o",
+                    partial.name,
+                    "--",
+                    url,
+                ],
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+            if result.returncode == 23:
+                return fail("could not write vmlinux; check guest disk space and permissions")
+            if result.returncode:
+                return fail(f"vmlinux download failed (curl exit {result.returncode})", 75)
+            fd = partial.fileno()
+            if os.fstat(fd).st_size != size:
+                return fail("vmlinux download did not match the expected object size", 75)
+            os.fchmod(fd, 0o644)
+            os.fsync(fd)
+            partial.close()
+            os.replace(partial.name, directory / "vmlinux")
+        finally:
+            with suppress(FileNotFoundError):
+                os.unlink(partial.name)
     return 0
 
 

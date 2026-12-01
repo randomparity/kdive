@@ -1,5 +1,6 @@
 """Exercise the file and retry contract shared by the remote guest kernel installers."""
 
+import errno
 import runpy
 import subprocess
 from pathlib import Path
@@ -47,6 +48,25 @@ def test_failed_transfer_preserves_previous_file(tmp_path: Path, provide_short_f
     target.parent.mkdir()
     target.write_bytes(b"previous")
     assert stage(tmp_path, source.as_uri(), 9) == 75
+    assert target.read_bytes() == b"previous"
+    assert list(target.parent.iterdir()) == [target]
+
+
+def test_writeback_failure_preserves_previous_file(tmp_path: Path, monkeypatch, capsys) -> None:
+    source = tmp_path / "upload"
+    source.write_bytes(b"replacement")
+    target = tmp_path / "release/vmlinux"
+    target.parent.mkdir()
+    target.write_bytes(b"previous")
+    main = runpy.run_path(str(STAGER))["main"]
+    monkeypatch.setitem(main.__globals__, "DEBUG_MODULES", tmp_path)
+
+    def writeback_failure(fd: int) -> None:
+        raise OSError(errno.EIO, "writeback failure")
+
+    monkeypatch.setattr("os.fsync", writeback_failure)
+    assert main(["release", source.as_uri(), str(source.stat().st_size)]) == 1
+    assert "writeback failure" in capsys.readouterr().err
     assert target.read_bytes() == b"previous"
     assert list(target.parent.iterdir()) == [target]
 
