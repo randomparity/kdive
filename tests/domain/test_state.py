@@ -98,7 +98,12 @@ LEGAL: dict[type[StrEnum], dict[StrEnum, set[StrEnum]]] = {
         InvestigationState.ABANDONED: set(),
     },
     RunState: {
-        RunState.CREATED: {RunState.RUNNING, RunState.CANCELED},
+        RunState.CREATED: {
+            RunState.RUNNING,
+            RunState.SUCCEEDED,
+            RunState.FAILED,
+            RunState.CANCELED,
+        },
         RunState.RUNNING: {RunState.SUCCEEDED, RunState.FAILED, RunState.CANCELED},
         RunState.SUCCEEDED: {RunState.FAILED},
         RunState.FAILED: set(),

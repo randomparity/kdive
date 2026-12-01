@@ -10,6 +10,7 @@ from typing import Any, cast
 from uuid import uuid4
 
 import psycopg
+import pytest
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
@@ -25,7 +26,7 @@ from kdive.artifacts.uploads.uploads import ChunkEntry, ManifestEntry
 from kdive.build_artifacts.results import BuildOutput
 from kdive.config.core_settings import BUILD_ARTIFACT_RETENTION_DAYS
 from kdive.db.repositories import RUNS
-from kdive.domain.capacity.state import RunState
+from kdive.domain.capacity.state import _TRANSITIONS, IllegalTransition, RunState
 from kdive.domain.catalog.artifacts import Sensitivity
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
@@ -212,6 +213,32 @@ def test_complete_build_finalizes_external_run(migrated_url: str) -> None:
                 run = await RUNS.get(conn, run_id)
         assert run is not None and run.state is RunState.SUCCEEDED
         assert run.kernel_ref is not None and run.kernel_ref.endswith("/kernel")
+
+    asyncio.run(_run())
+
+
+def test_complete_build_rolls_back_when_transition_denied(
+    migrated_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    edges = _TRANSITIONS[RunState]
+    monkeypatch.setitem(edges, RunState.CREATED, edges[RunState.CREATED] - {RunState.SUCCEEDED})
+
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            run_id = await _seed_external_run_with_manifest(pool)
+            validator = _FakeValidator(BuildOutput(f"local/runs/{run_id}/kernel", "", ""))
+            with pytest.raises(IllegalTransition, match="created -> succeeded"):
+                await _build_handlers(validator).complete_build(
+                    pool, _ctx(), str(run_id), build_id=None, cmdline=""
+                )
+            async with pool.connection() as conn:
+                run = await RUNS.get(conn, run_id)
+                assert run is not None and run.state is RunState.CREATED
+                assert run.kernel_ref is None and run.build_ref is None
+                cur = await conn.execute(
+                    "SELECT 1 FROM run_steps WHERE run_id = %s AND step = 'build'", (run_id,)
+                )
+                assert await cur.fetchone() is None
 
     asyncio.run(_run())
 
