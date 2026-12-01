@@ -26,4 +26,4 @@ git clone --quiet --no-checkout /repo /work/src
 cd /work/src
 git checkout --quiet --detach "$commit"
 uv sync --locked --quiet
-KDIVE_REQUIRE_DOCKER=1 exec just test "$@"
+KDIVE_REQUIRE_DOCKER=1 exec just test -p tests.support.xdist_backend "$@"

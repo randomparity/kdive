@@ -21,7 +21,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends docker-ce-cli docker-compose-plugin
 RUN UV_TOOL_BIN_DIR=/usr/local/bin UV_TOOL_DIR=/opt/uv-tools uv tool install rust-just==1.58.0 \
  && useradd --create-home --uid 1000 tester \
- && install -d -o tester -g tester /work /home/tester/.cache /home/tester/.cache/uv
+ && install -d -o tester -g tester /work /home/tester/.cache /home/tester/.cache/uv /home/tester/backend-witnesses
 COPY run-suite.sh /usr/local/bin/run-suite
 ENV UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
 WORKDIR /work
