@@ -25,7 +25,7 @@ _REPLAY_MARKER = "automatic_teardown_replay_v1"
 _EXHAUSTED = "teardown_automatic_replay_exhausted"
 
 
-def _compose_worker(*args: str) -> str:
+def _compose(*args: str) -> str:
     return subprocess.run(
         ["docker", "compose", "--profile", "managed-worker", *args],
         check=True,
@@ -94,9 +94,27 @@ async def _exercise(db_url: str, base_url: str, fixture: Path) -> None:
     log, node = fixture / "reconciler.log", fixture / "node.xml"
     dedup_key = f"{system}:teardown"
     async with (
-        await psycopg.AsyncConnection.connect(db_url, autocommit=True) as conn,
+        await psycopg.AsyncConnection.connect(
+            db_url, autocommit=True, application_name=project
+        ) as conn,
         LiveStackClient.over_http(base_url, token) as client,
     ):
+        # The bootstrap DSN must name this Compose database before any test rows are inserted.
+        application = _compose(
+            "exec",
+            "-T",
+            "postgres",
+            "psql",
+            "-XAt",
+            "-U",
+            "kdive",
+            "-d",
+            "kdive",
+            "-c",
+            "SELECT application_name FROM pg_stat_activity WHERE datname=current_database() "
+            f"AND pid={conn.info.backend_pid}",
+        ).strip()
+        assert application == project, "KDIVE_DATABASE_URL must target the proof stack database"
         allocation = await _seed(conn, project, system)
         request = {"system_id": system_id, "idempotency_key": "initial"}
         initial = await scalar(client, "systems.teardown", **request)
@@ -159,7 +177,7 @@ async def _exercise(db_url: str, base_url: str, fixture: Path) -> None:
         )
         == 1
     )
-    worker = _compose_worker("logs", "--no-color", "--no-log-prefix", "worker")
+    worker = _compose("logs", "--no-color", "--no-log-prefix", "worker")
     failures = _system_logs(worker, job_id)
     assert (
         sum(row["msg"] == f"job {job_id} failed: infrastructure_failure" for row in failures) == 6
@@ -180,7 +198,7 @@ def test_ordinary_teardown_provider_failure_replay() -> None:
     )
     assert not (fixture / "node.xml").exists(follow_symlinks=False), "start with no node.xml"
 
-    _compose_worker(
+    _compose(
         "exec",
         "-T",
         "worker",
