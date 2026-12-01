@@ -50,6 +50,13 @@ fails closed. No wall-clock recovery deadline or promise that provider cleanup s
 Cancellation, worker death and lease exhaustion without positive failure evidence require the
 existing operator path. Page eviction or restart can repeat warnings, as in ADR-0842.
 
+### Amendment (2026-12-01): The reaper can establish lease exhaustion (#3775)
+
+The consequence above applies to lease exhaustion without positive failure evidence.
+[ADR-0872](0872-ordinary-teardown-lease-expiry-replay.md) adds that evidence to the
+reaper's ordinary teardown dead-letter. Its single automatic replay uses the existing
+request allowance and attempt budget.
+
 ## Considered & rejected
 
 - **Keep terminal recycling.** verified: the actual worker/provider proof admits `[1, 1, 1]`
