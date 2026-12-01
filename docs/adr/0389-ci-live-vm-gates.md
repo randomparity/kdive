@@ -121,9 +121,10 @@ an operator step). The ADR stays **Proposed** until that first run records the
 number; the 30-minute floor is a safe default until then (the per-proof
 reachability deadline is 900 s, so three core proofs fit within it comfortably).
 
-### Hosted TCG timing evidence for Task 7 (2026-12-01)
+### Amendment (2026-12-01): Hosted TCG build and SSH proof timings (#1327)
 
-#1327 completes Task 7's hosted ppc64le rootfs build and SSH proof-boot measurement.
+The hosted runs below resolve the earlier deferred Task 7 measurement for the ppc64le
+rootfs build and SSH proof boot.
 GitHub's hosted job timestamps give the job, apt step, and spine step wall times. The
 `build-fs` interval runs from the CLI start to the `built debug rootfs` log line within
 the spine step. Times are rounded to the nearest second.
