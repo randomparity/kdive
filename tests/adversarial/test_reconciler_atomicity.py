@@ -2,9 +2,8 @@
 
 Invariant (ADR-0021, `reconciler/loop.py::_repair_abandoned_jobs`): a zombie job
 (`running`, lapsed lease, `attempt >= max_attempts`) is dead-lettered *and*, when its
-payload names a running run, that run is failed — in one transaction, so a crash
-cannot strand the run un-compensated. Unstarted and terminal runs are left untouched; a job a worker
-finalized first (fence miss) is skipped.
+payload names a created or running Run, that Run is failed — in one transaction, so a crash
+cannot strand the Run without compensation. A job finalized first is skipped.
 """
 
 from __future__ import annotations
@@ -13,6 +12,7 @@ import asyncio
 from uuid import UUID
 
 import psycopg
+import pytest
 from psycopg import sql
 from psycopg.types.json import Jsonb
 
@@ -52,11 +52,13 @@ async def _state(conn: psycopg.AsyncConnection, table: str, oid: UUID) -> str:
         return (await one(cur))[0]
 
 
-def test_zombie_with_run_fails_both_job_and_run(migrated_url: str) -> None:
+@pytest.mark.parametrize("source", [RunState.CREATED, RunState.RUNNING])
+def test_zombie_with_run_fails_both_job_and_run(migrated_url: str, source: RunState) -> None:
     async def _run() -> None:
         async with open_conn(migrated_url) as conn:
             run_id = await seed_run(conn)
-            await RUNS.update_state(conn, run_id, RunState.RUNNING)
+            if source is RunState.RUNNING:
+                await RUNS.update_state(conn, run_id, source)
             job_id = await _make_zombie(conn, run_id)
             swept = await _repair_abandoned_jobs(conn)
             assert swept == 1
@@ -69,24 +71,6 @@ def test_zombie_with_run_fails_both_job_and_run(migrated_url: str) -> None:
                     "SELECT failure_category, failing_job_id FROM runs WHERE id = %s", (run_id,)
                 )
                 assert await one(cur) == ("lease_expired", job_id)
-
-    asyncio.run(_run())
-
-
-def test_zombie_leaves_unstarted_run_unchanged(migrated_url: str) -> None:
-    async def _run() -> None:
-        async with open_conn(migrated_url) as conn:
-            run_id = await seed_run(conn)
-            before = await RUNS.get(conn, run_id)
-            assert before is not None and before.state is RunState.CREATED
-            job_id = await _make_zombie(conn, run_id)
-
-            assert await _repair_abandoned_jobs(conn) == 1
-
-            assert await RUNS.get(conn, run_id) == before
-            async with conn.cursor() as cur:
-                await cur.execute("SELECT state, error_category FROM jobs WHERE id = %s", (job_id,))
-                assert await one(cur) == ("failed", "lease_expired")
 
     asyncio.run(_run())
 

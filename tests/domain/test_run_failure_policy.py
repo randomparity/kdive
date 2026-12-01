@@ -13,7 +13,7 @@ def test_compensation_sources_have_legal_failure_edges(kind: JobKind) -> None:
     states = run_failure_eligible_states(kind)
     assert states
     assert all(can_transition(state, RunState.FAILED) for state in states)
-    expected = {RunState.RUNNING}
+    expected = {RunState.CREATED, RunState.RUNNING}
     if kind is JobKind.INSTALL:
         expected.add(RunState.SUCCEEDED)
     assert states == expected
