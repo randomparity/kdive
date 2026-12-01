@@ -160,8 +160,7 @@ def test_stop_postgres_leaves_no_dangling_volume_behind(tmp_path: Path) -> None:
     import docker
 
     client = docker.from_env()
-    labels = xdist_backend.backend_container_labels(tmp_path, "pg")
-    with xdist_backend._liveness_held(tmp_path, "pg"):
+    with xdist_backend._hold_witness(tmp_path, "pg") as labels:
         _server_url, container_id = db_conftest._start_postgres(labels)
         volumes: set[str] = set()
         try:
@@ -172,10 +171,7 @@ def test_stop_postgres_leaves_no_dangling_volume_behind(tmp_path: Path) -> None:
             # daemon, and every unit test in this suite would still pass if it did not
             # (ADR-0551, #1910). Read them back off the running container instead.
             assert container.labels[xdist_backend.BACKEND_LABEL] == "pg"
-            assert (
-                container.labels[xdist_backend.LIVENESS_LABEL]
-                == labels[xdist_backend.LIVENESS_LABEL]
-            )
+            assert labels.items() <= container.labels.items()
         finally:
             db_conftest._stop_postgres(container_id)
 

@@ -72,6 +72,11 @@ Linux container at the engine's native architecture (arm64 on Apple silicon;
 - `just test-linux HEAD tests/jobs` runs only the given paths.
 - The recipe works from a worktree. It mounts the git directory read-only and changes nothing
   in the checkout. A named volume, `kdive-test-linux-uv-cache`, keeps downloaded packages.
+  The `kdive-test-backend-witnesses` volume stores only backend ownership files. The
+  next containerized suite can reap a stranded PostgreSQL or SeaweedFS backend when its
+  witness UUID matches and its lock is free. A missing witness or a historical path-only
+  label leaves the container for operator cleanup. Normal teardown removes its witness.
+  A crash can leave a small witness file after the container is reaped.
 - The container runs at most 8 xdist workers, the limit for the shared test PostgreSQL lock.
   The recipe lowers the cap to fit the engine's total memory: it keeps 1.5 GiB for the
   pytest controller and the test backends and allows 1.5 GiB per worker, and prints the cap

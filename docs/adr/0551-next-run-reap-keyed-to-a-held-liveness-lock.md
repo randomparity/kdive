@@ -199,3 +199,20 @@ a second use of an existing mechanism rather than a new one.
   run on every invocation including the DB-less subsets ADR-0401 kept cheap, and a recipe
   would not cover a direct `pytest -n auto tests/db`. Sweeping inside the container-start
   path costs nothing when no container is started and covers every entry point.
+
+### Amendment (2026-12-01): qualify missing paths across controller filesystems (#3797)
+
+Decision 3 assumed every controller sharing the daemon could resolve the owner's path
+in the same filesystem. Independent Linux test containers have separate temporary
+directories and can see an absent or unrelated file at the same absolute path.
+
+Each new backend carries `kdive.test-backend-witness` and `kdive.test-backend-owner`.
+Acquisition holds a shared flock on a fresh regular file containing the owner UUID.
+The sweeper needs an exclusive lock and matching UUID on the same opened file. Missing,
+inaccessible and mismatched evidence preserves the backend. New containers omit the
+historical liveness key, and historical path-only containers require operator cleanup.
+
+The standard Linux runner shares a tester-owned witness volume. Native pytest uses
+its per-run directory. A later run can reclaim a stranded backend while its witness
+remains reachable. The sweep removes the container and anonymous volume. A crash can
+leave the small witness file behind.
