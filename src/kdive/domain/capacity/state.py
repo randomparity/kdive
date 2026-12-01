@@ -304,7 +304,9 @@ _TRANSITIONS: dict[type[StrEnum], dict[StrEnum, frozenset[StrEnum]]] = {
         InvestigationState.ABANDONED: frozenset(),
     },
     RunState: {
-        RunState.CREATED: frozenset({RunState.RUNNING, RunState.CANCELED}),
+        RunState.CREATED: frozenset(
+            {RunState.RUNNING, RunState.SUCCEEDED, RunState.FAILED, RunState.CANCELED}
+        ),
         RunState.RUNNING: frozenset({RunState.SUCCEEDED, RunState.FAILED, RunState.CANCELED}),
         RunState.SUCCEEDED: frozenset({RunState.FAILED}),
         RunState.FAILED: frozenset(),

@@ -13,7 +13,7 @@ import threading
 from collections.abc import Iterator
 from contextlib import AsyncExitStack
 from typing import Any, cast
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
@@ -275,6 +275,40 @@ def _remint(url: str, run_id: Any) -> None:
                 Jsonb([{"name": "kernel", "sha256": "c", "size_bytes": 1}]),
             ),
         )
+
+
+def test_job_failure_during_validation_preserves_failure(migrated_url: str) -> None:
+    async def _run() -> None:
+        async with pool(migrated_url) as conn_pool:
+            run_id = await seed_external_run_with_manifest(conn_pool)
+            job_id = uuid4()
+            validator = _BlockingValidator(run_id)
+            handlers = CompleteBuildHandlers(validate_complete_build=validator)
+            async with conn_pool.connection() as conn:
+                task = _call(handlers, conn_pool, run_id)
+                try:
+                    await _started(validator)
+                    assert await RUNS.record_terminal_failure(
+                        conn,
+                        run_id,
+                        ErrorCategory.BUILD_FAILURE,
+                        job_id,
+                        eligible_states=frozenset({RunState.CREATED}),
+                    )
+                    await conn.commit()
+                finally:
+                    validator.release.set()
+                response = await task
+                run = await RUNS.get(conn, run_id)
+            assert response.error_category == ErrorCategory.CONFIGURATION_ERROR.value
+            assert response.data["current_status"] == RunState.FAILED.value
+            assert run is not None and run.state is RunState.FAILED
+            assert (
+                run.failure_category is ErrorCategory.BUILD_FAILURE and run.failing_job_id == job_id
+            )
+            assert await _build_rows(conn_pool, run_id) == 0
+
+    asyncio.run(_run())
 
 
 def test_remint_during_joined_finalize_rejects_both(
