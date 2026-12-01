@@ -80,6 +80,13 @@ EXTERNAL_ENV_VARS: tuple[ExternalEnvVar, ...] = (
         "Required when selecting the pinned-kernel live upload proof; unset fails the proof.",
     ),
     ExternalEnvVar(
+        "KDIVE_TEARDOWN_REPLAY_FIXTURE",
+        "test",
+        None,
+        "Directory shared with the disposable Compose worker for the ordinary teardown "
+        "replay proof. Setting it opts in to the live_stack test; leave it unset to skip.",
+    ),
+    ExternalEnvVar(
         "KDIVE_GUEST_IMAGE",
         "test",
         None,

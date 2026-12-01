@@ -471,7 +471,7 @@ async def _stalled_teardown_candidates(
 
 
 def _stalled_teardown_replay_denial(existing: Job, system_id: UUID) -> str | None:
-    """Require positive worker evidence and an unused durable allowance (ADR-0843)."""
+    """Require positive finalizer evidence and an unused allowance (ADRs 0843, 0872)."""
     try:
         payload = load_payload(existing, TeardownPayload)
         if UUID(payload.system_id) != system_id:
@@ -484,7 +484,10 @@ def _stalled_teardown_replay_denial(existing: Job, system_id: UUID) -> str | Non
         existing.state is not JobState.FAILED
         or existing.attempt < existing.max_attempts
         or existing.error_category is None
-        or not retryable_category(existing.error_category)
+        or (
+            existing.error_category is not ErrorCategory.LEASE_EXPIRED
+            and not retryable_category(existing.error_category)
+        )
         or existing.failure_context.get("teardown_recovery_reason")
         != "teardown_automatic_replay_available"
     ):
@@ -571,7 +574,7 @@ async def repair_stalled_tearing_down_systems(
     mutation obligations, and commits `torn_down` in one transaction. A failed or missing job
     would otherwise strand that marker on a live Allocation. Allow one automatic admission per
     current request, consuming its durable payload allowance with enqueue (ADR-0843). Only explicit
-    worker evidence of retryable exhaustion permits a failed-job recycle; unknown or terminal
+    worker retry exhaustion or reaper lease-expiry evidence permits a failed-job recycle; other
     outcomes need systems.teardown with a new or omitted idempotency key. A canceled
     job is an operator stop, and queued/running jobs remain owned by the normal worker retry path.
 

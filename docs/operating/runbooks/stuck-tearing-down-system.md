@@ -101,12 +101,13 @@ For an ordinary teardown without an authority marker or unsettled activation, au
 has one recovery admission per current teardown request. Each admission uses that job's existing
 attempt budget. The allowance is durable across restarts and has no timed retry promise.
 A missing teardown job consumes its admission when repair creates it. A prior failed job needs
-positive worker evidence of retryable exhaustion; succeeded or canceled work is not reopened.
+positive evidence from the worker for retryable exhaustion or from the abandoned-job reaper
+for exhausted leases. A succeeded or canceled job keeps its recorded outcome.
 
 Read the failed job with `jobs.get`. Its `teardown_recovery_reason` is
 `teardown_automatic_replay_exhausted` after consumed recovery fails, or
-`teardown_terminal_failure` for a permanent failure. Older or abandoned failures without positive
-worker evidence also stop for operator inspection. The reconciler warning names the stable
+`teardown_terminal_failure` for a permanent failure. Lease-expired rows without positive
+reaper evidence require operator inspection. The reconciler warning names the stable
 reason and this runbook. Original provider diagnostics remain on the failed job.
 
 After correcting the cause, an admin invokes `systems.teardown` with a new or omitted
