@@ -106,8 +106,8 @@ for exhausted leases. A succeeded or canceled job keeps its recorded outcome.
 
 Read the failed job with `jobs.get`. Its `teardown_recovery_reason` is
 `teardown_automatic_replay_exhausted` after consumed recovery fails, or
-`teardown_terminal_failure` for a permanent failure. Failures recorded before the reaper supplied
-lease-expiry evidence require operator inspection. The reconciler warning names the stable
+`teardown_terminal_failure` for a permanent failure. Lease-expired rows without positive
+reaper evidence require operator inspection. The reconciler warning names the stable
 reason and this runbook. Original provider diagnostics remain on the failed job.
 
 After correcting the cause, an admin invokes `systems.teardown` with a new or omitted

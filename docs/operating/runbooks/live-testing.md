@@ -2021,7 +2021,10 @@ uv run python -m pytest -m live_stack \
 
 After the run, stop the log stream with `kill "$log_pid"` and run `just compose-down` with the
 same Compose project and override to remove its test rows and volumes. Then remove the temporary
-override with `rm -f "$override"`. The fixture directory retains the reconciler log for inspection.
+override with `rm -f "$override"`. The fixture directory retains the reconciler log for inspection. With Docker Compose 5.6, removal progress on
+stderr can make the lifecycle gate report a failure after Compose exits zero. If that happens,
+inspect the dedicated project's containers, networks and volumes using Docker's
+`com.docker.compose.project` label. A remaining object means cleanup is incomplete.
 
 #### Capture and introspection tool cells (#2814)
 

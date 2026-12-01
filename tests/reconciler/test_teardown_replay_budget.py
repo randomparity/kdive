@@ -549,11 +549,16 @@ def test_expired_teardown_gets_one_replay_with_its_normal_claim_budget(migrated_
             for reason in (_AVAILABLE, _EXHAUSTED):
                 for attempt in (1, 2, 3):
                     await _expire_claim(conn, initial.id, attempt)
+                    if attempt == 3:
+                        await conn.execute(
+                            "UPDATE jobs SET failure_context=%s WHERE id=%s",
+                            (Jsonb({"diagnostic": "retained"}), initial.id),
+                        )
                     assert await repair_abandoned_jobs(conn) == int(attempt == 3)
                 failed = await case.current()
                 assert failed.state is JobState.FAILED
                 assert failed.error_category is ErrorCategory.LEASE_EXPIRED
-                assert failed.failure_context[_REASON] == reason
+                assert failed.failure_context == {_REASON: reason, "diagnostic": "retained"}
                 assert await case.repair() == int(reason == _AVAILABLE)
                 if reason == _AVAILABLE:
                     replay = await case.current()
