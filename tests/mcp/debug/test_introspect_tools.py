@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import subprocess
 import threading
 from collections.abc import AsyncGenerator
 from concurrent.futures import ThreadPoolExecutor
@@ -34,8 +35,10 @@ from kdive.mcp.tools.debug.introspection import offline as introspect_offline
 from kdive.mcp.tools.debug.introspection import registrar as introspect_registrar
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import ProviderRuntime, ProviderSupport
+from kdive.providers.local_libvirt.debug import live_introspect as local_drgn
 from kdive.providers.ports.retrieve import (
     IntrospectOutput,
+    LiveIntrospector,
     LiveScriptOutput,
 )
 from kdive.security.authz.rbac import AuthorizationError, Role
@@ -514,7 +517,7 @@ def _support(introspection: frozenset[str]) -> ProviderSupport:
 
 
 def _live_resolver(
-    port: _FakeLiveIntrospector,
+    port: LiveIntrospector,
     *,
     supported_introspection: frozenset[str] = frozenset({"live", "live-script"}),
 ) -> _CountingResolver:
@@ -901,6 +904,44 @@ def test_run_live_port_attach_failure_is_typed(migrated_url: str) -> None:
         assert resp.status == "error" and resp.error_category == "transport_failure"
 
     asyncio.run(_run())
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [("introspect.run", {"helper": "tasks"}), ("introspect.script", {"script": "print(1)"})],
+)
+def test_local_drgn_error_redacts_before_tail_clipping(
+    migrated_url: str, monkeypatch: pytest.MonkeyPatch, tool: str, arguments: dict[str, object]
+) -> None:
+    marker = "sample permission denied phrase"
+    suffix = " diagnostic context".ljust(500, ".")
+    registry = SecretRegistry()
+    port = local_drgn.LocalLibvirtLiveIntrospect.from_env(secret_registry=registry)
+    registry.register(marker, scope=None)
+    stderr = f"prefix: {marker}{suffix}".encode()
+    monkeypatch.setattr(
+        local_drgn,
+        "run_bounded_ssh",
+        lambda *args, **kwargs: subprocess.CompletedProcess([], 255, b"", stderr),
+    )
+
+    async def call() -> ToolResponse:
+        async with _pool(migrated_url) as pool:
+            session_id = await _seed_live_drgn_session(pool, transport_handle="ssh://127.0.0.1:22")
+            return await _call_registered_tool(
+                pool,
+                _live_resolver(port),
+                tool=tool,
+                arguments={"session_id": session_id, **arguments},
+                ctx=_live_ctx(),
+                monkeypatch=monkeypatch,
+            )
+
+    response = asyncio.run(call())
+    assert response.error_category == ErrorCategory.DEBUG_ATTACH_FAILURE
+    assert response.data["reason"] == "auth_rejected"
+    assert response.data["exit_status"] == 255
+    assert response.data["stderr_tail"] == f": [REDACTED]{suffix}"
 
 
 def test_run_live_malformed_session_id_is_config_error(migrated_url: str) -> None:
