@@ -9,9 +9,12 @@ ARG SEAWEEDFS_TARBALL_SHA256=2e042bfe3e0be78c97af2cd3f5502bdf0b204bfc110b68f719e
 WORKDIR /src
 RUN wget -O seaweedfs.tar.gz "https://codeload.github.com/seaweedfs/seaweedfs/tar.gz/${SEAWEEDFS_COMMIT}" \
     && echo "${SEAWEEDFS_TARBALL_SHA256}  seaweedfs.tar.gz" | sha256sum -c - \
-    && tar -xzf seaweedfs.tar.gz --strip-components=1 \
-    && CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" \
-       go build -trimpath -buildvcs=false -o /out/weed ./weed
+    && tar -xzf seaweedfs.tar.gz --strip-components=1
+
+COPY download-modules.sh /tmp/download-modules.sh
+RUN CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" sh /tmp/download-modules.sh
+RUN --network=none CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" \
+    go build -trimpath -buildvcs=false -o /out/weed ./weed
 
 FROM alpine@sha256:fd791d74b68913cbb027c6546007b3f0d3bc45125f797758156952bc2d6daf40
 RUN addgroup -S seaweed && adduser -S -G seaweed seaweed \
