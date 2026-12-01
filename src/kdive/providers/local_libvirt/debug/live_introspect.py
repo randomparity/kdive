@@ -23,6 +23,7 @@ from kdive.providers.shared.ssh_connect_retry import (
     run_ssh_with_retry,
     ssh_failure_details,
 )
+from kdive.security.secrets.redaction import Redactor
 from kdive.security.secrets.secret_registry import SecretRegistry
 
 # The fixed live-helper set (ADR-0033 §2 / ADR-0085): the same three in-tree helpers as the
@@ -216,20 +217,26 @@ def _real_run_live_helper(
 ) -> dict[str, object]:
     """SSH-exec ``kdive-drgn <helper>`` in the guest and return its section dict."""
     argv = _live_ssh_argv(transport_handle, secret_registry, [helper], key_path)
-    return _exec_live_helper(argv)
+    return _exec_live_helper(argv, secret_registry)
 
 
-def _raise_on_live_ssh_failure(proc: subprocess.CompletedProcess[bytes], message: str) -> None:
+def _raise_on_live_ssh_failure(
+    proc: subprocess.CompletedProcess[bytes], message: str, secret_registry: SecretRegistry
+) -> None:
     """Raise a diagnosable ``DEBUG_ATTACH_FAILURE`` when drgn-live SSH exits non-zero (#1008)."""
     if proc.returncode != 0:
         raise CategorizedError(
             message,
             category=ErrorCategory.DEBUG_ATTACH_FAILURE,
-            details=ssh_failure_details(proc.returncode, proc.stderr),
+            details=ssh_failure_details(
+                proc.returncode, proc.stderr, redact=Redactor(registry=secret_registry).redact_text
+            ),
         )
 
 
-def _exec_live_helper(argv: list[str]) -> dict[str, object]:  # pragma: no cover - live_vm
+def _exec_live_helper(  # pragma: no cover - live_vm
+    argv: list[str], secret_registry: SecretRegistry
+) -> dict[str, object]:
     """Run the fixed ssh argv and decode the in-guest helper's one JSON section object."""
 
     def run_once() -> subprocess.CompletedProcess[bytes]:
@@ -253,7 +260,9 @@ def _exec_live_helper(argv: list[str]) -> dict[str, object]:  # pragma: no cover
 
     proc = run_ssh_with_retry(run_once, policy=_LIVE_SSH_RETRY)
     _raise_on_live_ssh_failure(
-        proc, "in-guest drgn helper exited non-zero (could not attach to the live kernel)"
+        proc,
+        "in-guest drgn helper exited non-zero (could not attach to the live kernel)",
+        secret_registry,
     )
     try:
         decoded = json.loads(proc.stdout.decode("utf-8"))
@@ -285,11 +294,11 @@ def _real_run_live_script(
         ["run-script", str(max(1, int(timeout_sec)))],
         key_path,
     )
-    return _exec_live_script(argv, script, timeout_sec + _LIVE_SCRIPT_SSH_SLACK_S)
+    return _exec_live_script(argv, script, timeout_sec + _LIVE_SCRIPT_SSH_SLACK_S, secret_registry)
 
 
 def _exec_live_script(  # pragma: no cover - live_vm
-    argv: list[str], script: str, ssh_timeout_s: float
+    argv: list[str], script: str, ssh_timeout_s: float, secret_registry: SecretRegistry
 ) -> str:
     """Run the fixed ssh argv with the caller script on stdin; return its raw stdout."""
 
@@ -315,7 +324,9 @@ def _exec_live_script(  # pragma: no cover - live_vm
 
     proc = run_ssh_with_retry(run_once, policy=_LIVE_SSH_RETRY)
     _raise_on_live_ssh_failure(
-        proc, "in-guest drgn script exited non-zero (script error or could not attach)"
+        proc,
+        "in-guest drgn script exited non-zero (script error or could not attach)",
+        secret_registry,
     )
     return proc.stdout.decode("utf-8", "replace")
 
