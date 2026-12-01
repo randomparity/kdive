@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import time
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
@@ -24,7 +25,7 @@ from kdive.domain.errors import CategorizedError
 from kdive.domain.lifecycle.records import SystemDevice
 from kdive.domain.operations.jobs import Job, JobKind
 from kdive.jobs import queue
-from kdive.jobs.handlers.devices import plug_device_handler, unplug_device_handler
+from kdive.jobs.handlers import devices
 from kdive.jobs.payloads import Authorizing, PlugDevicePayload, UnplugDevicePayload
 from kdive.jobs.provider_context import clear_provider_kind, take_provider_kind
 from kdive.providers.ports.lifecycle import DeviceSpec, HotplugDeviceKind, PlugOutcome
@@ -43,6 +44,7 @@ _PHASES = [
     ("cleanup", JobKind.UNPLUG_DEVICE, HotplugDeviceKind.DISK),
 ]
 _IDENTITY = {"mac": "52:54:00:00:00:02"}
+_OBSERVATION_WINDOW_S = 0.25
 
 
 class _Gate:
@@ -172,9 +174,11 @@ class _Attempt:
     job: Job
     credential: SecretStr
 
-    async def invoke(self, port: _Port, *, window_s: float = 0.02) -> str | None:
+    async def invoke(self, port: _Port, *, window_s: float = _OBSERVATION_WINDOW_S) -> str | None:
         handler = (
-            plug_device_handler if self.job.kind is JobKind.PLUG_DEVICE else unplug_device_handler
+            devices.plug_device_handler
+            if self.job.kind is JobKind.PLUG_DEVICE
+            else devices.unplug_device_handler
         )
         return await handler(
             self.worker,
@@ -262,7 +266,34 @@ async def _attempt(
         )
 
 
+@pytest.fixture
+def provider_window_after_slow_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    start_settle_window = devices.start_device_settle_window
+
+    async def delayed_start(
+        conn: psycopg.AsyncConnection, device_id: UUID, window_s: float
+    ) -> None:
+        await start_settle_window(conn, device_id, window_s)
+        await conn.execute("SELECT pg_sleep(%s)", (window_s + 0.1,))
+
+    class ProviderWindow(devices._Window):
+        def __init__(self, seconds: float) -> None:
+            super().__init__(seconds)
+            self._first_check = True
+
+        def remaining(self) -> float:
+            # The first provider dispatch checks the budget after the ledger transaction commits.
+            if self._first_check:
+                self._started = time.monotonic()
+                self._first_check = False
+            return super().remaining()
+
+    monkeypatch.setattr(devices, "start_device_settle_window", delayed_start)
+    monkeypatch.setattr(devices, "_Window", ProviderWindow)
+
+
 @pytest.mark.anyio
+@pytest.mark.usefixtures("provider_window_after_slow_write")
 @pytest.mark.parametrize(("phase", "kind", "device_kind"), _PHASES)
 async def test_started_mutation_retains_system_lock_past_observation_expiry(
     migrated_url: str,
@@ -279,7 +310,7 @@ async def test_started_mutation_retains_system_lock_past_observation_expiry(
         task = asyncio.create_task(env.invoke(_Port(phase, gate)))
         try:
             await asyncio.wait_for(gate.entered.wait(), 5)
-            done, _pending = await asyncio.wait({task}, timeout=0.06)
+            done, _pending = await asyncio.wait({task}, timeout=2 * _OBSERVATION_WINDOW_S)
             assert not done, "terminal result escaped while the provider mutation still runs"
             assert not await env.lock_is_available(), "the running mutation lost its System lock"
             gate.release.set()
@@ -299,6 +330,7 @@ async def test_started_mutation_retains_system_lock_past_observation_expiry(
 
 
 @pytest.mark.anyio
+@pytest.mark.usefixtures("provider_window_after_slow_write")
 @pytest.mark.parametrize(("phase", "kind", "device_kind"), _PHASES)
 async def test_repeated_cancellation_drains_mutation_before_releasing_system(
     migrated_url: str,
@@ -327,7 +359,7 @@ async def test_repeated_cancellation_drains_mutation_before_releasing_system(
             task.cancel("first cancellation")
             await asyncio.sleep(0)
             task.cancel("second cancellation")
-            done, _pending = await asyncio.wait({task}, timeout=0.06)
+            done, _pending = await asyncio.wait({task}, timeout=2 * _OBSERVATION_WINDOW_S)
             assert not done, "cancelled handler returned before its mutation drained"
             assert not await env.lock_is_available()
             gate.release.set()
@@ -340,6 +372,7 @@ async def test_repeated_cancellation_drains_mutation_before_releasing_system(
 
 
 @pytest.mark.anyio
+@pytest.mark.usefixtures("provider_window_after_slow_write")
 @pytest.mark.parametrize(
     ("phase", "kind"), [("plug", JobKind.PLUG_DEVICE), ("unplug", JobKind.UNPLUG_DEVICE)]
 )
@@ -354,7 +387,7 @@ async def test_late_pending_mutation_preserves_recovery_evidence(
         task = asyncio.create_task(env.invoke(_Port(phase, gate, pending=True)))
         try:
             await asyncio.wait_for(gate.entered.wait(), 5)
-            done, _pending = await asyncio.wait({task}, timeout=0.06)
+            done, _pending = await asyncio.wait({task}, timeout=2 * _OBSERVATION_WINDOW_S)
             assert not done
             gate.release.set()
             with pytest.raises(CategorizedError) as caught:
@@ -449,6 +482,7 @@ async def test_ledger_write_rechecks_the_claim_after_its_row_lock_wait(
 
 
 @pytest.mark.anyio
+@pytest.mark.usefixtures("provider_window_after_slow_write")
 async def test_readonly_nic_poll_keeps_its_deadline(
     migrated_url: str,
     authority_role_dsns: _RoleDsns,
