@@ -15,6 +15,7 @@ _RESET = (
     "INTERNAL_ERROR; received from peer"
 )
 _CHECKSUM = "verifying example.com/other@v1.0.0: checksum mismatch"
+_SUCCESS_DIAGNOSTIC = "go: downloading example.com/final v1.0.0"
 
 
 @pytest.mark.parametrize(
@@ -40,6 +41,7 @@ if [ "$(grep -c '^go ' "$TRACE")" -le "$GO_FAILURES" ]; then
   printf 'go: downloading example.com/module v1.0.0\n%s\n' "$GO_DIAGNOSTIC" >&2
   exit 17
 fi
+printf '%s\n' "$GO_SUCCESS_DIAGNOSTIC" >&2
 """
     )
     sleep = tmp_path / "sleep"
@@ -57,6 +59,7 @@ printf 'sleep %s\n' "$*" >> "$TRACE"
             "TRACE": str(trace),
             "GO_FAILURES": str(failures),
             "GO_DIAGNOSTIC": diagnostic,
+            "GO_SUCCESS_DIAGNOSTIC": _SUCCESS_DIAGNOSTIC,
         },
         capture_output=True,
         text=True,
@@ -68,5 +71,7 @@ printf 'sleep %s\n' "$*" >> "$TRACE"
     for delay in delays:
         expected.extend((f"sleep {delay}", "go list -deps ./weed"))
     assert trace.read_text().splitlines() == expected
+    if status == 0:
+        assert _SUCCESS_DIAGNOSTIC in result.stderr
     if diagnostic:
         assert diagnostic in result.stderr

@@ -2,15 +2,17 @@
 set -eu
 
 for attempt in 1 2 3; do
-  if errors=$(go list -deps ./weed 2>&1 >/dev/null); then
-    exit 0
-  else
-    status=$?
+  status=0
+  diagnostics=$(go list -deps ./weed 2>&1 >/dev/null) || status=$?
+  if [ -n "$diagnostics" ]; then
+    printf '%s\n' "$diagnostics" >&2
   fi
-  printf '%s\n' "$errors" >&2
+  if [ "$status" -eq 0 ]; then
+    exit 0
+  fi
 
   # Go can report several failures in one pass. Retry only peer stream resets.
-  if [ "$attempt" -eq 3 ] || ! printf '%s\n' "$errors" | awk '
+  if [ "$attempt" -eq 3 ] || ! printf '%s\n' "$diagnostics" | awk '
     /^go: downloading / { next }
     /: (Get|read) "https:\/\/[^"]+": stream error: stream ID [0-9]+;/ &&
     /; (INTERNAL_ERROR|REFUSED_STREAM|CANCEL); received from peer$/ {
