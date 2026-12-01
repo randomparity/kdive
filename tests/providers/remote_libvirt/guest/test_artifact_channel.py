@@ -144,6 +144,36 @@ def test_persisted_transcript_masks_the_capability_url() -> None:
     assert REDACTION in output.transcript_snippet
 
 
+@pytest.mark.parametrize("fails", [False, True])
+def test_masks_secrets_registered_during_guest_exec(fails: bool) -> None:
+    registry = SecretRegistry()
+    store = _FakeStore()
+    late_value = "synthetic-late-value"
+
+    class GuestExec:
+        def run(self, domain: object, argv: list[str]) -> AgentExecResult:
+            registry.register(late_value, scope="another-operation")
+            if fails:
+                raise CategorizedError(
+                    late_value,
+                    category=ErrorCategory.TRANSPORT_FAILURE,
+                    details={"guest_message": late_value},
+                )
+            return AgentExecResult(0, b"", late_value.encode())
+
+    channel = _channel(registry, store, GuestExec(), object())
+    if fails:
+        with pytest.raises(CategorizedError) as caught:
+            _run(channel)
+        assert str(caught.value) == REDACTION
+        assert caught.value.details["guest_message"] == REDACTION
+    else:
+        output = _run(channel)
+        assert late_value not in output.transcript_snippet
+        assert late_value.encode() not in store.writes[0].data
+    assert registry.snapshot() == {late_value}
+
+
 def test_exit_status_and_raw_stdout_are_surfaced_to_the_caller() -> None:
     registry = SecretRegistry()
     store = _FakeStore()

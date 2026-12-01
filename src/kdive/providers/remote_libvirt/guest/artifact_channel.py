@@ -136,10 +136,9 @@ class InTargetArtifactChannel:
         for url in capability_urls:
             self._registry.register(url, scope=call_scope)
         try:
-            redactor = Redactor(registry=self._registry)
             result = self._agent_exec.run(domain, argv)
             transcript = _build_transcript(argv, result)
-            redacted = redactor.redact_text(transcript)
+            redacted = Redactor(registry=self._registry).redact_text(transcript)
             artifact = self._store_factory().put_artifact(
                 ArtifactWriteRequest(
                     tenant=_TENANT,
@@ -155,6 +154,7 @@ class InTargetArtifactChannel:
                 result=result, artifact=artifact, transcript_snippet=redacted
             )
         except CategorizedError as exc:
+            redactor = Redactor(registry=self._registry)
             raise CategorizedError(
                 redactor.redact_text(str(exc)),
                 category=exc.category,
