@@ -72,7 +72,9 @@ Linux container at the engine's native architecture (arm64 on Apple silicon;
 - `just test-linux HEAD tests/jobs` runs only the given paths.
 - The recipe works from a worktree. It mounts the git directory read-only and changes nothing
   in the checkout. A named volume, `kdive-test-linux-uv-cache`, keeps downloaded packages.
-  The `kdive-test-backend-witnesses` volume stores only backend ownership files. The
+  The runner explicitly enables the `kdive-test-backend-witnesses` volume for backend
+  ownership files. Startup requires a tester-owned writable directory with group and
+  other write access disabled. Native pytest uses its private run directory. The
   next containerized suite can reap a stranded PostgreSQL or SeaweedFS backend when its
   witness UUID matches and its lock is free. A missing witness or a historical path-only
   label leaves the container for operator cleanup. Normal teardown removes its witness.

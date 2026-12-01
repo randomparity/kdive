@@ -43,6 +43,7 @@ BACKEND_LABEL = "kdive.test-backend"
 LIVENESS_LABEL = "kdive.test-backend-witness"
 OWNER_LABEL = "kdive.test-backend-owner"
 _RUNNER_WITNESS_ROOT = Path("/home/tester/backend-witnesses")
+_runner_configured = False
 _OWNER_ID = re.compile(r"[a-f0-9]{32}")
 _SWEEP_LOCK_PATH = Path(f"/tmp/kdive-test-backend-sweep-{os.geteuid()}.lock")
 _REMOVAL_WAIT_S = 5.0
@@ -141,9 +142,26 @@ def skip_without_docker() -> None:
         pytest.skip("Docker unavailable")
 
 
+def pytest_configure() -> None:
+    """The Linux image explicitly loads this module as a plugin to enable its volume."""
+    global _runner_configured
+    info = _RUNNER_WITNESS_ROOT.lstat()
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != os.geteuid()
+        or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+        or not os.access(_RUNNER_WITNESS_ROOT, os.W_OK | os.X_OK)
+    ):
+        raise ValueError(
+            f"unsafe Linux runner witness directory {_RUNNER_WITNESS_ROOT}; "
+            "mount a tester-owned writable directory without group or other write permission"
+        )
+    _runner_configured = True
+
+
 def backend_witness_root(private_root: Path) -> Path:
-    """Choose the runner's witness volume when available, otherwise the private run root."""
-    return _RUNNER_WITNESS_ROOT if _RUNNER_WITNESS_ROOT.is_dir() else private_root
+    """Native controllers use private storage regardless of other users' directories."""
+    return _RUNNER_WITNESS_ROOT if _runner_configured else private_root
 
 
 @contextmanager

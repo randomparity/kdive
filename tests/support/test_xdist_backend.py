@@ -534,6 +534,48 @@ def test_worker_cannot_rejoin_a_generation_selected_for_removal(tmp_path: Path) 
         pytest.fail("worker received the removed URL")
 
 
+def test_native_selection_ignores_an_existing_runner_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unrelated = tmp_path / "other-users-directory"
+    unrelated.mkdir()
+    monkeypatch.setattr(xdist_backend, "_RUNNER_WITNESS_ROOT", unrelated)
+    monkeypatch.setattr(xdist_backend, "_runner_configured", False)
+    assert xdist_backend.backend_witness_root(tmp_path) == tmp_path
+
+
+@pytest.mark.parametrize(
+    "problem", ["other-owner", "group-write", "other-write", "symlink", "locked"]
+)
+def test_runner_refuses_untrusted_witness_storage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, problem: str
+) -> None:
+    root = tmp_path / "witnesses"
+    root.mkdir(mode=0o700)
+    monkeypatch.setattr(xdist_backend, "_runner_configured", False)
+    monkeypatch.setattr(xdist_backend, "_RUNNER_WITNESS_ROOT", root)
+    if problem == "other-owner":
+        monkeypatch.setattr(os, "geteuid", lambda: root.stat().st_uid + 1)
+    elif problem == "symlink":
+        root.symlink_to(root.rename(tmp_path / "elsewhere"))
+    else:
+        root.chmod({"group-write": 0o720, "other-write": 0o702, "locked": 0o500}[problem])
+    with pytest.raises(ValueError, match="tester-owned"):
+        xdist_backend.pytest_configure()
+    assert xdist_backend.backend_witness_root(tmp_path) == tmp_path
+
+
+def test_runner_opts_in_to_its_tester_owned_volume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "witnesses"
+    root.mkdir(mode=0o700)
+    monkeypatch.setattr(xdist_backend, "_runner_configured", False)
+    monkeypatch.setattr(xdist_backend, "_RUNNER_WITNESS_ROOT", root)
+    xdist_backend.pytest_configure()
+    assert xdist_backend.backend_witness_root(tmp_path) == root
+
+
 def test_successful_stop_removes_its_witness(tmp_path: Path) -> None:
     with _acquire(tmp_path):
         labels = _FakeContainer.labels[-1]
