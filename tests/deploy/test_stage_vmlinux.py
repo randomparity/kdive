@@ -80,6 +80,7 @@ def test_writeback_failure_preserves_previous_file(tmp_path: Path, monkeypatch, 
 
 @pytest.mark.parametrize("phase", ["before-fetch", "during-fetch", "after-fsync"])
 def test_expiry_preserves_prior_install_and_bounds_curl(tmp_path: Path, monkeypatch, capsys, phase):
+    monkeypatch.setattr("os.statvfs", lambda _: SimpleNamespace(f_bavail=HEADROOM + 3, f_frsize=1))
     main = runpy.run_path(str(STAGER))["main"]
     clock = [100.0]
     monkeypatch.setitem(main.__globals__, "monotonic", lambda: clock[0])
