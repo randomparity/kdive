@@ -104,7 +104,7 @@ class _CountingProbe:
 
 
 @pytest.fixture
-def docker_unlatched(monkeypatch: pytest.MonkeyPatch) -> None:
+def docker_unlatched(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Clear the session Docker verdict for one test and put the real one back after.
 
     ``monkeypatch`` restores whatever the module held, not ``None``: a fabricated verdict
@@ -112,6 +112,7 @@ def docker_unlatched(monkeypatch: pytest.MonkeyPatch) -> None:
     unset latch would make the next one re-probe under load, which is the behaviour
     ADR-0580 removes.
     """
+    monkeypatch.setattr(xdist_backend, "_RUNNER_WITNESS_ROOT", tmp_path)
     monkeypatch.setattr(xdist_backend, "_docker_verdict", None)
 
 
@@ -503,6 +504,36 @@ def test_the_liveness_lock_is_already_held_when_start_runs(tmp_path: Path) -> No
     assert observed == [False], "start() ran before its container's liveness lock was held"
 
 
+def test_worker_cannot_rejoin_a_generation_selected_for_removal(tmp_path: Path) -> None:
+    state_path = tmp_path / "kdive-pg.json"
+
+    def failed_stop(_cid: str) -> None:
+        raise RuntimeError("stranded")
+
+    with (
+        pytest.warns(UserWarning, match="stranded"),
+        xdist_backend.shared_container(
+            tmp_path, "pg", start=_FakeContainer.start, stop=failed_stop
+        ),
+    ):
+        abandoned_state = state_path.read_bytes()
+        labels = _FakeContainer.labels[-1]
+    # Reconstruct the private state that remains when the only holder is killed.
+    state_path.write_bytes(abandoned_state)
+
+    class SelectedBackend(_FakeDockerContainer):
+        def remove(self, **kwargs: Any) -> None:
+            # Another worker enters after the peer selected this generation for removal.
+            with pytest.raises(ValueError, match="abandoned"), _acquire(tmp_path):
+                pytest.fail("worker received the abandoned URL")
+            super().remove(**kwargs)
+
+    peer = _FakeDockerClient(SelectedBackend("old", labels))
+    assert xdist_backend.sweep_stale_backend_containers(peer) == ["old"]
+    with pytest.raises(ValueError, match="abandoned"), _acquire(tmp_path):
+        pytest.fail("worker received the removed URL")
+
+
 def test_successful_stop_removes_its_witness(tmp_path: Path) -> None:
     with _acquire(tmp_path):
         labels = _FakeContainer.labels[-1]
@@ -590,6 +621,33 @@ def test_a_legacy_path_alone_does_not_establish_ownership(tmp_path: Path) -> Non
     old_path = tmp_path / "kdive-pg.alive"
     old_path.touch()
     labels = {"kdive.test-backend": "pg", "kdive.test-backend-liveness": str(old_path)}
+    assert not xdist_backend.is_stale_backend_container(labels)
+
+
+def test_sweep_preserves_a_backend_during_holder_enrollment(tmp_path: Path) -> None:
+    labels = _labels(tmp_path)
+    with xdist_backend._witness_directory(tmp_path):
+        assert not xdist_backend.is_stale_backend_container(labels)
+    assert xdist_backend.is_stale_backend_container(labels)
+
+
+@pytest.mark.parametrize("invalid", ["relative", "nul", "uuid", "name", "extra-byte", "symlink"])
+def test_sweep_preserves_unverified_owner_evidence(tmp_path: Path, invalid: str) -> None:
+    labels = _labels(tmp_path)
+    path = Path(labels[xdist_backend.LIVENESS_LABEL])
+    if invalid == "relative":
+        labels[xdist_backend.LIVENESS_LABEL] = path.name
+    elif invalid == "nul":
+        labels[xdist_backend.LIVENESS_LABEL] += "\x00"
+    elif invalid == "uuid":
+        labels[xdist_backend.OWNER_LABEL] = "invalid"
+    elif invalid == "name":
+        labels[xdist_backend.LIVENESS_LABEL] = str(path.rename(tmp_path / "different"))
+    elif invalid == "extra-byte":
+        with path.open("ab") as witness:
+            witness.write(b"!")
+    else:
+        path.symlink_to(path.rename(tmp_path / "target"))
     assert not xdist_backend.is_stale_backend_container(labels)
 
 

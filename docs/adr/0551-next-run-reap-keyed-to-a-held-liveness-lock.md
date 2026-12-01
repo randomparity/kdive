@@ -212,6 +212,10 @@ The sweeper needs an exclusive lock and matching UUID on the same opened file. M
 inaccessible and mismatched evidence preserves the backend. New containers omit the
 historical liveness key, and historical path-only containers require operator cleanup.
 
+A later worker can join an existing generation only while another worker still holds it.
+Enrollment and stale probes serialize on the witness directory while checking the flock.
+The Docker removal can then finish without a worker reviving the abandoned generation.
+
 The standard Linux runner shares a tester-owned witness volume. Native pytest uses
 its per-run directory. A later run can reclaim a stranded backend while its witness
 remains reachable. The sweep removes the container and anonymous volume. A crash can

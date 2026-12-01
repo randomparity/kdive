@@ -15,6 +15,7 @@ def _isolate_root(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
     """Point per_run_root at a private dir so these direct _acquire_pg_server calls do
     not read or perturb the real session container's shared coordination state."""
     monkeypatch.setattr(db_conftest.xdist_backend, "per_run_root", lambda _factory: root)
+    monkeypatch.setattr(xdist_backend, "_RUNNER_WITNESS_ROOT", root)
 
 
 def test_server_url_without_db_strips_path() -> None:
@@ -160,7 +161,7 @@ def test_stop_postgres_leaves_no_dangling_volume_behind(tmp_path: Path) -> None:
     import docker
 
     client = docker.from_env()
-    with xdist_backend._hold_witness(tmp_path, "pg") as labels:
+    with xdist_backend._hold_witness(xdist_backend.backend_witness_root(tmp_path), "pg") as labels:
         _server_url, container_id = db_conftest._start_postgres(labels)
         volumes: set[str] = set()
         try:
@@ -174,6 +175,7 @@ def test_stop_postgres_leaves_no_dangling_volume_behind(tmp_path: Path) -> None:
             assert labels.items() <= container.labels.items()
         finally:
             db_conftest._stop_postgres(container_id)
+            Path(labels[xdist_backend.LIVENESS_LABEL]).unlink()
 
     assert volumes, "the postgres container is expected to create an anonymous volume"
     surviving = volumes & {v.id for v in client.volumes.list()}

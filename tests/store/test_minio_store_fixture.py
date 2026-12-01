@@ -13,6 +13,7 @@ def _isolate_root(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
     """Point per_run_root at a private dir so these direct _acquire_seaweedfs_endpoint
     calls do not read or perturb the real session container's coordination state."""
     monkeypatch.setattr(store_conftest.xdist_backend, "per_run_root", lambda _factory: root)
+    monkeypatch.setattr(xdist_backend, "_RUNNER_WITNESS_ROOT", root)
 
 
 def test_override_env_selects_endpoint_and_creds(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -148,7 +149,9 @@ def test_start_seaweedfs_stamps_the_reaper_labels_on_the_real_container(tmp_path
     client = docker.from_env()
     # Held for the container's whole life: this host runs concurrent suites, and a free
     # lock is the signal that tells another run's sweep to reap it mid-test.
-    with xdist_backend._hold_witness(tmp_path, "seaweedfs") as labels:
+    with xdist_backend._hold_witness(
+        xdist_backend.backend_witness_root(tmp_path), "seaweedfs"
+    ) as labels:
         _endpoint, container_id = store_conftest._start_seaweedfs(labels)
         try:
             container = client.containers.get(container_id)
@@ -156,3 +159,4 @@ def test_start_seaweedfs_stamps_the_reaper_labels_on_the_real_container(tmp_path
             assert labels.items() <= container.labels.items()
         finally:
             store_conftest._stop_seaweedfs(container_id)
+            Path(labels[xdist_backend.LIVENESS_LABEL]).unlink()

@@ -141,6 +141,34 @@ def skip_without_docker() -> None:
         pytest.skip("Docker unavailable")
 
 
+def backend_witness_root(private_root: Path) -> Path:
+    """Choose the runner's witness volume when available, otherwise the private run root."""
+    return _RUNNER_WITNESS_ROOT if _RUNNER_WITNESS_ROOT.is_dir() else private_root
+
+
+@contextmanager
+def _witness_directory(root: Path, *, nonblocking: bool = False) -> Generator[int]:
+    """Serialize enrollment with stale probes. No Docker call runs under this lock."""
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | (fcntl.LOCK_NB if nonblocking else 0))
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _join_witness(fd: int, path: Path) -> None:
+    # The directory lock excludes a sweeper's transient exclusive lock. A conflicting
+    # lock here therefore proves another worker holds this generation. Enroll before
+    # releasing the directory, so no sweep can observe a gap during the handoff.
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        fcntl.flock(fd, fcntl.LOCK_SH)
+        return
+    raise ValueError(f"abandoned backend witness at {path}; use a fresh run")
+
+
 @contextmanager
 def _hold_witness(
     root: Path, name: str, *, existing: str | None = None
@@ -157,13 +185,16 @@ def _hold_witness(
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise ValueError(f"{name} witness is not a regular file at {path}; use a fresh run")
-        fcntl.flock(fd, fcntl.LOCK_SH)
         token = identity.encode("ascii")
         if existing is None:
+            fcntl.flock(fd, fcntl.LOCK_SH)
             if os.write(fd, token) != len(token):
                 raise OSError(f"short write initializing {name} witness at {path}; use a fresh run")
-        elif os.read(fd, len(token) + 1) != token:
-            raise ValueError(f"{name} witness mismatch at {path}; use a fresh run")
+        else:
+            if os.read(fd, len(token) + 1) != token:
+                raise ValueError(f"{name} witness mismatch at {path}; use a fresh run")
+            with _witness_directory(root):
+                _join_witness(fd, path)
         yield {BACKEND_LABEL: name, LIVENESS_LABEL: str(path), OWNER_LABEL: identity}
     finally:
         os.close(fd)
@@ -175,19 +206,21 @@ def is_stale_backend_container(labels: Mapping[str, str]) -> bool:
     owner = labels.get(OWNER_LABEL, "")
     if not _OWNER_ID.fullmatch(owner) or not os.path.isabs(recorded) or "\x00" in recorded:
         return False
-    try:
-        fd = os.open(recorded, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
-    except OSError:
+    path = Path(recorded)
+    if path.name != f"{owner}.alive":
         return False
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return False
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return os.read(fd, len(owner) + 1) == owner.encode("ascii")
+        with _witness_directory(path.parent, nonblocking=True) as directory:
+            fd = os.open(path.name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=directory)
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    return False
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return os.read(fd, len(owner) + 1) == owner.encode("ascii")
+            finally:
+                os.close(fd)
     except OSError:
         return False
-    finally:
-        os.close(fd)
 
 
 @contextmanager
@@ -326,7 +359,7 @@ def shared_container_or_skip(
     The verdict is the session's, not a fresh ping (ADR-0580), so an outage that begins
     after Docker has already answered reddens the run instead of quietly shrinking it.
     """
-    witness_root = _RUNNER_WITNESS_ROOT if _RUNNER_WITNESS_ROOT.is_dir() else root
+    witness_root = backend_witness_root(root)
     manager = shared_container(root, name, start=start, stop=stop, witness_root=witness_root)
     try:
         server_url = manager.__enter__()  # runs the whole flock+read+start+write body
