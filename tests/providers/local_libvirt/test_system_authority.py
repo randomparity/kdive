@@ -6,10 +6,13 @@ import asyncio
 import errno
 import hashlib
 import os
+import sys
 import threading
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 from uuid import UUID, uuid4
 
 import pytest
@@ -137,7 +140,16 @@ def test_private_intent_is_fsynced_private_and_replay_is_exact(tmp_path: Path) -
         provider._store_intent(changed)
 
 
-def test_authority_tcg_defined_domain_matches_retained_intent_identity(tmp_path: Path) -> None:
+def test_authority_tcg_defined_domain_matches_retained_intent_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root_mount = "btrfsvol:/dev/sda1/root"
+    guest = Mock()
+    guest.inspect_os.return_value = ["/dev/sda1"]
+    guest.inspect_get_mountpoints.return_value = {"/": root_mount, "/boot": "/dev/sda2"}
+    guest.glob_expand.return_value = ["/boot/vmlinuz-1", "/boot/initramfs-1.img"]
+    guest.download.side_effect = lambda source, destination: Path(destination).write_text(source)
+    monkeypatch.setitem(sys.modules, "guestfs", SimpleNamespace(GuestFS=lambda **_: guest))
     intent = _intent(tmp_path)
     request, context, snapshot = _provision_inputs(intent, generation=1)
     profile_values = snapshot.profile.model_dump(by_alias=True, exclude_none=True)
@@ -179,7 +191,7 @@ def test_authority_tcg_defined_domain_matches_retained_intent_identity(tmp_path:
             overlay_path_for=lambda _id: intent.overlay,
             baseline_dir_for=lambda _id: intent.baseline,
             overlay_exists=lambda _overlay: True,
-            baseline_exists=lambda _baseline: True,
+            baseline_exists=os.path.exists,
             prepare_console_log=lambda _path: None,
             overlay_virtual_size=lambda _overlay: 1 << 60,
         ),
@@ -204,6 +216,14 @@ def test_authority_tcg_defined_domain_matches_retained_intent_identity(tmp_path:
     )
     try:
         asyncio.run(provider.execute_system_provision(request, context, snapshot))
+        domain = _safe_fromstring(conn.defined_xml[0])
+        assert domain.findtext("os/cmdline") == (
+            "root=UUID=abcd-1234 rootfstype=btrfs rootflags=subvol=root "
+            "console=hvc0 rw crashkernel=512M fadump=on"
+        )
+        assert (Path(intent.baseline) / "kernel").read_text() == "/boot/vmlinuz-1"
+        assert (Path(intent.baseline) / "initrd").read_text() == "/boot/initramfs-1.img"
+        guest.mount_ro.assert_any_call(root_mount, "/")
         intent_with_xml = provider._load_intent(intent.system_id)
         assert intent_with_xml is not None
         older_root = root_spec.model_copy(
@@ -218,14 +238,10 @@ def test_authority_tcg_defined_domain_matches_retained_intent_identity(tmp_path:
     finally:
         provider.close()
 
+    guest.inspect_os.assert_called_once_with()
     assert len(conn.defined_xml) == 1
     assert intent_with_xml.xml_digest == owned_system_semantic_identity(
         conn.defined_xml[0], intent.system_id, intent.overlay
-    )
-    domain = _safe_fromstring(conn.defined_xml[0])
-    assert domain.findtext("os/cmdline") == (
-        "root=UUID=abcd-1234 rootfstype=btrfs rootflags=subvol=root "
-        "console=hvc0 rw crashkernel=512M fadump=on"
     )
     disk = domain.find("devices/disk")
     assert disk is not None
