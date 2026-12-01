@@ -18,6 +18,18 @@ BEGIN
 END
 $$;
 
+-- Retained receipts and takeover records have only scalar fields. Encode values separately
+-- so whitespace and escaping inside bindings survive; sort the ASCII field names.
+CREATE FUNCTION public.authority_system_canonical_scalar_object(p_object jsonb)
+RETURNS text LANGUAGE sql IMMUTABLE STRICT SET search_path = '' AS $$
+    SELECT '{' || string_agg(to_jsonb(key)::text || ':' || value::text,','
+                              ORDER BY key COLLATE "C") || '}'
+    FROM jsonb_each(p_object)
+$$;
+REVOKE ALL ON FUNCTION public.authority_system_canonical_scalar_object(jsonb)
+FROM PUBLIC, kdive_server, kdive_worker, kdive_reconciler, kdive_lifecycle_witness,
+     kdive_provider_authority;
+
 -- Does the existing ownership head authenticate exactly the three non-mutating takeover
 -- records of the preallocated successor following this immutable provision receipt?
 CREATE FUNCTION public.authority_system_quarantine_takeover_matches(
@@ -26,7 +38,8 @@ CREATE FUNCTION public.authority_system_quarantine_takeover_matches(
 DECLARE
     v_candidate public.authority_system_attempts%ROWTYPE;
     v_binding jsonb;
-    v_proof jsonb;
+    v_expected_proof jsonb;
+    v_observation_digest text;
     v_record jsonb;
     v_canonical text;
     v_phase text;
@@ -53,13 +66,15 @@ BEGIN
         'resource_name',p_owner.resource_name, 'authority_instance',p_owner.authority_instance,
         'profile_identity',p_owner.profile_identity, 'root_identity',p_owner.root_identity,
         'bootstrap_identity',p_owner.bootstrap_identity, 'operation','provision');
-    v_proof := convert_from(p_attempt.receipt_bytes,'UTF8')::jsonb;
-    IF v_proof-'observation_digest' IS DISTINCT FROM v_binding || jsonb_build_object(
+    v_observation_digest := convert_from(p_attempt.receipt_bytes,'UTF8')::jsonb->>'observation_digest';
+    v_expected_proof := v_binding || jsonb_build_object(
         'schema','authority-system-proof-v1','disposition','retained-quarantine',
         'authority_id',p_attempt.id,'attempt_id',p_attempt.request_attempt_id,
         'generation',p_attempt.generation,'operation_digest',p_attempt.operation_digest,
-        'operation_identity',p_attempt.operation_identity)
-       OR (v_proof->>'observation_digest' ~ '^sha256:[0-9a-f]{64}$') IS NOT TRUE
+        'operation_identity',p_attempt.operation_identity,'observation_digest',v_observation_digest);
+    IF (v_observation_digest ~ '^sha256:[0-9a-f]{64}$') IS NOT TRUE
+       OR p_attempt.receipt_bytes IS DISTINCT FROM
+          convert_to(public.authority_system_canonical_scalar_object(v_expected_proof),'UTF8')
        OR p_attempt.receipt_digest IS DISTINCT FROM 'sha256:' || encode(sha256(
            convert_to('kdive-authority-system-proof-v1','UTF8') || decode('00','hex') ||
            p_attempt.receipt_bytes),'hex') THEN
@@ -77,11 +92,7 @@ BEGIN
         v_sequence := v_sequence+1;
         v_record := v_binding || jsonb_build_object(
             'phase',v_phase,'sequence',v_sequence,'previous_digest',v_digest);
-        -- These records have only scalar values. Encode each separately to preserve whitespace
-        -- and escapes inside bindings; sort the ASCII field names like the authority encoder.
-        SELECT '{' || string_agg(to_jsonb(key)::text || ':' || value::text,','
-                                  ORDER BY key COLLATE "C") || '}'
-        INTO v_canonical FROM jsonb_each(v_record);
+        v_canonical := public.authority_system_canonical_scalar_object(v_record);
         v_digest := 'sha256:' || encode(sha256(convert_to('kdive-authority-system-journal-v1',
             'UTF8') || decode('00','hex') || convert_to(v_canonical,'UTF8')),'hex');
     END LOOP;

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any
 from uuid import uuid4
@@ -17,7 +18,6 @@ from kdive.providers.system_authority.protocol import (
     AuthoritySystemTakeoverRequestV1,
     canonical_system_authority_bytes,
     make_authority_system_record,
-    system_authority_digest,
 )
 from kdive.providers.system_authority.protocol import (
     AuthoritySystemJournalPhase as Phase,
@@ -38,8 +38,44 @@ _REPAIR = "SELECT repair_terminal_authority_system_attempts(20)"
 _RESOLVE = "SELECT authority_id FROM resolve_allocating_authority_system_attempt(%s,%s,%s)"
 
 
+def _allocate_successor(
+    admin: psycopg.Connection,
+    roles: _RoleDsns,
+    case: dict[str, Any],
+    predecessor: AuthoritySystemTakeoverRequestV1,
+    attempt: int,
+) -> AuthoritySystemTakeoverRequestV1:
+    admin.execute(
+        "UPDATE jobs SET lease_expires_at=now()-interval '1 minute' WHERE id=%s", (case["job_id"],)
+    )
+    admin.commit()
+    with psycopg.connect(roles("kdive_worker"), autocommit=True) as worker:
+        claim = worker.execute(
+            "SELECT id, attempt FROM claim_worker_job(%s,%s,interval '5 minutes',ARRAY['default'])",
+            (case["worker"], case["credential"]),
+        ).fetchone()
+        assert claim == (case["job_id"], attempt)
+        request_id = uuid4()
+        allocated = worker.execute(
+            "SELECT * FROM allocate_authority_system_attempt(%s,%s,%s,%s)",
+            (case["credential"], case["job_id"], attempt, request_id),
+        ).fetchone()
+    assert allocated is not None and allocated[:1] == ("allocated",)
+    return AuthoritySystemTakeoverRequestV1.model_validate_json(
+        json.dumps(
+            {
+                **predecessor.model_dump(mode="json", by_alias=True),
+                "authority_id": str(allocated[1]),
+                "generation": allocated[2],
+                "operation_digest": allocated[3],
+                "attempt_id": str(request_id),
+            }
+        )
+    )
+
+
 def _late_receipt(
-    admin: psycopg.Connection, roles: _RoleDsns, *, wrong_receipt: bool = False
+    admin: psycopg.Connection, roles: _RoleDsns, *, mismatch: str = ""
 ) -> tuple[dict[str, Any], AuthoritySystemTakeoverRequestV1, tuple[int, str]]:
     case: dict[str, Any] = _seed_direct_authority_case(
         admin, operation="provision", ownership_state="provisioning"
@@ -52,44 +88,26 @@ def _late_receipt(
     )
     admin.commit()
     predecessor, head = _take_over(roles, case, case["job_id"], 1, marker, (0, GENESIS_DIGEST))
-    admin.execute(
-        "UPDATE jobs SET lease_expires_at=now()-interval '1 minute' WHERE id=%s", (case["job_id"],)
-    )
-    admin.commit()
-    with psycopg.connect(roles("kdive_worker"), autocommit=True) as worker:
-        claim = worker.execute(
-            "SELECT id, attempt FROM claim_worker_job(%s,%s,interval '5 minutes',ARRAY['default'])",
-            (case["worker"], case["credential"]),
-        ).fetchone()
-        assert claim == (case["job_id"], 2)
-        request_id = uuid4()
-        allocated = worker.execute(
-            "SELECT * FROM allocate_authority_system_attempt(%s,%s,2,%s)",
-            (case["credential"], case["job_id"], request_id),
-        ).fetchone()
-    assert allocated is not None and allocated[:1] == ("allocated",)
-    successor = AuthoritySystemTakeoverRequestV1.model_validate_json(
-        json.dumps(
-            {
-                **predecessor.model_dump(mode="json", by_alias=True),
-                "authority_id": str(allocated[1]),
-                "generation": allocated[2],
-                "operation_digest": allocated[3],
-                "attempt_id": str(request_id),
-            }
-        )
-    )
+    successor = _allocate_successor(admin, roles, case, predecessor, 2)
+    if mismatch == "skipped-generation":
+        successor = _allocate_successor(admin, roles, case, predecessor, 3)
     proof = AuthoritySystemRetainedQuarantineV1.model_validate(
         {
             **predecessor.model_dump(by_alias=True, exclude={"schema_"}),
-            "operation_identity": "unrelated" if wrong_receipt else predecessor.operation_identity,
+            "operation_identity": "unrelated"
+            if mismatch == "receipt-binding"
+            else predecessor.operation_identity,
             "disposition": "retained-quarantine",
             "observation_digest": "sha256:" + "a" * 64,
         }
     )
-    obs = AuthoritySystemObservationV1(
-        category="partial", composite_state=system_authority_digest(proof)
-    )
+    receipt = canonical_system_authority_bytes(proof)
+    if mismatch == "noncanonical-receipt":
+        receipt += b" "
+    elif mismatch == "fractional-generation":
+        receipt = receipt.replace(b'"generation":1,', b'"generation":1.0,')
+    digest = hashlib.sha256(b"kdive-authority-system-proof-v1\x00" + receipt).hexdigest()
+    obs = AuthoritySystemObservationV1(category="partial", composite_state="sha256:" + digest)
     with psycopg.connect(roles("kdive_provider_authority"), autocommit=True) as authority:
         for phase in (Phase.ADMITTED, Phase.MUTATION_STARTED, Phase.PROVIDER_RETURNED):
             head = _advance(authority, case["worker"], predecessor, head, phase)
@@ -103,7 +121,7 @@ def _late_receipt(
             head,
             Phase.TERMINAL,
             observation=obs,
-            receipt=canonical_system_authority_bytes(proof),
+            receipt=receipt,
             outcome="retained-quarantine",
         )
     assert head[0] == 7
@@ -204,15 +222,23 @@ def test_upgrade_refuses_partial_confirmed_takeover(
     assert _evidence(pg_conn, case["system_id"]) == evidence
 
 
-@pytest.mark.parametrize("mismatch", ["alternate-suffix", "receipt-binding", "no-teardown"])
+@pytest.mark.parametrize(
+    "mismatch",
+    [
+        "alternate-suffix",
+        "receipt-binding",
+        "no-teardown",
+        "skipped-generation",
+        "noncanonical-receipt",
+        "fractional-generation",
+    ],
+)
 def test_repair_refuses_unrelated_evidence(
     pg_conn: psycopg.Connection, authority_role_logins: dict[str, str], mismatch: str
 ) -> None:
     _apply_through(pg_conn, "0206")
     roles = _RoleDsns(dict(pg_conn.info.get_parameters()), authority_role_logins)
-    case, candidate, head = _late_receipt(
-        pg_conn, roles, wrong_receipt=mismatch == "receipt-binding"
-    )
+    case, candidate, head = _late_receipt(pg_conn, roles, mismatch=mismatch)
     middle = (
         Phase.WATERMARK_INSTALLED if mismatch == "alternate-suffix" else Phase.TAKEOVER_SUPERSEDED
     )
@@ -229,18 +255,29 @@ def test_repair_refuses_unrelated_evidence(
     with psycopg.connect(roles("kdive_reconciler")) as reconciler:
         assert reconciler.execute(_REPAIR).fetchone() == (0,)
     assert _evidence(pg_conn, case["system_id"]) == evidence
-    assert pg_conn.execute(
+    states = pg_conn.execute(
         "SELECT state,consumed_at FROM authority_system_attempts WHERE system_id=%s "
         "ORDER BY generation",
         (case["system_id"],),
-    ).fetchall() == [("terminal", None), ("allocating", None)]
+    ).fetchall()
+    obsolete = [("superseded", None)] if mismatch == "skipped-generation" else []
+    assert states == [("terminal", None), *obsolete, ("allocating", None)]
 
 
-def test_runtime_roles_cannot_execute_private_proof_predicate(migrated_url: str) -> None:
+@pytest.mark.parametrize(
+    "function",
+    [
+        "authority_system_canonical_scalar_object(jsonb)",
+        "authority_system_quarantine_takeover_matches(authority_system_ownership,authority_system_attempts)",
+    ],
+)
+def test_runtime_roles_cannot_execute_private_proof_functions(
+    migrated_url: str, function: str
+) -> None:
     with psycopg.connect(migrated_url) as admin:
         executable = admin.execute(
-            "SELECT rolname FROM pg_roles WHERE rolname LIKE 'kdive_%' AND "
-            "has_function_privilege(oid,'authority_system_quarantine_takeover_matches("
-            "authority_system_ownership,authority_system_attempts)','EXECUTE')"
+            "SELECT rolname FROM pg_roles WHERE starts_with(rolname,'kdive_') AND "
+            "has_function_privilege(oid,%s,'EXECUTE')",
+            (function,),
         ).fetchall()
     assert executable == []
