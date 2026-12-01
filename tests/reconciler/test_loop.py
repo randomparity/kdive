@@ -611,6 +611,7 @@ def test_terminal_authority_system_retry_marker_preserves_cancellation() -> None
 @pytest.mark.parametrize(
     ("run_state", "kind", "expected_state"),
     [
+        (RunState.CREATED, JobKind.BOOT, "failed"),
         (RunState.RUNNING, JobKind.INSTALL, "failed"),
         (RunState.SUCCEEDED, JobKind.INSTALL, "failed"),
         (RunState.SUCCEEDED, JobKind.BOOT, "succeeded"),
