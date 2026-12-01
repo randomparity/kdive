@@ -9,13 +9,14 @@ from uuid import UUID
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
+from pydantic import ValidationError
 
 from kdive.db.locks import LockScope, advisory_xact_lock
 from kdive.db.repositories import RUNS
 from kdive.domain.capacity.state import JobState
 from kdive.domain.errors import ErrorCategory
 from kdive.domain.operations.jobs import JobKind, run_failure_eligible_states
-from kdive.jobs.payloads import PayloadValidationError, run_id_from_payload
+from kdive.jobs.payloads import PayloadValidationError, TeardownPayload, run_id_from_payload
 from kdive.services.systems.reclaim import (
     RetiredKeyBatchDeleter,
     reclaim_system_core_after_provider_teardown,
@@ -180,6 +181,24 @@ async def repair_terminal_authority_system_attempts(
     return repaired + await _discharge_exhausted_authority_system_provisions(conn)
 
 
+def _lease_expiry_evidence(kind: str, payload: object, dedup_key: str) -> dict[str, str]:
+    """Only an ordinary same-System teardown can earn the ADR-0872 replay allowance."""
+    if kind != JobKind.TEARDOWN.value:
+        return {}
+    try:
+        teardown = TeardownPayload.model_validate(payload)
+    except ValidationError:
+        return {}
+    if dedup_key != f"{UUID(teardown.system_id)}:teardown":
+        return {}
+    reason = (
+        "teardown_automatic_replay_exhausted"
+        if teardown.automatic_teardown_replay_v1 is not None
+        else "teardown_automatic_replay_available"
+    )
+    return {"teardown_recovery_reason": reason}
+
+
 async def repair_abandoned_jobs(conn: AsyncConnection) -> int:
     """Dead-letter zombie jobs the worker can never reclaim, compensating their Run.
 
@@ -193,7 +212,7 @@ async def repair_abandoned_jobs(conn: AsyncConnection) -> int:
     """
     async with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
-            "SELECT id, attempt, worker_id, created_at, kind, payload FROM jobs "
+            "SELECT id, attempt, worker_id, created_at, kind, payload, dedup_key FROM jobs "
             "WHERE state = %s AND lease_expires_at < now() "
             "  AND attempt >= max_attempts "
             "  AND NOT (payload ? %s) "
@@ -218,15 +237,21 @@ async def repair_abandoned_jobs(conn: AsyncConnection) -> int:
             advisory_xact_lock(conn, LockScope.RUN, run_id) if run_id is not None else nullcontext()
         )
         async with conn.transaction(), run_lock, conn.cursor(row_factory=dict_row) as cur:
+            evidence = _lease_expiry_evidence(
+                candidate["kind"], candidate["payload"], candidate["dedup_key"]
+            )
             await cur.execute(
-                "UPDATE jobs SET state = %s, error_category = %s "
+                "UPDATE jobs SET state = %s, error_category = %s, "
+                "failure_context = failure_context || %s "
                 "WHERE id = %s AND state = %s AND attempt = %s AND created_at = %s "
                 "  AND worker_id IS NOT DISTINCT FROM %s AND kind = %s AND payload = %s "
-                "  AND lease_expires_at < clock_timestamp() AND attempt >= max_attempts "
+                "  AND dedup_key = %s AND lease_expires_at < clock_timestamp() "
+                "  AND attempt >= max_attempts "
                 "  AND NOT (payload ? %s) AND NOT (payload ? %s) RETURNING id, kind",
                 (
                     _FAILED_JOB_STATE_VALUE,
                     _LEASE_EXPIRED_CATEGORY_VALUE,
+                    Jsonb(evidence),
                     job_id,
                     _RUNNING_JOB_STATE_VALUE,
                     candidate["attempt"],
@@ -234,6 +259,7 @@ async def repair_abandoned_jobs(conn: AsyncConnection) -> int:
                     candidate["worker_id"],
                     candidate["kind"],
                     Jsonb(candidate["payload"]),
+                    candidate["dedup_key"],
                     _EXTERNAL_BOOT_AUTHORITY_MARKER,
                     _AUTHORITY_SYSTEM_MARKER,
                 ),

@@ -17,6 +17,7 @@ from psycopg_pool import AsyncConnectionPool
 from pydantic import SecretStr
 
 from kdive.db.locks import LockScope, advisory_xact_lock
+from kdive.db.repositories import JOBS
 from kdive.domain.capacity.state import JobState, SystemState
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import DEFAULT_JOB_DISPATCH_LANE, Job, JobKind
@@ -28,6 +29,7 @@ from kdive.jobs.worker import Worker
 from kdive.mcp.responses import ToolResponse
 from kdive.mcp.tools.lifecycle.systems.admin import teardown_system
 from kdive.reconciler import loop
+from kdive.reconciler.repairs.jobs import repair_abandoned_jobs
 from kdive.reconciler.repairs.systems import (
     TeardownWarningHistory,
     repair_stalled_tearing_down_systems,
@@ -39,7 +41,7 @@ from tests.mcp.systems_support import FakeProvisioning, ctx, provider_resolver
 from tests.reconcile_helpers import make_reconcile_config
 from tests.reconciler.conftest import FakeReaper, connect, seed_system
 from tests.support.object_store import INERT_OBJECT_STORE
-from tests.support.worker_fence import register_worker
+from tests.support.worker_fence import dequeue_as_current_worker, register_worker
 
 _MARKER = "automatic_teardown_replay_v1"
 _REASON = "teardown_recovery_reason"
@@ -351,6 +353,7 @@ def test_cancelled_queue_write_retains_the_unused_allowance(migrated_url: str) -
     "variant",
     [
         "legacy",
+        "legacy-lease-expired",
         "terminal-evidence",
         "consumed",
         "permanent-category",
@@ -370,7 +373,13 @@ def test_unproven_or_owned_work_is_unchanged(migrated_url: str, variant: str) ->
         async with scenario(migrated_url) as case:
             failed = await case.fail_current()
             async with case.pool.connection() as conn:
-                if variant in {"legacy", "terminal-evidence"}:
+                if variant == "legacy-lease-expired":
+                    await conn.execute(
+                        "UPDATE jobs SET failure_context='{}', error_category='lease_expired' "
+                        "WHERE id=%s",
+                        (failed.id,),
+                    )
+                elif variant in {"legacy", "terminal-evidence"}:
                     context = {} if variant == "legacy" else {_REASON: _TERMINAL}
                     await conn.execute(
                         "UPDATE jobs SET failure_context=%s WHERE id=%s",
@@ -516,5 +525,90 @@ def test_worker_retries_retain_consumption_but_clear_intermediate_failure_contex
                 assert queued.failure_context == {} and queued.payload[_MARKER] == "consumed"
             assert (await case.fail_current()).failure_context[_REASON] == _EXHAUSTED
             assert await case.repair() == 0
+
+    asyncio.run(run())
+
+
+async def _expire_claim(conn: psycopg.AsyncConnection, job_id: UUID, attempt: int) -> None:
+    claimed = await dequeue_as_current_worker(conn, "expired-teardown-worker")
+    assert claimed is not None and (claimed.id, claimed.attempt) == (job_id, attempt)
+    await conn.execute(
+        "UPDATE jobs SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id=%s",
+        (job_id,),
+    )
+    await conn.commit()
+
+
+def test_expired_teardown_gets_one_replay_with_its_normal_claim_budget(migrated_url: str) -> None:
+    async def run() -> None:
+        async with (
+            scenario(migrated_url, max_attempts=3) as case,
+            await connect(migrated_url) as conn,
+        ):
+            initial = await case.current()
+            for reason in (_AVAILABLE, _EXHAUSTED):
+                for attempt in (1, 2, 3):
+                    await _expire_claim(conn, initial.id, attempt)
+                    assert await repair_abandoned_jobs(conn) == int(attempt == 3)
+                failed = await case.current()
+                assert failed.state is JobState.FAILED
+                assert failed.error_category is ErrorCategory.LEASE_EXPIRED
+                assert failed.failure_context[_REASON] == reason
+                assert await case.repair() == int(reason == _AVAILABLE)
+                if reason == _AVAILABLE:
+                    replay = await case.current()
+                    assert replay.payload[_MARKER] == "consumed"
+                    assert replay.attempt == 0 and replay.max_attempts == 3
+                    assert replay.authorizing == initial.authorizing
+            assert await case.repair() == 0
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("bad_field", ["payload", "dedup_key"])
+def test_invalid_expired_teardown_receives_no_replay_evidence(
+    migrated_url: str, bad_field: str
+) -> None:
+    async def run() -> None:
+        async with scenario(migrated_url) as case, await connect(migrated_url) as conn:
+            job = await case.current()
+            await _expire_claim(conn, job.id, 1)
+            if bad_field == "payload":
+                await conn.execute(
+                    "UPDATE jobs SET payload=payload || %s WHERE id=%s",
+                    (Jsonb({_MARKER: "invalid"}), job.id),
+                )
+            else:
+                await conn.execute(
+                    "UPDATE jobs SET dedup_key=%s WHERE id=%s", (f"{uuid4()}:teardown", job.id)
+                )
+            assert await repair_abandoned_jobs(conn) == 1
+            failed = await JOBS.get(conn, job.id)
+            assert failed is not None and failed.state is JobState.FAILED
+            assert _REASON not in failed.failure_context
+
+    asyncio.run(run())
+
+
+def test_reaper_rechecks_teardown_key_before_publishing_evidence(migrated_url: str) -> None:
+    async def run() -> None:
+        async with (
+            scenario(migrated_url) as case,
+            await connect(migrated_url) as holder,
+            await connect(migrated_url) as reaper,
+        ):
+            job = await case.current()
+            await _expire_claim(holder, job.id, 1)
+            async with asyncio.TaskGroup() as tasks, holder.transaction():
+                await holder.execute(
+                    "UPDATE jobs SET dedup_key=%s WHERE id=%s",
+                    (f"{uuid4()}:teardown", job.id),
+                )
+                task = tasks.create_task(repair_abandoned_jobs(reaper))
+                await _wait_for_locks(holder, [reaper.info.backend_pid])
+            assert task.result() == 0
+            still_running = await JOBS.get(holder, job.id)
+            assert still_running is not None and still_running.state is JobState.RUNNING
+            assert _REASON not in still_running.failure_context
 
     asyncio.run(run())
