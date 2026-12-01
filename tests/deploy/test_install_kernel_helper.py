@@ -232,3 +232,15 @@ def test_failed_crashkernel_removal_exits_deterministic(tmp_path: Path) -> None:
     rc, err = _install(tmp_path, "console=ttyS0 nokaslr", "gdbstub", STUB_FAIL_UPDATE="1")
     assert rc == 1
     assert "crashkernel" in err
+
+
+@requires_curl
+def test_installs_uploaded_vmlinux(tmp_path: Path, monkeypatch, debug_args) -> None:
+    helper = tmp_path / "kdive-install-kernel"
+    shutil.copyfile(HELPER, helper)
+    args = debug_args(helper)
+    monkeypatch.setattr(__name__ + ".HELPER", helper)
+    path, env = _stub_guest(tmp_path)
+    proc = _run(*_install_args(_bundle(tmp_path)), *args, path=path, env=env)
+    assert proc.returncode == 0, proc.stderr
+    assert (tmp_path / "debug" / _KVER / "vmlinux").read_bytes() == b"DWARF"

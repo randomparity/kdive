@@ -32,6 +32,7 @@ from typing import NamedTuple, Protocol
 
 from kdive.artifacts.storage import ArtifactWriteRequest, StoredArtifact
 from kdive.domain.catalog.artifacts import Sensitivity
+from kdive.domain.errors import CategorizedError
 from kdive.providers.shared.guest_agent import AgentExecResult, GuestDomain
 from kdive.security.secrets.redaction import Redactor
 from kdive.security.secrets.secret_registry import SecretRegistry
@@ -103,21 +104,21 @@ class InTargetArtifactChannel:
         self,
         domain: GuestDomain,
         *,
-        capability_url: str,
+        capability_urls: tuple[str, ...],
         argv: list[str],
         owner_kind: str,
         owner_id: str,
     ) -> ArtifactChannelResult:
-        """Register ``capability_url``, run ``argv`` in-guest, redact-and-persist, release.
+        """Register ``capability_urls``, run ``argv`` in-guest, redact-and-persist, release.
 
-        ``argv`` is the worker-composed constrained command carrying ``capability_url``;
+        ``argv`` is the worker-composed constrained command carrying the supplied URLs;
         its program is allowlisted by :class:`GuestAgentExec`. The URL is registered before
         the exec so the captured transcript is masked by exact value; the per-op scope is
         released only after the persist (and on every failure path).
 
         Args:
             domain: The libvirt domain handle the guest-agent command runs against.
-            capability_url: The freshly minted, as-yet-unused presigned URL.
+            capability_urls: The freshly minted presigned URLs carried by this command.
             argv: The constrained command (``argv[0]`` is an allowlisted program path).
             owner_kind: The artifact owner kind for the persisted transcript (e.g. ``systems``).
             owner_id: The artifact owner id.
@@ -132,11 +133,13 @@ class InTargetArtifactChannel:
                 store; the scope is released before the error escapes.
         """
         call_scope = (self._scope, object())
-        self._registry.register(capability_url, scope=call_scope)
+        for url in capability_urls:
+            self._registry.register(url, scope=call_scope)
         try:
+            redactor = Redactor(registry=self._registry)
             result = self._agent_exec.run(domain, argv)
             transcript = _build_transcript(argv, result)
-            redacted = Redactor(registry=self._registry).redact_text(transcript)
+            redacted = redactor.redact_text(transcript)
             artifact = self._store_factory().put_artifact(
                 ArtifactWriteRequest(
                     tenant=_TENANT,
@@ -151,5 +154,12 @@ class InTargetArtifactChannel:
             return ArtifactChannelResult(
                 result=result, artifact=artifact, transcript_snippet=redacted
             )
+        except CategorizedError as exc:
+            raise CategorizedError(
+                redactor.redact_text(str(exc)),
+                category=exc.category,
+                details=redactor.redact_mapping(exc.details),
+                terminal=exc.terminal,
+            ) from None
         finally:
             self._registry.release(call_scope)

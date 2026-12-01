@@ -626,3 +626,20 @@ def test_native_firstboot_refuses_unsafe_load_paths(firstboot, kind) -> None:
             dropin.symlink_to(root / "usr/lib/systemd/system")
     assert invoke().returncode != 0
     assert marker.exists()
+
+
+@pytest.mark.parametrize("helpers", [[], ["kdive-drgn"], ["kdive-install-kernel"]])
+def test_custom_image_stages_dwarf_code_with_kernel_installer(helpers: list[str]) -> None:
+    tasks = yaml.safe_load(BUILD_ONE.read_text())
+    task = next(
+        task for task in tasks if "Build the virt-customize helper arguments" in task["name"]
+    )
+    rendered = (
+        Environment(autoescape=False)
+        .from_string(task["loop"])
+        .render(guest_base_image_helpers=helpers)
+    )
+    stager = "kdive_stage_vmlinux.py"
+    expected = helpers + ([stager] if "kdive-install-kernel" in helpers else [])
+    assert yaml.safe_load(rendered) == expected
+    assert (BUILD_ONE.parents[4] / "remote-libvirt-guest-helpers" / stager).is_file()

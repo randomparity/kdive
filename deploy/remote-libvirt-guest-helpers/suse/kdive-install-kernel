@@ -91,11 +91,13 @@ configure_kdump() {
   systemctl enable kdump.service || die "cannot enable kdump.service"
 }
 
-do_install() {
-  local url="" cmdline="" method=""
+do_install() (
+  local url="" cmdline="" method="" debug_url="" debug_bytes=""
   while [ $# -gt 0 ]; do
     [ $# -ge 2 ] || die "missing value for $1"
     case "$1" in
+    --debuginfo-url) debug_url="$2" ;;
+    --debuginfo-bytes) debug_bytes="$2" ;;
     --url) url="$2" ;;
     --cmdline) cmdline="$2" ;;
     --method) method="$2" ;;
@@ -103,13 +105,16 @@ do_install() {
     esac
     shift 2
   done
+  if [ -n "$debug_url" ] || [ -n "$debug_bytes" ]; then
+    [ -n "$debug_url" ] && [ -n "$debug_bytes" ] || die "vmlinux requires both debuginfo arguments"
+  fi
   [ -n "$url" ] || die "install requires --url"
   [ -n "$cmdline" ] || die "install requires --cmdline"
   [[ "$cmdline" != *$'\n'* && "$cmdline" != *$'\r'* ]] || die "cmdline must be one line"
   command -v curl >/dev/null 2>&1 || die "curl is not installed in this guest image"
   local tmp rc=0 ver
   tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  trap 'rm -rf "$tmp"' EXIT
   curl -fsSL --retry 3 -o "$tmp/kernel.tar.gz" "$url" || rc=$?
   if [ "$rc" -ne 0 ]; then
     [ "$rc" -ne 126 ] && [ "$rc" -ne 127 ] || die "curl could not execute"
@@ -131,6 +136,9 @@ do_install() {
   depmod "$ver" || die "depmod failed"
   dracut --force "$BOOT_DIR/initrd.img-$ver" "$ver" || die "dracut failed"
   [ -s "$BOOT_DIR/initrd.img-$ver" ] || die "dracut produced no initramfs"
+  if [ -n "$debug_url" ]; then
+    python3 /usr/local/sbin/kdive_stage_vmlinux.py "$ver" "$debug_url" "$debug_bytes"
+  fi
   write_generator "$tmp/42_kdive" "$ver" "$cmdline"
   install -m 0755 "$tmp/42_kdive" "$GRUB_SCRIPT"
   grub2-mkconfig -o /boot/grub2/grub.cfg || die "grub2-mkconfig failed"
@@ -138,7 +146,7 @@ do_install() {
     configure_kdump "$tmp" "$ver"
   fi
   echo "installed kernel $ver into the kdive slot"
-}
+)
 
 do_boot() {
   grub2-reboot kdive || die "grub2-reboot could not select the kdive slot"
