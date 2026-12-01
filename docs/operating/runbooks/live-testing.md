@@ -1969,6 +1969,60 @@ rm -f "$override"
 If `8090` is taken, set `KDIVE_OIDC_PORT` to a free `ADDR:PORT` and use that port in the override
 and in `KDIVE_OIDC_ISSUER`.
 
+#### Ordinary teardown replay after a provider fault (#3775)
+
+On an x86_64 Linux Docker host, start a dedicated [Compose stack](../../../deploy/compose/README.md)
+from the candidate checkout. The cell seeds a ready System in a throwaway project and runs
+`systems.teardown` and `jobs.wait` over MCP. The production local-libvirt worker adapter connects
+to the libvirt test driver, so no guest or KVM is required. Start with a fresh fixture directory.
+The absent `node.xml` makes the worker's connection fail. The cell checks both attempt budgets,
+one automatic replay and the reconciler's System-specific exhaustion warning. It then creates
+`node.xml`, verifies the old request leaves the exhausted job in place and completes teardown
+with a new key. Setting `KDIVE_TEARDOWN_REPLAY_FIXTURE` opts in and makes setup errors fail the test.
+
+```bash
+export COMPOSE_PROJECT_NAME="kdive-teardown-replay-$$" KDIVE_IMAGE=kdive:teardown-replay
+export KDIVE_OIDC_PORT=127.0.0.1:18090 KDIVE_POSTGRES_PORT=127.0.0.1:15432
+export KDIVE_HTTP_PORT=127.0.0.1:18000 KDIVE_SEAWEEDFS_PORT=127.0.0.1:18333
+export KDIVE_OIDC_ISSUER=http://127.0.0.1:18090/default KDIVE_STACK_BASE_URL=http://127.0.0.1:18000/mcp
+export KDIVE_DATABASE_URL=postgresql://kdive:kdive@127.0.0.1:15432/kdive  # pragma: allowlist secret
+KDIVE_TEARDOWN_REPLAY_FIXTURE=$(mktemp -d)
+export KDIVE_TEARDOWN_REPLAY_FIXTURE
+chmod 755 "$KDIVE_TEARDOWN_REPLAY_FIXTURE"
+install -m 644 /dev/null "$KDIVE_TEARDOWN_REPLAY_FIXTURE/reconciler.log"
+override=$(mktemp --suffix=.yml)
+cat > "$override" <<'YAML'
+services:
+  server:
+    environment:
+      KDIVE_OIDC_ISSUER: ${KDIVE_OIDC_ISSUER}
+      KDIVE_LOCAL_LIBVIRT_ENABLED: "true"
+      KDIVE_LIBVIRT_URI: test:///default
+  worker:
+    environment:
+      KDIVE_LOCAL_LIBVIRT_ENABLED: "true"
+      KDIVE_LIBVIRT_URI: test:///replay-fixture/node.xml
+    volumes:
+      - "${KDIVE_TEARDOWN_REPLAY_FIXTURE}:/replay-fixture:ro,Z"
+  reconciler:
+    environment:
+      KDIVE_LOCAL_LIBVIRT_ENABLED: "true"
+      KDIVE_LIBVIRT_URI: test:///default
+YAML
+export COMPOSE_FILE="docker-compose.yml:$override"
+docker build --build-arg "KDIVE_COMMIT=$(git rev-parse HEAD)" -t "$KDIVE_IMAGE" .
+just compose-up
+docker compose logs --follow --no-color --no-log-prefix reconciler \
+  > "$KDIVE_TEARDOWN_REPLAY_FIXTURE/reconciler.log" 2>&1 &
+log_pid=$!
+uv run python -m pytest -m live_stack \
+  tests/integration/live_stack/test_ordinary_teardown_replay.py
+```
+
+After the run, stop the log stream with `kill "$log_pid"` and run `just compose-down` with the
+same Compose project and override to remove its test rows and volumes. Then remove the temporary
+override with `rm -f "$override"`. The fixture directory retains the reconciler log for inspection.
+
 #### Capture and introspection tool cells (#2814)
 
 `tests/integration/test_capture_tool_cells_live.py::test_capture_tool_cell` carries the 164
