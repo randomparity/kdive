@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -965,6 +966,76 @@ def test_dispatched_script_overflow_records_unknown_outcome(
             rows = await _audit_rows(pool, session_id)
         assert resp.data["reason"] == reason
         assert [row[-1] for row in rows] == transitions
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("cancel_during", ["provider", "audit"])
+def test_cancelled_script_finishes_dispatched_overflow_audit(
+    migrated_url: str, monkeypatch: pytest.MonkeyPatch, cancel_during: str
+) -> None:
+    async def _run() -> None:
+        entered = asyncio.Event()
+        committed = asyncio.Event()
+        release = threading.Event()
+        release_audit = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        record = introspect_live._audit_introspect_script
+
+        class DispatchedPort(_FakeLiveIntrospector):
+            def run_script(
+                self, *, transport_handle: str, script: str, timeout_sec: float, key_path: str
+            ) -> LiveScriptOutput:
+                if script != "print(1)":  # The pre-dispatch debuginfo probe uses the same port.
+                    return super().run_script(
+                        transport_handle=transport_handle,
+                        script=script,
+                        timeout_sec=timeout_sec,
+                        key_path=key_path,
+                    )
+                if cancel_during == "provider":
+                    loop.call_soon_threadsafe(entered.set)
+                    assert release.wait(5)
+                assert Path(key_path).is_file()
+                raise CategorizedError(
+                    "finite capture reached its test limit",
+                    category=ErrorCategory.INFRASTRUCTURE_FAILURE,
+                    details={"reason": "helper_output_too_large"},
+                )
+
+        async def observe_commit(*args: Any) -> None:
+            if cancel_during == "audit":
+                entered.set()
+                await asyncio.wait_for(release_audit.wait(), 5)
+            await record(*args)
+            committed.set()
+
+        monkeypatch.setattr(introspect_live, "_audit_introspect_script", observe_commit)
+        async with _pool(migrated_url) as pool:
+            session_id = await _seed_live_drgn_session(pool)
+            request = asyncio.create_task(
+                introspect_live.introspect_script(
+                    pool,
+                    _live_ctx(),
+                    session_id=session_id,
+                    script="print(1)",
+                    timeout_sec=5,
+                    secret_registry=SecretRegistry(),
+                    resolver=_live_resolver(DispatchedPort()),
+                )
+            )
+            try:
+                await asyncio.wait_for(entered.wait(), 5)
+                request.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await request
+            finally:
+                release.set()
+                release_audit.set()
+            await asyncio.wait_for(committed.wait(), 5)
+            assert [row[-1] for row in await _audit_rows(pool, session_id)] == [
+                "script_outcome_unknown"
+            ]
 
     asyncio.run(_run())
 

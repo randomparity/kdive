@@ -9,6 +9,7 @@ from uuid import UUID
 
 from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
+from starlette.concurrency import run_in_threadpool
 
 import kdive.config as config
 from kdive.config.core_settings import LIVE_SCRIPT_MAX_TIMEOUT_SECONDS
@@ -304,22 +305,14 @@ async def introspect_script(
             return resolved
         resp = await _run_live_script(
             session_id,
-            resolved=resolved.session,
+            pool=pool,
+            ctx=ctx,
+            resolved=resolved,
             script=script,
             timeout_sec=timeout_sec,
-            introspector=resolved.runtime.live_introspector,
-            private_key=resolved.private_key,
         )
         if resp.error_category is None:
-            transition = "script"
-        elif (
-            resp.error_category == ErrorCategory.INFRASTRUCTURE_FAILURE.value
-            and resp.data.get("reason") == "helper_output_too_large"
-        ):
-            transition = "script_outcome_unknown"
-        else:
-            return resp
-        await _audit_introspect_script(pool, ctx, resolved.session, script, transition)
+            await _audit_introspect_script(pool, ctx, resolved.session, script, "script")
         return resp
 
 
@@ -353,26 +346,42 @@ async def _audit_introspect_script(
 async def _run_live_script(
     response_id: str,
     *,
-    resolved: LiveDrgnSession,
+    pool: AsyncConnectionPool,
+    ctx: RequestContext,
+    resolved: LiveDrgnContext,
     script: str,
     timeout_sec: float,
-    introspector: LiveIntrospector,
-    private_key: str,
 ) -> ToolResponse:
     """Clamp the timeout, run the script off-loop, shape the response."""
     clamped = _clamp_timeout(timeout_sec)
+    loop = asyncio.get_running_loop()
+
+    def run_dispatched_script() -> LiveScriptOutput:
+        try:
+            with materialized_private_key(resolved.private_key) as key_path:
+                return resolved.runtime.live_introspector.run_script(
+                    transport_handle=resolved.session.transport_handle,
+                    script=script,
+                    timeout_sec=clamped,
+                    key_path=str(key_path),
+                )
+        except CategorizedError as exc:
+            if (
+                exc.category == ErrorCategory.INFRASTRUCTURE_FAILURE
+                and exc.details.get("reason") == "helper_output_too_large"
+            ):
+                # The dispatched worker can outlive its request. It owns this audit through commit.
+                write = _audit_introspect_script(
+                    pool, ctx, resolved.session, script, "script_outcome_unknown"
+                )
+                asyncio.run_coroutine_threadsafe(write, loop).result()
+            raise
+
     try:
-        with materialized_private_key(private_key) as key_path:
-            output: LiveScriptOutput = await asyncio.to_thread(
-                introspector.run_script,
-                transport_handle=resolved.transport_handle,
-                script=script,
-                timeout_sec=clamped,
-                key_path=str(key_path),
-            )
+        output = await run_in_threadpool(run_dispatched_script)
     except CategorizedError as exc:
         return ToolResponse.failure_from_error(
-            response_id, exc, data=_debuginfo_failure_data(resolved.missing_debuginfo)
+            response_id, exc, data=_debuginfo_failure_data(resolved.session.missing_debuginfo)
         )
     data: ResponseData = {
         "output": output.output,
@@ -383,5 +392,5 @@ async def _run_live_script(
         response_id,
         "succeeded",
         suggested_next_actions=["introspect.script", "debug.end_session"],
-        data=_with_debuginfo_warning(data, resolved.missing_debuginfo),
+        data=_with_debuginfo_warning(data, resolved.session.missing_debuginfo),
     )

@@ -25,7 +25,8 @@ overflow returns an infrastructure failure with the combined byte limit and no
 guest output. Closing SSH leaves a dispatched guest mutation's outcome uncertain.
 The caller should read its state before retrying. When a dispatched drgn script exceeds
 the capture budget, record a DebugSession audit transition of `script_outcome_unknown`
-with the existing script argument digest. Successful executions retain `script`.
+with the existing script argument digest, including when the caller cancels its request
+after dispatch. Successful executions retain `script`.
 
 ## Considered & rejected
 
