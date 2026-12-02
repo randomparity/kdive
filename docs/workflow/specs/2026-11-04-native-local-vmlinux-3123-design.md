@@ -73,3 +73,14 @@ its digest assertion must fail with an intentionally wrong expected digest befor
 the real carrier, without replaying a VM operation. The native HTTP carrier is the
 end-to-end proof; ordinary lint/type/Linux tests and documentation gates validate the
 repository candidate, and full Linux pre-push parity plus CI precede merge handoff.
+
+## Native verification
+
+The [native POWER receipt](https://github.com/randomparity/kdive/issues/3123#issuecomment-7361399953)
+records the completed single-guest run at `bc75e6d525a1`. The HTTP test explicitly released the
+external boot. A separate fixed, read-only guest account observed kernel identity and debug-file
+size and digest before install, on the uploaded kernel, and after restoration. The test verified
+the file went from absent to matching the uploaded 433,015,104 bytes and back to absent. The
+native receipt measures content and boot identity. Ownership and permissions are covered by the
+provider's file-state tests. The guest debugger was confined to its resolution probe and the
+fixed task walk. The usual live-stack HTTP case remains available for ordinary fixtures.

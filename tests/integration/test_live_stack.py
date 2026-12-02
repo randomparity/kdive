@@ -677,24 +677,30 @@ def test_install_cmdline_sweep_two_boots_one_build_over_the_wire() -> None:
 
 
 @pytest.mark.live_stack
-def test_spine_live_script_over_the_wire() -> None:
+@pytest.mark.parametrize(
+    "with_observer",
+    [BaselineObserver.requested()],
+    ids=lambda enabled: "restoration" if enabled else "http",
+)
+def test_spine_live_script_over_the_wire(with_observer: bool) -> None:
     """Boot a guest, attach drgn-live, and run a real caller drgn script via introspect.script.
 
     The online half of the introspect surface (#762, ADR-0240): allocate → … → boot →
     debug.start_session("drgn-live") → introspect.script(real `drgn -k` script). Asserts the script
     ran in the live guest kernel (a proof marker + a non-empty live task walk) and that an
-    over-cap script is rejected before any guest send. Explicitly release the external boot and
-    compare the restored kernel and debug file with the original guest before owned teardown.
+    over-cap script is rejected before any guest send. With the observer, release the external
+    boot and compare the restored kernel and debug file with the original guest before teardown.
     """
     issuer, base_url, db_url = _spine_preflight()
     arch = require_native_guest_arch()
     operator_token = _token(issuer, role="operator")
     admin_token = _token(issuer, role="admin")
 
-    observer = BaselineObserver.configured()
-    upload_release = (
-        (Path(os.environ[_KERNEL_TREE_ENV]) / "include/config/kernel.release").read_text().strip()
-    )
+    observer = BaselineObserver.configured() if with_observer else None
+    upload_release = ""
+    if observer is not None:
+        tree = Path(os.environ[_KERNEL_TREE_ENV])
+        upload_release = (tree / "include/config/kernel.release").read_text().strip()
 
     async def teardown(op: LiveStackClient, system_id: str) -> None:
         async with LiveStackClient.over_http(base_url, admin_token) as admin:
@@ -784,31 +790,33 @@ def test_spine_live_script_over_the_wire() -> None:
                             "size": declaration["size_bytes"],
                             "sha256": base64.b64decode(declaration["sha256"], validate=True).hex(),
                         }
-                async with phase("observe-baseline"):
-                    baseline = await observer.read(
-                        op, system_id, arch=arch, upload_release=upload_release
-                    )
+                if observer is not None:
+                    async with phase("observe-baseline"):
+                        baseline = await observer.read(
+                            op, system_id, arch=arch, upload_release=upload_release
+                        )
                 for step in ("install", "boot"):
                     async with phase(step):
                         env = ok(await scalar(op, f"runs.{step}", run_id=run_id), step)
                         await drain_job(op, step, env.object_id)
-                async with phase("observe-installed-target"):
-                    target = await observer.read(
-                        op, system_id, arch=arch, upload_release=upload_release
-                    )
-                    assert target["release"] == upload_release, (
-                        "guest did not boot the uploaded release"
-                    )
-                    assert target["debug_file"] == uploaded_file, (
-                        "guest debug file differs from upload"
-                    )
-                    assert (baseline["release"], baseline["kernel_notes_sha256"]) != (
-                        target["release"],
-                        target["kernel_notes_sha256"],
-                    ), "fixture baseline and uploaded kernel are indistinguishable"
-                    assert baseline["debug_file"] != uploaded_file, (
-                        "fixture already contains the uploaded debug file"
-                    )
+                if observer is not None:
+                    async with phase("observe-installed-target"):
+                        target = await observer.read(
+                            op, system_id, arch=arch, upload_release=upload_release
+                        )
+                        assert target["release"] == upload_release, (
+                            "guest did not boot the uploaded release"
+                        )
+                        assert target["debug_file"] == uploaded_file, (
+                            "guest debug file differs from upload"
+                        )
+                        assert (baseline["release"], baseline["kernel_notes_sha256"]) != (
+                            target["release"],
+                            target["kernel_notes_sha256"],
+                        ), "fixture baseline and uploaded kernel are indistinguishable"
+                        assert baseline["debug_file"] != uploaded_file, (
+                            "fixture already contains the uploaded debug file"
+                        )
                 async with phase("attach-drgn-live"):
                     env = ok(
                         await scalar(
@@ -840,11 +848,15 @@ def test_spine_live_script_over_the_wire() -> None:
                     ]
                     assert len(proof_lines) == 1, f"expected one drgn proof line: {output!r}"
                     marker = re.fullmatch(
-                        rf"DRGN_LIVE_PROOF release={re.escape(upload_release)} "
+                        r"DRGN_LIVE_PROOF release=(?P<release>\S+) "
                         r"init_comm=(\S[^\r\n]*) ntasks=([1-9][0-9]*)",
                         proof_lines[0],
                     )
-                    assert marker, f"unexpected drgn task walk for {upload_release}: {output!r}"
+                    assert marker, f"unexpected drgn task walk: {output!r}"
+                    if observer is not None:
+                        assert marker["release"] == upload_release, (
+                            f"unexpected drgn task walk for {upload_release}: {output!r}"
+                        )
                     assert env.data["truncated"] is False, "unexpected truncation under cap"
                 async with phase("oversize-script-rejected"):
                     denied = await scalar(
@@ -862,14 +874,17 @@ def test_spine_live_script_over_the_wire() -> None:
                         )
                 async with phase("end-session"):
                     ok(await scalar(op, "debug.end_session", session_id=session_id), "end-session")
-                async with phase("restore-baseline"):
-                    restore = await release_external_boot(op, run_id)
-                    await drain_job(op, "restore-baseline", restore.object_id)
-                async with phase("verify-restored-baseline"):
-                    restored = await observer.read(
-                        op, system_id, arch=arch, upload_release=upload_release
-                    )
-                    assert restored == baseline, f"restored guest differs: {baseline=} {restored=}"
+                if observer is not None:
+                    async with phase("restore-baseline"):
+                        restore = await release_external_boot(op, run_id)
+                        await drain_job(op, "restore-baseline", restore.object_id)
+                    async with phase("verify-restored-baseline"):
+                        restored = await observer.read(
+                            op, system_id, arch=arch, upload_release=upload_release
+                        )
+                        assert restored == baseline, (
+                            f"restored guest differs: {baseline=} {restored=}"
+                        )
                 async with phase("teardown"):
                     teardown_started = True
                     await teardown(op, system_id)

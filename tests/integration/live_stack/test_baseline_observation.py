@@ -111,7 +111,17 @@ def test_release_pin_refuses_malformed(tmp_path: Path, raw: bytes) -> None:
 
 @pytest.mark.parametrize(
     "defect",
-    ["none", "bytes", "kernel", "job", "observer", "target-bytes", "target-release", "drgn"],
+    [
+        "none",
+        "ordinary",
+        "bytes",
+        "kernel",
+        "job",
+        "observer",
+        "target-bytes",
+        "target-release",
+        "drgn",
+    ],
 )
 def test_named_driver_observes_before_install_and_after_restore(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, defect: str
@@ -223,7 +233,7 @@ def test_named_driver_observes_before_install_and_after_restore(
 
     with (
         nullcontext()
-        if defect == "none"
+        if defect in {"none", "ordinary"}
         else pytest.raises(
             driver.SpinePhaseError,
             match={
@@ -237,7 +247,12 @@ def test_named_driver_observes_before_install_and_after_restore(
             }[defect],
         )
     ):
-        driver.test_spine_live_script_over_the_wire()
+        driver.test_spine_live_script_over_the_wire(with_observer=defect != "ordinary")
+    if defect == "ordinary":
+        assert "observe" not in events and "runs.release_external_boot" not in events
+        assert events.count("introspect.script") == 2
+        assert events[-3:] == ["debug.end_session", "systems.teardown", "allocations.release"]
+        return
     before = events.index("observe")
     assert before < events.index("runs.install") < events.index("drain:runs.boot")
     if defect in {"target-bytes", "target-release", "drgn"}:
@@ -277,3 +292,18 @@ def test_reject_incomplete_or_wrong_witness(update: dict[str, object]) -> None:
         parse_observation(
             json.dumps(facts | update).encode(), arch="ppc64le", upload_release=_RELEASE
         )
+
+
+@pytest.mark.parametrize(
+    "key", ["KDIVE_PROOF_OBSERVER_IDENTITY", "KDIVE_PROOF_OBSERVER_HOST_PUBKEY"]
+)
+def test_partial_observer_configuration_requests_the_proof_and_fails(
+    monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    for name in ("KDIVE_PROOF_OBSERVER_IDENTITY", "KDIVE_PROOF_OBSERVER_HOST_PUBKEY"):
+        monkeypatch.delenv(name, raising=False)
+    assert not driver.BaselineObserver.requested()
+    monkeypatch.setenv(key, "")
+    assert driver.BaselineObserver.requested()
+    with pytest.raises(ValueError, match="set KDIVE_PROOF_OBSERVER_"):
+        driver.BaselineObserver.configured()

@@ -18,6 +18,7 @@ from tests.mcp.json_data import data_mapping
 
 _SHA256 = re.compile("[a-f0-9]{64}")
 _HOST_ALIAS = "kdive-proof-fixture"
+_KEY_PATHS = ("KDIVE_PROOF_OBSERVER_IDENTITY", "KDIVE_PROOF_OBSERVER_HOST_PUBKEY")
 
 
 def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -63,9 +64,13 @@ class BaselineObserver:
     identity: Path
     host_key: str
 
+    @staticmethod
+    def requested() -> bool:
+        return any(name in os.environ for name in _KEY_PATHS)
+
     @classmethod
     def configured(cls) -> BaselineObserver:
-        for name in ("KDIVE_PROOF_OBSERVER_IDENTITY", "KDIVE_PROOF_OBSERVER_HOST_PUBKEY"):
+        for name in _KEY_PATHS:
             if not os.environ.get(name):
                 raise ValueError(
                     f"set {name} to the fixture key path listed in the live-testing runbook"

@@ -98,14 +98,14 @@ EXTERNAL_ENV_VARS: tuple[ExternalEnvVar, ...] = (
         "test",
         None,
         "Owner-only private key file for the live-script proof fixture's fixed observation "
-        "account. The named test requires this path on the worker host.",
+        "account. The restoration case requires this path on the worker host.",
     ),
     ExternalEnvVar(
         "KDIVE_PROOF_OBSERVER_HOST_PUBKEY",
         "test",
         None,
         "Trusted Ed25519 host public key file from the inspected live-script proof guest. "
-        "The named test requires this pin before connecting to the owned System.",
+        "The restoration case requires this pin before connecting to the owned System.",
     ),
     ExternalEnvVar(
         "KDIVE_KERNEL_SRC",
