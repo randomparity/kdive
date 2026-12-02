@@ -161,8 +161,8 @@ case "$1" in
   kernel="${1#--add-kernel=}"
   initrd="${2#--initrd=}"
   if [ "$STUB_BOOT_MOUNT" = 1 ]; then
-    kernel="${kernel#"$STUB_BOOT"}"
-    initrd="${initrd#"$STUB_BOOT"}"
+    kernel="/${kernel#"$STUB_BOOT"/}"
+    initrd="/${initrd#"$STUB_BOOT"/}"
   fi
   if [ "${STUB_CORRUPT:-}" = linux ]; then kernel=/missing; fi
   if [ "${STUB_CORRUPT:-}" = initrd ]; then initrd=/missing; fi
@@ -258,11 +258,13 @@ def _state(tmp_path: Path, name: str) -> str:
     return log.read_text() if log.exists() else ""
 
 
-@pytest.mark.parametrize("subvolume", ["", "boot"])
+@pytest.mark.parametrize(("subvolume", "mounted"), [("", "1"), ("boot", "1"), ("boot", "0")])
 def test_grub_loads_both_installed_files_from_the_boot_filesystem(
-    tmp_path: Path, subvolume: str
+    tmp_path: Path, subvolume: str, mounted: str
 ) -> None:
-    rc, err = _install(tmp_path, "console=hvc0", "gdbstub", subvolume=subvolume)
+    rc, err = _install(
+        tmp_path, "console=hvc0", "gdbstub", subvolume=subvolume, STUB_BOOT_MOUNT=mounted
+    )
     assert rc == 0, err
     entry = (tmp_path / "boot/loader/entries/slot.conf").read_text()
     fields = dict(line.split(maxsplit=1) for line in entry.splitlines())
