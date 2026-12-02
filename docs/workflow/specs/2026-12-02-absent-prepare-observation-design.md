@@ -10,6 +10,10 @@ During an activating takeover of a suspended preparation, persist the observed e
 
 For legacy observations saved as targets, reconstruct the canonical absent receipt digest from the recorded attempt, authority generation, phase operation, activation, plan, System and Run. Recognize only an exact match. Keep historical records immutable. Refuse before adopting a historical terminal missing receipt, and prevent a terminal replay from reporting successful preparation from that digest. The remote module begin and execute paths share the refusal before opening or replaying a host attempt. Remote abandoned and refused markers retain their existing disposition. A genuine completed receipt still passes the existing predecessor ownership comparison and provider verification.
 
+## Routing the retained teardown
+
+Migration 0209 adds a server-only lookup used by project-admin teardown after ordinary dispatch fails. Under the existing System and journal/authority locks it checks the newest preparing activation, original acknowledged boot owner, latest allocating boot owner, matching job and deployment identities, anchored pending watermark and exact suspended PREPARE. Earlier generations must have been superseded. Ambiguous, settled or mismatched evidence declines the route. The authority still independently authenticates its journal, original materialization and private state before any cleanup. A retained queued job can use ordinary idempotency; the new route never recycles an exhausted job or creates the ADR-0875 witness. Emergency dispatch keeps its existing contract.
+
 ## Failure model
 
 A provider may stop before or after a private receipt write. A process may restart after observation, before the terminal record. Receipt absence is insufficient evidence to repeat the operation. Repeated activation must preserve its fence and return a bounded refusal. If observation raises, retain the existing failure path. A conflicting journal or unreadable record remains subject to the current integrity checks. Database and provider authentication retain their existing boundaries.
