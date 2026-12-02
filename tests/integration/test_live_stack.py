@@ -59,6 +59,7 @@ from tests.integration.live_stack.conftest import (
     require_issuer,
     require_stack,
 )
+from tests.integration.live_stack.live_script_scenario import exercise_named_driver
 from tests.integration.live_stack.spine import (
     LOCAL_ALLOCATION_DISK_GB,
     SpinePhaseError,
@@ -674,6 +675,26 @@ def test_install_cmdline_sweep_two_boots_one_build_over_the_wire() -> None:
                     await scalar(op, "allocations.release", allocation_id=allocation_id)
 
     asyncio.run(_run())
+
+
+@pytest.mark.parametrize(
+    "defect",
+    [
+        "none",
+        "ordinary",
+        "bytes",
+        "kernel",
+        "job",
+        "observer",
+        "target-bytes",
+        "target-release",
+        "drgn",
+    ],
+)
+def test_named_driver_observes_before_install_and_after_restore(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, defect: str
+) -> None:
+    exercise_named_driver(request.module, monkeypatch, tmp_path, defect)
 
 
 @pytest.mark.live_stack
