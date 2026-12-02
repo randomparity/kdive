@@ -16,8 +16,15 @@ Preserve its existing activation branch. For teardown, require the authenticated
 the latest allocating teardown claim and the teardown job's current attempt and unexpired lease.
 Look up its pending takeover and suspended prepare on the System and authority
 instance. Match the predecessor authority ID, older generation, activation, System, Run, provider
-kind and plan identity. The original job attempt, audited materialization commit, activation materialization ownership
-and plan hash must match that authority. The prior job
+kind and plan identity. Authenticate the suspended attempt from its durable authority and acknowledgement. The job's
+current attempt may have advanced. Bind the first committed materialization on the exact same
+boot job and activation to its immutable audit sequence, digest and original authority.
+The restricted resolver supplies the validated plan, materialization and commit anchor on the
+teardown branch. Before completing the suspended prepare, reconstruct the canonical
+materialization receipt for the original record and every subsequent adopted materialize
+terminal through the suspended authority. Each target receipt must reproduce its recorded
+observation digest with only that generation's authority reference and operation identity
+rebound. Reject missing, ambiguous or inconsistent evidence before provider access. The prior job
 can have finished and its worker can have terminated.
 
 Once the watermark is anchored, the service confirms the teardown binding with the repository
@@ -45,6 +52,9 @@ ownership before partial directory removal. Remove payload files relative to the
 digest directory. Preserve a same-named file in the activation parent and withhold release
 while foreign residue prevents exact absence. The successor remains the actor for removal and
 the abort receipt. A matching preparation observation does not authorize capacity release.
+An interrupted service can restart after the inherited terminal has cleared the suspended
+record. Recheck the committed SQL anchor and canonical adoption receipts against the exact
+journaled prepare through the currently acknowledged, leased teardown before physical cleanup.
 The public request schema and journal format remain stable.
 
 ## Failure and threat model

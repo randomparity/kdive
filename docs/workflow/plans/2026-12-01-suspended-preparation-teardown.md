@@ -5,7 +5,9 @@ estimate is 180–340 changed lines across the resolver, repository, service, te
 
 1. Extend the existing plan resolver in migration 0208. Join the leased successor to its pending
    and suspended records, then read the exact predecessor job and verify its plan. Preserve the
-   original activation projection and grants. Exercise invalid peer, purpose, generation,
+   original activation projection and grants. Reproduce multiple boot attempts with one initial
+   commit, a later adopted receipt, and an advanced job attempt. Recompute both canonical receipts
+   and verify the immutable audit anchor before observing the interrupted prepare. Exercise invalid peer, purpose, generation,
    System, Run and plan identities, plus suspended materialize or missing commit with the real authority database role.
 2. Reconfirm the teardown binding after watermark installation. Resume observation with the
    predecessor request and leave the teardown on the existing proof-based release path. Exercise
