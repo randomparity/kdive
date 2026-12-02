@@ -16,7 +16,7 @@ LANGUAGE sql SECURITY DEFINER SET search_path = '' STABLE AS $$
           AND j.lease_expires_at > clock_timestamp()
     ),
     pending_prepare AS (
-        SELECT original.*, activation.materialization
+        SELECT original.*, activation.materialization, true AS need_plan
         FROM claimant AS a
         JOIN public.external_boot_authority_journal_heads AS h
           ON (h.system_id, h.authority_instance) = (a.system_id, a.authority_instance)
@@ -71,7 +71,7 @@ LANGUAGE sql SECURITY DEFINER SET search_path = '' STABLE AS $$
         UNION ALL
         -- After terminal projection clears suspended_operation, recheck the committed proof
         -- before physical reclamation. The service compares this owner to the exact file record.
-        SELECT original.*, activation.materialization
+        SELECT original.*, activation.materialization, false AS need_plan
         FROM claimant AS a
         JOIN public.external_boot_authority_acknowledgements AS ack ON ack.authority_id = a.id
         JOIN public.external_boot_authority_journal_heads AS h
@@ -91,7 +91,8 @@ LANGUAGE sql SECURITY DEFINER SET search_path = '' STABLE AS $$
             ORDER BY earlier.generation DESC LIMIT 1
         ) AS original ON true
         WHERE a.operation = 'teardown' AND a.purpose = 'teardown' AND a.state = 'current'
-          AND a.provider_kind = 'local-libvirt'
+          AND a.provider_kind = 'local-libvirt' AND activation.state = 'preparing'
+          AND activation.recovery_point IS NULL AND NOT activation.cleanup_complete
           AND h.pending_takeover IS NULL AND h.suspended_operation IS NULL
     ), materializers AS (
         -- An adoption replaces two receipt fields. Only acknowledged activations on the same
@@ -125,10 +126,11 @@ LANGUAGE sql SECURITY DEFINER SET search_path = '' STABLE AS $$
               a.worker_incarnation, a.purpose)
         WHERE audit.operation = 'materialize' AND audit.outcome = 'result_committed'
     ), plan_owner AS (
-        SELECT a.job_id, a.job_attempt, a.system_id, a.run_id, a.plan_identity, NULL::jsonb AS proof
+        SELECT a.job_id, a.job_attempt, a.system_id, a.run_id, a.plan_identity,
+               true AS need_plan, NULL::jsonb AS proof
         FROM claimant AS a WHERE a.purpose = 'activate' AND a.operation = 'activate'
         UNION ALL
-        SELECT s.job_id, s.job_attempt, s.system_id, s.run_id, s.plan_identity,
+        SELECT s.job_id, s.job_attempt, s.system_id, s.run_id, s.plan_identity, s.need_plan,
                jsonb_build_object(
                    'prepare_owner', s.id, 'prepare_generation', s.generation,
                    'materialization', s.materialization, 'sequence', c.journal_sequence,
@@ -144,7 +146,8 @@ LANGUAGE sql SECURITY DEFINER SET search_path = '' STABLE AS $$
         JOIN committed AS c ON c.commits = 1 AND c.journal_sequence IS NOT NULL
            AND c.journal_digest IS NOT NULL
     )
-    SELECT CASE WHEN a.proof IS NULL THEN j.payload->'external_boot_plan_v1' ELSE
+    SELECT CASE WHEN a.proof IS NULL THEN j.payload->'external_boot_plan_v1'
+        WHEN NOT a.need_plan THEN jsonb_build_object('commit', a.proof) ELSE
         jsonb_build_object('plan', j.payload->'external_boot_plan_v1', 'commit', a.proof) END
     FROM plan_owner AS a
     JOIN public.jobs AS j ON j.id = a.job_id AND j.attempt >= a.job_attempt
@@ -159,62 +162,13 @@ LANGUAGE sql SECURITY DEFINER SET search_path = '' STABLE AS $$
       ), 'hex') = a.plan_identity
 $$;
 
--- Preserve the two 0197 routes and add the anchored same-job re-entry.
-CREATE OR REPLACE FUNCTION public.resolve_external_boot_system_teardown_dispatch_binding(
+-- ADR-0875. The project-admin teardown path calls this only after ordinary dispatch misses.
+CREATE FUNCTION public.resolve_exhausted_external_boot_system_teardown_dispatch_binding(
     p_system_id uuid
 ) RETURNS TABLE (activation_id uuid, run_id uuid, plan_identity text, provider_kind text,
                  authority_instance text)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' VOLATILE AS $$
 BEGIN
-    RETURN QUERY
-    WITH newest AS (
-        SELECT activation.id, activation.run_id, activation.plan_identity, activation.state
-        FROM public.external_boot_activations AS activation
-        WHERE activation.system_id = p_system_id
-        ORDER BY activation.created_at DESC, activation.id DESC
-        LIMIT 1
-    )
-    SELECT newest.id, newest.run_id, newest.plan_identity,
-           authority.provider_kind, authority.authority_instance
-    FROM newest
-    JOIN LATERAL (
-        SELECT a.provider_kind, a.authority_instance
-        FROM public.external_boot_authorities AS a
-        WHERE a.activation_id = newest.id
-          AND a.system_id = p_system_id
-          AND a.run_id = newest.run_id
-          AND a.plan_identity = newest.plan_identity
-          AND a.state IN ('current', 'retired')
-        ORDER BY a.generation DESC
-        LIMIT 1
-    ) AS authority ON true
-    WHERE newest.state <> 'torn_down'
-      AND NOT EXISTS (
-          SELECT 1 FROM public.external_boot_activation_settlements AS settlement
-          WHERE settlement.activation_id = newest.id AND settlement.settled_at IS NOT NULL
-      )
-    UNION ALL
-    SELECT newest.id, newest.run_id, newest.plan_identity,
-           job.payload #>> '{external_boot_authority_v1,provider_kind}',
-           job.payload #>> '{external_boot_authority_v1,authority_instance}'
-    FROM newest
-    JOIN public.jobs AS job
-      ON job.kind = 'boot'
-     AND job.payload ->> 'run_id' = newest.run_id::text
-     AND job.payload #>> '{external_boot_authority_v1,activation_id}' = newest.id::text
-     AND job.payload #>> '{external_boot_authority_v1,run_id}' = newest.run_id::text
-     AND job.payload #>> '{external_boot_authority_v1,system_id}' = p_system_id::text
-     AND job.payload #>> '{external_boot_authority_v1,plan_identity}' = newest.plan_identity
-     AND job.payload #>> '{external_boot_authority_v1,purpose}' = 'activate'
-    WHERE newest.state = 'preparing'
-      AND NOT EXISTS (
-          SELECT 1 FROM public.external_boot_authorities AS a WHERE a.activation_id = newest.id
-      )
-      AND NOT EXISTS (
-          SELECT 1 FROM public.external_boot_activation_settlements AS settlement
-          WHERE settlement.activation_id = newest.id AND settlement.settled_at IS NOT NULL
-      );
-    IF FOUND THEN RETURN; END IF;
     -- Serialize the fallback with authority allocation and journal completion through the
     -- caller's recycle transaction. Contention is a refusal; the next statement takes a
     -- fresh snapshot after both locks. Ordinary dispatch above acquires no extra locks.
@@ -285,8 +239,9 @@ BEGIN
           public.canonical_external_boot_authority_json(h.head_record), 'UTF8')), 'hex')
       AND original.purpose = 'activate' AND original.operation = 'activate'
       AND original.state = 'superseded' AND original.generation < t.generation
+      AND h.suspended_operation->>'phase' IN ('mutation-started', 'provider-returned', 'observed')
       AND h.suspended_operation @> jsonb_build_object(
-          'purpose', 'activate', 'operation', 'prepare', 'phase', 'mutation-started',
+          'purpose', 'activate', 'operation', 'prepare',
           'system_id', sy.id, 'run_id', t.run_id, 'activation_id', t.activation_id,
           'plan_identity', t.plan_identity, 'provider_kind', t.provider_kind,
           'authority_instance', t.authority_instance)
@@ -327,3 +282,8 @@ BEGIN
     FOR UPDATE OF j SKIP LOCKED;
 END;
 $$;
+
+REVOKE ALL ON FUNCTION public.resolve_exhausted_external_boot_system_teardown_dispatch_binding(uuid)
+    FROM PUBLIC, kdive_worker, kdive_reconciler, kdive_lifecycle_witness, kdive_provider_authority;
+GRANT EXECUTE ON FUNCTION public.resolve_exhausted_external_boot_system_teardown_dispatch_binding(uuid)
+    TO kdive_server;

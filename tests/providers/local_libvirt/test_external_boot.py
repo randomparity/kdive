@@ -6902,8 +6902,32 @@ def test_partial_abort_receipt_survives_final_removal_boundaries(
         assert restarted.exact_recovery_absence(_BINDING)
 
 
+@pytest.mark.parametrize("name", [".intent.complete", "intent.json"])
+def test_interrupted_publication_preserves_partial_metadata(tmp_path: Path, name: str) -> None:
+    root = tmp_path / "recovery"
+    root.mkdir(mode=0o700)
+    metadata = _metadata()
+    intent = _pre_stop(metadata)
+    with RecoveryMetadataStore(root) as store:
+        store.publish_pre_stop(intent)
+        partial = root / f".{_BINDING.system_id}.{_BINDING.activation_id}.partial"
+        published = partial / name
+        published.write_bytes(metadata.model_dump_json(by_alias=True).encode())
+        published.chmod(0o600)
+        original = {entry.name: entry.read_bytes() for entry in partial.iterdir()}
+        with pytest.raises(ValueError):
+            store.inspect_abortable_partial(
+                _BINDING,
+                intent.plan_identity,
+                OpaqueProviderRef(ref="authority/current"),
+                materialization_receipt="sha256:" + "3" * 64,
+            )
+        assert {entry.name: entry.read_bytes() for entry in partial.iterdir()} == original
+
+
+@pytest.mark.parametrize("removal", ["partial-rmdir", "abort-unlink"])
 def test_partial_abort_receipt_rejects_foreign_request_after_last_owned_unlink(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, removal: str
 ) -> None:
     root = tmp_path / "recovery"
     root.mkdir(mode=0o700)
@@ -6912,18 +6936,25 @@ def test_partial_abort_receipt_rejects_foreign_request_after_last_owned_unlink(
     with RecoveryMetadataStore(root) as store:
         store.publish_pre_stop(intent)
     partial_name = f".{_BINDING.system_id}.{_BINDING.activation_id}.partial"
-    real_rmdir = os.rmdir
+    abort_name = f".{_BINDING.system_id}.{_BINDING.activation_id}.abort.json"
+    real_rmdir, real_unlink = os.rmdir, os.unlink
 
     def interrupt_rmdir(path: str, *, dir_fd: int) -> None:
-        if path == partial_name:
+        if removal == "partial-rmdir" and path == partial_name:
             raise OSError("injected partial rmdir interruption")
         real_rmdir(path, dir_fd=dir_fd)
 
-    monkeypatch.setattr(os, "rmdir", interrupt_rmdir)
-    with RecoveryMetadataStore(root) as store, pytest.raises(OSError, match="injected"):
-        store.remove_abortable_partial(_BINDING, intent.plan_identity, authority)
-    monkeypatch.setattr(os, "rmdir", real_rmdir)
+    def interrupt_unlink(path: str, *, dir_fd: int) -> None:
+        if removal == "abort-unlink" and path == abort_name:
+            raise OSError("injected abort receipt unlink interruption")
+        real_unlink(path, dir_fd=dir_fd)
 
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(os, "rmdir", interrupt_rmdir)
+        interrupted.setattr(os, "unlink", interrupt_unlink)
+        with RecoveryMetadataStore(root) as store, pytest.raises(OSError, match="injected"):
+            store.remove_abortable_partial(_BINDING, intent.plan_identity, authority)
+    original = (root / abort_name).read_bytes()
     with (
         RecoveryMetadataStore(root) as restarted,
         pytest.raises(ValueError, match="does not match"),
@@ -6931,7 +6962,8 @@ def test_partial_abort_receipt_rejects_foreign_request_after_last_owned_unlink(
         restarted.remove_abortable_partial(
             _BINDING, intent.plan_identity, OpaqueProviderRef(ref="authority/foreign")
         )
-    assert (root / partial_name).is_dir()
+    assert (root / partial_name).is_dir() == (removal == "partial-rmdir")
+    assert (root / abort_name).read_bytes() == original
 
 
 def _abortable_activation(

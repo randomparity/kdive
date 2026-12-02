@@ -582,6 +582,8 @@ class LocalExternalBootAuthorityAdapter:
             return True
         point = self._ports.system_teardown_recovery_point(intent, authority)
         if point is not None:
+            if isinstance(context, InterruptedPreparationCommit):
+                raise AuthorityServiceError("provider_conflict")
             if point.binding != binding or point.plan_identity != intent.plan_identity:
                 raise AuthorityServiceError("provider_conflict")
             # The domain is destroyed next, so the point is discarded rather than recovered:

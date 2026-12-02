@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 from typing import Any, cast
 from uuid import uuid4
 
+import psycopg
 import pytest
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
@@ -34,6 +35,7 @@ from kdive.jobs.handlers.external_boot.authority import allocate_authority
 from kdive.jobs.handlers.external_boot.registrar import build_operations
 from kdive.mcp.tools.lifecycle.allocations.lifecycle import release_allocation
 from kdive.mcp.tools.lifecycle.systems.admin import teardown_system
+from kdive.mcp.tools.ops.security.breakglass import force_teardown
 from kdive.providers.external_boot_authority.host import (
     HostReadinessError,
     restore_journal_inventory,
@@ -54,14 +56,40 @@ from kdive.providers.external_boot_authority.service_teardown import (
 from kdive.providers.external_boot_authority.teardown import AuthoritySystemTeardownFacts
 from kdive.providers.fault_inject.lifecycle.external_boot import FaultInjectExternalBoot
 from kdive.providers.local_libvirt.external_boot_authority import LocalExternalBootAuthorityAdapter
-from kdive.security.authz.rbac import Role
+from kdive.security.authz.rbac import PlatformRole, Role
 from tests.jobs.handlers.external_boot.conftest import resolver_for
+from tests.jobs.handlers.external_boot.runner_support import _drive, _job, _ports, _run
 from tests.jobs.handlers.external_boot.seeding import seed_case
-from tests.jobs.handlers.external_boot.test_runner import _drive, _job, _ports, _run
 from tests.jobs.handlers.external_boot.vehicle import build_vehicle
 from tests.mcp.systems_support import ctx, pool
-from tests.providers.external_boot_authority.test_host import _config
+from tests.providers.external_boot_authority.host_support import _config
 from tests.support.object_store import INERT_OBJECT_STORE
+
+
+def test_exhausted_dispatch_lookup_is_server_only(migrated_url: str) -> None:
+    signature = "public.resolve_exhausted_external_boot_system_teardown_dispatch_binding(uuid)"
+    with psycopg.connect(migrated_url) as conn:
+        rows = conn.execute(
+            "SELECT rolname, has_function_privilege(oid,%s,'EXECUTE') FROM pg_roles "
+            "WHERE rolname = ANY(%s) ORDER BY rolname",
+            (
+                signature,
+                [
+                    "kdive_server",
+                    "kdive_worker",
+                    "kdive_reconciler",
+                    "kdive_provider_authority",
+                    "kdive_lifecycle_witness",
+                ],
+            ),
+        ).fetchall()
+    assert dict(rows) == {
+        "kdive_server": True,
+        "kdive_worker": False,
+        "kdive_reconciler": False,
+        "kdive_provider_authority": False,
+        "kdive_lifecycle_witness": False,
+    }
 
 
 class _AnchoredCrash(RuntimeError):
@@ -525,7 +553,9 @@ async def _assert_keyed_replay(public, seed, case, job, envelope, *, corrupt=Fal
         )
 
 
-async def _retry_exhausted_teardown(public, seed, worker, case, client, restart, job, marker, plan):
+async def _retry_exhausted_teardown(
+    public, seed, worker, case, client, restart, job, marker, plan, *, exhaust_again
+):
     """Reproduce the three expired unacknowledged teardown claims on the existing job."""
 
     async def expire():
@@ -544,7 +574,7 @@ async def _retry_exhausted_teardown(public, seed, worker, case, client, restart,
     async def routes():
         rows = await seed.execute(
             "SELECT provider_kind,authority_instance FROM"
-            " resolve_external_boot_system_teardown_dispatch_binding(%s)",
+            " resolve_exhausted_external_boot_system_teardown_dispatch_binding(%s)",
             (case.vehicle.system_id,),
         )
         return await rows.fetchall()
@@ -570,10 +600,29 @@ async def _retry_exhausted_teardown(public, seed, worker, case, client, restart,
     assert await routes() == []
     await expire()
     await _assert_ineligible_routes(seed, worker, case.vehicle.system_id, job, routes)
+    denied = await force_teardown(
+        public,
+        replace(ctx(None, projects=()), platform_roles=frozenset({PlatformRole.PLATFORM_ADMIN})),
+        system_id=str(case.vehicle.system_id),
+        reason="fixture",
+        resolver=resolver_for(case.vehicle),
+    )
+    assert denied.data["reason"] == "external_boot_teardown_authority_unresolved"
+    assert len(await routes()) == 1
     refused = await teardown_system(
         public, ctx(Role.VIEWER), str(case.vehicle.system_id), resolver=resolver_for(case.vehicle)
     )
     assert refused.error_category == ErrorCategory.AUTHORIZATION_DENIED
+    unchanged = await seed.execute("SELECT state,attempt FROM jobs WHERE id=%s", (job.id,))
+    assert await unchanged.fetchone() == ("running", 3)
+    stale = await teardown_system(
+        public,
+        ctx(Role.ADMIN),
+        str(case.vehicle.system_id),
+        resolver=resolver_for(case.vehicle),
+        idempotency_key="first-enqueue",
+    )
+    assert stale.error_category == ErrorCategory.CONFLICT
     unchanged = await seed.execute("SELECT state,attempt FROM jobs WHERE id=%s", (job.id,))
     assert await unchanged.fetchone() == ("running", 3)
     retry = await teardown_system(
@@ -588,6 +637,41 @@ async def _retry_exhausted_teardown(public, seed, worker, case, client, restart,
     reclaimed = await dequeue()
     assert reclaimed.attempt == 4
     await _assert_keyed_replay(public, seed, case, reclaimed, retry)
+    if exhaust_again:
+        await seed.execute(
+            "UPDATE jobs SET payload=jsonb_set(payload,'{external_boot_plan_v1}','null') "
+            "WHERE id=%s",
+            (case.job_id,),
+        )
+        for attempt in range(4, reclaimed.max_attempts + 1):
+            assert reclaimed.attempt == attempt
+            request = await _claim(worker, reclaimed, marker, case)
+            with pytest.raises(AuthorityServiceError) as held:
+                await client.service.acknowledge_takeover(client.peer, request)
+            assert held.value.reason == "preparation_plan_missing"
+            await client.service.close()
+            client.service = restart()
+            await expire()
+            if attempt < reclaimed.max_attempts:
+                reclaimed = await dequeue()
+        await seed.execute(
+            "UPDATE jobs SET payload=jsonb_set(payload,'{external_boot_plan_v1}',%s) WHERE id=%s",
+            (Jsonb(plan), case.job_id),
+        )
+        assert len(await routes()) == 1
+        for key, expected in (("recycle-key", "error"), ("second-recycle", "queued")):
+            response = await teardown_system(
+                public,
+                ctx(Role.ADMIN),
+                str(case.vehicle.system_id),
+                resolver=resolver_for(case.vehicle),
+                idempotency_key=key,
+            )
+            assert response.status == expected
+            if expected == "error":
+                assert response.error_category == ErrorCategory.CONFLICT
+                assert len(await routes()) == 1
+        reclaimed = await dequeue()
     return reclaimed
 
 
@@ -627,6 +711,8 @@ async def _refuse_changed_commit(seed, case, client, handler, worker, job, marke
     [
         "newer-before-watermark",
         "corrupt-after-ack",
+        "exhausted-provider-returned",
+        "exhausted-observed",
         JournalPhase.TAKEOVER_SUPERSEDED,
         JournalPhase.PROVIDER_RETURNED,
         JournalPhase.OBSERVED,
@@ -661,7 +747,7 @@ def test_interrupted_prepare_release_requires_predecessor_and_terminal_absence(
         )
         client.before_teardown = partial(
             _restart_at_cut,
-            cut=cut,
+            cut=JournalPhase.TERMINAL if cut.startswith("exhausted-") else cut,
             repository=repository,
             client=client,
             connection=connection,
@@ -672,7 +758,11 @@ def test_interrupted_prepare_release_requires_predecessor_and_terminal_absence(
             early = await release_allocation(public, ctx(Role.ADMIN), str(case.allocation_id))
             assert early.error_category == ErrorCategory.CONFLICT, early
             queued = await teardown_system(
-                public, ctx(Role.ADMIN), str(vehicle.system_id), resolver=resolver_for(vehicle)
+                public,
+                ctx(Role.ADMIN),
+                str(vehicle.system_id),
+                resolver=resolver_for(vehicle),
+                idempotency_key="first-enqueue",
             )
             assert queued.status == "queued"
             if cut is JournalPhase.PROVIDER_RETURNED:
@@ -700,8 +790,29 @@ def test_interrupted_prepare_release_requires_predecessor_and_terminal_absence(
             await _check_watermark_retry(seed, connection, case, request, client, restart, plan)
             if cut is JournalPhase.TERMINAL:
                 await _reject_corrupt_chain(repository, client, request, config)
+            if cut.startswith("exhausted-"):
+                inherited_phase = JournalPhase(cut.removeprefix("exhausted-"))
+                await _restart_at_cut(
+                    request,
+                    cut=inherited_phase,
+                    repository=repository,
+                    client=client,
+                    connection=connection,
+                    config=config,
+                    restart=restart,
+                )
+            if cut is JournalPhase.TERMINAL or cut.startswith("exhausted-"):
                 job = await _retry_exhausted_teardown(
-                    public, seed, worker, case, client, restart, job, marker, plan
+                    public,
+                    seed,
+                    worker,
+                    case,
+                    client,
+                    restart,
+                    job,
+                    marker,
+                    plan,
+                    exhaust_again=cut is JournalPhase.TERMINAL,
                 )
             if cut in {"newer-before-watermark", "corrupt-after-ack"}:
                 if cut == "newer-before-watermark":
@@ -717,6 +828,24 @@ def test_interrupted_prepare_release_requires_predecessor_and_terminal_absence(
                 assert retained.error_category == ErrorCategory.CONFLICT
                 await client.service.close()
                 return
+
+            async def require_commit_only():
+                current = await seed.execute(
+                    "SELECT id,generation FROM external_boot_authorities "
+                    "WHERE job_id=%s AND state='current'",
+                    (job.id,),
+                )
+                authority_row = await current.fetchone()
+                assert authority_row is not None
+                owner, generation = authority_row
+                async with connection() as authority:
+                    projection = await authority.execute(
+                        "SELECT resolve_allocating_external_boot_preparation_plan(%s,%s,%s)",
+                        (case.worker_incarnation, owner, generation),
+                    )
+                    assert set((await projection.fetchone())[0]) == {"commit"}
+
+            client.before_reclaim = require_commit_only
             await handler(worker, job, marker)
             row = await seed.execute("SELECT state FROM systems WHERE id=%s", (vehicle.system_id,))
             assert await row.fetchone() == ("torn_down",)

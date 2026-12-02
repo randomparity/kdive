@@ -67,6 +67,7 @@ from kdive.providers.external_boot_authority.protocol import (
     teardown_proof_digest,
 )
 from kdive.providers.external_boot_authority.service_teardown import (
+    interrupted_local_prepare,
     local_teardown_context,
     teardown_proof,
     verified_materialization_receipt,
@@ -308,6 +309,8 @@ class AuthorityTeardownRepository(Protocol):
         request: AuthorityTeardownMutationRequestV1,
         acknowledgement_sequence: int,
         acknowledgement_digest: str,
+        *,
+        include_preparation_commit: bool = False,
     ) -> AuthorityTeardownSnapshot | None: ...
 
 
@@ -2040,13 +2043,17 @@ class ExternalBootAuthorityService:
                     elif isinstance(request, AuthorityTeardownMutationRequestV1):
                         if not isinstance(self._adapter, AuthoritySystemTeardownAdapter):
                             raise AuthorityServiceError("provider_conflict")
+                        prepare = interrupted_local_prepare(request, records)
                         teardown_snapshot = await self._teardown_snapshot(
-                            authenticated, request, acknowledgement
+                            authenticated,
+                            request,
+                            acknowledgement,
+                            include_preparation_commit=prepare is not None,
                         )
                         await self._adapter.execute_system_teardown(
                             request,
                             local_teardown_context(
-                                request, context, records, teardown_snapshot.binding
+                                context, prepare, records, teardown_snapshot.binding
                             ),
                             teardown_snapshot.reservation,
                         )
@@ -2692,11 +2699,17 @@ class ExternalBootAuthorityService:
         peer: AuthenticatedPeer,
         request: AuthorityTeardownMutationRequestV1,
         acknowledgement: JournalRecordV1,
+        *,
+        include_preparation_commit: bool = False,
     ) -> AuthorityTeardownSnapshot:
         if not isinstance(self._repository, AuthorityTeardownRepository):
             raise AuthorityServiceError("provider_conflict")
         snapshot = await self._repository.resolve_current_teardown(
-            peer, request, acknowledgement.sequence, record_digest(acknowledgement)
+            peer,
+            request,
+            acknowledgement.sequence,
+            record_digest(acknowledgement),
+            include_preparation_commit=include_preparation_commit,
         )
         if snapshot is None or not self._binding_matches(
             snapshot.binding, cast(AuthorityMutationRequestV1, request)

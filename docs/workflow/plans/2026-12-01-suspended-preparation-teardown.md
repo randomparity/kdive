@@ -30,7 +30,8 @@ estimate is 180–340 changed lines across the resolver, repository, service, te
 6. Reproduce three unacknowledged teardown attempts with real worker claims, expiring only
    the disposable fixture leases. Prove a fresh authorized systems.teardown recycles the same
    job, and that viewer, live, mismatched and ambiguous cases preserve the queue and fences.
-   Extend the existing read-only dispatch resolver in 0208 for this exact route.
+   Add the server-only exhausted-job lookup in 0208. Call it only on authorized project-admin
+   teardown after the existing dispatch lookup misses.
 7. Record a private witness in the recycling admin's existing idempotency entry and return
    the exact stored envelope on matching replay. Exercise replay before dequeue and while the
    next lease is live, changed marker or activation, wrong role/key/principal and unchanged

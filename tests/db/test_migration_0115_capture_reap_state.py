@@ -16,7 +16,7 @@ _RECONCILER_CUTOFF_COLUMNS = ("singleton", "complete", "cutoff_at")
 def test_latest_migrations_are_discovered_in_order() -> None:
     migrations = migrate.discover_migrations()
 
-    assert [(item.version, item.filename) for item in migrations[-86:]] == [
+    assert [(item.version, item.filename) for item in migrations[-87:]] == [
         ("0116", "0116_capture_claimable_queue_depth.sql"),
         ("0117", "0117_worker_bootstrap_key_insert.sql"),
         ("0118", "0118_worker_audit_log_insert.sql"),
@@ -103,6 +103,7 @@ def test_latest_migrations_are_discovered_in_order() -> None:
         ("0205", "0205_authority_teardown_repair_fairness.sql"),
         ("0206", "0206_worker_claimable_receipt_fence.sql"),
         ("0207", "0207_authority_system_quarantine_takeover.sql"),
+        ("0208", "0208_suspended_prepare_takeover_plan.sql"),
     ]
 
 

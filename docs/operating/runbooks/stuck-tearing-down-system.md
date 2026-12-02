@@ -123,6 +123,18 @@ A later claim can return `pending_predecessor_missing` when the previous claiman
 between supersession and installation of its watermark. Preserve that journal for the
 authority operator as well.
 
+Two other local recovery states require operator inspection. Preserve the private files,
+journal and database records, keep the allocation fenced and escalate to the authority
+operator in each case.
+
+- If complete recovery metadata or its temporary publication exists, the partial preparation
+  receipt does not establish ownership of that published point. Preserve both for
+  reconciliation with the original preparation authority. Completed-point cleanup follows
+  its own operation and evidence requirements ([ADR-0620](../../adr/0620-authority-owned-system-teardown.md)).
+- A prior teardown can remove the partial directory and stop before unlinking its private
+  abort receipt. The receipt belongs to that teardown authority. Preserve it for the owning
+  authority's retry or operator investigation if that authority has been superseded.
+
 ## Ordinary teardown after automatic recovery stops
 
 For an ordinary teardown without an authority marker or unsettled activation, automatic repair

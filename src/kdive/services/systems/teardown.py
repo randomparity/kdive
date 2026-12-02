@@ -37,12 +37,18 @@ _SYSTEM_TEARDOWN_AUTHORITY_SQL: LiteralString = (
     "FROM resolve_external_boot_system_teardown_dispatch_binding(%s)"
 )
 
+_EXHAUSTED_TEARDOWN_SQL: LiteralString = (
+    "SELECT activation_id, run_id, plan_identity, provider_kind, authority_instance "
+    "FROM resolve_exhausted_external_boot_system_teardown_dispatch_binding(%s)"
+)
+
 _WRITTEN_SINCE_SQL: LiteralString = "SELECT updated_at >= %s FROM jobs WHERE id = %s"
 
 
 # The adapter records its existing response inside the transaction. A true flag skips
-# a key already naming this job when replacing a settled job's payload.
-type TeardownRecorder = Callable[[AsyncConnection, Job, bool], Awaitable[None]]
+# a key already naming this job when replacing a settled job's payload. The final flag
+# identifies an actual ADR-0875 readmission under its locked dispatch binding.
+type TeardownRecorder = Callable[[AsyncConnection, Job, bool, bool], Awaitable[None]]
 
 
 class TeardownRoutingDenied(Exception):
@@ -61,6 +67,7 @@ async def route_external_boot_teardown(
     *,
     on_recycle: Callable[[Job], Awaitable[None]] | None = None,
     recorder: TeardownRecorder | None = None,
+    allow_exhausted_readmission: bool = False,
 ) -> Job | None:
     """Route a System with any external-boot activation to its authority teardown, else ``None``.
 
@@ -86,6 +93,7 @@ async def route_external_boot_teardown(
         resolver,
         on_recycle=on_recycle,
         recorder=recorder,
+        allow_exhausted_readmission=allow_exhausted_readmission,
     )
 
 
@@ -136,7 +144,7 @@ async def _route_settled_teardown(
     if changed and on_recycle is not None:
         await on_recycle(job)
     if recorder is not None:
-        await recorder(conn, job, True)
+        await recorder(conn, job, True, False)
     return job
 
 
@@ -175,6 +183,7 @@ async def _enqueue_authority_teardown(
     *,
     on_recycle: Callable[[Job], Awaitable[None]] | None,
     recorder: TeardownRecorder | None,
+    allow_exhausted_readmission: bool,
 ) -> Job:
     """Route every durable external-boot history through its exact authority marker."""
     if resolver is None:
@@ -188,6 +197,10 @@ async def _enqueue_authority_teardown(
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(_SYSTEM_TEARDOWN_AUTHORITY_SQL, (system.id,))
         bindings = await cur.fetchall()
+        exhausted_readmission = not bindings and allow_exhausted_readmission
+        if exhausted_readmission:
+            await cur.execute(_EXHAUSTED_TEARDOWN_SQL, (system.id,))
+            bindings = await cur.fetchall()
     if len(bindings) != 1 or UUID(str(bindings[0]["activation_id"])) != activation.id:
         raise TeardownRoutingDenied(
             CategorizedError(
@@ -275,5 +288,5 @@ async def _enqueue_authority_teardown(
         await on_recycle(job)
     # Only ordinary-row replacement may already have recorded this same job handle.
     if recorder is not None:
-        await recorder(conn, job, replaces_ordinary)
+        await recorder(conn, job, replaces_ordinary, exhausted_readmission and changed)
     return job

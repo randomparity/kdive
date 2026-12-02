@@ -62,8 +62,8 @@ The public request schema and journal format remain stable.
 ### Re-entry for the exhausted teardown
 
 After the final unacknowledged teardown lease expires, a fresh project admin request can
-recycle that same teardown job through the existing dispatch path. Extend its read-only
-route resolver when the newest unsettled activation is preparing, all earlier authorities
+recycle that same teardown job through the existing dispatch path. Only this project-admin path tries a separate server-only
+lookup after ordinary dispatch returns no rows. It admits the job when the newest unsettled activation is preparing, all earlier authorities
 are superseded, and the unique latest allocating teardown exactly owns this System, job
 attempt and marker. Its installed journal watermark and suspended prepare must name their
 respective owners, operation digests and generation on the same activation and route.

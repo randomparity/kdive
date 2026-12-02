@@ -61,6 +61,7 @@ from kdive.providers.external_boot_authority.service import (
     ExternalBootAuthorityService,
     ProofBarrierAbort,
 )
+from kdive.providers.external_boot_authority.service_teardown import InterruptedPreparationCommit
 from kdive.providers.external_boot_authority.stranded import (
     StrandedAuthorityFacts,
     StrandedTarget,
@@ -572,6 +573,25 @@ async def test_system_teardown_recovers_and_cleans_owned_point_before_host_mutat
     assert result.complete
     assert io.actions.index("begin-system-teardown") < io.actions.index("finalize")
     assert io.actions.index("finalize") < io.actions.index("teardown-system")
+    adapter.close()
+
+
+@pytest.mark.anyio
+async def test_interrupted_prepare_refuses_published_point_before_host_cleanup() -> None:
+    io = _FakeIO(_metadata("recovered"))
+    adapter = _adapter(io)
+    context = InterruptedPreparationCommit(
+        **_context(AuthorityOperation.TEARDOWN).model_dump(by_alias=True),
+        materialization_receipt="sha256:" + "3" * 64,
+    )
+    with pytest.raises(AuthorityServiceError) as refused:
+        await adapter.execute_system_teardown(
+            _system_teardown_request(), context, _TEARDOWN_RESERVATION
+        )
+    assert refused.value.category == "provider_conflict"
+    assert "system-teardown-recovery-point" in io.actions
+    assert "discard-system-teardown-recovery" not in io.actions
+    assert "teardown-system" not in io.actions
     adapter.close()
 
 

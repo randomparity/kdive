@@ -95,8 +95,12 @@ class DatabaseAuthorityRepository:
         if binding.purpose == "activate":
             return replace(binding, preparation_plan=ExternalBootPlan.model_validate(result[0]))
         try:
-            plan = ExternalBootPlan.model_validate(result[0]["plan"])
-            commit = MaterializationCommit.model_validate(result[0]["commit"])
+            plan = (
+                ExternalBootPlan.model_validate(result[0].get("plan"))
+                if binding.state == "allocating"
+                else None
+            )
+            commit = MaterializationCommit.model_validate(result[0].get("commit"))
         except ValidationError as error:
             raise AuthorityServiceError(
                 "journal_conflict", reason="suspended_state_mismatch"
@@ -224,6 +228,8 @@ class DatabaseAuthorityRepository:
         request: AuthorityTeardownMutationRequestV1,
         acknowledgement_sequence: int,
         acknowledgement_digest: str,
+        *,
+        include_preparation_commit: bool = False,
     ) -> AuthorityTeardownSnapshot | None:
         """Resolve one ACK-fenced teardown binding and its immutable reservation snapshot."""
         async with (
@@ -246,7 +252,7 @@ class DatabaseAuthorityRepository:
             if row is None:
                 return None
             snapshot = _teardown_snapshot(row, peer, request)
-            if request.provider_kind == "local-libvirt":
+            if include_preparation_commit and request.provider_kind == "local-libvirt":
                 binding = await self._with_preparation(conn, snapshot.binding)
                 return replace(snapshot, binding=binding)
             return snapshot

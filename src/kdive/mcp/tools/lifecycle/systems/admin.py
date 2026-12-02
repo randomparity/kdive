@@ -444,6 +444,10 @@ async def _admit_reprovision(
     return job_envelope(job, "system_id", system.id)
 
 
+class _TeardownReentryKeyInUse(Exception):
+    """Roll back the recycle when its key names an earlier request."""
+
+
 async def teardown_system(
     pool: AsyncConnectionPool,
     ctx: RequestContext,
@@ -474,6 +478,15 @@ async def teardown_system(
                     return ToolResponse.failure_from_error("idempotency_key", exc)
             try:
                 return await _teardown_locked(conn, ctx, uid, system_id, idempotency_key, resolver)
+            except _TeardownReentryKeyInUse:
+                return ToolResponse.failure_from_error(
+                    "idempotency_key",
+                    CategorizedError(
+                        "choose a fresh idempotency key for the expired teardown job",
+                        category=ErrorCategory.CONFLICT,
+                        details={"reason": "idempotency_key_in_use"},
+                    ),
+                )
             except UniqueViolation:
                 if idempotency_key is None:
                     raise  # only the keyed path records, so an unkeyed collision is not ours
@@ -519,7 +532,7 @@ async def _teardown_locked(
                 return replay
 
         async def record_routed_job(
-            connection: AsyncConnection, job: Job, skip_matching_key: bool
+            connection: AsyncConnection, job: Job, skip_matching_key: bool, readmitted: bool
         ) -> None:
             if idempotency_key is None:
                 return
@@ -528,19 +541,10 @@ async def _teardown_locked(
                 connection, ctx, system.id, idempotency_key, envelope.object_id
             ):
                 return
-            marker = job.payload.get("external_boot_authority_v1")
-            if (
-                job.state is JobState.QUEUED
-                and job.attempt > 0
-                and isinstance(marker, dict)
-                and marker.get("provider_kind") == "local-libvirt"
-                and marker.get("purpose") == "teardown"
-            ):
-                # A running exhausted job keeps its charged attempts when it is recycled.
-                # The existing wrapper permits private evidence alongside the returned envelope.
-                await connection.execute(
+            if readmitted:
+                inserted = await connection.execute(
                     "INSERT INTO idempotency_keys (principal,key,project,kind,result) "
-                    "VALUES (%s,%s,%s,%s,%s)",
+                    "VALUES (%s,%s,%s,%s,%s) ON CONFLICT (principal,key) DO NOTHING",
                     (
                         ctx.principal,
                         idempotency_key,
@@ -548,12 +552,14 @@ async def _teardown_locked(
                         object_scoped_kind(_TEARDOWN_KIND, system.id),
                         Jsonb(
                             {
-                                "envelope": envelope.model_dump(mode="json"),
+                                "envelope": envelope.model_dump(mode="json", by_alias=True),
                                 "teardown_reentry": _recycle_witness(system, job),
                             }
                         ),
                     ),
                 )
+                if inserted.rowcount != 1:
+                    raise _TeardownReentryKeyInUse
                 return
             await record_envelope(
                 connection,
@@ -572,6 +578,7 @@ async def _teardown_locked(
                 resolver,
                 on_recycle=partial(_audit_teardown_recycle, conn, ctx, system),
                 recorder=record_routed_job if idempotency_key is not None else None,
+                allow_exhausted_readmission=True,
             )
         except TeardownRoutingDenied as exc:
             return teardown_routing_failure(system_id, exc.error, ctx)

@@ -125,15 +125,13 @@ def verified_materialization_receipt(
     return identity
 
 
-def local_teardown_context(
+def interrupted_local_prepare(
     request: AuthorityTeardownMutationRequestV1,
-    context: AuthorityCommitContextV1,
     records: list[JournalRecordV1],
-    binding: AuthorityBinding,
-) -> AuthorityCommitContextV1:
-    """Bind the receipt only for a prepare completed under a later teardown watermark."""
+) -> JournalRecordV1 | None:
+    """Find a prepare completed under a later teardown watermark."""
     if request.provider_kind != "local-libvirt":
-        return context
+        return None
     watermark = None
     prepare = None
     for record in records:
@@ -158,6 +156,15 @@ def local_teardown_context(
                 and record.generation < watermark.generation <= request.generation
             ):
                 prepare = record
+    return prepare
+
+
+def local_teardown_context(
+    context: AuthorityCommitContextV1,
+    prepare: JournalRecordV1 | None,
+    records: list[JournalRecordV1],
+    binding: AuthorityBinding,
+) -> AuthorityCommitContextV1:
     if prepare is None:
         return context
     receipt = verified_materialization_receipt(binding, prepare, records)

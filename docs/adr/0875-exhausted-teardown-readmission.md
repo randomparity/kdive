@@ -24,6 +24,10 @@ installed watermark and original suspended prepare on that System and activation
 authority allocation and journal writer locks and the job row through the recycle transaction. A conflicting
 owner, live claim, changed head or settlement keeps this re-entry closed.
 
+Only the project-admin handler consults the separate server-only lookup after ordinary dispatch
+returns no rows. A key already used for an earlier enqueue or recycle returns a conflict if its
+live replay witness no longer matches. The transaction rolls back that attempted recycle.
+
 The new worker claim must prove the initial materialization from its committed audit, canonical
 receipt and journal record. Verify every adoption through the suspended prepare using the
 committed materialization and each exact authority, generation and operation attempt. Recheck
@@ -42,7 +46,7 @@ cannot recover an envelope through this path.
 The route reuses the existing job and preserves its charged attempts. The next worker must
 acquire a new lease. The activation marker fallback for a boot that never obtained an
 authority and the settlement fence in ADR-0816 keep their existing semantics. Deployment
-requires migration 0208 and the matching authority code. A receipt-chain mismatch remains
+requires migration 0208 and matching server and authority code. A receipt-chain mismatch remains
 an operator-visible refusal while capacity stays fenced.
 
 ## Considered & rejected
