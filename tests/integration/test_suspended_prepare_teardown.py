@@ -61,7 +61,7 @@ from tests.jobs.handlers.external_boot.conftest import resolver_for
 from tests.jobs.handlers.external_boot.runner_support import _drive, _job, _ports, _run
 from tests.jobs.handlers.external_boot.seeding import seed_case
 from tests.jobs.handlers.external_boot.vehicle import build_vehicle
-from tests.mcp.systems_support import ctx, pool
+from tests.mcp.systems_support import ctx, pool, provider_resolver
 from tests.providers.external_boot_authority.host_support import _config
 from tests.support.object_store import INERT_OBJECT_STORE
 
@@ -553,8 +553,32 @@ async def _assert_keyed_replay(public, seed, case, job, envelope, *, corrupt=Fal
         )
 
 
+async def _assert_unrebuildable_route(public, seed, case, job, resolver):
+    system = case.vehicle.system_id
+    key = "unrebuildable-route"
+
+    async def snapshot():
+        row = await seed.execute(
+            "SELECT j.xmin::text,to_jsonb(j), "
+            "(SELECT jsonb_agg(to_jsonb(k)) FROM idempotency_keys k "
+            " WHERE k.principal='user-1' AND k.key=%s), "
+            "(SELECT count(*) FROM audit_log WHERE object_id=%s) FROM jobs j WHERE j.id=%s",
+            (key, system, job.id),
+        )
+        return await row.fetchone()
+
+    before = await snapshot()
+    assert before is not None and before[1]["state"] == "running" and before[2] is None
+    denied = await teardown_system(
+        public, ctx(Role.ADMIN), str(system), resolver=resolver, idempotency_key=key
+    )
+    assert denied.error_category == ErrorCategory.CONFIGURATION_ERROR, denied
+    assert denied.data["reason"] == "external_boot_teardown_authority_unresolved"
+    assert await snapshot() == before
+
+
 async def _retry_exhausted_teardown(
-    public, seed, worker, case, client, restart, job, marker, plan, *, exhaust_again
+    public, seed, worker, case, client, restart, job, marker, plan, *, cut
 ):
     """Reproduce the three expired unacknowledged teardown claims on the existing job."""
 
@@ -599,6 +623,13 @@ async def _retry_exhausted_teardown(
     )
     assert await routes() == []
     await expire()
+    if cut == "exhausted-marker-mismatch":
+        assert len(await routes()) == 1
+        await _assert_unrebuildable_route(public, seed, case, job, resolver_for(case.vehicle))
+        return None
+    if cut is JournalPhase.TERMINAL:
+        assert len(await routes()) == 1
+        await _assert_unrebuildable_route(public, seed, case, job, provider_resolver())
     await _assert_ineligible_routes(seed, worker, case.vehicle.system_id, job, routes)
     denied = await force_teardown(
         public,
@@ -637,7 +668,7 @@ async def _retry_exhausted_teardown(
     reclaimed = await dequeue()
     assert reclaimed.attempt == 4
     await _assert_keyed_replay(public, seed, case, reclaimed, retry)
-    if exhaust_again:
+    if cut is JournalPhase.TERMINAL:
         await seed.execute(
             "UPDATE jobs SET payload=jsonb_set(payload,'{external_boot_plan_v1}','null') "
             "WHERE id=%s",
@@ -713,6 +744,7 @@ async def _refuse_changed_commit(seed, case, client, handler, worker, job, marke
         "corrupt-after-ack",
         "exhausted-provider-returned",
         "exhausted-observed",
+        "exhausted-marker-mismatch",
         JournalPhase.TAKEOVER_SUPERSEDED,
         JournalPhase.PROVIDER_RETURNED,
         JournalPhase.OBSERVED,
@@ -765,6 +797,14 @@ def test_interrupted_prepare_release_requires_predecessor_and_terminal_absence(
                 idempotency_key="first-enqueue",
             )
             assert queued.status == "queued"
+            if cut == "exhausted-marker-mismatch":
+                # All three claims agree with this fixture's stored operation. Public dispatch
+                # independently derives its teardown operation identity from the activation.
+                await seed.execute(
+                    "UPDATE jobs SET payload=jsonb_set(payload,"
+                    "'{external_boot_authority_v1,operation_identity}',%s) WHERE id=%s",
+                    (Jsonb("sha256:" + "4" * 64), queued.object_id),
+                )
             if cut is JournalPhase.PROVIDER_RETURNED:
                 # Queue teardown first. This later boot claim never installs a watermark.
                 boot = _job(replace(case, attempt=case.attempt + 2))
@@ -790,7 +830,7 @@ def test_interrupted_prepare_release_requires_predecessor_and_terminal_absence(
             await _check_watermark_retry(seed, connection, case, request, client, restart, plan)
             if cut is JournalPhase.TERMINAL:
                 await _reject_corrupt_chain(repository, client, request, config)
-            if cut.startswith("exhausted-"):
+            if cut in {"exhausted-observed", "exhausted-provider-returned"}:
                 inherited_phase = JournalPhase(cut.removeprefix("exhausted-"))
                 await _restart_at_cut(
                     request,
@@ -812,8 +852,17 @@ def test_interrupted_prepare_release_requires_predecessor_and_terminal_absence(
                     job,
                     marker,
                     plan,
-                    exhaust_again=cut is JournalPhase.TERMINAL,
+                    cut=cut,
                 )
+            if cut == "exhausted-marker-mismatch":
+                assert job is None and not provider.reclaimed
+                assert provider.domains == {"sibling", str(vehicle.system_id)}
+                retained = await release_allocation(
+                    public, ctx(Role.ADMIN), str(case.allocation_id)
+                )
+                assert retained.error_category == ErrorCategory.CONFLICT
+                await client.service.close()
+                return
             if cut in {"newer-before-watermark", "corrupt-after-ack"}:
                 if cut == "newer-before-watermark":
                     await _refuse_unlinked_watermark(claim, repository, client, restart)

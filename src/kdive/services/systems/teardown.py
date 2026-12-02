@@ -247,7 +247,7 @@ async def _enqueue_authority_teardown(
             resolver=resolver,
         )
     except CategorizedError as exc:
-        if prior is not None and prior.state is JobState.RUNNING:
+        if not exhausted_readmission and prior is not None and prior.state is JobState.RUNNING:
             return prior
         raise TeardownRoutingDenied(
             CategorizedError(
@@ -262,6 +262,14 @@ async def _enqueue_authority_teardown(
         and dump_payload(kind, payload).get(_AUTHORITY_MARKER)
         != prior.payload.get(_AUTHORITY_MARKER)
     ):
+        if exhausted_readmission:
+            raise TeardownRoutingDenied(
+                CategorizedError(
+                    "the rebuilt teardown authority marker differs from the exhausted job",
+                    category=ErrorCategory.CONFIGURATION_ERROR,
+                    details={"reason": "external_boot_teardown_authority_unresolved"},
+                )
+            )
         return prior
     # A failed authority teardown, or one whose final attempt's lease lapsed, with the identical
     # marker is re-run (ADR-0620 amendments). The lapse is judged only by enqueue's UPDATE on the
