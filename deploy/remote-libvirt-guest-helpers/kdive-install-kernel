@@ -126,6 +126,9 @@ inherited_boot_roots() {
     grubenv="$(grub2-editenv "$BOOT_DIR/grub2/grubenv" list)" ||
       die "could not inspect inherited kernelopts; check the guest grubenv"
     kernelopts="$(sed -n 's/^kernelopts=//p' <<<"$grubenv")"
+    # GRUB can fall back to its configured default when grubenv has no kernelopts value.
+    [[ "$kernelopts" =~ [^[:space:]] ]] ||
+      die "cannot remove inherited crashkernel without kernelopts; use explicit default boot options"
   fi
   [[ "$options$kernelopts" != *'&'* ]] ||
     die "inherited boot options contain an ampersand; select a guest default without one"

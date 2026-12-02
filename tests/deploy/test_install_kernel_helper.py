@@ -251,7 +251,11 @@ def _stub_guest(
         "grub2-editenv": (
             "#!/bin/bash\nset -eu\n"
             '[ "${STUB_FAIL:-}" != grubenv ] || exit 1\n'
-            'printf "kernelopts=%s\\n" "${STUB_KERNEL_OPTS:-}"\n'
+            'if [ "${STUB_FAIL:-}" = kernelopts-unset ]; then\n'
+            '  printf "saved_entry=fedora\\n"\n'
+            "else\n"
+            '  printf "kernelopts=%s\\n" "${STUB_KERNEL_OPTS:-}"\n'
+            "fi\n"
         ),
         "install": (
             '#!/bin/bash\n[[ "${@: -1}" == "$STUB_BOOT/"* ]] || exit 1\n'
@@ -517,6 +521,27 @@ def test_literal_options_require_readable_kernelopts_when_grubby_expands_them(
     assert rc == 1
     assert "could not inspect inherited kernelopts" in err
     assert _options(tmp_path) == ["old=kdive"]
+
+
+@pytest.mark.parametrize(
+    ("condition", "kernelopts"), [("kernelopts-unset", ""), ("", ""), ("", " \t ")]
+)
+def test_literal_options_require_resolved_kernelopts_to_remove_crashkernel(
+    tmp_path: Path, condition: str, kernelopts: str
+) -> None:
+    rc, err = _install(
+        tmp_path,
+        "label=A&B",
+        "gdbstub",
+        default_options="$kernelopts",
+        STUB_FAIL=condition,
+        STUB_KERNEL_OPTS=kernelopts,
+    )
+    assert rc == 1
+    assert "cannot remove inherited crashkernel without kernelopts" in err
+    entries = tmp_path / "boot/loader/entries"
+    assert (entries / "slot.conf").read_text() == "title kdive\nlinux /stale\noptions old=kdive\n"
+    assert not list(entries.glob(".kdive-*"))
 
 
 @pytest.mark.parametrize(
