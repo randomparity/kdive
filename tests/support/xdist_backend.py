@@ -9,8 +9,8 @@ the container and the last to leave stops it by id. See ADR-0401.
 The refcount only reaps when a run unwinds. A run killed outright — SIGKILL, OOM, a
 cancelled CI or agent run — never decrements, so its container used to survive forever
 (#1910). Every holder therefore also keeps a **shared** ``flock`` on a per-run
-``kdive-<name>.alive`` file for its whole reference lifetime, and every container is
-labelled with that file's path. The kernel drops the lock however the process died, so a
+witness file for its whole reference lifetime. Every container carries the witness
+path and the UUID stored in it. The kernel drops the lock however the process died, so a
 later run can tell a crashed run's container (lock free) from a concurrently-running
 suite's (lock held) and reap only the former. See ADR-0551.
 """
@@ -26,7 +26,7 @@ import time
 import uuid
 import warnings
 from collections.abc import Callable, Generator, Mapping, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -40,7 +40,11 @@ _CONNECTIONS_FLOOR = 500
 # The `org.testcontainers` namespace is reserved by testcontainers' own `create_labels`,
 # which raises on any label under it, so these live in a private `kdive.` namespace.
 BACKEND_LABEL = "kdive.test-backend"
-LIVENESS_LABEL = "kdive.test-backend-liveness"
+LIVENESS_LABEL = "kdive.test-backend-witness"
+OWNER_LABEL = "kdive.test-backend-owner"
+_RUNNER_WITNESS_ROOT = Path("/home/tester/backend-witnesses")
+_runner_configured = False
+_OWNER_ID = re.compile(r"[a-f0-9]{32}")
 _SWEEP_LOCK_PATH = Path(f"/tmp/kdive-test-backend-sweep-{os.geteuid()}.lock")
 _REMOVAL_WAIT_S = 5.0
 _REMOVAL_POLL_S = 0.05
@@ -138,86 +142,103 @@ def skip_without_docker() -> None:
         pytest.skip("Docker unavailable")
 
 
-def _liveness_path(root: Path, name: str) -> Path:
-    """The file whose held ``flock`` proves the run owning ``name``'s container is alive."""
-    return root / f"kdive-{name}.alive"
+def pytest_configure() -> None:
+    """The Linux image explicitly loads this module as a plugin to enable its volume."""
+    global _runner_configured
+    info = _RUNNER_WITNESS_ROOT.lstat()
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != os.geteuid()
+        or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+        or not os.access(_RUNNER_WITNESS_ROOT, os.W_OK | os.X_OK)
+    ):
+        raise ValueError(
+            f"unsafe Linux runner witness directory {_RUNNER_WITNESS_ROOT}; "
+            "mount a tester-owned writable directory without group or other write permission"
+        )
+    _runner_configured = True
 
 
-def backend_container_labels(root: Path, name: str) -> dict[str, str]:
-    """Labels every backend container must carry so a later run can judge it (ADR-0551).
-
-    The liveness path is absolute because the run that reads it back off the container is
-    a different process in an unrelated working directory.
-    """
-    return {BACKEND_LABEL: name, LIVENESS_LABEL: str(_liveness_path(root, name).resolve())}
+def backend_witness_root(private_root: Path) -> Path:
+    """Native controllers use private storage regardless of other users' directories."""
+    return _RUNNER_WITNESS_ROOT if _runner_configured else private_root
 
 
 @contextmanager
-def _liveness_held(root: Path, name: str) -> Generator[None]:
-    """Hold a shared lock on the run's liveness file for the caller's whole reference.
-
-    Shared, not exclusive: every xdist worker holding a reference takes one concurrently,
-    so the lock is free only once the last of them has let go — or died.
-    """
-    with open(_liveness_path(root, name), "a") as handle:
-        fcntl.flock(handle, fcntl.LOCK_SH)
-        try:
-            yield
-        finally:
-            fcntl.flock(handle, fcntl.LOCK_UN)
-
-
-def _run_is_live(liveness_path: Path) -> bool:
-    """True while any process still holds the shared lock on ``liveness_path``.
-
-    **Only a missing file answers "dead".** The caller reaps on a False, so every other
-    outcome — unreadable, wrong file type, lock held — answers "live". That asymmetry is
-    the whole safety property: failing to reap costs one stale container until the next
-    run, while reaping wrongly destroys a running suite's backend mid-test.
-
-    A missing file means the per-run temp root was rotated away, which pytest does only to
-    a finished run's root.
-
-    One open, not a stat-then-open. The path is read back off a container label, so it is
-    neither necessarily one this code wrote nor stable between two calls:
-
-    - ``Path.is_file()`` would answer False for a file this process merely cannot *reach*
-      — ``/tmp/pytest-of-<user>`` is mode 0700, so another user's live run is exactly that
-      case, and a stat-based guard would read it as reapable and destroy it.
-    - Two resolutions of the same path can differ. Checking one and opening the other
-      leaves a window for a symlink swap.
-
-    ``O_NONBLOCK`` keeps the open from blocking on a FIFO, and ``fstat`` interrogates the
-    object actually opened rather than whatever the name resolves to next.
-    """
+def _witness_directory(root: Path, *, nonblocking: bool = False) -> Generator[int]:
+    """Serialize enrollment with stale probes. No Docker call runs under this lock."""
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        fd = os.open(liveness_path, os.O_RDONLY | os.O_NONBLOCK)
-    except FileNotFoundError:
-        return False
-    except OSError:
-        return True  # unreadable is never permission to destroy
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return True  # not a lock we took, and so not ours to reap either
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        fcntl.flock(fd, fcntl.LOCK_UN)
-    except OSError:
-        return True
+        fcntl.flock(fd, fcntl.LOCK_EX | (fcntl.LOCK_NB if nonblocking else 0))
+        yield fd
     finally:
         os.close(fd)
-    return False
+
+
+def _join_witness(fd: int, path: Path) -> None:
+    # The directory lock excludes a sweeper's transient exclusive lock. A conflicting
+    # lock here therefore proves another worker holds this generation. Enroll before
+    # releasing the directory, so no sweep can observe a gap during the handoff.
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        fcntl.flock(fd, fcntl.LOCK_SH)
+        return
+    raise ValueError(f"abandoned backend witness at {path}; use a fresh run")
+
+
+@contextmanager
+def _hold_witness(
+    root: Path, name: str, *, existing: str | None = None
+) -> Generator[dict[str, str]]:
+    """Create or join a backend's witness while the caller owns the state mutex."""
+    root = root.resolve()
+    identity = uuid.uuid4().hex if existing is None else Path(existing).stem
+    path = root / f"{identity}.alive"
+    if existing is not None and (not _OWNER_ID.fullmatch(identity) or existing != str(path)):
+        raise ValueError(f"invalid {name} witness path {existing!r}; use a fresh run")
+    flags = os.O_NOFOLLOW | os.O_NONBLOCK
+    flags |= os.O_CREAT | os.O_EXCL | os.O_RDWR if existing is None else os.O_RDONLY
+    fd = os.open(path, flags, 0o600)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError(f"{name} witness is not a regular file at {path}; use a fresh run")
+        token = identity.encode("ascii")
+        if existing is None:
+            fcntl.flock(fd, fcntl.LOCK_SH)
+            if os.write(fd, token) != len(token):
+                raise OSError(f"short write initializing {name} witness at {path}; use a fresh run")
+        else:
+            if os.read(fd, len(token) + 1) != token:
+                raise ValueError(f"{name} witness mismatch at {path}; use a fresh run")
+            with _witness_directory(root):
+                _join_witness(fd, path)
+        yield {BACKEND_LABEL: name, LIVENESS_LABEL: str(path), OWNER_LABEL: identity}
+    finally:
+        os.close(fd)
 
 
 def is_stale_backend_container(labels: Mapping[str, str]) -> bool:
-    """True when ``labels`` name a backend container whose owning run is gone.
-
-    A container carrying no liveness label is not provably ours — someone else's, or one
-    started before ADR-0551 — and is never reported stale.
-    """
-    recorded = labels.get(LIVENESS_LABEL)
-    if not recorded:
+    """Allow removal only for an unlocked regular file carrying this backend's identity."""
+    recorded = labels.get(LIVENESS_LABEL, "")
+    owner = labels.get(OWNER_LABEL, "")
+    if not _OWNER_ID.fullmatch(owner) or not os.path.isabs(recorded) or "\x00" in recorded:
         return False
-    return not _run_is_live(Path(recorded))
+    path = Path(recorded)
+    if path.name != f"{owner}.alive":
+        return False
+    try:
+        with _witness_directory(path.parent, nonblocking=True) as directory:
+            fd = os.open(path.name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=directory)
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    return False
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return os.read(fd, len(owner) + 1) == owner.encode("ascii")
+            finally:
+                os.close(fd)
+    except OSError:
+        return False
 
 
 @contextmanager
@@ -356,7 +377,8 @@ def shared_container_or_skip(
     The verdict is the session's, not a fresh ping (ADR-0580), so an outage that begins
     after Docker has already answered reddens the run instead of quietly shrinking it.
     """
-    manager = shared_container(root, name, start=start, stop=stop)
+    witness_root = backend_witness_root(root)
+    manager = shared_container(root, name, start=start, stop=stop, witness_root=witness_root)
     try:
         server_url = manager.__enter__()  # runs the whole flock+read+start+write body
     except Exception as exc:
@@ -374,6 +396,7 @@ def shared_container(
     root: Path,
     name: str,
     *,
+    witness_root: Path | None = None,
     start: Callable[[Mapping[str, str]], tuple[str, str]],
     stop: Callable[[str], None],
 ) -> Generator[str]:
@@ -388,24 +411,31 @@ def shared_container(
     lock_path = root / f"kdive-{name}.lock"
     state_path = root / f"kdive-{name}.json"
 
-    # Held for this whole reference, and taken before any container exists, so a
-    # container carrying our liveness label always has a live lock behind it.
-    with _liveness_held(root, name):
+    witness_root = root if witness_root is None else witness_root
+    with ExitStack() as lifetime:
         with _locked(lock_path):
             state = _read_state(state_path)
             if state is None:
-                server_url, cid = start(backend_container_labels(root, name))
-                state = {"url": server_url, "container_id": cid, "refcount": 1}
+                labels = lifetime.enter_context(_hold_witness(witness_root, name))
+                server_url, cid = start(labels)
+                state = {
+                    "url": server_url,
+                    "container_id": cid,
+                    "refcount": 1,
+                    "witness": labels[LIVENESS_LABEL],
+                }
                 try:
                     _write_state(state_path, state)
                 except Exception:
-                    # The container is started but its id was never recorded, so no later
-                    # release can reap it — stop it now rather than leak it, then re-raise
-                    # the real (non-Docker) write failure so it is not masked as a skip.
                     with suppress(Exception):
                         stop(cid)
+                        Path(labels[LIVENESS_LABEL]).unlink()
                     raise
             else:
+                witness = state.get("witness")
+                if not isinstance(witness, str):
+                    raise ValueError(f"missing backend witness in {state_path}; use a fresh run")
+                labels = lifetime.enter_context(_hold_witness(witness_root, name, existing=witness))
                 state["refcount"] += 1
                 server_url = str(state["url"])
                 _write_state(state_path, state)
@@ -429,6 +459,7 @@ def shared_container(
                         # it, ADR-0551).
                         try:
                             stop(state["container_id"])
+                            Path(labels[LIVENESS_LABEL]).unlink(missing_ok=True)
                         except Exception as exc:  # noqa: BLE001
                             warnings.warn(
                                 f"shared_container: stop({state['container_id']}) failed: {exc}",

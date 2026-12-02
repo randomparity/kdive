@@ -24,7 +24,11 @@ def test_one_real_container_for_two_holders(tmp_path: Path) -> None:
 
     def acquire():
         return xdist_backend.shared_container(
-            tmp_path, "pg-real", start=counting_start, stop=db_conftest._stop_postgres
+            tmp_path,
+            "pg-real",
+            witness_root=xdist_backend.backend_witness_root(tmp_path),
+            start=counting_start,
+            stop=db_conftest._stop_postgres,
         )
 
     with acquire() as url_a, acquire() as url_b:

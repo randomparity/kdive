@@ -98,6 +98,15 @@ def test_podman_disables_selinux_labels_and_docker_does_not(tmp_path: Path) -> N
     assert "--volume /var/run/docker.sock:/var/run/docker.sock" in docker_suite
 
 
+@pytest.mark.parametrize("engine", ["docker", "podman"])
+def test_only_backend_witness_storage_is_shared(tmp_path: Path, engine: str) -> None:
+    result, calls = _run_recipe(tmp_path, engine)
+    assert result.returncode == 0, result.stderr
+    [suite] = _suite_runs(calls)
+    assert "--volume kdive-test-backend-witnesses:/home/tester/backend-witnesses" in suite
+    assert ":/tmp" not in suite
+
+
 def test_unreadable_git_directory_stops_before_the_suite(tmp_path: Path) -> None:
     result, calls = _run_recipe(tmp_path, "podman", probe_exit=125)
 
