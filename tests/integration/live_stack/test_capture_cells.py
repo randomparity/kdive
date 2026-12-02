@@ -23,7 +23,6 @@ from tests.integration.live_stack import capture_cells
 from tests.integration.live_stack.capture_cells import (
     PANIC,
     REFUSED_REASON,
-    REMOTE_DEBUGINFO_BLOCKED,
     TOOLS,
     CaptureTarget,
     Session,
@@ -203,6 +202,8 @@ def test_variant_of_reads_either_provider() -> None:
 
 def test_options_follow_each_remote_functional_and_unsupported_cell() -> None:
     expected = {
+        "introspect.run": "live",
+        "introspect.script": "live",
         "control.force_crash": "kdump",
         "introspect.from_vmcore": "kdump",
         "postmortem.crash": "kdump",
@@ -213,24 +214,21 @@ def test_options_follow_each_remote_functional_and_unsupported_cell() -> None:
     }
     seen = {}
     for cell in _remote_cells():
-        if cell.kind == "rejection" or cell.operation in REMOTE_DEBUGINFO_BLOCKED:
+        if cell.kind == "rejection":
             continue
         op = cell.operation
         seen[f"{op}/{variant_of(cell)}" if op == "vmcore.fetch" else op] = options(cell)
     assert seen == expected
 
 
-def test_remote_live_introspection_is_blocked_on_3124() -> None:
+def test_remote_live_introspection_uses_the_live_install() -> None:
     cells = [
         c
         for c in _remote_cells()
         if c.kind == "functional" and c.operation in ("introspect.run", "introspect.script")
     ]
     assert len(cells) == 8
-    for cell in cells:
-        with pytest.raises(ScenarioStop, match="#3124") as stop:
-            options(cell)
-        assert stop.value.outcome is Outcome.BLOCKED
+    assert {options(cell) for cell in cells} == {"live"}
     local = [c for c in _cells() if c.operation == "introspect.run" and c.kind == "functional"]
     assert {options(c) for c in local} == {"live"}
 
@@ -753,8 +751,7 @@ def test_snapshot_of_reads_the_targets_connect(monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_target_session_tolerates_missing_debuginfo(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A remote guest never receives the vmlinux (#3124), so its drgn-live attach reports
-    # missing_debuginfo; the rejection target needs only the session id.
+    # The rejection target needs only a session id, even when the image lacks symbols.
     async def attach(*_a: object, **_k: object) -> ToolResponse:
         return ToolResponse.success("ses-1", "live", data={"missing_debuginfo": True})
 

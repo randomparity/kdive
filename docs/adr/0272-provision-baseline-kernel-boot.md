@@ -67,6 +67,16 @@ the baseline kernel as documented.
 Scope: local-libvirt only. No schema, migration, RBAC, tool-surface, or config-setting change. The
 gdbstub and SSH-forward passthroughs (ADR-0210/0218) are orthogonal and still compose.
 
+### Amendment (2026-12-01): authority baseline root selection (#3794)
+
+Decision item 2 fixed the baseline command line to the whole-disk root. A staged authority
+image can instead contain a partitioned root and a Btrfs subvolume. The local System
+authority uses the inspected root, filesystem and mount flags with an initramfs.
+Before substituting the virtio whole-disk device for a filesystem UUID without an initramfs,
+it proves the root fills the disk and has that UUID as in ADR-0583. The same selection
+identifies the private intent and the defined domain. Serial, writable mount and crash
+options remain provider-owned.
+
 ## Consequences
 
 - A freshly-provisioned local-libvirt System boots its baseline kernel and is SSH/drgn-reachable with

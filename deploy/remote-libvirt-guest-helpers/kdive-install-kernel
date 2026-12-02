@@ -128,10 +128,22 @@ install_boot_entry() (
   fi
 )
 
-do_install() {
-  local url="" cmdline="" method=""
+do_install() (
+  local url="" cmdline="" method="" debug_url="" debug_bytes="" debug_timeout="" debug_deadline=""
   while [ $# -gt 0 ]; do
     case "$1" in
+    --debuginfo-url)
+      debug_url="$2"
+      shift 2
+      ;;
+    --install-timeout-seconds)
+      debug_timeout="$2"
+      shift 2
+      ;;
+    --debuginfo-bytes)
+      debug_bytes="$2"
+      shift 2
+      ;;
     --url)
       url="$2"
       shift 2
@@ -147,6 +159,11 @@ do_install() {
     *) die "unknown install arg: $1" ;;
     esac
   done
+  if [ -n "$debug_url$debug_bytes$debug_timeout" ]; then
+    [ -n "$debug_url" ] && [ -n "$debug_bytes" ] && [ -n "$debug_timeout" ] ||
+      die "vmlinux requires its URL, byte count and install timeout"
+    debug_deadline="$(python3 /usr/local/sbin/kdive_stage_vmlinux.py deadline "$debug_timeout")"
+  fi
   [ -n "$url" ] || die "install requires --url"
   [ -n "$cmdline" ] || die "install requires --cmdline"
 
@@ -158,7 +175,7 @@ do_install() {
 
   local tmp
   tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  trap 'rm -rf "$tmp"' EXIT
 
   # curl's own --retry covers seconds; it does not cover an object store that is restarting or a
   # presigned URL that has already expired. Those need the worker's retry, which mints a new URL.
@@ -188,6 +205,10 @@ do_install() {
   depmod "$ver"
   dracut --force "$BOOT_DIR/initramfs-$ver.img" "$ver" || die "dracut failed for $ver"
 
+  if [ -n "$debug_url" ]; then
+    python3 /usr/local/sbin/kdive_stage_vmlinux.py "$ver" "$debug_url" "$debug_bytes" "$debug_deadline"
+  fi
+
   local linux initrd
   linux="$(grub_path "$BOOT_DIR/vmlinuz-$ver")"
   initrd="$(grub_path "$BOOT_DIR/initramfs-$ver.img")"
@@ -197,7 +218,7 @@ do_install() {
     systemctl enable kdump.service >/dev/null 2>&1 || true
   fi
   echo "installed kernel $ver into the kdive slot"
-}
+)
 
 do_boot() {
   # Find the kdive entry's grub id/index and set it as the one-shot next-boot target.

@@ -18,6 +18,7 @@ import libvirt
 
 import kdive.config as config
 from kdive.components.references import CatalogComponentRef, LocalComponentRef
+from kdive.domain.external_boot_values import RootSpecV1
 from kdive.profiles.provisioning import ProvisioningProfile
 from kdive.providers.local_libvirt.lifecycle.boot.readiness import (
     ConsoleReadinessWindow,
@@ -279,6 +280,7 @@ class _AuthorityProvisioner:
         system_id: UUID,
         profile: ProvisioningProfile,
         *,
+        root_spec: RootSpecV1,
         overlay_customizers: tuple[OverlayCustomizer, ...] = (),
         bootstrap_pubkey: str | None = None,
         selected_gdb_port: int | None = None,
@@ -294,6 +296,7 @@ class _AuthorityProvisioner:
             selected_ssh_port=selected_ssh_port,
             before_extract_baseline=before_extract_baseline,
             expected_guest_arch=self._expected_guest_arch,
+            root_spec=root_spec,
         )
 
 

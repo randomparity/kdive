@@ -1,11 +1,10 @@
 """Remote-libvirt Install + Boot plane: in-guest kernel install + boot-id readiness (ADR-0082).
 
 `RemoteLibvirtInstall` realizes the `Installer` + `Booter` ports against a provisioned remote
-disk-image System (ADR-0080). `install()` mints a single presigned GET for the built
-vmlinuz+modules bundle (ADR-0081), then runs a constrained in-guest helper through the issue-3
-registered-URL artifact channel (ADR-0078) to pull, extract, and add-or-replace the single
-deterministic ``kdive`` grub slot with the method-conditional crashkernel cmdline (already
-composed upstream by ``cmdline_for``). `boot()` reads the guest boot_id, runs the helper's
+disk-image System (ADR-0080). The installer signs GETs for the kernel bundle (ADR-0081) and
+optional DWARF, then runs the in-guest helper through the artifact channel (ADR-0078).
+The helper installs a single deterministic ``kdive`` grub slot with the crashkernel cmdline
+(composed upstream by ``cmdline_for``). `boot()` reads the guest boot_id, runs the helper's
 atomic select-slot + detached reboot, and confirms a fresh boot by the boot_id changing — the
 readiness signal a console-less remote target affords.
 
@@ -26,7 +25,7 @@ from uuid import UUID
 
 import libvirt
 
-from kdive.artifacts.storage import ArtifactWriteRequest, StoredArtifact
+from kdive.artifacts.storage import ArtifactWriteRequest, HeadResult, StoredArtifact
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.providers.ports.lifecycle import InstallRequest
 from kdive.providers.remote_libvirt.config import RemoteLibvirtConfig, unbound_remote_config
@@ -110,6 +109,7 @@ def _category_for_helper_exit(exit_status: int) -> ErrorCategory:
 class _StorePort(Protocol):
     # Both methods: install() mints the GET and the InTargetArtifactChannel persists the
     # redacted transcript via put_artifact, and the one injected factory serves both.
+    def head(self, key: str, *, version_id: str | None = None) -> HeadResult | None: ...
     def presign_get(self, key: str, *, expires_in: int, version_id: str | None = None) -> str: ...
     def put_artifact(self, request: ArtifactWriteRequest) -> StoredArtifact: ...
 
@@ -194,9 +194,9 @@ class RemoteLibvirtInstall:
     def install(self, request: InstallRequest) -> None:
         """Pull the built bundle in-guest, install it, and write the boot entry.
 
-        Mints one presigned GET for ``request.kernel_ref``, runs the allowlisted helper's
-        ``install`` subcommand through the registered-URL artifact channel (so the bearer URL is
-        masked in any persisted transcript), and replaces the deterministic ``kdive`` grub slot.
+        Mint a GET for the kernel bundle and an optional version-pinned GET for debuginfo. The
+        allowlisted helper installs the artifacts and replaces the deterministic ``kdive`` grub
+        slot. The artifact channel masks the bearer URLs in transcripts and error details.
         Does not reboot — ``boot`` owns the power transition.
 
         Raises:
@@ -204,7 +204,8 @@ class RemoteLibvirtInstall:
                 loopback/localhost address the remote guest cannot reach (preflight, ADR-0110),
                 ``INSTALL_FAILURE`` for a deterministic non-zero helper exit (a bad bundle,
                 dracut, grubby, or a guest image with no curl) and for any exit code this worker
-                does not recognise, ``INFRASTRUCTURE_FAILURE`` for the helper's transient exit
+                does not recognise, ``STALE_HANDLE`` for missing uploaded DWARF,
+                ``INFRASTRUCTURE_FAILURE`` for the helper's transient exit
                 code (ADR-0489 — curl ran and did not get the bundle, including an in-guest
                 403/404 from a vanished object, since the worker only mints the URL and never
                 fetches), from the object store, or from a malformed agent reply,
@@ -214,7 +215,8 @@ class RemoteLibvirtInstall:
         config = self._config_factory()
         validate_guest_routable_endpoint()
         versions = request.artifact_versions or {}
-        url = self._store_factory().presign_get(
+        store = self._store_factory()
+        url = store.presign_get(
             request.kernel_ref,
             expires_in=self._get_expiry_s,
             version_id=versions.get("kernel"),
@@ -229,6 +231,31 @@ class RemoteLibvirtInstall:
             "--method",
             request.method.value,
         ]
+        urls = [url]
+        if request.debuginfo_ref is not None:
+            ref = request.debuginfo_ref
+            head = store.head(ref, version_id=versions.get("vmlinux"))
+            if head is None:
+                raise CategorizedError(
+                    "The requested vmlinux version is missing. To reuse the same build, open a "
+                    "fresh Investigation, create a new Run there, then upload and complete "
+                    "the build.",
+                    category=ErrorCategory.STALE_HANDLE,
+                )
+            debug_url = store.presign_get(
+                ref, expires_in=self._get_expiry_s, version_id=head.version_id
+            )
+            urls.append(debug_url)
+            argv.extend(
+                [
+                    "--debuginfo-url",
+                    debug_url,
+                    "--debuginfo-bytes",
+                    str(head.size_bytes),
+                    "--install-timeout-seconds",
+                    str(self._install_timeout_s),
+                ]
+            )
         channel = InTargetArtifactChannel(
             registry=self._secret_registry,
             agent_exec=self._agent_exec(self._install_timeout_s),
@@ -239,7 +266,7 @@ class RemoteLibvirtInstall:
             domain = self._lookup(conn, domain_name_for(request.system_id))
             output = channel.exec_with_capability(
                 domain,
-                capability_url=url,
+                capability_urls=tuple(urls),
                 argv=argv,
                 owner_kind=_TRANSCRIPT_OWNER_KIND,
                 owner_id=str(request.system_id),
@@ -249,8 +276,20 @@ class RemoteLibvirtInstall:
             # helper's exit code rather than fixed: a lost bundle download is transient and heals
             # on attempt 2 with a fresh presigned URL, while dracut/grubby are deterministic and
             # must dead-letter on attempt 1 (ADR-0489).
+            message = "in-guest kernel install exited non-zero"
+            old_helper_errors = {
+                b"kdive-install-kernel: unknown install arg: --debuginfo-url",
+                b"kdive-install-kernel: unknown install arg: --install-timeout-seconds",
+            }
+            if request.debuginfo_ref is not None and not old_helper_errors.isdisjoint(
+                output.result.stderr.splitlines()
+            ):
+                message = (
+                    "the guest install helper cannot stage vmlinux; rebuild and restage the "
+                    "guest image, then provision a fresh System"
+                )
             raise CategorizedError(
-                "in-guest kernel install exited non-zero",
+                message,
                 category=_category_for_helper_exit(output.result.exit_status),
                 details={
                     "system_id": str(request.system_id),

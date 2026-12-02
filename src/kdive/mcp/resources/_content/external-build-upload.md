@@ -156,12 +156,13 @@ injection and coverage — each with what it finds and what it costs.
 
 **Live and host-side debug information share one file.** The matching unstripped DWARF `vmlinux`
 you upload serves offline `introspect.from_vmcore` and host GDB, and it is also what drgn-live
-reads: no released drgn reads kernel BTF, so drgn finds symbols in the DWARF `vmlinux` staged at
-`/usr/lib/debug/lib/modules/<release>/vmlinux` in the guest. kdive stages the uploaded file there
-on the local-libvirt legacy install path. The remote-libvirt external-boot authority stages it at
-`/lib/modules/<release>/vmlinux`, which drgn also searches; other install paths do not stage it
-yet, so a live session on them can still lack symbols. A Run whose build completed before the
-remote authority staged the file keeps no staged `vmlinux`; complete the build again in a new Run.
+reads even when the kernel carries BTF. The local-libvirt legacy installer and the standard
+remote-libvirt installer stage it at
+`/usr/lib/debug/lib/modules/<release>/vmlinux` in the guest. For an older standard remote
+image, rebuild and restage the base with the updated guest helpers and provision a fresh System.
+The remote-libvirt external-boot authority stages the file at `/lib/modules/<release>/vmlinux`.
+drgn searches both locations. For a Run whose build completed before remote authority staging
+was available, complete the build again in a new Run.
 Upload the matching `vmlinux` as described below.
 
 **DWARF has a cost — omit it when you do not need post-boot introspection.**

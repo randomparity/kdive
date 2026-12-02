@@ -108,7 +108,7 @@ def _run(
 ):
     return channel.exec_with_capability(
         FakeDomain("build-vm"),
-        capability_url=capability_url,
+        capability_urls=(capability_url,),
         argv=["/usr/bin/curl", "-fsS", "-o", "/boot/vmlinuz", capability_url],
         owner_kind="systems",
         owner_id=str(system_id or uuid4()),
@@ -144,6 +144,36 @@ def test_persisted_transcript_masks_the_capability_url() -> None:
     assert REDACTION in output.transcript_snippet
 
 
+@pytest.mark.parametrize("fails", [False, True])
+def test_masks_secrets_registered_during_guest_exec(fails: bool) -> None:
+    registry = SecretRegistry()
+    store = _FakeStore()
+    late_value = "synthetic-late-value"
+
+    class GuestExec:
+        def run(self, domain: object, argv: list[str]) -> AgentExecResult:
+            registry.register(late_value, scope="another-operation")
+            if fails:
+                raise CategorizedError(
+                    late_value,
+                    category=ErrorCategory.TRANSPORT_FAILURE,
+                    details={"guest_message": late_value},
+                )
+            return AgentExecResult(0, b"", late_value.encode())
+
+    channel = _channel(registry, store, GuestExec(), object())
+    if fails:
+        with pytest.raises(CategorizedError) as caught:
+            _run(channel)
+        assert str(caught.value) == REDACTION
+        assert caught.value.details["guest_message"] == REDACTION
+    else:
+        output = _run(channel)
+        assert late_value not in output.transcript_snippet
+        assert late_value.encode() not in store.writes[0].data
+    assert registry.snapshot() == {late_value}
+
+
 def test_exit_status_and_raw_stdout_are_surfaced_to_the_caller() -> None:
     registry = SecretRegistry()
     store = _FakeStore()
@@ -161,7 +191,7 @@ def test_domain_artifact_and_retention_class_are_threaded_through() -> None:
     channel = _channel(registry, store, agent, object())
     output = channel.exec_with_capability(
         domain,
-        capability_url=_CAPABILITY_URL,
+        capability_urls=(_CAPABILITY_URL,),
         argv=["/usr/bin/curl", "-fsS", _CAPABILITY_URL],
         owner_kind="systems",
         owner_id="sys-1",
@@ -184,7 +214,7 @@ def test_transcript_renders_command_line_streams_and_exit_status() -> None:
     channel = _channel(registry, store, agent, object())
     channel.exec_with_capability(
         FakeDomain("build-vm"),
-        capability_url=_CAPABILITY_URL,
+        capability_urls=(_CAPABILITY_URL,),
         argv=["/usr/bin/curl", "-fsS", _CAPABILITY_URL],
         owner_kind="systems",
         owner_id="sys-1",
@@ -205,7 +235,7 @@ def test_transcript_replaces_invalid_utf8_in_streams() -> None:
     channel = _channel(registry, store, agent, object())
     output = channel.exec_with_capability(
         FakeDomain("build-vm"),
-        capability_url=_CAPABILITY_URL,
+        capability_urls=(_CAPABILITY_URL,),
         argv=["/usr/bin/curl", _CAPABILITY_URL],
         owner_kind="systems",
         owner_id="sys-1",
@@ -223,6 +253,33 @@ def test_scope_released_after_persist() -> None:
     agent = _RecordingExec(registry, AgentExecResult(0, b"ok", b""))
     _run(_channel(registry, store, agent, scope))
     assert _CAPABILITY_URL not in registry.snapshot()  # not left registered past the op
+
+
+def test_guest_exception_redacts_both_capabilities_before_scope_release() -> None:
+    class FailingExec:
+        def run(self, domain: object, argv: list[str]) -> AgentExecResult:
+            raise CategorizedError(
+                "transport failure: " + argv[1],
+                category=ErrorCategory.TRANSPORT_FAILURE,
+                details={"libvirt_error": argv[2]},
+                terminal=True,
+            )
+
+    registry = SecretRegistry()
+    channel = _channel(registry, _FakeStore(), FailingExec(), object())
+    urls = (_CAPABILITY_URL, _OTHER_CAPABILITY_URL)
+    with pytest.raises(CategorizedError) as caught:
+        channel.exec_with_capability(
+            FakeDomain("build-vm"),
+            capability_urls=urls,
+            argv=["/helper", *urls],
+            owner_kind="systems",
+            owner_id="system",
+        )
+    assert caught.value.category is ErrorCategory.TRANSPORT_FAILURE and caught.value.terminal
+    assert _CAPABILITY_URL not in str(caught.value)
+    assert _OTHER_CAPABILITY_URL not in str(caught.value.details["libvirt_error"])
+    assert not registry.snapshot()
 
 
 def test_scope_released_even_when_the_exec_fails() -> None:
