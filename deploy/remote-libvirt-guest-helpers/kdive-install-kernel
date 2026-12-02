@@ -94,8 +94,9 @@ read_boot_options() {
 }
 
 # Keep the order and bytes of root arguments, including quoted values and device label escapes.
+# The kernel's whitespace test is byte-based, independent of the guest locale.
 boot_root_options() {
-  BLS_KERNEL_OPTIONS="$2" awk '
+  LC_ALL=C BLS_KERNEL_OPTIONS="$2" awk '
     function roots(line, kernelopts, token) {
       while (length(line)) {
         sub(/^[[:space:]]+/, "", line)
