@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import signal
 import subprocess
@@ -9,7 +10,7 @@ import time
 import uuid
 import warnings
 from collections.abc import Generator, Mapping, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -71,7 +72,7 @@ def private_backend_label(monkeypatch: pytest.MonkeyPatch) -> str:
 
     Scoping the key per test invocation removes the contention in both directions: no
     sibling can enumerate what this test planted, and this test's sweeps stop reaping
-    strays that belong to other suites. ``backend_container_labels`` and the sweep's
+    strays that belong to other suites. ``_hold_witness`` and the sweep's
     filter both read ``BACKEND_LABEL`` at call time, so one patch moves the whole
     round trip and producer and consumer cannot disagree.
 
@@ -103,7 +104,7 @@ class _CountingProbe:
 
 
 @pytest.fixture
-def docker_unlatched(monkeypatch: pytest.MonkeyPatch) -> None:
+def docker_unlatched(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Clear the session Docker verdict for one test and put the real one back after.
 
     ``monkeypatch`` restores whatever the module held, not ``None``: a fabricated verdict
@@ -111,6 +112,7 @@ def docker_unlatched(monkeypatch: pytest.MonkeyPatch) -> None:
     unset latch would make the next one re-probe under load, which is the behaviour
     ADR-0580 removes.
     """
+    monkeypatch.setattr(xdist_backend, "_RUNNER_WITNESS_ROOT", tmp_path)
     monkeypatch.setattr(xdist_backend, "_docker_verdict", None)
 
 
@@ -366,6 +368,34 @@ def test_stop_failure_warns_but_does_not_raise_and_unlinks(tmp_path: Path) -> No
     ):
         pass  # sole holder; refcount hits 0 and stop() raises internally
     assert not (tmp_path / "kdive-pg.json").exists()
+    leaked = _FakeContainer.labels[-1]
+    with _acquire(tmp_path):
+        assert xdist_backend.is_stale_backend_container(leaked)
+
+
+@pytest.mark.parametrize("bad_state", ["missing", "bad-path", "changed-content", "directory"])
+def test_cannot_join_an_unverified_witness(tmp_path: Path, bad_state: str) -> None:
+    state_path = tmp_path / "kdive-pg.json"
+    with _acquire(tmp_path):
+        state = json.loads(state_path.read_text())
+        path = Path(state["witness"])
+        if bad_state == "missing":
+            del state["witness"]
+        elif bad_state == "bad-path":
+            state["witness"] = str(tmp_path / "unrelated")
+        elif bad_state == "changed-content":
+            path.write_text("bad identity")
+        else:
+            path.unlink()
+            path.mkdir()
+        state_path.write_text(json.dumps(state))
+        try:
+            with pytest.raises(ValueError, match="witness"), _acquire(tmp_path):
+                pytest.fail("joined a backend without a verified witness")
+            assert json.loads(state_path.read_text())["refcount"] == 1
+        finally:
+            if bad_state == "directory":
+                path.rmdir()
 
 
 # --- crash reaper: liveness lock, staleness predicate, sweep (ADR-0551, #1910) ---------
@@ -375,14 +405,18 @@ _REPO_ROOT = Path(xdist_backend.__file__).resolve().parents[2]
 
 
 def _labels(root: Path, name: str = "pg") -> dict[str, str]:
-    return xdist_backend.backend_container_labels(root, name)
+    root.mkdir(exist_ok=True)
+    with xdist_backend._hold_witness(root, name) as labels:
+        return labels
 
 
 def test_labels_name_the_backend_and_point_at_its_liveness_lock(tmp_path: Path) -> None:
     labels = _labels(tmp_path, "minio")
     assert labels["kdive.test-backend"] == "minio"
     # An absolute path, so a sweeping run in any cwd can resolve it.
-    liveness = Path(labels["kdive.test-backend-liveness"])
+    assert "kdive.test-backend-liveness" not in labels
+    liveness = Path(labels["kdive.test-backend-witness"])
+    assert liveness.read_text() == labels["kdive.test-backend-owner"]
     assert liveness.is_absolute() and liveness.parent == tmp_path.resolve()
 
 
@@ -414,9 +448,12 @@ def test_a_liveness_path_that_is_not_a_regular_file_is_left_alone(tmp_path: Path
     type. Opening a FIFO without `O_NONBLOCK` blocks until someone opens the write end,
     which is why this is wrapped: dropping that flag must fail here, not stall CI.
     """
-    os.mkfifo(tmp_path / "kdive-pg.alive")
+    labels = _labels(tmp_path)
+    path = Path(labels[xdist_backend.LIVENESS_LABEL])
+    path.unlink()
+    os.mkfifo(path)
     with _fail_rather_than_hang():
-        assert xdist_backend.is_stale_backend_container(_labels(tmp_path)) is False
+        assert not xdist_backend.is_stale_backend_container(labels)
 
 
 def test_a_liveness_lock_this_process_cannot_reach_is_left_alone(tmp_path: Path) -> None:
@@ -429,20 +466,18 @@ def test_a_liveness_lock_this_process_cannot_reach_is_left_alone(tmp_path: Path)
     """
     unreachable = tmp_path / "other-users-run"
     unreachable.mkdir()
-    (unreachable / "kdive-pg.alive").touch()
+    labels = _labels(unreachable)
     unreachable.chmod(0o000)
     try:
-        assert xdist_backend.is_stale_backend_container(_labels(unreachable)) is False
+        assert xdist_backend.is_stale_backend_container(labels) is False
     finally:
         unreachable.chmod(0o700)  # so tmp_path cleanup can remove it
 
 
 def test_an_unreadable_liveness_file_is_left_alone(tmp_path: Path) -> None:
-    # Same asymmetry at file level: only a *missing* file is evidence the run is gone.
-    lock = tmp_path / "kdive-pg.alive"
-    lock.touch()
-    lock.chmod(0o000)
-    assert xdist_backend.is_stale_backend_container(_labels(tmp_path)) is False
+    labels = _labels(tmp_path)
+    Path(labels[xdist_backend.LIVENESS_LABEL]).chmod(0o000)
+    assert not xdist_backend.is_stale_backend_container(labels)
 
 
 def test_the_liveness_lock_is_already_held_when_start_runs(tmp_path: Path) -> None:
@@ -452,7 +487,7 @@ def test_the_liveness_lock_is_already_held_when_start_runs(tmp_path: Path) -> No
     a free lock behind it, and any concurrent run's sweep would read it as crash debris
     and force-remove it. Nothing else in this file catches that: every other liveness
     assertion observes state from inside the `with`, by which time the lock is held either
-    way, so moving `_liveness_held` after `start()` leaves them all green.
+    way, so moving `_hold_witness` after `start()` leaves them all green.
 
     Asserting *inside* `start` is what pins the order — that is the exact instant the
     container would come into existence.
@@ -469,34 +504,94 @@ def test_the_liveness_lock_is_already_held_when_start_runs(tmp_path: Path) -> No
     assert observed == [False], "start() ran before its container's liveness lock was held"
 
 
-def test_start_is_handed_the_labels_it_must_stamp(tmp_path: Path) -> None:
-    _FakeContainer.starts, _FakeContainer.stops, _FakeContainer.labels = 0, [], []
-    with _acquire(tmp_path):
-        pass
-    # The container cannot be swept later unless start() actually receives these.
-    assert _FakeContainer.labels == [_labels(tmp_path)]
+def test_worker_cannot_rejoin_a_generation_selected_for_removal(tmp_path: Path) -> None:
+    state_path = tmp_path / "kdive-pg.json"
+
+    def failed_stop(_cid: str) -> None:
+        raise RuntimeError("stranded")
+
+    with (
+        pytest.warns(UserWarning, match="stranded"),
+        xdist_backend.shared_container(
+            tmp_path, "pg", start=_FakeContainer.start, stop=failed_stop
+        ),
+    ):
+        abandoned_state = state_path.read_bytes()
+        labels = _FakeContainer.labels[-1]
+    # Reconstruct the private state that remains when the only holder is killed.
+    state_path.write_bytes(abandoned_state)
+
+    class SelectedBackend(_FakeDockerContainer):
+        def remove(self, **kwargs: Any) -> None:
+            # Another worker enters after the peer selected this generation for removal.
+            with pytest.raises(ValueError, match="abandoned"), _acquire(tmp_path):
+                pytest.fail("worker received the abandoned URL")
+            super().remove(**kwargs)
+
+    peer = _FakeDockerClient(SelectedBackend("old", labels))
+    assert xdist_backend.sweep_stale_backend_containers(peer) == ["old"]
+    with pytest.raises(ValueError, match="abandoned"), _acquire(tmp_path):
+        pytest.fail("worker received the removed URL")
 
 
-def test_a_live_holder_makes_its_container_not_stale(tmp_path: Path) -> None:
-    _FakeContainer.starts, _FakeContainer.stops, _FakeContainer.labels = 0, [], []
-    labels = _labels(tmp_path)
+def test_native_selection_ignores_an_existing_runner_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unrelated = tmp_path / "other-users-directory"
+    unrelated.mkdir()
+    monkeypatch.setattr(xdist_backend, "_RUNNER_WITNESS_ROOT", unrelated)
+    monkeypatch.setattr(xdist_backend, "_runner_configured", False)
+    assert xdist_backend.backend_witness_root(tmp_path) == tmp_path
+
+
+@pytest.mark.parametrize(
+    "problem", ["other-owner", "group-write", "other-write", "symlink", "locked"]
+)
+def test_runner_refuses_untrusted_witness_storage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, problem: str
+) -> None:
+    root = tmp_path / "witnesses"
+    root.mkdir(mode=0o700)
+    monkeypatch.setattr(xdist_backend, "_runner_configured", False)
+    monkeypatch.setattr(xdist_backend, "_RUNNER_WITNESS_ROOT", root)
+    if problem == "other-owner":
+        monkeypatch.setattr(os, "geteuid", lambda: root.stat().st_uid + 1)
+    elif problem == "symlink":
+        root.symlink_to(root.rename(tmp_path / "elsewhere"))
+    else:
+        root.chmod({"group-write": 0o720, "other-write": 0o702, "locked": 0o500}[problem])
+    with pytest.raises(ValueError, match="tester-owned"):
+        xdist_backend.pytest_configure()
+    assert xdist_backend.backend_witness_root(tmp_path) == tmp_path
+
+
+def test_runner_opts_in_to_its_tester_owned_volume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "witnesses"
+    root.mkdir(mode=0o700)
+    monkeypatch.setattr(xdist_backend, "_runner_configured", False)
+    monkeypatch.setattr(xdist_backend, "_RUNNER_WITNESS_ROOT", root)
+    xdist_backend.pytest_configure()
+    assert xdist_backend.backend_witness_root(tmp_path) == root
+
+
+def test_successful_stop_removes_its_witness(tmp_path: Path) -> None:
     with _acquire(tmp_path):
-        # A concurrent suite's container must survive another run's sweep.
-        assert xdist_backend.is_stale_backend_container(labels) is False
-    # …and become reapable only once every holder has let go.
-    assert xdist_backend.is_stale_backend_container(labels) is True
+        labels = _FakeContainer.labels[-1]
+        witness = Path(labels[xdist_backend.LIVENESS_LABEL])
+        assert witness.read_text() == labels[xdist_backend.OWNER_LABEL]
+        assert not xdist_backend.is_stale_backend_container(labels)
+    assert not witness.exists()
 
 
 def test_a_second_holder_keeps_the_container_live(tmp_path: Path) -> None:
-    _FakeContainer.starts, _FakeContainer.stops, _FakeContainer.labels = 0, [], []
-    labels = _labels(tmp_path)
-    with _acquire(tmp_path):
+    with ExitStack() as first:
+        first.enter_context(_acquire(tmp_path))
+        labels = _FakeContainer.labels[-1]
         with _acquire(tmp_path):
-            assert xdist_backend.is_stale_backend_container(labels) is False
-        # One xdist worker finishing must not expose the container to the sweep while
-        # another still holds it — this is why the lock is shared, not exclusive.
-        assert xdist_backend.is_stale_backend_container(labels) is False
-    assert xdist_backend.is_stale_backend_container(labels) is True
+            first.close()
+            assert not xdist_backend.is_stale_backend_container(labels)
 
 
 def test_a_sigkilled_run_leaves_its_container_stale(tmp_path: Path) -> None:
@@ -505,21 +600,24 @@ def test_a_sigkilled_run_leaves_its_container_stale(tmp_path: Path) -> None:
     A `pytest_sessionfinish` or `atexit` backstop cannot pass this test, which is why the
     liveness lock is the predicate — the kernel drops it however the process died.
     """
-    labels = _labels(tmp_path)
     child = subprocess.Popen(
         [
             sys.executable,
             "-c",
             textwrap.dedent(f"""
-                import sys, time
+                import json, sys, time
                 sys.path.insert(0, {str(_REPO_ROOT)!r})
                 from pathlib import Path
                 from tests.support import xdist_backend
 
+                def start(labels):
+                    print(json.dumps(labels), flush=True)
+                    return "postgresql://u:p@h:5432/t", "cid-crashed"
+
                 with xdist_backend.shared_container(
                     Path({str(tmp_path)!r}),
                     "pg",
-                    start=lambda labels: ("postgresql://u:p@h:5432/t", "cid-crashed"),
+                    start=start,
                     stop=lambda cid: None,
                 ):
                     print("holding", flush=True)
@@ -531,6 +629,7 @@ def test_a_sigkilled_run_leaves_its_container_stale(tmp_path: Path) -> None:
     )
     try:
         assert child.stdout is not None
+        labels = json.loads(child.stdout.readline())
         assert child.stdout.readline().strip() == "holding"
         assert xdist_backend.is_stale_backend_container(labels) is False  # still running
         child.send_signal(signal.SIGKILL)
@@ -543,11 +642,55 @@ def test_a_sigkilled_run_leaves_its_container_stale(tmp_path: Path) -> None:
     assert xdist_backend.is_stale_backend_container(labels) is True
 
 
-def test_a_removed_run_root_reads_as_stale(tmp_path: Path) -> None:
-    # pytest rotates old per-run roots away; a container whose lock file is gone with it
-    # belongs to a finished run.
-    labels = _labels(tmp_path / "rotated-away")
-    assert xdist_backend.is_stale_backend_container(labels) is True
+@pytest.mark.parametrize("view", ["absent", "different-unlocked-owner"])
+def test_a_live_owner_in_another_filesystem_is_preserved(tmp_path: Path, view: str) -> None:
+    def start(labels: Mapping[str, str]) -> tuple[str, str]:
+        path = Path(labels[xdist_backend.LIVENESS_LABEL])
+        held = path.rename(path.with_suffix(".elsewhere"))
+        try:
+            if view == "different-unlocked-owner":
+                path.write_text(uuid.uuid4().hex)
+            assert not xdist_backend.is_stale_backend_container(labels)
+        finally:
+            held.replace(path)
+        return "url", "live-peer"
+
+    with xdist_backend.shared_container(tmp_path, "pg", start=start, stop=lambda _cid: None):
+        pass
+
+
+def test_a_legacy_path_alone_does_not_establish_ownership(tmp_path: Path) -> None:
+    old_path = tmp_path / "kdive-pg.alive"
+    old_path.touch()
+    labels = {"kdive.test-backend": "pg", "kdive.test-backend-liveness": str(old_path)}
+    assert not xdist_backend.is_stale_backend_container(labels)
+
+
+def test_sweep_preserves_a_backend_during_holder_enrollment(tmp_path: Path) -> None:
+    labels = _labels(tmp_path)
+    with xdist_backend._witness_directory(tmp_path):
+        assert not xdist_backend.is_stale_backend_container(labels)
+    assert xdist_backend.is_stale_backend_container(labels)
+
+
+@pytest.mark.parametrize("invalid", ["relative", "nul", "uuid", "name", "extra-byte", "symlink"])
+def test_sweep_preserves_unverified_owner_evidence(tmp_path: Path, invalid: str) -> None:
+    labels = _labels(tmp_path)
+    path = Path(labels[xdist_backend.LIVENESS_LABEL])
+    if invalid == "relative":
+        labels[xdist_backend.LIVENESS_LABEL] = path.name
+    elif invalid == "nul":
+        labels[xdist_backend.LIVENESS_LABEL] += "\x00"
+    elif invalid == "uuid":
+        labels[xdist_backend.OWNER_LABEL] = "invalid"
+    elif invalid == "name":
+        labels[xdist_backend.LIVENESS_LABEL] = str(path.rename(tmp_path / "different"))
+    elif invalid == "extra-byte":
+        with path.open("ab") as witness:
+            witness.write(b"!")
+    else:
+        path.symlink_to(path.rename(tmp_path / "target"))
+    assert not xdist_backend.is_stale_backend_container(labels)
 
 
 def test_a_container_without_the_liveness_label_is_never_stale() -> None:
@@ -658,12 +801,12 @@ def test_concurrent_sweeps_have_one_effective_remover(tmp_path: Path) -> None:
         role = sys.argv[3]
         xdist_backend._SWEEP_LOCK_PATH = root / "sweep.lock"
 
+        with xdist_backend._hold_witness(root, "pg") as witness_labels:
+            pass
+
         class Container:
             id = "cid-shared"
-            labels = {
-                xdist_backend.BACKEND_LABEL: "pg",
-                xdist_backend.LIVENESS_LABEL: str(root / "missing.alive"),
-            }
+            labels = witness_labels
 
             def remove(self, **kwargs):
                 (root / "owner-holding").touch()
@@ -936,7 +1079,7 @@ def test_sweep_reaps_only_the_stale_labeled_container_and_its_volume(tmp_path: P
     dead = _FakeDockerContainer("cid-dead", _labels(tmp_path / "finished-run"))
     foreign = _FakeDockerContainer("cid-foreign", {"org.testcontainers": "true"})
     with _acquire(tmp_path):
-        live = _FakeDockerContainer("cid-live", _labels(tmp_path))
+        live = _FakeDockerContainer("cid-live", _FakeContainer.labels[-1])
         client = _FakeDockerClient(dead, live, foreign)
         reaped = xdist_backend.sweep_stale_backend_containers(client)
 
@@ -1041,7 +1184,7 @@ def test_sweep_reaps_a_real_stranded_container_but_spares_a_live_one(
     The fakes above cannot catch a mismatch between the label the sweep filters on and
     the label a container actually carries, nor a `remove` call the daemon rejects — both
     would leave every other test in this file green while the leak continued. Scoping the
-    key per invocation keeps that round trip intact: `backend_container_labels` stamps
+    key per invocation keeps that round trip intact: `_hold_witness` stamps
     whatever key the sweep then filters on, so producer and consumer still have to agree.
 
     Two fixtures keep this independent of whatever else is running on the host, and both
@@ -1062,18 +1205,14 @@ def test_sweep_reaps_a_real_stranded_container_but_spares_a_live_one(
         # The lock is taken before the container exists, the order `shared_container`
         # itself holds to, so there is never an instant where a container carries the
         # liveness label with nothing holding the lock behind it (ADR-0551).
-        with xdist_backend._liveness_held(tmp_path, "pg"):
-            container = _run_labelled_container(
-                client, xdist_backend.backend_container_labels(tmp_path, "pg"), started
-            )
+        with xdist_backend._hold_witness(tmp_path, "pg") as live_labels:
+            container = _run_labelled_container(client, live_labels, started)
             # A second container whose run is already gone: its liveness file is never
             # locked, so it is stale from the start. Sweeping both in ONE call is what
             # keeps the spare assertion honest — an empty result would satisfy `not in`
             # on its own, so the reap of this one is the evidence that the sweep actually
             # ran and still spared the live one.
-            stranded = _run_labelled_container(
-                client, xdist_backend.backend_container_labels(stranded_root, "pg"), started
-            )
+            stranded = _run_labelled_container(client, _labels(stranded_root), started)
 
             # A concurrently-running suite holds its lock, so a sweep from any other run
             # must leave its backend alone. This is the property that makes the sweep
@@ -1100,17 +1239,9 @@ def test_a_concurrent_suites_sweep_cannot_reach_this_runs_containers(
     This is the property that makes the test above deterministic, asserted directly
     against a real daemon rather than left to whatever else happens to be running.
 
-    ``control`` carries the repo-wide key a sibling suite really filters on and holds its
-    liveness lock for its whole life, so every sweep on the host spares it — the same
-    protection ``tests/db/test_postgres_url_fixture.py`` and
-    ``tests/store/test_minio_store_fixture.py`` already rely on. It is the anti-vacuity
-    control: without it, ``subject.id not in visible`` would pass just as happily against
-    an enumeration that returned nothing at all, which is the failure mode the
-    ``_private_sweep_lock`` docstring was written about.
-
-    ``subject`` is stranded on purpose — its liveness file is never locked, so it is stale
-    to any sweep that can see it. Under the repo-wide key that made it a free-for-all;
-    under this run's key nobody else can list it, and only our own sweep reaps it.
+    The control carries the repo-wide enumeration key alone. Every sweep lacks evidence
+    of its owner and preserves it. This run's stranded subject carries the private key.
+    Reading the control back proves the enumeration ran.
 
     The enumeration below is read-only. Running a *real* unscoped sweep here would prove
     the same point by destroying whatever other suites had stranded on the host, which is
@@ -1121,60 +1252,43 @@ def test_a_concurrent_suites_sweep_cannot_reach_this_runs_containers(
     import docker.errors
 
     client = docker.from_env()
-    control_root = tmp_path / "control"
     subject_root = tmp_path / "subject"
-    control_root.mkdir()
-    subject_root.mkdir()
-    control_labels = {
-        _REPO_WIDE_BACKEND_LABEL: "pg",
-        xdist_backend.LIVENESS_LABEL: str(
-            xdist_backend._liveness_path(control_root, "pg").resolve()
-        ),
-    }
+    control_labels = {_REPO_WIDE_BACKEND_LABEL: "pg"}
 
     started: list[str] = []
-    with xdist_backend._liveness_held(control_root, "pg"):
-        try:
-            control = _run_labelled_container(client, control_labels, started)
-            subject = _run_labelled_container(
-                client, xdist_backend.backend_container_labels(subject_root, "pg"), started
+    try:
+        control = _run_labelled_container(client, control_labels, started)
+        subject = _run_labelled_container(client, _labels(subject_root), started)
+
+        control.reload()
+        subject.reload()
+        # Read back off the running containers: `labels=` reaching the daemon is what
+        # everything below depends on, and a mock cannot show it.
+        assert control.labels[_REPO_WIDE_BACKEND_LABEL] == "pg"
+        assert subject.labels[private_backend_label] == "pg"
+        assert _REPO_WIDE_BACKEND_LABEL not in subject.labels
+
+        # Exactly the enumeration `sweep_stale_backend_containers` performs in a
+        # sibling suite that never patched anything — `ignore_removed=True` included.
+        # This filter is the repo-wide key, so on a shared host the list holds other
+        # suites' live backends; without the flag, one of them being removed between
+        # the list and docker-py's per-id inspect fails this test with a Docker
+        # exception. That is the race `xdist_backend.py` documents at its own call.
+        visible = {
+            found.id
+            for found in client.containers.list(
+                all=True,
+                filters={"label": _REPO_WIDE_BACKEND_LABEL},
+                ignore_removed=True,
             )
+        }
+        assert control.id in visible, "the sibling's enumeration returned nothing"
+        assert subject.id not in visible
 
-            control.reload()
-            subject.reload()
-            # Read back off the running containers: `labels=` reaching the daemon is what
-            # everything below depends on, and a mock cannot show it.
-            assert control.labels[_REPO_WIDE_BACKEND_LABEL] == "pg"
-            assert subject.labels[private_backend_label] == "pg"
-            assert _REPO_WIDE_BACKEND_LABEL not in subject.labels
-
-            # Exactly the enumeration `sweep_stale_backend_containers` performs in a
-            # sibling suite that never patched anything — `ignore_removed=True` included.
-            # This filter is the repo-wide key, so on a shared host the list holds other
-            # suites' live backends; without the flag, one of them being removed between
-            # the list and docker-py's per-id inspect fails this test with a Docker
-            # exception. That is the race `xdist_backend.py` documents at its own call.
-            visible = {
-                found.id
-                for found in client.containers.list(
-                    all=True,
-                    filters={"label": _REPO_WIDE_BACKEND_LABEL},
-                    ignore_removed=True,
-                )
-            }
-            assert control.id in visible, "the sibling's enumeration returned nothing"
-            assert subject.id not in visible
-
-            # ...and this run's own sweep still reaps its own stranded container.
-            #
-            # Only `subject` is asserted on. `control` is spared here for two independent
-            # reasons — it is outside the private key's enumeration *and* its liveness
-            # lock is held — so no assertion about it could tell the two apart or fail.
-            # That the sweep spares a live container it can genuinely see is proven in
-            # `test_sweep_reaps_a_real_stranded_container_but_spares_a_live_one`.
-            reaped = xdist_backend.sweep_stale_backend_containers()
-            assert subject.id in reaped
-            with pytest.raises(docker.errors.NotFound):
-                client.containers.get(subject.id)
-        finally:
-            _remove_quietly(client, *started)
+        # Only this invocation can enumerate and reap the stranded subject.
+        reaped = xdist_backend.sweep_stale_backend_containers()
+        assert subject.id in reaped
+        with pytest.raises(docker.errors.NotFound):
+            client.containers.get(subject.id)
+    finally:
+        _remove_quietly(client, *started)

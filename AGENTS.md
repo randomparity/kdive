@@ -239,10 +239,9 @@ Run `just test-linux` instead ([cross-platform guide](docs/development/cross-pla
   (ADR-0580): a run where Docker answered keeps every gated test, so a daemon that dies
   mid-run reddens the suite instead of quietly shrinking it, and a run where Docker never
   answered skips them as a set. Ryuk is disabled (ADR-0401), so a run killed outright
-  cannot reap its own shared backend container; the next run that starts one sweeps it
-  instead, keyed to a lock the owning run holds while alive (ADR-0551). Containers
-  started before ADR-0551 carry no `kdive.test-backend` label, and the sweep will not
-  touch what it cannot prove it owns. Clear that backlog once, with no test run in flight on the host:
+  cannot reap its own shared backend container. A later run reaps it when the labelled
+  witness UUID matches an unlocked file (ADR-0551, #3797). Missing witnesses and
+  containers with historical path-only or absent labels require operator cleanup. Clear that backlog once, with no test run in flight on the host:
 
   ```sh
   docker ps -aq --filter "label=org.testcontainers=true" | xargs -r docker rm -fv
@@ -258,7 +257,7 @@ Run `just test-linux` instead ([cross-platform guide](docs/development/cross-pla
   concurrent suites cannot reap each other's fixtures (#2219) — which puts those out of
   the ADR-0551 sweep's reach too. (One container in that module deliberately carries the
   repo-wide `kdive.test-backend` key, because a sibling suite's enumeration has to be able
-  to see it for the test to mean anything; that one stays reapable by the ordinary sweep.)
+  to see it for the test to mean anything. It has no witness labels, so the sweep preserves it.)
   All of them carry `kdive.test-scratch`, which is the only handle on one a killed run
   orphaned:
 
