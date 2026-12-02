@@ -210,7 +210,11 @@ esac
 
 
 def _stub_guest(
-    tmp_path: Path, subvolume: str = "", *, previous: bool = True
+    tmp_path: Path,
+    subvolume: str = "",
+    *,
+    previous: bool = True,
+    default_options: str = _DEFAULT_ARGS,
 ) -> tuple[str, dict[str, str]]:
     """Keep every guest write within the temporary boot filesystem or scratch directory."""
     real_rm = shutil.which("rm")
@@ -228,7 +232,7 @@ def _stub_guest(
     entries = filesystem / "loader/entries"
     if previous:
         (entries / "slot.conf").write_text("title kdive\nlinux /stale\noptions old=kdive\n")
-    (entries / "fedora.conf").write_text(f"title Fedora\noptions {_DEFAULT_ARGS}\n")
+    (entries / "fedora.conf").write_text(f"title Fedora\noptions {default_options}\n")
     (entries / "emergency.conf").write_text("title rescue\noptions root=rescue\n")
     bodies = {
         "grubby": _GRUBBY_STUB,
@@ -239,6 +243,11 @@ def _stub_guest(
             'if [ "${STUB_FAIL:-}" = relative ]; then echo relative; exit; fi\n'
             'relative=$(realpath -e --relative-to="$STUB_STATE/disk" "$1")\n'
             'printf "/%s\\n" "$relative"\n'
+        ),
+        "grub2-editenv": (
+            "#!/bin/bash\nset -eu\n"
+            '[ "${STUB_FAIL:-}" != grubenv ] || exit 1\n'
+            'printf "kernelopts=%s\\n" "${STUB_KERNEL_OPTS:-}"\n'
         ),
         "install": (
             '#!/bin/bash\n[[ "${@: -1}" == "$STUB_BOOT/"* ]] || exit 1\n'
@@ -297,9 +306,10 @@ def _install(
     *,
     subvolume: str = "",
     previous: bool = True,
+    default_options: str = _DEFAULT_ARGS,
     **extra_env: str,
 ) -> tuple[int, str]:
-    path, env = _stub_guest(tmp_path, subvolume, previous=previous)
+    path, env = _stub_guest(tmp_path, subvolume, previous=previous, default_options=default_options)
     url = _bundle(tmp_path)
     args = ["install", "--url", url, "--cmdline", cmdline, "--method", method]
     proc = _run(*args, path=path, env={**env, **extra_env})
@@ -471,6 +481,37 @@ def test_literal_options_require_a_single_line(tmp_path: Path, line_break: str) 
     rc, err = _install(tmp_path, f"label=A&B{line_break}options root=other", "gdbstub")
     assert rc == 1
     assert "kernel command line must be a single line" in err
+    assert _options(tmp_path) == ["old=kdive"]
+
+
+@pytest.mark.parametrize(
+    ("default_options", "kernelopts", "method", "cmdline"),
+    [
+        ("ro root=LABEL=A&B", "", "gdbstub", "label=C&D"),
+        ("ro root=LABEL=A&B", "", "kdump", "crashkernel=256M label=C&D"),
+        ("$kernelopts", "ro root=LABEL=A&B", "gdbstub", "label=C&D"),
+    ],
+)
+def test_install_rejects_unverifiable_inherited_ampersands(
+    tmp_path: Path, default_options: str, kernelopts: str, method: str, cmdline: str
+) -> None:
+    rc, err = _install(
+        tmp_path, cmdline, method, default_options=default_options, STUB_KERNEL_OPTS=kernelopts
+    )
+    assert rc == 1
+    assert "inherited boot options contain an ampersand" in err
+    assert _options(tmp_path) == ["old=kdive"]
+    assert not _state(tmp_path, "systemctl.log")
+
+
+def test_literal_options_require_readable_kernelopts_when_grubby_expands_them(
+    tmp_path: Path,
+) -> None:
+    rc, err = _install(
+        tmp_path, "label=A&B", "gdbstub", default_options="$kernelopts", STUB_FAIL="grubenv"
+    )
+    assert rc == 1
+    assert "could not inspect inherited kernelopts" in err
     assert _options(tmp_path) == ["old=kdive"]
 
 

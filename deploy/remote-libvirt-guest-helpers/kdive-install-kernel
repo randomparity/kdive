@@ -93,6 +93,20 @@ read_boot_options() {
     END { if (count != 1) exit 1; print options }' "$1"
 }
 
+verify_inherited_options() {
+  local template=$1 remove_crashkernel=$2 options grubenv
+  options="$(read_boot_options "$template")" ||
+    die "expected one options field in the default boot entry; check guest BLS files"
+  # Fedora grubby expands a standalone $kernelopts only when editing the new slot.
+  if ((remove_crashkernel)) && [[ "$options" =~ (^|[[:blank:]])\$kernelopts([[:blank:]]|$) ]]; then
+    grubenv="$(grub2-editenv "$BOOT_DIR/grub2/grubenv" list)" ||
+      die "could not inspect inherited kernelopts; check the guest grubenv"
+    options+=" $(sed -n 's/^kernelopts=//p' <<<"$grubenv")"
+  fi
+  [[ "$options" != *'&'* ]] ||
+    die "inherited boot options contain an ampersand; select a guest default without one"
+}
+
 append_boot_options() {
   local entry=$1 cmdline=$2 options updated
   options="$(read_boot_options "$entry")" ||
@@ -110,7 +124,8 @@ append_boot_options() {
 install_boot_entry() (
   local linux=$1 initrd=$2 cmdline=$3 entries="$BOOT_DIR/loader/entries" prefix=""
   local default_id listing old_id="" stage new_id target
-  local grubby_args=$cmdline
+  local grubby_args=$cmdline remove_crashkernel=1
+  if [[ "$cmdline" == *crashkernel=* ]]; then remove_crashkernel=0; fi
   # Fedora grubby expands literal ampersands in its sed replacement, including when
   # it removes inherited crashkernel=. Write such requests after both grubby operations.
   if [[ "$cmdline" == *'&'* ]]; then
@@ -130,6 +145,9 @@ install_boot_entry() (
   # --copy-default reads its options. Build against a private copy of that default.
   sed 's/^title[[:space:]].*/title template/' "$entries/$default_id.conf" >"$stage/template.conf" ||
     die "could not copy the default boot entry $default_id"
+  if [[ -z "$grubby_args" ]]; then
+    verify_inherited_options "$stage/template.conf" "$remove_crashkernel"
+  fi
   : >"$stage/grubenv"
   # grubby strips one mount-point prefix; GRUB's own path may also start with /boot.
   if mountpoint -q "$BOOT_DIR"; then prefix="$BOOT_DIR"; fi
@@ -137,11 +155,11 @@ install_boot_entry() (
     --args="$grubby_args" --copy-default --bls-directory="$stage" --env="$stage/grubenv" ||
     die "grubby add-kernel failed"
   # grubby also copies an image default's crashkernel=. Drop it unless requested (#3094).
-  case "$cmdline" in
-  *crashkernel=*) ;;
-  *) grubby --update-kernel="TITLE=$KDIVE_TITLE" --remove-args=crashkernel --bls-directory="$stage" ||
-    die "grubby could not remove the inherited crashkernel= from the kdive slot" ;;
-  esac
+  if ((remove_crashkernel)); then
+    grubby --update-kernel="TITLE=$KDIVE_TITLE" --remove-args=crashkernel \
+      --bls-directory="$stage" ||
+      die "grubby could not remove the inherited crashkernel= from the kdive slot"
+  fi
 
   new_id="$(entry_id "$stage/info" --info="TITLE=$KDIVE_TITLE" --bls-directory="$stage")"
   verify_boot_entry "$stage/$new_id.conf" "$linux" "$initrd"
