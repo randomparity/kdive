@@ -134,30 +134,44 @@ _KVER = "6.18.54-kdive-test"
 # options, --update-kernel=TITLE=kdive --remove-args=<key> drops <key> and <key>=*. Any other
 # --update-kernel target is not the slot. Every call is logged.
 _GRUBBY_STUB = """#!/bin/bash
+set -eu
 state="$STUB_STATE"
+entries="$STUB_BOOT/loader/entries"
+for arg in "$@"; do
+  case "$arg" in --bls-directory=*) entries="${arg#*=}" ;; esac
+done
 echo "$*" >>"$state/grubby.log"
 case "$1" in
 --info=ALL)
   [ "${STUB_FAIL:-}" != list ] || exit 1
-  [ ! -f "$STUB_BOOT/loader/entries/slot.conf" ] || echo 'title="kdive"'
+  for entry in "$entries"/*.conf; do
+    echo "title=\\"$(sed -n 's/^title //p' "$entry")\\""
+  done
+  ;;
+--info=DEFAULT)
+  saved="${STUB_SAVED_ENTRY:-fedora}"
+  if [[ "$saved" =~ ^[0-9]+$ ]]; then
+    mapfile -t ids < <(basename -s .conf -a "$entries"/*.conf | sort -Vr)
+    saved="${ids[$saved]}"
+  fi
+  echo "id=\\"$saved\\""
   ;;
 --info=TITLE=kdive)
   [ "${STUB_FAIL:-}" != lookup ] || exit 1
-  echo 'id="slot"'
+  for entry in "$entries"/*.conf; do
+    if grep -Fxq 'title kdive' "$entry"; then
+      id="${entry##*/}"
+      echo "id=\\"${id%.conf}\\""
+    fi
+  done
   [ "${STUB_FAIL:-}" != duplicate ] || echo 'id="second-slot"'
   ;;
---remove-kernel=TITLE=kdive)
-  [ "${STUB_FAIL:-}" != remove ] || exit 1
-  /bin/rm "$STUB_BOOT/loader/entries/slot.conf"
-  ;;
 --add-kernel=*)
-  [ ! -e "$STUB_BOOT/loader/entries/slot.conf" ] || exit 1
-  args="" copy=0
-  for a in "$@"; do
-    case "$a" in --args=*) args="${a#--args=}" ;; --copy-default) copy=1 ;; esac
+  args=""
+  for arg in "$@"; do
+    case "$arg" in --args=*) args="${arg#--args=}" ;; esac
   done
-  [ "$copy" = 1 ] && args="$(cat "$state/default_args") $args"
-  echo "$args" >"$state/slot_args"
+  args="$(sed -n 's/^options //p' "$entries/template.conf") $args"
   kernel="${1#--add-kernel=}"
   initrd="${2#--initrd=}"
   if [ "$STUB_BOOT_MOUNT" = 1 ]; then
@@ -166,28 +180,26 @@ case "$1" in
   fi
   if [ "${STUB_CORRUPT:-}" = linux ]; then kernel=/missing; fi
   if [ "${STUB_CORRUPT:-}" = initrd ]; then initrd=/missing; fi
-  slot="$STUB_BOOT/loader/entries/slot.conf"
-  printf 'title kdive\\nlinux %s\\ninitrd %s\\n' "$kernel" "$initrd" >"$slot"
+  printf 'title kdive\\nlinux %s\\ninitrd %s\\noptions %s\\n' \\
+    "$kernel" "$initrd" "$args" >"$entries/new.conf"
   ;;
 --update-kernel=TITLE=kdive)
   [ -z "${STUB_FAIL_UPDATE:-}" ] || exit 1
   key="${2#--remove-args=}" kept=()
-  for tok in $(cat "$state/slot_args"); do
+  for tok in $(sed -n 's/^options //p' "$entries/new.conf"); do
     case "$tok" in "$key" | "$key"=*) ;; *) kept+=("$tok") ;; esac
   done
-  echo "${kept[*]}" >"$state/slot_args"
+  sed -i "s/^options .*/options ${kept[*]}/" "$entries/new.conf"
   ;;
 *) exit 1 ;;
 esac
 """
 
 
-def _stub_guest(tmp_path: Path, subvolume: str = "") -> tuple[str, dict[str, str]]:
-    """Stub every host-mutating command the install path runs; return its PATH and env.
-
-    `rm` passes through only inside the test's TMPDIR, so the helper's own scratch cleanup still
-    runs while its `rm -rf /lib/modules/<ver>` never touches the host.
-    """
+def _stub_guest(
+    tmp_path: Path, subvolume: str = "", *, previous: bool = True
+) -> tuple[str, dict[str, str]]:
+    """Keep every guest write within the temporary boot filesystem or scratch directory."""
     real_rm = shutil.which("rm")
     assert real_rm is not None
     stubs = tmp_path / "stubs"
@@ -200,8 +212,11 @@ def _stub_guest(tmp_path: Path, subvolume: str = "") -> tuple[str, dict[str, str
     filesystem = state / "disk" / subvolume
     (filesystem / "loader/entries").mkdir(parents=True)
     boot.symlink_to(filesystem, target_is_directory=True)
-    (filesystem / "loader/entries/slot.conf").write_text("title kdive\nlinux /stale\n")
-    (state / "default_args").write_text(_DEFAULT_ARGS + "\n")
+    entries = filesystem / "loader/entries"
+    if previous:
+        (entries / "slot.conf").write_text("title kdive\nlinux /stale\noptions old=kdive\n")
+    (entries / "fedora.conf").write_text(f"title Fedora\noptions {_DEFAULT_ARGS}\n")
+    (entries / "emergency.conf").write_text("title rescue\noptions root=rescue\n")
     bodies = {
         "grubby": _GRUBBY_STUB,
         "mountpoint": '#!/bin/bash\n[ "$STUB_BOOT_MOUNT" = 1 ]\n',
@@ -212,9 +227,19 @@ def _stub_guest(tmp_path: Path, subvolume: str = "") -> tuple[str, dict[str, str
             'relative=$(realpath -e --relative-to="$STUB_STATE/disk" "$1")\n'
             'printf "/%s\\n" "$relative"\n'
         ),
-        "dracut": '#!/bin/bash\n[ "${STUB_FAIL:-}" = missing ] || printf initramfs >"$2"\n',
+        "install": (
+            '#!/bin/bash\n[[ "${@: -1}" == "$STUB_BOOT/"* ]] || exit 1\n'
+            'exec /usr/bin/install "$@"\n'
+        ),
+        "dracut": (
+            '#!/bin/bash\n[[ "$2" == "$STUB_BOOT/"* ]] || exit 1\n'
+            '[ "${STUB_FAIL:-}" = missing ] || printf initramfs >"$2"\n'
+        ),
         "systemctl": '#!/bin/bash\necho "$*" >>"$STUB_STATE/systemctl.log"\n',
-        "rm": f'#!/bin/bash\ncase "${{@: -1}}" in "$TMPDIR"/*) exec {real_rm} "$@" ;; esac\n',
+        "rm": (
+            '#!/bin/bash\ncase "${@: -1}" in "$TMPDIR"/*|"$STUB_BOOT"/loader/entries/.kdive-*) '
+            f'exec {real_rm} "$@" ;; esac\n'
+        ),
     }
     for name in ("depmod", "cp"):
         bodies[name] = "#!/bin/bash\nexit 0\n"
@@ -244,9 +269,15 @@ def _bundle(tmp_path: Path) -> str:
 
 
 def _install(
-    tmp_path: Path, cmdline: str, method: str, *, subvolume: str = "", **extra_env: str
+    tmp_path: Path,
+    cmdline: str,
+    method: str,
+    *,
+    subvolume: str = "",
+    previous: bool = True,
+    **extra_env: str,
 ) -> tuple[int, str]:
-    path, env = _stub_guest(tmp_path, subvolume)
+    path, env = _stub_guest(tmp_path, subvolume, previous=previous)
     url = _bundle(tmp_path)
     args = ["install", "--url", url, "--cmdline", cmdline, "--method", method]
     proc = _run(*args, path=path, env={**env, **extra_env})
@@ -256,6 +287,40 @@ def _install(
 def _state(tmp_path: Path, name: str) -> str:
     log = tmp_path / "state" / name
     return log.read_text() if log.exists() else ""
+
+
+def _options(tmp_path: Path) -> list[str]:
+    entry = (tmp_path / "boot/loader/entries/slot.conf").read_text()
+    return next(line.split()[1:] for line in entry.splitlines() if line.startswith("options "))
+
+
+@pytest.mark.parametrize(("saved", "inherited"), [("slot", "old=kdive"), ("1", "root=UUID=0000")])
+def test_reinstall_preserves_selected_entry_and_its_options(
+    tmp_path: Path, saved: str, inherited: str
+) -> None:
+    rc, err = _install(tmp_path, "console=hvc0", "gdbstub", STUB_SAVED_ENTRY=saved)
+    assert rc == 0, err
+    entries = tmp_path / "boot/loader/entries"
+    assert sorted(path.name for path in entries.iterdir()) == [
+        "emergency.conf",
+        "fedora.conf",
+        "slot.conf",
+    ]
+    assert inherited in _options(tmp_path)
+    assert "--remove-kernel" not in _state(tmp_path, "grubby.log")
+
+
+def test_first_install_adds_one_slot_without_changing_the_fedora_entry(tmp_path: Path) -> None:
+    rc, err = _install(tmp_path, "console=hvc0", "gdbstub", previous=False)
+    assert rc == 0, err
+    entries = tmp_path / "boot/loader/entries"
+    assert (entries / "fedora.conf").read_text() == f"title Fedora\noptions {_DEFAULT_ARGS}\n"
+    assert sorted(p.name for p in entries.iterdir()) == [
+        "emergency.conf",
+        "fedora.conf",
+        "new.conf",
+    ]
+    assert "title kdive" in (entries / "new.conf").read_text().splitlines()
 
 
 @pytest.mark.parametrize(("subvolume", "mounted"), [("", "1"), ("boot", "1"), ("boot", "0")])
@@ -278,6 +343,9 @@ def test_wrong_generated_path_fails_the_install(tmp_path: Path, field: str) -> N
     rc, err = _install(tmp_path, "console=hvc0", "gdbstub", STUB_CORRUPT=field)
     assert rc == 1
     assert "boot entry" in err
+    entries = tmp_path / "boot/loader/entries"
+    assert "linux /stale" in (entries / "slot.conf").read_text().splitlines()
+    assert not list(entries.glob(".kdive-*"))
 
 
 @pytest.mark.parametrize(
@@ -287,9 +355,8 @@ def test_wrong_generated_path_fails_the_install(tmp_path: Path, field: str) -> N
         ("resolve", "could not resolve boot file"),
         ("relative", "invalid GRUB path"),
         ("list", "could not list"),
-        ("remove", "could not remove"),
         ("lookup", "could not locate"),
-        ("duplicate", "expected one kdive boot entry"),
+        ("duplicate", "expected one boot entry"),
     ],
 )
 def test_install_rejects_unresolved_or_ambiguous_slot(
@@ -309,7 +376,7 @@ def test_non_kdump_install_drops_the_inherited_crashkernel(tmp_path: Path) -> No
     """
     rc, err = _install(tmp_path, "console=ttyS0 nokaslr", "gdbstub")
     assert rc == 0, err
-    slot = _state(tmp_path, "slot_args").split()
+    slot = _options(tmp_path)
     assert not [tok for tok in slot if "crashkernel=" in tok]
     assert {"root=UUID=0000", "console=ttyS0", "nokaslr"} <= set(slot)
 
@@ -319,7 +386,7 @@ def test_kdump_install_keeps_its_requested_crashkernel(tmp_path: Path) -> None:
     """A kdump install runs as before: no removal, its reservation stays, kdump is enabled."""
     rc, err = _install(tmp_path, "console=ttyS0 crashkernel=256M", "kdump")
     assert rc == 0, err
-    assert "crashkernel=256M" in _state(tmp_path, "slot_args").split()
+    assert "crashkernel=256M" in _options(tmp_path)
     assert "--remove-args" not in _state(tmp_path, "grubby.log")
     assert "enable kdump.service" in _state(tmp_path, "systemctl.log")
 
