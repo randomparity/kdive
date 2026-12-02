@@ -66,6 +66,10 @@ from kdive.providers.external_boot_authority.protocol import (
     record_digest,
     teardown_proof_digest,
 )
+from kdive.providers.external_boot_authority.service_preparation import (
+    refuse_absent_preparation,
+    verify_preparation_history,
+)
 from kdive.providers.external_boot_authority.service_teardown import (
     interrupted_local_prepare,
     local_teardown_context,
@@ -1418,6 +1422,11 @@ class ExternalBootAuthorityService:
                     request, records, JournalPhase.OBSERVED, observation=observation
                 ),
             )
+        if binding.purpose == "activate" and isinstance(
+            request, AuthorityPreparationMutationRequestV1
+        ):
+            # Keep the observed phase suspended for the next authorized teardown.
+            refuse_absent_preparation(prior, observation)
         outcome = (
             observation.category
             if observation.category in {"absent", "source", "target", "conflict"}
@@ -1886,6 +1895,8 @@ class ExternalBootAuthorityService:
                         # resolved before creating any journal admission records.
                         await self._teardown_snapshot(authenticated, request, acknowledgement)
                     records = await self._recover(binding, journal, records)
+                    if isinstance(request, AuthorityPreparationMutationRequestV1):
+                        verify_preparation_history(request, records)
                     phases_by_operation: dict[str, JournalRecordV1] = {}
                     for record in reversed(records):
                         phases_by_operation.setdefault(record.operation_identity, record)
@@ -2152,6 +2163,10 @@ class ExternalBootAuthorityService:
                             request, records, JournalPhase.OBSERVED, observation=observation
                         ),
                     )
+                    if completion_binding.purpose == "activate" and isinstance(
+                        request, AuthorityPreparationMutationRequestV1
+                    ):
+                        refuse_absent_preparation(records[-1], observation)
                     outcome = (
                         observation.category
                         if observation.category in {"absent", "source", "target", "conflict"}
@@ -2240,6 +2255,7 @@ class ExternalBootAuthorityService:
                 if binding is None or not self._binding_matches(binding, mutation):
                     raise AuthorityServiceError("superseded")
                 records = await self._recover(binding, journal, records)
+                verify_preparation_history(request, records)
                 latest = next(
                     (
                         record
@@ -2362,6 +2378,7 @@ class ExternalBootAuthorityService:
                     if binding is None or not self._binding_matches(binding, mutation):
                         raise AuthorityServiceError("superseded")
                     records = await self._recover(binding, journal, records)
+                    verify_preparation_history(request, records)
                     terminal = next(
                         (
                             record
@@ -2536,6 +2553,8 @@ class ExternalBootAuthorityService:
                             mutation, records, JournalPhase.OBSERVED, observation=observation
                         ),
                     )
+                    if completion_binding.purpose == "activate":
+                        refuse_absent_preparation(records[-1], observation)
                     outcome = (
                         observation.category
                         if observation.category in {"absent", "source", "target", "conflict"}

@@ -66,8 +66,14 @@ from tests.providers.external_boot_authority.host_support import _config
 from tests.support.object_store import INERT_OBJECT_STORE
 
 
-def test_exhausted_dispatch_lookup_is_server_only(migrated_url: str) -> None:
-    signature = "public.resolve_exhausted_external_boot_system_teardown_dispatch_binding(uuid)"
+@pytest.mark.parametrize(
+    "signature",
+    [
+        "public.resolve_exhausted_external_boot_system_teardown_dispatch_binding(uuid)",
+        "public.resolve_pending_activate_teardown_dispatch_binding(uuid)",
+    ],
+)
+def test_admin_dispatch_lookup_is_server_only(migrated_url: str, signature: str) -> None:
     with psycopg.connect(migrated_url) as conn:
         rows = conn.execute(
             "SELECT rolname, has_function_privilege(oid,%s,'EXECUTE') FROM pg_roles "
@@ -181,6 +187,7 @@ class _Client:
         self.service, self.peer, self.worker = service, peer, worker
         self.before_teardown = None
         self.before_reclaim = None
+        self.drop_next_prepare = False
 
     async def acknowledge(self, request):
         if request.purpose == "teardown" and self.before_teardown is not None:
@@ -188,6 +195,9 @@ class _Client:
         return await self.service.acknowledge_takeover(self.peer, request)
 
     async def execute_preparation(self, request):
+        if self.drop_next_prepare and request.operation is AuthorityOperation.PREPARE:
+            self.drop_next_prepare = False
+            raise AuthorityServiceError("provider_conflict")
         async with (
             self.worker.transaction(),
             advisory_xact_lock(self.worker, LockScope.SYSTEM, request.system_id),
@@ -374,6 +384,9 @@ async def _interrupt_boot_attempts(seed, worker, case, client, provider, ports, 
         await client.service.close()
         client.service = restart()
 
+    # To exercise genuine materialization adoption, interrupt delivery of the first PREPARE.
+    # A PREPARE already started on the host is covered by the activation retry test below.
+    client.drop_next_prepare = adopt
     await interrupt_prepare(case)
     if adopt:
         first = provider.materialized
@@ -904,4 +917,126 @@ def test_interrupted_prepare_release_requires_predecessor_and_terminal_absence(
         await client.service.close()
 
     with TemporaryDirectory(prefix="kdive-suspended-", dir=Path.home()) as directory:
+        _drive(migrated_url, body, authority_role_dsns("kdive_worker"))
+
+
+async def _verify_pending_route_guards(seed, case):
+    lookup = "SELECT * FROM public.resolve_pending_activate_teardown_dispatch_binding(%s)"
+    system = case.vehicle.system_id
+    for statement, params in [
+        (
+            "UPDATE jobs SET payload=payload - 'external_boot_plan_v1' WHERE id=%s",
+            (case.job_id,),
+        ),
+        (
+            "UPDATE external_boot_authority_journal_heads SET suspended_operation="
+            "suspended_operation || jsonb_build_object('request_digest',%s::text) "
+            "WHERE system_id=%s",
+            ("sha256:" + "7" * 64, system),
+        ),
+        (
+            "UPDATE external_boot_authority_journal_heads SET digest=%s WHERE system_id=%s",
+            ("sha256:" + "8" * 64, system),
+        ),
+    ]:
+        async with seed.transaction(force_rollback=True):
+            assert (await seed.execute(statement, params)).rowcount == 1
+            assert await (await seed.execute(lookup, (system,))).fetchall() == []
+
+
+@pytest.mark.parametrize("retry_count", [1, 2])
+def test_activate_retry_keeps_incomplete_prepare_available_for_teardown(
+    migrated_url: str, authority_role_dsns: Callable[[str], str], retry_count: int
+) -> None:
+    @asynccontextmanager
+    async def connection():
+        async with await AsyncConnection.connect(
+            authority_role_dsns("kdive_provider_authority"), autocommit=True
+        ) as conn:
+            yield conn
+
+    async def body(seed: AsyncConnection, worker: AsyncConnection):
+        case, _, config, provider, restart, client, ports = await _case_with_authority(
+            seed, worker, connection, directory
+        )
+        await _interrupt_boot_attempts(
+            seed, worker, case, client, provider, ports, restart, adopt=False
+        )
+        first = provider.materialized
+        assert first is not None
+        await seed.execute("UPDATE jobs SET attempt=attempt+1 WHERE id=%s", (case.job_id,))
+        retry = replace(case, attempt=case.attempt + 1)
+        for _ in range(retry_count):
+            with pytest.raises(AuthorityServiceError) as refused:
+                await _run(
+                    worker,
+                    retry,
+                    ports=ports,
+                    require_activation_state=frozenset({ExternalBootActivationState.PREPARING}),
+                    call_port=lambda _: None,
+                )
+            assert refused.value.category == "provider_conflict"
+            assert refused.value.reason == "predecessor_not_target"
+            await client.service.close()
+            client.service = restart()
+        assert provider.materialized == first
+        with closing(
+            FileAuthorityJournal(config.journal_dir, f"{case.vehicle.system_id}.jsonl")
+        ) as journal:
+            records = journal.load()
+        last = next(r for r in reversed(records) if r.operation is AuthorityOperation.PREPARE)
+        assert last.phase is JournalPhase.OBSERVED
+        assert last.observation is not None and last.observation.category == "absent"
+        assert sum(r.phase is JournalPhase.TAKEOVER_ACKNOWLEDGED for r in records) == 1
+        await _verify_pending_route_guards(seed, case)
+        async with pool(authority_role_dsns("kdive_server")) as public:
+            retained = await release_allocation(public, ctx(Role.ADMIN), str(case.allocation_id))
+            assert retained.error_category == ErrorCategory.CONFLICT
+            denied = await teardown_system(
+                public,
+                ctx(Role.OPERATOR),
+                str(case.vehicle.system_id),
+                resolver=resolver_for(case.vehicle),
+            )
+            assert denied.error_category == ErrorCategory.AUTHORIZATION_DENIED
+            queued = await teardown_system(
+                public,
+                ctx(Role.ADMIN),
+                str(case.vehicle.system_id),
+                resolver=resolver_for(case.vehicle),
+                idempotency_key="cleanup-refused-activation",
+            )
+            assert queued.status == "queued", queued
+            replay = await teardown_system(
+                public,
+                ctx(Role.ADMIN),
+                str(case.vehicle.system_id),
+                resolver=resolver_for(case.vehicle),
+            )
+            assert (replay.status, replay.object_id) == ("queued", queued.object_id)
+            await seed.execute("UPDATE jobs SET state='failed' WHERE id=%s", (queued.object_id,))
+            denied = await teardown_system(
+                public,
+                ctx(Role.ADMIN),
+                str(case.vehicle.system_id),
+                resolver=resolver_for(case.vehicle),
+            )
+            assert denied.error_category == ErrorCategory.CONFLICT
+            await seed.execute("UPDATE jobs SET state='queued' WHERE id=%s", (queued.object_id,))
+            job = await queue.dequeue(
+                worker, case.worker_incarnation, incarnation_credential=SecretStr(case.credential)
+            )
+            assert job is not None and str(job.id) == queued.object_id
+            marker = ExternalBootAuthorityMarkerV1.model_validate(
+                job.payload["external_boot_authority_v1"]
+            )
+            handler = build_operations(ports).get("teardown")
+            assert handler is not None
+            await handler(worker, job, marker)
+            assert provider.domains == {"sibling"} and provider.reclaimed
+            released = await release_allocation(public, ctx(Role.ADMIN), str(case.allocation_id))
+            assert released.status == "released"
+        await client.service.close()
+
+    with TemporaryDirectory(prefix="kdive-activate-", dir=Path.home()) as directory:
         _drive(migrated_url, body, authority_role_dsns("kdive_worker"))

@@ -9,6 +9,10 @@ from uuid import uuid4
 import pytest
 
 from kdive.db.external_boot_authority_journal import PrestopHolders
+from kdive.domain.external_boot_values import (
+    ExternalBootActivationBinding,
+    ExternalBootPreparationObservation,
+)
 from kdive.domain.remote_module_attempt_preparation import (
     ModuleAttemptObligationReceiptV1,
     ModuleAttemptPreparationRequestV1,
@@ -21,9 +25,11 @@ from kdive.providers.external_boot_authority.module_protocol import (
     RemoteModulePreparationBeginRequestV1,
     RemoteModulePreparationBeginResponseV1,
     RemoteModuleVolumePreparationRequestV1,
+    authority_reference,
 )
 from kdive.providers.external_boot_authority.protocol import (
     AuthenticatedPeer,
+    AuthorityObservationV1,
     AuthorityPreparationMutationRequestV1,
     AuthorityServiceError,
     AuthorityTakeoverRequestV1,
@@ -197,6 +203,7 @@ class _RemoteHost:
 
 async def _remote_lane(
     tmp_path: Path,
+    adapter: _Adapter | None = None,
 ) -> tuple[
     ExternalBootAuthorityService,
     _Repository,
@@ -218,7 +225,7 @@ async def _remote_lane(
     service = ExternalBootAuthorityService(
         repository=repository,
         journal_factory=lambda system_id: FileAuthorityJournal(tmp_path, f"{system_id}.journal"),
-        adapter=_Adapter(),
+        adapter=adapter or _Adapter(),
         remote_module_host=cast(Any, host),
     )
     await service.acknowledge_takeover(peer, takeover)
@@ -450,3 +457,90 @@ async def test_remote_prepare_execute_does_not_refuse_a_resume_the_host_already_
 
     assert host.executed == 1
     assert len(repository.prestop_calls) == checks
+
+
+class _LegacyAbsentAdapter(_Adapter):
+    """A pre-fix libvirt adapter reported the digest of its missing receipt as a target."""
+
+    async def observe(self, request):
+        receipt = ExternalBootPreparationObservation(
+            state="absent",
+            authority=authority_reference(request),
+            binding=ExternalBootActivationBinding(
+                system_id=str(request.system_id),
+                activation_id=str(request.activation_id),
+                run_id=str(request.run_id),
+            ),
+            plan_identity=request.plan_identity,
+            operation_identity=request.operation_identity,
+        )
+        return AuthorityObservationV1(
+            observation_id=uuid4(),
+            category="target",
+            composite_state=receipt.identity,
+        )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("next_generation", [False, True])
+async def test_historical_absent_target_refuses_replay_and_remote_host(
+    tmp_path: Path, next_generation: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = _LegacyAbsentAdapter()
+    service, repository, host, peer, original = await _remote_lane(tmp_path, old)
+    # Simulate the old writer at the recording boundary, then use the current reader.
+    with monkeypatch.context() as old_writer:
+        old_writer.setattr(
+            "kdive.providers.external_boot_authority.service.refuse_absent_preparation",
+            lambda *_: None,
+        )
+        recorded = await service.execute_mutation(peer, cast(Any, original))
+    assert recorded.category == "target"
+    assert repository.records[-1].observation == recorded
+    request = original
+    if next_generation:
+        takeover = repository.request.model_copy(
+            update={
+                "authority_id": uuid4(),
+                "generation": original.generation + 1,
+                "operation_identity": "takeover-b",
+            }
+        )
+        repository.request = repository.allocating_request = takeover
+        repository.current = False
+        await service.acknowledge_takeover(peer, takeover)
+        repository.current = True
+        request = _prepare(takeover).model_copy(update={"operation_identity": "prepare-gen-two"})
+
+    before = list(repository.records)
+    assert repository.remote_attempt is not None
+    operation = (await _RemoteHost().begin(request, repository.remote_attempt, 30)).operation
+    for op in (
+        lambda: service.execute_mutation(peer, cast(Any, request)),
+        lambda: service.open_remote_module_attempt(
+            peer,
+            RemoteModulePreparationBeginRequestV1(authority=request, budget_seconds=30),
+        ),
+        lambda: service.execute_remote_module_preparation(
+            peer, RemoteModuleVolumePreparationRequestV1(authority=request, operation=operation)
+        ),
+    ):
+        with pytest.raises(AuthorityServiceError) as refused:
+            await op()
+        assert (refused.value.category, refused.value.reason) == (
+            "provider_conflict",
+            "predecessor_not_target",
+        )
+    assert repository.records == before
+    assert (host.begun, host.executed) == (0, 0)
+    await service.close()
+
+
+@pytest.mark.anyio
+async def test_returned_prepare_without_receipt_remains_observed(tmp_path: Path) -> None:
+    service, repository, _, peer, original = await _remote_lane(tmp_path, _LegacyAbsentAdapter())
+    with pytest.raises(AuthorityServiceError) as refused:
+        await service.execute_mutation(peer, cast(Any, original))
+    assert refused.value.reason == "predecessor_not_target"
+    assert repository.records[-1].phase is JournalPhase.OBSERVED
+    await service.close()

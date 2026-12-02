@@ -1170,6 +1170,22 @@ def _preparation_request() -> AuthorityPreparationMutationRequestV1:
     )
 
 
+async def test_missing_preparation_receipt_is_observed_as_absent() -> None:
+    request = _preparation_request()
+    receipt = ExternalBootPreparationObservation(
+        state="absent",
+        binding=_BINDING,
+        plan_identity=request.plan_identity,
+        authority=OpaqueProviderRef(ref=f"authority/{AUTHORITY_ID}/7/{ATTEMPT_ID}"),
+        operation_identity=request.operation_identity,
+    )
+    ports = _PreparationPorts(receipt)
+    adapter = LocalExternalBootAuthorityAdapter(cast(LocalLibvirtExternalBoot, ports))
+    observed = await adapter.observe(request)
+    assert (observed.category, observed.composite_state) == ("absent", receipt.identity)
+    assert ports.executions == 0
+
+
 async def test_preparation_commit_returns_journal_bound_durable_receipt() -> None:
     request = _preparation_request()
     receipt = ExternalBootPreparationObservation(
@@ -1192,7 +1208,7 @@ async def test_preparation_commit_returns_journal_bound_durable_receipt() -> Non
     observed = await adapter.commit(request, AuthorityCommitContextV1.for_record(record))
 
     assert ports.executions == 1
-    assert observed.composite_state == receipt.identity
+    assert (observed.category, observed.composite_state) == ("target", receipt.identity)
     assert await adapter.preparation_receipt(request) == receipt
 
 

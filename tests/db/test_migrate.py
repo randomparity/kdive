@@ -448,6 +448,7 @@ def test_investigation_build_migration_tail_is_unique_and_monotonic() -> None:
         ("0206", "0206_worker_claimable_receipt_fence.sql"),
         ("0207", "0207_authority_system_quarantine_takeover.sql"),
         ("0208", "0208_suspended_prepare_takeover_plan.sql"),
+        ("0209", "0209_pending_activate_teardown_route.sql"),
     ]
 
 
