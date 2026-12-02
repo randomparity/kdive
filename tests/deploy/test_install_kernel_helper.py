@@ -346,6 +346,7 @@ def test_reinstall_preserves_selected_entry_and_its_options(
     [
         ("linux", f"/vmlinuz-{_KVER}"),
         ("linux", f"/boot/vmlinuz-{_KVER}"),
+        ("linux", f"/fedora-token/{_KVER}/linux"),
         ("initrd", f"/microcode.img /boot/initramfs-{_KVER}.img"),
         ("version", _KVER),
     ],
@@ -359,12 +360,17 @@ def test_fallback_release_collision_preserves_guest_assets(
     (entries / "slot.conf").write_text(f"title kdive\nlinux /vmlinuz-{_KVER}\noptions ro\n")
     fallback = {
         "title": "Fedora fallback",
-        "version": f"{_KVER}-stock",
         "linux": "/vmlinuz-fallback",
         "initrd": "/initramfs-fallback.img",
         "options": "root=rescue",
     }
     fallback[field] = value
+    entry_directory = boot / "fedora-token" / _KVER
+    entry_directory.mkdir(parents=True)
+    (entry_directory / "linux").write_bytes(b"entry-directory kernel")
+    (entry_directory / "initrd").write_bytes(b"entry-directory initramfs")
+    if value.endswith("/linux"):
+        fallback["initrd"] = f"/fedora-token/{_KVER}/initrd"
     (entries / "emergency.conf").write_text(
         "".join(f"{key} {val}\n" for key, val in fallback.items())
     )
@@ -375,7 +381,13 @@ def test_fallback_release_collision_preserves_guest_assets(
     modules = tmp_path / "modules" / _KVER
     modules.mkdir()
     (modules / "stock.ko").write_bytes(b"stock module")
-    protected = [*entries.glob("*.conf"), kernel, initramfs, modules / "stock.ko"]
+    protected = [
+        *entries.glob("*.conf"),
+        *entry_directory.iterdir(),
+        kernel,
+        initramfs,
+        modules / "stock.ko",
+    ]
     before = {asset: asset.read_bytes() for asset in protected}
 
     proc = _run(*_install_args(_bundle(tmp_path)), path=path, env=env)

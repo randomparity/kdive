@@ -91,15 +91,17 @@ check_fallback_release() {
   done
   (("${#fallback[@]}")) || return 0
 
-  # The version identifies the module tree. Compare boot asset basenames so GRUB
-  # mount prefixes and entries with more than one initrd do not hide a collision.
+  # A BLS entry can identify its release in version, a flat boot filename, or
+  # the release directory below its entry token. Inspect every initrd reference.
   collision="$(awk -v release="$release" '
     $1 == "version" && ("v" $2 == "v" release) { print 1; exit }
     $1 == "linux" || $1 == "initrd" {
       for (i = 2; i <= NF; i++) {
-        name = $i
-        sub(/^.*\//, "", name)
-        if (name == "vmlinuz-" release || name == "initramfs-" release ".img") {
+        count = split($i, components, "/")
+        name = components[count]
+        directory = components[count - 1]
+        if (name == "vmlinuz-" release || name == "initramfs-" release ".img" ||
+            "v" directory == "v" release) {
           print 1
           exit
         }
@@ -107,8 +109,8 @@ check_fallback_release() {
     }' "${fallback[@]}")" ||
     die "could not inspect fallback boot entries for kernel release $release"
   [[ -z "$collision" ]] ||
-    die "kernel release $release is used by a fallback boot entry;" \
-      "rebuild with a distinct kernel release (set LOCALVERSION)"
+    die "kernel release $release is used by a fallback boot entry." \
+      "Rebuild with a distinct kernel release (set LOCALVERSION)."
 }
 
 grub_path() {
