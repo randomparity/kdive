@@ -108,6 +108,9 @@ each adoption against its own journal observation. The job may have advanced to 
 After the final unacknowledged teardown lease expires, submit a fresh `systems.teardown`
 for the same System. A matching local teardown job, installed watermark and suspended prepare
 allow the admin request to recycle that job. The next worker takes a new charged attempt.
+Use a fresh idempotency key for that request. If its response is lost, repeat that same key
+as the same project admin while the recycled job is queued or leased. It returns the original
+job envelope while its ownership and newest activation still match.
 If routing returns `external_boot_teardown_authority_unresolved`, keep the journal, System and
 allocation fenced and check the job, activation and watermark with the authority operator.
 A repeated `journal_conflict` with reason `preparation_plan_missing` or

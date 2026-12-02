@@ -75,6 +75,13 @@ ambiguous owner, missing marker, mismatched predecessor, or acknowledged or sett
 The new claim must still authenticate the full materialization proof and complete provider
 cleanup. Routing and recycling grant no capacity credit.
 
+If the caller loses a successful recycle response, recognize only a replay witness written
+with that response. Bind the stored envelope to the principal, key, project, System,
+allocation, original job ID and recycle timestamp, and exact local teardown marker. Check
+the current admin role, newest unsettled activation and matching live job before returning
+the envelope. A different key, older or unwitnessed envelope, changed marker, recycled row
+or changed ownership keeps the original routing refusal. Replay performs reads only.
+
 ## Failure and threat model
 
 A missing plan, wrong plan owner, digest mismatch or unmatched predecessor must leave the

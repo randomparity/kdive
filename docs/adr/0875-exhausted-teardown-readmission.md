@@ -31,6 +31,12 @@ the evidence under the acknowledged teardown before local cleanup. The provider 
 the private receipt and pre-stop intent before removing owned files. Retain the existing
 release boundary based on observed terminal absence.
 
+If an admin loses the recycle response, store the job incarnation, allocation and exact
+teardown marker privately beside its existing idempotency envelope. A read-only replay
+requires the same principal and key, current project admin authorization, the same live job,
+and its newest unsettled activation. Return the original response. Older unwitnessed keys
+cannot recover an envelope through this path.
+
 ## Consequences
 
 The route reuses the existing job and preserves its charged attempts. The next worker must

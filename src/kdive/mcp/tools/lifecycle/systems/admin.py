@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import UTC, timedelta
 from functools import partial
 from typing import LiteralString
 from uuid import UUID
@@ -509,6 +509,15 @@ async def _teardown_locked(
             await _audit_destructive_denied(conn, ctx, system, _TEARDOWN, ["admin_role"])
             return _authz_denied(system_id, ["admin_role"])
 
+        if (
+            idempotency_key is not None
+            and resolver is not None
+            and system.state not in {SystemState.TORN_DOWN, SystemState.REPROVISIONING}
+        ):
+            replay = await _recycled_teardown_replay(conn, ctx, system, idempotency_key)
+            if replay is not None:
+                return replay
+
         async def record_routed_job(
             connection: AsyncConnection, job: Job, skip_matching_key: bool
         ) -> None:
@@ -518,6 +527,33 @@ async def _teardown_locked(
             if skip_matching_key and await _key_names_job(
                 connection, ctx, system.id, idempotency_key, envelope.object_id
             ):
+                return
+            marker = job.payload.get("external_boot_authority_v1")
+            if (
+                job.state is JobState.QUEUED
+                and job.attempt > 0
+                and isinstance(marker, dict)
+                and marker.get("provider_kind") == "local-libvirt"
+                and marker.get("purpose") == "teardown"
+            ):
+                # A running exhausted job keeps its charged attempts when it is recycled.
+                # The existing wrapper permits private evidence alongside the returned envelope.
+                await connection.execute(
+                    "INSERT INTO idempotency_keys (principal,key,project,kind,result) "
+                    "VALUES (%s,%s,%s,%s,%s)",
+                    (
+                        ctx.principal,
+                        idempotency_key,
+                        system.project,
+                        object_scoped_kind(_TEARDOWN_KIND, system.id),
+                        Jsonb(
+                            {
+                                "envelope": envelope.model_dump(mode="json"),
+                                "teardown_reentry": _recycle_witness(system, job),
+                            }
+                        ),
+                    ),
+                )
                 return
             await record_envelope(
                 connection,
@@ -690,6 +726,65 @@ async def _audit_teardown_recycle(
             project=system.project,
         ),
     )
+
+
+def _recycle_witness(system: System, job: Job) -> dict[str, object]:
+    return {
+        "allocation_id": str(system.allocation_id),
+        "job_id": str(job.id),
+        "recycled_at": job.created_at.astimezone(UTC)
+        .replace(tzinfo=None)
+        .isoformat(timespec="microseconds"),
+        "marker": job.payload.get("external_boot_authority_v1"),
+    }
+
+
+async def _recycled_teardown_replay(
+    conn: AsyncConnection, ctx: RequestContext, system: System, key: str
+) -> ToolResponse | None:
+    """Return the original envelope only while its recorded re-entry still owns this live job."""
+    row = await (
+        await conn.execute(
+            """
+        SELECT k.result->'envelope' FROM idempotency_keys AS k
+        JOIN jobs AS j ON j.dedup_key = %s AND j.kind = 'teardown'
+        JOIN LATERAL (
+            SELECT x.id,x.run_id,x.plan_identity,x.state FROM external_boot_activations AS x
+            WHERE x.system_id = %s ORDER BY x.created_at DESC,x.id DESC LIMIT 1
+        ) AS activation ON true
+        WHERE k.principal = %s AND k.key = %s AND k.project = %s AND k.kind = %s
+          AND (j.state = 'queued' OR
+               (j.state = 'running' AND j.lease_expires_at > clock_timestamp()))
+          AND k.result #>> '{envelope,object_id}' = j.id::text
+          AND k.result #>> '{envelope,data,system_id}' = j.payload->>'system_id'
+          AND j.payload->>'system_id' = %s
+          AND k.result->'teardown_reentry' = jsonb_build_object(
+              'allocation_id', %s::uuid, 'job_id', j.id,
+              'recycled_at',to_char(j.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US'),
+              'marker',j.payload->'external_boot_authority_v1')
+          AND activation.state = 'preparing'
+          AND j.payload->'external_boot_authority_v1' @> jsonb_build_object(
+              'purpose','teardown','operation','teardown','provider_kind','local-libvirt',
+              'system_id',%s::uuid,'activation_id',activation.id,'run_id',activation.run_id,
+              'plan_identity',activation.plan_identity)
+          AND NOT EXISTS (
+              SELECT 1 FROM external_boot_activation_settlements AS settlement
+              WHERE settlement.activation_id=activation.id AND settlement.settled_at IS NOT NULL)
+        """,
+            (
+                _teardown_dedup_key(system.id),
+                system.id,
+                ctx.principal,
+                key,
+                system.project,
+                object_scoped_kind(_TEARDOWN_KIND, system.id),
+                str(system.id),
+                system.allocation_id,
+                system.id,
+            ),
+        )
+    ).fetchone()
+    return ToolResponse.model_validate(row[0]) if row is not None else None
 
 
 async def _key_names_job(

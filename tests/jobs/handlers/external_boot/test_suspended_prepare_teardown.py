@@ -461,6 +461,70 @@ async def _assert_ineligible_routes(seed, worker, system_id, job, routes):
     assert len(await routes()) == 1
 
 
+async def _assert_keyed_replay(public, seed, case, job, envelope, *, corrupt=False):
+    async def request(identity, key="recycle-key"):
+        return await teardown_system(
+            public,
+            identity,
+            str(case.vehicle.system_id),
+            resolver=resolver_for(case.vehicle),
+            idempotency_key=key,
+        )
+
+    async def durable_state():
+        row = await seed.execute(
+            "SELECT j.xmin::text,to_jsonb(j),k.xmin::text,k.result, "
+            "(SELECT count(*) FROM audit_log WHERE object_id=%s) FROM jobs j "
+            "JOIN idempotency_keys k ON k.key='recycle-key' AND k.principal='user-1' "
+            "WHERE j.id=%s",
+            (case.vehicle.system_id, job.id),
+        )
+        return await row.fetchone()
+
+    before = await durable_state()
+    assert before is not None
+    assert await request(ctx(Role.ADMIN)) == envelope
+    assert await durable_state() == before
+    if corrupt:
+        assert (await request(ctx(Role.ADMIN), "unrecorded")).status == "error"
+        assert (await request(replace(ctx(Role.ADMIN), principal="different"))).status == "error"
+        assert (
+            await request(ctx(Role.VIEWER))
+        ).error_category == ErrorCategory.AUTHORIZATION_DENIED
+        await seed.execute(
+            "UPDATE jobs SET payload=jsonb_set(payload,'{external_boot_authority_v1,run_id}',%s) "
+            "WHERE id=%s",
+            (Jsonb(str(uuid4())), job.id),
+        )
+        assert (await request(ctx(Role.ADMIN))).status == "error"
+        await seed.execute("UPDATE jobs SET payload=%s WHERE id=%s", (Jsonb(job.payload), job.id))
+        change_plan = (
+            "UPDATE external_boot_activations SET plan_identity=%s, "
+            "materialization=jsonb_set(materialization,'{plan_identity}',%s) WHERE id=%s"
+        )
+        other_plan = "sha256:" + "8" * 64
+        await seed.execute(change_plan, (other_plan, Jsonb(other_plan), case.vehicle.activation_id))
+        assert (await request(ctx(Role.ADMIN))).status == "error"
+        await seed.execute(
+            change_plan,
+            (
+                case.vehicle.plan_identity,
+                Jsonb(case.vehicle.plan_identity),
+                case.vehicle.activation_id,
+            ),
+        )
+        await seed.execute(
+            "UPDATE idempotency_keys SET result=jsonb_set(result,"
+            "'{teardown_reentry,allocation_id}',%s) WHERE key='recycle-key' AND principal='user-1'",
+            (Jsonb(str(uuid4())),),
+        )
+        assert (await request(ctx(Role.ADMIN))).status == "error"
+        await seed.execute(
+            "UPDATE idempotency_keys SET result=%s WHERE key='recycle-key' AND principal='user-1'",
+            (Jsonb(before[3]),),
+        )
+
+
 async def _retry_exhausted_teardown(public, seed, worker, case, client, restart, job, marker, plan):
     """Reproduce the three expired unacknowledged teardown claims on the existing job."""
 
@@ -513,11 +577,17 @@ async def _retry_exhausted_teardown(public, seed, worker, case, client, restart,
     unchanged = await seed.execute("SELECT state,attempt FROM jobs WHERE id=%s", (job.id,))
     assert await unchanged.fetchone() == ("running", 3)
     retry = await teardown_system(
-        public, ctx(Role.ADMIN), str(case.vehicle.system_id), resolver=resolver_for(case.vehicle)
+        public,
+        ctx(Role.ADMIN),
+        str(case.vehicle.system_id),
+        resolver=resolver_for(case.vehicle),
+        idempotency_key="recycle-key",
     )
     assert retry.status == "queued" and retry.object_id == str(job.id), retry
+    await _assert_keyed_replay(public, seed, case, job, retry, corrupt=True)
     reclaimed = await dequeue()
     assert reclaimed.attempt == 4
+    await _assert_keyed_replay(public, seed, case, reclaimed, retry)
     return reclaimed
 
 
