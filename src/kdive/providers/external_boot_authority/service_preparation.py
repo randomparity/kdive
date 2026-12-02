@@ -7,6 +7,7 @@ from kdive.domain.external_boot_values import (
 )
 from kdive.providers.external_boot_authority.protocol import (
     AuthorityObservationV1,
+    AuthorityOperation,
     AuthorityPreparationMutationRequestV1,
     AuthorityServiceError,
     JournalPhase,
@@ -41,14 +42,18 @@ def refuse_absent_preparation(record: JournalRecordV1, observation: AuthorityObs
 def verify_preparation_history(
     request: AuthorityPreparationMutationRequestV1, records: list[JournalRecordV1]
 ) -> None:
-    """Check the latest completed journal entry before replay, adoption or remote host execution."""
+    """Refuse missing phase evidence before another attempt can alter either private receipt."""
+    phases = {request.operation, AuthorityOperation.PREPARE}
     for record in reversed(records):
         if (
             record.phase is JournalPhase.TERMINAL
-            and record.operation == request.operation
+            and record.operation in phases
             and record.activation_id == request.activation_id
             and record.generation <= request.generation
+            and record.observation is not None
+            and record.observation.category in {"absent", "target"}
         ):
-            if record.observation is not None:
-                refuse_absent_preparation(record, record.observation)
-            return
+            refuse_absent_preparation(record, record.observation)
+            phases.remove(record.operation)
+            if not phases:
+                return

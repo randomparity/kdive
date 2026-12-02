@@ -106,7 +106,8 @@ BEGIN
       AND NOT EXISTS (
           SELECT 1 FROM public.external_boot_authorities AS other
           WHERE other.system_id = sy.id AND other.id <> pending.id
-            AND other.state IN ('current','allocating')
+            AND (other.state IN ('current','allocating')
+                 OR (other.activation_id = x.id AND other.state <> 'superseded'))
       )
       AND NOT EXISTS (
           SELECT 1 FROM public.external_boot_authority_journal_heads AS other

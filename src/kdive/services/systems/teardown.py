@@ -280,7 +280,7 @@ async def _enqueue_authority_teardown(
             )
         ) from exc
     if pending_activate and prior is not None:
-        if dump_payload(kind, payload) != prior.payload:
+        if prior.kind != kind or dump_payload(kind, payload) != prior.payload:
             raise TeardownRoutingDenied(
                 CategorizedError(
                     "queued teardown payload differs from the pending activation route",

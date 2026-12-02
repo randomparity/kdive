@@ -1422,9 +1422,7 @@ class ExternalBootAuthorityService:
                     request, records, JournalPhase.OBSERVED, observation=observation
                 ),
             )
-        if binding.purpose == "activate" and isinstance(
-            request, AuthorityPreparationMutationRequestV1
-        ):
+        if binding.purpose == "activate" and request.operation is AuthorityOperation.PREPARE:
             # Keep the observed phase suspended for the next authorized teardown.
             refuse_absent_preparation(prior, observation)
         outcome = (
@@ -2163,8 +2161,9 @@ class ExternalBootAuthorityService:
                             request, records, JournalPhase.OBSERVED, observation=observation
                         ),
                     )
-                    if completion_binding.purpose == "activate" and isinstance(
-                        request, AuthorityPreparationMutationRequestV1
+                    if (
+                        completion_binding.purpose == "activate"
+                        and request.operation is AuthorityOperation.PREPARE
                     ):
                         refuse_absent_preparation(records[-1], observation)
                     outcome = (

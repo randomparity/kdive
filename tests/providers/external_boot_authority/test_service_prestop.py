@@ -36,6 +36,7 @@ from kdive.providers.external_boot_authority.protocol import (
     JournalPhase,
 )
 from kdive.providers.external_boot_authority.service import ExternalBootAuthorityService
+from kdive.providers.external_boot_authority.service_preparation import verify_preparation_history
 from tests.providers.external_boot_authority.service_support import (
     _Adapter,
     _Repository,
@@ -497,6 +498,13 @@ async def test_historical_absent_target_refuses_replay_and_remote_host(
         recorded = await service.execute_mutation(peer, cast(Any, original))
     assert recorded.category == "target"
     assert repository.records[-1].observation == recorded
+    original_terminal = repository.records[-1]
+    never_began = original_terminal.model_copy(
+        update={"outcome": "never-began", "observation": None}
+    )
+    with pytest.raises(AuthorityServiceError) as still_missing:
+        verify_preparation_history(original, [original_terminal, never_began])
+    assert still_missing.value.reason == "predecessor_not_target"
     request = original
     if next_generation:
         takeover = repository.request.model_copy(

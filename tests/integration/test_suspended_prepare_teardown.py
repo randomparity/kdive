@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from contextlib import asynccontextmanager, closing
+from contextlib import asynccontextmanager, closing, contextmanager, nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime
 from functools import partial
@@ -332,6 +332,21 @@ async def _check_watermark_retry(seed, connection, case, request, client, restar
     client.service = restart()
 
 
+@asynccontextmanager
+async def _authority_connection(role_dsns):
+    async with await AsyncConnection.connect(
+        role_dsns("kdive_provider_authority"), autocommit=True
+    ) as connection:
+        yield connection
+
+
+def _journal_records(config, case):
+    with closing(
+        FileAuthorityJournal(config.journal_dir, f"{case.vehicle.system_id}.jsonl")
+    ) as journal:
+        return journal.load()
+
+
 async def _case_with_authority(seed, worker, connection, directory):
     vehicle = build_vehicle()
     case = await seed_case(
@@ -371,7 +386,29 @@ async def _case_with_authority(seed, worker, connection, directory):
     return case, repository, config, provider, restart, client, ports
 
 
-async def _interrupt_boot_attempts(seed, worker, case, client, provider, ports, restart, *, adopt):
+@contextmanager
+def _legacy_authority_writer():
+    # Recreate the deployed writer at its changed entry points, including its real journal and SQL.
+    adapter = LocalExternalBootAuthorityAdapter
+    observe = adapter._preparation_observation
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(
+            adapter,
+            "_preparation_observation",
+            staticmethod(
+                lambda receipt: observe(receipt).model_copy(update={"category": "target"})
+            ),
+        )
+        for guard in ("refuse_absent_preparation", "verify_preparation_history"):
+            patch.setattr(
+                f"kdive.providers.external_boot_authority.service.{guard}", lambda *_: None
+            )
+        yield
+
+
+async def _interrupt_boot_attempts(
+    seed, worker, case, client, provider, ports, restart, *, adopt, legacy=False
+):
     async def interrupt_prepare(attempt_case):
         with pytest.raises(AuthorityServiceError, match="provider_conflict"):
             await _run(
@@ -386,13 +423,14 @@ async def _interrupt_boot_attempts(seed, worker, case, client, provider, ports, 
 
     # To exercise genuine materialization adoption, interrupt delivery of the first PREPARE.
     # A PREPARE already started on the host is covered by the activation retry test below.
-    client.drop_next_prepare = adopt
+    client.drop_next_prepare = adopt and not legacy
     await interrupt_prepare(case)
     if adopt:
         first = provider.materialized
         assert first is not None
         await seed.execute("UPDATE jobs SET attempt=attempt+1 WHERE id=%s", (case.job_id,))
-        await interrupt_prepare(replace(case, attempt=case.attempt + 1))
+        with _legacy_authority_writer() if legacy else nullcontext():
+            await interrupt_prepare(replace(case, attempt=case.attempt + 1))
         adopted = provider.materialized
         assert adopted is not None and adopted.authority != first.authority
         assert adopted.materialization == first.materialization
@@ -767,12 +805,7 @@ async def _refuse_changed_commit(seed, case, client, handler, worker, job, marke
 def test_interrupted_prepare_release_requires_predecessor_and_terminal_absence(
     migrated_url: str, authority_role_dsns: Callable[[str], str], cut: JournalPhase | str
 ) -> None:
-    @asynccontextmanager
-    async def connection():
-        async with await AsyncConnection.connect(
-            authority_role_dsns("kdive_provider_authority"), autocommit=True
-        ) as conn:
-            yield conn
+    connection = partial(_authority_connection, authority_role_dsns)
 
     async def body(seed: AsyncConnection, worker: AsyncConnection):
         case, repository, config, provider, restart, client, ports = await _case_with_authority(
@@ -789,6 +822,7 @@ def test_interrupted_prepare_release_requires_predecessor_and_terminal_absence(
             ports,
             restart,
             adopt=cut is not JournalPhase.OBSERVED,
+            legacy=cut is JournalPhase.TERMINAL,
         )
         client.before_teardown = partial(
             _restart_at_cut,
@@ -920,7 +954,7 @@ def test_interrupted_prepare_release_requires_predecessor_and_terminal_absence(
         _drive(migrated_url, body, authority_role_dsns("kdive_worker"))
 
 
-async def _verify_pending_route_guards(seed, case):
+async def _verify_pending_route_guards(seed, case, *, intermediate_generation):
     lookup = "SELECT * FROM public.resolve_pending_activate_teardown_dispatch_binding(%s)"
     system = case.vehicle.system_id
     for statement, params in [
@@ -943,17 +977,51 @@ async def _verify_pending_route_guards(seed, case):
             assert (await seed.execute(statement, params)).rowcount == 1
             assert await (await seed.execute(lookup, (system,))).fetchall() == []
 
+    if intermediate_generation:
+        async with seed.transaction(force_rollback=True):
+            retired = await seed.execute(
+                "UPDATE external_boot_authorities SET state='retired', acknowledged_at=now(),"
+                "retired_at=now() WHERE system_id=%s AND generation=2",
+                (system,),
+            )
+            assert retired.rowcount == 1
+            assert await (await seed.execute(lookup, (system,))).fetchall() == []
+
+
+async def _verify_pending_job(seed, public, case):
+    async def submit(role=Role.ADMIN, key=None):
+        return await teardown_system(
+            public,
+            ctx(role),
+            str(case.vehicle.system_id),
+            resolver=resolver_for(case.vehicle),
+            idempotency_key=key,
+        )
+
+    assert (await submit(Role.OPERATOR)).error_category == ErrorCategory.AUTHORIZATION_DENIED
+    queued = await submit(key="cleanup-refused-activation")
+    assert queued.status == "queued", queued
+    replay = await submit()
+    assert (replay.status, replay.object_id) == ("queued", queued.object_id)
+    for mutation in (
+        "UPDATE jobs SET kind='power' WHERE id=%s",
+        "UPDATE jobs SET payload=jsonb_set(payload,'{extra}', 'true') WHERE id=%s",
+        "UPDATE jobs SET state='failed' WHERE id=%s",
+    ):
+        await seed.execute(mutation, (queued.object_id,))
+        assert (await submit()).error_category == ErrorCategory.CONFLICT
+        await seed.execute(
+            "UPDATE jobs SET kind='teardown',payload=payload - 'extra',state='queued' WHERE id=%s",
+            (queued.object_id,),
+        )
+    return queued
+
 
 @pytest.mark.parametrize("retry_count", [1, 2])
 def test_activate_retry_keeps_incomplete_prepare_available_for_teardown(
     migrated_url: str, authority_role_dsns: Callable[[str], str], retry_count: int
 ) -> None:
-    @asynccontextmanager
-    async def connection():
-        async with await AsyncConnection.connect(
-            authority_role_dsns("kdive_provider_authority"), autocommit=True
-        ) as conn:
-            yield conn
+    connection = partial(_authority_connection, authority_role_dsns)
 
     async def body(seed: AsyncConnection, worker: AsyncConnection):
         case, _, config, provider, restart, client, ports = await _case_with_authority(
@@ -964,9 +1032,11 @@ def test_activate_retry_keeps_incomplete_prepare_available_for_teardown(
         )
         first = provider.materialized
         assert first is not None
-        await seed.execute("UPDATE jobs SET attempt=attempt+1 WHERE id=%s", (case.job_id,))
-        retry = replace(case, attempt=case.attempt + 1)
-        for _ in range(retry_count):
+        for index in range(1, retry_count + 1):
+            retry = replace(case, attempt=case.attempt + index)
+            await seed.execute(
+                "UPDATE jobs SET attempt=%s WHERE id=%s", (retry.attempt, case.job_id)
+            )
             with pytest.raises(AuthorityServiceError) as refused:
                 await _run(
                     worker,
@@ -980,49 +1050,19 @@ def test_activate_retry_keeps_incomplete_prepare_available_for_teardown(
             await client.service.close()
             client.service = restart()
         assert provider.materialized == first
-        with closing(
-            FileAuthorityJournal(config.journal_dir, f"{case.vehicle.system_id}.jsonl")
-        ) as journal:
-            records = journal.load()
+        records = _journal_records(config, case)
         last = next(r for r in reversed(records) if r.operation is AuthorityOperation.PREPARE)
         assert last.phase is JournalPhase.OBSERVED
         assert last.observation is not None and last.observation.category == "absent"
         assert sum(r.phase is JournalPhase.TAKEOVER_ACKNOWLEDGED for r in records) == 1
-        await _verify_pending_route_guards(seed, case)
+        assert records[-1].phase is (
+            JournalPhase.OBSERVED if retry_count == 1 else JournalPhase.WATERMARK_INSTALLED
+        )
+        await _verify_pending_route_guards(seed, case, intermediate_generation=retry_count == 2)
         async with pool(authority_role_dsns("kdive_server")) as public:
             retained = await release_allocation(public, ctx(Role.ADMIN), str(case.allocation_id))
             assert retained.error_category == ErrorCategory.CONFLICT
-            denied = await teardown_system(
-                public,
-                ctx(Role.OPERATOR),
-                str(case.vehicle.system_id),
-                resolver=resolver_for(case.vehicle),
-            )
-            assert denied.error_category == ErrorCategory.AUTHORIZATION_DENIED
-            queued = await teardown_system(
-                public,
-                ctx(Role.ADMIN),
-                str(case.vehicle.system_id),
-                resolver=resolver_for(case.vehicle),
-                idempotency_key="cleanup-refused-activation",
-            )
-            assert queued.status == "queued", queued
-            replay = await teardown_system(
-                public,
-                ctx(Role.ADMIN),
-                str(case.vehicle.system_id),
-                resolver=resolver_for(case.vehicle),
-            )
-            assert (replay.status, replay.object_id) == ("queued", queued.object_id)
-            await seed.execute("UPDATE jobs SET state='failed' WHERE id=%s", (queued.object_id,))
-            denied = await teardown_system(
-                public,
-                ctx(Role.ADMIN),
-                str(case.vehicle.system_id),
-                resolver=resolver_for(case.vehicle),
-            )
-            assert denied.error_category == ErrorCategory.CONFLICT
-            await seed.execute("UPDATE jobs SET state='queued' WHERE id=%s", (queued.object_id,))
+            queued = await _verify_pending_job(seed, public, case)
             job = await queue.dequeue(
                 worker, case.worker_incarnation, incarnation_credential=SecretStr(case.credential)
             )
@@ -1039,4 +1079,103 @@ def test_activate_retry_keeps_incomplete_prepare_available_for_teardown(
         await client.service.close()
 
     with TemporaryDirectory(prefix="kdive-activate-", dir=Path.home()) as directory:
+        _drive(migrated_url, body, authority_role_dsns("kdive_worker"))
+
+
+def test_missing_first_materialization_preserves_ordinary_admin_teardown(
+    migrated_url: str, authority_role_dsns: Callable[[str], str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connection = partial(_authority_connection, authority_role_dsns)
+
+    def interrupt(request):
+        assert request.phase == "materialize"
+        raise OSError("interrupted before materialization")
+
+    async def body(seed, worker):
+        case, _, config, provider, restart, client, ports = await _case_with_authority(
+            seed, worker, connection, directory
+        )
+        monkeypatch.setattr(provider, "execute_preparation", interrupt)
+        for attempt in (case.attempt, case.attempt + 1):
+            await seed.execute("UPDATE jobs SET attempt=%s WHERE id=%s", (attempt, case.job_id))
+            with pytest.raises(AuthorityServiceError) as refused:
+                await _run(
+                    worker,
+                    replace(case, attempt=attempt),
+                    ports=ports,
+                    require_activation_state=frozenset({ExternalBootActivationState.PREPARING}),
+                    call_port=lambda _: None,
+                )
+            assert refused.value.category == "provider_conflict"
+            if attempt != case.attempt:
+                assert refused.value.reason == "predecessor_not_target"
+            await client.service.close()
+            client.service = restart()
+        records = _journal_records(config, case)
+        assert sum(r.phase is JournalPhase.TAKEOVER_ACKNOWLEDGED for r in records) == 2
+        assert provider.materialized is None and provider.domains == {"sibling"}
+        async with pool(authority_role_dsns("kdive_server")) as public:
+            retained = await release_allocation(public, ctx(Role.ADMIN), str(case.allocation_id))
+            assert retained.error_category == ErrorCategory.CONFLICT
+            queued = await teardown_system(
+                public,
+                ctx(Role.ADMIN),
+                str(case.vehicle.system_id),
+                resolver=resolver_for(case.vehicle),
+            )
+            assert queued.status == "queued", queued
+        await client.service.close()
+
+    with TemporaryDirectory(prefix="kdive-materialize-", dir=Path.home()) as directory:
+        _drive(migrated_url, body, authority_role_dsns("kdive_worker"))
+
+
+def test_historical_absent_prepare_refuses_before_worker_adopts_materialization(
+    migrated_url: str, authority_role_dsns: Callable[[str], str]
+) -> None:
+    connection = partial(_authority_connection, authority_role_dsns)
+
+    async def body(seed, worker):
+        case, _, config, provider, restart, client, ports = await _case_with_authority(
+            seed, worker, connection, directory
+        )
+        await _interrupt_boot_attempts(
+            seed,
+            worker,
+            case,
+            client,
+            provider,
+            ports,
+            restart,
+            adopt=False,
+        )
+        first = provider.materialized
+        assert first is not None
+        retry = replace(case, attempt=case.attempt + 1)
+        await seed.execute("UPDATE jobs SET attempt=%s WHERE id=%s", (retry.attempt, case.job_id))
+        job = _job(retry)
+        marker = ExternalBootAuthorityMarkerV1.model_validate(
+            job.payload["external_boot_authority_v1"]
+        )
+        request = await _claim(worker, job, marker, case)
+        with _legacy_authority_writer():
+            await client.acknowledge(request)
+
+        before = _journal_records(config, case)
+        await client.service.close()
+        client.service = restart()
+        with pytest.raises(AuthorityServiceError) as refused:
+            await _run(
+                worker,
+                retry,
+                ports=ports,
+                require_activation_state=frozenset({ExternalBootActivationState.PREPARING}),
+                call_port=lambda _: None,
+            )
+        assert refused.value.reason == "predecessor_not_target"
+        assert provider.materialized == first
+        assert _journal_records(config, case) == before
+        await client.service.close()
+
+    with TemporaryDirectory(prefix="kdive-old-prepare-", dir=Path.home()) as directory:
         _drive(migrated_url, body, authority_role_dsns("kdive_worker"))
