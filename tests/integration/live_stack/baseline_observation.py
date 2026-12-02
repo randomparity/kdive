@@ -80,10 +80,13 @@ class BaselineObserver:
             raise ValueError("KDIVE_PROOF_OBSERVER_IDENTITY needs an owner-only regular key file")
         public = Path(os.environ["KDIVE_PROOF_OBSERVER_HOST_PUBKEY"])
         # Only the key, never a host pattern, SSH option, or comment, enters known_hosts.
-        with os.fdopen(os.open(public, os.O_RDONLY | os.O_NONBLOCK), "rb") as stream:
-            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+        descriptor = os.open(public, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
                 raise ValueError("KDIVE_PROOF_OBSERVER_HOST_PUBKEY needs a regular file")
-            parts = stream.read(4097).decode("ascii").strip().split()
+            parts = os.read(descriptor, 4097).decode("ascii").strip().split()
+        finally:
+            os.close(descriptor)
         if (
             len(parts) < 2
             or parts[0] != "ssh-ed25519"

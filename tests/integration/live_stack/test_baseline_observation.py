@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import errno
 import hashlib
 import json
 import os
@@ -339,3 +340,25 @@ def test_host_key_symlink_supports_regular_file_and_refuses_fifo(
     )
     assert result.returncode != 0
     assert b"KDIVE_PROOF_OBSERVER_HOST_PUBKEY needs a regular file" in result.stderr
+
+
+def test_directory_host_key_releases_descriptor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    identity = tmp_path / "identity"
+    identity.touch(mode=0o600)
+    monkeypatch.setenv("KDIVE_PROOF_OBSERVER_IDENTITY", str(identity))
+    monkeypatch.setenv("KDIVE_PROOF_OBSERVER_HOST_PUBKEY", str(tmp_path))
+    descriptor = os.open(tmp_path, os.O_RDONLY)
+    monkeypatch.setattr(os, "open", lambda *_: descriptor)
+    try:
+        with pytest.raises((OSError, ValueError)):
+            driver.BaselineObserver.configured()
+        with pytest.raises(OSError) as closed:
+            os.fstat(descriptor)
+        assert closed.value.errno == errno.EBADF
+    finally:
+        try:
+            os.close(descriptor)
+        except OSError as error:
+            assert error.errno == errno.EBADF
