@@ -17,9 +17,12 @@ Check the execution path and guest prerequisites:
   support the requested live operation and its guest channel must be reachable.
 - The guest needs the KDIVE helper, drgn, access to its running kernel's `/proc/kcore`, and
   usable matching debug information for typed lookups. drgn does not read kernel BTF; it reads
-  the DWARF `vmlinux` uploaded with the Run's build, staged in the guest under
-  `/usr/lib/debug/lib/modules/<release>/`, through its default debug-info search. kdive stages it
-  on the local-libvirt legacy install path; other install paths do not stage it yet.
+  the matching DWARF `vmlinux` uploaded with the Run's build. The local-libvirt legacy
+  installer and the standard remote-libvirt installer stage it at
+  `/usr/lib/debug/lib/modules/<release>/vmlinux`. The remote-libvirt external-boot
+  authority stages it at `/lib/modules/<release>/vmlinux`. drgn searches both locations.
+  Older standard remote images need a rebuilt and restaged base with the updated guest
+  helpers and a freshly provisioned System.
   Live kernel access requires `CONFIG_PROC_KCORE=y`; see the
   [drgn support matrix](https://drgn.readthedocs.io/en/stable/support_matrix.html#kernel-configuration).
 - Inspect any `data.missing_debuginfo` warning from attach or introspection. Successful

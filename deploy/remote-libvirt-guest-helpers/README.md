@@ -57,6 +57,19 @@ the guest boot identity. `kdump-status` reports reserved crash memory and whethe
 kernel is loaded. The provider skips that arming check for older helpers returning nonzero
 or unparseable status; absence of the check is not proof that crash capture is ready.
 
+A Run with uploaded DWARF adds `--debuginfo-url`, `--debuginfo-bytes` and
+`--install-timeout-seconds` to the install command. Each attempt starts a guest monotonic
+deadline before fetching the kernel bundle. The DWARF download and its curl retries share
+the remaining install time (1,800 seconds total by default). On expiry the helper returns
+75 and removes its partial file. It checks the deadline again after flushing the file,
+before publishing it. This guest timer cannot cancel an earlier loss of contact with
+the worker or interrupt a suspended VM or blocked filesystem operation.
+The helper installs that object under
+`/usr/lib/debug/lib/modules/<release>/vmlinux` and requires its byte count plus 512 MiB
+free on the destination filesystem. An older helper rejects the added option. Rebuild
+and restage the base image with `force_image_rebuild=true`, then provision a fresh System
+from that image. A Run without uploaded DWARF still uses the kernel-only command.
+
 Install exit `75` identifies a fetch failure the worker may retry with a fresh signed URL;
 missing executables, invalid input, and other failures map to `install_failure`. Older helpers
 that return `1` for every failure retain that non-retryable classification. Rebuild the image

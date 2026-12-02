@@ -578,7 +578,9 @@
             '--run-command',
             'if command -v restorecon >/dev/null 2>&1; then '
             ~ 'restorecon -v /usr/local/sbin/' ~ item ~ '; fi'] }}
-  loop: "{{ guest_base_image_helpers }}"
+  loop: >-
+    {{ guest_base_image_helpers + (['kdive_stage_vmlinux.py']
+       if 'kdive-install-kernel' in guest_base_image_helpers else []) }}
   when: (not guest_base_image_staged.stat.exists) or guest_base_image_force | bool
 
 - name: Install the in-guest helpers into the image for {{ image.name }}

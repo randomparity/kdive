@@ -18,7 +18,7 @@ A remote cell runs the same bodies on the remote lane (ADR-0722): its profile ed
 ``remote-libvirt`` section, its rejection target is the remote one of the stack and keeps the
 provider host's identity, and a ``host_dump`` capture owns its pool dump volume. Its
 ``console``/``gdbstub`` ``vmcore.fetch`` cells prove the handler's refusal (2026-10-20
-amendment). Its live drgn cells stay blocked on #3124 (:data:`REMOTE_DEBUGINFO_BLOCKED`).
+amendment). Its live drgn cells require the uploaded kernel's symbols.
 """
 
 from __future__ import annotations
@@ -130,13 +130,6 @@ _LANE_KEYS = ("guest_os", "guest_arch", "accelerator", "image_sha256")
 _HOST_KEYS = ("host_os", "host_arch")
 # vmcore.fetch's refusal of a method outside its core-producing set (handlers.py).
 REFUSED_REASON = "method does not produce a vmcore"
-# Remote drgn-live runs in the guest, which never receives the Run's vmlinux: these cells stay
-# blocked on the open defect, not failed (#3124, blocked by #3121). Drop an entry when its issue
-# closes.
-REMOTE_DEBUGINFO_BLOCKED = {
-    tool: "remote guests do not receive the uploaded vmlinux (#3124)"
-    for tool in ("introspect.run", "introspect.script")
-}
 PANIC = "Kernel panic - not syncing"
 # The panic's dump_stack ``CPU:`` record follows it within a few lines.
 _PANIC_LINES = 8
@@ -171,8 +164,6 @@ def options(cell: Cell) -> str:
     """The crash options a functional or unsupported cell provisions with."""
     if cell.guest_arch != "x86_64":
         raise ScenarioStop(Outcome.BLOCKED, f"{cell.id} is the POWER lane's (#2818)")
-    if cell.provider == "remote-libvirt" and cell.operation in REMOTE_DEBUGINFO_BLOCKED:
-        raise ScenarioStop(Outcome.BLOCKED, REMOTE_DEBUGINFO_BLOCKED[cell.operation])
     variant = variant_of(cell)
     if cell.operation == "vmcore.fetch" and variant in ("kdump", "host_dump"):
         return variant
@@ -826,7 +817,7 @@ async def _prepare_target(
         run_id, endpoint = await boot(scratch, guest, tree, manifest)
         caller = HttpCaller("direct", base_url, issuer)
         s = Session(scratch, guest, caller, grants(project, "viewer"), manifest, run_id, endpoint)
-        # The target needs only the session id; a remote guest never receives the vmlinux (#3124).
+        # The rejection target needs only a closed session id.
         session = await s.drgn_session(require_debuginfo=False)
         await s.end(session)
         ids.update(system=guest.system_id, run=run_id, session=session)
