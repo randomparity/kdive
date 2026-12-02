@@ -2724,6 +2724,11 @@ for drgn. It no longer requires `CONFIG_DEBUG_INFO_BTF`: no released drgn reads 
 see
 [live and host-side debug information](../external-build-upload.md#choosing-your-kernel-config).
 
+The live-script spine also checks restoration before it tears down the System. It requires
+a private fixture with the [fixed observation account](../../../tests/integration/live_stack/fixture/README.md)
+and the test runner on the worker host. Set `KDIVE_PROOF_OBSERVER_IDENTITY` and
+`KDIVE_PROOF_OBSERVER_HOST_PUBKEY` to the protected local paths prepared for that fixture.
+
 The pinned debug fragment, `fixtures/kernel/debug.config`, sets the virtio, ext4, btrfs,
 fault-injection (`FAILSLAB`, `FAIL_PAGE_ALLOC`) and debug-info symbols with `VIRTIO_NET=y`, and
 `ppc64le_defconfig` supplies the kdump ones, so a
