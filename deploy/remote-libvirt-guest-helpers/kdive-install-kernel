@@ -10,6 +10,7 @@
 #       curl the ADR-0081 gzip bundle (boot/vmlinuz + lib/modules/<ver>), install it, and
 #       add-or-replace ONE deterministic grub slot (title "kdive"): the default entry's args plus
 #       <cmdline>, minus any crashkernel= the default carried when <cmdline> has none.
+#       Preserve fallback assets by rejecting a release already used by a non-KDIVE boot entry.
 #       Does NOT change the boot selection. method=kdump also enables the kdump service.
 #       Idempotent: re-running converges to the same /boot + grub state.
 #   boot-id
@@ -70,6 +71,46 @@ entry_id() {
     }' "$reply" || die "expected one boot entry ID for $1"
 }
 
+kdive_entry_id() {
+  local info=$1 listing
+  listing="$(grubby --info=ALL)" || die "could not list the guest boot entries"
+  if grep -Fxq "title=\"$KDIVE_TITLE\"" <<<"$listing"; then
+    entry_id "$info" --info="TITLE=$KDIVE_TITLE"
+  fi
+}
+
+check_fallback_release() {
+  local release=$1 kdive_id=$2 entries="$BOOT_DIR/loader/entries" entry collision
+  local -a fallback=()
+  [[ -d "$entries" && -r "$entries" && -x "$entries" ]] ||
+    die "could not read fallback boot entries in $entries"
+  for entry in "$entries"/*.conf; do
+    [[ -e "$entry" && "$entry" != "$entries/$kdive_id.conf" ]] || continue
+    [[ -f "$entry" ]] || die "could not inspect fallback boot entry $entry"
+    fallback+=("$entry")
+  done
+  (("${#fallback[@]}")) || return 0
+
+  # The version identifies the module tree. Compare boot asset basenames so GRUB
+  # mount prefixes and entries with more than one initrd do not hide a collision.
+  collision="$(awk -v release="$release" '
+    $1 == "version" && ("v" $2 == "v" release) { print 1; exit }
+    $1 == "linux" || $1 == "initrd" {
+      for (i = 2; i <= NF; i++) {
+        name = $i
+        sub(/^.*\//, "", name)
+        if (name == "vmlinuz-" release || name == "initramfs-" release ".img") {
+          print 1
+          exit
+        }
+      }
+    }' "${fallback[@]}")" ||
+    die "could not inspect fallback boot entries for kernel release $release"
+  [[ -z "$collision" ]] ||
+    die "kernel release $release is used by a fallback boot entry;" \
+      "rebuild with a distinct kernel release (set LOCALVERSION)"
+}
+
 grub_path() {
   local path=$1 relative
   [ -f "$path" ] || die "missing installed boot file: $path"
@@ -89,15 +130,11 @@ verify_boot_entry() {
 }
 
 install_boot_entry() (
-  local linux=$1 initrd=$2 cmdline=$3 entries="$BOOT_DIR/loader/entries" prefix=""
-  local default_id listing old_id="" stage new_id target
+  local linux=$1 initrd=$2 cmdline=$3 old_id=$4 entries="$BOOT_DIR/loader/entries" prefix=""
+  local default_id stage new_id target
   stage="$(mktemp -d "$entries/.kdive-XXXXXXXX")"
   trap 'rm -rf -- "$stage"' EXIT
   default_id="$(entry_id "$stage/info" --info=DEFAULT)"
-  listing="$(grubby --info=ALL)" || die "could not list the guest boot entries"
-  if grep -Fxq "title=\"$KDIVE_TITLE\"" <<<"$listing"; then
-    old_id="$(entry_id "$stage/info" --info="TITLE=$KDIVE_TITLE")"
-  fi
 
   # Removing a live slot can unset saved_entry or shift a numeric default before
   # --copy-default reads its options. Build against a private copy of that default.
@@ -195,9 +232,11 @@ do_install() (
   [ -f "$tmp/boot/vmlinuz" ] || die "bundle missing boot/vmlinuz"
   [ -d "$tmp/lib/modules" ] || die "bundle missing lib/modules"
 
-  local ver
+  local ver old_id
   ver="$(find "$tmp/lib/modules" -maxdepth 1 -mindepth 1 -type d -printf '%f\n' | head -n1)"
   [ -n "$ver" ] || die "no kernel version in lib/modules"
+  old_id="$(kdive_entry_id "$tmp/boot-info")"
+  check_fallback_release "$ver" "$old_id"
 
   install -m 0644 "$tmp/boot/vmlinuz" "$BOOT_DIR/vmlinuz-$ver"
   rm -rf "/lib/modules/$ver"
@@ -212,7 +251,7 @@ do_install() (
   local linux initrd
   linux="$(grub_path "$BOOT_DIR/vmlinuz-$ver")"
   initrd="$(grub_path "$BOOT_DIR/initramfs-$ver.img")"
-  install_boot_entry "$linux" "$initrd" "$cmdline"
+  install_boot_entry "$linux" "$initrd" "$cmdline" "$old_id"
 
   if [ "$method" = "kdump" ]; then
     systemctl enable kdump.service >/dev/null 2>&1 || true
