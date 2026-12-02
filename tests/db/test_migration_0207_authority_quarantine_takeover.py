@@ -22,9 +22,7 @@ from kdive.providers.system_authority.protocol import (
 from kdive.providers.system_authority.protocol import (
     AuthoritySystemJournalPhase as Phase,
 )
-from tests.db.authority_system_support import _seed_direct_authority_case
-from tests.db.external_boot_authority_support import _apply_through, _apply_version, _RoleDsns
-from tests.db.test_migration_0171_authority_system_discharge import (
+from tests.db.authority_system_lifecycle_support import (
     _advance,
     _finalize_by_worker,
     _publish_absence,
@@ -32,6 +30,8 @@ from tests.db.test_migration_0171_authority_system_discharge import (
     _release,
     _take_over,
 )
+from tests.db.authority_system_support import _seed_direct_authority_case
+from tests.db.external_boot_authority_support import _apply_through, _apply_version, _RoleDsns
 
 _PHASES = (Phase.WATERMARK_INSTALLED, Phase.TAKEOVER_SUPERSEDED, Phase.TAKEOVER_ACKNOWLEDGED)
 _REPAIR = "SELECT repair_terminal_authority_system_attempts(20)"
