@@ -10,13 +10,15 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import shutil
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import cast
 
 from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.domain.external_boot_values import RootSpecV1, direct_root_arguments
 from kdive.images.rootfs.baseline import VMLINUZ_PREFIX as _VMLINUZ_PREFIX
 from kdive.images.rootfs.baseline import baseline_kernel_names
 from kdive.providers.local_libvirt.lifecycle.storage import ensure_shared_artifact_directory
@@ -26,10 +28,52 @@ __all__ = ["baseline_kernel_names"]
 
 @dataclass(frozen=True, slots=True)
 class BaselineKernel:
-    """The baseline kernel image and its optional initramfs, as host paths."""
+    """The staged boot files and the storage arguments used by the domain and its intent."""
 
     kernel: Path
     initrd: Path | None
+    root_arguments: tuple[str, ...] = ("root=/dev/vda",)
+
+    def with_inspected_root(
+        self, spec: RootSpecV1, *, whole_disk_uuid: str | None = None
+    ) -> BaselineKernel:
+        """Bind the inspected storage arguments to the kernel selected for this boot."""
+        arguments = spec.arguments
+        keys = [arg.partition("=")[0] for arg in arguments]
+        if (
+            arguments.count(f"root={spec.root}") != 1
+            or len(set(keys)) != len(keys)
+            or ("rootflags" in keys and "rootfstype=btrfs" not in arguments)
+            or not all(_valid_storage_argument(arg) for arg in arguments)
+        ):
+            raise CategorizedError(
+                "invalid inspected root arguments for the local virtio disk; restage the image",
+                category=ErrorCategory.CONFIGURATION_ERROR,
+            )
+        if self.initrd is None and spec.root.startswith("UUID="):
+            if whole_disk_uuid != spec.root.removeprefix("UUID="):
+                raise CategorizedError(
+                    "kernel-only baseline requires a matching whole-disk filesystem UUID; "
+                    "stage a matching initramfs or use a whole-disk image",
+                    category=ErrorCategory.CONFIGURATION_ERROR,
+                )
+            arguments = direct_root_arguments(spec, "/dev/vda")
+        return replace(self, root_arguments=arguments)
+
+
+_ROOT_ARGUMENT = re.compile(
+    r"root=(?:UUID=[A-Za-z0-9-]+|/dev/vda(?:[1-9][0-9]*)?)"
+    r"|rootfstype=[A-Za-z0-9_+-]+|rootflags=subvol=[A-Za-z0-9._@+/-]+"
+)
+
+
+def _valid_storage_argument(argument: str) -> bool:
+    if not _ROOT_ARGUMENT.fullmatch(argument):
+        return False
+    if argument.startswith("rootflags=subvol="):
+        subvolume = argument.removeprefix("rootflags=subvol=")
+        return len(subvolume) <= 128 and not {"", ".", ".."}.intersection(subvolume.split("/"))
+    return True
 
 
 type ExtractBaselineKernel = Callable[[Path, Path, str | None], BaselineKernel]
@@ -117,14 +161,15 @@ def _real_extract_baseline_kernel(  # pragma: no cover - live_vm (libguestfs)
     hint: str | None = None,
     *,
     before_extract: Callable[[BaselineKernel], None] | None = None,
+    root_spec: RootSpecV1 | None = None,
+    retained: BaselineKernel | None = None,
 ) -> BaselineKernel:
     """Mount ``base`` read-only via libguestfs and stage its baseline kernel+initramfs.
 
     ``hint`` is the optional ``baseline_kernel`` disambiguator (ADR-0310) forwarded to
-    :func:`select_kernel_and_initrd`. Downloads into a sibling ``.part`` directory and renames it
-    onto ``dest_dir`` atomically, so a crash mid-extraction never leaves a half-populated baseline
-    directory (ADR-0272): the kernel and its initramfs are a unit, and a modular kernel cannot boot
-    without its initramfs.
+    :func:`select_kernel_and_initrd`. A retained selection rechecks the inspected root without
+    writing boot files. Fresh extraction downloads to a sibling ``.part`` directory and renames
+    it onto ``dest_dir`` atomically (ADR-0272).
 
     Raises:
         CategorizedError: ``MISSING_DEPENDENCY`` if the guestfs binding is absent;
@@ -152,19 +197,35 @@ def _real_extract_baseline_kernel(  # pragma: no cover - live_vm (libguestfs)
             )
         # python_return_dict=True selects the dict arm of the binding's declared union.
         mountpoints = cast(dict[str, str], guest.inspect_get_mountpoints(roots[0]))
-        guest.mount_ro(mountpoints.get("/", roots[0]), "/")
-        # /boot may be a separate filesystem or subvolume; its mount must succeed.
-        if "/boot" in mountpoints:
-            guest.mount_ro(mountpoints["/boot"], "/boot")
-        kernel_name, initrd_name = select_kernel_and_initrd(guest.glob_expand("/boot/*"), hint)
-        selected = BaselineKernel(
-            kernel=dest_dir / "kernel",
-            initrd=(dest_dir / "initrd") if initrd_name is not None else None,
-        )
+        root_device = mountpoints.get("/", roots[0])
+        download_names = None
+        if retained is None:
+            guest.mount_ro(root_device, "/")
+            if "/boot" in mountpoints:
+                guest.mount_ro(mountpoints["/boot"], "/boot")
+            download_names = select_kernel_and_initrd(guest.glob_expand("/boot/*"), hint)
+            selected = BaselineKernel(
+                kernel=dest_dir / "kernel",
+                initrd=dest_dir / "initrd" if download_names[1] is not None else None,
+            )
+        else:
+            selected = retained
+        if root_spec is not None:
+            whole_disk_uuid = None
+            if (
+                selected.initrd is None
+                and root_spec.root.startswith("UUID=")
+                and guest.mountable_device(root_device) == "/dev/sda"
+            ):
+                whole_disk_uuid = guest.vfs_uuid("/dev/sda")
+            selected = selected.with_inspected_root(root_spec, whole_disk_uuid=whole_disk_uuid)
         if before_extract is not None:
             # The authority-owned provisioner uses this last read-only boundary to persist the
             # exact domain intent. Keep it before even resetting the staging directory.
             before_extract(selected)
+        if download_names is None:
+            return selected
+        kernel_name, initrd_name = download_names
         _reset_dir(tmp)
         guest.download(f"/boot/{kernel_name}", str(tmp / "kernel"))
         if initrd_name is not None:

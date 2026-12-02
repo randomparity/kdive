@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.domain.external_boot_values import RootSpecV1
 from kdive.providers.local_libvirt.lifecycle.rootfs.baseline_kernel import (
     BaselineKernel,
     _real_extract_baseline_kernel,
@@ -40,6 +41,16 @@ class _Guest:
     def inspect_get_mountpoints(self, _root: str) -> dict[str, str]:
         return self.mountpoints
 
+    def mountable_device(self, mountable: str) -> str:
+        return {
+            "btrfsvol:/dev/sda/root": "/dev/sda",
+            "btrfsvol:/dev/sda1/root": "/dev/sda1",
+        }.get(mountable, mountable)
+
+    def vfs_uuid(self, device: str) -> str:
+        assert device == "/dev/sda"
+        return "abcd-1234"
+
     def mount_ro(self, device: str, mountpoint: str) -> None:
         if mountpoint == self.fail_mount:
             raise RuntimeError("required filesystem unavailable")
@@ -63,6 +74,16 @@ class _Guest:
         self.closed = True
 
 
+def _inspected_root(root: str, *arguments: str) -> RootSpecV1:
+    return RootSpecV1(
+        architecture="ppc64le",
+        root=root,
+        arguments=arguments,
+        authority="stage-inspection",
+        source={"kind": "staged-image", "identity": "sha256:" + "1" * 64},
+    )
+
+
 def _install_guest(monkeypatch: pytest.MonkeyPatch, guest: _Guest) -> None:
     monkeypatch.setitem(sys.modules, "guestfs", SimpleNamespace(GuestFS=lambda **_kw: guest))
 
@@ -76,9 +97,12 @@ def test_extraction_reads_kernel_from_inspected_boot_filesystem(
     _install_guest(monkeypatch, guest)
     destination = tmp_path / "baseline"
 
-    result = _real_extract_baseline_kernel(tmp_path / "base.qcow2", destination)
+    spec = _inspected_root(
+        "UUID=abcd-1234", "root=UUID=abcd-1234", "rootfstype=btrfs", "rootflags=subvol=root"
+    )
+    result = _real_extract_baseline_kernel(tmp_path / "base.qcow2", destination, root_spec=spec)
 
-    assert result == BaselineKernel(destination / "kernel", destination / "initrd")
+    assert result == BaselineKernel(destination / "kernel", destination / "initrd", spec.arguments)
     assert guest.downloads == [
         (f"/boot/vmlinuz-{_V}", str(destination) + ".part/kernel"),
         (f"/boot/initramfs-{_V}.img", str(destination) + ".part/initrd"),
@@ -343,3 +367,104 @@ def test_extracted_baseline_retains_shared_cleanup_access(
     assert result.kernel.read_bytes() == b"kernel"
     assert stat.S_IMODE(result.kernel.stat().st_mode) == 0o666 & ~mask
     assert not (tmp_path / "baseline.part").exists()
+
+
+@pytest.mark.parametrize("retained", [False, True])
+@pytest.mark.parametrize(
+    ("device", "root", "valid"),
+    [
+        ("/dev/sda", "UUID=abcd-1234", True),
+        ("/dev/sda", "UUID=dead-beef", False),
+        ("/dev/sda1", "UUID=abcd-1234", False),
+        ("btrfsvol:/dev/sda/root", "UUID=abcd-1234", True),
+        ("btrfsvol:/dev/sda1/root", "UUID=abcd-1234", False),
+    ],
+)
+def test_authority_kernel_only_baseline_proves_whole_disk_root(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    retained: bool,
+    device: str,
+    root: str,
+    valid: bool,
+) -> None:
+    guest = _Guest([f"/boot/vmlinuz-{_V}"])
+    guest.mountpoints["/"] = device
+    _install_guest(monkeypatch, guest)
+    dest = tmp_path / "baseline"
+    existing = None
+    if retained:
+        dest.mkdir()
+        (dest / "kernel").write_bytes(b"retained")
+        existing = BaselineKernel(dest / "kernel", None)
+    filesystem = ("rootfstype=ext4",)
+    if device.startswith("btrfsvol:"):
+        filesystem = ("rootfstype=btrfs", "rootflags=subvol=root")
+    spec = _inspected_root(root, f"root={root}", *filesystem)
+    observed: list[BaselineKernel] = []
+
+    def select() -> BaselineKernel:
+        return _real_extract_baseline_kernel(
+            tmp_path / "base",
+            dest,
+            root_spec=spec,
+            retained=existing,
+            before_extract=observed.append,
+        )
+
+    if valid:
+        selected = select()
+        assert selected.root_arguments == ("root=/dev/vda", *filesystem)
+        assert observed == [selected]
+        assert bool(guest.downloads) == (not retained)
+    else:
+        with pytest.raises(CategorizedError, match="whole-disk") as error:
+            select()
+        assert error.value.category == ErrorCategory.CONFIGURATION_ERROR
+        assert observed == [] and guest.downloads == []
+    if retained:
+        assert (dest / "kernel").read_bytes() == b"retained"
+
+
+@pytest.mark.parametrize("root", ["/dev/vda", "/dev/vda12"])
+def test_authority_direct_root_uses_attached_virtio_disk(root: str) -> None:
+    spec = _inspected_root(root, f"root={root}")
+    assert (
+        BaselineKernel(Path("kernel"), None).with_inspected_root(spec).root_arguments
+        == spec.arguments
+    )
+
+
+@pytest.mark.parametrize(
+    ("root", "arguments"),
+    [
+        ("/dev/sda1", ("root=/dev/sda1",)),
+        ("/dev/vda", ("root=/dev/vda", "root=/dev/vda1")),
+        ("/dev/vda", ("root=/dev/vda", "rootfstype=")),
+        ("/dev/vda", ("root=/dev/vda", "console=hvc0")),
+        ("/dev/vda", ("root=/dev/vda", "rootflags=subvol=../root")),
+    ],
+)
+def test_authority_rejects_invalid_storage_arguments(root: str, arguments: tuple[str, ...]) -> None:
+    spec = _inspected_root(root, *arguments)
+    with pytest.raises(CategorizedError, match="invalid inspected root") as error:
+        BaselineKernel(Path("kernel"), Path("initrd")).with_inspected_root(spec)
+    assert error.value.category == ErrorCategory.CONFIGURATION_ERROR
+
+
+@pytest.mark.parametrize("fstype", [(), ("rootfstype=ext4",)])
+def test_conflicting_subvolume_fails_before_persisting_intent_or_staging(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fstype: tuple[str, ...]
+) -> None:
+    guest = _Guest([f"/boot/vmlinuz-{_V}", f"/boot/initramfs-{_V}.img"])
+    _install_guest(monkeypatch, guest)
+    spec = _inspected_root(
+        "UUID=abcd-1234", "root=UUID=abcd-1234", *fstype, "rootflags=subvol=root"
+    )
+    observed: list[BaselineKernel] = []
+    with pytest.raises(CategorizedError, match="invalid inspected root"):
+        _real_extract_baseline_kernel(
+            tmp_path / "base", tmp_path / "baseline", root_spec=spec, before_extract=observed.append
+        )
+    assert observed == [] and guest.downloads == []
+    assert not (tmp_path / "baseline").exists()
