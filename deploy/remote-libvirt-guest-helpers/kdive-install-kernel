@@ -93,24 +93,53 @@ read_boot_options() {
     END { if (count != 1) exit 1; print options }' "$1"
 }
 
-verify_inherited_options() {
-  local template=$1 remove_crashkernel=$2 options grubenv
+# Keep the order and bytes of root arguments, including quoted values and device label escapes.
+boot_root_options() {
+  BLS_KERNEL_OPTIONS="$2" awk '
+    function roots(line, kernelopts, token) {
+      while (length(line)) {
+        sub(/^[[:space:]]+/, "", line)
+        if (!length(line)) break
+        if (!match(line, /^([^[:space:]"]|"[^"]*")+/)) exit 1
+        token = substr(line, 1, RLENGTH)
+        line = substr(line, RLENGTH + 1)
+        if (token == "--" || token == "\"--\"") return 1
+        if (token == "$kernelopts" && length(kernelopts)) {
+          if (roots(kernelopts, "")) return 1
+        } else if (token == "$kernelopts" || token ~ /^"?root=/) {
+          print token
+        }
+      }
+      return 0
+    }
+    { roots($0, ENVIRON["BLS_KERNEL_OPTIONS"]) }
+  ' <<<"$1"
+}
+
+inherited_boot_roots() {
+  local template=$1 remove_crashkernel=$2 options grubenv kernelopts=""
   options="$(read_boot_options "$template")" ||
     die "expected one options field in the default boot entry; check guest BLS files"
   # Fedora grubby expands a standalone $kernelopts only when editing the new slot.
   if ((remove_crashkernel)) && [[ "$options" =~ (^|[[:blank:]])\$kernelopts([[:blank:]]|$) ]]; then
     grubenv="$(grub2-editenv "$BOOT_DIR/grub2/grubenv" list)" ||
       die "could not inspect inherited kernelopts; check the guest grubenv"
-    options+=" $(sed -n 's/^kernelopts=//p' <<<"$grubenv")"
+    kernelopts="$(sed -n 's/^kernelopts=//p' <<<"$grubenv")"
   fi
-  [[ "$options" != *'&'* ]] ||
+  [[ "$options$kernelopts" != *'&'* ]] ||
     die "inherited boot options contain an ampersand; select a guest default without one"
+  boot_root_options "$options" "$kernelopts" ||
+    die "could not read inherited root options; check the default BLS entry"
 }
 
 append_boot_options() {
-  local entry=$1 cmdline=$2 options updated
+  local entry=$1 cmdline=$2 expected_roots=$3 options roots updated
   options="$(read_boot_options "$entry")" ||
     die "expected one options field in the staged kdive boot entry; check guest grubby"
+  roots="$(boot_root_options "$options" "")" ||
+    die "could not read staged root options; check guest grubby"
+  [[ "$roots" == "$expected_roots" ]] ||
+    die "inherited root options changed in the staged entry; check the default BLS entry and grubby"
   options+=" $cmdline"
   updated="$(BLS_OPTIONS="$options" awk '
     $1 == "options" { $0 = ENVIRON["BLS_OPTIONS"] }
@@ -123,7 +152,7 @@ append_boot_options() {
 
 install_boot_entry() (
   local linux=$1 initrd=$2 cmdline=$3 entries="$BOOT_DIR/loader/entries" prefix=""
-  local default_id listing old_id="" stage new_id target
+  local default_id listing old_id="" stage new_id target inherited_roots=""
   local grubby_args=$cmdline remove_crashkernel=1
   if [[ "$cmdline" == *crashkernel=* ]]; then remove_crashkernel=0; fi
   # Fedora grubby expands literal ampersands in its sed replacement, including when
@@ -146,7 +175,7 @@ install_boot_entry() (
   sed 's/^title[[:space:]].*/title template/' "$entries/$default_id.conf" >"$stage/template.conf" ||
     die "could not copy the default boot entry $default_id"
   if [[ -z "$grubby_args" ]]; then
-    verify_inherited_options "$stage/template.conf" "$remove_crashkernel"
+    inherited_roots="$(inherited_boot_roots "$stage/template.conf" "$remove_crashkernel")"
   fi
   : >"$stage/grubenv"
   # grubby strips one mount-point prefix; GRUB's own path may also start with /boot.
@@ -164,7 +193,7 @@ install_boot_entry() (
   new_id="$(entry_id "$stage/info" --info="TITLE=$KDIVE_TITLE" --bls-directory="$stage")"
   verify_boot_entry "$stage/$new_id.conf" "$linux" "$initrd"
   if [[ -z "$grubby_args" ]]; then
-    append_boot_options "$stage/$new_id.conf" "$cmdline"
+    append_boot_options "$stage/$new_id.conf" "$cmdline" "$inherited_roots"
   fi
   # Retain the old filename so saved IDs and numeric positions survive a reinstall.
   target="$entries/${old_id:-$new_id}.conf"

@@ -199,7 +199,11 @@ case "$1" in
 --update-kernel=TITLE=kdive)
   [ -z "${STUB_FAIL_UPDATE:-}" ] || exit 1
   key="${2#--remove-args=}" kept=()
-  for tok in $(sed -n 's/^options //p' "$entries/new.conf"); do
+  args="$(sed -n 's/^options //p' "$entries/new.conf")"
+  if [ -n "${STUB_KERNEL_OPTS:-}" ]; then
+    args="${args//'$kernelopts'/"$STUB_KERNEL_OPTS"}"
+  fi
+  for tok in $args; do
     case "$tok" in "$key" | "$key"=*) ;; *) kept+=("$tok") ;; esac
   done
   sed -i "s/^options .*/options ${kept[*]}/" "$entries/new.conf"
@@ -513,6 +517,52 @@ def test_literal_options_require_readable_kernelopts_when_grubby_expands_them(
     assert rc == 1
     assert "could not inspect inherited kernelopts" in err
     assert _options(tmp_path) == ["old=kdive"]
+
+
+@pytest.mark.parametrize(
+    ("default_options", "kernelopts", "method", "cmdline"),
+    [
+        (r"ro root=LABEL=Fedora\x20Root", "", "gdbstub", "label=C&D"),
+        (r"ro root=LABEL=Fedora\x20Root", "", "kdump", "crashkernel=256M label=C&D"),
+        ("$kernelopts", r"ro root=LABEL=Fedora\x20Root", "gdbstub", "label=C&D"),
+        (r"ro label=x\x20\x22--\x22 root=UUID=0000", "", "gdbstub", "label=C&D"),
+    ],
+)
+def test_literal_options_reject_corrupted_inherited_root(
+    tmp_path: Path, default_options: str, kernelopts: str, method: str, cmdline: str
+) -> None:
+    rc, err = _install(
+        tmp_path, cmdline, method, default_options=default_options, STUB_KERNEL_OPTS=kernelopts
+    )
+    assert rc == 1
+    assert "inherited root options changed" in err
+    assert _options(tmp_path) == ["old=kdive"]
+    assert not _state(tmp_path, "systemctl.log")
+
+
+@pytest.mark.parametrize(
+    ("method", "cmdline", "expected"),
+    [
+        (
+            "gdbstub",
+            "label=C&D",
+            ["ro", "root=UUID=0000", "rhgb", "label=C&D"],
+        ),
+        (
+            "kdump",
+            "crashkernel=256M label=C&D",
+            ["$kernelopts", "crashkernel=256M", "label=C&D"],
+        ),
+    ],
+)
+def test_literal_options_keep_the_root_referenced_by_kernelopts(
+    tmp_path: Path, method: str, cmdline: str, expected: list[str]
+) -> None:
+    rc, err = _install(
+        tmp_path, cmdline, method, default_options="$kernelopts", STUB_KERNEL_OPTS=_DEFAULT_ARGS
+    )
+    assert rc == 0, err
+    assert _options(tmp_path) == expected
 
 
 @requires_curl
