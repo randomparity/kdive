@@ -37,6 +37,7 @@
 # image built before this contract existed (exit 1 for everything) keeps its old behaviour.
 set -euo pipefail
 
+BOOT_DIR=/boot
 KDIVE_TITLE="kdive"
 readonly EX_DETERMINISTIC=1
 readonly EX_TEMPFAIL=75
@@ -54,13 +55,31 @@ die_tempfail() {
 
 # Remove every existing grub entry titled "kdive" so install replaces a single slot.
 remove_kdive_slot() {
-  # grubby indexes BLS entries; iterate titles and remove matching kernels by path.
-  local idx kernel
-  while read -r idx; do
-    [ -n "$idx" ] || continue
-    kernel="$(grubby --info="$idx" 2>/dev/null | sed -n 's/^kernel="\?\([^"]*\)"\?/\1/p')"
-    [ -n "$kernel" ] && grubby --remove-kernel="$kernel" >/dev/null 2>&1 || true
-  done < <(grubby --info=ALL 2>/dev/null | awk -F\" -v t="$KDIVE_TITLE" '/^title=/{ if ($2==t) print NR }' | sed 's/[^0-9]//g')
+  local entries
+  entries="$(grubby --info=ALL)" || die "could not list the guest boot entries"
+  if grep -Fxq "title=\"$KDIVE_TITLE\"" <<<"$entries"; then
+    grubby --remove-kernel="TITLE=$KDIVE_TITLE" || die "could not remove the previous kdive slot"
+  fi
+}
+
+grub_path() {
+  local path=$1 relative
+  [ -f "$path" ] || die "missing installed boot file: $path"
+  relative="$(grub2-mkrelpath "$path")" || die "GRUB could not resolve boot file $path"
+  [[ "$relative" == /* && "$relative" != *[[:space:]]* ]] || die "invalid GRUB path for $path"
+  printf '%s\n' "$relative"
+}
+
+verify_boot_entry() {
+  local info id entry
+  info="$(grubby --info="TITLE=$KDIVE_TITLE")" || die "could not locate the kdive boot entry"
+  id="$(sed -n 's/^id="\([^"]*\)"$/\1/p' <<<"$info")"
+  [[ "$id" =~ ^[a-zA-Z0-9._+~-]+$ ]] || die "expected one kdive boot entry ID"
+  entry="$BOOT_DIR/loader/entries/$id.conf"
+  # Read BLS itself: grubby --info prepends the guest mount point to these fields.
+  [[ "$(sed -n 's/^linux[[:space:]]\+//p' "$entry")" == "$1" &&
+  "$(sed -n 's/^initrd[[:space:]]\+//p' "$entry")" == "$2" ]] ||
+    die "boot entry $id does not reference the installed kernel and initramfs"
 }
 
 do_install() {
@@ -117,15 +136,21 @@ do_install() {
   ver="$(find "$tmp/lib/modules" -maxdepth 1 -mindepth 1 -type d -printf '%f\n' | head -n1)"
   [ -n "$ver" ] || die "no kernel version in lib/modules"
 
-  install -m 0644 "$tmp/boot/vmlinuz" "/boot/vmlinuz-$ver"
+  install -m 0644 "$tmp/boot/vmlinuz" "$BOOT_DIR/vmlinuz-$ver"
   rm -rf "/lib/modules/$ver"
   cp -a "$tmp/lib/modules/$ver" "/lib/modules/$ver"
   depmod "$ver"
-  dracut --force "/boot/initramfs-$ver.img" "$ver" || die "dracut failed for $ver"
+  dracut --force "$BOOT_DIR/initramfs-$ver.img" "$ver" || die "dracut failed for $ver"
 
+  local linux initrd prefix=""
+  linux="$(grub_path "$BOOT_DIR/vmlinuz-$ver")"
+  initrd="$(grub_path "$BOOT_DIR/initramfs-$ver.img")"
+  # Fedora grubby strips the guest mount point from both arguments. GRUB's paths
+  # already include the subvolume directory when /boot mounts a Btrfs subvolume.
+  if mountpoint -q "$BOOT_DIR"; then prefix="$BOOT_DIR"; fi
   remove_kdive_slot
-  grubby --add-kernel="/boot/vmlinuz-$ver" \
-    --initrd="/boot/initramfs-$ver.img" \
+  grubby --add-kernel="$prefix$linux" \
+    --initrd="$prefix$initrd" \
     --title="$KDIVE_TITLE" \
     --args="$cmdline" \
     --copy-default || die "grubby add-kernel failed"
@@ -138,6 +163,8 @@ do_install() {
   *) grubby --update-kernel="TITLE=$KDIVE_TITLE" --remove-args=crashkernel ||
     die "grubby could not remove the inherited crashkernel= from the kdive slot" ;;
   esac
+
+  verify_boot_entry "$linux" "$initrd"
 
   if [ "$method" = "kdump" ]; then
     systemctl enable kdump.service >/dev/null 2>&1 || true

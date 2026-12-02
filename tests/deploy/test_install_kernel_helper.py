@@ -13,6 +13,7 @@ it (a file that is not a gzip tarball) — the two conditions the contract has t
 
 from __future__ import annotations
 
+import shlex
 import shutil
 import subprocess
 import tarfile
@@ -34,6 +35,17 @@ BASH = shutil.which("bash")
 requires_curl = pytest.mark.skipif(
     shutil.which("curl") is None, reason="curl is required to exercise the helper's fetch step"
 )
+
+
+@pytest.fixture(autouse=True)
+def guest_boot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Isolate the helper's fixed guest filesystem boundary.
+    helper = tmp_path / "guest-helper"
+    boot_path = shlex.quote(str(tmp_path / "boot"))
+    source = HELPER.read_text()
+    assert "BOOT_DIR=/boot\n" in source
+    helper.write_text(source.replace("BOOT_DIR=/boot\n", f"BOOT_DIR={boot_path}\n", 1))
+    monkeypatch.setattr(__name__ + ".HELPER", helper)
 
 
 def _run(
@@ -125,14 +137,37 @@ _GRUBBY_STUB = """#!/bin/bash
 state="$STUB_STATE"
 echo "$*" >>"$state/grubby.log"
 case "$1" in
---info=ALL) exit 0 ;;
+--info=ALL)
+  [ "${STUB_FAIL:-}" != list ] || exit 1
+  [ ! -f "$STUB_BOOT/loader/entries/slot.conf" ] || echo 'title="kdive"'
+  ;;
+--info=TITLE=kdive)
+  [ "${STUB_FAIL:-}" != lookup ] || exit 1
+  echo 'id="slot"'
+  [ "${STUB_FAIL:-}" != duplicate ] || echo 'id="second-slot"'
+  ;;
+--remove-kernel=TITLE=kdive)
+  [ "${STUB_FAIL:-}" != remove ] || exit 1
+  /bin/rm "$STUB_BOOT/loader/entries/slot.conf"
+  ;;
 --add-kernel=*)
+  [ ! -e "$STUB_BOOT/loader/entries/slot.conf" ] || exit 1
   args="" copy=0
   for a in "$@"; do
     case "$a" in --args=*) args="${a#--args=}" ;; --copy-default) copy=1 ;; esac
   done
   [ "$copy" = 1 ] && args="$(cat "$state/default_args") $args"
   echo "$args" >"$state/slot_args"
+  kernel="${1#--add-kernel=}"
+  initrd="${2#--initrd=}"
+  if [ "$STUB_BOOT_MOUNT" = 1 ]; then
+    kernel="${kernel#"$STUB_BOOT"}"
+    initrd="${initrd#"$STUB_BOOT"}"
+  fi
+  if [ "${STUB_CORRUPT:-}" = linux ]; then kernel=/missing; fi
+  if [ "${STUB_CORRUPT:-}" = initrd ]; then initrd=/missing; fi
+  slot="$STUB_BOOT/loader/entries/slot.conf"
+  printf 'title kdive\\nlinux %s\\ninitrd %s\\n' "$kernel" "$initrd" >"$slot"
   ;;
 --update-kernel=TITLE=kdive)
   [ -z "${STUB_FAIL_UPDATE:-}" ] || exit 1
@@ -147,7 +182,7 @@ esac
 """
 
 
-def _stub_guest(tmp_path: Path) -> tuple[str, dict[str, str]]:
+def _stub_guest(tmp_path: Path, subvolume: str = "") -> tuple[str, dict[str, str]]:
     """Stub every host-mutating command the install path runs; return its PATH and env.
 
     `rm` passes through only inside the test's TMPDIR, so the helper's own scratch cleanup still
@@ -161,19 +196,38 @@ def _stub_guest(tmp_path: Path) -> tuple[str, dict[str, str]]:
     scratch.mkdir()
     state = tmp_path / "state"
     state.mkdir()
+    boot = tmp_path / "boot"
+    filesystem = state / "disk" / subvolume
+    (filesystem / "loader/entries").mkdir(parents=True)
+    boot.symlink_to(filesystem, target_is_directory=True)
+    (filesystem / "loader/entries/slot.conf").write_text("title kdive\nlinux /stale\n")
     (state / "default_args").write_text(_DEFAULT_ARGS + "\n")
     bodies = {
         "grubby": _GRUBBY_STUB,
+        "mountpoint": '#!/bin/bash\n[ "$STUB_BOOT_MOUNT" = 1 ]\n',
+        "grub2-mkrelpath": (
+            "#!/bin/bash\nset -eu\n"
+            '[ "${STUB_FAIL:-}" != resolve ] || exit 1\n'
+            'if [ "${STUB_FAIL:-}" = relative ]; then echo relative; exit; fi\n'
+            'relative=$(realpath -e --relative-to="$STUB_STATE/disk" "$1")\n'
+            'printf "/%s\\n" "$relative"\n'
+        ),
+        "dracut": '#!/bin/bash\n[ "${STUB_FAIL:-}" = missing ] || printf initramfs >"$2"\n',
         "systemctl": '#!/bin/bash\necho "$*" >>"$STUB_STATE/systemctl.log"\n',
         "rm": f'#!/bin/bash\ncase "${{@: -1}}" in "$TMPDIR"/*) exec {real_rm} "$@" ;; esac\n',
     }
-    for name in ("dracut", "depmod", "install", "cp"):
+    for name in ("depmod", "cp"):
         bodies[name] = "#!/bin/bash\nexit 0\n"
     for name, body in bodies.items():
         stub = stubs / name
         stub.write_text(body)
         stub.chmod(0o755)
-    env = {"STUB_STATE": str(state), "TMPDIR": str(scratch)}
+    env = {
+        "STUB_BOOT": str(boot),
+        "STUB_BOOT_MOUNT": "1",
+        "STUB_STATE": str(state),
+        "TMPDIR": str(scratch),
+    }
     return f"{stubs}:/usr/bin:/bin", env
 
 
@@ -189,8 +243,10 @@ def _bundle(tmp_path: Path) -> str:
     return f"file://{bundle}"
 
 
-def _install(tmp_path: Path, cmdline: str, method: str, **extra_env: str) -> tuple[int, str]:
-    path, env = _stub_guest(tmp_path)
+def _install(
+    tmp_path: Path, cmdline: str, method: str, *, subvolume: str = "", **extra_env: str
+) -> tuple[int, str]:
+    path, env = _stub_guest(tmp_path, subvolume)
     url = _bundle(tmp_path)
     args = ["install", "--url", url, "--cmdline", cmdline, "--method", method]
     proc = _run(*args, path=path, env={**env, **extra_env})
@@ -200,6 +256,46 @@ def _install(tmp_path: Path, cmdline: str, method: str, **extra_env: str) -> tup
 def _state(tmp_path: Path, name: str) -> str:
     log = tmp_path / "state" / name
     return log.read_text() if log.exists() else ""
+
+
+@pytest.mark.parametrize("subvolume", ["", "boot"])
+def test_grub_loads_both_installed_files_from_the_boot_filesystem(
+    tmp_path: Path, subvolume: str
+) -> None:
+    rc, err = _install(tmp_path, "console=hvc0", "gdbstub", subvolume=subvolume)
+    assert rc == 0, err
+    entry = (tmp_path / "boot/loader/entries/slot.conf").read_text()
+    fields = dict(line.split(maxsplit=1) for line in entry.splitlines())
+    disk = tmp_path / "state/disk"
+    assert (disk / fields["linux"].lstrip("/")).read_bytes() == b"kernel"
+    assert (disk / fields["initrd"].lstrip("/")).read_bytes() == b"initramfs"
+
+
+@pytest.mark.parametrize("field", ["linux", "initrd"])
+def test_wrong_generated_path_fails_the_install(tmp_path: Path, field: str) -> None:
+    rc, err = _install(tmp_path, "console=hvc0", "gdbstub", STUB_CORRUPT=field)
+    assert rc == 1
+    assert "boot entry" in err
+
+
+@pytest.mark.parametrize(
+    ("failure", "message"),
+    [
+        ("missing", "missing installed boot file"),
+        ("resolve", "could not resolve boot file"),
+        ("relative", "invalid GRUB path"),
+        ("list", "could not list"),
+        ("remove", "could not remove"),
+        ("lookup", "could not locate"),
+        ("duplicate", "expected one kdive boot entry"),
+    ],
+)
+def test_install_rejects_unresolved_or_ambiguous_slot(
+    tmp_path: Path, failure: str, message: str
+) -> None:
+    rc, err = _install(tmp_path, "console=hvc0", "gdbstub", STUB_FAIL=failure)
+    assert rc == 1
+    assert message in err
 
 
 @requires_curl
