@@ -9,6 +9,7 @@ timestamps (they are omitted from inserts and read back through the repository p
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime
 from enum import StrEnum
 from typing import Any
@@ -29,6 +30,7 @@ from kdive.domain.capacity.state import (
     ResourceStatus,
     RunState,
     SnapshotState,
+    SystemDeviceState,
     SystemState,
     ensure_transition,
 )
@@ -44,6 +46,7 @@ from kdive.domain.lifecycle.records import (
     Run,
     Snapshot,
     System,
+    SystemDevice,
     SystemShape,
 )
 from kdive.domain.operations.jobs import Job
@@ -478,6 +481,9 @@ RUNS = RunRepository(
 )
 DEBUG_SESSIONS = StatefulRepository(DebugSession, "debug_sessions", DebugSessionState)
 SNAPSHOTS = StatefulRepository(Snapshot, "snapshots", SnapshotState)
+SYSTEM_DEVICES = StatefulRepository(
+    SystemDevice, "system_devices", SystemDeviceState, json_columns=frozenset({"identity"})
+)
 
 
 async def record_system_failure_category(
@@ -520,6 +526,98 @@ async def delete_snapshots_for_system(conn: AsyncConnection, system_id: UUID) ->
     exist; the ``ON DELETE CASCADE`` FK still covers the eventual System-row delete at release.
     """
     await conn.execute("DELETE FROM snapshots WHERE system_id = %s", (system_id,))
+
+
+async def devices_for_system(conn: AsyncConnection, system_id: UUID) -> list[SystemDevice]:
+    """Return a System's device ledger rows oldest-first (ADR-0823)."""
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            "SELECT * FROM system_devices WHERE system_id = %s ORDER BY created_at, id",
+            (system_id,),
+        )
+        rows = await cur.fetchall()
+    return [validate_stored(SystemDevice, row) for row in rows]
+
+
+async def delete_devices_for_system(conn: AsyncConnection, system_id: UUID) -> int:
+    """Delete every device ledger row for a System and return how many were removed.
+
+    Teardown, reprovision and system-reclaim call this after releasing the provider-side
+    devices; the ``ON DELETE CASCADE`` FK only covers the eventual System-row delete (ADR-0823).
+    """
+    async with conn.cursor() as cur:
+        await cur.execute("DELETE FROM system_devices WHERE system_id = %s", (system_id,))
+        return cur.rowcount
+
+
+async def start_device_settle_window(
+    conn: AsyncConnection, device_id: UUID, window_s: float
+) -> None:
+    """Stamp ``settle_deadline`` on a row whose plug or un-plug job just started (ADR-0823).
+
+    The deadline is the database clock plus the window, so it is comparable with the
+    ``server_time`` ``systems.list_devices`` returns; the worker bounds the wait itself on its
+    monotonic clock.
+    """
+    async with conn.transaction():
+        await conn.execute(
+            "UPDATE system_devices SET settle_deadline = now() + make_interval(secs => %s) "
+            "WHERE id = %s",
+            (window_s, device_id),
+        )
+
+
+async def record_device_plug(
+    conn: AsyncConnection,
+    device_id: UUID,
+    provider_handle: str,
+    identity: Mapping[str, str],
+) -> None:
+    """Commit what the provider returned from ``plug``, before the settle poll (ADR-0823).
+
+    A worker that dies while polling then leaves a row that carries the handle an un-plug needs.
+    """
+    async with conn.transaction():
+        await conn.execute(
+            "UPDATE system_devices SET provider_handle = %s, identity = %s WHERE id = %s",
+            (provider_handle, Jsonb(dict(identity)), device_id),
+        )
+
+
+async def settle_device(
+    conn: AsyncConnection,
+    device_id: UUID,
+    new_state: SystemDeviceState,
+    *,
+    detail: str | None = None,
+) -> SystemDevice:
+    """End a plug or un-plug: guarded transition, ``detail`` and a cleared ``settle_deadline``.
+
+    Raises:
+        ObjectNotFound: No row has ``device_id``.
+        IllegalTransition: The current → ``new_state`` edge is not permitted.
+    """
+    async with conn.transaction():
+        row = await SYSTEM_DEVICES.update_state(conn, device_id, new_state)
+        await conn.execute(
+            "UPDATE system_devices SET detail = %s, settle_deadline = NULL WHERE id = %s",
+            (detail, device_id),
+        )
+    return row.model_copy(update={"detail": detail, "settle_deadline": None})
+
+
+async def mark_attached_devices_lost(conn: AsyncConnection, system_id: UUID) -> int:
+    """Move a System's ``attached`` rows to ``lost`` and return how many moved (ADR-0823).
+
+    Call it when the running device set was replaced or its backing storage freed (power OFF/CYCLE,
+    snapshot restore, failed reprovision), in the transaction that commits that result.
+    """
+    async with conn.cursor() as cur:
+        await cur.execute(
+            "UPDATE system_devices SET state = %s WHERE system_id = %s AND state = %s",
+            (SystemDeviceState.LOST.value, system_id, SystemDeviceState.ATTACHED.value),
+        )
+        return cur.rowcount
 
 
 JOBS = StatefulRepository(

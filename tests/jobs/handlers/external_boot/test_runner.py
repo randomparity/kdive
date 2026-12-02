@@ -20,9 +20,10 @@ import asyncio
 import hashlib
 import json
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 from uuid import uuid4
@@ -40,68 +41,67 @@ from kdive.domain.capacity.state import ExternalBootActivationState, JobState
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.external_boot_activation import ExternalBootActivation
-from kdive.domain.operations.jobs import Job, JobKind
-from kdive.jobs import queue
-from kdive.jobs.authority_sender import _failure, _install_failure
-from kdive.jobs.handlers.external_boot.ports import ExternalBootHandlerPorts
-from kdive.jobs.handlers.external_boot.runner import (
-    COMMITTABLE_ERROR_CATEGORIES,
-    OperationContext,
-    _render_cmdline,
-    authority_ref,
-    run_operation,
-)
-from kdive.jobs.models import (
-    ExternalBootAuthorityFailure,
-    ExternalBootAuthorityMarkerV1,
-    ExternalBootAuthorityResultV1,
-    _FailureResult,
-)
-from kdive.jobs.worker import _authority_binding_matches
-from kdive.providers.core.resolver import ProviderResolver
-from kdive.providers.external_boot_authority.journal import FileAuthorityJournal
-from kdive.providers.external_boot_authority.protocol import (
-    AuthorityInstallRefusalV1,
-    AuthorityObservationV1,
-    AuthorityPreparationMutationRequestV1,
-    AuthorityPreparationResponseV1,
-)
-from kdive.providers.external_boot_authority.repository import DatabaseAuthorityRepository
-from kdive.providers.external_boot_authority.service import (
-    AuthenticatedPeer,
-    AuthorityServiceError,
-    ExternalBootAuthorityService,
-)
-from kdive.providers.fault_inject.lifecycle.external_boot import FaultInjectExternalBoot
-from kdive.providers.local_libvirt.external_boot_authority import LocalExternalBootAuthorityAdapter
-from kdive.providers.ports.authority import AuthorityCapability
-from kdive.providers.ports.external_boot import (
+from kdive.domain.external_boot_timing import LocalExternalBootTimingV1
+from kdive.domain.external_boot_values import (
     ExternalBootActivationBinding,
     ExternalBootPreparationObservation,
     OpaqueProviderRef,
     RunningKernelObservation,
 )
-from kdive.providers.remote_libvirt.external_boot_authority import (
+from kdive.domain.operations.jobs import Job
+from kdive.jobs import queue
+from kdive.jobs.authority_sender import _failure, _install_failure
+from kdive.jobs.external_boot_models import (
+    ExternalBootAuthorityFailure,
+    ExternalBootAuthorityMarkerV1,
+    _FailureResult,
+)
+from kdive.jobs.handlers.external_boot.runner import (
+    COMMITTABLE_ERROR_CATEGORIES,
+    OperationContext,
+    _render_cmdline,
+)
+from kdive.jobs.worker import _authority_binding_matches
+from kdive.providers.core.resolver import ProviderResolver
+from kdive.providers.external_boot_authority.journal import FileAuthorityJournal
+from kdive.providers.external_boot_authority.module_protocol import (
     RemoteModuleTerminalPreparationResponseV1,
 )
+from kdive.providers.external_boot_authority.protocol import (
+    AuthenticatedPeer,
+    AuthorityAcknowledgementV1,
+    AuthorityInstallRefusalV1,
+    AuthorityObservationV1,
+    AuthorityPreparationMutationRequestV1,
+    AuthorityPreparationResponseV1,
+    AuthorityServiceError,
+    AuthorityTakeoverRequestV1,
+)
+from kdive.providers.external_boot_authority.repository import DatabaseAuthorityRepository
+from kdive.providers.external_boot_authority.service import ExternalBootAuthorityService
+from kdive.providers.fault_inject.lifecycle.external_boot import FaultInjectExternalBoot
+from kdive.providers.local_libvirt.external_boot_authority import LocalExternalBootAuthorityAdapter
+from kdive.providers.ports.authority import AuthorityCapability
 from kdive.security.secrets.redaction import Redactor
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.services.external_boot.routing import AuthorityReservationGeometry
 from tests.jobs.handlers.external_boot.conftest import resolver_for, role_connection
+from tests.jobs.handlers.external_boot.runner_support import (
+    _drive,
+    _job,
+    _marker,
+    _ports,
+    _run,
+)
 from tests.jobs.handlers.external_boot.seeding import (
     RESERVED_BYTES,
     RecordingAcknowledger,
-    SeededCase,
     seed_case,
     store_identity,
 )
-from tests.jobs.handlers.external_boot.support import build_job
 from tests.jobs.handlers.external_boot.vehicle import Vehicle, build_vehicle
 from tests.mcp.systems_support import provider_resolver
 from tests.support.external_boot_plan import external_boot_materialization
-
-ACTIVATING = frozenset({ExternalBootActivationState.ACTIVATING})
-NO_EVIDENCE: frozenset[str] = frozenset()
 
 
 def test_cmdline_rendering_redacts_before_distinct_bounded_escaping() -> None:
@@ -415,46 +415,6 @@ def test_competing_activations_serialize_recovery_capacity_debit(
     _drive(migrated_url, body, authority_role_dsns("kdive_worker"))
 
 
-async def _no_preconditions(
-    _conn: AsyncConnection,
-    _activation: ExternalBootActivation,
-    _marker: ExternalBootAuthorityMarkerV1,
-) -> Mapping[str, Any]:
-    return {}
-
-
-def _marker(case: SeededCase, **overrides: Any) -> ExternalBootAuthorityMarkerV1:
-    return ExternalBootAuthorityMarkerV1.model_validate(case.marker | overrides)
-
-
-def _job(case: SeededCase) -> Job:
-    kind = JobKind.TEARDOWN if case.purpose == "teardown" else JobKind.BOOT
-    key = "system_id" if kind is JobKind.TEARDOWN else "run_id"
-    value = case.vehicle.system_id if kind is JobKind.TEARDOWN else case.vehicle.run_id
-    job = build_job(
-        kind,
-        {
-            key: str(value),
-            "external_boot_authority_v1": case.marker,
-            "external_boot_plan_v1": case.vehicle.plan.model_dump(mode="json", by_alias=True),
-        },
-    )
-    return job.model_copy(
-        update={
-            "id": case.job_id,
-            "attempt": case.attempt,
-            "worker_id": case.worker_incarnation,
-        }
-    )
-
-
-def _observe(context: OperationContext) -> RunningKernelObservation:
-    recovery = context.activation.recovery_point
-    assert recovery is not None
-    assert context.port is not None
-    return context.port.observe(recovery, authority_ref(context))
-
-
 async def _authority_count(conn: AsyncConnection) -> int:
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute("SELECT count(*) AS n FROM external_boot_authorities")
@@ -471,71 +431,6 @@ async def _job_row(conn: AsyncConnection, job_id: Any) -> dict[str, Any]:
         row = await cur.fetchone()
     assert row is not None
     return dict(row)
-
-
-def _ports(
-    case: SeededCase, *, resolver: ProviderResolver, acknowledger: object | None = None
-) -> ExternalBootHandlerPorts:
-    return ExternalBootHandlerPorts(
-        resolver=resolver,
-        incarnation_credential=SecretStr(case.credential),
-        secret_registry=SecretRegistry(),
-        acknowledger=cast(Any, acknowledger),
-        reservation_geometry=lambda _binding: AuthorityReservationGeometry(
-            store_identity(case.vehicle), RESERVED_BYTES, RESERVED_BYTES * 2
-        ),
-    )
-
-
-async def _run(
-    conn: AsyncConnection,
-    case: SeededCase,
-    *,
-    ports: ExternalBootHandlerPorts,
-    marker: ExternalBootAuthorityMarkerV1 | None = None,
-    require_activation_state: frozenset[ExternalBootActivationState] = ACTIVATING,
-    require_activation_evidence: frozenset[str] = NO_EVIDENCE,
-    require_preconditions: Callable[..., Awaitable[Mapping[str, Any]]] = _no_preconditions,
-    call_port: Callable[[OperationContext], RunningKernelObservation | None] = _observe,
-) -> tuple[OperationContext, RunningKernelObservation | None]:
-    """Drive one operation and hand back what ``build_result`` was given.
-
-    ``build_result`` returns a ``None`` the runner only passes through — Task 3 is about the
-    admission order and the failure wrapping, and composing real evidence is the operation
-    handlers' job. The cast is confined to this helper so no production path sees it.
-    """
-    captured: list[tuple[OperationContext, RunningKernelObservation | None]] = []
-
-    def build(
-        context: OperationContext, observation: RunningKernelObservation | None
-    ) -> ExternalBootAuthorityResultV1:
-        captured.append((context, observation))
-        return cast(ExternalBootAuthorityResultV1, None)
-
-    await run_operation(
-        conn,
-        _job(case),
-        marker or _marker(case),
-        ports=ports,
-        require_activation_state=require_activation_state,
-        require_activation_evidence=require_activation_evidence,
-        require_preconditions=require_preconditions,
-        call_port=call_port,
-        build_result=build,
-    )
-    return captured[0]
-
-
-def _drive(migrated_url: str, body: Callable[..., Awaitable[None]], dsn: str | None = None) -> None:
-    async def _main() -> None:
-        async with await psycopg.AsyncConnection.connect(migrated_url, autocommit=True) as seed:
-            if dsn is None:
-                await body(seed, seed)
-                return
-            async with await role_connection(dsn) as worker:
-                await body(seed, worker)
-
-    asyncio.run(_main())
 
 
 def test_preparing_without_executor_refuses_before_authority_or_provider(
@@ -711,6 +606,8 @@ def test_remote_preparing_calls_typed_module_authority_before_phase_commit(
 
     async def prepare_modules(**values: Any) -> RemoteModuleTerminalPreparationResponseV1:
         inputs = values["inputs"]
+        assert values["sender"] is authority
+        assert "executor" not in values
         module_calls.append(inputs.authority)
         assert values["pool"] is not None
         assert values["deadline"] > asyncio.get_running_loop().time()
@@ -731,7 +628,7 @@ def test_remote_preparing_calls_typed_module_authority_before_phase_commit(
         return "applied"
 
     monkeypatch.setattr(
-        "kdive.jobs.handlers.external_boot.runner.prepare_remote_module_on_authority_host",
+        "kdive.services.remote_module_authority_preparation.prepare_remote_module_on_authority_host",
         prepare_modules,
     )
     monkeypatch.setattr(
@@ -780,13 +677,16 @@ def test_remote_preparing_calls_typed_module_authority_before_phase_commit(
             authority_client_factory=lambda _binding, _marker, _deadline: cast(Any, authority),
         )
 
+        def inspect_invocation(context: OperationContext) -> None:
+            assert context.module_authority is authority
+
         await _run(
             worker,
             case,
             ports=ports,
             marker=_marker(case, provider_kind="remote-libvirt"),
             require_activation_state=frozenset({ExternalBootActivationState.PREPARING}),
-            call_port=lambda _context: None,
+            call_port=inspect_invocation,
         )
 
         assert len(module_calls) == 1
@@ -1490,5 +1390,96 @@ def test_every_provider_category_maps_to_a_committable_failure(
         )
         assert committed is not None
         assert (await _job_row(seed, case.job_id))["state"] == "failed"
+
+    _drive(migrated_url, body, authority_role_dsns("kdive_worker"))
+
+
+@pytest.mark.parametrize(
+    ("purpose", "state", "attempt", "activation_seconds", "request_seconds", "budget"),
+    [
+        ("activate", "activating", 1, 90, 180, 120),
+        ("activate", "prepared", 1, None, 180, 600),
+        ("release", "active", 1, None, 180, 180),
+        ("release", "active", 2, None, 180, 600),
+        ("release", "active", 1, None, -10, 0),
+    ],
+)
+def test_invocation_client_uses_the_effective_readiness_budget(
+    migrated_url: str,
+    authority_role_dsns: Callable[[str], str],
+    purpose: str,
+    state: str,
+    attempt: int,
+    activation_seconds: int | None,
+    request_seconds: int,
+    budget: int,
+) -> None:
+    now = datetime(2027, 1, 1, tzinfo=UTC)
+    timing = LocalExternalBootTimingV1(console_window_s=60, deadline_budget_s=600, accel="kvm")
+    deadlines: list[float] = []
+
+    async def body(seed: AsyncConnection, worker: AsyncConnection) -> None:
+        vehicle = build_vehicle()
+        case = await seed_case(
+            seed, vehicle, purpose=purpose, activation_state=state, with_reservation=True
+        )
+        await seed.execute("UPDATE jobs SET attempt=%s WHERE id=%s", (attempt, case.job_id))
+        if purpose == "activate":
+            await seed.execute(
+                "UPDATE external_boot_activations SET activation_readiness_deadline=%s WHERE id=%s",
+                (
+                    now + timedelta(seconds=activation_seconds)
+                    if activation_seconds is not None
+                    else None,
+                    vehicle.activation_id,
+                ),
+            )
+        case = replace(case, attempt=attempt)
+        acknowledger = RecordingAcknowledger(authority_role_dsns("kdive_provider_authority"))
+
+        class Client:
+            async def acknowledge(
+                self, request: AuthorityTakeoverRequestV1
+            ) -> AuthorityAcknowledgementV1:
+                return await acknowledger.acknowledge(request)
+
+        client = Client()
+
+        def factory(_binding: object, _marker: object, deadline: float) -> Any:
+            deadlines.append(deadline)
+            return client
+
+        ports = replace(
+            _ports(case, resolver=resolver_for(vehicle)),
+            clock=lambda: now,
+            authority_client_factory=factory,
+        )
+        original_job = _job(case)
+        payload = dict(original_job.payload)
+        if purpose == "activate":
+            payload["local_timing"] = timing.model_dump(mode="json", by_alias=True)
+        else:
+            payload["recovery_request_v1"] = {
+                "request_identity": "sha256:" + "1" * 64,
+                "readiness_deadline": (now + timedelta(seconds=request_seconds)).isoformat(),
+                "local_timing": timing.model_dump(mode="json", by_alias=True),
+            }
+        job = original_job.model_copy(update={"payload": payload})
+        before = asyncio.get_running_loop().time()
+        context, _observation = await _run(
+            worker,
+            case,
+            ports=ports,
+            job=job,
+            require_activation_state=frozenset({ExternalBootActivationState(state)}),
+            call_port=lambda _context: None,
+        )
+        after = asyncio.get_running_loop().time()
+        assert len(deadlines) == 1
+        assert before + budget <= deadlines[0] <= after + budget
+        assert context.local_timing == timing
+        assert context.authority_executor is client
+        assert context.teardown_executor is client
+        assert context.module_authority is client
 
     _drive(migrated_url, body, authority_role_dsns("kdive_worker"))

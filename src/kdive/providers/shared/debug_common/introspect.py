@@ -22,6 +22,7 @@ from kdive.security.secrets.secret_registry import SecretRegistry
 _TASK_LIMIT = 200
 _BLOCKED_STATES = frozenset({"D"})
 _REPORT_BYTE_CAP = 1 << 20  # 1 MiB serialized-report cap; tasks trimmed first.
+LOCAL_LIVE_SSH_OUTPUT_BYTES = 4 * _REPORT_BYTE_CAP  # encoding and diagnostic headroom (ADR-0873)
 
 
 class _Task(Protocol):

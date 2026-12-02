@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from uuid import UUID, uuid4
@@ -13,8 +13,15 @@ import pytest
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 
+from kdive.domain.external_boot_values import (
+    DebuginfoSource,
+    ExternalBootActivationBinding,
+    ExternalBootPreparationObservation,
+    OpaqueProviderRef,
+)
 from kdive.domain.remote_module_attempt_preparation import ModuleAttemptPreparationRequestV1
 from kdive.providers.external_boot_authority.protocol import (
+    AuthenticatedPeer,
     AuthorityOperation,
     AuthorityPreparationMutationRequestV1,
     JournalPhase,
@@ -23,13 +30,6 @@ from kdive.providers.external_boot_authority.protocol import (
     record_digest,
 )
 from kdive.providers.external_boot_authority.repository import DatabaseAuthorityRepository
-from kdive.providers.external_boot_authority.service import AuthenticatedPeer
-from kdive.providers.ports.external_boot import (
-    DebuginfoSource,
-    ExternalBootActivationBinding,
-    ExternalBootPreparationObservation,
-    OpaqueProviderRef,
-)
 from tests.db.external_boot_authority_support import (
     _PLAN,
     _RoleDsns,
@@ -45,7 +45,7 @@ async def _open_through_repository(
     ack_digest: str,
 ) -> ModuleAttemptPreparationRequestV1 | None:
     @asynccontextmanager
-    async def connections() -> AsyncIterator[AsyncConnection]:
+    async def connections() -> AsyncGenerator[AsyncConnection]:
         async with await AsyncConnection.connect(dsn, autocommit=True) as conn:
             yield conn
 

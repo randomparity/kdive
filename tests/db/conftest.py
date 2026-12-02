@@ -24,7 +24,7 @@ owning run holds while alive, so a concurrent suite's container is never taken
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 
@@ -39,14 +39,14 @@ from tests.support import xdist_backend
 # silently change what the schema-test gate asserts (ADR-0505 shape, #1921).
 # To update: `docker pull postgres:17` and replace the digest with the new one.
 _POSTGRES_IMAGE = (
-    "postgres:17@sha256:7958605b474b3d264a969cb3a123d6aa00ad1e1fe9da8a69984dabb704d93317"  # noqa: E501  # 17
+    "postgres:17@sha256:0d938e975177bef9f1f61f3f9dbcf2e0aa0a139568f66d3415ed8892eb97f6ac"  # noqa: E501  # 17
 )
 
 
 def _start_postgres(labels: Mapping[str, str]) -> tuple[str, str]:
     """Start one shared Postgres testcontainer; return (server_url, container_id)."""
+    from testcontainers.community.postgres import PostgresContainer
     from testcontainers.core.config import testcontainers_config
-    from testcontainers.postgres import PostgresContainer
 
     # Ryuk stays disabled: its reap is keyed to the creating process, and this container is
     # deliberately shared across xdist workers (ADR-0401). Crash coverage comes instead from
@@ -86,7 +86,7 @@ def _cluster_global_role_lock(
     *,
     timeout_ms: int = 60_000,
     _on_connect: Callable[[int], None] | None = None,
-) -> Iterator[None]:
+) -> Generator[None]:
     """Serialize test operations that can mutate cluster-global runtime roles."""
     if timeout_ms <= 0:
         raise ValueError("cluster-global role lock timeout_ms must be greater than zero")
@@ -170,7 +170,7 @@ def _drop_worker_db(server_url: str, dbname: str) -> None:
 @contextmanager
 def _acquire_pg_server(
     tmp_path_factory: pytest.TempPathFactory, *, require_docker: bool
-) -> Iterator[str]:
+) -> Generator[str]:
     """Yield the shared server URL: the override if set, else a shared container.
 
     Extracted from the fixture so the override / require-docker / skip decisions are
@@ -182,7 +182,7 @@ def _acquire_pg_server(
         return
 
     try:
-        import testcontainers.postgres  # noqa: F401
+        import testcontainers.community.postgres  # noqa: F401
     except ImportError as exc:  # pragma: no cover - dev dep always present
         if require_docker:
             raise

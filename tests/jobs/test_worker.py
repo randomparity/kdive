@@ -18,17 +18,17 @@ from psycopg_pool import AsyncConnectionPool, PoolTimeout
 from pydantic import SecretStr
 
 from kdive.db.repositories import JOBS, RUNS
-from kdive.domain.capacity.state import JobState, RunState, SystemState
+from kdive.domain.capacity.state import JobState, RunState
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import DEFAULT_JOB_DISPATCH_LANE, Job, JobKind
 from kdive.health.heartbeat import Heartbeat, tick_until_stop
 from kdive.jobs import queue
 from kdive.jobs import worker as worker_module
-from kdive.jobs.models import (
+from kdive.jobs.external_boot_models import (
     ExternalBootAuthorityFailureV1,
     ExternalBootAuthoritySuccessV1,
-    HandlerRegistry,
 )
+from kdive.jobs.models import HandlerRegistry
 from kdive.jobs.payloads import (
     Authorizing,
     BootPayload,
@@ -51,11 +51,7 @@ from kdive.providers.system_authority.protocol import (
 )
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.worker_lifecycle.authority_store import CURRENT_WORKER_FENCE_PROTOCOL
-from tests.integration._seed import (
-    seed_granted_allocation,
-    seed_running_run,
-    seed_system,
-)
+from tests.mcp.complete_build_support import seed_external_run
 from tests.providers.remote_libvirt.conftest import libvirt_error
 from tests.support.otel import tracer_provider
 
@@ -174,12 +170,6 @@ async def _final_state(url: str, job_id: UUID) -> Job:
         job = await JOBS.get(conn, job_id)
     assert job is not None
     return job
-
-
-async def _seed_worker_run(pool: AsyncConnectionPool) -> str:
-    allocation_id = await seed_granted_allocation(pool)
-    system_id = await seed_system(pool, allocation_id, SystemState.READY)
-    return await seed_running_run(pool, system_id)
 
 
 async def _run_failure_row(
@@ -579,7 +569,7 @@ def test_run_once_retryable_category_still_requeues(migrated_url: str) -> None:
     async def _run() -> None:
         async with AsyncConnectionPool(migrated_url, min_size=2, max_size=10) as pool:
             calls = 0
-            run_id = await _seed_worker_run(pool)
+            run_id = str(await seed_external_run(pool))
             async with pool.connection() as conn:
                 await RUNS.update_state(conn, UUID(run_id), RunState.SUCCEEDED)
 
@@ -615,7 +605,10 @@ def test_run_once_retryable_category_still_requeues(migrated_url: str) -> None:
 @pytest.mark.parametrize(
     ("kind", "run_state", "expected_run_state"),
     [
+        (JobKind.BOOT, RunState.CREATED, RunState.FAILED),
         (JobKind.BOOT, RunState.RUNNING, RunState.FAILED),
+        (JobKind.INSTALL, RunState.FAILED, RunState.FAILED),
+        (JobKind.INSTALL, RunState.CANCELED, RunState.CANCELED),
         (JobKind.INSTALL, RunState.RUNNING, RunState.FAILED),
         (JobKind.INSTALL, RunState.SUCCEEDED, RunState.FAILED),
         (JobKind.BOOT, RunState.SUCCEEDED, RunState.SUCCEEDED),
@@ -626,10 +619,20 @@ def test_terminal_run_job_failure_applies_operation_specific_transition(
 ) -> None:
     async def _run() -> None:
         async with AsyncConnectionPool(migrated_url, min_size=2, max_size=10) as pool:
-            run_id = await _seed_worker_run(pool)
-            if run_state is RunState.SUCCEEDED:
-                async with pool.connection() as conn:
-                    await RUNS.update_state(conn, UUID(run_id), RunState.SUCCEEDED)
+            run_id = str(await seed_external_run(pool))
+            async with pool.connection() as conn:
+                if run_state is RunState.FAILED:
+                    await RUNS.record_terminal_failure(
+                        conn,
+                        UUID(run_id),
+                        ErrorCategory.BUILD_FAILURE,
+                        uuid4(),
+                        eligible_states=frozenset({RunState.CREATED}),
+                    )
+                elif run_state is not RunState.CREATED:
+                    await RUNS.update_state(conn, UUID(run_id), run_state)
+            before = await _run_failure_row(pool, run_id)
+            assert before[0] == run_state.value
 
             async def raises_uncategorized(conn: psycopg.AsyncConnection, job: Job) -> str:
                 raise RuntimeError("uncategorized provider failure")
@@ -659,8 +662,8 @@ def test_terminal_run_job_failure_applies_operation_specific_transition(
             assert final.error_category is ErrorCategory.INFRASTRUCTURE_FAILURE
             expected_failure = (
                 (ErrorCategory.INFRASTRUCTURE_FAILURE.value, str(job.id))
-                if expected_run_state is RunState.FAILED
-                else (None, None)
+                if expected_run_state is not run_state
+                else before[1:]
             )
             assert await _run_failure_row(pool, run_id) == (
                 expected_run_state.value,

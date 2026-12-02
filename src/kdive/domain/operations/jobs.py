@@ -10,7 +10,7 @@ from uuid import UUID
 from pydantic import Field, JsonValue
 
 from kdive.domain._records import DomainModel
-from kdive.domain.capacity.state import JobState
+from kdive.domain.capacity.state import JobState, RunState
 from kdive.domain.errors import ErrorCategory
 
 
@@ -53,6 +53,26 @@ class JobKind(StrEnum):
     # Platform-admin recovery-object disposition. Its closed payload names only durable
     # quarantine records; the worker resolves provider authority from those rows.
     RESOLVE_RECOVERY_ORPHAN = "resolve_recovery_orphan"
+    # Platform-admin evidence for a stranded activation (ADR-0816). Unmarked: it runs on the fixed
+    # worker and asks the authority for its own observation.
+    OBSERVE_STRANDED_ACTIVATION = "observe_stranded_activation"
+    # Provider device hot-plug (ADR-0823): a plug/un-plug is asynchronous because the guest or HMC
+    # settles after the provider call returns. Not contributor-cancelable: the ledger row's
+    # `plugging`/`unplugging` state is the only record of an in-flight provider operation.
+    PLUG_DEVICE = "plug_device"
+    UNPLUG_DEVICE = "unplug_device"
+    # Admin-only forced un-plug (ADR-0828): same payload and handler as UNPLUG_DEVICE, but the
+    # handler calls the provider's `force_unplug`. Opt-in destructive; not contributor-cancelable.
+    FORCE_UNPLUG_DEVICE = "force_unplug_device"
+
+
+_RUN_FAILURE_STATES = frozenset({RunState.CREATED, RunState.RUNNING})
+_INSTALL_RUN_FAILURE_STATES = _RUN_FAILURE_STATES | {RunState.SUCCEEDED}
+
+
+def run_failure_eligible_states(kind: JobKind) -> frozenset[RunState]:
+    """Fail created or running Runs, plus build-succeeded Runs for INSTALL (ADR-0230)."""
+    return _INSTALL_RUN_FAILURE_STATES if kind is JobKind.INSTALL else _RUN_FAILURE_STATES
 
 
 RETIRED_JOB_KINDS: frozenset[JobKind] = frozenset({JobKind.BUILD, JobKind.BUILD_INSTALL_BOOT})
@@ -65,16 +85,25 @@ STATE_FENCED_JOB_DISPATCH_LANE = "state-fenced"
 """Dispatch lane for the kinds that fence a durable object at enqueue (ADR-0550)."""
 
 STATE_FENCED_JOB_KINDS: frozenset[JobKind] = frozenset(
-    {JobKind.RESTORE, JobKind.REPROVISION, JobKind.SNAPSHOT}
+    {
+        JobKind.RESTORE,
+        JobKind.REPROVISION,
+        JobKind.SNAPSHOT,
+        JobKind.PLUG_DEVICE,
+        JobKind.UNPLUG_DEVICE,
+        JobKind.FORCE_UNPLUG_DEVICE,
+    }
 )
 """The kinds whose **enqueue transaction** writes a transient state another tool rejects on.
 
 That is the whole rule, and it is checkable at the enqueue site: ``systems.restore`` sets
 ``SystemState.RESTORING``, ``systems.reprovision`` sets ``SystemState.REPROVISIONING``, and
-``systems.snapshot`` inserts its ledger row as ``SnapshotState.CREATING`` — each in the same
-transaction as the ``enqueue``, so the job's *queue wait* is time the object is unusable rather
-than time the agent waits. These route to :data:`STATE_FENCED_JOB_DISPATCH_LANE` so that wait
-cannot sit behind unrelated long work (ADR-0550, #1538).
+``systems.snapshot`` inserts its ledger row as ``SnapshotState.CREATING``, and the device
+plug/un-plug tools write their ``system_devices`` row as ``PLUGGING`` / ``UNPLUGGING``
+(ADR-0823) — each in the same transaction as the ``enqueue``, so the job's *queue wait* is time
+the object is unusable rather than time the agent waits. These route to
+:data:`STATE_FENCED_JOB_DISPATCH_LANE` so that wait cannot sit behind unrelated long work
+(ADR-0550, #1538).
 
 Three near misses stay on the default lane. ``delete_snapshot`` writes no state — only its queued
 presence is read, by ``_active_snapshot_op`` — so the rule admitting it would be "queued presence
@@ -93,15 +122,21 @@ ACTIVE_JOB_KINDS: frozenset[JobKind] = frozenset(
 """Job kinds accepted by current tool affordances and production handler registration."""
 
 PLATFORM_INTERNAL_JOB_KINDS: frozenset[JobKind] = frozenset(
-    {JobKind.REMOTE_MODULE_VOLUME_REAP, JobKind.RESOLVE_RECOVERY_ORPHAN}
+    {
+        JobKind.REMOTE_MODULE_VOLUME_REAP,
+        JobKind.RESOLVE_RECOVERY_ORPHAN,
+        JobKind.OBSERVE_STRANDED_ACTIVATION,
+    }
 )
 """Maintenance jobs that tenant-facing job surfaces must never expose or mutate."""
 
-OPT_IN_DESTRUCTIVE_JOB_KINDS: frozenset[JobKind] = frozenset({JobKind.FORCE_CRASH})
+OPT_IN_DESTRUCTIVE_JOB_KINDS: frozenset[JobKind] = frozenset(
+    {JobKind.FORCE_CRASH, JobKind.FORCE_UNPLUG_DEVICE}
+)
 """Destructive ops whose opt-in factor is resolved from a profile's ``destructive_ops`` list.
-Only ``force_crash`` remains: ``teardown`` is gated by role only (ADR-0129); ``power`` is not
-destructive; ``reprovision`` became contributor leaseholder lifecycle (ADR-0326) — so none of
-the three is a valid ``destructive_ops`` token.
+Only ``force_crash`` and ``force_unplug_device`` (ADR-0828) remain: ``teardown`` is gated by role
+only (ADR-0129); ``power`` is not destructive; ``reprovision`` became contributor leaseholder
+lifecycle (ADR-0326) — so none of the three is a valid ``destructive_ops`` token.
 """
 
 SYSTEM_FAILING_JOB_KINDS: frozenset[JobKind] = frozenset(

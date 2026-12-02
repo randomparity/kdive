@@ -31,11 +31,8 @@ import kdive
 from kdive.components import references
 from kdive.components.references import ROOTFS_COMPONENT, ComponentKind
 from kdive.components.validation import ComponentSourceCapabilities
-from kdive.providers.assembly.composition import (
-    ProviderComposition,
-    build_local_runtime,
-    build_remote_runtime,
-)
+from kdive.domain.catalog.resources import ResourceKind
+from kdive.providers.assembly.composition import ProviderComposition
 from kdive.providers.core.runtime import ProviderRuntime, ProviderSupport
 from kdive.security.secrets.secret_registry import SecretRegistry
 
@@ -54,6 +51,19 @@ _ROOTFS_CATALOG_WAIVER = (
 # key listed here whose gap no longer exists reddens the stale-waiver guard. Removing a real
 # capability to silence the guard is the wrong fix — wire it into remote or waive it with a reason.
 _WAIVERS: dict[str, str] = {
+    "port:discovery_registrar": (
+        "local discovers its host; remote resource rows are inventory-owned (ADR-0112), so "
+        "remote has no discovery registrar rather than an unreachable no-op adapter."
+    ),
+    "port:domain_presence": (
+        "the stranded observation serves local-libvirt, where #3138 and ADR-0752's inventory "
+        "declaration live; a remote stranded System stays stranded (ADR-0816 amendment, #3574)."
+    ),
+    "port:fault_injection": (
+        "the read-only fault-injection inspector reads guest debugfs over the loopback SSH forward "
+        "local-libvirt renders on every domain; remote-libvirt guest-agent allowed_programs is "
+        "excluded from #3683 (ADR-0825)."
+    ),
     "port:platform_root_cmdline": (
         "remote's in-guest bootloader owns the root device; injecting a platform root= would "
         "override the grub root=UUID= inherited via grubby --copy-default (ADR-0183, #587)."
@@ -145,8 +155,14 @@ def _advertised_capabilities(runtime: ProviderRuntime) -> set[str]:
 
 def _local_and_remote_capabilities() -> tuple[set[str], set[str]]:
     registry = SecretRegistry()
-    local = _advertised_capabilities(build_local_runtime(secret_registry=registry))
-    remote = _advertised_capabilities(build_remote_runtime(secret_registry=registry))
+    resolver = ProviderComposition(secret_registry=registry).build_provider_resolver(
+        enable_local_libvirt=True,
+        enable_remote_libvirt=True,
+        enable_fault_inject=False,
+        enable_byo_host=False,
+    )
+    local = _advertised_capabilities(resolver.resolve(ResourceKind.LOCAL_LIBVIRT))
+    remote = _advertised_capabilities(resolver.resolve(ResourceKind.REMOTE_LIBVIRT))
     return local, remote
 
 

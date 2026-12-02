@@ -6,7 +6,7 @@ import os
 import stat
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
@@ -18,6 +18,7 @@ import libvirt
 
 import kdive.config as config
 from kdive.components.references import CatalogComponentRef, LocalComponentRef
+from kdive.domain.external_boot_values import RootSpecV1
 from kdive.profiles.provisioning import ProvisioningProfile
 from kdive.providers.local_libvirt.lifecycle.boot.readiness import (
     ConsoleReadinessWindow,
@@ -36,6 +37,8 @@ from kdive.providers.local_libvirt.lifecycle.provisioning import (
     LocalLibvirtProvisioning,
     _bind_probe_free_port,
 )
+from kdive.providers.local_libvirt.lifecycle.rootfs.baseline_kernel import BaselineKernel
+from kdive.providers.local_libvirt.lifecycle.rootfs.overlay_customize import OverlayCustomizer
 from kdive.providers.local_libvirt.lifecycle.storage import ProvisioningFiles
 from kdive.providers.local_libvirt.settings import LIBVIRT_BOOT_WINDOW_S
 from kdive.providers.local_libvirt.system_authority import (
@@ -43,7 +46,7 @@ from kdive.providers.local_libvirt.system_authority import (
     LocalAuthoritySystemProvider,
     LocalAuthoritySystemTopology,
 )
-from kdive.providers.remote_libvirt.lifecycle.rootfs.remote_module_preparation import (
+from kdive.providers.remote_libvirt.module_preparation.remote_module_preparation import (
     RemoteModulePreparationExecutor,
 )
 from kdive.providers.remote_libvirt.system_authority import RemoteAuthoritySystemProvider
@@ -272,11 +275,28 @@ class _AuthorityProvisioner:
         self._delegate = delegate
         self._expected_guest_arch = expected_guest_arch
 
-    def provision(self, system_id: UUID, profile: Any, **kwargs: Any) -> str:
-        if not isinstance(profile, ProvisioningProfile):
-            raise TypeError("authority System provisioning profile is invalid")
+    def provision(
+        self,
+        system_id: UUID,
+        profile: ProvisioningProfile,
+        *,
+        root_spec: RootSpecV1,
+        overlay_customizers: tuple[OverlayCustomizer, ...] = (),
+        bootstrap_pubkey: str | None = None,
+        selected_gdb_port: int | None = None,
+        selected_ssh_port: int | None = None,
+        before_extract_baseline: Callable[[BaselineKernel], None] | None = None,
+    ) -> str:
         return self._delegate.provision(
-            system_id, profile, expected_guest_arch=self._expected_guest_arch, **kwargs
+            system_id,
+            profile,
+            overlay_customizers=overlay_customizers,
+            bootstrap_pubkey=bootstrap_pubkey,
+            selected_gdb_port=selected_gdb_port,
+            selected_ssh_port=selected_ssh_port,
+            before_extract_baseline=before_extract_baseline,
+            expected_guest_arch=self._expected_guest_arch,
+            root_spec=root_spec,
         )
 
 
@@ -414,7 +434,7 @@ def build_remote_authority_system_provider(
     _require_private_directory(state_root, owner_uid, owner_gid)
 
     @contextmanager
-    def provider_connection() -> Iterator[Any]:
+    def provider_connection() -> Generator[Any]:
         yield connection
 
     private_base_paths = {

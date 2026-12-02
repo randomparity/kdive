@@ -17,28 +17,28 @@ import libvirt
 import pytest
 
 from kdive.domain.errors import CategorizedError, ErrorCategory
-from kdive.providers.remote_libvirt.lifecycle.rootfs import remote_module_result_reader
-from kdive.providers.remote_libvirt.lifecycle.rootfs.remote_module_documents import (
+from kdive.providers.external_boot_authority.module_documents import (
     RemoteModuleOperationV1,
     RemoteModuleRecoveryRefV1,
     RemoteModuleRecoveryRefV2,
     RemoteModuleResultV1,
     identity_for,
 )
-from kdive.providers.remote_libvirt.lifecycle.rootfs.remote_module_preparation import (
+from kdive.providers.external_boot_authority.module_protocol import PreparedVolume
+from kdive.providers.remote_libvirt.module_preparation import remote_module_result_reader
+from kdive.providers.remote_libvirt.module_preparation.remote_module_preparation import (
     CompletionDeadlineExecutor,
     RemoteModulePreparationExecutor,
 )
-from kdive.providers.remote_libvirt.lifecycle.rootfs.remote_module_result_reader import (
+from kdive.providers.remote_libvirt.module_preparation.remote_module_result_reader import (
     SparseRemoteModuleResultReader,
 )
-from kdive.providers.remote_libvirt.lifecycle.rootfs.remote_module_volume_names import (
-    render_module_volume_name,
-)
-from kdive.providers.remote_libvirt.lifecycle.rootfs.remote_module_volumes import (
+from kdive.providers.remote_libvirt.module_preparation.remote_module_volumes import (
     SCRATCH_CAPACITY_BYTES,
-    PreparedVolume,
     StorageConn,
+)
+from kdive.providers.shared.module_volume_names import (
+    render_module_volume_name,
 )
 from tests.providers.remote_libvirt.lifecycle.rootfs.remote_module_appliance_support import (
     Clock,
@@ -307,7 +307,9 @@ def test_sparse_reader_extracts_real_ext4_without_dense_local_allocation(
     preparation = RemoteModulePreparationExecutor()
     async_reader = replace(reader, preparation_executor=preparation)
 
-    async def read(recovery: RemoteModuleRecoveryRefV1, deadline: float) -> bytes | None:
+    async def read(
+        recovery: RemoteModuleRecoveryRefV1 | RemoteModuleRecoveryRefV2, deadline: float
+    ) -> bytes | None:
         return await async_reader.read_recovery_async(recovery, deadline=deadline)
 
     operation = RemoteModuleOperationV1.model_validate(operation_document())

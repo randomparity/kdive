@@ -1,4 +1,4 @@
-"""Closed provider-neutral System authority values (ADR-0623)."""
+"""Closed provider-neutral System authority values (ADR-0623; ADR-0868)."""
 
 from __future__ import annotations
 
@@ -13,9 +13,18 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
 
 from kdive.domain.external_boot_activation import UtcDateTime
+from kdive.domain.external_boot_values import RootSpecV1
 from kdive.profiles.provisioning import ProvisioningProfile, profile_digest
-from kdive.providers.ports.external_boot import RootSpecV1
 from kdive.security.ssh_authorized_key import validate_authorized_public_key
+
+
+class AuthoritySystemServiceError(RuntimeError):
+    """A request failed closed before returning an authority receipt."""
+
+    def __init__(self, category: Literal["unauthenticated", "superseded", "journal-conflict"]):
+        super().__init__(category)
+        self.category = category
+
 
 MAX_MESSAGE_BYTES = 1_048_576
 MAX_SIGNED_BIGINT = 9_223_372_036_854_775_807
@@ -26,7 +35,7 @@ _RECORD_PREFIX = b"kdive-authority-system-journal-v1\0"
 type Digest = Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")]
 type PositiveBigInt = Annotated[int, Field(ge=1, le=MAX_SIGNED_BIGINT)]
 type ProviderKind = Literal["local-libvirt", "remote-libvirt"]
-# The unprivileged loopback range a local authority draws its guest SSH forward from (ADR-0811).
+# The unprivileged range an authority draws its guest SSH forward port from (ADR-0811, ADR-0815).
 SSH_FORWARD_PORT_MIN = 1024
 SSH_FORWARD_PORT_MAX = 65535
 type SshForwardPort = Annotated[
@@ -106,12 +115,10 @@ class AuthoritySystemJournalPhase(StrEnum):
     TERMINAL = "terminal"
 
 
-class AuthoritySystemMarkerV1(_ClosedValue):
-    """Server-derived marker stored on an authority-owned System job."""
+class _AuthoritySystemMarkerFields(_ClosedValue):
+    """Marker fields shared by every document that narrows the schema discriminator."""
 
-    schema_: Literal["authority-system-marker-v1"] = Field(
-        "authority-system-marker-v1", alias="schema"
-    )
+    schema_: str = Field(alias="schema")
     system_id: UUID
     allocation_id: UUID
     resource_id: UUID
@@ -129,15 +136,26 @@ class AuthoritySystemMarkerV1(_ClosedValue):
         return _bounded(value)
 
 
-class _AuthoritySystemAttemptBinding(AuthoritySystemMarkerV1):
-    schema_: Literal["authority-system-attempt-v1"] = Field(
-        "authority-system-attempt-v1", alias="schema"
+class AuthoritySystemMarkerV1(_AuthoritySystemMarkerFields):
+    """Server-derived marker stored on an authority-owned System job."""
+
+    schema_: Literal["authority-system-marker-v1"] = Field(
+        "authority-system-marker-v1", alias="schema"
     )
+
+
+class _AuthoritySystemAttemptFields(_AuthoritySystemMarkerFields):
     authority_id: UUID
     generation: PositiveBigInt
     attempt_id: UUID
     operation_digest: Digest
     bootstrap_identity: Digest
+
+
+class _AuthoritySystemAttemptBinding(_AuthoritySystemAttemptFields):
+    schema_: Literal["authority-system-attempt-v1"] = Field(
+        "authority-system-attempt-v1", alias="schema"
+    )
 
 
 class AuthoritySystemTakeoverRequestV1(_AuthoritySystemAttemptBinding):
@@ -178,7 +196,7 @@ class AuthoritySystemObservationV1(_ClosedValue):
     composite_state: Digest
 
 
-class AuthoritySystemJournalRecordV1(_AuthoritySystemAttemptBinding):
+class AuthoritySystemJournalRecordV1(_AuthoritySystemAttemptFields):
     """One member of the global per-System journal chain."""
 
     schema_: Literal["authority-system-journal-v1"] = Field(
@@ -310,7 +328,7 @@ class AuthoritySystemAbsenceFacts(_ClosedValue):
         return self
 
 
-class _AuthoritySystemProofBinding(_AuthoritySystemAttemptBinding):
+class _AuthoritySystemProofBinding(_AuthoritySystemAttemptFields):
     schema_: Literal["authority-system-proof-v1"] = Field(
         "authority-system-proof-v1", alias="schema"
     )
@@ -325,8 +343,9 @@ class AuthoritySystemProvisionReadyV1(_AuthoritySystemProofBinding):
     bootstrap_ready: Literal[True]
     quarantine_retained: Literal[False]
     completed_at: UtcDateTime
-    # Additive (ADR-0811): the loopback port of the System's guest SSH forward. Excluded when
-    # absent so a receipt written before it existed still parses as canonical bytes.
+    # Additive (ADR-0811, ADR-0815): the port of the System's guest SSH forward, on loopback for a
+    # local authority and on the instance's ssh_addr for a remote one. Excluded when absent so a
+    # receipt written before it existed still parses as canonical bytes.
     ssh_forward_port: SshForwardPort | None = Field(None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")

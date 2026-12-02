@@ -5,13 +5,13 @@ from pathlib import Path
 import pytest
 from pydantic import SecretStr, ValidationError
 
+from kdive.domain.external_boot_values import KernelIdentity, RunningKernelObservation
 from kdive.jobs.authority_sender import AuthorityRequestSender
 from kdive.providers.external_boot_authority.protocol import (
     AuthorityMutationRequestV1,
     AuthorityRunningObservationV1,
 )
 from kdive.providers.external_boot_authority.transport import _dispatch
-from kdive.providers.ports.external_boot import KernelIdentity, RunningKernelObservation
 from tests.providers.external_boot_authority.service_support import _mutation, _service
 
 
@@ -25,8 +25,17 @@ def _observation(cmdline: bytes = b"console=ttyS0\xff") -> RunningKernelObservat
 
 def test_running_observation_preserves_non_utf8_bytes_in_closed_wire() -> None:
     value = AuthorityRunningObservationV1.from_observation(_observation())
-    decoded = AuthorityRunningObservationV1.model_validate_json(value.model_dump_json())
+    decoded = AuthorityRunningObservationV1.model_validate_json(
+        value.model_dump_json(by_alias=True)
+    )
     assert decoded.to_observation() == _observation()
+
+
+def test_running_observation_rejects_unaliased_schema_key() -> None:
+    # pydantic 2.14 stopped silently dropping the field-name key of an aliased field.
+    wire = AuthorityRunningObservationV1.from_observation(_observation()).model_dump_json()
+    with pytest.raises(ValidationError, match="schema_"):
+        AuthorityRunningObservationV1.model_validate_json(wire)
 
 
 def test_running_observation_bounds_command_line_bytes() -> None:
@@ -66,7 +75,7 @@ async def test_running_read_uses_current_authority_without_journal_writes(
 async def test_running_read_rejects_supersession_after_provider_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from kdive.providers.external_boot_authority.service import AuthorityServiceError
+    from kdive.providers.external_boot_authority.protocol import AuthorityServiceError
 
     service, repository, adapter, peer, takeover = _service(tmp_path)
 

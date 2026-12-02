@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import base64
 import copy
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -37,6 +37,10 @@ from kdive.providers.core.runtime import (
     ProviderSupport,
     RootfsCapabilities,
 )
+from kdive.providers.local_libvirt.console import (
+    LocalLibvirtConsoleReader,
+    LocalLibvirtConsoleSnapshotter,
+)
 from kdive.providers.local_libvirt.discovery import LocalLibvirtDiscovery
 from kdive.providers.local_libvirt.lifecycle.rootfs.overlay_customize import (
     authorized_key_customizer,
@@ -46,10 +50,13 @@ from kdive.providers.ports.lifecycle import (
     DEBUG_TRANSPORT_KINDS,
     INTROSPECTION_MODES,
     DebugTransportKind,
+    HotplugDeviceKind,
     IntrospectionMode,
 )
 from kdive.providers.ports.traffic import TrafficCaptureOperationPorts
+from kdive.providers.shared.runtime_paths import libvirt_system_handle
 from kdive.security.authz.rbac import Role
+from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.serialization import JsonValue
 from tests.providers.local_libvirt.fakes import FakeLibvirtConn
 
@@ -174,10 +181,13 @@ def provider_resolver(
     supports_diagnostic_sysrq: bool = True,
     supports_crash_watch: bool = True,
     console_reader: object | None = None,
+    console_snapshotter: object | None = None,
     external_boot: object | None = None,
     external_boot_preparation: object | None = None,
     external_boot_recovery_objects: object | None = None,
     authority_sender: object | None = None,
+    hotplugger: object | None = None,
+    forced_unplug_devices: frozenset[HotplugDeviceKind] = frozenset(),
 ) -> ProviderResolver:
     """Return a local-libvirt resolver with optional fake runtime ports.
 
@@ -202,6 +212,7 @@ def provider_resolver(
     from kdive.providers.local_libvirt.composition import build_authority_capability
 
     runtime = ProviderRuntime(
+        system_handle=libvirt_system_handle,
         authority=build_authority_capability(cast(Any, authority_sender)),
         profile_policy=cast(
             Any, profile_policy if profile_policy is not None else TEST_PROFILE_POLICY
@@ -240,6 +251,8 @@ def provider_resolver(
                 else INTROSPECTION_MODES
             ),
             supports_snapshots=supports_snapshots,
+            hotplug_devices=frozenset(HotplugDeviceKind) if hotplugger is not None else frozenset(),
+            forced_unplug_devices=forced_unplug_devices,
             supports_traffic_capture=supports_traffic_capture,
             supports_diagnostic_sysrq=supports_diagnostic_sysrq,
             supports_crash_watch=supports_crash_watch,
@@ -254,6 +267,7 @@ def provider_resolver(
         snapshot=cast(Any, snapshotter if snapshotter is not None else _NoopSnapshotter())
         if supports_snapshots
         else None,
+        device_hotplug=cast(Any, hotplugger),
         traffic_capturer=cast(
             Any, traffic_capturer if traffic_capturer is not None else unused_port
         )
@@ -267,15 +281,16 @@ def provider_resolver(
             if supports_traffic_capture
             else None
         ),
-        # ``console_reader`` models a provider (remote-libvirt) whose console is read through the
-        # ADR-0429 strict read seam rather than a worker-local file; the control handlers pick the
-        # remote path when ``console.reader_factory`` is set (ADR-0433, #1435).
-        console=(
-            None
-            if console_reader is None
-            else ConsoleCapabilities(
-                snapshotter=unused_port, reader_factory=lambda: cast(Any, console_reader)
-            )
+        console=ConsoleCapabilities(
+            snapshotter=cast(
+                Any,
+                console_snapshotter
+                if console_snapshotter is not None
+                else LocalLibvirtConsoleSnapshotter(secret_registry=SecretRegistry()),
+            ),
+            reader_factory=lambda: cast(
+                Any, console_reader if console_reader is not None else LocalLibvirtConsoleReader()
+            ),
         ),
         external_boot=cast(Any, external_boot) if external_boot is not None else None,
         external_boot_preparation=(
@@ -298,7 +313,7 @@ def ctx(
 
 
 @asynccontextmanager
-async def pool(url: str) -> AsyncIterator[AsyncConnectionPool]:
+async def pool(url: str) -> AsyncGenerator[AsyncConnectionPool]:
     conn_pool = AsyncConnectionPool(url, min_size=1, max_size=4, open=False)
     await conn_pool.open()
     try:
@@ -454,3 +469,13 @@ async def enqueue_provision(conn_pool: AsyncConnectionPool, system_id: str, allo
             {"principal": "user-1", "agent_session": "s", "project": "proj"},
             f"{alloc_id}:provision",
         )
+
+
+async def stored_key_kind(pool: AsyncConnectionPool, key: str) -> str:
+    """The ``kind`` an idempotency key was recorded under."""
+    async with pool.connection() as conn:
+        row = await (
+            await conn.execute("SELECT kind FROM idempotency_keys WHERE key = %s", (key,))
+        ).fetchone()
+    assert row is not None, key
+    return str(row[0])

@@ -1,7 +1,7 @@
 """Worker handler: append an agent public key to a guest's root authorized_keys (ADR-0271).
 
 The worker loads the System's per-System SSH bootstrap private key (ADR-0289, #963) and can
-root-SSH that guest over the loopback forward (ADR-0218). This handler uses that identity to
+root-SSH that guest over its SSH forward (ADR-0218). This handler uses that identity to
 append the agent's validated public key to ``/root/.ssh/authorized_keys`` — a flock-serialized,
 idempotent append — so the agent can then SSH in with its own private key. KDIVE never holds the
 agent's private key.
@@ -15,14 +15,15 @@ from uuid import UUID
 
 from psycopg import AsyncConnection
 
+from kdive.db.repositories import SYSTEMS
+from kdive.domain.capacity.state import SystemState
 from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.domain.lifecycle.records import System
 from kdive.domain.operations.jobs import Job
 from kdive.jobs.handlers.connectivity.ssh_reachable import ProbeFn, ReachResult, _real_probe
 from kdive.jobs.payloads import AuthorizeSshKeyPayload, load_payload
 from kdive.providers.core.resolver import ProviderResolver
-from kdive.providers.ports.handles import SystemHandle
 from kdive.providers.shared.console_evidence import redacted_console_tail
-from kdive.providers.shared.runtime_paths import domain_name_for
 from kdive.providers.shared.ssh_connect_retry import (
     SshFailureReason,
     SshRetryPolicy,
@@ -194,6 +195,26 @@ async def _attach_console_tail(
         exc.details["console_tail"] = tail
 
 
+async def _system_for_authorization(
+    conn: AsyncConnection, system_id: UUID, *, require_ready: bool
+) -> System:
+    """Load the operation identity; carried ports also require a live READY System."""
+    system = await SYSTEMS.get(conn, system_id)
+    if require_ready and (system is None or system.state is not SystemState.READY):
+        raise CategorizedError(
+            "system is no longer ready; cannot authorize a key over its reported SSH forward",
+            category=ErrorCategory.CONFIGURATION_ERROR,
+            details={"reason": "system_not_ready"},
+        )
+    if system is None:
+        raise CategorizedError(
+            f"system {system_id} was not found",
+            category=ErrorCategory.NOT_FOUND,
+            details={"object_kind": "system", "object_id": str(system_id)},
+        )
+    return system
+
+
 async def authorize_ssh_key_handler(
     conn: AsyncConnection,
     job: Job,
@@ -209,11 +230,14 @@ async def authorize_ssh_key_handler(
     long append retry: an unreachable guest fails in seconds with a named reason instead of a
     multi-minute ``running``. On a guest ``TRANSPORT_FAILURE`` — the pre-flight fast-fail or the
     append itself — attaches a bounded, redacted console tail so "did sshd start?" is answerable
-    from the failed job alone (ADR-0306).
+    from the failed job alone (ADR-0306). An authority-owned System's job, local or remote,
+    carries the port the server resolved, because the worker role is refused the authority binding
+    (ADR-0811, ADR-0815).
 
     Raises:
-        CategorizedError: ``CONFIGURATION_ERROR`` ``reason="ssh_not_provisioned"`` when the System
-            has no recorded SSH forward, or when it has no bootstrap key; the provider's own
+        CategorizedError: ``CONFIGURATION_ERROR`` ``reason="system_not_ready"`` when a job carrying
+            a port meets a System that left ``ready``; ``reason="ssh_not_provisioned"`` when the
+            System has no recorded SSH forward, or when it has no bootstrap key; the provider's own
             ``reason="system_domain_not_found"`` propagates unchanged when the System has no
             libvirt domain on the worker's connection, which is a different fault with a different
             fix (ADR-0658). The worker prefixes detail keys, so a client reads these as
@@ -222,17 +246,21 @@ async def authorize_ssh_key_handler(
     """
     payload = load_payload(job, AuthorizeSshKeyPayload)
     system_id = UUID(payload.system_id)
+    system = await _system_for_authorization(
+        conn, system_id, require_ready=payload.ssh_forward_port is not None
+    )
     binding = await resolver.binding_for_system(conn, system_id)
     endpoint = binding.runtime.connector.recorded_ssh_endpoint(
-        SystemHandle(domain_name_for(system_id))
+        binding.runtime.system_handle(system.id, system.domain_name),
+        ssh_forward_port=payload.ssh_forward_port,
     )
     if endpoint is None:
         # The local-libvirt forward is always rendered now (ADR-0281, #937); a None endpoint means
-        # the System's provider exposes no loopback SSH forward (a defensive guard for
-        # remote/fault-inject — the server tool already rejects before enqueue).
+        # the System's provider exposes no SSH forward (a defensive guard for a remote instance
+        # without SSH parity or fault-inject — the server tool already rejects before enqueue).
         raise CategorizedError(
-            "This System's provider exposes no loopback SSH forward; direct SSH to a System is a "
-            "local-libvirt capability",
+            "This System's provider exposes no SSH forward; a remote-libvirt instance needs "
+            "ssh_addr and ssh_range for direct SSH",
             category=ErrorCategory.CONFIGURATION_ERROR,
             details={"reason": "ssh_not_provisioned"},
         )

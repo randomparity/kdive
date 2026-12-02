@@ -37,9 +37,10 @@ from kdive.providers.external_boot_authority.host import (
 from kdive.providers.external_boot_authority.module_volume_sweep import (
     ModuleVolumeSweepResponseV1,
 )
-from kdive.providers.external_boot_authority.service import (
+from kdive.providers.external_boot_authority.protocol import (
     AuthenticatedPeer,
     AuthorityServiceError,
+    AuthorityStrandedObservationResponseV1,
 )
 from kdive.providers.external_boot_authority.transport import (
     MAX_CREDENTIAL_BYTES,
@@ -1296,6 +1297,111 @@ def test_existing_operation_envelopes_keep_canonical_bytes(operation: Any) -> No
     assert encode_request_envelope(operation, request, "credential") == expected
 
 
+def _incompatible_request(operation: str) -> dict[str, Any]:
+    if operation == "health":
+        return _request()
+    if operation == "sweep-module-volumes":
+        return {"retained": "malformed"}
+    return protocol.AuthorityHealthRequestV1().model_dump(mode="json", by_alias=True)
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        "acknowledge-takeover",
+        "execute-mutation",
+        "observe-authority",
+        "observe-running",
+        "execute-conflict-resolution",
+        "execute-preparation",
+        "execute-teardown",
+        "resolve-recovery-orphan",
+        "health",
+    ],
+)
+def test_shared_decoder_rejects_incompatible_generic_model(operation: transport.Operation) -> None:
+    payload = transport._canonical_json(_incompatible_request(operation))
+    with pytest.raises(ValueError, match="invalid-request"):
+        transport._decode_operation_request(operation, payload)
+
+
+def test_shared_decoder_rejects_unknown_operation() -> None:
+    operation = cast(transport.Operation, "unknown-operation")
+    payload = transport._canonical_json(_incompatible_request(operation))
+    with pytest.raises(ValueError, match="invalid-request"):
+        transport._decode_operation_request(operation, payload)
+
+
+@pytest.mark.parametrize("direction", ["encode", "decode"])
+@pytest.mark.parametrize(
+    "operation", ["health", "execute-mutation", "sweep-module-volumes", "unknown-operation"]
+)
+def test_envelope_rejects_incompatible_request(operation: str, direction: str) -> None:
+    request = _incompatible_request(operation)
+    if direction == "encode":
+        with pytest.raises(ValueError):
+            encode_request_envelope(cast(transport.Operation, operation), request, "credential")
+    else:
+        payload = transport._canonical_json(
+            {"credential": "credential", "operation": operation, "request": request}
+        )
+        with pytest.raises(transport._TransportError) as caught:
+            transport._decode_envelope(payload)
+        assert caught.value.category == "invalid-request"
+
+
+@pytest.mark.parametrize(
+    "operation", ["health", "execute-mutation", "sweep-module-volumes", "unknown-operation"]
+)
+def test_listener_rejects_incompatible_request(tmp_path: Path, operation: str) -> None:
+    calls: list[str] = []
+
+    async def authenticate(_credential: SecretStr) -> AuthenticatedPeer:
+        calls.append("authenticate")
+        return AuthenticatedPeer("worker")
+
+    class Service:
+        async def execute_mutation(
+            self, peer: AuthenticatedPeer, request: protocol.AuthorityMutationRequestV1
+        ) -> protocol.AuthorityObservationV1:
+            calls.append("execute-mutation")
+            raise AssertionError("incompatible request reached mutation")
+
+        async def sweep_module_volumes(
+            self, peer: AuthenticatedPeer, request: object
+        ) -> ModuleVolumeSweepResponseV1:
+            calls.append("sweep-module-volumes")
+            raise AssertionError("malformed request reached sweep")
+
+    async def run() -> None:
+        material = _tls_material(tmp_path, "authority-a")
+        config = _config(tmp_path, material)
+        service = Service()
+        listener = await serve_authority_transport(
+            config,
+            authenticate,
+            service=cast(Any, service),
+            remote_module_service=cast(Any, service),
+        )
+        await listener.start_serving()
+        try:
+            payload = transport._canonical_json(
+                {
+                    "credential": "credential",
+                    "operation": operation,
+                    "request": _incompatible_request(operation),
+                }
+            )
+            assert await _exchange(config, material, payload) == (
+                b'{"category":"invalid-request","status":"error"}'
+            )
+            assert calls == []
+        finally:
+            await listener.close()
+
+    asyncio.run(run())
+
+
 class _RecordingWriter:
     def __init__(self) -> None:
         self.written = bytearray()
@@ -1481,3 +1587,63 @@ def test_sweep_dispatch_hides_provider_failure_details() -> None:
 def test_sweep_envelope_rejects_a_malformed_request() -> None:
     with pytest.raises(ValueError):
         encode_request_envelope("sweep-module-volumes", {"retained": "x"}, "credential")
+
+
+def _stranded_envelope() -> bytes:
+    return encode_request_envelope(
+        "observe-stranded-activation",
+        {
+            "activation_id": "00000000-0000-4000-8000-000000000003",
+            "schema": "external-boot-authority-stranded-observation-v1",
+        },
+        "credential",
+    )
+
+
+def test_stranded_observation_reaches_the_service() -> None:
+    seen: list[Any] = []
+
+    async def authenticate(_credential: SecretStr) -> AuthenticatedPeer:
+        return AuthenticatedPeer("worker")
+
+    class Service:
+        async def observe_stranded_activation(self, peer: AuthenticatedPeer, request: Any) -> Any:
+            seen.append((peer, request))
+            return AuthorityStrandedObservationResponseV1(disposition="recorded")
+
+    response = asyncio.run(
+        transport._dispatch(_stranded_envelope(), authenticate, cast(Any, Service()), None, None)
+    )
+
+    assert json.loads(response) == {
+        "status": "ok",
+        "value": {
+            "disposition": "recorded",
+            "objects": [],
+            "schema": "external-boot-authority-stranded-observation-response-v1",
+        },
+    }
+    assert str(seen[0][1].activation_id).endswith("0003")
+
+
+def test_stranded_observation_on_a_service_without_it_is_not_configured() -> None:
+    async def authenticate(_credential: SecretStr) -> AuthenticatedPeer:
+        return AuthenticatedPeer("worker")
+
+    response = asyncio.run(
+        transport._dispatch(_stranded_envelope(), authenticate, cast(Any, object()), None, None)
+    )
+
+    assert json.loads(response) == {"category": "provider-not-configured", "status": "error"}
+
+
+def test_stranded_observation_refuses_a_peer_supplied_fact_at_encode() -> None:
+    with pytest.raises(ValueError, match="invalid-request|validation"):
+        encode_request_envelope(
+            "observe-stranded-activation",
+            {
+                "activation_id": "00000000-0000-4000-8000-000000000003",
+                "domain_name": "chosen-by-the-peer",
+            },
+            "credential",
+        )

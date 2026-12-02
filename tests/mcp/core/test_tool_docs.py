@@ -74,6 +74,8 @@ _BEHAVIOR_TESTS_BY_TOOL = {
     "debug.get_session": ("tests/mcp/debug/test_debug_session_read.py",),
     "debug.interrupt": ("tests/mcp/debug/test_debug_ops.py",),
     "debug.list_breakpoints": ("tests/mcp/debug/test_debug_ops.py",),
+    "debug.list_threads": ("tests/mcp/debug/test_debug_ops.py",),
+    "debug.select_thread": ("tests/mcp/debug/test_debug_ops.py",),
     "debug.list_sessions": ("tests/mcp/debug/test_debug_session_read.py",),
     "debug.read_frame": ("tests/mcp/debug/test_debug_ops.py",),
     "debug.read_memory": ("tests/mcp/debug/test_debug_ops.py",),
@@ -110,6 +112,9 @@ _BEHAVIOR_TESTS_BY_TOOL = {
     "jobs.cancel": ("tests/mcp/jobs/test_jobs_tools.py",),
     "jobs.list": ("tests/mcp/jobs/test_jobs_tools.py",),
     "jobs.wait": ("tests/mcp/jobs/test_jobs_tools.py",),
+    "faultinject.inspect": ("tests/mcp/debug/test_faultinject_inspect.py",),
+    "faultinject.set": ("tests/mcp/debug/test_faultinject_set_reset.py",),
+    "faultinject.reset": ("tests/mcp/debug/test_faultinject_set_reset.py",),
     "introspect.from_vmcore": ("tests/mcp/debug/test_introspect_tools.py",),
     "introspect.run": ("tests/mcp/debug/test_introspect_tools.py",),
     "introspect.script": ("tests/mcp/debug/test_introspect_tools.py",),
@@ -120,6 +125,7 @@ _BEHAVIOR_TESTS_BY_TOOL = {
         "tests/services/external_boot/test_recovery_requests.py",
         "tests/jobs/handlers/external_boot/test_orphan_resolution.py",
     ),
+    "ops.recover_stranded_activation": ("tests/mcp/ops/test_stranded_recovery.py",),
     "ops.jobs_list": ("tests/mcp/ops/test_queue_tools.py",),
     "ops.build_uses_list": ("tests/mcp/ops/test_build_use_recovery.py",),
     "ops.recover_build_use": ("tests/mcp/ops/test_build_use_recovery.py",),
@@ -170,6 +176,10 @@ _BEHAVIOR_TESTS_BY_TOOL = {
     "systems.restore": ("tests/mcp/lifecycle/test_systems_snapshot.py",),
     "systems.list_snapshots": ("tests/mcp/lifecycle/test_systems_snapshot.py",),
     "systems.delete_snapshot": ("tests/mcp/lifecycle/test_systems_snapshot.py",),
+    "systems.plug_device": ("tests/mcp/lifecycle/test_systems_devices.py",),
+    "systems.unplug_device": ("tests/mcp/lifecycle/test_systems_devices.py",),
+    "systems.force_unplug_device": ("tests/mcp/lifecycle/test_systems_force_unplug.py",),
+    "systems.list_devices": ("tests/mcp/lifecycle/test_systems_devices.py",),
     "tools.invoke": ("tests/mcp/tools/test_gateway_invoke.py",),
     "tools.search": ("tests/mcp/tools/test_gateway_search.py",),
     "vmcore.fetch": ("tests/mcp/lifecycle/test_vmcore_tools.py",),
@@ -926,7 +936,7 @@ def test_backstop_actually_detects_the_known_gate_callers(gate_reachers: frozens
     # here. systems.teardown and systems.reprovision are deliberately absent: ADR-0129 dropped
     # teardown to a single require_role(ADMIN) check and ADR-0326 made reprovision contributor
     # leaseholder control, so neither reaches the destructive-op gate.
-    assert gate_reachers == {"control.force_crash"}
+    assert gate_reachers == {"control.force_crash", "systems.force_unplug_device"}
 
 
 # --- #1367: docstring quality gates -------------------------------------------------------
@@ -1012,7 +1022,7 @@ def test_destructive_consequence_guard_bites() -> None:
 # polling — the out-of-band async contract (#941/jobs.wait): the description must name
 # `jobs.wait` as the poll tool, not merely "poll". This is a reviewed set (like
 # DESTRUCTIVE_TOOLS): lifecycle tools that enqueue a job to advance a durable entity
-# (images.publish, systems.provision/teardown, runs.boot) are tracked via that entity's read
+# (images.publish, systems.provision, runs.boot) are tracked via that entity's read
 # tool, not jobs.wait, and are deliberately excluded.
 _JOB_HANDLE_TOOLS = frozenset(
     {
@@ -1026,9 +1036,13 @@ _JOB_HANDLE_TOOLS = frozenset(
         "systems.resolve_external_boot_conflict",
         "systems.authorize_ssh_key",
         "systems.check_ssh_reachable",
+        "systems.teardown",
         "systems.snapshot",
         "systems.restore",
         "systems.delete_snapshot",
+        "systems.plug_device",
+        "systems.unplug_device",
+        "systems.force_unplug_device",
         "vmcore.fetch",
     }
 )

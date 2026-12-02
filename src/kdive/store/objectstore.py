@@ -11,7 +11,7 @@ returned sensitivity).
 from __future__ import annotations
 
 import io
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Generator, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
@@ -67,12 +67,11 @@ def _normalize_etag(raw: str) -> str:
     return raw.strip('"')
 
 
-def _infrastructure_error(op: str, key: str, err: BotoCoreError | ClientError) -> CategorizedError:
-    """Map an S3 client or transport error to a typed infrastructure failure.
+def _infrastructure_error(op: str, key: str, err: Exception) -> CategorizedError:
+    """Map an S3 operation, transport or body-close error to typed infrastructure failure.
 
-    ``ClientError`` carries an S3 error code in its ``response``; a ``BotoCoreError``
-    (connection refused, DNS failure, connect/read timeout) has no response, so its
-    exception class name stands in for the code.
+    ``ClientError`` carries an S3 error code in its ``response``. Other errors, including
+    transport faults and ordinary body-close failures, use their exception class name.
     """
     if isinstance(err, ClientError):
         code = err.response.get("Error", {}).get("Code", "unknown")
@@ -578,44 +577,72 @@ class ObjectStore:
             raise _infrastructure_error("get_object", key, err) from err
         except BotoCoreError as err:
             raise _infrastructure_error("get_object", key, err) from err
-        metadata = resp["Metadata"]
         try:
-            sensitivity = Sensitivity(metadata["sensitivity"])
-            retention_class = metadata["retention-class"]
-        except (KeyError, ValueError) as err:
-            raise CategorizedError(
-                f"artifact {key!r} has absent or invalid sensitivity metadata",
-                category=ErrorCategory.INFRASTRUCTURE_FAILURE,
-                details={"key": key},
-            ) from err
+            reply = _StoreReply("get_object", self._bucket, key, resp)
+            metadata = _StoreReply(
+                "get_object", self._bucket, key, reply.required("Metadata", dict)
+            )
+            try:
+                sensitivity = Sensitivity(metadata.required("sensitivity", str))
+            except ValueError as err:
+                raise CategorizedError(
+                    f"artifact {key!r} has absent or invalid sensitivity metadata",
+                    category=ErrorCategory.INFRASTRUCTURE_FAILURE,
+                    details={"key": key},
+                ) from err
+            retention_class = metadata.required("retention-class", str)
+        except CategorizedError as err:
+            # Rejected metadata prevents either read caller from taking body ownership.
+            try:
+                resp["Body"].close()
+            except Exception as close_error:
+                err.add_note(
+                    "object-store get_object rejected-body close failed: "
+                    + type(close_error).__name__
+                )
+            raise
         return resp, sensitivity, retention_class
 
     @contextmanager
     def get_artifact_stream(
         self, key: str, etag: str | None, *, version_id: str | None = None
-    ) -> Iterator[artifact_types.StreamedArtifact]:
+    ) -> Generator[artifact_types.StreamedArtifact]:
         """Yield a streaming reader over the object at ``key`` plus its sensitivity class.
 
         Same GET/error/metadata contract as :meth:`get_artifact` (they share :meth:`_open_get`),
         but the body is not materialized: the yielded ``reader`` streams it and maps a mid-stream
         transport fault to ``INFRASTRUCTURE_FAILURE``. The body is closed on ``with``-exit,
         aborting a partially-read download. Async callers offload the whole ``with`` block via
-        ``asyncio.to_thread`` (ADR-0400).
+        ``asyncio.to_thread`` (ADR-0400). Ordinary close failures preserve an active read or
+        consumer exception with a type-only note; a standalone close fault is infrastructure
+        failure. Control exceptions from close propagate unchanged (ADR-0860).
 
         Raises:
             CategorizedError: the object is missing or (with an ``etag``) no longer matches
                 (``STALE_HANDLE``); the object lacks interpretable sensitivity metadata, the get
-                otherwise fails, or the body read fails mid-stream (``INFRASTRUCTURE_FAILURE``).
+                otherwise fails, or the body read or standalone close fails
+                (``INFRASTRUCTURE_FAILURE``).
         """
         resp, sensitivity, retention_class = self._open_get(key, etag, version_id=version_id)
         body = resp["Body"]
+        primary: BaseException | None = None
         try:
             # RawIOBase provides the read interface tarfile uses but is not a nominal
             # IO[bytes] in typeshed; cast at this one construction site.
             reader = cast(IO[bytes], _StreamingBodyReader(body, key))
             yield artifact_types.StreamedArtifact(reader, sensitivity, retention_class)
+        except BaseException as err:
+            primary = err
+            raise
         finally:
-            body.close()
+            try:
+                body.close()
+            except Exception as close_error:
+                if primary is None:
+                    raise _infrastructure_error("get_object body close", key, close_error) from None
+                primary.add_note(
+                    "object-store get_object body close failed: " + type(close_error).__name__
+                )
 
     def ping(self) -> None:
         """Probe the bucket's reachability with a ``HEAD`` (ADR-0090 §5 readiness check).
@@ -701,7 +728,7 @@ class ObjectStore:
         # sensitivity read below a ``TypeError`` that neither this ``except`` nor any caller's
         # catches — the same escape as a missing required field, by way of an optional one.
         raw_metadata: Mapping[str, Any] = reply.optional("Metadata", dict) or {}
-        metadata = MappingProxyType(cast(dict[str, str], dict(raw_metadata)))
+        metadata = MappingProxyType(dict(raw_metadata))
         try:
             sensitivity = Sensitivity(metadata["sensitivity"])
         except (KeyError, ValueError) as _exc:
@@ -720,7 +747,10 @@ class ObjectStore:
     def get_range(
         self, key: str, *, start: int, length: int, version_id: str | None = None
     ) -> bytes:
-        """Return ``length`` bytes of ``key`` starting at ``start`` (an HTTP ranged GET).
+        """Request ``length`` bytes of ``key`` from byte offset ``start`` (a ranged GET).
+
+        Return the backend response body as received; it may be shorter than requested.
+        Callers must validate any length required by their input format.
 
         Raises:
             CategorizedError: the ranged read fails

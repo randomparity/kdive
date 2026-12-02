@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+import subprocess
+import threading
+from collections.abc import AsyncGenerator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -32,8 +35,10 @@ from kdive.mcp.tools.debug.introspection import offline as introspect_offline
 from kdive.mcp.tools.debug.introspection import registrar as introspect_registrar
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import ProviderRuntime, ProviderSupport
+from kdive.providers.local_libvirt.debug import live_introspect as local_drgn
 from kdive.providers.ports.retrieve import (
     IntrospectOutput,
+    LiveIntrospector,
     LiveScriptOutput,
 )
 from kdive.security.authz.rbac import AuthorizationError, Role
@@ -52,7 +57,7 @@ def _ctx(
 
 
 @asynccontextmanager
-async def _pool(url: str) -> AsyncIterator[AsyncConnectionPool]:
+async def _pool(url: str) -> AsyncGenerator[AsyncConnectionPool]:
     pool = AsyncConnectionPool(url, min_size=1, max_size=4, open=False)
     await pool.open()
     try:
@@ -512,7 +517,7 @@ def _support(introspection: frozenset[str]) -> ProviderSupport:
 
 
 def _live_resolver(
-    port: _FakeLiveIntrospector,
+    port: LiveIntrospector,
     *,
     supported_introspection: frozenset[str] = frozenset({"live", "live-script"}),
 ) -> _CountingResolver:
@@ -676,6 +681,34 @@ def test_run_live_happy_path_returns_redacted_report(migrated_url: str) -> None:
         first_task = json_mapping(json_sequence(tasks["tasks"])[0])
         assert first_task["pid"] == 1
         assert port.kwargs == {"transport_handle": "drgn-live://127.0.0.1:22", "helper": "tasks"}
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("supports_script", [True, False])
+def test_fixed_helper_overflow_suggests_only_supported_script(
+    migrated_url: str, supports_script: bool
+) -> None:
+    async def _run() -> None:
+        modes = frozenset({"live", "live-script"} if supports_script else {"live"})
+        err = CategorizedError(
+            "capture exceeded limit",
+            category=ErrorCategory.INFRASTRUCTURE_FAILURE,
+            details={"reason": "helper_output_too_large"},
+        )
+        async with _pool(migrated_url) as pool:
+            session_id = await _seed_live_drgn_session(pool)
+            response = await introspect_live.introspect_run(
+                pool,
+                _live_ctx(),
+                session_id=session_id,
+                helper="tasks",
+                resolver=_live_resolver(
+                    _FakeLiveIntrospector(raises=err), supported_introspection=modes
+                ),
+                secret_registry=SecretRegistry(),
+            )
+        assert response.suggested_next_actions == (["introspect.script"] if supports_script else [])
 
     asyncio.run(_run())
 
@@ -873,6 +906,44 @@ def test_run_live_port_attach_failure_is_typed(migrated_url: str) -> None:
     asyncio.run(_run())
 
 
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [("introspect.run", {"helper": "tasks"}), ("introspect.script", {"script": "print(1)"})],
+)
+def test_local_drgn_error_redacts_before_tail_clipping(
+    migrated_url: str, monkeypatch: pytest.MonkeyPatch, tool: str, arguments: dict[str, object]
+) -> None:
+    marker = "sample permission denied phrase"
+    suffix = " diagnostic context".ljust(500, ".")
+    registry = SecretRegistry()
+    port = local_drgn.LocalLibvirtLiveIntrospect.from_env(secret_registry=registry)
+    registry.register(marker, scope=None)
+    stderr = f"prefix: {marker}{suffix}".encode()
+    monkeypatch.setattr(
+        local_drgn,
+        "run_bounded_ssh",
+        lambda *args, **kwargs: subprocess.CompletedProcess([], 255, b"", stderr),
+    )
+
+    async def call() -> ToolResponse:
+        async with _pool(migrated_url) as pool:
+            session_id = await _seed_live_drgn_session(pool, transport_handle="ssh://127.0.0.1:22")
+            return await _call_registered_tool(
+                pool,
+                _live_resolver(port),
+                tool=tool,
+                arguments={"session_id": session_id, **arguments},
+                ctx=_live_ctx(),
+                monkeypatch=monkeypatch,
+            )
+
+    response = asyncio.run(call())
+    assert response.error_category == ErrorCategory.DEBUG_ATTACH_FAILURE
+    assert response.data["reason"] == "auth_rejected"
+    assert response.data["exit_status"] == 255
+    assert response.data["stderr_tail"] == f": [REDACTED]{suffix}"
+
+
 def test_run_live_malformed_session_id_is_config_error(migrated_url: str) -> None:
     async def _run() -> None:
         async with _pool(migrated_url) as pool:
@@ -934,6 +1005,113 @@ def test_script_writes_audit_row(migrated_url: str) -> None:
         assert resp.status != "error"
         assert len(rows) == 1
         assert rows[0] == ("u", "introspect.script", "debug_sessions", session_id, "proj", "script")
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize(
+    ("reason", "transitions"),
+    [("helper_output_too_large", ["script_outcome_unknown"]), ("other_failure", [])],
+)
+def test_dispatched_script_overflow_records_unknown_outcome(
+    migrated_url: str, reason: str, transitions: list[str]
+) -> None:
+    async def _run() -> None:
+        err = CategorizedError(
+            "capture failed",
+            category=ErrorCategory.INFRASTRUCTURE_FAILURE,
+            details={"reason": reason},
+        )
+        async with _pool(migrated_url) as pool:
+            session_id = await _seed_live_drgn_session(pool)
+            resp = await introspect_live.introspect_script(
+                pool,
+                _live_ctx(),
+                session_id=session_id,
+                script="print(1)",
+                timeout_sec=5.0,
+                secret_registry=SecretRegistry(),
+                resolver=_live_resolver(_FakeLiveIntrospector(raises=err)),
+            )
+            rows = await _audit_rows(pool, session_id)
+        assert resp.data["reason"] == reason
+        assert [row[-1] for row in rows] == transitions
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("cancel_during", ["provider", "audit"])
+def test_cancelled_script_finishes_dispatched_overflow_audit(
+    migrated_url: str, monkeypatch: pytest.MonkeyPatch, cancel_during: str
+) -> None:
+    async def _run() -> None:
+        entered = asyncio.Event()
+        committed = asyncio.Event()
+        release = threading.Event()
+        release_audit = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        # A cancelled request must leave its running provider on the same bounded executor.
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+        worker_thread = await asyncio.to_thread(threading.get_ident)
+        dispatched_threads: list[int] = []
+        record = introspect_live._audit_introspect_script
+
+        class DispatchedPort(_FakeLiveIntrospector):
+            def run_script(
+                self, *, transport_handle: str, script: str, timeout_sec: float, key_path: str
+            ) -> LiveScriptOutput:
+                if script != "print(1)":  # The pre-dispatch debuginfo probe uses the same port.
+                    return super().run_script(
+                        transport_handle=transport_handle,
+                        script=script,
+                        timeout_sec=timeout_sec,
+                        key_path=key_path,
+                    )
+                dispatched_threads.append(threading.get_ident())
+                if cancel_during == "provider":
+                    loop.call_soon_threadsafe(entered.set)
+                    assert release.wait(5)
+                assert Path(key_path).is_file()
+                raise CategorizedError(
+                    "finite capture reached its test limit",
+                    category=ErrorCategory.INFRASTRUCTURE_FAILURE,
+                    details={"reason": "helper_output_too_large"},
+                )
+
+        async def observe_commit(*args: Any) -> None:
+            if cancel_during == "audit":
+                entered.set()
+                await asyncio.wait_for(release_audit.wait(), 5)
+            await record(*args)
+            committed.set()
+
+        monkeypatch.setattr(introspect_live, "_audit_introspect_script", observe_commit)
+        async with _pool(migrated_url) as pool:
+            session_id = await _seed_live_drgn_session(pool)
+            request = asyncio.create_task(
+                introspect_live.introspect_script(
+                    pool,
+                    _live_ctx(),
+                    session_id=session_id,
+                    script="print(1)",
+                    timeout_sec=5,
+                    secret_registry=SecretRegistry(),
+                    resolver=_live_resolver(DispatchedPort()),
+                )
+            )
+            try:
+                await asyncio.wait_for(entered.wait(), 5)
+                request.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await request
+            finally:
+                release.set()
+                release_audit.set()
+            await asyncio.wait_for(committed.wait(), 5)
+            assert dispatched_threads == [worker_thread]
+            assert [row[-1] for row in await _audit_rows(pool, session_id)] == [
+                "script_outcome_unknown"
+            ]
 
     asyncio.run(_run())
 

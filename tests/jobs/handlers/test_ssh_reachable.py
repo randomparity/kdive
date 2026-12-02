@@ -26,7 +26,7 @@ from kdive.jobs.handlers.connectivity.ssh_reachable import (
     serialize_reach_verdict,
 )
 from kdive.providers.ports.handles import SystemHandle
-from kdive.providers.shared.runtime_paths import domain_name_for
+from kdive.providers.shared.runtime_paths import domain_name_for, libvirt_system_handle
 from kdive.security.secrets.secret_registry import SecretRegistry
 from tests.clock import FrozenClock
 
@@ -198,7 +198,9 @@ def _resolver(
 ) -> MagicMock:
     connector = MagicMock()
     connector.recorded_ssh_endpoint = MagicMock(return_value=endpoint, side_effect=raises)
-    binding = SimpleNamespace(runtime=SimpleNamespace(connector=connector))
+    binding = SimpleNamespace(
+        runtime=SimpleNamespace(connector=connector, system_handle=libvirt_system_handle)
+    )
     resolver = MagicMock()
     resolver.binding_for_system = AsyncMock(return_value=binding)
     return resolver
@@ -263,7 +265,7 @@ def test_handler_serializes_reachable_verdict(
                 resolver.binding_for_system.assert_awaited_once_with(conn, system_id)
                 connector = resolver.binding_for_system.return_value.runtime.connector
                 connector.recorded_ssh_endpoint.assert_called_once_with(
-                    SystemHandle(domain_name_for(system_id))
+                    SystemHandle(domain_name_for(system_id)), ssh_forward_port=None
                 )
                 return verdict
 
@@ -467,8 +469,8 @@ def test_handler_dead_letters_when_no_forward(
                 assert excinfo.value.category is ErrorCategory.CONFIGURATION_ERROR
                 assert excinfo.value.details["reason"] == "ssh_not_provisioned"
                 assert str(excinfo.value) == (
-                    "This System's provider exposes no loopback SSH forward; direct SSH to a "
-                    "System is a local-libvirt capability"
+                    "This System's provider exposes no SSH forward; a remote-libvirt instance "
+                    "needs ssh_addr and ssh_range for direct SSH"
                 )
 
     asyncio.run(_run())
@@ -520,7 +522,7 @@ def test_handler_propagates_absent_domain_distinctly(
                 resolver.binding_for_system.assert_awaited_once_with(conn, system_id)
                 connector = resolver.binding_for_system.return_value.runtime.connector
                 connector.recorded_ssh_endpoint.assert_called_once_with(
-                    SystemHandle(domain_name_for(system_id))
+                    SystemHandle(domain_name_for(system_id)), ssh_forward_port=None
                 )
 
     asyncio.run(_run())

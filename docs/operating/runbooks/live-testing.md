@@ -441,6 +441,21 @@ shows. The host preparation itself is
   exclusive, and the frame's resource must carry no `authority_instance`. A file for the
   authority-owned path therefore uses `authority_instance`, and the fixture-lane copy replaces
   that one line with `relocated_authority_instance`.
+- **A remote authority System's SSH port comes from the authority's manifest**
+  ([remote-live-stack: Remote authority Systems](remote-live-stack.md#remote-authority-systems-adr-0815)).
+  Set the `[[remote_libvirt]]` entry's `ssh_addr` to an address that reaches the manifest entry's
+  `ssh_addr` bind (the same address unless the entry binds a wildcard), and open the
+  manifest entry's SSH range to the workers. A wrong address or a closed range shows as
+  `systems.authorize_ssh_key` failing `transport_failure` and a `systems.check_ssh_reachable` job
+  that succeeds with `reachable: false` at `layer: tcp_connect`. The entry's `ssh_range` is still
+  required but does not bound the port. Keep the manifest's SSH range apart from every other SSH
+  range on the authority host; nothing enforces it, and a collision fails a domain start or lets
+  another guest answer on a shut-off System's port. A System that reached `ready` before the
+  authority reported ports has no stored port: `systems.ssh_info`, and the job tools after its
+  first activation, refuse it with `authority_ssh_forward_unreported` until the operator replaces
+  it; nothing backfills the port. Both job tools wait for the first activation
+  (`authority_system_preactivation_mutation_fenced`), and `systems.authorize_ssh_key` also waits
+  for its release (`external_boot_restricted`).
 - **Register a staged image with its sidecar, then reconcile.** A catalog image for the authority
   lane needs an `[[image]]` block in `systems.toml` built from the image's
   `<name>.qcow2.provenance.json` sidecar, followed by `reconcile-systems`. Its name and
@@ -451,11 +466,117 @@ shows. The host preparation itself is
   form is in the [local example](../../../examples/local-libvirt/README.md#optional-inventory-systemstoml).
 - **A stuck worker slot** after a unit restarted outside the lifecycle contract (a `needrestart`
   sweep, an unattended upgrade, a manual `systemctl restart`) is documented in
-  [Recovering a wedged worker slot](live-stack.md#recovering-a-wedged-worker-slot). No runbook
-  documents recovering an allocation stranded by a failed authority-owned provision: the
-  teardown steps in the [frame section](#authority-owned-system-frame-3184) cover only a killed
-  fixture-mode run, and teardown of an authority-owned System is refused while its recorded binding
-  mismatches the manifest.
+  [Recovering a wedged worker slot](live-stack.md#recovering-a-wedged-worker-slot). An Allocation
+  held by a failed authority-owned provision is covered in
+  [Recovering an allocation stranded by a failed authority-owned provision](#recovering-an-allocation-stranded-by-a-failed-authority-owned-provision).
+
+#### Recovering an allocation stranded by a failed authority-owned provision
+
+An authority-owned System that fails before its first activation keeps its Allocation.
+`allocations.release` and `ops.force_release` both answer `conflict` with reason
+`authority_system_preactivation_mutation_fenced`, and `systems.get` shows the System in
+`provisioning`. The failed `provision` job does not end. The worker journal
+(`journalctl -u 'kdive-live-worker@*'`) logs
+`marked authority System job <job-id> failed without a terminal receipt: authority: <reason>`,
+and the job stays `running`. It is retried each time its lease lapses, about every five
+minutes, until `attempt` equals `max_attempts` (3).
+
+While the cause remains, the `teardown` job that `systems.teardown` queues fails and is retried
+the same way. After its last attempt it stays `running` and nothing retries it on its own.
+`ops.force_teardown` returns the same job, and `jobs.cancel` refuses it with
+`authority_system_preactivation_teardown_not_cancelable`. Once the cause is fixed, run
+`systems.teardown` again: it restarts the same job and adds its current `max_attempts` to the
+budget (three more for a job never restarted, doubling on each restart). If the reconciler log
+reports `authority System teardown attempt <id> still has core cleanup (System <system-id>)`,
+fix that cleanup first. The `<id>` is an authority attempt; match the line to this System by its
+`<system-id>`. The authority may already have proved absence (see the
+[exhausted authority System provision runbook](exhausted-authority-system-provision.md#limits)).
+**Find and fix the cause before you run `systems.teardown`.** The `<reason>` in the worker journal names the shape. Lines ending
+`authority System: attempt-superseded` or `authority System: attempt-busy` follow a teardown
+takeover and name no shape; read the job's earliest `authority: <reason>` line:
+
+- **`authority: provider-conflict`, with `local authority root source is not installed` in the
+  authority journal.** The binding matches the manifest, but the manifest does not install the
+  profile's root. The authority refuses the teardown's takeover for the same reason, so a
+  teardown run before step 1 spends its attempts; after step 1, `systems.teardown` restarts it
+  as described above.
+  1. Add the root to the manifest's `bases` and to `live_vm_host_authority_system_local_bases`.
+     Then re-run `installed-local-authority.yml` with the other inputs unchanged.
+  2. Run `systems.teardown <system-id>` (project `admin`). Wait for the job with `jobs.wait`
+     until it reports `succeeded`. `systems.get` then reports `torn_down`, and the teardown
+     job's `result_ref` holds the authority's preactivation-absence receipt digest.
+  3. Run `allocations.release`, which answers `released`.
+
+  The sequence works whether or not the provision job has spent its attempts: the teardown
+  supersedes the current attempt. Once the provision job's last attempt has lapsed, the
+  reconciler cancels it, and its `result_ref` is the same receipt digest. Like the stranded
+  `runs.boot` job in the [fixed-worker recovery](stranded-activation-recovery.md), which
+  settlement ends, it needs no `jobs.cancel`.
+- **`authority: binding-mismatch`.** The inventory's `authority_instance` for the Resource did
+  not match the installed authority's when the System was provisioned. The System recorded that
+  value, and the recorded binding never changes. The teardown fails with the same reason, and
+  correcting the inventory does not change the recorded binding. The exit is to install the
+  authority under the recorded instance for long enough to tear the System down, then install it
+  back ([lab record](../../workflow/proofs/2026-11-13-authority-binding-mismatch-exit-3616.md)):
+  1. Read the recorded instance:
+     `SELECT authority_instance FROM authority_system_ownership WHERE system_id = '<system-id>'`.
+  2. Issue a server certificate for it. The server certificate names the instance through
+     `authority_server_name`, so a play run that changes only the instance and the manifest
+     fails the authority's start-up check with `tls-health: handshake-failed` and leaves the
+     authority down. Copy the lane's PKI directory to a new private `0700` directory, so the
+     original server certificate stays for step 6, and issue the leaf there from the same CA
+     ([Renewing retained-lane TLS credentials](#renewing-retained-lane-tls-credentials)). The
+     client certificates do not name the instance and stay as they are.
+
+     ```bash
+     scripts/operations/authority-pki.sh leaf --dir "$COPY" --name server --usage server \
+       --days 30 --key existing --authority-instance "$RECORDED_INSTANCE"
+     ```
+  3. Copy the lane's vars file and change `live_vm_host_authority_instance` to the recorded
+     instance (`live_vm_host_worker_authority_instance` follows it unless the file sets it),
+     `live_vm_host_authority_system_manifest_source` to a copy of the manifest with the recorded
+     `authority_instance` and the same `resource_name` and `bases`, and the server certificate
+     and key sources to the copy's `server.pem` and `server.key`. Run
+     `installed-local-authority.yml` with that file. When the play replaces the manifest, the
+     running authority exits with `authority System manifest changed` and systemd restarts it;
+     the play still ends with the authority active.
+  4. Restart the stack (`stack-down.sh`, then `stack-services.sh`). A fixed worker reads the
+     route in `/etc/kdive/live-worker-authority.env` only when it starts, so until then it keeps
+     refusing with `binding-mismatch`. The lab run also set the stack environment's
+     `KDIVE_EXTERNAL_BOOT_AUTHORITY_INSTANCE` and `KDIVE_EXTERNAL_BOOT_AUTHORITY_STORE_IDENTITY`
+     to recorded-instance values for this start; it did not test whether that was needed. Note
+     both original values first, for step 6.
+  5. Wait for the System's `teardown` job with `jobs.wait`, or run `systems.teardown
+     <system-id>` (project `admin`) if none is queued, or if the job has spent its attempts (the
+     restart rule above; the lab run's teardown had attempts left, so it did not exercise this).
+     The job reports `succeeded` with the authority's
+     preactivation-absence receipt digest as its `result_ref`, and `systems.get` reports
+     `torn_down`. The reconciler then releases the Allocation (`audit_log` rows from
+     `system:reconciler`), and `allocations.release` answers `released`; before the teardown it
+     answered `conflict` with reason `authority_system_preactivation_mutation_fenced`. The
+     provision job's next attempt ends `authority System: attempt-superseded`, and once its last
+     attempt lapses the reconciler cancels it with the same `result_ref`.
+  6. Install the authority back: re-run `installed-local-authority.yml` with the original vars
+     file, restore the stack environment, and restart the stack as in step 4. The original
+     manifest must still list every base the lane provisions from; otherwise the next System
+     fails with `local authority root source is not installed` (the shape above). Shred the PKI
+     copy from step 2: it holds the CA key.
+
+  To prevent it, check the inventory entry against the manifest before provisioning (the
+  inventory trap above).
+- **The worker died during the final provision attempt.** The authority wrote no terminal
+  receipt, and the job keeps `running` with `attempt` equal to `max_attempts` and a lapsed lease.
+  Follow [Exhausted authority System provision](exhausted-authority-system-provision.md). The
+  lab run did not kill a worker, because restarting a fixed worker unit outside its lifecycle
+  wedges the slot ([wedged worker slot](live-stack.md#recovering-a-wedged-worker-slot)). It
+  reached the same job row (`running`, `attempt` equal to `max_attempts`, lapsed lease, no
+  terminal receipt) through the root-not-installed shape above, and its sequence matched that
+  runbook: `systems.teardown`, `torn_down`, `allocations.release`, then the reconciler canceled
+  the provision job.
+
+A System that the fixed worker provisioned on its own daemon, and whose later Run was routed to
+the authority, is a different shape:
+see [Allocation stranded by an authority-routed fixed-worker System](stranded-activation-recovery.md).
 
 ### Separate installed authority lanes
 
@@ -1002,9 +1123,9 @@ evidence. Check the rebuilt effective `.config` and rerun the affected live cell
 
 The default fragment also builds in `CONFIG_BTRFS_FS=y` beside ext4 and XFS. The Fedora cloud
 base images have a btrfs root, and a kernel without the driver cannot mount it: the boot job ends
-`boot_timeout` with no named cause, because no kernel preflight names the btrfs driver
-(#3519). A fixture tree built before this symbol was added does not rebuild itself and still
-passes `verify`; rebuild it into a fresh output directory and regenerate its evidence bindings.
+`boot_timeout`. The spine preflight names `CONFIG_BTRFS_FS=y` only when its caller passes
+`root_fs="btrfs"` (#3580); no shipped caller does yet. A fixture tree built before this symbol
+was added does not rebuild itself and still passes `verify`; rebuild it into a fresh output directory and regenerate its evidence bindings.
 
 After an interrupted run, release the leftover allocation with `allocations.release` (or let the
 lease expire) and check `KDIVE_INSTALL_STAGING` (`/var/lib/kdive/install` on the demo lane) for
@@ -1547,6 +1668,33 @@ remote-libvirt cells (#3080), which block without a provider host, so select the
   exposure, proves its effect against the worker's libvirt domain and the guest, then releases the
   allocation and proves the domain undefined, the disks gone and capacity returned. The
   `systems.provision` cell provisions through the cell's exposure itself.
+- `faultinject.inspect` (#3683, ADR-0825) is a local-libvirt cell of this file with no remote
+  counterpart: the remote cells are the contract's capability_unsupported refusal and stay unbound.
+  The lane's stock Fedora kernel is built without `CONFIG_FAULT_INJECTION`, so the three
+  `faultinject.*` functional cells (#3726) first upload, install and boot the verified `longterm`
+  kernel fixture, whose `fixtures/kernel/debug.config` enables `CONFIG_FAULT_INJECTION`,
+  `CONFIG_FAULT_INJECTION_DEBUG_FS`, `CONFIG_FAILSLAB` and `CONFIG_FAIL_PAGE_ALLOC`. They bind the
+  kernel inputs like the power cells, so write the bindings with `--kernel-baseline longterm` and
+  build the fixture first (`scripts/kernel_fixtures.py build --baseline longterm`, as in the
+  deep-lifecycle section). A fixture tree built before #3726 lacks the options and `verify` rejects
+  it; rebuild it. The inspect cell has the operator client arm `failslab` with a failure that stays
+  unspent (`probability` 100, `interval` 1000000, `times` 1), calls the tool at viewer and compares
+  both knobs with the guest's own `/sys/kernel/debug/<knob>` files read over SSH, then resets. It
+  needs a staged `fedora-kdive-ready-44` built after #3694, because an older image has no
+  `kdive-faultinject` and the tool then answers `helper_not_installed`.
+- `faultinject.set` and `faultinject.reset` (#3684, ADR-0826, #3726) are local-libvirt cells of the
+  same file; the remote cells are the capability_unsupported refusal and stay unbound. The `set`
+  cell arms `failslab` with `probability` 100, `times` 1 and `verbose` 1, compares the readback with
+  the guest's debugfs, and then observes the injected failure in the guest: its own debugfs `times`
+  falls from 1 to 0, which the kernel does only when it injects a failure, and `faultinject.inspect`
+  then reports the knob disarmed. The kernel log is not the evidence: the kernel suppresses its
+  `FAULT_INJECTION` line for an allocation carrying `__GFP_NOWARN`, and the first live run logged
+  none. The bounds limit the damage to one failed non-sleeping allocation: `times` counts injected
+  failures across the whole guest, so one allocation fails and the kernel disarms itself, and the
+  default `ignore-gfp-wait` limits that failure to an allocation that cannot sleep, which its caller
+  drops or retries. `reset` runs in a `finally`. The `reset` cell arms the unspent failure, resets,
+  and compares the defaults the guest shows with the tool's answer and with `faultinject.inspect`.
+  Both need contributor.
 - A rejection cell aims at one target per stack: a System provisioned, observed, torn down and
   released by the first rejection cell, whose project then must not change. Every role check of
   these tools runs before any state check, so a torn-down System and a released Allocation are
@@ -1574,6 +1722,15 @@ the `KDIVE_WORKER_DEATH_VERIFIER=docker` lane proved `recovery`. `qualify` repor
 qualified: 24 `success` and 96 `rejection`, including the four `gateway` validation cells of
 `systems.provision` and `systems.reprovision`. After `demo-down.sh --wipe --yes` the worker's
 libvirt defined no domain. An earlier run at `0539e447b` gave the same result.
+
+Fault-injection cells (#3726): candidate `b963ee480` (server, worker and reconciler at that SHA), an
+Ubuntu 26.04 x86_64 KVM lab host staging `fedora-kdive-ready-44`, with the `longterm` fixture kernel
+(6.18.54) built from the updated
+`fixtures/kernel/debug.config`. The six default-configuration local functional cells of
+`faultinject.inspect`, `faultinject.set` and `faultinject.reset` (direct and gateway) passed in
+about twelve minutes, and `qualify` reported them `success` with the kernel inputs bound. In both
+`set` cells the guest's `failslab` `times` was spent (0) after the arm, with `faultinject.inspect`
+reporting it disarmed and `faultinject.reset` restoring probability 0.
 
 #### Run and image tool cells (#3119)
 
@@ -1685,6 +1842,189 @@ configuration recorded its 50 cells in about 28 minutes and skipped the other's 
 reported all 100 qualified: 20 `success` and 80 `rejection`. After `demo-down.sh --wipe --yes`
 the worker's libvirt defined no domain, no overlay disk remained and `KDIVE_INSTALL_STAGING` was
 empty.
+
+#### Device hot-plug tool cells (#3687)
+
+`tests/integration/test_hotplug_tool_cells_live.py::test_hotplug_tool_cell` carries the x86_64
+cells of `systems.plug_device`, `systems.unplug_device` and `systems.list_devices` for the `nic`
+and `disk` kinds on local-libvirt (60 per configuration) and remote-libvirt
+([ADR-0823](../../adr/0823-provider-device-hotplug-nic-and-scratch-disk.md)). The prerequisites
+are the power and snapshot cells' above without the `longterm` fixture: a stack at the candidate
+and the staged `fedora-kdive-ready-44` image (remote: the section 7 lane of the
+[remote runbook](remote-live-stack.md)). Select the provider with `-k local-libvirt` or
+`-k remote-libvirt`.
+
+Each configuration records its 60 cells per provider and skips the other configuration's 60.
+Start the stack once per configuration; a recovery stack needs a durable worker-death verifier,
+so `KDIVE_WORKER_DEATH_VERIFIER=docker` (the `local` verifier leaves the stack in the default
+configuration, and the cells would skip):
+
+```bash
+examples/local-libvirt/demo-up.sh                                     # default
+uv run python -m pytest -m live_stack -k local-libvirt tests/integration/test_hotplug_tool_cells_live.py
+examples/local-libvirt/demo-down.sh --wipe --yes
+KDIVE_WORKER_DEATH_VERIFIER=docker examples/local-libvirt/demo-up.sh  # recovery
+uv run python -m pytest -m live_stack -k local-libvirt tests/integration/test_hotplug_tool_cells_live.py
+```
+
+The remote run uses the same two stack starts with `-k remote-libvirt`. The remote arm also needs
+what the [remote runbook's section 7](remote-live-stack.md#7-remote-deep-lifecycle-2810) sets up
+for the provider host, because the cells read the provider's domain XML and backing volumes
+through the test's own libvirt connection, not the worker's:
+
+- `REMOTE_PROVIDER_SSH=<user>@<provider-host>`: an `ssh` destination that works
+  non-interactively from the control plane (key and known-host entry), whose user is in the
+  provider's `libvirt` group. The test opens `qemu+ssh://<destination>/system` over it. Unset or
+  malformed, the cell records `blocked` and no device is plugged. The variable's full definition
+  is the section 7 bullet of the same name.
+- `KDIVE_SYSTEMS_TOML=<the stack's systems.toml>`, exported (live tests ignore the XDG default),
+  declaring exactly one `[[remote_libvirt]]` instance with the staged base image.
+- `KDIVE_DATABASE_URL="$KDIVE_HARNESS_DATABASE_URL"`, as for every cell above.
+
+The stack variables (`KDIVE_STACK_BASE_URL`, `KDIVE_OIDC_ISSUER`) are as for the local arm. The
+cells boot no kernel, so `KDIVE_FIXTURE_ROOT` and `KDIVE_S3_ENDPOINT_URL` are not needed.
+
+```bash
+export REMOTE_PROVIDER_SSH=<user>@<provider-host> KDIVE_SYSTEMS_TOML=<the stack's systems.toml>
+export KDIVE_DATABASE_URL="$KDIVE_HARNESS_DATABASE_URL"
+examples/local-libvirt/demo-up.sh                                     # default
+uv run python -m pytest -m live_stack -k remote-libvirt tests/integration/test_hotplug_tool_cells_live.py
+examples/local-libvirt/demo-down.sh --wipe --yes
+KDIVE_WORKER_DEATH_VERIFIER=docker examples/local-libvirt/demo-up.sh  # recovery
+uv run python -m pytest -m live_stack -k remote-libvirt tests/integration/test_hotplug_tool_cells_live.py
+```
+
+- Each functional cell provisions the lane image and plugs one device of the cell's kind into
+  the running guest. It then checks three things independently: the ledger row
+  (`systems.list_devices`, state `attached`, with the reported MAC or serial), the provider's own
+  libvirt for the domain (the `ua-kdive-<device_id>` alias and, for a disk, its backing source),
+  and the guest over SSH (the MAC under `/sys/class/net`, the virtio serial under
+  `/sys/block/vd*/serial`).
+- The un-plug then requires all three to report the device gone, the backing volume to be absent
+  on the provider, and the ledger row to be deleted. Teardown frees anything a failed cell left.
+- Rejection cells aim at the stack's torn-down lane target, as the power and snapshot cells do.
+
+Last run, recovery configuration: candidate `6a63d89e1` (server, worker and reconciler at that SHA,
+the worker venv carrying the hot-plug helper), x86_64, one stack started with
+`KDIVE_WORKER_DEATH_VERIFIER=docker`. The control plane was an Ubuntu 26.04 KVM lab guest. The
+remote provider was a Rocky Linux 10.2 host with nested KVM and a Fedora 43 guest base.
+`-k local-libvirt` ran 60 cells (12 functional, 48 rejection) and `-k remote-libvirt` ran 60; all
+120 passed and each run skipped the default configuration's 60. After `demo-down.sh --wipe --yes`
+neither libvirt defined a domain.
+
+#### Forced device un-plug cell (#3762)
+
+`tests/integration/test_force_unplug_tool_cell_live.py::test_force_unplug_device_on_fault_inject`
+proves `systems.force_unplug_device`
+([ADR-0828](../../adr/0828-forced-device-unplug-behind-the-destructive-operation-gate.md)) on the
+fault-inject provider, which needs no hypervisor and no guest. It is not one of the coverage
+campaign's contract cells; it registers its own `fault-inject` Resource, funds a throwaway
+project and removes everything it created. One run provisions two Systems (one whose profile
+lists `force_unplug_device`, one that does not) and checks, over HTTP, that: an admin without the
+opt-in is denied with `missing_checks: [profile_opt_in]`; a contributor is denied with
+`[admin_role]`, even for a device id that does not exist; under `hotplug_behaviour: hang` a
+graceful un-plug times out and leaves a `failed` row that the forced un-plug then removes; under
+`no_force` the forced job fails `control_failure` (`unplug_refused`) and the row returns to
+`attached`; and the audit log holds both denials and both enqueues with the documented arguments.
+The cell flips `hotplug_behaviour` on its own Resource row, so it needs the harness database
+login as for the cells above.
+
+The stack needs `KDIVE_FAULT_INJECT=1` on the server, worker and reconciler. The container tier
+([Compose guide](../../../deploy/compose/README.md)) serves it with two adjustments: the compose
+server validates the issuer `http://oidc:8080/default`, which a host-minted token does not carry, so
+the override sets the server's `KDIVE_OIDC_ISSUER` to the published issuer and leaves the JWKS
+address in-network. Build the image from the checkout under test and give the stack its own tag
+and Compose project name: an older `kdive:dev` image or an existing `kdive_*` volume would
+otherwise be reused, and its migrations would not match the checkout.
+
+```bash
+override=$(mktemp --suffix=.yml)
+cat > "$override" <<'YAML'
+services:
+  server:
+    environment:
+      KDIVE_FAULT_INJECT: "1"
+      KDIVE_OIDC_ISSUER: http://localhost:8090/default
+  worker:
+    environment:
+      KDIVE_FAULT_INJECT: "1"
+  reconciler:
+    environment:
+      KDIVE_FAULT_INJECT: "1"
+YAML
+docker build -t kdive:force-unplug .
+export COMPOSE_PROJECT_NAME=kdive-force-unplug KDIVE_IMAGE=kdive:force-unplug
+export COMPOSE_FILE="docker-compose.yml:$override"
+just compose-up
+export KDIVE_OIDC_ISSUER=http://localhost:8090/default KDIVE_STACK_BASE_URL=http://127.0.0.1:8000/mcp
+export KDIVE_DATABASE_URL=postgresql://kdive:kdive@localhost:5432/kdive  # pragma: allowlist secret
+KDIVE_STACK_SKEW_POLICY=off uv run python -m pytest -m live_stack \
+  tests/integration/test_force_unplug_tool_cell_live.py
+just compose-down
+rm -f "$override"
+```
+
+`KDIVE_STACK_SKEW_POLICY=off` is needed because the compose tier does not publish the aux
+`/readyz` the skew probe reads; confirm the image was built from the commit under test instead.
+If `8090` is taken, set `KDIVE_OIDC_PORT` to a free `ADDR:PORT` and use that port in the override
+and in `KDIVE_OIDC_ISSUER`.
+
+#### Ordinary teardown replay after a provider fault (#3775)
+
+On an x86_64 Linux Docker host, start a dedicated [Compose stack](../../../deploy/compose/README.md)
+from the candidate checkout. The cell seeds a ready System in a throwaway project and runs
+`systems.teardown` and `jobs.wait` over MCP. The production local-libvirt worker adapter connects
+to the libvirt test driver, so no guest or KVM is required. Start with a fresh fixture directory.
+The absent `node.xml` makes the worker's connection fail. The cell checks both attempt budgets,
+one automatic replay and the reconciler's System-specific exhaustion warning. It then creates
+`node.xml`, verifies the old request leaves the exhausted job in place and completes teardown
+with a new key. Setting `KDIVE_TEARDOWN_REPLAY_FIXTURE` opts in and makes setup errors fail the test.
+
+```bash
+export COMPOSE_PROJECT_NAME="kdive-teardown-replay-$$" KDIVE_IMAGE=kdive:teardown-replay
+export KDIVE_OIDC_PORT=127.0.0.1:18090 KDIVE_POSTGRES_PORT=127.0.0.1:15432
+export KDIVE_HTTP_PORT=127.0.0.1:18000 KDIVE_SEAWEEDFS_PORT=127.0.0.1:18333
+export KDIVE_OIDC_ISSUER=http://127.0.0.1:18090/default KDIVE_STACK_BASE_URL=http://127.0.0.1:18000/mcp
+export KDIVE_DATABASE_URL=postgresql://kdive:kdive@127.0.0.1:15432/kdive  # pragma: allowlist secret
+KDIVE_TEARDOWN_REPLAY_FIXTURE=$(mktemp -d)
+export KDIVE_TEARDOWN_REPLAY_FIXTURE
+chmod 755 "$KDIVE_TEARDOWN_REPLAY_FIXTURE"
+install -m 644 /dev/null "$KDIVE_TEARDOWN_REPLAY_FIXTURE/reconciler.log"
+override=$(mktemp --suffix=.yml)
+cat > "$override" <<'YAML'
+services:
+  server:
+    environment:
+      KDIVE_OIDC_ISSUER: ${KDIVE_OIDC_ISSUER}
+      KDIVE_LOCAL_LIBVIRT_ENABLED: "true"
+      KDIVE_LIBVIRT_URI: test:///default
+  worker:
+    environment:
+      KDIVE_LOCAL_LIBVIRT_ENABLED: "true"
+      KDIVE_LIBVIRT_URI: test:///replay-fixture/node.xml
+    volumes:
+      - "${KDIVE_TEARDOWN_REPLAY_FIXTURE}:/replay-fixture:ro,Z"
+  reconciler:
+    environment:
+      KDIVE_LOCAL_LIBVIRT_ENABLED: "true"
+      KDIVE_LIBVIRT_URI: test:///default
+YAML
+export COMPOSE_FILE="docker-compose.yml:$override"
+docker build --build-arg "KDIVE_COMMIT=$(git rev-parse HEAD)" -t "$KDIVE_IMAGE" .
+just compose-up
+docker compose logs --follow --no-color --no-log-prefix reconciler \
+  > "$KDIVE_TEARDOWN_REPLAY_FIXTURE/reconciler.log" 2>&1 &
+log_pid=$!
+uv run python -m pytest -m live_stack \
+  tests/integration/live_stack/test_ordinary_teardown_replay.py
+```
+
+After the run, stop the log stream with `kill "$log_pid"` and run `just compose-down` with the
+same Compose project and override to remove its test rows and volumes. Then remove the temporary
+override with `rm -f "$override"`. The fixture directory retains the reconciler log for inspection. With Docker Compose 5.6, removal progress on
+stderr can make the lifecycle gate report a failure after Compose exits zero. If that happens,
+inspect the dedicated project's containers, networks and volumes using Docker's
+`com.docker.compose.project` label. A remaining object means cleanup is incomplete.
 
 #### Capture and introspection tool cells (#2814)
 
@@ -1817,9 +2157,9 @@ worker's libvirt defined no `kdive-` domain and `KDIVE_INSTALL_STAGING` was empt
 
 #### GDB debug tool cells (#2813)
 
-`tests/integration/test_debug_tool_cells_live.py::test_debug_tool_cell` carries the 440 x86_64
-local-libvirt cells of the 21 `debug.*` tools: 88 `functional` (`debug.start_session` as both
-`gdbstub` and `drgn-live`) and 352 rejection cells. Local-libvirt supports both transports, so
+`tests/integration/test_debug_tool_cells_live.py::test_debug_tool_cell` carries the 480 x86_64
+local-libvirt cells of the 23 `debug.*` tools: 96 `functional` (`debug.start_session` as both
+`gdbstub` and `drgn-live`) and 384 rejection cells. Local-libvirt supports both transports, so
 no `capability` cell exists. The `debug.list_sessions` `authorization` and `project-isolation`
 cells prove denied visibility against a viewer who sees the target session
 ([ADR-0756](../../adr/0756-filtered-list-boundary-evidence.md), amended 2026-10-14). The
@@ -1844,6 +2184,12 @@ KDIVE_WORKER_DEATH_VERIFIER=docker examples/local-libvirt/demo-up.sh  # recovery
 uv run python -m pytest -m live_stack tests/integration/test_debug_tool_cells_live.py
 ```
 
+- A `demo-down.sh --wipe --yes` between the configurations removes the registered image, and
+  `build-image.sh fedora-kdive-ready-44` rebuilds it with a different digest. `bindings` binds that
+  digest, so run it again after the rebuild and qualify each configuration's records against the
+  bindings of its own stack; against the first bindings `qualify` reports the second
+  configuration's cells `input-digest-mismatch` and `input-context-mismatch`. Add `-k local-libvirt`
+  to the pytest commands to leave the remote cells of the same file out.
 - Each functional cell provisions `fedora-kdive-ready-44` with `debug.gdbstub` (no
   `crashkernel`, so the boot carries `nokaslr`) and boots the fixture kernel through the
   deep-lifecycle checks, which upload its `vmlinux` and load `loop`. Before any attach halts the
@@ -1865,21 +2211,32 @@ uv run python -m pytest -m live_stack tests/integration/test_debug_tool_cells_li
   (ADR-0783), requires `halted_by=interrupt` with `signal-received`, records which path the
   `vfs_read` breakpoint stop took (`resume_reply` or `waiting_continue`), and ends the session
   while the guest runs, requiring it to answer again.
+- The other-CPU branch of the `debug.select_thread` cell runs only on a guest with more than one
+  vCPU, and nothing asserts the count, so a one-vCPU guest skips it silently; the fixture guest
+  has two. The `debug.list_threads` and `debug.select_thread` cells compare as follows:
+  `list_threads` stops in `vfs_read`, requires `CPU#n` rows numbered from 0 whose count equals
+  `thread_count`, with `current_thread_id` listed and no `selected_thread_id`. `select_thread`
+  selects the current thread (`rip` unchanged) and another CPU (kernel `rsp`, `selected_thread_id`
+  reported), requires `debug.read_registers` to echo the selected thread, clears the selection
+  (`cleared`, `thread_id` null, the next read and `debug.backtrace` echo gdb's current thread) and
+  requires an unlisted id to be refused `debug_attach_failure` / `unknown_thread`
+  ([ADR-0819](../../adr/0819-gdbstub-thread-selection.md),
+  [ADR-0824](../../adr/0824-clear-the-cpu-selection-and-echo-the-read-thread.md)).
 - Rejection cells aim at one target per stack: a torn-down fixture System, its Run and an ended
   gdbstub session. They compare the project rows (including its debug sessions), the jobs naming
   the System or Run, and whether its domain is defined.
 
 The ppc64le local cells share the node but are owner #2818's; the remote cells are #3113's.
 
-Last run: candidate `e5215fc6d` (server, worker and reconciler at that SHA in both
-configurations), a disposable Fedora 44 x86_64 KVM lab guest with SELinux enforcing, the
-`longterm` fixture `v6.18.54` built on that host. Each configuration ran on a freshly wiped stack
-and recorded its 220 cells in about 80 minutes, skipping the other's 220. A first default run
-filled the guest's 16 GB quota-limited `/tmp` with leaked debuginfo staging (#3229) and failed 16
-cells with `Disk quota exceeded`. Both reported configurations therefore ran with the server's
-`TMPDIR` on disk (operator decision, 2026-10-15), and the leaked directories were deleted
-before each run. `qualify` reported 420 of the 440 cells qualified: all 352 `rejection` and 68
-`success`. Twenty are `failure`:
+Last run (the 21-tool set, 440 cells, before #3690): candidate `e5215fc6d` (server, worker and
+reconciler at that SHA in both configurations), a disposable Fedora 44 x86_64 KVM lab guest with
+SELinux enforcing, the `longterm` fixture `v6.18.54` built on that host. Each configuration ran on
+a freshly wiped stack and recorded its 220 cells in about 80 minutes, skipping the other's 220. A
+first default run filled the guest's 16 GB quota-limited `/tmp` with leaked debuginfo staging
+(#3229) and failed 16 cells with `Disk quota exceeded`. Both reported configurations therefore ran
+with the server's `TMPDIR` on disk (operator decision, 2026-10-15), and the leaked directories
+were deleted before each run. `qualify` reported 420 of the 440 cells qualified: all 352
+`rejection` and 68 `success`. Twenty are `failure`:
 
 - 12 known gaps, each after its observable proof: `debug.list_breakpoints` (count only),
   `debug.read_frame` (no arguments or locals) and `debug.interrupt` (the started session's
@@ -1906,6 +2263,23 @@ came up after a plain `demo-down.sh` with `KDIVE_WORKER_DEATH_VERIFIER=docker`. 
 with, as `breakpoint` rows whose addresses fall inside those functions in `/proc/kallsyms`, and
 only the `vfs_write` row after the first was cleared. After `demo-down.sh --wipe --yes` no
 `kdive-` domain remained and the temp directory held no staging directory.
+
+A rerun at the #3690 candidate `c80461bb0` (server, worker and reconciler at that SHA in both
+configurations; later commits change only this record) ran all 480 cells, 240 per configuration
+(48 `functional`, 192 rejection), on a disposable Fedora 44 x86_64 KVM lab guest with SELinux
+enforcing and the `longterm` fixture `v6.18.54` built on that host. A first selection of the 20
+local `debug.list_threads` and `debug.select_thread` default-configuration cells passed 20 of 20
+in ten minutes (the same expression also selected remote cells, which stopped `blocked` without a
+remote lane). Each configuration then ran on a freshly wiped stack with `-k local-libvirt`: 240
+passed, none `blocked` or `failure`, in about 85 minutes each. The `select_thread` functional
+records show two threads listed, the other CPU selected, the clear and the refusal of an unlisted
+id, on both exposures, so #3691's echo and clear contract held on a real guest. Each `qualify`
+run, against the bindings of its own stack, qualified that configuration's 240 cells (48 `success`
+and 192 rejection) and reported the other's 240 as `failure`; together the two qualified all 480
+cells, 96 `success` and 384 rejection, among them the 40 `debug.list_threads` and
+`debug.select_thread` cells (8 `success`, 32 rejection). The earlier 20 `failure` cells (#3230 and
+the known gaps) did not recur. After `demo-down.sh --wipe --yes` no `kdive-` domain remained, and
+the install staging directory and the temp directory were empty.
 
 #### Break-glass provider tool cells (#3112)
 
@@ -2350,8 +2724,14 @@ for drgn. It no longer requires `CONFIG_DEBUG_INFO_BTF`: no released drgn reads 
 see
 [live and host-side debug information](../external-build-upload.md#choosing-your-kernel-config).
 
-The pinned debug fragment, `fixtures/kernel/debug.config`, sets the virtio, ext4, btrfs and
-debug-info symbols with `VIRTIO_NET=y`, and `ppc64le_defconfig` supplies the kdump ones, so a
+The live-script spine also checks restoration before it tears down the System. It requires
+a private fixture with the [fixed observation account](../../../tests/integration/live_stack/fixture/README.md)
+and the test runner on the worker host. Set `KDIVE_PROOF_OBSERVER_IDENTITY` and
+`KDIVE_PROOF_OBSERVER_HOST_PUBKEY` to the protected local paths prepared for that fixture.
+
+The pinned debug fragment, `fixtures/kernel/debug.config`, sets the virtio, ext4, btrfs,
+fault-injection (`FAILSLAB`, `FAIL_PAGE_ALLOC`) and debug-info symbols with `VIRTIO_NET=y`, and
+`ppc64le_defconfig` supplies the kdump ones, so a
 ppc64le tree from `scripts/kernel_fixtures.py build --arch ppc64le` passes the kernel preflight of
 every spine proof listed above. BTF generation needs host `pahole`; the `local_worker_host` role installs the
 package that provides it. The guest side is separate: without matching DWARF debug information

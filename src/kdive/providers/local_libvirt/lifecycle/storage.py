@@ -21,12 +21,11 @@ from kdive.providers.local_libvirt.lifecycle.host_tool_search import (
     resolve_provider_tool,
 )
 
-# ``ROOTFS_DIR``/``UPLOADS_DIR``/``overlay_name``/``overlay_path`` are re-exported here (the
+# ``rootfs_dir``/``UPLOADS_DIR``/``overlay_name``/``overlay_path`` are re-exported here (the
 # explicit ``as`` aliases mark the re-export) for provider consumers (provisioning, tests). Their
 # canonical home — and the reconciler's provider-neutral access — is
 # ``kdive.providers.shared.runtime_paths``, keeping the reconciler off
 # ``kdive.providers.local_libvirt`` (the provider-boundary guard).
-from kdive.providers.shared.runtime_paths import ROOTFS_DIR as ROOTFS_DIR
 from kdive.providers.shared.runtime_paths import UPLOADS_DIR as UPLOADS_DIR
 from kdive.providers.shared.runtime_paths import (
     console_boot_marker_path,
@@ -35,6 +34,7 @@ from kdive.providers.shared.runtime_paths import (
 )
 from kdive.providers.shared.runtime_paths import overlay_name as overlay_name
 from kdive.providers.shared.runtime_paths import overlay_path as overlay_path
+from kdive.providers.shared.runtime_paths import rootfs_dir as rootfs_dir
 
 _QEMU_IMG_TIMEOUT_S = 5 * 60
 _QEMU_IMG = "qemu-img"
@@ -79,7 +79,7 @@ def ensure_shared_artifact_directory(path: Path) -> None:
 
 def baseline_dir(system_id: UUID | str) -> str:
     """The per-System directory holding the extracted baseline kernel/initrd (ADR-0272)."""
-    return f"{ROOTFS_DIR}/{system_id}-baseline"
+    return f"{rootfs_dir()}/{system_id}-baseline"
 
 
 def _real_remove_baseline(baseline: str) -> None:
@@ -273,6 +273,32 @@ def _real_resize_overlay(overlay: str, disk_gb: int) -> None:
         overlay=overlay,
         extra_details={"disk_gb": disk_gb},
     )
+
+
+def create_scratch_qcow2(path: str, size_gb: int) -> None:
+    """Create an empty qcow2 of ``size_gb`` GB at ``path``, writable by the shared libvirt group.
+
+    Replaces a stale file of the same name: the caller only creates a path no domain holds.
+    """
+    Path(path).unlink(missing_ok=True)
+    _run_qemu_img(
+        ["create", "-q", "-f", "qcow2", path, f"{size_gb}G"],
+        op="create_scratch_disk",
+        action="create the scratch disk",
+        overlay=path,
+        extra_details={"size_gb": size_gb},
+    )
+    try:
+        os.chmod(path, _SHARED_LIBVIRT_FILE_MODE)
+    except OSError as exc:
+        raise CategorizedError(
+            "failed to grant shared-libvirt write access to the scratch disk",
+            category=ErrorCategory.INFRASTRUCTURE_FAILURE,
+            details={
+                **_overlay_error_details("chmod_scratch_disk", path),
+                "error": type(exc).__name__,
+            },
+        ) from exc
 
 
 def _real_remove_overlay(overlay: str) -> None:

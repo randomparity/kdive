@@ -1,4 +1,6 @@
-# Stuck `tearing_down` System with external-boot history
+# Stuck `tearing_down` System
+
+## External-boot history
 
 This runbook covers a System that sits in `tearing_down` and has at least one external-boot
 activation row. Such a System is residue from an ordinary teardown that ran before the worker
@@ -7,7 +9,7 @@ began refusing ordinary teardowns for any external-boot history
 state. Only the authority teardown may finish it, because the provider-host authority owns the
 host domain.
 
-## Symptom
+### Symptom
 
 The reconciler logs one WARNING per System and cause:
 
@@ -26,7 +28,7 @@ reconciler: system <system-id> is stuck in tearing_down behind authority-marked 
 The reconciler does not log a System whose teardown job is `queued`, `running`, or `canceled`.
 Use the queries below to find one.
 
-## Confirm the state
+### Confirm the state
 
 With authorized read-only database access, list each such System with its Allocation,
 Investigation, and newest activation:
@@ -65,7 +67,7 @@ Read the job row as follows:
 - **Authority-marked and `running`, with `attempt` at `max_attempts` and a past
   `lease_expires_at`.** It is exhausted. Re-run the teardown as described below.
 
-## Recover
+### Recover
 
 The authority teardown runs whatever the Allocation state, including after the lease expired.
 
@@ -80,7 +82,7 @@ The authority teardown runs whatever the Allocation state, including after the l
 3. If the Allocation is still `active`, release it with `allocations.release`. Close any bound
    Investigation with `investigations.close`.
 
-## Limits
+### Limits
 
 - **No route.** `external_boot_teardown_authority_unresolved` means the System has no
   unambiguous authority route. `systems.teardown` refuses it, as it does for a System in any
@@ -92,3 +94,71 @@ The authority teardown runs whatever the Allocation state, including after the l
   direct write to `torn_down` skips the authority teardown that destroys the host domain and lets
   `allocations.release` succeed while that domain still runs. A direct write to any other state
   uses a transition the System state machine does not have.
+
+### Teardown after interrupted external-boot preparation
+
+If materialization committed and preparation stopped before publishing its result, teardown
+can install a higher-generation watermark over the original preparation. The authority uses
+the original job's plan and checks its System, Run and activation against the suspended
+operation. Local cleanup compares the materialization receipt and pre-stop intent with the
+authenticated preparation history before it removes the owned projection. If another attempt of
+the same boot job adopted the materialization, the authority checks the committed receipt and
+each adoption against its own journal observation. The job may have advanced to a later attempt.
+
+An activation retry can report `provider_conflict` with reason `predecessor_not_target`
+when its predecessor has no completed preparation receipt. Keep the System and Allocation
+fenced. A project admin can submit `systems.teardown` for that System. When the latest
+watermark and the suspended PREPARE match the same boot job and activation, the worker
+can attempt the existing authority cleanup. Check the teardown job before releasing capacity.
+
+After the final unacknowledged teardown lease expires, submit a fresh `systems.teardown`
+for the same System. A matching local teardown job, installed watermark and suspended prepare
+allow the admin request to recycle that job. The next worker takes a new charged attempt.
+Use a fresh idempotency key for that request. If its response is lost, repeat that same key
+as the same project admin while the recycled job is queued or leased. It returns the original
+job envelope while its ownership and newest activation still match.
+If routing returns `external_boot_teardown_authority_unresolved`, keep the journal, System and
+allocation fenced and check the job, activation and watermark with the authority operator.
+A repeated `journal_conflict` with reason `preparation_plan_missing` or
+`suspended_state_mismatch` means the authority could not confirm that history. Preserve
+the journal, the original boot job and its plan, and the provider's private preparation
+records. Check the deployed migration and authority versions and compare the approved
+evidence with the named System, Run, activation and authority generation before retrying.
+If the evidence conflicts, retain the allocation and escalate to the authority operator.
+A later claim can return `pending_predecessor_missing` when the previous claimant stopped
+between supersession and installation of its watermark. Preserve that journal for the
+authority operator as well.
+
+Two other local recovery states require operator inspection. Preserve the private files,
+journal and database records, keep the allocation fenced and escalate to the authority
+operator in each case.
+
+- If complete recovery metadata or its temporary publication exists, the partial preparation
+  receipt does not establish ownership of that published point. Preserve both for
+  reconciliation with the original preparation authority. Completed-point cleanup follows
+  its own operation and evidence requirements ([ADR-0620](../../adr/0620-authority-owned-system-teardown.md)).
+- A prior teardown can remove the partial directory and stop before unlinking its private
+  abort receipt. The receipt belongs to that teardown authority. Preserve it for the owning
+  authority's retry or operator investigation if that authority has been superseded.
+
+## Ordinary teardown after automatic recovery stops
+
+For an ordinary teardown without an authority marker or unsettled activation, automatic repair
+has one recovery admission per current teardown request. Each admission uses that job's existing
+attempt budget. The allowance is durable across restarts and has no timed retry promise.
+A missing teardown job consumes its admission when repair creates it. A prior failed job needs
+positive evidence from the worker for retryable exhaustion or from the abandoned-job reaper
+for exhausted leases. A succeeded or canceled job keeps its recorded outcome.
+
+Read the failed job with `jobs.get`. Its `teardown_recovery_reason` is
+`teardown_automatic_replay_exhausted` after consumed recovery fails, or
+`teardown_terminal_failure` for a permanent failure. Lease-expired rows without positive
+reaper evidence require operator inspection. The reconciler warning names the stable
+reason and this runbook. Original provider diagnostics remain on the failed job.
+
+After correcting the cause, an admin invokes `systems.teardown` with a new or omitted
+`idempotency_key`, then polls `jobs.wait` and confirms `systems.get` reports `torn_down` before
+releasing the Allocation. Reusing the original key replays its recorded response. Replaying a
+live job preserves the allowance; only an actual explicit failed-job restart resets it.
+A platform admin can use the existing audited `ops.force_teardown` path across projects.
+The external-boot authority recovery and safety limits above remain separate.

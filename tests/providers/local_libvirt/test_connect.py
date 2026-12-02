@@ -12,7 +12,10 @@ import pytest
 
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.providers.local_libvirt.lifecycle import connect as connect_mod
-from kdive.providers.local_libvirt.lifecycle.connect import LocalLibvirtConnect
+from kdive.providers.local_libvirt.lifecycle.connect import (
+    LibvirtDomainPresence,
+    LocalLibvirtConnect,
+)
 from kdive.providers.ports.handles import SystemHandle
 from kdive.providers.ports.lifecycle import (
     DebugTransportKind,
@@ -576,6 +579,21 @@ def test_recorded_ssh_endpoint_returns_host_port() -> None:
     assert connector.recorded_ssh_endpoint(SystemHandle("sys-1")) == ("127.0.0.1", 22022)
 
 
+def test_recorded_endpoint_uses_a_reported_forward_without_the_domain_read() -> None:
+    connector = _forward_connector(_FakeSshConnect(result=True))
+    endpoint = connector.recorded_ssh_endpoint(SystemHandle("sys-1"), ssh_forward_port=41234)
+    assert endpoint == ("127.0.0.1", 41234)
+
+
+@pytest.mark.parametrize("port", [0, 22, 1023, 65536, -1, True])
+def test_recorded_endpoint_refuses_an_out_of_range_reported_forward(port: int) -> None:
+    connector = _forward_connector(_FakeSshConnect(result=True))
+    with pytest.raises(CategorizedError) as caught:
+        connector.recorded_ssh_endpoint(SystemHandle("sys-1"), ssh_forward_port=port)
+    assert caught.value.category is ErrorCategory.CONFIGURATION_ERROR
+    assert caught.value.details["reason"] == "authority_ssh_forward_invalid"
+
+
 def test_recorded_ssh_endpoint_none_when_not_provisioned() -> None:
     def _raise(_s):
         raise CategorizedError(
@@ -676,4 +694,40 @@ def test_gdbstub_reservation_never_dials(
     assert TransportHandleData.decode(handle).port == 4444
     assert calls == []
     assert state == [initial_state]
+    assert conn.closed == 1
+
+
+class _Lookup:
+    def __init__(self, error_code: int | None = None) -> None:
+        self.error_code = error_code
+        self.closed = 0
+
+    def lookupByName(self, name: str) -> object:  # noqa: N802
+        if self.error_code is None:
+            return object()
+        raise libvirt_error(self.error_code)
+
+    def close(self) -> None:
+        self.closed += 1
+
+
+def test_domain_presence_finds_a_defined_domain() -> None:
+    conn = _Lookup()
+
+    assert LibvirtDomainPresence(lambda: conn).is_defined("kdive-a") is True
+    assert conn.closed == 1
+
+
+def test_domain_presence_reads_only_a_missing_domain_as_absent() -> None:
+    conn = _Lookup(libvirt.VIR_ERR_NO_DOMAIN)
+
+    assert LibvirtDomainPresence(lambda: conn).is_defined("kdive-a") is False
+    assert conn.closed == 1
+
+
+def test_domain_presence_raises_any_other_fault() -> None:
+    conn = _Lookup(libvirt.VIR_ERR_INTERNAL_ERROR)
+
+    with pytest.raises(libvirt.libvirtError):
+        LibvirtDomainPresence(lambda: conn).is_defined("kdive-a")
     assert conn.closed == 1

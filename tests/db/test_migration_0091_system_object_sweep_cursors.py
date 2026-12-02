@@ -13,7 +13,7 @@ from kdive.db import migrate
 def test_latest_migrations_are_discovered_in_order() -> None:
     migrations = migrate.discover_migrations()
 
-    assert [(item.version, item.filename) for item in migrations[-86:]] == [
+    assert [(item.version, item.filename) for item in migrations[-101:]] == [
         ("0103", "0103_worker_incarnations.sql"),
         ("0104", "0104_worker_fence_roles.sql"),
         ("0105", "0105_worker_fence_functions.sql"),
@@ -100,6 +100,21 @@ def test_latest_migrations_are_discovered_in_order() -> None:
         ("0191", "0191_authority_system_ssh_forward_immutable.sql"),
         ("0193", "0193_external_boot_install_refusal.sql"),
         ("0194", "0194_stranded_activation_settlement.sql"),
+        ("0195", "0195_stranded_activation_observation.sql"),
+        ("0196", "0196_authority_system_receipt_pending.sql"),
+        ("0197", "0197_settled_teardown_route_fence.sql"),
+        ("0198", "0198_settle_ends_exhausted_boot_job.sql"),
+        ("0199", "0199_capture_predicates_string_bodies.sql"),
+        ("0200", "0200_system_devices.sql"),
+        ("0201", "0201_system_devices_role_grants.sql"),
+        ("0202", "0202_force_unplug_job_kind.sql"),
+        ("0203", "0203_device_job_attempt_lock.sql"),
+        ("0204", "0204_authority_activation_boot_step.sql"),
+        ("0205", "0205_authority_teardown_repair_fairness.sql"),
+        ("0206", "0206_worker_claimable_receipt_fence.sql"),
+        ("0207", "0207_authority_system_quarantine_takeover.sql"),
+        ("0208", "0208_suspended_prepare_takeover_plan.sql"),
+        ("0209", "0209_pending_activate_teardown_route.sql"),
     ]
 
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from kdive.components.references import (
     ROOTFS_COMPONENT,
     ComponentKind,
@@ -10,38 +12,47 @@ from kdive.components.references import (
 from kdive.components.validation import ComponentSourceCapabilities
 from kdive.domain.capture import CaptureMethod
 from kdive.domain.catalog.resources import ResourceKind
-from kdive.providers.core.discovery_registration import (
-    DiscoveryRegistrationTarget,
-    ProviderDiscoveryRegistration,
-)
 from kdive.providers.core.runtime import (
     DebugCapabilities,
     ProviderRuntime,
     ProviderSupport,
+    ResourceBindingCapabilities,
+)
+from kdive.providers.fault_inject.capabilities import (
+    FAULT_RATE_KEY,
+    MAX_LATENCY_S_KEY,
+    validate_capabilities,
 )
 from kdive.providers.fault_inject.debug.gdb import (
     FaultInjectDebugEngine,
     fault_inject_attach_seam,
 )
 from kdive.providers.fault_inject.debug.introspect import FaultInjectIntrospect
-from kdive.providers.fault_inject.discovery import FaultInjectDiscovery
 from kdive.providers.fault_inject.faulting.engine import FaultEngine
 from kdive.providers.fault_inject.inventory import FaultInjectInventory, FaultInjectReaper
 from kdive.providers.fault_inject.lifecycle.connect import FaultInjectConnect
 from kdive.providers.fault_inject.lifecycle.control import FaultInjectControl
 from kdive.providers.fault_inject.lifecycle.external_boot import FaultInjectExternalBoot
-from kdive.providers.fault_inject.lifecycle.faulted import FaultedInstall, FaultedProvisioning
+from kdive.providers.fault_inject.lifecycle.faulted import (
+    FaultedHotplug,
+    FaultedInstall,
+    FaultedProvisioning,
+)
+from kdive.providers.fault_inject.lifecycle.hotplug import (
+    ADVERTISED_KINDS,
+    FaultInjectHotplug,
+    HotplugBehaviour,
+)
 from kdive.providers.fault_inject.lifecycle.install import FaultInjectInstall
-from kdive.providers.fault_inject.lifecycle.provisioning import FaultInjectProvisioning
+from kdive.providers.fault_inject.lifecycle.provisioning import (
+    FaultInjectProvisioning,
+    fault_inject_system_handle,
+)
 from kdive.providers.fault_inject.profile_policy import FaultInjectProfilePolicy
 from kdive.providers.fault_inject.retrieve import FaultInjectRetrieve
 from kdive.providers.infra.reaping import InfraReaper
 from kdive.store.assembly import UNCONFIGURED_OBJECT_STORE
 from kdive.store.objectstore import ObjectStore
-
-_POOL = "fault-inject"
-# Synthetic provider cost reuses seeded `local`; unseeded classes fail closed in accounting.
-_COST_CLASS = "local"
 
 
 def _component_sources() -> ComponentSourceCapabilities:
@@ -60,25 +71,6 @@ def _component_sources() -> ComponentSourceCapabilities:
     )
 
 
-def discovery_registration() -> ProviderDiscoveryRegistration:
-    # Bind-only (creates=False): fault-inject has no host to enumerate, so its row exists only
-    # when declared in systems.toml. reconcile_resources is the sole creator (ADR-0112 #393);
-    # the config overlay supplies the vcpus/memory_mb #385 needed. Letting discovery also insert
-    # would produce a second, sizing-less row that collides on the (kind, name) identity.
-    return ProviderDiscoveryRegistration(
-        target_factory=_discovery_target,
-        kind=ResourceKind.FAULT_INJECT,
-        pool_name=_POOL,
-        cost_class=_COST_CLASS,
-        creates=False,
-    )
-
-
-def _discovery_target() -> DiscoveryRegistrationTarget:
-    discovery = FaultInjectDiscovery.from_env()
-    return DiscoveryRegistrationTarget(discovery=discovery, resource_id=discovery.host_uri)
-
-
 def build_reaper(inventory: FaultInjectInventory) -> InfraReaper:
     return FaultInjectReaper(inventory)
 
@@ -88,43 +80,84 @@ def build_runtime(
     store: ObjectStore = UNCONFIGURED_OBJECT_STORE,
     inventory: FaultInjectInventory | None = None,
     engine: FaultEngine | None = None,
+    hotplug_behaviour: HotplugBehaviour | None = None,
 ) -> ProviderRuntime:
-    """Build fault-inject mock provider ports (ADR-0072 happy path; ADR-0074 faults)."""
+    """Build fault-inject mock provider ports (ADR-0072 happy path; ADR-0074 faults).
+
+    The runtime also binds per resource row: ``for_resource(name, capabilities)`` re-assembles the
+    fault wrappers and hot-plug behaviour from that row's capabilities over the same stateful
+    ports (ADR-0074 amendment, #3716).
+    """
     inventory = inventory if inventory is not None else FaultInjectInventory()
     provisioner = FaultInjectProvisioning(inventory)
     install = FaultInjectInstall()
     retrieve = FaultInjectRetrieve(store_factory=lambda: store)
     introspect = FaultInjectIntrospect()
-    faulted_install = FaultedInstall(install, engine) if engine is not None else install
     external_boot = FaultInjectExternalBoot()
-    return ProviderRuntime(
-        profile_policy=FaultInjectProfilePolicy(),
-        provisioner=FaultedProvisioning(provisioner, engine) if engine is not None else provisioner,
-        installer=faulted_install,
-        booter=faulted_install,
-        connector=FaultInjectConnect(),
-        controller=FaultInjectControl(),
-        retriever=retrieve,
-        crash_postmortem=retrieve,
-        vmcore_introspector=introspect,
-        live_introspector=introspect,
-        support=ProviderSupport(
-            supports_build=True,
-            supports_boot=True,
-            component_sources=_component_sources(),
-            capture_methods=frozenset(
-                {CaptureMethod.CONSOLE, CaptureMethod.HOST_DUMP, CaptureMethod.GDBSTUB}
+    hotplug = FaultInjectHotplug(inventory, hotplug_behaviour)
+    debug = DebugCapabilities(attach_seam=fault_inject_attach_seam, engine=FaultInjectDebugEngine())
+
+    def assemble(engine: FaultEngine | None, behaviour: HotplugBehaviour | None) -> ProviderRuntime:
+        faulted_install = FaultedInstall(install, engine) if engine is not None else install
+        port = hotplug.with_behaviour(behaviour)
+        return ProviderRuntime(
+            system_handle=fault_inject_system_handle,
+            profile_policy=FaultInjectProfilePolicy(),
+            provisioner=(
+                FaultedProvisioning(provisioner, engine) if engine is not None else provisioner
             ),
-            # ADR-0208: fault-inject reports its synthetic capability: both connector transports
-            # and both introspection modes FaultInjectIntrospect realizes.
-            debug_transports=frozenset({"gdbstub", "drgn-live"}),
-            introspection=frozenset({"offline-vmcore", "live"}),
+            installer=faulted_install,
+            booter=faulted_install,
+            connector=FaultInjectConnect(),
+            controller=FaultInjectControl(hotplug),
+            retriever=retrieve,
+            crash_postmortem=retrieve,
+            vmcore_introspector=introspect,
+            live_introspector=introspect,
+            support=_support(),
+            debug=debug,
+            external_boot=external_boot,
+            external_boot_preparation=external_boot,
+            external_boot_recovery_objects=external_boot,
+            device_hotplug=(
+                FaultedHotplug(port, engine, inventory) if engine is not None else port
+            ),
+            binding=ResourceBindingCapabilities(
+                rebind_for_resource=lambda _name: assemble(engine, behaviour),
+                rebind_with_capabilities=_from_capabilities,
+            ),
+        )
+
+    def _from_capabilities(_name: str, capabilities: Mapping[str, object]) -> ProviderRuntime:
+        # The build-time engine and behaviour are defaults a row without the keys inherits.
+        validate_capabilities(capabilities)
+        return assemble(
+            _engine_from(capabilities) or engine,
+            HotplugBehaviour.from_capabilities(capabilities) or hotplug_behaviour,
+        )
+
+    return assemble(engine, hotplug_behaviour)
+
+
+def _engine_from(capabilities: Mapping[str, object]) -> FaultEngine | None:
+    """Return the row's engine, or ``None`` when no fault or latency is configured (ADR-0074)."""
+    if not capabilities.get(FAULT_RATE_KEY) and not capabilities.get(MAX_LATENCY_S_KEY):
+        return None
+    return FaultEngine.from_capabilities(capabilities)
+
+
+def _support() -> ProviderSupport:
+    return ProviderSupport(
+        supports_build=True,
+        supports_boot=True,
+        component_sources=_component_sources(),
+        capture_methods=frozenset(
+            {CaptureMethod.CONSOLE, CaptureMethod.HOST_DUMP, CaptureMethod.GDBSTUB}
         ),
-        debug=DebugCapabilities(
-            attach_seam=fault_inject_attach_seam,
-            engine=FaultInjectDebugEngine(),
-        ),
-        external_boot=external_boot,
-        external_boot_preparation=external_boot,
-        external_boot_recovery_objects=external_boot,
+        # ADR-0208: fault-inject reports its synthetic capability: both connector transports
+        # and both introspection modes FaultInjectIntrospect realizes.
+        debug_transports=frozenset({"gdbstub", "drgn-live"}),
+        introspection=frozenset({"offline-vmcore", "live"}),
+        hotplug_devices=ADVERTISED_KINDS,
+        forced_unplug_devices=ADVERTISED_KINDS,
     )

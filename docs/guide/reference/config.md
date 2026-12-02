@@ -256,7 +256,6 @@
 
 | Variable | Processes | Default | Required | Value |
 |----------|-----------|---------|----------|-------|
-| `KDIVE_DOCKER_DEATH_API` | server | `http://worker-death-api:2375` | no | Legacy Docker registration-marker endpoint; validated but not contacted. Recovery uses witness termination rows. |
 | `KDIVE_KUBERNETES_CREDENTIAL_BROKER_CA` | lifecycle-witness | — | conditional | Certificate-authority file reference trusted by the broker and init client. |
 | `KDIVE_KUBERNETES_CREDENTIAL_BROKER_HOST` | lifecycle-witness | — | conditional | Private lifecycle-witness bind host for the Kubernetes worker credential broker. |
 | `KDIVE_KUBERNETES_CREDENTIAL_BROKER_PORT` | lifecycle-witness | — | conditional | Private TLS port for the Kubernetes worker credential broker. |
@@ -325,6 +324,8 @@ Non-registry `KDIVE_*` variables read outside the process config registry — by
 | `KDIVE_OIDC_IMAGE` | — | docker-compose oidc override: set to the published GHCR mirror digest to PULL it (ADR-0358); unset → compose builds deploy/mock-oidc locally as kdive-mock-oidc:dev. |
 | `KDIVE_PPC64LE_BUNDLE` | — | Directory holding kernel.tar.gz (the ADR-0343 combined tar: ELF boot/vmlinuz + lib/modules/<ver>/) and initrd.img for the #1146 uploaded-bundle boot proof live_stack test (epic #1139); unset → that test skips. |
 | `KDIVE_PPC64LE_VMCORE` | — | Path to the retained real #1148 ppc64le vmcore for the live_vm drgn-open proof (#1150, ADR-0348, epic #1139); unset → that test skips (a set-but-missing/mismatched path fails). |
+| `KDIVE_PROOF_OBSERVER_HOST_PUBKEY` | — | Trusted Ed25519 host public key file from the inspected live-script proof guest. The named test requires this pin before connecting to the owned System. |
+| `KDIVE_PROOF_OBSERVER_IDENTITY` | — | Owner-only private key file for the live-script proof fixture's fixed observation account. The named test requires this path on the worker host. |
 | `KDIVE_PROVISION_EVIDENCE_TARGET` | — | Workflow-temporary mode-0600 path where the hosted ppc64le proof writes its exact provision job/System pair for bounded post-proof queue diagnostics; unset disables publication. |
 | `KDIVE_REMOTE_BASE_IMAGE_VOLUME` | — | Name of the prebuilt remote-libvirt base-image storage volume for the remote live_stack test; unset → that test skips. |
 | `KDIVE_REQUIRE_DOCKER` | `0` | Set to 1 to fail (not skip) the disposable-Postgres/SeaweedFS fixtures when Docker is absent. |
@@ -337,6 +338,7 @@ Non-registry `KDIVE_*` variables read outside the process config registry — by
 | `KDIVE_SSH_PARITY_URI` | — | libvirt qemu+tls connection URI for the SSH-parity injection live test (#966). |
 | `KDIVE_STACK_BASE_URL` | — | Base URL of a running kdive server for the live_stack HTTP tier; unset → that tier skips. |
 | `KDIVE_STACK_SKEW_POLICY` | — | How hard the live_stack version-skew preflight bites (ADR-0482): 'off' (do not probe), 'warn' (never skip), 'strict' (skip on anything but a fresh stack); unset → the default table, where only stale_restart skips. |
+| `KDIVE_TEARDOWN_REPLAY_FIXTURE` | — | Directory shared with the disposable Compose worker for the ordinary teardown replay proof. Setting it opts in to the live_stack test; leave it unset to skip. |
 | `KDIVE_TEST_BUILD_CONFIG` | — | Path or file:// URL to a kernel .config (kdump + debuginfo) for the live_vm real-make build-id test; unset → that test skips. |
 | `KDIVE_TEST_PG_URL` | — | Postgres server URL (with credentials) the db-test fixtures reuse instead of starting a per-run container (ADR-0401); unset → one shared testcontainer is started per run. Each worker creates its own kdive_test_<worker>_<token> database on it. |
 | `KDIVE_TEST_S3_ACCESS_KEY` | `kdive` | Access key for the KDIVE_TEST_S3_URL override SeaweedFS/S3 (ADR-0401); defaults to the just compose-up SeaweedFS account. |

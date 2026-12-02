@@ -26,6 +26,7 @@ from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.external_boot_activation import UtcDateTime
 from kdive.domain.platform.arch_traits import rendered_machine_alias
 from kdive.profiles.provisioning import require_concrete_sizing
+from kdive.providers.ports.module_operation import RemoteDeviceIdentityPort
 from kdive.providers.remote_libvirt.guest.bootstrap_key import RemoteBootstrapKeyInjector
 from kdive.providers.remote_libvirt.lifecycle.external_boot import (
     parse_domain_xml,
@@ -38,14 +39,6 @@ from kdive.providers.remote_libvirt.lifecycle.port_allocation import (
     used_ssh_ports,
 )
 from kdive.providers.remote_libvirt.lifecycle.readiness import wait_for_agent
-from kdive.providers.remote_libvirt.lifecycle.rootfs.remote_module_attachments import (
-    HostStatDeviceIdentity,
-    RemoteDeviceIdentityPort,
-    prove_no_foreign_storage_references,
-)
-from kdive.providers.remote_libvirt.lifecycle.rootfs.remote_module_preparation import (
-    RemoteModulePreparationExecutor,
-)
 from kdive.providers.remote_libvirt.lifecycle.storage import ensure_named_overlay
 from kdive.providers.remote_libvirt.lifecycle.xml import (
     QEMU_NS,
@@ -54,6 +47,14 @@ from kdive.providers.remote_libvirt.lifecycle.xml import (
     render_domain_xml,
     supplied_base_volume_name,
     volume_backing_path,
+)
+from kdive.providers.remote_libvirt.module_preparation.remote_module_preparation import (
+    RemoteModulePreparationExecutor,
+)
+from kdive.providers.shared.directory_listing import list_directory_descriptor
+from kdive.providers.shared.libvirt_attachments import (
+    HostStatDeviceIdentity,
+    prove_no_foreign_storage_references,
 )
 from kdive.providers.shared.libvirt_xml import (
     backing_store_projection,
@@ -69,6 +70,7 @@ from kdive.providers.system_authority import (
     AuthoritySystemProvisionFacts,
     AuthoritySystemProvisionSnapshot,
 )
+from kdive.providers.system_authority.protocol import SSH_FORWARD_PORT_MIN
 
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,254}\Z")
@@ -163,6 +165,8 @@ class RemoteAuthoritySystemManifestEntry:
         ):
             if type(low) is not int or type(high) is not int or not 1 <= low <= high <= 65535:
                 raise ValueError(f"authority {label} port range is invalid")
+        if self.ssh_port_min < SSH_FORWARD_PORT_MIN:
+            raise ValueError(f"authority ssh port range starts below {SSH_FORWARD_PORT_MIN}")
         if self.gdb_port_min == self.gdb_port_max:
             raise ValueError("authority gdb range must reserve one probe port and one guest port")
         if (
@@ -627,7 +631,7 @@ class _PrivateState:
         return descriptor
 
     def _scan(self, descriptor: int) -> None:
-        names = os.listdir(descriptor)
+        names = list_directory_descriptor(descriptor)
         if len(names) > _MAX_STATE_ENTRIES:
             raise ValueError("remote authority System state exceeds 4096 entries")
         for name in names:
@@ -1250,6 +1254,7 @@ class RemoteAuthoritySystemProvider:
             bootstrap_ready=bootstrap_ready,
             quarantine_retained=not complete,
             completed_at=intent.completed_at if complete else None,
+            ssh_forward_port=intent.ssh_port if complete else None,
         )
 
     def _manifest_entry_for_intent(

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Literal, NamedTuple, Protocol
 from uuid import UUID
 
@@ -153,12 +154,12 @@ class Provisioner(Protocol):
         ``overlay_customizers`` (ADR-0289, #963), ``bootstrap_pubkey`` (ADR-0291, #966) and
         ``job_id`` (ADR-0522, #1740) are forwarded the same as :meth:`provision`.
 
+        Provision can fail after the prior domain has been removed; replacement is not atomic.
+
         Raises:
-            CategorizedError: ``CONFIGURATION_ERROR`` for invalid provider-specific profile
-                data, ``PROVISIONING_FAILURE`` for replacement-domain creation failures,
-                ``INFRASTRUCTURE_FAILURE`` for teardown/control-plane faults, or
-                ``TRANSPORT_FAILURE`` when a remote provider's control channel cannot
-                connect.
+            CategorizedError: as :meth:`teardown` and :meth:`provision`, including
+                ``MISSING_DEPENDENCY`` for unavailable provider tools or materialization seams
+                and ``CONFIGURATION_ERROR`` for invalid provider-specific profile data.
         """
         ...
 
@@ -223,9 +224,9 @@ class Connector(Protocol):
     ) -> TransportHandle:
         """Open a debug transport and return an opaque handle.
 
-        ``ssh_forward_port`` is the loopback SSH port an authority-owned System reported
-        (ADR-0811) for a drgn-live attach whose domain this process cannot read. A provider that
-        resolves the endpoint itself ignores it.
+        ``ssh_forward_port`` is the loopback SSH port an authority-owned local System reported
+        (ADR-0811) for a drgn-live attach whose domain this process cannot read. Only that attach
+        passes it; a provider that resolves the endpoint itself ignores it.
 
         Raises:
             CategorizedError: ``CONFIGURATION_ERROR`` for an unknown transport kind,
@@ -245,11 +246,17 @@ class Connector(Protocol):
         """
         ...
 
-    def recorded_ssh_endpoint(self, system: SystemHandle) -> tuple[str, int] | None:
+    def recorded_ssh_endpoint(
+        self, system: SystemHandle, *, ssh_forward_port: int | None = None
+    ) -> tuple[str, int] | None:
         """Return the recorded SSH ``(host, port)`` for ``system``, or ``None`` (ADR-0271).
 
         ``None`` means the System was not provisioned with an SSH forward, so no agent SSH is
         available. Providers without a local SSH endpoint to disclose return ``None``.
+
+        ``ssh_forward_port`` is the SSH port an authority-owned System reported, for a domain this
+        process cannot read: a loopback forward on local-libvirt (ADR-0811), a port on the
+        instance's ``ssh_addr`` on remote-libvirt (ADR-0815). It replaces the provider's own read.
 
         An implementation **may** distinguish a different configuration fault instead of
         collapsing it here — a System with no domain on the provider's connection, say — by
@@ -360,5 +367,144 @@ class Snapshotter(Protocol):
 
         Raises:
             CategorizedError: ``INFRASTRUCTURE_FAILURE`` for a provider delete fault.
+        """
+        ...
+
+
+class HotplugDeviceKind(StrEnum):
+    """The device kinds a provider can hot-plug (ADR-0823)."""
+
+    NIC = "nic"
+    DISK = "disk"
+
+
+@dataclass(frozen=True, slots=True)
+class DeviceSpec:
+    """One device to plug, as the ledger row describes it (ADR-0823)."""
+
+    kind: HotplugDeviceKind
+    # kdive's ledger id; the provider embeds it in the device's name.
+    device_id: str
+    # nic only: provider network or virtual switch; ``None`` selects the provider default.
+    network: str | None
+    # disk only: size of the new empty scratch disk in gigabytes.
+    size_gb: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class PlugOutcome:
+    """What ``plug`` reports back for the ledger row (ADR-0823)."""
+
+    # Opaque; the only thing ``unplug`` and ``is_attached`` take to find the device.
+    provider_handle: str
+    # Guest-visible identity: ``{"mac": ...}`` for a nic, ``{"serial": ...}`` for a disk.
+    identity: Mapping[str, str]
+    # ``False``: the provider accepted the request and is still working.
+    settled: bool
+
+
+class DeviceHotplugger(Protocol):
+    """Device hot-plug port keyed on provider domain name (ADR-0823).
+
+    A provider that advertises ``ProviderSupport.hotplug_devices`` wires a ``DeviceHotplugger``
+    into ``ProviderRuntime.device_hotplug``. Every method refuses a kind outside the advertised
+    set with ``CONFIGURATION_ERROR``. Started mutations run to completion under the worker's
+    System lock; the remaining window bounds observation rather than cancelling their threads
+    (ADR-0831). ``unplug`` never forces the guest: it issues the graceful request only;
+    ``force_unplug`` (ADR-0828) is the separate admin-gated op for a provider that can force.
+    """
+
+    def plug(self, domain_name: str, spec: DeviceSpec) -> PlugOutcome:
+        """Attach a new device; idempotent on ``spec.device_id``.
+
+        Plugging an already-attached ``device_id`` returns its outcome.
+
+        Raises:
+            CategorizedError: ``CONFIGURATION_ERROR`` for a kind outside the advertised set or
+                an unknown network (``data.reason: unknown_network``), ``CONTROL_FAILURE`` when
+                the provider refuses, ``INFRASTRUCTURE_FAILURE`` for a provider fault, an absent
+                domain, or a stopped one (``data.reason: domain_not_running``).
+        """
+        ...
+
+    def unplug(
+        self,
+        domain_name: str,
+        device_id: str,
+        provider_handle: str | None,
+        *,
+        kind: HotplugDeviceKind,
+    ) -> bool:
+        """Request graceful removal of a device of ``kind``; idempotent.
+
+        ``kind`` is the ledger row's kind: an absent device leaves no XML to read it from, and only
+        a ``disk`` has a backing volume to free.
+
+        Returns ``True`` when the device is gone (an absent ``disk`` counts, after freeing any
+        backing volume it still holds) and ``False`` when the provider accepted the request and
+        has not finished; the caller then polls ``is_attached``. ``provider_handle`` is ``None``
+        only when a worker died between the provider call and the ledger commit; the provider
+        then finds the device by ``device_id``.
+
+        Raises:
+            CategorizedError: ``CONTROL_FAILURE`` with ``data.reason: unplug_refused`` when the
+                guest or provider refuses, or ``handle_unknown`` when the device cannot be
+                found without a handle; ``INFRASTRUCTURE_FAILURE`` for a provider fault, an
+                absent domain, or a stopped domain that still holds the device
+                (``data.reason: domain_not_running``). An absent device on a stopped domain
+                is not an error: it returns ``True`` after freeing any backing volume.
+        """
+        ...
+
+    def force_unplug(
+        self,
+        domain_name: str,
+        device_id: str,
+        provider_handle: str | None,
+        *,
+        kind: HotplugDeviceKind,
+    ) -> bool:
+        """Remove a device of ``kind`` without waiting for the guest to release it (ADR-0828).
+
+        Idempotent. ``kind`` is the ledger row's kind, as for ``unplug``. Semantics are
+        ``unplug``'s except that the guest's cooperation is not awaited. ``True``
+        means the device is gone (an absent device counts);
+        ``False`` means the provider accepted the request and the caller polls ``is_attached``.
+        Called only for kinds in ``ProviderSupport.forced_unplug_devices``.
+
+        Raises:
+            CategorizedError: ``CONFIGURATION_ERROR`` with
+                ``data.reason: forced_unplug_unsupported`` when the provider cannot force the
+                device's kind; ``CONTROL_FAILURE`` with ``data.reason: unplug_refused`` and
+                ``data.forced: true`` when the provider refuses; otherwise as ``unplug``.
+        """
+        ...
+
+    def is_attached(
+        self,
+        domain_name: str,
+        device_id: str,
+        provider_handle: str | None,
+        *,
+        kind: HotplugDeviceKind,
+    ) -> bool:
+        """Whether the device is present and settled; polled while a plug or un-plug settles.
+
+        The first absent look at a ``disk`` frees its backing volume, so the worker drains
+        that callback as a mutation. A ``nic`` observation is read-only and has no storage
+        to free; its waiter is bounded by the remaining observation window.
+
+        Raises:
+            CategorizedError: ``INFRASTRUCTURE_FAILURE`` for a provider fault.
+        """
+        ...
+
+    def release_all(self, domain_name: str) -> None:
+        """Remove every kdive-plugged device and backing volume of a domain, best effort.
+
+        Idempotent. Called at teardown and reprovision, like ``Snapshotter.delete_all``.
+
+        Raises:
+            CategorizedError: ``INFRASTRUCTURE_FAILURE`` for a provider fault.
         """
         ...

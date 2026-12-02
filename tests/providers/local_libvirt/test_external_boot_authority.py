@@ -24,67 +24,7 @@ import pytest
 from pydantic import ValidationError
 
 from kdive.domain.errors import CategorizedError, ErrorCategory
-from kdive.providers.external_boot_authority.journal import FileAuthorityJournal
-from kdive.providers.external_boot_authority.protocol import (
-    AuthorityCommitContextV1,
-    AuthorityConflictResolutionRequestV1,
-    AuthorityInstallRefusalV1,
-    AuthorityMutationRequestV1,
-    AuthorityOperation,
-    AuthorityPreparationMutationRequestV1,
-    AuthorityRecoveryObservationContextV1,
-    AuthorityTakeoverRequestV1,
-    AuthorityTeardownMutationRequestV1,
-    JournalPhase,
-    JournalRecordV1,
-    RecoveryObjectBindingV1,
-    operation_is_permitted,
-    record_digest,
-)
-from kdive.providers.external_boot_authority.service import (
-    AuthenticatedPeer,
-    AuthorityMutationAdapter,
-    AuthorityServiceError,
-    ExternalBootAuthorityService,
-    ProofBarrierAbort,
-)
-from kdive.providers.external_boot_authority.teardown import (
-    AuthoritySystemTeardownFacts,
-    AuthorityTeardownReservationV1,
-)
-from kdive.providers.local_libvirt import external_boot_authority as adapter_module
-from kdive.providers.local_libvirt.external_boot_authority import (
-    LocalExternalBootAuthorityAdapter,
-)
-from kdive.providers.local_libvirt.lifecycle.boot.external_boot import (
-    CleanupQuarantineReceiptV1,
-    CleanupTombstoneV1,
-    FinalizeCleanupProof,
-    GuestRecoveryWriter,
-    LocalExternalBootIO,
-    LocalExternalBootMaterializer,
-    LocalLibvirtExternalBoot,
-    LocalObservedState,
-    LocalPartialAbortReceiptV1,
-    LocalRecoveryMetadataV1,
-    LocalSystemTeardownAnchorV1,
-    LocalSystemTeardownIntentV1,
-    RealLocalExternalBootIO,
-    RecoveryIntentAbsentError,
-    RecoveryMetadataStore,
-    RecoveryPhase,
-)
-from kdive.providers.local_libvirt.lifecycle.boot.guest_free_space import GuestFreeSpaceRefusal
-from kdive.providers.local_libvirt.lifecycle.boot.session import (
-    LocalExternalBootSessionFactory,
-    LocalExternalBootTimingConfigurationError,
-)
-from kdive.providers.local_libvirt.lifecycle.boot.session_mechanisms import (
-    LocalArtifactRoot,
-    LocalOperationLane,
-    LocalOperationLeaseScope,
-)
-from kdive.providers.ports.external_boot import (
+from kdive.domain.external_boot_values import (
     AbsentComponentState,
     ComponentState,
     ExternalBootActivationBinding,
@@ -97,11 +37,80 @@ from kdive.providers.ports.external_boot import (
     RecoveryPoint,
     RunningKernelObservation,
 )
+from kdive.providers.external_boot_authority.journal import FileAuthorityJournal
+from kdive.providers.external_boot_authority.protocol import (
+    AuthenticatedPeer,
+    AuthorityCommitContextV1,
+    AuthorityConflictResolutionRequestV1,
+    AuthorityInstallRefusalV1,
+    AuthorityMutationRequestV1,
+    AuthorityOperation,
+    AuthorityPreparationMutationRequestV1,
+    AuthorityRecoveryObservationContextV1,
+    AuthorityServiceError,
+    AuthorityTakeoverRequestV1,
+    AuthorityTeardownMutationRequestV1,
+    JournalPhase,
+    JournalRecordV1,
+    RecoveryObjectBindingV1,
+    operation_is_permitted,
+    record_digest,
+)
+from kdive.providers.external_boot_authority.service import (
+    AuthorityMutationAdapter,
+    ExternalBootAuthorityService,
+    ProofBarrierAbort,
+)
+from kdive.providers.external_boot_authority.service_teardown import InterruptedPreparationCommit
+from kdive.providers.external_boot_authority.stranded import (
+    StrandedAuthorityFacts,
+    StrandedTarget,
+)
+from kdive.providers.external_boot_authority.teardown import (
+    AuthoritySystemTeardownFacts,
+    AuthorityTeardownReservationV1,
+)
+from kdive.providers.local_libvirt import external_boot_authority as adapter_module
+from kdive.providers.local_libvirt.external_boot_authority import (
+    LocalExternalBootAuthorityAdapter,
+)
+from kdive.providers.local_libvirt.lifecycle.boot.external_boot import (
+    GuestRecoveryWriter,
+    LocalExternalBootIO,
+    LocalExternalBootMaterializer,
+    LocalLibvirtExternalBoot,
+    LocalObservedState,
+    RealLocalExternalBootIO,
+)
+from kdive.providers.local_libvirt.lifecycle.boot.guest_free_space import GuestFreeSpaceRefusal
+from kdive.providers.local_libvirt.lifecycle.boot.recovery_store import (
+    CleanupQuarantineReceiptV1,
+    CleanupTombstoneV1,
+    FinalizeCleanupProof,
+    LocalPartialAbortReceiptV1,
+    LocalRecoveryMetadataV1,
+    LocalSystemTeardownAnchorV1,
+    LocalSystemTeardownIntentV1,
+    RecoveryIntentAbsentError,
+    RecoveryMetadataStore,
+    RecoveryPhase,
+    recovery_point_digest,
+)
+from kdive.providers.local_libvirt.lifecycle.boot.session import (
+    LocalExternalBootOperationLease,
+    LocalExternalBootSessionFactory,
+    LocalExternalBootTimingConfigurationError,
+)
+from kdive.providers.local_libvirt.lifecycle.boot.session_mechanisms import (
+    LocalArtifactRoot,
+    LocalOperationLane,
+    LocalOperationLeaseScope,
+)
 
 # The authority service's own repository double. Reused rather than reimplemented here:
 # a second implementation of `AuthorityRepository` in this package could drift from the
 # contract the service is actually tested against, which is the thing these tests rely on.
-from kdive.providers.shared.runtime_paths import overlay_path
+from kdive.providers.shared.runtime_paths import domain_name_for, overlay_path
 from tests.providers.external_boot_authority.service_support import _Repository
 from tests.providers.local_libvirt.lifecycle.boot.session_support import Conn, Domain, Guest
 from tests.providers.local_libvirt.lifecycle.boot.session_support import _xml as _session_xml
@@ -274,7 +283,7 @@ class _FakeIO:
             tombstone=CleanupTombstoneV1(
                 binding=recovery.binding,
                 recovery_point=recovery,
-                point_digest=LocalLibvirtExternalBoot.point_digest(recovery),
+                point_digest=recovery_point_digest(recovery),
             ),
             proof=proof,
         )
@@ -322,7 +331,7 @@ class _FakeIO:
         return CleanupTombstoneV1(
             binding=binding,
             recovery_point=point,
-            point_digest=LocalLibvirtExternalBoot.point_digest(point),
+            point_digest=recovery_point_digest(point),
         )
 
     def observe_state(self, metadata: LocalRecoveryMetadataV1) -> LocalObservedState:
@@ -470,8 +479,10 @@ class _FakeIO:
         binding: ExternalBootActivationBinding,
         plan_identity: str,
         authority: OpaqueProviderRef,
+        *,
+        materialization_receipt: str | None = None,
     ) -> Literal["removed", "absent", "not-partial"]:
-        del binding, plan_identity, authority
+        del binding, plan_identity, authority, materialization_receipt
         self.actions.append("abort-system-teardown-preparation")
         if self.partial_abort_result in {"removed", "absent"}:
             self.recovery_absent = True
@@ -562,6 +573,25 @@ async def test_system_teardown_recovers_and_cleans_owned_point_before_host_mutat
     assert result.complete
     assert io.actions.index("begin-system-teardown") < io.actions.index("finalize")
     assert io.actions.index("finalize") < io.actions.index("teardown-system")
+    adapter.close()
+
+
+@pytest.mark.anyio
+async def test_interrupted_prepare_refuses_published_point_before_host_cleanup() -> None:
+    io = _FakeIO(_metadata("recovered"))
+    adapter = _adapter(io)
+    context = InterruptedPreparationCommit(
+        **_context(AuthorityOperation.TEARDOWN).model_dump(by_alias=True),
+        materialization_receipt="sha256:" + "3" * 64,
+    )
+    with pytest.raises(AuthorityServiceError) as refused:
+        await adapter.execute_system_teardown(
+            _system_teardown_request(), context, _TEARDOWN_RESERVATION
+        )
+    assert refused.value.category == "provider_conflict"
+    assert "system-teardown-recovery-point" in io.actions
+    assert "discard-system-teardown-recovery" not in io.actions
+    assert "teardown-system" not in io.actions
     adapter.close()
 
 
@@ -1140,6 +1170,22 @@ def _preparation_request() -> AuthorityPreparationMutationRequestV1:
     )
 
 
+async def test_missing_preparation_receipt_is_observed_as_absent() -> None:
+    request = _preparation_request()
+    receipt = ExternalBootPreparationObservation(
+        state="absent",
+        binding=_BINDING,
+        plan_identity=request.plan_identity,
+        authority=OpaqueProviderRef(ref=f"authority/{AUTHORITY_ID}/7/{ATTEMPT_ID}"),
+        operation_identity=request.operation_identity,
+    )
+    ports = _PreparationPorts(receipt)
+    adapter = LocalExternalBootAuthorityAdapter(cast(LocalLibvirtExternalBoot, ports))
+    observed = await adapter.observe(request)
+    assert (observed.category, observed.composite_state) == ("absent", receipt.identity)
+    assert ports.executions == 0
+
+
 async def test_preparation_commit_returns_journal_bound_durable_receipt() -> None:
     request = _preparation_request()
     receipt = ExternalBootPreparationObservation(
@@ -1162,7 +1208,7 @@ async def test_preparation_commit_returns_journal_bound_durable_receipt() -> Non
     observed = await adapter.commit(request, AuthorityCommitContextV1.for_record(record))
 
     assert ports.executions == 1
-    assert observed.composite_state == receipt.identity
+    assert (observed.category, observed.composite_state) == ("target", receipt.identity)
     assert await adapter.preparation_receipt(request) == receipt
 
 
@@ -2089,7 +2135,7 @@ async def test_a_cleanup_commit_finalizes_the_tombstone_against_the_anchored_rec
     assert proof.attempt_id == str(started.attempt_id)
     assert proof.phase == "mutation-started"
     assert proof.binding == _BINDING
-    assert proof.point_digest == LocalLibvirtExternalBoot.point_digest(_point(io.metadata))
+    assert proof.point_digest == recovery_point_digest(_point(io.metadata))
 
     # The tombstone remains observable until the authority has anchored the terminal receipt;
     # only then may finalization remove the recovery directory.
@@ -2591,3 +2637,104 @@ async def test_non_system_partial_abort_keeps_activation_residue_quarantined(
 
     assert (activation / "kernel").read_bytes() == b"unauthenticated"
     adapter.close()
+
+
+class _StrandedFactory:
+    def __init__(self, *, defined: bool = False, fault: Exception | None = None) -> None:
+        self.defined = defined
+        self.fault = fault
+        self.asked: list[str] = []
+
+    def domain_is_defined(self, domain_name: str) -> bool:
+        self.asked.append(domain_name)
+        if self.fault is not None:
+            raise self.fault
+        return self.defined
+
+
+def _stranded_io(root: Path, factory: _StrandedFactory) -> RealLocalExternalBootIO:
+    return RealLocalExternalBootIO(
+        root,
+        cast(LocalExternalBootMaterializer, object()),
+        cast(GuestRecoveryWriter, object()),
+        lambda _authority: cast(LocalExternalBootOperationLease, object()),
+        cast(LocalExternalBootSessionFactory, factory),
+        1024,
+    )
+
+
+def _stranded_observation(
+    root: Path, factory: _StrandedFactory
+) -> tuple[StrandedAuthorityFacts, StrandedTarget, UUID]:
+    activation_id = uuid4()
+    target = StrandedTarget(uuid4(), uuid4(), "kdive-stranded", (), None, None)
+    adapter = LocalExternalBootAuthorityAdapter(
+        LocalLibvirtExternalBoot(_stranded_io(root, factory))
+    )
+    try:
+        facts = asyncio.run(adapter.observe_stranded_absence(activation_id, target))
+    finally:
+        adapter.close()
+    return facts, target, activation_id
+
+
+def _private_root(tmp_path: Path) -> Path:
+    root = tmp_path / "recovery"
+    root.mkdir(mode=0o700)
+    return root
+
+
+def test_stranded_observation_of_nothing_is_absent(tmp_path: Path) -> None:
+    facts, _target, _activation = _stranded_observation(_private_root(tmp_path), _StrandedFactory())
+
+    assert (facts.domain_absent, facts.store_absent) == (True, True)
+
+
+def test_stranded_observation_reports_a_defined_domain(tmp_path: Path) -> None:
+    facts, _target, _activation = _stranded_observation(
+        _private_root(tmp_path), _StrandedFactory(defined=True)
+    )
+
+    assert facts.domain_absent is False
+
+
+def test_stranded_observation_reports_a_held_activation_directory(tmp_path: Path) -> None:
+    root = _private_root(tmp_path)
+    activation_id = uuid4()
+    target = StrandedTarget(uuid4(), uuid4(), "kdive-stranded", (), None, None)
+    (root / str(target.system_id) / str(target.run_id) / str(activation_id)).mkdir(
+        mode=0o700, parents=True
+    )
+    (root / str(target.system_id)).chmod(0o700)
+    (root / str(target.system_id) / str(target.run_id)).chmod(0o700)
+    adapter = LocalExternalBootAuthorityAdapter(
+        LocalLibvirtExternalBoot(_stranded_io(root, _StrandedFactory()))
+    )
+    try:
+        facts = asyncio.run(adapter.observe_stranded_absence(activation_id, target))
+    finally:
+        adapter.close()
+
+    assert facts.store_absent is False
+    assert facts.recovery_ref
+
+
+def test_a_libvirt_fault_never_reads_as_absent(tmp_path: Path) -> None:
+    with pytest.raises(RuntimeError, match="daemon unreachable"):
+        _stranded_observation(
+            _private_root(tmp_path), _StrandedFactory(fault=RuntimeError("daemon unreachable"))
+        )
+
+
+def test_a_rewritten_domain_name_cannot_hide_the_derived_domain(tmp_path: Path) -> None:
+    class DerivedNameOnly(_StrandedFactory):
+        def domain_is_defined(self, domain_name: str) -> bool:
+            super().domain_is_defined(domain_name)
+            return domain_name != "kdive-stranded"
+
+    factory = DerivedNameOnly()
+
+    facts, target, _activation = _stranded_observation(_private_root(tmp_path), factory)
+
+    assert facts.domain_absent is False
+    assert domain_name_for(target.system_id) in factory.asked

@@ -13,9 +13,19 @@ verify its userland before provisioning.
 | `/usr/local/sbin/kdive-install-kernel` | `install`, `boot-id`, `boot`, `kdump-status` | [remote install/boot](../../src/kdive/providers/remote_libvirt/lifecycle/install.py) |
 | `/usr/local/sbin/kdive-capture-vmcore` | `inspect`, `upload` | [remote retrieve](../../src/kdive/providers/remote_libvirt/retrieve/) |
 | `/usr/local/sbin/kdive-drgn` | `tasks`, `modules`, `sysinfo`, `run-script` | [remote introspection](../../src/kdive/providers/remote_libvirt/debug/introspect.py) |
+| `/usr/local/sbin/kdive-faultinject` | `read`, `set`, `reset` | none yet; local-libvirt debug images carry it for the #918 fault-injection tools ([ADR-0822](../../docs/adr/0822-guest-exec-allowlist-adds-kdive-faultinject.md)) |
 
 The executable helpers in this directory own argv/stdout details and pass `just lint-shell`.
 When changing a helper protocol, update its provider consumer and tests together.
+
+`kdive-faultinject` reads and writes the `failslab` and `fail_page_alloc` debugfs knobs. Knob and
+parameter names are a closed list, values are bounded integers, and a rejected `set` writes
+nothing. Success prints one JSON object on stdout; failures print `{"error":...}` on stderr with
+exit 2 (usage or bad value), 3 (debugfs not mounted), 4 (knob absent from the kernel) or 5 (a
+parameter file unreadable, unwritable or not an integer). The bounds and defaults are in
+[ADR-0822](../../docs/adr/0822-guest-exec-allowlist-adds-kdive-faultinject.md). It is staged in the
+Debian, Fedora/RHEL and SUSE debug images and by the `guest_base_image` helper list, so an image
+built earlier lacks it until rebuilt.
 
 ## Baked-in units
 
@@ -46,6 +56,19 @@ entry; `boot` selects that entry for one boot and starts a detached reboot. `boo
 the guest boot identity. `kdump-status` reports reserved crash memory and whether the capture
 kernel is loaded. The provider skips that arming check for older helpers returning nonzero
 or unparseable status; absence of the check is not proof that crash capture is ready.
+
+A Run with uploaded DWARF adds `--debuginfo-url`, `--debuginfo-bytes` and
+`--install-timeout-seconds` to the install command. Each attempt starts a guest monotonic
+deadline before fetching the kernel bundle. The DWARF download and its curl retries share
+the remaining install time (1,800 seconds total by default). On expiry the helper returns
+75 and removes its partial file. It checks the deadline again after flushing the file,
+before publishing it. This guest timer cannot cancel an earlier loss of contact with
+the worker or interrupt a suspended VM or blocked filesystem operation.
+The helper installs that object under
+`/usr/lib/debug/lib/modules/<release>/vmlinux` and requires its byte count plus 512 MiB
+free on the destination filesystem. An older helper rejects the added option. Rebuild
+and restage the base image with `force_image_rebuild=true`, then provision a fresh System
+from that image. A Run without uploaded DWARF still uses the kernel-only command.
 
 Install exit `75` identifies a fetch failure the worker may retry with a fresh signed URL;
 missing executables, invalid input, and other failures map to `install_failure`. Older helpers

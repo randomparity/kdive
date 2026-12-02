@@ -23,10 +23,12 @@ from pydantic import (
     model_validator,
 )
 
+from kdive.domain.capacity.state import SystemDeviceState
 from kdive.domain.capture import CaptureMethod
 from kdive.domain.catalog.images import ImageVisibility
 from kdive.domain.cmdline import cmdline_extra_error
 from kdive.domain.external_boot_timing import LocalExternalBootTimingV1
+from kdive.domain.external_boot_values import ExternalBootPlan, RootSpecV1
 from kdive.domain.operations.jobs import (
     RETIRED_JOB_KINDS,
     Job,
@@ -36,15 +38,15 @@ from kdive.domain.operations.jobs import (
 )
 from kdive.domain.operations.sysrq import SysRqCommand
 from kdive.domain.remote_module_attempt_preparation import ModuleAttemptPreparationRequestV1
-from kdive.jobs.models import ExternalBootAuthorityMarkerV1
+from kdive.jobs.external_boot_models import ExternalBootAuthorityMarkerV1
 from kdive.providers.external_boot_authority.protocol import (
     AuthorityOperation,
     operation_is_permitted,
 )
-from kdive.providers.ports.external_boot import ExternalBootPlan, RootSpecV1
 from kdive.providers.system_authority.protocol import (
     AuthoritySystemMarkerV1,
     AuthoritySystemOperation,
+    SshForwardPort,
 )
 
 EXTERNAL_BOOT_AUTHORITY_MARKER_KEY: Final = "external_boot_authority_v1"
@@ -84,6 +86,14 @@ class RemoteModuleVolumeReapPayload(_PayloadBase):
     """Closed worker-maintenance payload; selects no remote authority or target."""
 
     schema_: Literal["remote-module-volume-reap-v1"] = Field(alias="schema")
+
+
+class ObserveStrandedActivationPayload(_PayloadBase):
+    """One stranded activation to observe (ADR-0816). It carries no authority marker."""
+
+    schema_: Literal["observe-stranded-activation-v1"] = Field(alias="schema")
+    system_id: str
+    activation_id: str
 
 
 class Authorizing(_PayloadBase):
@@ -187,6 +197,43 @@ class RestorePayload(SystemPayload):
     start_paused: bool
 
 
+class PlugDevicePayload(SystemPayload):
+    """A request to hot-plug the ``system_devices`` row ``device_id`` (ADR-0823).
+
+    The row is pre-minted ``plugging`` at admission; its ``kind`` and ``network``/``size_gb`` are
+    read from the ledger, so the payload carries only the anchor.
+    """
+
+    device_id: str
+
+    @field_validator("device_id")
+    @classmethod
+    def _valid_device_id(cls, value: str) -> str:
+        UUID(value)
+        return value
+
+
+class UnplugDevicePayload(PlugDevicePayload):
+    """A request to remove the ``system_devices`` row ``device_id`` (ADR-0823).
+
+    ``from_state`` is the state the row held at admission (``attached``, ``failed`` or ``lost``);
+    a refused un-plug returns the row to it.
+    """
+
+    from_state: SystemDeviceState
+
+    @field_validator("from_state")
+    @classmethod
+    def _valid_from_state(cls, value: SystemDeviceState) -> SystemDeviceState:
+        if value not in {
+            SystemDeviceState.ATTACHED,
+            SystemDeviceState.FAILED,
+            SystemDeviceState.LOST,
+        }:
+            raise ValueError("from_state must be attached, failed or lost")
+        return value
+
+
 class SnapshotDeletePayload(SystemPayload):
     """A request to delete a named checkpoint of a System (ADR-0378, #1254).
 
@@ -206,13 +253,25 @@ class SnapshotDeletePayload(SystemPayload):
 
 
 class AuthorizeSshKeyPayload(SystemPayload):
-    """A request to authorize an agent SSH public key in a System's guest (ADR-0271)."""
+    """A request to authorize an agent SSH public key in a System's guest (ADR-0271).
+
+    ``ssh_forward_port`` is set only for an authority-owned System, local or remote: the worker is
+    refused the authority binding, so the server resolves the port and carries it here (ADR-0811,
+    ADR-0815).
+    """
 
     public_key: str
+    ssh_forward_port: SshForwardPort | None = None
 
 
 class CheckSshReachablePayload(SystemPayload):
-    """A request to probe a ready System's guest sshd reachability (ADR-0298, #972)."""
+    """A request to probe a ready System's guest sshd reachability (ADR-0298, #972).
+
+    ``ssh_forward_port`` is set only for an authority-owned System, local or remote (ADR-0811,
+    ADR-0815).
+    """
+
+    ssh_forward_port: SshForwardPort | None = None
 
 
 class ConsoleRotatePayload(SystemPayload):
@@ -560,6 +619,9 @@ class TeardownPayload(SystemPayload):
     authority_system_v1: AuthoritySystemMarkerV1 | None = None
     remote_module_attempt_v1: ModuleAttemptPreparationRequestV1 | None = None
 
+    # Only automatic stalled-System repair consumes this request allowance (ADR-0843).
+    automatic_teardown_replay_v1: Literal["consumed"] | None = None
+
     @field_validator("remote_module_attempt_v1", mode="before")
     @classmethod
     def _decode_module_attempt(cls, value: object) -> object:
@@ -616,6 +678,9 @@ type _ActivePayloadModel = (
     | type[TeardownPayload]
     | type[RemoteModuleVolumeReapPayload]
     | type[ResolveRecoveryOrphanPayload]
+    | type[ObserveStrandedActivationPayload]
+    | type[PlugDevicePayload]
+    | type[UnplugDevicePayload]
 )
 type ActivePayloadModel = (
     SystemPayload
@@ -639,6 +704,9 @@ type ActivePayloadModel = (
     | TeardownPayload
     | RemoteModuleVolumeReapPayload
     | ResolveRecoveryOrphanPayload
+    | ObserveStrandedActivationPayload
+    | PlugDevicePayload
+    | UnplugDevicePayload
 )
 _ACTIVE_PAYLOAD_MODELS: dict[JobKind, _ActivePayloadModel] = {
     JobKind.PROVISION: SystemPayload,
@@ -663,6 +731,10 @@ _ACTIVE_PAYLOAD_MODELS: dict[JobKind, _ActivePayloadModel] = {
     JobKind.RECLAIM_INVESTIGATION_ROOTFS: ReclaimInvestigationRootfsPayload,
     JobKind.REMOTE_MODULE_VOLUME_REAP: RemoteModuleVolumeReapPayload,
     JobKind.RESOLVE_RECOVERY_ORPHAN: ResolveRecoveryOrphanPayload,
+    JobKind.OBSERVE_STRANDED_ACTIVATION: ObserveStrandedActivationPayload,
+    JobKind.PLUG_DEVICE: PlugDevicePayload,
+    JobKind.UNPLUG_DEVICE: UnplugDevicePayload,
+    JobKind.FORCE_UNPLUG_DEVICE: UnplugDevicePayload,
 }
 _HISTORICAL_RUN_PAYLOAD_MODELS: dict[JobKind, type[RunPayload]] = {
     JobKind.BUILD: BuildPayload,

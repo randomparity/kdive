@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tarfile
 import xml.etree.ElementTree as ET  # noqa: S405 - parses only self-rendered, trusted test XML
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -164,7 +164,7 @@ class _StreamKernel:
     versions: list[str | None] = field(default_factory=list)
 
     @contextmanager
-    def __call__(self, ref: str, version_id: str | None = None) -> Iterator[StreamedArtifact]:
+    def __call__(self, ref: str, version_id: str | None = None) -> Generator[StreamedArtifact]:
         self.refs.append(ref)
         self.versions.append(version_id)
         if self.fail:
@@ -1541,7 +1541,7 @@ def test_install_console_method_omits_initrd(tmp_path: Path) -> None:
         raise AssertionError("initrd fetched when no initrd_ref given")
 
     @contextmanager
-    def _stream_combined(_ref: str, _version_id: str | None = None) -> Iterator[StreamedArtifact]:
+    def _stream_combined(_ref: str, _version_id: str | None = None) -> Generator[StreamedArtifact]:
         yield StreamedArtifact(
             io.BytesIO(_combined_kernel_tar_bytes()), Sensitivity.SENSITIVE, "build"
         )
@@ -1663,7 +1663,7 @@ class _FakeStreamStore:
     @contextmanager
     def get_artifact_stream(
         self, key: str, etag: str | None, *, version_id: str | None = None
-    ) -> Iterator[StreamedArtifact]:
+    ) -> Generator[StreamedArtifact]:
         self.calls.append((key, etag, version_id))
         if self.error is not None:
             raise self.error
@@ -2483,3 +2483,45 @@ def test_persistent_staging_shares_system_and_run_but_not_separate_scratch(
     for path in (staging / str(_SYS), staging / str(_SYS) / str(_RUN)):
         assert stat.S_IMODE(path.stat().st_mode) == (0o777 & ~mask) | 0o070
     assert stat.S_IMODE((scratch / str(_SYS)).stat().st_mode) == 0o777 & ~mask
+
+
+def test_direct_kernel_render_restores_prefixes_after_domain_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kdive.providers.shared.libvirt_xml import (
+        KDIVE_METADATA_NS,
+        QEMU_NS,
+        recorded_gdb_port,
+        recorded_ssh_port,
+    )
+
+    monkeypatch.setattr(ET, "_namespace_map", vars(ET)["_namespace_map"].copy())
+    current = (
+        f'<domain xmlns:kdive="{KDIVE_METADATA_NS}" xmlns:qemu="{QEMU_NS}">'
+        f"<name>kdive-{_SYS}</name><metadata><kdive:system>{_SYS}</kdive:system></metadata>"
+        "<qemu:commandline><qemu:arg value='-gdb'/><qemu:arg value='tcp:127.0.0.1:4444'/>"
+        "<qemu:arg value='-netdev'/>"
+        "<qemu:arg value='user,id=kdivessh,restrict=on,hostfwd=tcp:127.0.0.1:40022-:22'/>"
+        "</qemu:commandline></domain>"
+    )
+    domain = FakeDomain(domain_name=f"kdive-{_SYS}", system_id=str(_SYS))
+    conn = FakeLibvirtConn(lookup={domain.domain_name: domain})
+    installer = _install(conn=conn, staging_root=tmp_path)
+    for replacement in ("foreign", "another"):
+
+        def read_domain(_flags: int, *, replacement: str = replacement) -> str:
+            ET.register_namespace(f"{replacement}_metadata", KDIVE_METADATA_NS)
+            ET.register_namespace(f"{replacement}_qemu", QEMU_NS)
+            return current
+
+        monkeypatch.setattr(domain, "XMLDesc", read_domain)
+        installer.install(_request(initrd_ref=_INITRD_REF))
+        xml = conn.defined_xml[-1]
+        assert "<kdive:system>" in xml and "<qemu:commandline>" in xml
+        root = ET.fromstring(xml)
+        assert root.findtext(f"./metadata/{{{KDIVE_METADATA_NS}}}system") == str(_SYS)
+        assert recorded_gdb_port(xml) == 4444
+        assert recorded_ssh_port(xml) == 40022
+        kernel = root.findtext("os/kernel")
+        assert kernel is not None and Path(kernel).is_file()
+        assert root.findtext("os/cmdline") == _CMDLINE

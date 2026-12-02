@@ -12,11 +12,13 @@ from uuid import UUID
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
+from pydantic import ValidationError
 
 from kdive.db.external_boot_authority_journal import (
     AdvanceStatus,
     AuthorityBinding,
     JournalHead,
+    MaterializationCommit,
     PrestopHolders,
     advance_journal_head,
     external_boot_prestop_system_holders,
@@ -28,27 +30,28 @@ from kdive.db.external_boot_authority_journal import (
     resolve_current_release_phase_authority_binding,
 )
 from kdive.domain.external_boot_activation import ExternalBootReleaseEvidenceV1
+from kdive.domain.external_boot_values import (
+    ExternalBootPlan,
+    OpaqueProviderRef,
+    RecoveryObjectObservation,
+)
 from kdive.domain.remote_module_attempt_preparation import ModuleAttemptPreparationRequestV1
 from kdive.providers.external_boot_authority.journal import record_digest
 from kdive.providers.external_boot_authority.protocol import (
+    AuthenticatedPeer,
     AuthorityAcknowledgementV1,
     AuthorityCleanupEvidenceContextV1,
     AuthorityMutationRequestV1,
     AuthorityOperation,
     AuthorityPreparationMutationRequestV1,
+    AuthorityServiceError,
     AuthorityTakeoverRequestV1,
     AuthorityTeardownMutationRequestV1,
     JournalRecordV1,
 )
-from kdive.providers.external_boot_authority.service import AuthenticatedPeer
 from kdive.providers.external_boot_authority.teardown import (
     AuthorityTeardownReservationV1,
     AuthorityTeardownSnapshot,
-)
-from kdive.providers.ports.external_boot import (
-    ExternalBootPlan,
-    OpaqueProviderRef,
-    RecoveryObjectObservation,
 )
 
 
@@ -74,16 +77,35 @@ class DatabaseAuthorityRepository:
                 authority_id=request.authority_id,
                 generation=request.generation,
             )
-            if binding is None or binding.purpose != "activate":
+            if binding is None or binding.purpose not in {"activate", "teardown"}:
                 return binding
-            row = await conn.execute(
-                "SELECT resolve_allocating_external_boot_preparation_plan(%s,%s,%s)",
-                (str(peer.incarnation_id), request.authority_id, request.generation),
+            return await self._with_preparation(conn, binding)
+
+    @staticmethod
+    async def _with_preparation(
+        conn: AsyncConnection, binding: AuthorityBinding
+    ) -> AuthorityBinding:
+        row = await conn.execute(
+            "SELECT resolve_allocating_external_boot_preparation_plan(%s,%s,%s)",
+            (binding.peer_incarnation_id, binding.authority_id, binding.generation),
+        )
+        result = await row.fetchone()
+        if result is None or result[0] is None:
+            return binding
+        if binding.purpose == "activate":
+            return replace(binding, preparation_plan=ExternalBootPlan.model_validate(result[0]))
+        try:
+            plan = (
+                ExternalBootPlan.model_validate(result[0].get("plan"))
+                if binding.state == "allocating"
+                else None
             )
-            plan = await row.fetchone()
-            if plan is None or plan[0] is None:
-                return binding
-            return replace(binding, preparation_plan=ExternalBootPlan.model_validate(plan[0]))
+            commit = MaterializationCommit.model_validate(result[0].get("commit"))
+        except ValidationError as error:
+            raise AuthorityServiceError(
+                "journal_conflict", reason="suspended_state_mismatch"
+            ) from error
+        return replace(binding, preparation_plan=plan, materialization_commit=commit)
 
     async def resolve_current(
         self,
@@ -206,6 +228,8 @@ class DatabaseAuthorityRepository:
         request: AuthorityTeardownMutationRequestV1,
         acknowledgement_sequence: int,
         acknowledgement_digest: str,
+        *,
+        include_preparation_commit: bool = False,
     ) -> AuthorityTeardownSnapshot | None:
         """Resolve one ACK-fenced teardown binding and its immutable reservation snapshot."""
         async with (
@@ -225,9 +249,13 @@ class DatabaseAuthorityRepository:
                 ),
             )
             row = await cursor.fetchone()
-        if row is None:
-            return None
-        return _teardown_snapshot(row, peer, request)
+            if row is None:
+                return None
+            snapshot = _teardown_snapshot(row, peer, request)
+            if include_preparation_commit and request.provider_kind == "local-libvirt":
+                binding = await self._with_preparation(conn, snapshot.binding)
+                return replace(snapshot, binding=binding)
+            return snapshot
 
     async def read_head(self, binding: AuthorityBinding) -> JournalHead | None:
         async with self._connections() as conn, conn.transaction():

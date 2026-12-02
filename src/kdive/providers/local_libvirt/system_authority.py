@@ -19,12 +19,16 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import Protocol, cast
 from uuid import UUID
 
-from kdive.providers.local_libvirt.lifecycle.boot.session import owned_system_semantic_identity
+from kdive.domain.external_boot_values import RootSpecV1
+from kdive.profiles.provisioning import ProvisioningProfile
+from kdive.providers.local_libvirt.lifecycle.boot.owned_domain import owned_system_semantic_identity
+from kdive.providers.local_libvirt.lifecycle.boot.session import LocalSystemTeardownInspection
 from kdive.providers.local_libvirt.lifecycle.rootfs.baseline_kernel import BaselineKernel
 from kdive.providers.local_libvirt.lifecycle.rootfs.overlay_customize import (
+    OverlayCustomizer,
     authorized_key_customizer,
 )
 from kdive.providers.local_libvirt.lifecycle.xml import render_domain_xml
@@ -52,11 +56,22 @@ class LocalAuthoritySystemError(RuntimeError):
 
 
 class _Provisioner(Protocol):
-    def provision(self, system_id: UUID, profile: Any, **kwargs: Any) -> str: ...
+    def provision(
+        self,
+        system_id: UUID,
+        profile: ProvisioningProfile,
+        *,
+        root_spec: RootSpecV1,
+        overlay_customizers: tuple[OverlayCustomizer, ...] = (),
+        bootstrap_pubkey: str | None = None,
+        selected_gdb_port: int | None = None,
+        selected_ssh_port: int | None = None,
+        before_extract_baseline: Callable[[BaselineKernel], None] | None = None,
+    ) -> str: ...
 
 
 class _SystemTeardown(Protocol):
-    def inspect(self) -> Any: ...
+    def inspect(self) -> LocalSystemTeardownInspection: ...
 
     def owned_xml(self) -> tuple[str, str]: ...
 
@@ -392,6 +407,7 @@ class LocalAuthoritySystemProvider:
         self._provisioner.provision(
             request.system_id,
             snapshot.profile,
+            root_spec=snapshot.root_spec,
             bootstrap_pubkey=snapshot.bootstrap_public_key,
             overlay_customizers=(authorized_key_customizer(snapshot.bootstrap_public_key),),
             selected_gdb_port=intent.gdb_port,
@@ -507,7 +523,7 @@ class LocalAuthoritySystemProvider:
     def _complete_absence_facts(
         self,
         request: AuthoritySystemMutationRequestV1,
-        inspection: Any,
+        inspection: LocalSystemTeardownInspection,
         *,
         create: bool,
     ) -> AuthoritySystemAbsenceFacts:
@@ -532,7 +548,7 @@ class LocalAuthoritySystemProvider:
             completed_at=completed_at,
         )
 
-    def _inspect_without_intent(self, system_id: UUID) -> Any:
+    def _inspect_without_intent(self, system_id: UUID) -> LocalSystemTeardownInspection:
         session = self._open_teardown(
             system_id,
             str(self._topology.overlay_for(system_id)),
@@ -588,24 +604,17 @@ class LocalAuthoritySystemProvider:
         self,
         intent: _Intent,
         snapshot: AuthoritySystemProvisionSnapshot,
-        baseline: BaselineKernel | None,
+        baseline: BaselineKernel,
     ) -> _Intent:
-        baseline_root = Path(intent.baseline)
-        if baseline is None:
-            kernel = baseline_root / "kernel"
-            possible_initrd = baseline_root / "initrd"
-            initrd = possible_initrd if possible_initrd.is_file() else None
-        else:
-            kernel = baseline.kernel
-            initrd = baseline.initrd
         xml = render_domain_xml(
             intent.system_id,
             snapshot.profile,
             disk_path=intent.overlay,
             gdb_port=intent.gdb_port,
             ssh_port=intent.ssh_port,
-            kernel_path=kernel,
-            initrd_path=initrd,
+            kernel_path=baseline.kernel,
+            initrd_path=baseline.initrd,
+            root_arguments=baseline.root_arguments,
             guest_egress=self._topology.guest_egress,
             accel=self._topology.accel,
             emulator=self._topology.emulator,

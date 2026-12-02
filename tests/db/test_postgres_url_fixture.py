@@ -15,6 +15,7 @@ def _isolate_root(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
     """Point per_run_root at a private dir so these direct _acquire_pg_server calls do
     not read or perturb the real session container's shared coordination state."""
     monkeypatch.setattr(db_conftest.xdist_backend, "per_run_root", lambda _factory: root)
+    monkeypatch.setattr(xdist_backend, "_RUNNER_WITNESS_ROOT", root)
 
 
 def test_server_url_without_db_strips_path() -> None:
@@ -160,8 +161,7 @@ def test_stop_postgres_leaves_no_dangling_volume_behind(tmp_path: Path) -> None:
     import docker
 
     client = docker.from_env()
-    labels = xdist_backend.backend_container_labels(tmp_path, "pg")
-    with xdist_backend._liveness_held(tmp_path, "pg"):
+    with xdist_backend._hold_witness(xdist_backend.backend_witness_root(tmp_path), "pg") as labels:
         _server_url, container_id = db_conftest._start_postgres(labels)
         volumes: set[str] = set()
         try:
@@ -172,12 +172,10 @@ def test_stop_postgres_leaves_no_dangling_volume_behind(tmp_path: Path) -> None:
             # daemon, and every unit test in this suite would still pass if it did not
             # (ADR-0551, #1910). Read them back off the running container instead.
             assert container.labels[xdist_backend.BACKEND_LABEL] == "pg"
-            assert (
-                container.labels[xdist_backend.LIVENESS_LABEL]
-                == labels[xdist_backend.LIVENESS_LABEL]
-            )
+            assert labels.items() <= container.labels.items()
         finally:
             db_conftest._stop_postgres(container_id)
+            Path(labels[xdist_backend.LIVENESS_LABEL]).unlink()
 
     assert volumes, "the postgres container is expected to create an anonymous volume"
     surviving = volumes & {v.id for v in client.volumes.list()}
@@ -192,9 +190,9 @@ def test_stop_postgres_leaves_no_dangling_volume_behind(tmp_path: Path) -> None:
 
 def test_provision_and_drop_roundtrip_against_real_server() -> None:
     xdist_backend.skip_without_docker()
-    from testcontainers.postgres import PostgresContainer
+    from testcontainers.community.postgres import PostgresContainer
 
-    with PostgresContainer("postgres:17") as container:
+    with PostgresContainer(db_conftest._POSTGRES_IMAGE) as container:
         server = container.get_connection_url(driver=None)  # includes the password
         name = db_conftest._worker_db_name()
         worker_url, dbname = db_conftest._provision_worker_db(server, dbname=name)

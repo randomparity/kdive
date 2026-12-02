@@ -87,12 +87,13 @@ There is no allowed-config allowlist and no required-symbol gate: enable what th
 investigation needs. Two non-blocking exceptions read an uploaded `effective_config`; the RHEL-family
 kdump one is described with its symbol set below. The first: if the config does not
 carry the symbols needed to mount the root filesystem and boot (`VIRTIO_BLK` for the `/dev/vda`
-root device, plus `EXT4_FS` **or** `XFS_FS` for the filesystem on it), `runs.complete_build` still
+root device, plus `EXT4_FS`, `XFS_FS` **or** `BTRFS_FS` for the filesystem on it), `runs.complete_build` still
 succeeds but returns a `data.missing_boot_config` advisory naming the missing symbols, so a kernel
 that cannot boot is not silently accepted. Whether they must be **built in** (`=y`) or may be
 modules depends on how your target boots — see the next paragraph. The filesystem half is an
 either/or because kdive does not know your guest's root filesystem: local-libvirt provisions a
-whole-disk ext4 qcow2, while a remote base image or an agent-uploaded rootfs is commonly XFS.
+whole-disk ext4 qcow2, while a remote base image or an agent-uploaded rootfs is commonly XFS
+(RHEL-family) or btrfs (Fedora cloud bases).
 Build in the one your rootfs actually uses — the advisory only fires when the kernel carries
 neither.
 
@@ -155,12 +156,13 @@ injection and coverage — each with what it finds and what it costs.
 
 **Live and host-side debug information share one file.** The matching unstripped DWARF `vmlinux`
 you upload serves offline `introspect.from_vmcore` and host GDB, and it is also what drgn-live
-reads: no released drgn reads kernel BTF, so drgn finds symbols in the DWARF `vmlinux` staged at
-`/usr/lib/debug/lib/modules/<release>/vmlinux` in the guest. kdive stages the uploaded file there
-on the local-libvirt legacy install path. The remote-libvirt external-boot authority stages it at
-`/lib/modules/<release>/vmlinux`, which drgn also searches; other install paths do not stage it
-yet, so a live session on them can still lack symbols. A Run whose build completed before the
-remote authority staged the file keeps no staged `vmlinux`; complete the build again in a new Run.
+reads even when the kernel carries BTF. The local-libvirt legacy installer and the standard
+remote-libvirt installer stage it at
+`/usr/lib/debug/lib/modules/<release>/vmlinux` in the guest. For an older standard remote
+image, rebuild and restage the base with the updated guest helpers and provision a fresh System.
+The remote-libvirt external-boot authority stages the file at `/lib/modules/<release>/vmlinux`.
+drgn searches both locations. For a Run whose build completed before remote authority staging
+was available, complete the build again in a new Run.
 Upload the matching `vmlinux` as described below.
 
 **DWARF has a cost — omit it when you do not need post-boot introspection.**
@@ -262,7 +264,8 @@ links, devices, FIFOs, sockets, unrelated members, and escaping symlinks are rej
 release-root `build` and `source` absolute symlinks are omitted from the source manifest.
 
 The full scan is bounded to 2,147,483,648 compressed bytes, 200,000 tar headers, 8,589,934,592
-uncompressed regular-file bytes, and 536,870,912 bytes for `boot/vmlinuz`. These units are bytes,
+total decoded bytes (including tar framing, padding and trailing data), and 536,870,912 bytes
+for `boot/vmlinuz`. It verifies gzip completion even beyond the prefix scan window. These units are bytes,
 scoped to one exact uploaded kernel object version; there is no reference clock. Finalizations are
 admitted one at a time per server process. Crossing a bound fails the build before a generation is
 published. Remove unneeded content or rebuild a smaller bundle, then upload and finalize again. An
@@ -387,7 +390,7 @@ tar -tzf kernel.tar.gz | head    # boot/vmlinuz must be first; lib/modules/<rele
 | Name | When to upload | Notes |
 |---|---|---|
 | `vmlinux` | to enable kernel-debugging / DWARF introspection | the uncompressed kernel ELF with debug info. If you upload it you **must** declare a `build_id` in `runs.complete_build`, and it must match the ELF's GNU build-id note, or the upload is rejected. |
-| `effective_config` | to record the `.config` you built with | the kernel `.config` used for the build, ≤ 1 MiB. Stored for provenance; never rejected, but if it does not build in the boot-required symbols (`EXT4_FS` or `XFS_FS`, and `VIRTIO_BLK`) `runs.complete_build` returns a non-blocking `missing_boot_config` advisory. On a direct-kernel target `=m` counts as missing unless you also upload an `initrd`; on a `disk-image` target it does not, because the guest builds its own initramfs. A config missing the RHEL-family kdump set (`crash_capture_rhel_guest`) draws a non-blocking `rhel_guest_crash_config` advisory when the target is, or may be, RHEL-family. |
+| `effective_config` | to record the `.config` you built with | the kernel `.config` used for the build, ≤ 1 MiB. Stored for provenance; never rejected, but if it does not build in the boot-required symbols (`EXT4_FS`, `XFS_FS` or `BTRFS_FS`, and `VIRTIO_BLK`) `runs.complete_build` returns a non-blocking `missing_boot_config` advisory. On a direct-kernel target `=m` counts as missing unless you also upload an `initrd`; on a `disk-image` target it does not, because the guest builds its own initramfs. A config missing the RHEL-family kdump set (`crash_capture_rhel_guest`) draws a non-blocking `rhel_guest_crash_config` advisory when the target is, or may be, RHEL-family. |
 | `initrd` | when booting needs a specific initramfs | the initial ramdisk image. On a direct-kernel target, uploading one also silences the built-in requirement above, since the modules then have somewhere to load from. A `disk-image` target never reads it — that lane boots through the guest's own bootloader and builds its initramfs in-guest — so upload one there only to record it. |
 
 ## The upload flow

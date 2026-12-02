@@ -22,8 +22,8 @@ or the built kernel tree.
 - A reachable libvirt/QEMU host exporting `qemu+tls://…/system`, with x509 mutual TLS configured
   on `libvirtd` or `virtproxyd` (server cert signed by a CA the worker trusts; `no_verify` is forbidden).
 - An **operator-staged base-OS qcow2 volume** on the remote host's storage pool, carrying:
-  qemu-guest-agent (enabled), a kdump-capable base OS, `drgn`, and a matching
-  `vmlinux`/debuginfo. Provisioning verifies the volume **exists**, not its contents — these
+  qemu-guest-agent (enabled), a kdump-capable base OS, `drgn`, and current in-guest install helpers.
+  Upload matching kernel DWARF when live analysis is required. Provisioning verifies the volume **exists**, not its contents — these
   image-content obligations are the operator's (ADR-0078/0079).
 - The local stack backends up (Postgres + SeaweedFS + mock OIDC) and the host
   `server`/`worker`/`reconciler` running, exactly as in the [local runbook](live-stack.md)
@@ -36,8 +36,9 @@ or the built kernel tree.
   [build and upload guide](../external-build-upload.md). The kernel must include the root
   filesystem driver of the guest image: `CONFIG_BTRFS_FS` for the Fedora-family cloud bases
   (btrfs root), `CONFIG_XFS_FS` for the XFS-rooted guests; the pinned fixture fragment builds
-  both in. On a kernel that has ext4, no preflight names a missing btrfs or XFS driver: the boot
-  job ends `boot_timeout`.
+  both in. A kernel without the driver ends `boot_timeout`. The spine preflight names
+  `CONFIG_BTRFS_FS=y` only when its caller passes `root_fs="btrfs"`. No shipped caller does yet:
+  the remote authority cells pass no `root_fs`, which checks only for ext4 or XFS.
 
 ## 1. Worker → host TLS reachability
 
@@ -219,6 +220,43 @@ bootstrap key over the guest agent at provision, so `systems.ssh_info` returns a
   [host setup's image section](remote-libvirt-host-setup.md#2-prepare-guest-images)). The Ubuntu
   24.04 and bare images do not carry it yet (#3091).
 
+### Remote authority Systems (ADR-0815)
+
+On an instance with `authority_instance`, the remote authority defines the System's domain on its
+own session daemon, which the server cannot read. The authority picks the port from its manifest
+entry's `ssh_port_min`..`ssh_port_max`, binds the forward to the entry's `ssh_addr`, and reports
+the port with the provision result. The SSH tools use the instance's `ssh_addr` with that stored
+port ([ADR-0815](../../adr/0815-remote-authority-system-ssh-port-is-reported-by-the-authority.md)).
+
+- **Address.** The instance's `ssh_addr` must reach the forward the manifest entry binds: the
+  entry's `ssh_addr` when it is a routable host address, or an authority-host address the workers
+  can reach when the entry binds a wildcard. Nothing checks this. With a wrong address, `systems.authorize_ssh_key` fails
+  `transport_failure` (`guest SSH endpoint is unreachable`), and the `systems.check_ssh_reachable`
+  job succeeds with `reachable: false`, `detail: unreachable`, `layer: tcp_connect`. A firewall
+  that blocks the range shows the same way.
+- **Range.** The instance still declares `ssh_range` with `ssh_addr` (one without the other is a
+  `configuration_error`), but `ssh_range` does not bound the reported port. The manifest entry's
+  range does, enforced by the authority. The server checks only that the port is within
+  1024-65535; outside it the tools fail `configuration_error`, `reason=authority_ssh_forward_invalid`.
+  Open the manifest entry's range, not `ssh_range`, from the worker pool in the host firewall.
+- **Port contention.** The authority picks the lowest free port among the domains its own session
+  daemon sees, not the host's system daemon. Keep every manifest SSH range apart from the other
+  SSH ranges on the host, such as an ordinary instance's `ssh_range`. Nothing enforces this. A
+  collision shows up as a domain start failure, or, while the authority System's domain is shut
+  off, as another guest bound to its stored port: the SSH tools then reach that guest,
+  `systems.check_ssh_reachable` can report it reachable, and bootstrap-key authentication fails.
+- **Systems from before the change.** A System that reached `ready` before the authority reported
+  ports (#3586) has no stored port. `systems.ssh_info` refuses it with `configuration_error`,
+  `reason=authority_ssh_forward_unreported` (`authority_system_not_attachable` once it leaves
+  `ready` and `activated`). The two job tools report the first-activation fence below until the
+  System's first activation, and `authority_ssh_forward_unreported` after it. kdive does not backfill the port; that is the operator's call, for
+  example a teardown and a new System on the upgraded authority.
+- **Order.** `systems.ssh_info` answers from the first provision. `systems.authorize_ssh_key` and
+  `systems.check_ssh_reachable` refuse with `authority_system_preactivation_mutation_fenced` until
+  the System's first external-boot activation, and `systems.authorize_ssh_key` also refuses with
+  `external_boot_restricted` while an activation is active. Authorize keys after
+  `runs.release_external_boot` succeeds.
+
 ## 3. Object-store reachability for the presigned PUT
 
 The guest downloads the installed kernel with a presigned GET and uploads a kdump vmcore
@@ -346,7 +384,8 @@ Topology and prerequisites, in addition to steps 1–4:
   rebuild them with `force_image_rebuild=true`. Declare exactly one `[[remote_libvirt]]`
   instance, with `ssh_addr` and `ssh_range` (§2.1). Allow `ssh_addr:ssh_range` from the control
   plane in the provider's firewall (a source-restricted firewalld rich rule, as `gdbstub_acl`
-  writes for the gdbstub range).
+  writes for the gdbstub range). An instance routed to a remote authority instead needs the
+  manifest entry's SSH range open ([Remote authority Systems](#remote-authority-systems-adr-0815)).
 - `REMOTE_PROVIDER_SSH=user@host` gives the test its own access to the provider host: an `ssh`
   destination that works non-interactively from the control plane (key and known host entry),
   whose user is in the provider's `libvirt` group. The test reads the host's `os-release`,
@@ -408,7 +447,9 @@ out. The frame, the per-tool effects and the rejection boundaries are the local 
 Every remote cell boots `fedora-kdive-remote-base-43` on the provider host. Its domain XML, its
 volumes and the provider's `kdive-*` domain set are read over the §7 observer, and the cell
 records the provider host's OS and architecture as its host. `systems.ssh_info` must answer the
-domain's own `hostfwd` address and port, which is `ssh_addr` here.
+domain's own `hostfwd` address and port, which is `ssh_addr` here. These cells use an instance
+without `authority_instance`; on an authority-routed instance the port comes from the authority's
+manifest, not `ssh_range` ([Remote authority Systems](#remote-authority-systems-adr-0815)).
 
 A rejection cell aims at one target per stack and provider: a remote System provisioned, observed,
 torn down and released by the first remote rejection cell. That cell's project then must not
@@ -570,9 +611,10 @@ The `live_vm_remote` carrier
 provisions an Enterprise Linux System over HTTP, then uses that System's actual
 Resource configuration for native libvirt TLS monitor clients. Export the normal
 live-stack environment, server database DSN, and `REMOTE_PROVIDER_SSH` operator
-observer destination. The staged Enterprise base image, its guest agent and provider-side Python 3
-are required. Guest identity is read through the existing constrained agent seam;
-no forwarded guest SSH port is needed. The normal three roles and clean test checkout
+observer destination. With that destination unset the carrier skips, because the native
+`live_vm` tier collects it on hosts with no provider host. The staged Enterprise base image,
+its guest agent and provider-side Python 3 are required. Guest identity is read through the
+existing constrained agent seam; no forwarded guest SSH port is needed. The normal three roles and clean test checkout
 must match the candidate commit.
 
 Before running the carrier, record the expected provider host and staged image:
@@ -762,8 +804,8 @@ these cells' success; the recovery configuration was not run.
 
 ## 13. Remote GDB debug tool cells (#3113)
 
-`tests/integration/test_debug_tool_cells_live.py::test_debug_tool_cell` also carries the 440
-x86_64 remote-libvirt cells of the 21 `debug.*` tools. Each tool has functional, authentication,
+`tests/integration/test_debug_tool_cells_live.py::test_debug_tool_cell` also carries the 480
+x86_64 remote-libvirt cells of the 23 `debug.*` tools. Each tool has functional, authentication,
 authorization, project-isolation and validation cells in both configurations and both exposures,
 and `debug.start_session` has a `gdbstub` and a `drgn-live` variant. Their parameter ids contain
 `remote-libvirt`, so `-k remote-libvirt` selects them. The bodies, ground truth and rejection
@@ -780,9 +822,7 @@ boundaries are the local cells' of the
   counts must reach 0, and every session row of the Run must read `detached`. A fresh attach must
   then show one socket at each end, and none after it ends, so an observer that cannot see the
   connection fails the cell. Run the tests on the control-plane host.
-- The `drgn-live` start cells stop `blocked` when the start's `missing_debuginfo` warning gives
-  the reason `debuginfo_unloadable`. That is the symptom of remote guests never receiving the
-  uploaded vmlinux (#3124); any other warning fails the cell.
+- The `drgn-live` start cells require the installed DWARF and verify the guest's release.
 - Rejection cells aim at one torn-down remote System per stack whose Run booted the fixture and
   whose gdbstub session ended. That target proves its own connection released the same way. Its
   protected state is the project's rows, the jobs naming the System or Run, and the domain's
@@ -807,23 +847,21 @@ uv run python -m tests.integration.live_stack.evidence assemble \
 uv run python -m scripts.coverage_campaign qualify --inputs inputs.json --results results.json
 ```
 
-Each configuration records 220 cells, 44 functional and 176 rejection, and skips the other
-configuration's 220. While #3124 is open, expect 42 `success` and 2 `blocked` functional cells
-per configuration. `qualify` then qualifies 436 of the 440 and lists the 4 `drgn-live` cells,
-so it exits non-zero by design. After the run, `demo-down.sh --wipe --yes` clears the stack.
+Each configuration records 240 cells, 48 functional and 192 rejection, and skips the other
+configuration's 240. Expect 48 functional successes per configuration. After the run, `demo-down.sh --wipe --yes` clears the stack.
 Then check the provider: `virsh list --all` shows no `kdive-` domain, and the pool holds no
 `kdive-` overlay.
 
-Last run: candidate `43aa59e96` (server, worker and reconciler at that SHA in both
-configurations; later commits change only this record). The control plane was a disposable
-Fedora 44 x86_64 lab guest with the verified `longterm` fixture (6.18.54). The provider was a
-separate disposable Rocky Linux 10.2 x86_64 host, itself a KVM guest whose domains ran with the
-`kvm` accelerator (nested). It was prepared with `site.yml` (a fresh PKI from
-`playbooks/pki.yml`), §7's `DOCKER-USER` rule, and `image.yml -e force_image_rebuild=true`, so
-the staged `fedora-kdive-remote-base-43` carried the ADR-0721 return route. One attempt per
+Last run (the 21-tool set, 440 cells, before #3690): candidate `43aa59e96` (server, worker and
+reconciler at that SHA in both configurations; later commits change only this record). The control
+plane was a disposable Fedora 44 x86_64 lab guest with the verified `longterm` fixture (6.18.54).
+The provider was a separate disposable Rocky Linux 10.2 x86_64 host, itself a KVM guest whose
+domains ran with the `kvm` accelerator (nested). It was prepared with `site.yml` (a fresh PKI from
+`playbooks/pki.yml`), §7's `DOCKER-USER` rule, and `image.yml -e force_image_rebuild=true`, so the
+staged `fedora-kdive-remote-base-43` carried the ADR-0721 return route. One attempt per
 configuration ran: the default configuration, `demo-down.sh --wipe --yes`, then
-`KDIVE_WORKER_DEATH_VERIFIER=docker` (`recovery`). Each recorded its 220 cells in about 95
-minutes and skipped the other 220.
+`KDIVE_WORKER_DEATH_VERIFIER=docker` (`recovery`). Each recorded its 220 cells in about 95 minutes
+and skipped the other 220.
 
 `qualify` qualified 436 of the 440 cells: 84 `success` and all 352 `rejection`, each record
 carrying the provider host as `rocky:10.2` and the guest as `fedora:43`. Every `success` record
@@ -833,6 +871,29 @@ calibration attach, and no open session row. Both rejection targets carried the 
 fixture boot, so `qualify` lists them as `missing-prerequisite`. No record or artifact carried
 a host name or address. After the run, `demo-down.sh --wipe --yes` cleared the stack, the
 provider defined no `kdive-` domain, and its pool held only the base volumes.
+
+A rerun at the #3690 candidate `c80461bb0` (server, worker and reconciler at that SHA in both
+configurations; later commits change only this record) ran all 480 cells, 240 per configuration
+(48 functional and 192 rejection). The control plane was a disposable Fedora 44 x86_64 lab guest
+with SELinux enforcing and the `longterm` fixture (6.18.54) built on it. The provider was a
+separate disposable Rocky Linux 10.2 x86_64 KVM guest whose domains ran with the `kvm` accelerator
+(nested), prepared with a fresh PKI, `site.yml` and `image.yml -e force_image_rebuild=true`. One
+attempt per configuration ran, with `demo-down.sh --wipe --yes` between them: each recorded 46
+`success` and 2 `blocked` cells (the `drgn-live` starts, #3124), no `failure`, in about 105
+minutes, and skipped the other 240. A first run of the 20 `debug.list_threads` and
+`debug.select_thread` cells of the default configuration passed 20 of 20 in eleven minutes.
+`qualify` qualified 476 of the 480: 92 `success` and 384 rejection, among them all 40 of the
+`debug.list_threads` and `debug.select_thread` cells (8 `success`, 32 rejection). The 4
+`drgn-live` start cells are `blocked` on `debuginfo_unloadable`, which `qualify` lists as
+`missing-prerequisite`. The `select_thread` functional records show two vCPUs listed, the other
+CPU selected, the clear and the refusal of an unlisted id on both exposures, so #3691's echo and
+clear contract held through the remote gdbstub. Every record carries the provider host as
+`rocky:10.2` and the guest as `fedora:43`. After the run the provider defined no `kdive-` domain
+and its pool held only the base volumes. Two provider-host steps were environmental and are not
+product coverage: `site.yml` stops at its Docker forwarding preflight until the §7 `DOCKER-USER`
+rules exist, and `image.yml` needs a `virt-builder` repository index, so a provider host that
+cannot reach `archive.libguestfs.org` must drop that repository from `/etc/virt-builder/repos.d/`
+first.
 
 ## 14. Remote capture and introspection tool cells (#3114)
 
@@ -854,9 +915,8 @@ differs:
   System still `crashed`.
 - A remote `host_dump` capture owns `kdive-host-dump-<system>.kdump` in the provider's pool before
   the capture starts, and proves it absent right after the capture and again after release.
-- The `introspect.run` and `introspect.script` functional cells record `blocked` on #3124 before
-  provisioning: remote guests do not receive the uploaded `vmlinux`, so drgn-live in the guest
-  cannot resolve kernel symbols. Their rejection cells run.
+- The `introspect.run` and `introspect.script` functional cells install the uploaded DWARF
+  and require guest symbol resolution.
 - Rejection cells aim at one torn-down remote fixture System per stack, whose Run opened and ended a
   drgn-live session. Its protected state is the project's rows, the jobs naming the System or Run
   and the domain's definedness on the provider host.
@@ -886,11 +946,8 @@ uv run python -m tests.integration.live_stack.evidence assemble \
 uv run python -m scripts.coverage_campaign qualify --inputs inputs.json --results results.json
 ```
 
-Each configuration records 90 cells and skips the other configuration's 90. While #3124 is open,
-expect 14 `success`, 4 `unsupported` and 4 `blocked` System cells per configuration. `qualify`
-then qualifies 172 of the 180 and lists the 8 `introspect.run` and `introspect.script` cells, so it
-exits non-zero by design. A remote kdump, console or dump-volume failure is a failing cell, not a
-skipped one. After the run, `demo-down.sh --wipe --yes` clears the stack. Then check the provider:
+Each configuration records 90 cells and skips the other configuration's 90. Expect 18 successes and four unsupported System cells per configuration.
+After the run, `demo-down.sh --wipe --yes` clears the stack. Then check the provider:
 `virsh list --all` shows no `kdive-` domain, and the pool holds no `kdive-` overlay or
 `kdive-host-dump-` volume.
 

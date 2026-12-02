@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -53,7 +52,7 @@ _PROMOTION_LOGGER = "kdive.services.allocation.promotion"
 
 
 @asynccontextmanager
-async def _conn(url: str) -> AsyncIterator[psycopg.AsyncConnection]:
+async def _conn(url: str) -> AsyncGenerator[psycopg.AsyncConnection]:
     conn = await psycopg.AsyncConnection.connect(url, autocommit=True)
     try:
         yield conn
@@ -430,12 +429,24 @@ def test_budget_terminate_only_when_not_queueable() -> None:
     assert not _is_budget_terminate(queueable_budget)
 
 
-def test_budget_terminate_defensive_getattr_on_partial_objects() -> None:
-    # The reads are defensive getattrs (denial: object). A denial lacking `queueable` defaults
-    # to not-queueable (terminate); a bare object with no category/reason is never a terminate.
-    partial = SimpleNamespace(category=ErrorCategory.ALLOCATION_DENIED, reason=BUDGET_DENIAL_REASON)
-    assert _is_budget_terminate(partial)
-    assert not _is_budget_terminate(object())
+@pytest.mark.parametrize("category", [None, ErrorCategory.QUOTA_EXCEEDED])
+def test_budget_terminate_requires_allocation_denial(category: ErrorCategory | None) -> None:
+    denial = AdmissionOutcome(
+        granted=False,
+        allocation=None,
+        category=category,
+        reason=BUDGET_DENIAL_REASON,
+    )
+    assert not _is_budget_terminate(denial)
+
+
+def test_budget_terminate_requires_explicit_reason() -> None:
+    denial = AdmissionOutcome(
+        granted=False,
+        allocation=None,
+        category=ErrorCategory.ALLOCATION_DENIED,
+    )
+    assert not _is_budget_terminate(denial)
 
 
 def test_selector_from_snapshot_carries_cost_class() -> None:
@@ -591,7 +602,7 @@ def test_reap_queue_timeouts_writes_queue_timeout_failure_category(
 
 
 @asynccontextmanager
-async def _pooled_conn(url: str) -> AsyncIterator[psycopg.AsyncConnection]:
+async def _pooled_conn(url: str) -> AsyncGenerator[psycopg.AsyncConnection]:
     """A non-autocommit connection, as ``create_pool`` hands each reconciler repair."""
     conn = await psycopg.AsyncConnection.connect(url, autocommit=False)
     try:

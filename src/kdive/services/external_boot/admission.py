@@ -18,6 +18,7 @@ from kdive.db.external_boot_activations import ExternalBootActivationRepository
 from kdive.domain.capacity.state import ExternalBootActivationState
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.services.systems.authority_owned import (
+    authority_system_binding,
     ordinary_mutation_is_fenced,
     preactivation_absence_is_proven,
     torn_down_after_activation,
@@ -35,6 +36,9 @@ class ExternalBootOperation(StrEnum):
     SYSTEM_REPROVISION = "system_reprovision"
     SYSTEM_POWER = "system_power"
     SYSTEM_SNAPSHOT = "system_snapshot"
+    # Plug and un-plug both: admitted in no restricting state (ADR-0583 rejects "mutation of
+    # attachments"); teardown's `release_all` is the exit for a device left behind (ADR-0823).
+    SYSTEM_DEVICE_HOTPLUG = "system_device_hotplug"
     SYSTEM_SYSRQ = "system_sysrq"
     SYSTEM_TEARDOWN = "system_teardown"
     SYSTEM_AUTHORIZE_SSH_KEY = "system_authorize_ssh_key"
@@ -42,11 +46,13 @@ class ExternalBootOperation(StrEnum):
     FORCE_CRASH = "force_crash"
     CAPTURE_VMCORE = "capture_vmcore"
     CAPTURE_TRAFFIC = "capture_traffic"
+    FAULT_INJECTION = "fault_injection"
     DEBUG_ATTACH = "debug_attach"
     DEBUG_DETACH = "debug_detach"
     EXTERNAL_BOOT_RELEASE = "external_boot_release"
     EXTERNAL_BOOT_RESOLVE_CONFLICT = "external_boot_resolve_conflict"
     ALLOCATION_RELEASE = "allocation_release"
+    OBSERVE_STRANDED_ACTIVATION = "observe_stranded_activation"
 
 
 class ExternalBootDenied(CategorizedError):
@@ -87,7 +93,10 @@ _ALWAYS_ADMITTED = frozenset(
 
 # Total over the state enum, so no restricting activation can reach an undecided operation.
 _ADMITTED: Mapping[ExternalBootActivationState, frozenset[ExternalBootOperation]] = {
-    ExternalBootActivationState.PREPARING: _ALWAYS_ADMITTED,
+    # The observation changes neither owner's state and is the first step out of the one state no
+    # lane ends (ADR-0816).
+    ExternalBootActivationState.PREPARING: _ALWAYS_ADMITTED
+    | {ExternalBootOperation.OBSERVE_STRANDED_ACTIVATION},
     ExternalBootActivationState.PREPARED: _ALWAYS_ADMITTED,
     ExternalBootActivationState.ACTIVATING: _ALWAYS_ADMITTED,
     ExternalBootActivationState.RECOVERING: _ALWAYS_ADMITTED,
@@ -102,6 +111,9 @@ _ADMITTED: Mapping[ExternalBootActivationState, frozenset[ExternalBootOperation]
         ExternalBootOperation.CAPTURE_VMCORE,
         ExternalBootOperation.CAPTURE_TRAFFIC,
         ExternalBootOperation.DEBUG_ATTACH,
+        # Not run-scoped: the tools take a System, not a Run, and the kernel under test is the
+        # one this state means is running (ADR-0826).
+        ExternalBootOperation.FAULT_INJECTION,
     },
     ExternalBootActivationState.RECOVERED: _ALWAYS_ADMITTED,
     ExternalBootActivationState.ABANDONED: _ALWAYS_ADMITTED,
@@ -132,21 +144,48 @@ _STATE_NEXT_ACTIONS: Mapping[ExternalBootActivationState, tuple[str, ...]] = {
 }
 
 
-def _teardown_exits(state: ExternalBootActivationState) -> tuple[str, ...]:
-    """The teardown exit for `state`, empty where the matrix does not admit it."""
-    if ExternalBootOperation.SYSTEM_TEARDOWN in _ADMITTED[state]:
-        return ("systems.teardown",)
-    return ()
+def _teardown_exits(state: ExternalBootActivationState, *, stranded: bool) -> tuple[str, ...]:
+    """The teardown exit for `state`, empty where the matrix does not admit it.
+
+    A stranded System is not pointed at it: settlement refuses a torn-down System
+    (`system_ended`), so teardown first forecloses the recovery (ADR-0816).
+    """
+    if stranded or ExternalBootOperation.SYSTEM_TEARDOWN not in _ADMITTED[state]:
+        return ()
+    return ("systems.teardown",)
 
 
-def _escalation_hint(state: ExternalBootActivationState) -> str:
+async def _is_stranded_shape(
+    conn: AsyncConnection, system_id: UUID, state: ExternalBootActivationState
+) -> bool:
+    """Whether `state` admits the stranded-activation observation for an unowned System.
+
+    The recovery tool refuses an authority-owned System, so only a System with no ownership row
+    has the stranded shape (ADR-0816).
+    """
+    if ExternalBootOperation.OBSERVE_STRANDED_ACTIVATION not in _ADMITTED[state]:
+        return False
+    return await authority_system_binding(conn, system_id) is None
+
+
+def _recovery_exits(*, stranded: bool) -> tuple[str, ...]:
+    """The stranded-activation recovery, which ADR-0261 filtering drops without platform_admin."""
+    return ("ops.recover_stranded_activation",) if stranded else ()
+
+
+def _escalation_hint(state: ExternalBootActivationState, *, stranded: bool) -> str:
     """Say in words what breadcrumb filtering hides from a caller without project ADMIN.
 
     `systems.teardown` is project ADMIN, so ADR-0261 filtering strips it from a CONTRIBUTOR's
     breadcrumbs and leaves a bare `runs.get`. The detail names teardown only for a state whose
     matrix row admits it.
     """
-    if not _teardown_exits(state):
+    if stranded:
+        return (
+            "run ops.recover_stranded_activation first (platform_admin); systems.teardown is "
+            f"admitted while the activation is {state.value} but forecloses that recovery"
+        )
+    if not _teardown_exits(state, stranded=False):
         return f"no exit is admitted while the activation is {state.value}"
     return (
         f"systems.teardown is admitted while the activation is {state.value} "
@@ -214,14 +253,16 @@ async def check_external_boot_admission(
         operation not in _OWNING_RUN_SCOPED or run_id == activation.run_id
     ):
         return
+    stranded = await _is_stranded_shape(conn, system_id, activation.state)
     next_actions = (
         *_STATE_NEXT_ACTIONS.get(activation.state, ()),
-        *_teardown_exits(activation.state),
+        *_recovery_exits(stranded=stranded),
+        *_teardown_exits(activation.state, stranded=stranded),
     )
     raise ExternalBootDenied(
         f"{operation.value} is denied while external-boot activation {activation.id} "
         f"holds System {system_id} in {activation.state.value}; "
-        f"{_escalation_hint(activation.state)}",
+        f"{_escalation_hint(activation.state, stranded=stranded)}",
         details={
             "reason": DENIAL_REASON,
             "activation_id": str(activation.id),

@@ -53,8 +53,7 @@ _RETRYABLE_REASONS: frozenset[SshFailureReason] = frozenset(
     {"connection_refused", "banner_timeout", "unreachable"}
 )
 
-# The stderr tail is length-capped at the source before it is stored (and redacted downstream by
-# the worker's failure-context Redactor path, ADR-0027).
+# Maximum rendered diagnostic length in characters (ADR-0302).
 _STDERR_TAIL_MAX = 512
 
 
@@ -115,18 +114,20 @@ def is_sshd_starting(returncode: int, stderr: str | bytes) -> bool:
     return classify_ssh_failure(returncode, stderr) in _RETRYABLE_REASONS
 
 
-def ssh_failure_details(returncode: int, stderr: str | bytes) -> dict[str, object]:
-    """Leak-safe, diagnosable failure details for a non-zero ssh exit (#1008).
+def ssh_failure_details(
+    returncode: int, stderr: str | bytes, *, redact: Callable[[str], str] | None = None
+) -> dict[str, object]:
+    """Classify the original stderr and bound the rendered diagnostic to its last 512 characters.
 
-    ``reason`` is drawn from the closed :data:`SshFailureReason` vocabulary, so it can never leak a
-    secret or a hostname. ``stderr_tail`` is the last ``_STDERR_TAIL_MAX`` chars of ssh's stderr,
-    length-capped here and redacted downstream by the worker's failure-context Redactor path
-    (ADR-0027). ``exit_status`` is retained unchanged.
+    Direct response producers supply their redactor. Worker failures use the worker's existing
+    failure-context redaction path (ADR-0027).
     """
+    text = _stderr_text(stderr)
+    diagnostic = redact(text) if redact is not None else text
     return {
         "exit_status": returncode,
-        "reason": classify_ssh_failure(returncode, stderr),
-        "stderr_tail": _stderr_text(stderr).strip()[-_STDERR_TAIL_MAX:],
+        "reason": classify_ssh_failure(returncode, text),
+        "stderr_tail": diagnostic.strip()[-_STDERR_TAIL_MAX:],
     }
 
 

@@ -22,40 +22,7 @@ from uuid import UUID, uuid5
 
 from pydantic import ValidationError
 
-from kdive.providers.external_boot_authority.protocol import (
-    AuthorityCommitContextV1,
-    AuthorityConflictResolutionRequestV1,
-    AuthorityInstallRefusalV1,
-    AuthorityMutationRequestV1,
-    AuthorityObservationV1,
-    AuthorityOperation,
-    AuthorityPreparationMutationRequestV1,
-    AuthorityRecoveryObservationContextV1,
-    AuthorityTeardownMutationRequestV1,
-    ObservationCategory,
-    operation_is_permitted,
-)
-from kdive.providers.external_boot_authority.service import AuthorityServiceError
-from kdive.providers.external_boot_authority.teardown import (
-    AuthoritySystemTeardownFacts,
-    AuthorityTeardownReservationV1,
-)
-from kdive.providers.local_libvirt.lifecycle.boot.external_boot import (
-    FinalizeCleanupProof,
-    LocalLibvirtExternalBoot,
-    LocalObservedState,
-    LocalSystemTeardownAnchorV1,
-    LocalSystemTeardownIntentV1,
-    RecoveryIntentAbsentError,
-)
-from kdive.providers.local_libvirt.lifecycle.boot.guest_free_space import GuestFreeSpaceRefusal
-from kdive.providers.local_libvirt.lifecycle.boot.session import (
-    LocalExternalBootTimingConfigurationError,
-)
-from kdive.providers.local_libvirt.lifecycle.boot.session_mechanisms import (
-    LocalOperationLeaseScope,
-)
-from kdive.providers.ports.external_boot import (
+from kdive.domain.external_boot_values import (
     ExternalBootActivationBinding,
     ExternalBootPreparationObservation,
     ExternalBootPreparationRequest,
@@ -65,6 +32,47 @@ from kdive.providers.ports.external_boot import (
     RecoveryObjectObservation,
     RecoveryPoint,
     RunningKernelObservation,
+)
+from kdive.providers.external_boot_authority.protocol import (
+    AuthorityCommitContextV1,
+    AuthorityConflictResolutionRequestV1,
+    AuthorityInstallRefusalV1,
+    AuthorityMutationRequestV1,
+    AuthorityObservationV1,
+    AuthorityOperation,
+    AuthorityPreparationMutationRequestV1,
+    AuthorityRecoveryObservationContextV1,
+    AuthorityServiceError,
+    AuthorityTeardownMutationRequestV1,
+    ObservationCategory,
+    operation_is_permitted,
+)
+from kdive.providers.external_boot_authority.service_teardown import InterruptedPreparationCommit
+from kdive.providers.external_boot_authority.stranded import (
+    StrandedAuthorityFacts,
+    StrandedTarget,
+)
+from kdive.providers.external_boot_authority.teardown import (
+    AuthoritySystemTeardownFacts,
+    AuthorityTeardownReservationV1,
+)
+from kdive.providers.local_libvirt.lifecycle.boot.external_boot import (
+    LocalLibvirtExternalBoot,
+    LocalObservedState,
+)
+from kdive.providers.local_libvirt.lifecycle.boot.guest_free_space import GuestFreeSpaceRefusal
+from kdive.providers.local_libvirt.lifecycle.boot.recovery_store import (
+    FinalizeCleanupProof,
+    LocalSystemTeardownAnchorV1,
+    LocalSystemTeardownIntentV1,
+    RecoveryIntentAbsentError,
+    recovery_point_digest,
+)
+from kdive.providers.local_libvirt.lifecycle.boot.session import (
+    LocalExternalBootTimingConfigurationError,
+)
+from kdive.providers.local_libvirt.lifecycle.boot.session_mechanisms import (
+    LocalOperationLeaseScope,
 )
 
 logger = logging.getLogger(__name__)
@@ -196,11 +204,12 @@ class LocalExternalBootAuthorityAdapter:
         self,
         request: AuthorityMutationRequestV1
         | AuthorityPreparationMutationRequestV1
-        | AuthorityTeardownMutationRequestV1,
+        | AuthorityTeardownMutationRequestV1
+        | None,
         operation: Callable[[], T],
     ) -> T:
         def scoped() -> T:
-            if self._lease_scope is None:
+            if self._lease_scope is None or request is None:
                 return operation()
             with self._lease_scope.issue(_authority_ref(request), _activation_binding(request)):
                 return operation()
@@ -371,6 +380,18 @@ class LocalExternalBootAuthorityAdapter:
             return self._preparation_observation(receipt)
         return await self._offload(request, lambda: self._observe(request))
 
+    async def observe_stranded_absence(
+        self, activation_id: UUID, target: StrandedTarget
+    ) -> StrandedAuthorityFacts:
+        binding = ExternalBootActivationBinding(
+            system_id=str(target.system_id),
+            run_id=str(target.run_id),
+            activation_id=str(activation_id),
+        )
+        return await self._offload(
+            None, lambda: self._ports.stranded_facts(binding, target.domain_name)
+        )
+
     async def observe_running(
         self, request: AuthorityMutationRequestV1
     ) -> RunningKernelObservation:
@@ -456,7 +477,7 @@ class LocalExternalBootAuthorityAdapter:
     ) -> AuthorityObservationV1:
         return AuthorityObservationV1(
             observation_id=uuid5(_OBSERVATION_NAMESPACE, receipt.identity),
-            category="target",
+            category="absent" if receipt.state == "absent" else "target",
             composite_state=receipt.identity,
         )
 
@@ -561,6 +582,8 @@ class LocalExternalBootAuthorityAdapter:
             return True
         point = self._ports.system_teardown_recovery_point(intent, authority)
         if point is not None:
+            if isinstance(context, InterruptedPreparationCommit):
+                raise AuthorityServiceError("provider_conflict")
             if point.binding != binding or point.plan_identity != intent.plan_identity:
                 raise AuthorityServiceError("provider_conflict")
             # The domain is destroyed next, so the point is discarded rather than recovered:
@@ -569,7 +592,12 @@ class LocalExternalBootAuthorityAdapter:
                 intent, point, _cleanup_proof(context, point), authority
             )
         else:
-            result = self._ports.abort_system_teardown_preparation(intent, authority)
+            if isinstance(context, InterruptedPreparationCommit):
+                result = self._ports.abort_system_teardown_preparation(
+                    intent, authority, materialization_receipt=context.materialization_receipt
+                )
+            else:
+                result = self._ports.abort_system_teardown_preparation(intent, authority)
             if result == "not-partial" and not self._ports.system_teardown_recovery_is_absent(
                 intent, authority
             ):
@@ -587,7 +615,7 @@ class LocalExternalBootAuthorityAdapter:
         point = self._resolve_point(
             binding, authority, allow_cleanup_receipt=operation in _DELETING_OPERATIONS
         )
-        if point is None and request.operation in _DELETING_OPERATIONS:
+        if point is None and operation in _DELETING_OPERATIONS:
             point = self._pending_cleanup_finalization.get(context.operation_identity)
         if point is None and operation is AuthorityOperation.TEARDOWN:
             if not request.recovery_objects:
@@ -978,7 +1006,7 @@ def _cleanup_proof(context: AuthorityCommitContextV1, point: RecoveryPoint) -> F
     anchored record, so they identify the operation but authenticate nothing.
     """
     return FinalizeCleanupProof(
-        point_digest=LocalLibvirtExternalBoot.point_digest(point),
+        point_digest=recovery_point_digest(point),
         binding=point.binding,
         operation_id=context.operation_identity,
         attempt_id=str(context.attempt_id),

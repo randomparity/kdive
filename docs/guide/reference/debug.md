@@ -32,7 +32,9 @@ succeed, so use 'out' or a breakpoint with debug.continue.
 Walk the stopped kernel's stack on a live DebugSession. Requires contributor.
 
 The target must be stopped first (halt it with debug.interrupt or hit a breakpoint); there
-is no stack to unwind while the kernel runs.
+is no stack to unwind while the kernel runs. Walks the CPU chosen with debug.select_thread,
+else gdb's current thread (debug.list_threads shows both). data.thread_id is the id of the
+thread that was walked.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
@@ -203,6 +205,24 @@ List the caller's debug sessions, filterable by run/system/project/state. Viewer
 - `limit` (`integer`, optional) — Maximum rows returned (capped at 200).
 - `cursor` (`string (nullable)`, optional) — Opaque continuation cursor from a prior page's next_cursor.
 
+## `debug.list_threads`
+
+`implemented` · `read-only`
+
+List the guest CPUs (gdbstub threads) on a live DebugSession. Requires contributor.
+
+The target must be stopped first (halt it with debug.interrupt or hit a breakpoint).
+
+data.threads holds up to 128 rows, each an id (a positive integer string), gdb's
+target_id, details (QEMU puts the CPU number here: thread 2 is "CPU#1"), state, and the
+func and addr of the thread's innermost frame; data.truncated says whether rows were cut.
+data.current_thread_id is the thread gdb itself has current, which a stop moves.
+data.selected_thread_id appears while debug.select_thread has one chosen; reads then use it.
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | string | yes | The live DebugSession whose gdbstub CPUs to list. |
+
 ## `debug.list_watchpoints`
 
 `implemented` · `read-only`
@@ -234,7 +254,8 @@ Requires contributor.
 Inspect one selected stack frame on a live DebugSession. Requires contributor.
 
 The target must be stopped first (halt it with debug.interrupt or hit a breakpoint); frame
-selection is only valid at a halt.
+selection is only valid at a halt. Reads the CPU chosen with debug.select_thread, else gdb's
+current thread (debug.list_threads shows both).
 
 data.frame holds the frame's location plus args and locals, each a name, gdb's type and,
 for a scalar or pointer, gdb's printed value (a struct or array shows its type only). Up
@@ -271,6 +292,9 @@ Read named registers from a live DebugSession. Requires contributor.
 The target must be stopped first (halt it with debug.interrupt or hit a breakpoint);
 registers are only meaningful at a halt. Each requested register is returned in `data`
 keyed by its name, with the value as a hexadecimal string (e.g. "0xffffffff81000000").
+Reads the CPU chosen with debug.select_thread, else gdb's current thread
+(debug.list_threads shows both). data.thread_id, a reserved key beside the register
+names, is the id of the thread that was read, a decimal string and not a register value.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
@@ -287,6 +311,32 @@ Resolve a kernel symbol to its address on a live DebugSession. Requires contribu
 |---|---|---|---|
 | `name` | string | yes | Bare C global or function symbol name to resolve to its address (e.g. 'd_hash_shift'). Read its value with debug.read_memory. This resolves an address only; to read a struct field or array member by name (some_struct->field[3].member), use the drgn path introspect.script instead. |
 | `session_id` | string | yes | The live DebugSession to resolve the symbol on. |
+
+## `debug.select_thread`
+
+`implemented`
+
+Select (or clear) the guest CPU that register and stack reads use. Requires contributor.
+
+The target must be stopped first (halt it with debug.interrupt or hit a breakpoint).
+Until the selection is cleared or the session ends, debug.read_registers,
+debug.backtrace and debug.read_frame read the selected thread, even after a stop makes
+another thread current in gdb. The selection belongs to the session, so every contributor
+on it shares it. data.thread_id and data.thread report the selection.
+
+Omitting thread_id, or passing null, clears the selection: reads use gdb's current thread
+again, nothing is selected, the status is cleared and data.thread_id is null. Clearing
+when nothing is selected succeeds the same way.
+
+A thread_id that is not a positive integer fails with configuration_error (data.code
+bad_thread_id). An id gdb does not list fails with debug_attach_failure (data.code
+unknown_thread), as does a later read once the selected thread has gone away; call
+debug.list_threads and select again.
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | string | yes | The live DebugSession whose CPU selection to set. |
+| `thread_id` | integer (nullable) | no | Thread id to select: a positive integer from debug.list_threads data.threads. Omit it or pass null to clear the selection. |
 
 ## `debug.set_breakpoint`
 

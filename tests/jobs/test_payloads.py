@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from kdive.domain.capacity.state import JobState
+from kdive.domain.capacity.state import JobState, SystemDeviceState
 from kdive.domain.capture import CaptureMethod
 from kdive.domain.catalog.images import ImageVisibility
 from kdive.domain.external_boot_timing import LocalExternalBootTimingV1
@@ -23,12 +23,14 @@ from kdive.jobs.payloads import (
     DiagnosticsWorkerCheckPayload,
     InstallPayload,
     PayloadValidationError,
+    PlugDevicePayload,
     PowerPayload,
     RecoveryRequestV1,
     ReprovisionPayload,
     SysRqPayload,
     SystemPayload,
     TeardownPayload,
+    UnplugDevicePayload,
     WatchForCrashPayload,
     dump_authorizing,
     dump_payload,
@@ -62,7 +64,7 @@ def _authority_system_marker(
 
 
 def test_recovery_request_requires_digest_and_aware_deadline() -> None:
-    valid = {"request_identity": "sha256:" + "a" * 64}
+    valid: dict[str, Any] = {"request_identity": "sha256:" + "a" * 64}
     with pytest.raises(ValueError, match="timezone"):
         RecoveryRequestV1(**valid, readiness_deadline=datetime(2026, 9, 6))
     with pytest.raises(ValueError, match="request_identity"):
@@ -73,7 +75,7 @@ def test_recovery_request_requires_digest_and_aware_deadline() -> None:
 
 
 def test_local_recovery_timing_round_trips_and_legacy_request_remains_readable() -> None:
-    values = {
+    values: dict[str, Any] = {
         "request_identity": "sha256:" + "a" * 64,
         "readiness_deadline": datetime(2026, 9, 26, tzinfo=UTC),
     }
@@ -139,7 +141,7 @@ def test_authority_system_marker_cannot_ride_unrelated_job_kind() -> None:
     marker = _authority_system_marker(system_id)
     payload = SystemPayload.model_construct(
         system_id=str(system_id), authority_system_v1=marker
-    ).model_dump(mode="json", exclude_none=True)
+    ).model_dump(mode="json", exclude_none=True, by_alias=True)
 
     with pytest.raises(PayloadValidationError, match="may not ride a force_crash payload"):
         dump_payload(JobKind.FORCE_CRASH, payload)
@@ -677,6 +679,40 @@ def test_authorize_ssh_key_payload_serializes() -> None:
     }
 
 
+_SSH_SYSTEM_ID = "11111111-2222-3333-4444-555555555555"
+_SSH_PAYLOADS = [
+    pytest.param(
+        JobKind.AUTHORIZE_SSH_KEY,
+        {"system_id": _SSH_SYSTEM_ID, "public_key": "ssh-ed25519 AAAAC3Nz agent@host"},
+        id="authorize",
+    ),
+    pytest.param(JobKind.CHECK_SSH_REACHABLE, {"system_id": _SSH_SYSTEM_ID}, id="reachable"),
+]
+
+
+@pytest.mark.parametrize(("kind", "base"), _SSH_PAYLOADS)
+@pytest.mark.parametrize("port", [1024, 41234, 65535])
+def test_ssh_payload_keeps_an_in_range_forward_port(
+    kind: JobKind, base: dict[str, str], port: int
+) -> None:
+    dumped = dump_payload(kind, {**base, "ssh_forward_port": port})
+    assert dumped == {**base, "ssh_forward_port": port}
+
+
+@pytest.mark.parametrize(("kind", "base"), _SSH_PAYLOADS)
+@pytest.mark.parametrize("port", [1023, 65536, 0, -1, "41234", 41234.0, True])
+def test_ssh_payload_refuses_a_malformed_forward_port(
+    kind: JobKind, base: dict[str, str], port: object
+) -> None:
+    with pytest.raises(PayloadValidationError):
+        dump_payload(kind, {**base, "ssh_forward_port": port})
+
+
+@pytest.mark.parametrize(("kind", "base"), _SSH_PAYLOADS)
+def test_ssh_payload_omits_an_absent_forward_port(kind: JobKind, base: dict[str, str]) -> None:
+    assert dump_payload(kind, {**base, "ssh_forward_port": None}) == base
+
+
 def test_check_ssh_reachable_payload_serializes() -> None:
     from kdive.jobs.payloads import CheckSshReachablePayload
 
@@ -684,3 +720,32 @@ def test_check_ssh_reachable_payload_serializes() -> None:
     assert dump_payload(JobKind.CHECK_SSH_REACHABLE, payload) == {
         "system_id": "11111111-2222-3333-4444-555555555555"
     }
+
+
+def test_device_payloads_round_trip_through_dump_and_load() -> None:
+    system_id, device_id = str(uuid4()), str(uuid4())
+    plug = dump_payload(JobKind.PLUG_DEVICE, {"system_id": system_id, "device_id": device_id})
+    assert plug == {"system_id": system_id, "device_id": device_id}
+    unplug = dump_payload(
+        JobKind.UNPLUG_DEVICE,
+        {"system_id": system_id, "device_id": device_id, "from_state": "failed"},
+    )
+    assert unplug["from_state"] == "failed"
+    assert PlugDevicePayload.model_validate(plug).device_id == device_id
+    assert UnplugDevicePayload.model_validate(unplug).from_state is SystemDeviceState.FAILED
+
+
+@pytest.mark.parametrize("from_state", ["plugging", "unplugging", "gone"])
+def test_unplug_payload_refuses_a_from_state_that_is_not_attached_failed_or_lost(
+    from_state: str,
+) -> None:
+    with pytest.raises(PayloadValidationError, match="from_state"):
+        dump_payload(
+            JobKind.UNPLUG_DEVICE,
+            {"system_id": str(uuid4()), "device_id": str(uuid4()), "from_state": from_state},
+        )
+
+
+def test_device_payloads_refuse_a_malformed_device_id() -> None:
+    with pytest.raises(PayloadValidationError, match="device_id"):
+        dump_payload(JobKind.PLUG_DEVICE, {"system_id": str(uuid4()), "device_id": "nope"})

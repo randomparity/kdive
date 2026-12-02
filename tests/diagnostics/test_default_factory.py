@@ -180,9 +180,9 @@ def test_provider_diagnostics_registration_includes_local_and_remote_libvirt() -
     assert {"local-libvirt", "remote-libvirt"} <= set(by_provider)
     # Remote contributes server-vantage checks; both declare worker-vantage checks (multiarch_gdb
     # for local, tls + gdbstub_acl for remote), so both carry unavailable-worker descriptors.
-    assert by_provider["remote-libvirt"].checks
-    assert by_provider["local-libvirt"].unavailable_worker_checks
-    assert by_provider["remote-libvirt"].unavailable_worker_checks
+    assert callable(by_provider["remote-libvirt"].checks)
+    assert callable(by_provider["local-libvirt"].unavailable_worker_checks)
+    assert callable(by_provider["remote-libvirt"].unavailable_worker_checks)
 
 
 def test_provider_diagnostics_omits_local_libvirt_when_disabled(
@@ -638,7 +638,7 @@ def test_factory_dispatches_selected_worker_contributions_with_pool(
             self.worker_check_ids = worker_check_ids
             created.append((provider, worker_check_ids))
 
-        async def run_worker_checks(self) -> list[CheckResult]:
+        async def run_worker_checks(self, *, deadline: float | None = None) -> list[CheckResult]:
             return [
                 CheckResult(
                     check_id=check_id,

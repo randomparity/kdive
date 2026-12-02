@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -16,13 +16,11 @@ from pydantic import SecretStr
 
 from kdive.domain.operations.jobs import Job
 from kdive.jobs import queue
-from kdive.jobs.models import ExternalBootAuthorityFailureV1
+from kdive.jobs.external_boot_models import ExternalBootAuthorityFailureV1
 from kdive.providers.external_boot_authority.journal import FileAuthorityJournal
+from kdive.providers.external_boot_authority.protocol import AuthenticatedPeer
 from kdive.providers.external_boot_authority.repository import DatabaseAuthorityRepository
-from kdive.providers.external_boot_authority.service import (
-    AuthenticatedPeer,
-    ExternalBootAuthorityService,
-)
+from kdive.providers.external_boot_authority.service import ExternalBootAuthorityService
 from tests.db.release_phase_support import (
     SourceAuthorityAdapter,
     begin_release_recovery,
@@ -55,7 +53,7 @@ class _Lane:
         self.credential = ""
 
     @asynccontextmanager
-    async def _authority_connection(self) -> AsyncIterator[AsyncConnection]:
+    async def _authority_connection(self) -> AsyncGenerator[AsyncConnection]:
         connection = await psycopg.AsyncConnection.connect(
             self.dsns("kdive_provider_authority"), autocommit=True
         )
@@ -65,7 +63,7 @@ class _Lane:
             await connection.close()
 
     @asynccontextmanager
-    async def worker(self) -> AsyncIterator[AsyncConnection]:
+    async def worker(self) -> AsyncGenerator[AsyncConnection]:
         async with await psycopg.AsyncConnection.connect(
             self.dsns("kdive_worker"), autocommit=True
         ) as connection:

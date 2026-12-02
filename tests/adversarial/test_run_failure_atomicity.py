@@ -35,7 +35,7 @@ Neither needs a process death to be *reachable* in production: the exception esc
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Any
 from uuid import UUID
@@ -76,7 +76,7 @@ _CATEGORY = ErrorCategory.CONFIGURATION_ERROR
 
 
 @asynccontextmanager
-async def _pool(url: str) -> AsyncIterator[AsyncConnectionPool]:
+async def _pool(url: str) -> AsyncGenerator[AsyncConnectionPool]:
     """A pool whose every connection waits at most 250 ms for a lock, then errors.
 
     ``lock_timeout`` arrives as a libpq connection option rather than a ``SET``, because a
@@ -98,7 +98,7 @@ async def _pool(url: str) -> AsyncIterator[AsyncConnectionPool]:
 
 
 @asynccontextmanager
-async def _run_row_locked(url: str, run_id: str) -> AsyncIterator[None]:
+async def _run_row_locked(url: str, run_id: str) -> AsyncGenerator[None]:
     """Hold a row lock on ``runs`` for the block, from a connection outside the pool.
 
     This is the fault: the Run's ``UPDATE`` blocks and the worker's ``lock_timeout`` turns the
@@ -212,13 +212,21 @@ def test_faulting_the_run_transition_leaves_the_job_reapable(migrated_url: str) 
             # Reapable: attempt 1 of max_attempts 1, so the lapsed lease makes it a zombie the
             # reconciler dead-letters — and that sweep transitions the Run in the same pass.
             await _lapse_lease(pool, job.id)
+            async with _run_row_locked(migrated_url, run_id), pool.connection() as conn:
+                with pytest.raises(psycopg.errors.LockNotAvailable):
+                    await repair_abandoned_jobs(conn)
+            assert (await _job_row(pool, job.id))["state"] == JobState.RUNNING.value
+            assert await _run_row(pool, run_id) == {
+                "state": RunState.RUNNING.value,
+                "failure_category": None,
+                "failing_job_id": None,
+            }
             async with pool.connection() as conn:
                 assert await repair_abandoned_jobs(conn) == 1
             assert await _run_row(pool, run_id) == {
                 "state": RunState.FAILED.value,
                 "failure_category": ErrorCategory.LEASE_EXPIRED.value,
-                # The reconciler's sweep records no pointer; only the worker's write does.
-                "failing_job_id": None,
+                "failing_job_id": job.id,
             }
 
     asyncio.run(_run())

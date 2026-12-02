@@ -62,10 +62,12 @@ halted. Use `out`, or a breakpoint and `debug.continue`, there. End the session 
 
 ## Inspecting state
 
-- `debug.read_registers` — read the CPU registers at the halt.
+- `debug.list_threads` — list the guest CPUs (gdbstub threads) and which one reads use.
+- `debug.select_thread` — choose the CPU that register and stack reads act on, or clear the choice.
+- `debug.read_registers` — read the CPU registers at the halt; `data.thread_id` names the CPU read.
 - `debug.read_memory` — read kernel memory at an address.
 - `debug.resolve_symbol` — resolve a symbol name to an address.
-- `debug.backtrace` — unwind the call stack at the halt.
+- `debug.backtrace` — unwind the call stack at the halt; `data.thread_id` names the CPU walked.
 - `debug.read_frame` — read one stack frame with its arguments and locals.
 - `debug.disassemble` — disassemble instructions around an address.
 
@@ -73,6 +75,19 @@ halted. Use `out`, or a breakpoint and `debug.continue`, there. End the session 
 expressions. For typed reads such as a struct field, use `introspect.script` on a separate
 `drgn-live` session. That path requires a running guest and its own transport/debug-info
 prerequisites: resource://kdive/docs/guide/toolsets/introspect.md.
+
+## Guest fault injection
+
+- `faultinject.inspect` — read the `failslab` and `fail_page_alloc` knobs of a ready
+  local-libvirt System: whether each exists, whether it is armed, and its current
+  probability and times. It needs no debug session and only viewer access.
+- `faultinject.set` — arm one knob (contributor). `probability` is 1 to 100 percent and `times` is
+  a finite count of injected failures (1 to 1000000; -1 and 0 are refused), so a fault ends by
+  itself even if the guest can no longer be reached. `interval`, `space`, `verbose` and, for
+  `fail_page_alloc`, `min_order` are optional and keep the guest value when omitted. The result is
+  the state read back from the guest.
+- `faultinject.reset` — write the kernel defaults to one knob, or to every knob the kernel has
+  (contributor). `faultinject.inspect` suggests it while a knob is armed.
 
 ## Modules
 

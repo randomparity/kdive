@@ -19,8 +19,8 @@ A remote cell runs the same bodies on #3116's remote lane: remote-libvirt provis
 every System and pins ``nokaslr``, and the fixture is installed in the guest's own ``/boot``. Its
 functional cells then prove the gdb transport released at both ends of the domain's ``-gdb``
 endpoint, on the provider host and at this host's MCP server, which holds the gdb subprocess;
-its rejection target proves the same for its own session (:func:`released`). A remote drgn-live
-start stops ``blocked`` on #3124's own symptom, a ``debuginfo_unloadable`` warning.
+its rejection target proves the same for its own session (:func:`released`). The drgn-live
+start requires a working session with the uploaded kernel's symbols.
 """
 
 from __future__ import annotations
@@ -44,7 +44,6 @@ from uuid import uuid4
 import psycopg
 
 from kdive.domain.errors import ErrorCategory
-from kdive.kernel_config.gate import DEBUGINFO_UNLOADABLE_REASON
 from kdive.mcp.dev_harness import LiveStackClient, OidcIssuer
 from kdive.mcp.responses import ToolResponse
 from kdive.providers.shared.libvirt_xml import QEMU_NS
@@ -94,12 +93,14 @@ TOOLS = (
     "debug.list_breakpoints",
     "debug.list_modules",
     "debug.list_sessions",
+    "debug.list_threads",
     "debug.list_watchpoints",
     "debug.load_module_symbols",
     "debug.read_frame",
     "debug.read_memory",
     "debug.read_registers",
     "debug.resolve_symbol",
+    "debug.select_thread",
     "debug.set_breakpoint",
     "debug.set_watchpoint",
     "debug.start_session",
@@ -122,6 +123,7 @@ _EXTRA: dict[str, dict[str, object]] = {
     "debug.read_memory": {"address": 4096, "byte_count": 8},
     "debug.read_registers": {"registers": ["rip"]},
     "debug.resolve_symbol": {"name": "vfs_read"},
+    "debug.select_thread": {"thread_id": 1},
     "debug.set_breakpoint": {"location": "vfs_read"},
     "debug.set_watchpoint": {"symbol": "jiffies_64", "byte_count": 8},
 }
@@ -148,10 +150,6 @@ _ANSWER_S = 5.0
 _RESUME_LEAD_S = 1.0
 _REANSWER_S = 60.0
 REMOTE = "remote-libvirt"
-# drgn-live runs kdive-drgn in a remote guest, which never receives the Run's vmlinux; the start
-# envelope's debuginfo_unloadable warning is that defect's symptom (#3124, blocked by #3121). A
-# missing_debuginfo warning means no vmlinux was uploaded at all, which still fails the cell.
-REMOTE_DRGN_BLOCKED = "remote guests do not receive the uploaded vmlinux (#3124)"
 _HOST_KEYS = ("host_os", "host_arch")
 _GDB_TCP = re.compile(r"tcp:(?P<addr>[^:\s]+):(?P<port>\d+)")
 _SETTLE_POLLS = 10
@@ -628,9 +626,6 @@ async def start_body(s: Session) -> dict[str, object]:
         usable = {"registers_read": await s.register(env.object_id) > 0}
     else:
         warning = env.data.get("missing_debuginfo")
-        reason = cast(dict[str, Any], warning).get("reason") if warning is not None else None
-        if reason == DEBUGINFO_UNLOADABLE_REASON and s.run.cell.provider == REMOTE:
-            raise ScenarioStop(Outcome.BLOCKED, f"{REMOTE_DRGN_BLOCKED}: {reason}")
         assert warning is None, "drgn-live attached without debuginfo"
         report = await s.op("introspect.run", session_id=env.object_id, helper="sysinfo")
         release = section(report.data.get("report"), "sysinfo")["release"]
@@ -1066,6 +1061,79 @@ async def read_frame_body(s: Session) -> dict[str, object]:
     }
 
 
+def _thread_ids(env: ToolResponse) -> list[str]:
+    listed = env.data.get("threads")
+    assert isinstance(listed, list) and listed, "no threads listed"
+    rows = [cast(dict[str, Any], t) for t in listed if isinstance(t, dict)]
+    ids = [str(t.get("id")) for t in rows]
+    assert env.data.get("thread_count") == len(ids), "thread_count differs from the rows"
+    assert ids == [str(n) for n in range(1, len(ids) + 1)], f"thread ids are {ids}"
+    for row in rows:
+        cpu = int(str(row["id"])) - 1
+        assert str(row.get("details", "")).startswith(f"CPU#{cpu} "), f"thread row is {row}"
+    return ids
+
+
+async def list_threads_body(s: Session) -> dict[str, object]:
+    """Every gdbstub thread is listed as one vCPU, and gdb's current thread is one of them."""
+    session_id = await s.start()
+    await s.stop_in_vfs_read(session_id)
+    env = await s.exposed(session_id=session_id)
+    await s.end(session_id)
+    ids = _thread_ids(env)
+    assert env.data.get("current_thread_id") in ids, "the current thread is not listed"
+    assert "selected_thread_id" not in env.data, "a thread is selected before any selection"
+    return {"threads": len(ids), "cpu_numbers_match": True}
+
+
+async def _echoed_thread(s: Session, session_id: str) -> object:
+    """The thread id ``debug.read_registers`` says it read (ADR-0824)."""
+    env = await s.op("debug.read_registers", session_id=session_id, registers=["rip"])
+    return env.data.get("thread_id")
+
+
+async def select_thread_body(s: Session) -> dict[str, object]:
+    """A selection is reported and echoed, a clear undoes it, and an unlisted id is refused."""
+    session_id = await s.start()
+    rip = await s.stop_in_vfs_read(session_id)
+    listing = await s.op("debug.list_threads", session_id=session_id)
+    ids = _thread_ids(listing)
+    current = str(listing.data["current_thread_id"])
+    env = await s.exposed(session_id=session_id, thread_id=int(current))
+    assert env.status == "selected" and env.data.get("thread_id") == current, "not selected"
+    assert await s.register(session_id) == rip, "the current thread's rip changed"
+    assert await _echoed_thread(s, session_id) == current, "the read did not echo the selection"
+    other = next((n for n in ids if n != current), None)
+    if other is None:
+        raise ScenarioStop(
+            Outcome.BLOCKED, f"the fixture lists {len(ids)} thread; selecting another needs two"
+        )
+    await s.op("debug.select_thread", session_id=session_id, thread_id=int(other))
+    assert await s.register(session_id, "rsp") >= KERNEL_BASE, "rsp is not a kernel address"
+    after = await s.op("debug.list_threads", session_id=session_id)
+    assert after.data.get("selected_thread_id") == other, "the selection is not reported"
+    assert await _echoed_thread(s, session_id) == other, "the read did not echo the other CPU"
+    cleared = await s.op("debug.select_thread", session_id=session_id, thread_id=None)
+    assert cleared.status == "cleared" and cleared.data.get("thread_id") is None, "not cleared"
+    unselected = await s.op("debug.list_threads", session_id=session_id)
+    assert "selected_thread_id" not in unselected.data, "the clear left a selection"
+    assert await _echoed_thread(s, session_id) == unselected.data["current_thread_id"], (
+        "a read after the clear did not use gdb's current thread"
+    )
+    walked = await s.op("debug.backtrace", session_id=session_id, max_frames=1)
+    assert walked.data.get("thread_id") == unselected.data["current_thread_id"], "no thread echo"
+    refused = await s.raw("debug.select_thread", session_id=session_id, thread_id=len(ids) + 1000)
+    await s.end(session_id)
+    assert refused.error_category == ErrorCategory.DEBUG_ATTACH_FAILURE.value, "unlisted accepted"
+    assert refused.data.get("code") == "unknown_thread", f"refused with {refused.data}"
+    return {
+        "threads": len(ids),
+        "selected": other,
+        "cleared": True,
+        "unknown_refused": True,
+    }
+
+
 def _module_row(env: ToolResponse) -> dict[str, Any]:
     listed = env.data.get("modules")
     assert isinstance(listed, list), "no modules listed"
@@ -1117,12 +1185,14 @@ BODIES: dict[str, Callable[[Session], Awaitable[dict[str, object]]]] = {
     "debug.list_breakpoints": list_breakpoints_body,
     "debug.list_modules": list_modules_body,
     "debug.list_sessions": list_body,
+    "debug.list_threads": list_threads_body,
     "debug.list_watchpoints": list_watchpoints_body,
     "debug.load_module_symbols": load_module_symbols_body,
     "debug.read_frame": read_frame_body,
     "debug.read_memory": read_memory_body,
     "debug.read_registers": read_registers_body,
     "debug.resolve_symbol": resolve_body,
+    "debug.select_thread": select_thread_body,
     "debug.set_breakpoint": set_breakpoint_body,
     "debug.set_watchpoint": set_watchpoint_body,
     "debug.start_session": start_body,

@@ -9,7 +9,7 @@ private store. The pieces are covered separately; this joins them over PostgreSQ
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -23,26 +23,24 @@ from psycopg import sql
 
 from kdive.db.external_boot_authority_journal import AuthorityBinding
 from kdive.domain.catalog.resources import ResourceKind
+from kdive.domain.external_boot_values import OpaqueProviderRef
 from kdive.mcp.tools.external_boot.recovery_requests import resolve_recovery_orphan
 from kdive.providers.external_boot_authority.journal import record_digest
 from kdive.providers.external_boot_authority.orphan import RecoveryOrphanAuthorityService
 from kdive.providers.external_boot_authority.protocol import (
+    AuthenticatedPeer,
     AuthorityCleanupEvidenceContextV1,
     AuthorityMutationRequestV1,
     AuthorityObservationV1,
     AuthorityOperation,
     AuthorityRecoveryOrphanDispositionRequestV1,
     AuthorityRecoveryOrphanDispositionResponseV1,
+    AuthorityServiceError,
     JournalPhase,
     JournalRecordV1,
 )
 from kdive.providers.external_boot_authority.repository import DatabaseAuthorityRepository
-from kdive.providers.external_boot_authority.service import (
-    AuthenticatedPeer,
-    AuthorityServiceError,
-)
 from kdive.providers.external_boot_authority.teardown import ProviderRecoveryRefusal
-from kdive.providers.ports.external_boot import OpaqueProviderRef
 from kdive.security.authz.context import RequestContext
 from kdive.security.authz.rbac import PlatformRole
 from tests.jobs.handlers.external_boot.seeding import insert_release_authority, seed_case
@@ -61,7 +59,7 @@ _PROVIDER_KIND = "remote-libvirt"
 
 
 @asynccontextmanager
-async def _authority_connection(dsn: str) -> AsyncIterator[psycopg.AsyncConnection]:
+async def _authority_connection(dsn: str) -> AsyncGenerator[psycopg.AsyncConnection]:
     async with await psycopg.AsyncConnection.connect(dsn, autocommit=True) as connection:
         yield connection
 
@@ -150,7 +148,7 @@ class _Chain:
 @asynccontextmanager
 async def _published_chain(
     migrated_url: str, authority_role_dsns: Callable[[str], str], tmp_path: Path
-) -> AsyncIterator[_Chain]:
+) -> AsyncGenerator[_Chain]:
     vehicle = build_vehicle()
     seed_record = _record(
         system_id=str(vehicle.system_id),

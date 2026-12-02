@@ -290,6 +290,8 @@ phase's diagnostics if packaging, provisioning, or boot fails.
 ## 4. Start the host processes
 
 With an installed local authority, read the [live authority lab traps](live-testing.md#live-authority-lab) first.
+If a failed authority-owned provision holds an Allocation, follow
+[Recovering an allocation stranded by a failed authority-owned provision](live-testing.md#recovering-an-allocation-stranded-by-a-failed-authority-owned-provision).
 
 From a source checkout, run the convenience wrapper:
 
@@ -419,6 +421,12 @@ environment to match your checkout. If it prints
 the Prerequisites above before retrying. A third string,
 `checkout lifecycle compatibility probe failed`, points the other way — at this checkout's own
 environment rather than at the installed runner, so run `uv sync` here first.
+
+Run on its own, `scripts/live-stack/worker-lifecycle.sh compatibility` tells the messages apart
+by exit status: the two `reprovision the runner` messages exit 3, the status
+`.github/workflows/live.yml` uses to file its scheduled drift issue, and
+`checkout lifecycle compatibility probe failed` exits 1. `recover` and the other operations that
+run the same check report all three as exit 1.
 
 Recovery also reads the database through functions this checkout's migrations create, and
 in this procedure `stack-services.sh`, which also applies them, runs only after `recover`. After an

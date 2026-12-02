@@ -46,6 +46,8 @@ _ADMITTING_STATES: dict[ExternalBootOperation, frozenset[ExternalBootActivationS
     _OP.CAPTURE_VMCORE: _ACTIVE_ONLY,
     _OP.CAPTURE_TRAFFIC: _ACTIVE_ONLY,
     _OP.DEBUG_ATTACH: _ACTIVE_ONLY,
+    _OP.FAULT_INJECTION: _ACTIVE_ONLY,
+    _OP.OBSERVE_STRANDED_ACTIVATION: frozenset({_STATE.PREPARING}),
     # Every restricting state, like teardown, and for any Run: a detach reverses an attach the
     # matrix admitted, so denying it would strand a live session and leak its transport — and the
     # release refuses on any live session of the System regardless of owning Run, so an
@@ -65,6 +67,7 @@ _NEVER_ADMITTED = frozenset(
         _OP.SYSTEM_REPROVISION,
         _OP.SYSTEM_POWER,
         _OP.SYSTEM_SNAPSHOT,
+        _OP.SYSTEM_DEVICE_HOTPLUG,
         _OP.SYSTEM_SYSRQ,
         _OP.SYSTEM_AUTHORIZE_SSH_KEY,
         _OP.ALLOCATION_RELEASE,
@@ -101,6 +104,14 @@ def _ordinary_system(monkeypatch: pytest.MonkeyPatch) -> None:
         return False
 
     monkeypatch.setattr(admission_module, "ordinary_mutation_is_fenced", _not_fenced)
+    _authority_owned(monkeypatch, owned=False)
+
+
+def _authority_owned(monkeypatch: pytest.MonkeyPatch, *, owned: bool) -> None:
+    async def _binding(_conn: AsyncConnection, _system_id: UUID) -> object | None:
+        return object() if owned else None
+
+    monkeypatch.setattr(admission_module, "authority_system_binding", _binding)
 
 
 def _restricted_by(
@@ -269,7 +280,13 @@ def test_no_restricting_activation_admits_every_operation(
         ),
         (_STATE.RECOVERY_CONFLICT, _OP.SYSTEM_POWER, ["runs.get", "systems.teardown"]),
         (_STATE.RECOVERY_FAILED, _OP.RUN_CREATE, ["runs.get", "systems.teardown"]),
-        (_STATE.PREPARING, _OP.RUN_BOOT, ["runs.get", "systems.teardown"]),
+        # A fixed-worker System stranded in `preparing` is recovered by the break-glass tool
+        # (ADR-0816); ADR-0261 filtering drops it for a caller without platform_admin.
+        (
+            _STATE.PREPARING,
+            _OP.RUN_BOOT,
+            ["runs.get", "ops.recover_stranded_activation"],
+        ),
         (_STATE.ABANDONED, _OP.ALLOCATION_RELEASE, ["runs.get", "systems.teardown"]),
     ],
 )
@@ -283,14 +300,44 @@ def test_denial_carries_the_state_s_next_actions_off_details(
     assert denied.next_actions == next_actions
 
 
+def test_an_authority_owned_preparing_system_is_not_pointed_at_the_recovery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The tool refuses an authority-owned System, so its denial does not name it (#3552)."""
+    _authority_owned(monkeypatch, owned=True)
+    denied = _denial(monkeypatch, _STATE.PREPARING, _OP.ALLOCATION_RELEASE)
+    assert denied.next_actions == ["runs.get", "systems.teardown"]
+
+
+def test_an_unowned_preparing_denial_warns_that_teardown_forecloses_recovery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Settlement refuses a torn-down System, so recovery is named first (ADR-0816, #3597)."""
+    _authority_owned(monkeypatch, owned=False)
+    message = str(_denial(monkeypatch, _STATE.PREPARING, _OP.RUN_BOOT))
+    assert message.index("ops.recover_stranded_activation") < message.index("systems.teardown")
+    assert "forecloses" in message
+
+
+def test_an_owned_preparing_denial_keeps_the_plain_teardown_hint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _authority_owned(monkeypatch, owned=True)
+    message = str(_denial(monkeypatch, _STATE.PREPARING, _OP.RUN_BOOT))
+    assert "forecloses" not in message
+    assert "systems.teardown is admitted while the activation is preparing" in message
+
+
 @pytest.mark.parametrize("state", sorted(_EVERY_RESTRICTED_STATE, key=str))
 def test_release_hint_names_teardown_only_where_the_matrix_admits_it(
     monkeypatch: pytest.MonkeyPatch, state: ExternalBootActivationState
 ) -> None:
+    _authority_owned(monkeypatch, owned=False)
     denied = _denial(monkeypatch, state, _OP.ALLOCATION_RELEASE)
     teardown_admitted = state in _ADMITTING_STATES[_OP.SYSTEM_TEARDOWN]
     assert ("systems.teardown" in str(denied)) is teardown_admitted
-    assert ("systems.teardown" in denied.next_actions) is teardown_admitted
+    stranded = state is _STATE.PREPARING  # an unowned System is the stranded shape
+    assert ("systems.teardown" in denied.next_actions) is (teardown_admitted and not stranded)
     assert f"activation is {state.value}" in str(denied)
 
 
@@ -345,7 +392,7 @@ def test_the_owning_run_may_detach_in_every_restricting_state(
     assert _detach_check(monkeypatch, state, None) is None
 
 
-@pytest.mark.parametrize("state", list(_EVERY_RESTRICTED_STATE))
+@pytest.mark.parametrize("state", sorted(_EVERY_RESTRICTED_STATE, key=str))
 def test_a_different_run_may_also_detach_in_every_restricting_state(
     monkeypatch: pytest.MonkeyPatch, state: ExternalBootActivationState
 ) -> None:
@@ -419,7 +466,11 @@ def test_every_registered_mutating_tool_is_guarded_or_exempt() -> None:
 
 def test_every_operation_the_matrix_decides_has_a_guarded_tool() -> None:
     """The forward half: a member added without a call site fails too."""
-    assert set(GUARDED_TOOLS.values()) == set(ExternalBootOperation)
+    # OBSERVE_STRANDED_ACTIVATION is checked inside `request_stranded_observation`, behind the
+    # break-glass `ops.recover_stranded_activation`, which the matrix exempts (#3551).
+    assert set(GUARDED_TOOLS.values()) == set(ExternalBootOperation) - {
+        ExternalBootOperation.OBSERVE_STRANDED_ACTIVATION
+    }
 
 
 def test_a_torn_down_activated_owner_admits_allocation_release_alone(

@@ -13,6 +13,9 @@ asynchronously by the leaked-object sweep, not at delete time. Returns ``conflic
 publication is in progress or the row changes before deletion. A shared reference guard
 rejects deletion while the image is still referenced by a live system.
 
+Requires ``operator`` on the owning project. Private IDs outside the caller's projects
+receive the same ``configuration_error`` as unknown IDs.
+
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `image_id` | string | yes | The private catalog image to delete. |
@@ -35,9 +38,9 @@ computed ``data.capability_signals`` (each signal keyed by name): ``kdump``
 ``not_provisionable``/``unverified`` — read it before a direct-kernel provision so a
 multi-kernel image does not burn an allocation on a fail-closed selection), and
 ``live_drgn`` (``capability`` ``capable`` when the shipped drgn can read the Run's uploaded
-DWARF ``vmlinux`` where the install path stages it, today the local-libvirt legacy install
-(drgn does not read kernel BTF, so upload ``vmlinux`` with the build), ``unverified`` when
-the drgn version is not recorded or unparseable,
+DWARF ``vmlinux`` once the installer stages it in the guest (upload the matching ``vmlinux``
+with the build because drgn does not read kernel BTF), ``unverified`` when the drgn version
+is not recorded or unparseable,
 ``not_applicable`` when the image has no drgn tooling; ``incapable`` is no longer
 computed). A signal reads
 ``unverified`` whenever its operand was never recorded — the normal, honest state for an

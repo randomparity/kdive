@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, cast
@@ -26,11 +26,9 @@ from kdive.jobs.worker import Worker
 from kdive.mcp.tools.external_boot.recovery_requests import request_release
 from kdive.mcp.tools.lifecycle.runs.steps import boot_run
 from kdive.providers.external_boot_authority.journal import FileAuthorityJournal
+from kdive.providers.external_boot_authority.protocol import AuthenticatedPeer
 from kdive.providers.external_boot_authority.repository import DatabaseAuthorityRepository
-from kdive.providers.external_boot_authority.service import (
-    AuthenticatedPeer,
-    ExternalBootAuthorityService,
-)
+from kdive.providers.external_boot_authority.service import ExternalBootAuthorityService
 from kdive.providers.external_boot_authority.transport import _dispatch
 from kdive.providers.local_libvirt.external_boot_authority import LocalExternalBootAuthorityAdapter
 from kdive.security.secrets.secret_registry import SecretRegistry
@@ -102,7 +100,7 @@ def test_second_activation_after_completed_release(
         authority_dsn = authority_role_dsns("kdive_provider_authority")
 
         @asynccontextmanager
-        async def authority_connection() -> AsyncIterator[AsyncConnection]:
+        async def authority_connection() -> AsyncGenerator[AsyncConnection]:
             async with await psycopg.AsyncConnection.connect(
                 authority_dsn, autocommit=True
             ) as connection:

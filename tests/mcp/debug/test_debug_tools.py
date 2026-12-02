@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
+from dataclasses import replace
 from typing import Any, cast
 from uuid import UUID, uuid4
 
@@ -24,6 +25,7 @@ from kdive.domain.capacity.state import (
     RunState,
     SystemState,
 )
+from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.lifecycle.records import System
 from kdive.mcp.auth import RequestContext
@@ -98,7 +100,9 @@ class _FakeConnector:
     def close_transport(self, handle: TransportHandle) -> None:
         self.closed.append(str(handle))
 
-    def recorded_ssh_endpoint(self, system: SystemHandle) -> tuple[str, int] | None:
+    def recorded_ssh_endpoint(
+        self, system: SystemHandle, *, ssh_forward_port: int | None = None
+    ) -> tuple[str, int] | None:
         return None
 
 
@@ -189,19 +193,23 @@ async def _session_count(pool: AsyncConnectionPool) -> int:
 
 
 async def _mark_authority_owned(
-    pool: AsyncConnectionPool, system_id: str, *, ssh_forward_port: int | None = None
+    pool: AsyncConnectionPool,
+    system_id: str,
+    *,
+    ssh_forward_port: int | None = None,
+    provider_kind: str = "local-libvirt",
 ) -> None:
     async with pool.connection() as conn:
         await conn.execute(
             "INSERT INTO authority_system_ownership "
             "(system_id,allocation_id,resource_id,provider_kind,resource_name,"
             "authority_instance,profile_identity,root_identity,state,ssh_forward_port) "
-            "SELECT system.id,system.allocation_id,allocation.resource_id,'local-libvirt',"
+            "SELECT system.id,system.allocation_id,allocation.resource_id,%s,"
             "'host-a','authority-a','sha256:' || repeat('a',64),"
             "'sha256:' || repeat('b',64),'ready',%s "
             "FROM systems AS system JOIN allocations AS allocation "
             "ON allocation.id=system.allocation_id WHERE system.id=%s",
-            (ssh_forward_port, system_id),
+            (provider_kind, ssh_forward_port, system_id),
         )
 
 
@@ -1641,6 +1649,7 @@ class _DomainHandleConnector(_FakeConnector):
     ) -> TransportHandle:
         self.opened.append((str(system), kind))
         if kind == "drgn-live":
+            self.forwards.append(ssh_forward_port)
             return TransportHandle(str(system))
         return super().open_transport(system, kind)
 
@@ -1911,9 +1920,41 @@ def test_start_session_authority_system_without_a_reported_forward_fails_closed(
 
             assert resp.error_category == ErrorCategory.CONFIGURATION_ERROR.value
             assert resp.data["reason"] == "authority_ssh_forward_unreported"
-            assert "Reprovision" in (resp.detail or "")
+            assert "provision a new System" in (resp.detail or "")
             assert connector.opened == []
             assert await _session_count(pool) == 0
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("stored_port", [None, 41234], ids=["unreported", "reported"])
+def test_start_session_drgn_live_on_a_remote_authority_system_keeps_the_guest_agent_path(
+    migrated_url: str, monkeypatch: pytest.MonkeyPatch, stored_port: int | None
+) -> None:
+    # ADR-0815 decision 4: remote drgn-live rides the guest agent, so the SSH refusal never applies.
+    async def _run() -> None:
+        await _admit_authority_owned(monkeypatch)
+        async with open_pool(migrated_url) as pool:
+            alloc_id = await granted_allocation(pool)
+            sys_id = await _seed_profiled_system(pool, alloc_id, _remote_profile())
+            run_id = await seed_run(pool, sys_id)
+            await _mark_authority_owned(
+                pool, sys_id, ssh_forward_port=stored_port, provider_kind="remote-libvirt"
+            )
+            connector = _DomainHandleConnector()
+
+            resp = await _start_session(
+                pool,
+                request_context(),
+                run_id=run_id,
+                transport="drgn-live",
+                connector=connector,
+                profile_policy=_REMOTE_POLICY,
+            )
+
+            assert resp.status == "live"
+            assert connector.opened == [("kdive-x", "drgn-live")]
+            assert connector.forwards == [None]
 
     asyncio.run(_run())
 
@@ -1937,3 +1978,44 @@ def test_start_session_gdbstub_on_an_authority_system_does_not_forward_a_port(
             assert connector.forwards == [None]
 
     asyncio.run(_run())
+
+
+@pytest.mark.parametrize("refusing", [False, True])
+def test_start_session_uses_bound_target_policy(migrated_url: str, refusing: bool) -> None:
+    async def run() -> None:
+        async with open_pool(migrated_url) as pool:
+            allocation_id = await granted_allocation(pool)
+            system_id = await seed_system(pool, allocation_id, SystemState.READY)
+            run_id = await seed_run(pool, system_id)
+            connector = _FakeConnector()
+            resolver = provider_resolver(connector=connector)
+            calls: list[tuple[UUID, str | None]] = []
+
+            def target(system: UUID, name: str | None) -> SystemHandle:
+                calls.append((system, name))
+                if refusing:
+                    raise CategorizedError(
+                        "unavailable target", category=ErrorCategory.NOT_IMPLEMENTED
+                    )
+                return SystemHandle("debug-provider-target")
+
+            runtime = replace(resolver.resolve(ResourceKind.LOCAL_LIBVIRT), system_handle=target)
+            handlers = debug_tools.DebugSessionHandlers.from_resolver(
+                ProviderResolver({ResourceKind.LOCAL_LIBVIRT: runtime}),
+                runtime_resolver=None,
+                secret_registry=SecretRegistry(),
+            )
+            response = await handlers.start_session(
+                pool, request_context(), run_id=run_id, transport="gdbstub"
+            )
+            assert calls == [(UUID(system_id), "kdive-x")]
+            if refusing:
+                assert response.status == "error"
+                assert response.error_category == ErrorCategory.NOT_IMPLEMENTED
+                assert connector.opened == []
+                assert await _session_count(pool) == 0
+            else:
+                assert response.status == "live"
+                assert connector.opened == [("debug-provider-target", "gdbstub")]
+
+    asyncio.run(run())

@@ -14,9 +14,9 @@ import pytest
 from pydantic import ValidationError
 
 import kdive.config as config
+from kdive.domain.external_boot_values import RootSpecV1
 from kdive.profiles.provisioning import ProvisioningProfile, profile_digest
 from kdive.providers.local_libvirt.lifecycle.provisioning import LocalLibvirtProvisioning
-from kdive.providers.ports.external_boot import RootSpecV1
 from kdive.providers.system_authority.composition import (
     build_local_authority_system_provider,
     validate_authority_system_installation,
@@ -111,6 +111,24 @@ def test_remote_entry_carries_operator_guest_egress(tmp_path: Path) -> None:
 
     assert isinstance(result, RemoteAuthoritySystemManifestV1)
     assert result.provider_entries()[0].guest_egress is True
+
+
+@pytest.mark.parametrize(("ssh_port_min", "accepted"), ((1023, False), (1024, True)))
+def test_remote_entry_refuses_ssh_range_below_receipt_floor(
+    tmp_path: Path, ssh_port_min: int, accepted: bool
+) -> None:
+    path = tmp_path / "manifest.json"
+    document = _remote_document()
+    # Keep the ssh range clear of the fixture's gdb range (31000-31002) on the same address.
+    document["entries"][0].update(ssh_port_min=ssh_port_min, ssh_port_max=ssh_port_min + 2)
+    _write_manifest(path, document)
+
+    if accepted:
+        result = load_authority_system_manifest(path, owner_uid=os.getuid(), owner_gid=os.getgid())
+        assert isinstance(result, RemoteAuthoritySystemManifestV1)
+        return
+    with pytest.raises(ValidationError, match="starts below 1024"):
+        load_authority_system_manifest(path, owner_uid=os.getuid(), owner_gid=os.getgid())
 
 
 @pytest.mark.parametrize(
@@ -507,9 +525,6 @@ def test_local_provider_rechecks_the_pinned_base_before_provisioning(
 
     unrelabeled_bases: list[bool] = []
     monkeypatch.setattr(LocalLibvirtProvisioning, "provision", record_expected_guest_arch)
-    provider._provisioner.provision(uuid4(), profile)
-    assert expected_guest_arch == [(accel, manifest.emulator)]
-    assert unrelabeled_bases == [True]
     system_id, allocation_id, resource_id = uuid4(), uuid4(), uuid4()
     bootstrap_public_key = "ssh-ed25519 YWFhYQ== kdive-system"
     snapshot = AuthoritySystemProvisionSnapshot(
@@ -534,6 +549,9 @@ def test_local_provider_rechecks_the_pinned_base_before_provisioning(
         bootstrap_public_key=bootstrap_public_key,
         bootstrap_identity="sha256:" + sha256(bootstrap_public_key.encode()).hexdigest(),
     )
+    provider._provisioner.provision(system_id, profile, root_spec=snapshot.root_spec)
+    assert expected_guest_arch == [(accel, manifest.emulator)]
+    assert unrelabeled_bases == [True]
     request = AuthoritySystemMutationRequestV1(
         system_id=system_id,
         allocation_id=allocation_id,

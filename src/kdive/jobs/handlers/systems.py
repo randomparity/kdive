@@ -19,7 +19,9 @@ from kdive.db.repositories import (
     SNAPSHOTS,
     SYSTEMS,
     ObjectNotFound,
+    delete_devices_for_system,
     delete_snapshots_for_system,
+    mark_attached_devices_lost,
     record_system_failure_category,
     snapshot_by_name,
 )
@@ -41,10 +43,6 @@ from kdive.jobs.handlers.system_authority import (
     AuthoritySystemWorkerPorts,
     execute_authority_system_job,
 )
-from kdive.jobs.handlers.system_reclaim import (
-    RetiredKeyBatchDeleter,
-    reclaim_system_core_after_provider_teardown,
-)
 from kdive.jobs.models import HandlerRegistry
 from kdive.jobs.payloads import (
     ReprovisionPayload,
@@ -58,14 +56,17 @@ from kdive.jobs.payloads import (
 from kdive.jobs.provider_context import set_provider_kind
 from kdive.profiles.provisioning import ProvisioningProfile, profile_digest
 from kdive.providers.core.resolver import ProviderResolver
-from kdive.providers.core.runtime import ProviderRuntime
-from kdive.providers.ports.lifecycle import Snapshotter
-from kdive.providers.shared.runtime_paths import domain_name_for
+from kdive.providers.core.runtime import ProviderRuntime, SystemHandleResolver
+from kdive.providers.ports.lifecycle import DeviceHotplugger, Snapshotter
 from kdive.providers.system_authority.protocol import AuthoritySystemResponseV1
 from kdive.security import audit
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.security.secrets.system_bootstrap_key import (
     ensure_system_bootstrap_key,
+)
+from kdive.services.systems.reclaim import (
+    RetiredKeyBatchDeleter,
+    reclaim_system_core_after_provider_teardown,
 )
 
 _log = logging.getLogger(__name__)
@@ -162,6 +163,7 @@ async def _record_system_failure(
     tool: str,
     operation: str,
     category: ErrorCategory,
+    devices_replaced: bool = False,
 ) -> None:
     """Drive ``system_id`` to ``failed`` and record **why**, in one transaction (ADR-0492).
 
@@ -186,11 +188,16 @@ async def _record_system_failure(
         operation: Human-readable operation name used in fallback logs.
         category: The provider error's category — the System's own verdict, independent of
             whatever the job row later comes to say.
+        devices_replaced: The failed operation already freed the System's hot-plugged device
+            backing storage (reprovision), so its ``attached`` rows move to ``lost`` in the same
+            transaction (ADR-0823).
     """
     try:
         async with conn.transaction():
             await SYSTEMS.update_state(conn, system_id, SystemState.FAILED)
             await record_system_failure_category(conn, system_id, category)
+            if devices_replaced:
+                await mark_attached_devices_lost(conn, system_id)
             await audit_transition(
                 conn,
                 job,
@@ -253,6 +260,7 @@ async def _commit_reprovision_result(
             # The recreated qcow2 destroys the old libvirt snapshots; drop their ledger rows in
             # the same commit so a restore of a stale name is refused, not silently mismatched.
             await delete_snapshots_for_system(conn, system.id)
+            await delete_devices_for_system(conn, system.id)
             await audit_transition(
                 conn,
                 job,
@@ -309,6 +317,7 @@ async def _execute_system_lifecycle_call(
     tool: str,
     operation: str,
     binding_kind: ResourceKind,
+    devices_replaced: bool = False,
 ) -> str:
     profile = ProvisioningProfile.parse(system.provisioning_profile)
     customizers, pubkey = await _bootstrap_key_material(conn, system.id, runtime, secret_registry)
@@ -331,6 +340,7 @@ async def _execute_system_lifecycle_call(
             tool=tool,
             operation=operation,
             category=exc.category,
+            devices_replaced=devices_replaced,
         )
         # The System is now terminally `failed`; dead-letter at once so a retry cannot mask it.
         exc.terminal = True
@@ -394,7 +404,7 @@ async def provision_handler(
     if system.state is not SystemState.PROVISIONING:
         if system.state in PROVISION_SUPERSEDED_SYSTEM_STATES:
             await asyncio.to_thread(
-                provisioner.teardown, system.domain_name or domain_name_for(system_id)
+                provisioner.teardown, runtime.system_handle(system.id, system.domain_name)
             )
         return str(system_id)
     secret_registry = secret_registry or SecretRegistry()
@@ -446,6 +456,14 @@ async def reprovision_handler(
     if system.state is not SystemState.REPROVISIONING:
         return str(system_id)
     secret_registry = secret_registry or SecretRegistry()
+    # The recreated domain has none of the hot-plugged devices; free their backing storage first.
+    if runtime.device_hotplug is not None:
+        await _best_effort_release_all(
+            runtime.device_hotplug.release_all,
+            system_id,
+            runtime.system_handle(system.id, system.domain_name),
+            "device",
+        )
     return await _execute_system_lifecycle_call(
         conn,
         job,
@@ -458,6 +476,7 @@ async def reprovision_handler(
         tool="systems.reprovision",
         operation="reprovision",
         binding_kind=binding.kind,
+        devices_replaced=True,
     )
 
 
@@ -471,13 +490,13 @@ def _require_snapshotter(runtime: ProviderRuntime, system_id: UUID) -> Snapshott
     return runtime.snapshot
 
 
-async def _bind_snapshotter(
+async def _snapshot_ports(
     conn: AsyncConnection, resolver: ProviderResolver, system_id: UUID
-) -> Snapshotter:
-    """Resolve the provider binding, set the worker provider kind, return its Snapshotter."""
+) -> tuple[Snapshotter, SystemHandleResolver]:
+    """Bind snapshot operations and target policy to the same resource."""
     binding = await resolver.binding_for_system(conn, system_id)
     set_provider_kind(binding.kind.value)
-    return _require_snapshotter(binding.runtime, system_id)
+    return _require_snapshotter(binding.runtime, system_id), binding.runtime.system_handle
 
 
 async def _fail_snapshot_row(conn: AsyncConnection, snapshot_id: UUID) -> None:
@@ -510,11 +529,11 @@ async def snapshot_handler(
             category=ErrorCategory.INFRASTRUCTURE_FAILURE,
             details={"system_id": str(system_id)},
         )
-    snapshotter = await _bind_snapshotter(conn, resolver, system_id)
+    snapshotter, system_handle = await _snapshot_ports(conn, resolver, system_id)
     if system.state is not SystemState.READY:  # Re-verify at start: a mid-flight teardown/revert.
         await _fail_snapshot_row(conn, snapshot_id)
         return str(snapshot_id)
-    domain = system.domain_name or domain_name_for(system_id)
+    domain = system_handle(system.id, system.domain_name)
     try:
         await asyncio.to_thread(
             functools.partial(
@@ -553,6 +572,8 @@ async def _commit_restore_result(
         current = await _locked_system_state(conn, system_id)
         if current is SystemState.RESTORING:
             await SYSTEMS.update_state(conn, system_id, target)
+            # The revert replaced the running device set (ADR-0823).
+            await mark_attached_devices_lost(conn, system_id)
             await audit_transition(
                 conn,
                 job,
@@ -579,10 +600,10 @@ async def restore_handler(
             category=ErrorCategory.INFRASTRUCTURE_FAILURE,
             details={"system_id": str(system_id)},
         )
-    snapshotter = await _bind_snapshotter(conn, resolver, system_id)
+    snapshotter, system_handle = await _snapshot_ports(conn, resolver, system_id)
     if system.state is not SystemState.RESTORING:
         return str(system_id)
-    domain = system.domain_name or domain_name_for(system_id)
+    domain = system_handle(system.id, system.domain_name)
     try:
         await asyncio.to_thread(
             functools.partial(
@@ -634,20 +655,37 @@ async def snapshot_delete_handler(
             category=ErrorCategory.INFRASTRUCTURE_FAILURE,
             details={"system_id": str(system_id)},
         )
-    snapshotter = await _bind_snapshotter(conn, resolver, system_id)
+    snapshotter, system_handle = await _snapshot_ports(conn, resolver, system_id)
     # The still-present row holds the name, so no concurrent snapshot can reuse it until we delete
     # it (admission rejects an in-use name); if the id no longer matches, this delete already ran
     # and the name belongs to a newer snapshot — leave it alone.
     row = await snapshot_by_name(conn, system_id, payload.name)
     if row is None or row.id != snapshot_id:
         return str(system_id)
-    domain = system.domain_name or domain_name_for(system_id)
+    domain = system_handle(system.id, system.domain_name)
     await asyncio.to_thread(snapshotter.delete, domain, payload.name)
     async with conn.transaction(), advisory_xact_lock(conn, LockScope.SYSTEM, system_id):
         row = await snapshot_by_name(conn, system_id, payload.name)
         if row is not None and row.id == snapshot_id:
             await SNAPSHOTS.delete(conn, row.id)
     return str(system_id)
+
+
+async def _best_effort_release_all(
+    release_all: Callable[[str], None] | None, system_id: UUID, domain_name: str, what: str
+) -> None:
+    """Run a provider ``release_all`` off the loop; a provider fault never blocks the caller."""
+    if release_all is None:
+        return
+    try:
+        await asyncio.to_thread(release_all, domain_name)
+    except CategorizedError:
+        _log.warning(
+            "best-effort %s release_all for system %s failed; continuing",
+            what,
+            system_id,
+            exc_info=True,
+        )
 
 
 async def _reclaim_snapshots(
@@ -661,17 +699,27 @@ async def _reclaim_snapshots(
     snapshots (``snapshot is None``) skips it. The ledger rows are then deleted so a torn-down
     System reports no snapshots.
     """
-    if snapshotter is not None:
-        try:
-            await asyncio.to_thread(snapshotter.delete_all, domain_name)
-        except CategorizedError:
-            _log.warning(
-                "best-effort snapshot delete_all for system %s failed; continuing teardown",
-                system_id,
-                exc_info=True,
-            )
+    await _best_effort_release_all(
+        None if snapshotter is None else snapshotter.delete_all, system_id, domain_name, "snapshot"
+    )
     async with conn.transaction():
         await delete_snapshots_for_system(conn, system_id)
+
+
+async def _reclaim_devices(
+    conn: AsyncConnection, hotplugger: DeviceHotplugger | None, system_id: UUID, domain_name: str
+) -> None:
+    """Free a System's hot-plugged devices at teardown: provider devices, then ledger rows.
+
+    ``release_all`` is best-effort: a provider fault must not strand a teardown, and teardown is
+    exempt from the plug/un-plug exclusion so a stuck job cannot block reclaim (ADR-0823). The
+    ledger rows go either way, so a torn-down System reports no devices.
+    """
+    await _best_effort_release_all(
+        None if hotplugger is None else hotplugger.release_all, system_id, domain_name, "device"
+    )
+    async with conn.transaction():
+        await delete_devices_for_system(conn, system_id)
 
 
 async def _finalize_teardown(
@@ -714,7 +762,9 @@ async def teardown_handler(
     ``conflict`` rather than burning attempts; ``systems.teardown`` re-runs it after the
     reprovision settles (#2928). Any external-boot activation, restricting or completed, refuses
     the same way: the authority still owns the host domain, and only the authority-marked teardown
-    that ``systems.teardown`` enqueues may destroy it (ADR-0620, #2966).
+    that ``systems.teardown`` enqueues may destroy it (ADR-0620, #2966). The one exception is a
+    latest activation the stranded-activation settlement ended: both owners proved the domain is
+    this worker's, so the ordinary teardown reclaims it (ADR-0816 amendment, #3551).
     """
     system_id = UUID(load_payload(job, TeardownPayload).system_id)
     async with conn.transaction(), advisory_xact_lock(conn, LockScope.SYSTEM, system_id):
@@ -722,7 +772,9 @@ async def teardown_handler(
         if system is None:
             return None
         activation = await _EXTERNAL_BOOT_ACTIVATIONS.get_latest_for_system(conn, system_id)
-        if activation is not None:
+        if activation is not None and not await _EXTERNAL_BOOT_ACTIVATIONS.is_settled(
+            conn, activation.id
+        ):
             raise CategorizedError(
                 "ordinary teardown is fenced by external-boot authority: the provider-host "
                 "authority owns this System's host domain (ADR-0620); run systems.teardown",
@@ -742,13 +794,14 @@ async def teardown_handler(
                 details={"current_status": system.state.value},
                 terminal=True,
             )
-        domain_name = system.domain_name or domain_name_for(system_id)
         if system.state not in {SystemState.TEARING_DOWN, *TERMINAL_SYSTEM_STATES}:
             await SYSTEMS.update_state(conn, system_id, SystemState.TEARING_DOWN)
     binding = await resolver.binding_for_system(conn, system_id)
     set_provider_kind(binding.kind.value)
     provisioner = binding.runtime.provisioner
+    domain_name = binding.runtime.system_handle(system.id, system.domain_name)
     await _reclaim_snapshots(conn, binding.runtime.snapshot, system_id, domain_name)
+    await _reclaim_devices(conn, binding.runtime.device_hotplug, system_id, domain_name)
     await asyncio.to_thread(provisioner.teardown, domain_name)
     await _finalize_teardown(conn, job, system_id)
     # Provider teardown and the terminal/discharge transaction completed, so a cancellation or
@@ -768,6 +821,7 @@ async def teardown_handler(
         artifact_store,
         system_id,
         reclaim_snapshot_ledger=False,
+        reclaim_device_ledger=False,
         discharge_mutation_obligations=False,
     )
     return str(system_id)

@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import LiteralString, cast
@@ -20,7 +20,7 @@ import pytest
 from kdive.db.migrate import apply_migrations, discover_migrations
 from kdive.processes.lifecycle.compose import compose_worker_lifecycle as lifecycle_module
 from kdive.processes.lifecycle.compose.compose_worker_lifecycle import ComposeWorkerLifecycle
-from kdive.processes.lifecycle.compose.docker_death_api import WorkerLifecycleGate
+from kdive.processes.lifecycle.compose.worker_lifecycle_gate import WorkerLifecycleGate
 from kdive.worker_lifecycle.authority_store import (
     CURRENT_WORKER_FENCE_PROTOCOL,
     DockerAuthorityBinding,
@@ -274,7 +274,7 @@ def _assert_migration_owner_converged(admin_dsn: str) -> None:
 @contextmanager
 def _isolated_stack(
     tmp_path: Path, *, through: str | None = None
-) -> Iterator[tuple[dict[str, str], str, str]]:
+) -> Generator[tuple[dict[str, str], str, str]]:
     token = uuid.uuid4().hex[:12]
     project = f"kdive-lifecycle-proof-{token}"
     image = f"kdive-lifecycle-proof:{token}"
@@ -621,7 +621,7 @@ def _managed_lifecycle(
 
     def command(argv: tuple[str, ...], extra_env: dict[str, str] | None) -> str:
         assert argv[:2] == ("docker", "compose")
-        return _compose({**env, **(extra_env or {})}, *argv[2:])
+        return lifecycle_module._command(argv, {**env, **(extra_env or {})})
 
     lifecycle = ComposeWorkerLifecycle(
         command=command,
@@ -631,6 +631,65 @@ def _managed_lifecycle(
         cleanup_credential=lambda: lifecycle_module._cleanup_credential(credential_path),
     )
     return lifecycle, gate
+
+
+def test_compose_teardown_progress_and_retained_endpoint() -> None:
+    if os.environ.get("KDIVE_RUN_COMPOSE_LIFECYCLE_PROOF") != "1":
+        pytest.skip("set KDIVE_RUN_COMPOSE_LIFECYCLE_PROOF=1 for the isolated Docker proof")
+    project = f"kdive-progress-{uuid.uuid4().hex}"
+    env = {
+        "COMPOSE_PROJECT_NAME": project,
+        "COMPOSE_FILE": str(_COMPOSE_FILE),
+        "COMPOSE_PROOF_POSTGRES_PORT": str(_free_port()),
+        "COMPOSE_PROOF_REPO_ROOT": str(_ROOT),
+        "COMPOSE_PROGRESS": "quiet",  # The production command must override this.
+    }
+    down = (sys.executable, "-m", lifecycle_module.__name__, "down", "--project", project)
+    label = f"label=com.docker.compose.project={project}"
+    networks = ("docker", "network", "ls", "--quiet", "--filter", label)
+    volumes = ("docker", "volume", "ls", "--quiet", "--filter", label)
+    volume = f"{project}_proof-postgres"
+    try:
+        for arm in ("preserve", "refuse", "destroy"):
+            _compose(env, "up", "-d", "--wait", "postgres")
+            container = _compose(env, "ps", "-q", "postgres").strip()
+            network = _run(networks, env).strip()
+            assert container and network and _run(volumes, env).strip() == volume
+            if arm == "refuse":
+                image = _run(
+                    ("docker", "inspect", "--format", "{{.Image}}", container), env
+                ).strip()
+                peer = _run(
+                    (
+                        "docker",
+                        "create",
+                        "--network",
+                        network,
+                        "--entrypoint",
+                        "sleep",
+                        image,
+                        "180",
+                    ),
+                    env,
+                ).strip()
+                try:
+                    _run(("docker", "start", peer), env)
+                    with pytest.raises(subprocess.CalledProcessError) as refused:
+                        _run(down, env)
+                    assert "Resource is still in use" in refused.value.stderr
+                    assert _run(networks, env).strip() == network
+                finally:
+                    _run(("docker", "rm", "--force", "--volumes", peer), env)
+            else:
+                _run((*down, *(("--volumes",) if arm == "destroy" else ())), env)
+                assert not _run(networks, env).strip()
+            assert not _compose(env, "ps", "--all", "-q", "postgres").strip()
+            assert _run(volumes, env).strip() == ("" if arm == "destroy" else volume)
+    finally:
+        try:
+            _compose(env, "down", "--volumes", "--remove-orphans")
+        finally:
+            Path(f"/tmp/kdive-compose-worker-{project}.lock").unlink(missing_ok=True)
 
 
 def test_compose_worker_lifecycle_preserves_exact_docker_and_database_evidence(

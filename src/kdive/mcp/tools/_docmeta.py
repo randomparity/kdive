@@ -37,11 +37,14 @@ def normalize_maturity(value: object) -> ToolMaturityValue:
 DESTRUCTIVE_TOOLS = frozenset(
     {
         "control.force_crash",
+        "systems.force_unplug_device",
         "systems.teardown",
         "ops.force_teardown",
         "ops.force_release",
         # Its promoted behavior deletes or adopts quarantined recovery objects (#2117, #2118).
         "ops.resolve_recovery_orphan",
+        # Settling ends an external-boot activation and lifts its teardown fence (#3551).
+        "ops.recover_stranded_activation",
         "ops.reconcile_systems",
         "resources.drain",
         "resources.deregister",

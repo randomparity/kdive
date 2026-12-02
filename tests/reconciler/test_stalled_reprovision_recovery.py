@@ -14,13 +14,12 @@ drives it to `failed`. Two things these arms hold in place:
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import psycopg
 import pytest
-from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
 from kdive.db.locks import LockScope
@@ -31,40 +30,11 @@ from kdive.reconciler.repairs import systems as repairs_systems
 from kdive.reconciler.repairs.systems import repair_stalled_reprovisioning_systems
 from tests.db.external_boot_authority_support import _RoleDsns
 from tests.reconciler.conftest import connect, run_repair, seed_system
+from tests.reconciler.recovery_support import seed_reprovision_job as _seed_job
 
 _SETTLED_AGE = 16 * 60
 _LEASE_EXPIRED = ErrorCategory.LEASE_EXPIRED.value
 _INFRA = ErrorCategory.INFRASTRUCTURE_FAILURE.value
-
-
-async def _seed_job(
-    conn: psycopg.AsyncConnection,
-    system_id: UUID,
-    *,
-    state: str,
-    error_category: str | None = None,
-    attempt: int = 1,
-    age_seconds: int = 0,
-) -> None:
-    """A reprovision job for ``system_id``, last written ``age_seconds`` ago.
-
-    ``updated_at`` is backdated in the INSERT because `jobs_set_updated_at` is a BEFORE UPDATE
-    trigger that overwrites the column on any later UPDATE.
-    """
-    await conn.execute(
-        "INSERT INTO jobs (kind, payload, state, attempt, max_attempts, authorizing, dedup_key, "
-        "    error_category, updated_at) "
-        "VALUES ('reprovision', %s, %s, %s, 3, %s, %s, %s, now() - make_interval(secs => %s))",
-        (
-            Jsonb({"system_id": str(system_id), "profile_digest": "d"}),
-            state,
-            attempt,
-            Jsonb({"principal": "alice", "agent_session": None, "project": "proj"}),
-            f"{system_id}:reprovision:{uuid4()}",
-            error_category,
-            age_seconds,
-        ),
-    )
 
 
 async def _state_and_category(
@@ -218,7 +188,7 @@ def test_job_appearing_under_the_lock_defers_the_candidate(
         @asynccontextmanager
         async def racing_lock(
             connection: psycopg.AsyncConnection, scope: LockScope, key: UUID | str
-        ) -> AsyncIterator[None]:
+        ) -> AsyncGenerator[None]:
             async with real_lock(connection, scope, key):
                 # Autocommit, so the insert is visible to the locked re-read under READ COMMITTED.
                 racer = await connect(migrated_url)
@@ -229,6 +199,78 @@ def test_job_appearing_under_the_lock_defers_the_candidate(
         monkeypatch.setattr(repairs_systems, "advisory_xact_lock", racing_lock)
         assert await _repair(migrated_url) == 0
         assert await _state_and_category(conn, sid) == (_REPROVISIONING, None)
+        await conn.close()
+
+    asyncio.run(run())
+
+
+async def _seed_device(conn: psycopg.AsyncConnection, system_id: UUID, state: str) -> UUID:
+    async with conn.cursor() as cur:
+        await cur.execute(
+            "INSERT INTO system_devices (system_id, kind, state) VALUES (%s, 'disk', %s) "
+            "RETURNING id",
+            (system_id, state),
+        )
+        row = await cur.fetchone()
+    assert row is not None
+    return row[0]
+
+
+async def _device_state(conn: psycopg.AsyncConnection, device_id: UUID) -> str:
+    async with conn.cursor() as cur:
+        await cur.execute("SELECT state FROM system_devices WHERE id = %s", (device_id,))
+        row = await cur.fetchone()
+    assert row is not None
+    return row[0]
+
+
+@pytest.mark.parametrize("role", [None, "kdive_reconciler"])
+def test_settled_system_marks_only_attached_devices_lost(
+    migrated_url: str, authority_role_dsns: _RoleDsns, role: str | None
+) -> None:
+    """The storage behind an `attached` row was freed before the stall (#3732)."""
+
+    async def run() -> None:
+        conn = await connect(migrated_url)
+        sid = await seed_system(conn, system_state=SystemState.REPROVISIONING)
+        attached = await _seed_device(conn, sid, "attached")
+        failed = await _seed_device(conn, sid, "failed")
+        url = migrated_url if role is None else authority_role_dsns(role)
+        assert await _repair(url) == 1
+        assert await _device_state(conn, attached) == "lost"
+        assert await _device_state(conn, failed) == "failed"
+        await conn.close()
+
+    asyncio.run(run())
+
+
+def test_deferred_system_keeps_its_attached_devices(migrated_url: str) -> None:
+    async def run() -> None:
+        conn = await connect(migrated_url)
+        sid = await seed_system(conn, system_state=SystemState.REPROVISIONING)
+        await _seed_job(conn, sid, state=JobState.RUNNING.value)
+        attached = await _seed_device(conn, sid, "attached")
+        assert await _repair(migrated_url) == 0
+        assert await _device_state(conn, attached) == "attached"
+        await conn.close()
+
+    asyncio.run(run())
+
+
+def test_failure_after_the_device_write_rolls_both_back(
+    migrated_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def boom(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("category write failed")
+
+    async def run() -> None:
+        conn = await connect(migrated_url)
+        sid = await seed_system(conn, system_state=SystemState.REPROVISIONING)
+        attached = await _seed_device(conn, sid, "attached")
+        monkeypatch.setattr(repairs_systems, "record_system_failure_category", boom)
+        assert await _repair(migrated_url) == 0
+        assert await _device_state(conn, attached) == "attached"
+        assert (await _state_and_category(conn, sid))[0] == _REPROVISIONING
         await conn.close()
 
     asyncio.run(run())

@@ -130,6 +130,25 @@ def install(
     )
 
 
+def test_installs_uploaded_vmlinux(guest, debug_args) -> None:
+    helper, _env = guest
+    args = debug_args(helper)
+    root = helper.parent
+    proc = run(
+        guest,
+        "install",
+        "--url",
+        (root / "kernel.tar.gz").as_uri(),
+        "--cmdline",
+        "console=hvc0",
+        "--method",
+        "gdbstub",
+        *args,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert (root / "debug" / RELEASE / "vmlinux").read_bytes() == b"DWARF"
+
+
 def test_repeat_install_preserves_default_and_uses_one_isolated_entry(
     guest: tuple[Path, dict[str, str]],
 ) -> None:

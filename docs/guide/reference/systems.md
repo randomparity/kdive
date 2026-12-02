@@ -25,6 +25,13 @@ Reports ``ssh_not_provisioned`` when the System's provider exposes no SSH forwar
 libvirt connection this server reads — an endpoint or liveness fault, not a provisioning
 gap.
 
+An **authority-owned** System is reached on its stored port, and only after its first
+activation: before that the call reports
+``authority_system_preactivation_mutation_fenced``. It reports
+``authority_ssh_forward_unreported`` when no port was stored, and its job fails
+``system_not_ready`` if the System leaves ``ready`` first. It cannot be reprovisioned, so
+after a failed job only a different key applies.
+
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `public_key` | string | yes | The agent SSH public key to authorize in the guest root account. |
@@ -50,6 +57,11 @@ re-poll rather than reuse an old result. The probe tolerates the brief window af
 forward; reports ``ssh_not_provisioned`` otherwise, or ``system_domain_not_found`` when a
 **local-libvirt** System has no libvirt domain on the libvirt connection this server reads.
 
+An **authority-owned** System is probed on its stored port, and only after its first
+activation: before that the call reports
+``authority_system_preactivation_mutation_fenced``. It reports
+``authority_ssh_forward_unreported`` when no port was stored.
+
 ``reachable`` confirms sshd is answering, not that your key is authorized — the probe
 sends no handshake and attempts no login. Call ``systems.authorize_ssh_key`` if a real
 SSH attempt is denied with ``Permission denied (publickey)``.
@@ -72,6 +84,33 @@ so this is a background op.
 |---|---|---|---|
 | `name` | string | yes | The checkpoint to delete, freeing its name+disk. |
 | `system_id` | string | yes | The System whose checkpoint to delete. |
+
+## `systems.force_unplug_device`
+
+`implemented` · `destructive`
+
+Forcibly remove a device that systems.plug_device added, without waiting for the guest
+to release it, so a driver can be tested against a device vanishing under it. DESTRUCTIVE:
+it can wedge or crash the guest. Requires the project's admin role AND the System's
+provisioning profile opting in (`destructive_ops: ["force_unplug_device"]`); a denial
+names every missing factor (`authorization_denied`, `data.missing_checks`) and is
+audited. Only the fault-inject provider forces an un-plug today: local-libvirt and
+remote-libvirt advertise no forced kind and answer `configuration_error` (`reason:
+capability_unsupported`), even with the opt-in; `systems.get` reports
+`data.forced_unplug_devices`. Enqueues a job and returns `status: running` with
+`data.job_id`, `data.device_id`, `data.kind`, `data.state: unplugging`,
+`data.settle_timeout_s` (30 s) and `data.forced: true`; poll `jobs.wait`, then
+`systems.list_devices`: on success the row is gone. If the provider refuses
+(`unplug_refused`), the row returns to the state it started from and the job fails
+`control_failure`. A `lost` row is refused `conflict` (`reason: device_not_forceable`):
+clear it with `systems.unplug_device`. Not cancelable once enqueued. READY Systems only (`conflict`, `reason: system_not_ready` otherwise). Refused `conflict` with `reason: device_op_in_flight` while another plug, un-plug or forced un-plug job is queued or running on the System; `control.power`, `systems.snapshot`, `systems.restore` and `systems.reprovision` are refused the same way while a device job is active (`systems.teardown` is not). A provider that cannot hot-plug the kind is refused `configuration_error` (`reason: capability_unsupported`, `data.supported`); `systems.get` reports `data.hotplug_devices` and `data.forced_unplug_devices`.
+Limits: a System holds at most 8 device rows in any state, counted per System (a ninth plug is refused `conflict`, `reason: device_limit`, `data.limit`; un-plug a `failed`, `lost` or `attached` row to make room). The window bounds observation per attempt, in seconds on the worker's monotonic clock from provider-step start (queue and System-lock wait excluded). `systems.list_devices` shows the absolute `settle_deadline` against its `server_time`. Expiry stops further observation. A started mutation, including disk absence cleanup, retains the System lock until it finishes, so settlement may be later. A definitive completed outcome is recorded; an outcome still pending at expiry fails `control_failure` (`reason: settle_timeout`); the row becomes `failed` with available recovery evidence. Call `systems.list_devices`, then `systems.unplug_device` (safe to repeat) or plug again.
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `device_id` | string | yes | A device_id from systems.plug_device or systems.list_devices; an id that is not a device of this System is `not_found`. Only `attached` and `failed` rows can be forced; a `lost` row is `device_not_forceable`. |
+| `idempotency_key` | string (nullable) | no | Replay-safe key; a repeated key returns the prior envelope, but only while the caller still passes the gate. Without a key a retry after a finished job enqueues fresh work. |
+| `system_id` | string | yes | The READY System that holds the device. |
 
 ## `systems.get`
 
@@ -101,8 +140,12 @@ floor — confirm a hard instruction-set requirement against the guest.
 ``data.supports_snapshots`` is whether the backing provider can checkpoint/restore this
 System (``systems.snapshot`` / ``systems.restore``); ``false`` for a provider with no
 snapshot support. ``data.supports_traffic_capture`` likewise reports whether the provider
-can capture this System's traffic. Both capability fields are absent when the System's
-provider is no longer registered.
+can capture this System's traffic. ``data.hotplug_devices`` is the sorted list of device
+kinds (``nic``, ``disk``) the provider can hot-plug with ``systems.plug_device``; an empty
+list means none. ``data.forced_unplug_devices`` is the sorted subset a forced un-plug
+(``systems.force_unplug_device``) can remove; empty on every provider but fault-inject.
+All four capability fields are absent when the System's provider is no
+longer registered.
 
 ``data.supported_capture_methods`` is the sorted list of the provider's capture methods
 that this System's guest architecture can use (``fadump`` is dropped on ``x86_64``). It
@@ -145,6 +188,26 @@ Keyset-paginated: when ``data.truncated`` is true, pass ``data.next_cursor`` bac
 - `limit` (`integer`, optional) — Maximum rows returned (capped at 200).
 - `cursor` (`string (nullable)`, optional) — Opaque continuation cursor from a prior page's next_cursor.
 
+## `systems.list_devices`
+
+`implemented` · `read-only`
+
+List the devices kdive hot-plugged into a System (a database read, no provider
+call). Requires viewer. `data` carries `devices`, `device_count`, `device_limit` (8)
+and `server_time`. Each device has `device_id`, `kind`, `state` (`plugging`, `attached`,
+`unplugging`, `failed`, `lost`), `network`, `size_gb`, `identity` (`mac` for a nic,
+`serial` for a disk; empty until attached), `detail` (redacted provider text, set on
+`failed`), `settle_deadline` (ISO-8601 UTC; set only while `plugging` or `unplugging`
+and the job has started, else null; compare it with `server_time`, not your own clock),
+`created_at` and `updated_at`. `lost` means a power OFF/cycle or snapshot restore
+replaced the running guest: un-plug the row to clear it. The boot disk and SSH NIC are
+never listed. Refused `configuration_error` (`capability_unsupported`) on a provider
+that cannot hot-plug.
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `system_id` | string | yes | The System whose devices to list. |
+
 ## `systems.list_snapshots`
 
 `implemented` · `read-only`
@@ -157,6 +220,27 @@ with none.
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `system_id` | string | yes | The System whose checkpoints to list. |
+
+## `systems.plug_device`
+
+`implemented`
+
+Hot-plug a NIC or a new scratch disk into a running READY System, so a driver can be
+tested against a device appearing live. Requires contributor. Enqueues a job and returns
+`status: running` with `data.job_id`, `data.device_id`, `data.kind`, `data.state:
+plugging` and `data.settle_timeout_s` (60 s); poll `jobs.wait` with the job
+id, then read the result with `systems.list_devices` (`attached` on success, `failed`
+with `detail` otherwise). The device is live-only: a power OFF or cycle and a snapshot
+restore turn `attached` rows into `lost`, and the boot disk and SSH NIC are never
+listed or touched. Not cancelable once enqueued. READY Systems only (`conflict`, `reason: system_not_ready` otherwise). Refused `conflict` with `reason: device_op_in_flight` while another plug, un-plug or forced un-plug job is queued or running on the System; `control.power`, `systems.snapshot`, `systems.restore` and `systems.reprovision` are refused the same way while a device job is active (`systems.teardown` is not). A provider that cannot hot-plug the kind is refused `configuration_error` (`reason: capability_unsupported`, `data.supported`); `systems.get` reports `data.hotplug_devices` and `data.forced_unplug_devices`. Limits: a System holds at most 8 device rows in any state, counted per System (a ninth plug is refused `conflict`, `reason: device_limit`, `data.limit`; un-plug a `failed`, `lost` or `attached` row to make room). The window bounds observation per attempt, in seconds on the worker's monotonic clock from provider-step start (queue and System-lock wait excluded). `systems.list_devices` shows the absolute `settle_deadline` against its `server_time`. Expiry stops further observation. A started mutation, including disk absence cleanup, retains the System lock until it finishes, so settlement may be later. A definitive completed outcome is recorded; an outcome still pending at expiry fails `control_failure` (`reason: settle_timeout`); the row becomes `failed` with available recovery evidence. Call `systems.list_devices`, then `systems.unplug_device` (safe to repeat) or plug again.
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `idempotency_key` | string (nullable) | no | Replay-safe key; a repeated key returns the prior envelope with the same device_id. Without a key every call plugs a new device. |
+| `kind` | string | yes | Device kind: `nic` (a network interface) or `disk` (a new, empty scratch disk that kdive creates and removes). Anything else is `configuration_error`, `reason: invalid_kind`. |
+| `network` | string (nullable) | no | nic only: the provider network to attach to, 1..64 characters of letters, digits, '.', '_', '-'. Omit for the provider default. Passing it with kind=disk is `parameter_mismatch`; a bad value is `invalid_network`; a network the provider does not know fails the job `configuration_error` (`reason: unknown_network`). |
+| `size_gb` | integer (nullable) | no | disk only, required: size in gigabytes, an integer 1..32 (one device). Out of range or missing is `invalid_size`; passing it with kind=nic is `parameter_mismatch`. |
+| `system_id` | string | yes | The READY System to add a device to. |
 
 ## `systems.profile_examples`
 
@@ -436,6 +520,12 @@ libvirt domain on the libvirt connection this server reads reports
 gap. For a remote System the endpoint is read live from the host, so an unreachable host
 surfaces as a transport failure rather than a cached value.
 
+An **authority-owned** System reports the port its authority stored, with no libvirt
+read, from its first provision: on loopback for local-libvirt, on the instance's
+``ssh_addr`` for remote-libvirt. It reports ``authority_ssh_forward_unreported`` when
+no port was stored and ``authority_system_not_attachable`` once ownership leaves ``ready``
+and ``activated``.
+
 ``host_scope`` is a locality signal for ``host``/``port``. ``worker_loopback`` means the
 coordinates are the worker host's own loopback — reachable only from a caller co-located
 with the worker, or via a populated ``jump_host`` — so a remote agent must not dial its
@@ -464,7 +554,36 @@ tool returns `configuration_error` and enqueues no ordinary teardown job. A Syst
 external-boot history that is mid-reprovision is refused with `conflict`
 (`current_status: reprovisioning`) and nothing is enqueued; retry once it settles.
 
+Ordinary teardown permits one automatic recovery admission per current request after
+worker-confirmed retryable exhaustion or reaper-confirmed lease exhaustion, using the
+job's existing attempt budget. This
+is a durable admission limit, with no timed retry promise. Terminal or unknown failures
+and `teardown_automatic_replay_exhausted` stop automatic recovery. Inspect the job's
+failure details, correct the cause, then call systems.teardown with a new or omitted
+idempotency_key and poll jobs.wait; the original key replays its recorded response.
+A live job replay preserves its allowance; an actual explicit failed-job restart resets it.
+
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `idempotency_key` | string (nullable) | no | Replay-safe key; a repeated key returns the prior envelope unless a new external-boot history routes teardown through its recorded authority. |
 | `system_id` | string | yes | The System to tear down. |
+
+## `systems.unplug_device`
+
+`implemented`
+
+Gracefully remove a device that systems.plug_device added, freeing a scratch disk's
+storage once it is gone; never forced, so a guest that is using the device can refuse.
+Requires contributor. Enqueues a job and returns `status: running` with `data.job_id`,
+`data.device_id`, `data.state: unplugging` and `data.settle_timeout_s`
+(30 s); poll `jobs.wait`, then `systems.list_devices`: on success the row is
+gone. If the guest or HMC refuses (`unplug_refused`), the row returns to the state it
+started from and the job fails `control_failure`; the device stays in the guest. Repeating
+the call on a `failed` or `lost` row is safe and clears it once the device is gone. Not
+cancelable once enqueued. READY Systems only (`conflict`, `reason: system_not_ready` otherwise). Refused `conflict` with `reason: device_op_in_flight` while another plug, un-plug or forced un-plug job is queued or running on the System; `control.power`, `systems.snapshot`, `systems.restore` and `systems.reprovision` are refused the same way while a device job is active (`systems.teardown` is not). A provider that cannot hot-plug the kind is refused `configuration_error` (`reason: capability_unsupported`, `data.supported`); `systems.get` reports `data.hotplug_devices` and `data.forced_unplug_devices`. Limits: a System holds at most 8 device rows in any state, counted per System (a ninth plug is refused `conflict`, `reason: device_limit`, `data.limit`; un-plug a `failed`, `lost` or `attached` row to make room). The window bounds observation per attempt, in seconds on the worker's monotonic clock from provider-step start (queue and System-lock wait excluded). `systems.list_devices` shows the absolute `settle_deadline` against its `server_time`. Expiry stops further observation. A started mutation, including disk absence cleanup, retains the System lock until it finishes, so settlement may be later. A definitive completed outcome is recorded; an outcome still pending at expiry fails `control_failure` (`reason: settle_timeout`); the row becomes `failed` with available recovery evidence. Call `systems.list_devices`, then `systems.unplug_device` (safe to repeat) or plug again.
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `device_id` | string | yes | A device_id from systems.plug_device or systems.list_devices; an id that is not a device of this System is `not_found`. Only `attached`, `failed` and `lost` rows can be un-plugged. |
+| `idempotency_key` | string (nullable) | no | Replay-safe key; a repeated key returns the prior envelope. Without a key a retry after a finished job enqueues fresh work. |
+| `system_id` | string | yes | The READY System that holds the device. |

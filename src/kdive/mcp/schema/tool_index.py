@@ -28,6 +28,7 @@ NAMESPACE_TOC: dict[str, str] = {
     "audit": "Audit log queries across operations",
     "control": "In-guest power cycling and crash injection (NMI / panic)",
     "debug": "Live GDB-based kernel debugging sessions (breakpoints, registers, memory)",
+    "faultinject": "Guest kernel fault injection (failslab, fail_page_alloc): inspect, set, reset",
     "fixtures": "Test fixture profile validation",
     "images": "Kernel and rootfs image lifecycle (build, publish, expire)",
     "introspect": "drgn kernel introspection — live attach and vmcore offline analysis",
@@ -160,6 +161,8 @@ TOOL_KEYWORDS: dict[str, frozenset[str]] = {
     "debug.resolve_symbol": frozenset({"symbol", "resolve", "address", "lookup", "debug"}),
     "debug.backtrace": frozenset({"backtrace", "stack", "frames", "call", "trace", "unwind"}),
     "debug.read_frame": frozenset({"frame", "stack", "inspect", "select", "backtrace", "debug"}),
+    "debug.list_threads": frozenset({"threads", "cpus", "cpu", "vcpu", "list", "debug"}),
+    "debug.select_thread": frozenset({"thread", "cpu", "vcpu", "select", "core", "debug"}),
     "debug.disassemble": frozenset(
         {"disassemble", "disasm", "instructions", "asm", "opcodes", "code"}
     ),
@@ -200,6 +203,15 @@ TOOL_KEYWORDS: dict[str, frozenset[str]] = {
     ),
     "introspect.run": frozenset({"drgn", "live", "introspect", "kernel", "script", "attach"}),
     "introspect.script": frozenset({"drgn", "script", "live", "introspect", "kernel", "run"}),
+    "faultinject.inspect": frozenset(
+        {"fault", "injection", "failslab", "fail_page_alloc", "debugfs", "inspect", "armed"}
+    ),
+    "faultinject.set": frozenset(
+        {"fault", "injection", "failslab", "fail_page_alloc", "debugfs", "arm", "set", "times"}
+    ),
+    "faultinject.reset": frozenset(
+        {"fault", "injection", "failslab", "fail_page_alloc", "debugfs", "disarm", "reset"}
+    ),
     # vmcore plane
     "vmcore.fetch": frozenset({"vmcore", "crash", "dump", "fetch", "download", "retrieve"}),
     # postmortem
@@ -283,6 +295,13 @@ TOOL_KEYWORDS: dict[str, frozenset[str]] = {
     ),
     "systems.reprovision": frozenset({"system", "reprovision", "rebuild", "refresh"}),
     "systems.teardown": frozenset({"system", "teardown", "destroy", "delete", "remove"}),
+    "systems.plug_device": frozenset(
+        {"hotplug", "plug", "attach", "add", "nic", "disk", "network", "device", "dlpar"}
+    ),
+    "systems.unplug_device": frozenset(
+        {"hotplug", "unplug", "detach", "remove", "nic", "disk", "device", "dlpar"}
+    ),
+    "systems.list_devices": frozenset({"hotplug", "devices", "list", "nic", "disk", "attached"}),
     # resources — `resources.register` absorbed the three per-provider register_* tools
     # (ADR-0464), so the provider words that used to be *in the retired tool names* must rank it.
     "resources.register": frozenset(

@@ -22,7 +22,9 @@ It also names the owning `investigation_id` and a bounded, newest-first `run_inv
 list of the Investigations with Runs on the System (`run_investigation_ids_truncated` marks a
 longer history). Read the System's full run history with `runs.list(system_id=…)`.
 `systems.list` provides filters and cursor pagination. Missing capability/CPU data is unknown,
-not proof of support. Check `data.supports_snapshots` before using checkpoints.
+not proof of support. Check `data.supports_snapshots` before using checkpoints, `data.hotplug_devices` (sorted
+device kinds, empty when none) before hot-plugging a device, and `data.forced_unplug_devices`
+(the subset a forced un-plug can remove, empty when none) before `systems.force_unplug_device`.
 
 ## Checkpoint and restore
 
@@ -40,6 +42,39 @@ restore with `start_paused=true` leaves the System PAUSED. If the Run's other de
 hold, attach GDB and set breakpoints before `control.power(action="resume")` returns it to READY.
 SSH and drgn-live need the guest executing. All snapshot mutations require contributor; listing
 requires viewer. These operations return jobs; poll them rather than assuming immediate completion.
+
+## Hot-plug a NIC or scratch disk
+
+- `systems.plug_device` adds a `nic` or a new empty scratch `disk` (`size_gb` 1 to 32) to a READY
+  System. It returns `status: running` with a `job_id` and a `device_id`; poll `jobs.wait`, then
+  read the result with `systems.list_devices`. A plug has a 60 s observation window per attempt,
+  measured on the worker's monotonic clock from provider-step start; queue and System-lock wait
+  are excluded. A started mutation keeps its System lock until completion, so settlement can
+  be later than the observation deadline.
+- `systems.list_devices` reads the System's device rows (`plugging`, `attached`, `unplugging`,
+  `failed`, `lost`) from the database. Compare `settle_deadline` with the response's
+  `server_time`, not your own clock. The boot disk and SSH NIC are never listed.
+- `systems.unplug_device` gracefully removes an `attached`, `failed` or `lost` device with a 30 s
+  observation window under the same clock and scope. Started mutations, including disk absence
+  cleanup, finish before settlement. A known completed outcome is recorded; a pending outcome
+  at expiry marks the row `failed` and the device may still be in the guest. A guest or HMC
+  refusal returns the row to its prior state. Read `systems.list_devices`, then repeat unplug
+  to clear a `failed` or `lost` row.
+- `systems.force_unplug_device` is the admin-only, destructive variant: it removes an `attached`
+  or `failed` device without waiting for the guest to release it, and can wedge or crash the
+  guest. It needs the project `admin` role and a profile that lists `force_unplug_device` in its
+  provider block's `destructive_ops`; a denial names every missing factor. Only the fault-inject
+  provider forces an un-plug today: local and remote libvirt advertise no forced kind and refuse
+  with `capability_unsupported` even when the profile opts in. Check `data.forced_unplug_devices`
+  on `systems.get`. A `lost` row is refused (`device_not_forceable`); use
+  `systems.unplug_device` to clear it.
+
+At most 8 device rows per System. Only one plug or un-plug (graceful or forced) runs at a time,
+and while one is queued or running `control.power`, `systems.snapshot`, `systems.restore` and `systems.reprovision` are
+refused `conflict` (`reason: device_op_in_flight`); `systems.teardown` is not. Devices are
+live-only: a power OFF or cycle and a snapshot restore turn `attached` rows into `lost`. A
+provider that cannot hot-plug the kind is refused `capability_unsupported`. Plug and un-plug
+require contributor, a forced un-plug requires admin; listing requires viewer.
 
 ## Reach and customize the guest
 

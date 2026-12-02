@@ -10,7 +10,7 @@ import socket
 import stat
 import tempfile
 import threading
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncGenerator, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -21,6 +21,11 @@ from uuid import UUID, uuid4
 import pytest
 
 from kdive.db.external_boot_authority_journal import JournalHead
+from kdive.domain.external_boot_values import (
+    ExternalBootActivationBinding,
+    ExternalBootPlan,
+    OpaqueProviderRef,
+)
 from kdive.providers.external_boot_authority import host, transport
 from kdive.providers.external_boot_authority import settings as authority_settings
 from kdive.providers.external_boot_authority.host import (
@@ -33,24 +38,18 @@ from kdive.providers.external_boot_authority.host import (
 from kdive.providers.external_boot_authority.journal import FileAuthorityJournal, TornTail
 from kdive.providers.external_boot_authority.protocol import (
     MAX_MESSAGE_BYTES,
+    AuthenticatedPeer,
     AuthorityObservationV1,
     AuthorityOperation,
+    AuthorityServiceError,
     AuthorityTakeoverRequestV1,
     JournalPhase,
     JournalRecordV1,
     canonical_record_bytes,
     record_digest,
 )
-from kdive.providers.external_boot_authority.service import (
-    AuthenticatedPeer,
-    AuthorityServiceError,
-    ExternalBootAuthorityService,
-)
-from kdive.providers.ports.external_boot import (
-    ExternalBootActivationBinding,
-    ExternalBootPlan,
-    OpaqueProviderRef,
-)
+from kdive.providers.external_boot_authority.service import ExternalBootAuthorityService
+from tests.providers.external_boot_authority.host_support import _config, _file
 from tests.providers.external_boot_authority.service_support import (
     _Adapter,
     _mutation,
@@ -65,12 +64,6 @@ def tmp_path() -> Iterator[Path]:
     """Keep trust-path tests below an owner-controlled, non-writable parent chain."""
     with tempfile.TemporaryDirectory(prefix="kdive-authority-test-", dir=Path.home()) as path:
         yield Path(path)
-
-
-def _file(path: Path, *, mode: int, content: str = "value") -> Path:
-    path.write_text(content, encoding="utf-8")
-    path.chmod(mode)
-    return path
 
 
 def _install_remote_module_appliance(root: Path, architecture: str) -> None:
@@ -97,27 +90,6 @@ def _install_remote_module_appliance(root: Path, architecture: str) -> None:
     }
     (directory / "manifest.json").write_bytes(
         json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode() + b"\n"
-    )
-
-
-def _config(tmp_path: Path) -> AuthorityHostConfig:
-    journal = tmp_path / "journal"
-    journal.mkdir(mode=0o700)
-    return AuthorityHostConfig(
-        authority_instance="authority-a",
-        authority_uid=os.geteuid(),
-        authority_gid=os.getegid(),
-        authority_client_gid=os.getegid(),
-        journal_dir=journal,
-        request_socket=tmp_path / "request" / "authority.sock",
-        provider_socket=tmp_path / "libvirt.sock",
-        database_dsn=_file(tmp_path / "database-dsn", mode=0o400),
-        server_private_key=_file(tmp_path / "service-credential", mode=0o400),
-        server_certificate=_file(tmp_path / "server-certificate", mode=0o400),
-        server_ca=_file(tmp_path / "server-ca", mode=0o400),
-        worker_client_ca=_file(tmp_path / "worker-client-ca", mode=0o400),
-        health_client_certificate=_file(tmp_path / "health-client-certificate", mode=0o400),
-        health_client_key=_file(tmp_path / "health-client-key", mode=0o400),
     )
 
 
@@ -2488,7 +2460,7 @@ class _CountingQuiescence:
         self.entered = 0
 
     @asynccontextmanager
-    async def __call__(self) -> AsyncIterator[None]:
+    async def __call__(self) -> AsyncGenerator[None]:
         self.entered += 1
         yield
 

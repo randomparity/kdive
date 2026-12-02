@@ -209,34 +209,93 @@ test-shard shard:
 # regression evidence. It tests the committed `sha` (default HEAD), never uncommitted edits;
 # a dirty tree gets a warning. The git common directory is mounted read-only, so the run works
 # from a worktree and changes nothing in the checkout. `CONTAINER_ENGINE` selects `docker`
-# (default) or `podman`; only Docker is verified on macOS. Extra arguments go to `just test`,
-# with the same shell splitting as `test-verbose`.
+# (default) or `podman` (`podman machine` on macOS; `CONTAINER_CONNECTION` picks the
+# connection). The xdist worker cap fits the engine's memory; an explicit `-n` or
+# `--maxprocesses` replaces it. Extra arguments go to `just test`, with the same shell
+# splitting as `test-verbose`.
 test-linux $sha="HEAD" *ARGS:
     #!/usr/bin/env bash
     set -euo pipefail
     engine="${CONTAINER_ENGINE:-docker}"
     case "$engine" in
-      docker) socket=/var/run/docker.sock ;;
-      podman) socket="$(podman info --format '{{{{.Host.RemoteSocket.Path}}')" ;;
+      docker)
+        socket=/var/run/docker.sock
+        engine_args=()
+        memory_format='{{{{.MemTotal}}'
+        ;;
+      podman)
+        # `podman machine` reports the socket as a URI, and SELinux in its VM denies the
+        # socket to a labeled container.
+        socket="$(podman info --format '{{{{.Host.RemoteSocket.Path}}')"
+        socket="${socket#unix://}"
+        engine_args=(--security-opt label=disable)
+        memory_format='{{{{.Host.MemTotal}}'
+        ;;
       *)
         echo "test-linux: CONTAINER_ENGINE must be docker or podman, not '$engine'" >&2
         exit 2
         ;;
     esac
+    # An xdist worker grows to 1.2-1.7 GiB by the end of a run, and the pytest controller,
+    # PostgreSQL and SeaweedFS take about 1.2 GiB in the engine VM. Below 6 GiB even one
+    # worker was OOM-killed. Keep 1.5 GiB for the rest and 1.5 GiB per worker, at most 8 (the
+    # shared PostgreSQL lock limit).
+    memory="$("$engine" info --format "$memory_format" 2>/dev/null)" || memory=""
+    if [[ $memory =~ ^[0-9]+$ ]]; then
+      memory_mib=$((memory / 1048576))
+      if ((memory_mib < 6144)); then
+        if [[ $engine == podman ]]; then
+          fix='podman machine stop; podman machine set --memory 8192; podman machine start'
+        else
+          fix='raise the Docker Desktop memory limit (Settings > Resources) to 8 GiB'
+        fi
+        echo "test-linux: $engine has $memory_mib MiB of memory; the suite needs at least" \
+          "6144 MiB. Give the engine VM more memory: $fix" >&2
+        exit 1
+      fi
+      workers=$(((memory_mib - 1536) / 1536))
+      if ((workers > 8)); then
+        workers=8
+      fi
+      echo "test-linux: $engine has $memory_mib MiB; at most $workers xdist workers" >&2
+    else
+      workers=8
+      echo "test-linux: warning: cannot read the $engine memory; at most 8 xdist workers" >&2
+    fi
+    # xdist clamps a numeric `-n` to `--maxprocesses`, so an explicit worker count in the
+    # arguments replaces the memory cap with the lock limit of 8 instead of following it.
+    set -- {{ARGS}}
+    cap=("--maxprocesses=$workers")
+    for arg in "$@"; do
+      case "$arg" in
+        -n | -n* | --numprocesses | --numprocesses=* | --maxprocesses | --maxprocesses=*)
+          cap=(--maxprocesses=8)
+          echo "test-linux: the arguments set the worker count; the memory cap is not used" >&2
+          break
+          ;;
+      esac
+    done
     commit="$(git rev-parse --verify --end-of-options "$sha^{commit}")"
     if [[ -n "$(git status --porcelain)" ]]; then
       echo "test-linux: warning: uncommitted changes are not tested; testing $commit" >&2
     fi
     common_dir="$(git rev-parse --path-format=absolute --git-common-dir)"
     "$engine" build --quiet --tag kdive-test-linux tests/container >/dev/null
-    exec "$engine" run --rm --init \
+    if ! "$engine" run --rm "${engine_args[@]}" --volume "$common_dir:/repo:ro" \
+      --entrypoint test kdive-test-linux -r /repo/HEAD; then
+      echo "test-linux: $engine cannot read the git directory $common_dir in a container;" \
+        "share that path with the engine VM, or run from a checkout under a shared path" >&2
+      exit 1
+    fi
+    exec "$engine" run --rm --init "${engine_args[@]}" \
       --volume "$common_dir:/repo:ro" \
       --volume "$socket:/var/run/docker.sock" \
+      --volume kdive-test-backend-witnesses:/home/tester/backend-witnesses \
       --volume kdive-test-linux-uv-cache:/home/tester/.cache/uv \
       --env PYTHONHASHSEED \
       --env TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal \
       --add-host host.docker.internal:host-gateway \
-      kdive-test-linux "$commit" {{ARGS}}
+      kdive-test-linux "$commit" "${cap[@]}" "$@"
 
 # Detect hash-order-dependent pytest collection directly and reproducibly (#2072). The
 # weekly suite's shared per-run seed makes every xdist worker collect identically, so
@@ -602,6 +661,11 @@ test-ansible:
     TIMEFORMAT='run-authority-tls-expiry.py: %3R seconds'; time uv run --with 'ansible-core==2.21.1' python3 deploy/ansible/tests/run-authority-tls-expiry.py
     TIMEFORMAT='run-authority-tls-renewal.py: %3R seconds'; time uv run --with 'ansible-core==2.21.1' python3 deploy/ansible/tests/run-authority-tls-renewal.py
 
+# Seconds actionlint may run before lint-workflows fails it. A stall (0 CPU, blocked writing to a
+# shellcheck pipe, #3583) otherwise hangs the pre-push gate with no output. No retry: a retry would
+# hide the stall.
+actionlint_timeout := "300"
+
 # Lint and security-scan the GitHub Actions workflows.
 # actionlint-py bundles a prebuilt actionlint and upstream ships no ppc64le binary, so its
 # install fails there. On ppc64le use a PATH actionlint (build from Go source:
@@ -609,7 +673,11 @@ test-ansible:
 # pinned wrapper for a reproducible version.
 lint-workflows:
     uv run --with 'zizmor==1.25.2' zizmor .github/workflows
-    if [ "$(uname -m)" = "ppc64le" ]; then actionlint; else uv run --with 'actionlint-py==1.7.12.24' actionlint; fi
+    rc=0; \
+    if [ "$(uname -m)" = "ppc64le" ]; then timeout {{actionlint_timeout}} actionlint || rc=$?; \
+    else timeout {{actionlint_timeout}} uv run --with 'actionlint-py==1.7.12.24' actionlint || rc=$?; fi; \
+    if [ "$rc" -eq 124 ]; then echo "lint-workflows: actionlint stalled past {{actionlint_timeout}}s; rerun it by hand and capture pstree -p and a SIGQUIT goroutine dump while it is stalled, see #3583" >&2; fi; \
+    exit "$rc"
 
 # Resolve relative markdown links in tracked *.md against the filesystem.
 docs-links:
@@ -622,8 +690,9 @@ docs-paths:
 # Scan a pull-request or issue body file for credentials and pasted process environments,
 # before `gh pr create --body-file` publishes it. The pr-body-scan workflow runs this same
 # script against the live body, so local and CI share one definition. Needs gitleaks.
+[positional-arguments]
 check-pr-body +FILES:
-    ./scripts/check-pr-body.sh {{ FILES }}
+    ./scripts/check-pr-body.sh "$@"
 
 # Fail when a served doc (DOC_RESOURCES) cites another served doc by a relative link instead
 # of its resource:// URI — a relative link is filesystem-valid but unfetchable over MCP.
@@ -714,7 +783,7 @@ release VERSION:
 
 # Regenerate the agent-facing tool reference from the live registry (mutating).
 docs:
-    PYTHONPATH="{{WORKTREE_PYTHONPATH}}" uv run python scripts/generate/gen_tool_reference.py
+    PYTHONPATH="{{WORKTREE_PYTHONPATH}}" uv run python -m scripts.generate.gen_tool_reference
 
 # Verify the committed tool reference matches a fresh generation (CI gate).
 docs-check:
@@ -772,11 +841,11 @@ rbac-matrix-check:
 
 # Regenerate the committed kdivectl verb descriptors from the live tool schemas (mutating, #1447).
 cli-verbs:
-    PYTHONPATH="{{WORKTREE_PYTHONPATH}}" uv run python scripts/generate/gen_cli_verbs.py
+    PYTHONPATH="{{WORKTREE_PYTHONPATH}}" uv run python -m scripts.generate.gen_cli_verbs
 
 # Verify the committed kdivectl verb descriptors match a fresh generation (CI gate, #1447).
 cli-verbs-check:
-    PYTHONPATH="{{WORKTREE_PYTHONPATH}}" uv run python scripts/generate/gen_cli_verbs.py --check
+    PYTHONPATH="{{WORKTREE_PYTHONPATH}}" uv run python -m scripts.generate.gen_cli_verbs --check
 
 # Structural guard: no KDIVE_* env read outside kdive.config (ADR-0087). Stdlib-only.
 config-guard:

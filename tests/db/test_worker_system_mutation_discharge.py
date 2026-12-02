@@ -28,7 +28,7 @@ from psycopg.errors import InsufficientPrivilege
 from psycopg.sql import SQL, Identifier, Literal
 
 from kdive.db.remote_module_attempt_obligations import RemoteModuleAttemptObligationRepository
-from kdive.jobs.handlers.system_reclaim import reclaim_system_core_after_provider_teardown
+from kdive.services.systems.reclaim import reclaim_system_core_after_provider_teardown
 from tests.db.external_boot_authority_support import _RoleDsns
 from tests.db.remote_module_attempt_obligations_support import _attempt, _seed
 
@@ -70,6 +70,7 @@ async def _reclaim_as(dsn: str, system_id: UUID, *, reclaim_snapshot_ledger: boo
             _NoStore(),
             system_id,
             reclaim_snapshot_ledger=reclaim_snapshot_ledger,
+            reclaim_device_ledger=reclaim_snapshot_ledger,
             discharge_mutation_obligations=True,
         )
         await conn.commit()
@@ -83,8 +84,9 @@ async def _read_discharge(migrated_url: str, system_id: UUID) -> tuple[object, s
 
 
 # The three shapes production actually passes. `reclaim_snapshot_ledger=True` additionally
-# runs `delete_snapshots_for_system`, so covering it under both roles keeps a later revocation
-# on that branch from reddening one role's arm while leaving the other's unproven.
+# runs `delete_snapshots_for_system` (`reclaim_device_ledger` rides the same shapes), so covering
+# it under both roles keeps a later revocation on that branch from reddening one role's arm while
+# leaving the other's unproven.
 _RECLAIM_SHAPES = [
     pytest.param("kdive_worker", False, id="worker-systems-teardown"),
     pytest.param("kdive_worker", True, id="worker-authority-teardown"),

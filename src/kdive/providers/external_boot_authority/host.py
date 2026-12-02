@@ -14,7 +14,7 @@ import ssl
 import stat
 import time
 import xml.etree.ElementTree as ET
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -41,7 +41,11 @@ from kdive.providers.external_boot_authority.journal import (
     TornTail,
 )
 from kdive.providers.external_boot_authority.proof_barrier import AuthorityProofBarrier
-from kdive.providers.external_boot_authority.protocol import JournalRecordV1, record_digest
+from kdive.providers.external_boot_authority.protocol import (
+    _TAKEOVER_PHASES,
+    JournalRecordV1,
+    record_digest,
+)
 from kdive.providers.external_boot_authority.settings import (
     AUTHORITY_CLIENT_GID,
     AUTHORITY_DENIED_IDENTITIES,
@@ -72,12 +76,11 @@ from kdive.providers.external_boot_authority.transport import (
     validate_socket_parent,
 )
 from kdive.providers.remote_libvirt.settings import REMOTE_LIBVIRT_STORAGE_POOL
+from kdive.providers.shared.directory_listing import list_directory_descriptor
 
 if TYPE_CHECKING:
-    from kdive.providers.external_boot_authority.service import (
-        AuthenticatedPeer,
-        ExternalBootAuthorityService,
-    )
+    from kdive.providers.external_boot_authority.protocol import AuthenticatedPeer
+    from kdive.providers.external_boot_authority.service import ExternalBootAuthorityService
     from kdive.providers.system_authority.composition import AuthoritySystemBaseFile
     from kdive.providers.system_authority.manifest import (
         AuthoritySystemManifestFile,
@@ -469,7 +472,7 @@ def _local_lanes(
 ) -> dict[str, tuple[str, _JournalIdentity]]:
     lanes: dict[str, tuple[str, _JournalIdentity]] = {}
     try:
-        names = os.listdir(root_fd)
+        names = list_directory_descriptor(root_fd)
     except OSError:
         raise HostReadinessError("journal", "unsafe-tree") from None
     if RETRACTED_DIRECTORY in names:
@@ -503,17 +506,17 @@ def _local_lanes(
     return lanes
 
 
-def _head_matches(record: JournalRecordV1, head: JournalHead, config: AuthorityHostConfig) -> bool:
-    return (
-        head.authority_instance == config.authority_instance
-        and record.authority_instance == head.authority_instance
-        and record.system_id == head.system_id
-        and record.sequence == head.sequence
-        and record_digest(record) == head.digest
-        and record.phase is head.phase
-        and record.authority_id == head.authority_id
-        and record.generation == head.generation
-        and record.operation_identity == head.operation_identity
+def _head_matches(
+    records: tuple[JournalRecordV1, ...], head: JournalHead, config: AuthorityHostConfig
+) -> bool:
+    if head.authority_instance != config.authority_instance:
+        return False
+    record = records[-1]
+    if record.authority_id == head.authority_id:
+        return head.matches_record(record)
+    last_takeover = next((r for r in reversed(records) if r.phase in _TAKEOVER_PHASES), None)
+    return last_takeover is not None and head.matches_record(
+        record, inventory_watermark=last_takeover
     )
 
 
@@ -532,7 +535,7 @@ def _unanchored_tail(
         ):
             return records[0]
         return None
-    if len(records) == head.sequence + 1 and _head_matches(records[-2], head, config):
+    if len(records) == head.sequence + 1 and _head_matches(records[:-1], head, config):
         return records[-1]
     return None
 
@@ -543,7 +546,7 @@ def _torn_tail_is_unanchored(
     """A torn line follows the head's own record, or is all a headless lane holds (#2983)."""
     if head is None:
         return not records
-    return bool(records) and _head_matches(records[-1], head, config)
+    return bool(records) and _head_matches(records, head, config)
 
 
 def _retract_unanchored_tail(
@@ -618,7 +621,7 @@ def _restore_journal_inventory(
             records = journal.load(deadline=deadline)
             if not records:
                 raise HostReadinessError("journal", "head-mismatch")
-            if not _head_matches(records[-1], head, config):
+            if not _head_matches(records, head, config):
                 raise HostReadinessError("journal", "head-mismatch")
             validated[system_id] = evidence
         except HostReadinessError:
@@ -804,6 +807,7 @@ async def check_database_role(connection: Any) -> None:
                 'public.list_authority_system_journal_heads(text)'::regprocedure,
                 'public.record_stranded_activation_authority_absence(uuid,text,text,bigint,text,'
                     'text,text[])'::regprocedure,
+                'public.read_stranded_activation_target(uuid,text)'::regprocedure,
                 'public.authenticate_external_boot_authority_peer(bytea)'::regprocedure
             ])::oid AS oid
         ), accepted_public_function AS (
@@ -1193,7 +1197,7 @@ def _read_dsn(config: AuthorityHostConfig) -> str:
 
 
 @asynccontextmanager
-async def _database_connection(config: AuthorityHostConfig) -> AsyncIterator[AsyncConnection]:
+async def _database_connection(config: AuthorityHostConfig) -> AsyncGenerator[AsyncConnection]:
     try:
         connection = await AsyncConnection.connect(
             _read_dsn(config),
@@ -1497,7 +1501,7 @@ def _open_remote_module_connection(config: AuthorityHostConfig) -> Any:
     """Open and verify the one private pool and every selected installed appliance."""
     import libvirt
 
-    from kdive.providers.remote_libvirt.remote_module_authority_host import (
+    from kdive.providers.remote_libvirt.module_preparation.remote_module_authority_host import (
         load_installed_remote_module_appliance,
     )
 
@@ -1667,6 +1671,7 @@ def _build_mutation_service(
         AuthorityAdapterCloser,
         ExternalBootAuthorityService,
     )
+    from kdive.providers.external_boot_authority.stranded import StrandedObservationRepository
     from kdive.providers.local_libvirt.settings import LIBVIRT_RECOVERY_ROOT
     from kdive.providers.system_authority.manifest import RemoteAuthoritySystemManifestV1
 
@@ -1693,7 +1698,7 @@ def _build_mutation_service(
         return None
 
     @asynccontextmanager
-    async def connections() -> AsyncIterator[AsyncConnection]:
+    async def connections() -> AsyncGenerator[AsyncConnection]:
         async with _database_connection(config) as connection:
             # Finish the readiness query's transaction before repository methods
             # establish their own durable transaction.
@@ -1728,6 +1733,9 @@ def _build_mutation_service(
             adapter=binding.adapter,
             recovery_orphans=recovery_orphans,
             proof_checkpoint=proof_checkpoint,
+            stranded_observations=StrandedObservationRepository(
+                connections, config.authority_instance
+            ),
             system_service=system_service,
         )
 
@@ -1736,7 +1744,6 @@ def _build_mutation_service(
         DurableRemoteModuleVolumePreparationHost,
         RemoteExternalBootAuthorityAdapter,
         RemoteExternalBootCoordinator,
-        RemoteModuleVolumePreparationStore,
     )
     from kdive.providers.remote_libvirt.external_boot_materialization import (
         REMOTE_MATERIALIZATION_CAPACITY_BYTES,
@@ -1745,21 +1752,20 @@ def _build_mutation_service(
     from kdive.providers.remote_libvirt.external_boot_operations import (
         ConcreteRemoteExternalBootOperations,
     )
+    from kdive.providers.remote_libvirt.external_boot_store import RemoteExternalBootStore
     from kdive.providers.remote_libvirt.lifecycle.external_boot import OBSERVATION_PROGRAMS
-    from kdive.providers.remote_libvirt.lifecycle.rootfs.remote_module_attachments import (
-        HostStatDeviceIdentity,
+    from kdive.providers.remote_libvirt.module_preparation.remote_module_authority_host import (
+        FactoryRemoteModuleAuthorityHost,
+        RemoteModuleAuthorityHostFactory,
     )
-    from kdive.providers.remote_libvirt.lifecycle.rootfs.remote_module_preparation import (
+    from kdive.providers.remote_libvirt.module_preparation.remote_module_preparation import (
         RemoteModulePreparationExecutor,
     )
     from kdive.providers.remote_libvirt.reaping.module_volume_sweep import (
         ModuleVolumeSweepService,
     )
-    from kdive.providers.remote_libvirt.remote_module_authority_host import (
-        FactoryRemoteModuleAuthorityHost,
-        RemoteModuleAuthorityHostFactory,
-    )
     from kdive.providers.shared.guest_agent import GuestAgentExec, qemu_agent_command
+    from kdive.providers.shared.libvirt_attachments import HostStatDeviceIdentity
     from kdive.security.secrets.secret_registry import SecretRegistry
 
     try:
@@ -1768,13 +1774,13 @@ def _build_mutation_service(
         if isinstance(binding.adapter, AuthorityAdapterCloser):
             binding.adapter.close()
         raise
-    module_store = RemoteModuleVolumePreparationStore(config.remote_module_store_dir)
+    module_store = RemoteExternalBootStore(config.remote_module_store_dir)
     module_executor = RemoteModulePreparationExecutor()
     registry = SecretRegistry()
     monotonic = time.monotonic
 
     @contextmanager
-    def provider_connection() -> Iterator[Any]:
+    def provider_connection() -> Generator[Any]:
         yield connection
 
     base_stager = build_authority_artifact_stager(object_store)

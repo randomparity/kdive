@@ -15,6 +15,7 @@ from kdive.domain.labels import LABEL_MAX_LEN
 from kdive.jobs.handlers.connectivity.ssh_authorize import (
     AUTHORIZE_PREFLIGHT_DEADLINE_S as _AUTHORIZE_PREFLIGHT_DEADLINE_S,
 )
+from kdive.jobs.handlers.devices import PLUG_WINDOW_S, UNPLUG_WINDOW_S
 from kdive.mcp.auth import current_context
 from kdive.mcp.responses import ToolResponse
 from kdive.mcp.schema.provider_schema import assert_kind_composed
@@ -41,6 +42,18 @@ from kdive.mcp.tools.lifecycle.systems.admin import (
     teardown_system as _teardown_system,
 )
 from kdive.mcp.tools.lifecycle.systems.conflict_evidence import MAX_CONFLICT_OBJECTS
+from kdive.mcp.tools.lifecycle.systems.devices import (
+    DEVICE_LIMIT,
+    DISK_MAX_GB,
+    DISK_MIN_GB,
+    NETWORK_MAX_LEN,
+)
+from kdive.mcp.tools.lifecycle.systems.devices import (
+    force_unplug_device as _force_unplug_device,
+)
+from kdive.mcp.tools.lifecycle.systems.devices import list_devices as _list_devices
+from kdive.mcp.tools.lifecycle.systems.devices import plug_device as _plug_device
+from kdive.mcp.tools.lifecycle.systems.devices import unplug_device as _unplug_device
 from kdive.mcp.tools.lifecycle.systems.profile_examples import (
     build_profile_examples as _build_profile_examples,
 )
@@ -191,6 +204,10 @@ def register(app: FastMCP, pool: AsyncConnectionPool, *, resolver: ProviderResol
     _register_systems_restore(app, pool, resolver)
     _register_systems_list_snapshots(app, pool, resolver)
     _register_systems_delete_snapshot(app, pool, resolver)
+    _register_systems_plug_device(app, pool, resolver)
+    _register_systems_unplug_device(app, pool, resolver)
+    _register_systems_force_unplug_device(app, pool, resolver)
+    _register_systems_list_devices(app, pool, resolver)
     _register_systems_resolve_external_boot_conflict(app, pool, resolver)
 
 
@@ -323,8 +340,12 @@ def _register_systems_get(
         ``data.supports_snapshots`` is whether the backing provider can checkpoint/restore this
         System (``systems.snapshot`` / ``systems.restore``); ``false`` for a provider with no
         snapshot support. ``data.supports_traffic_capture`` likewise reports whether the provider
-        can capture this System's traffic. Both capability fields are absent when the System's
-        provider is no longer registered.
+        can capture this System's traffic. ``data.hotplug_devices`` is the sorted list of device
+        kinds (``nic``, ``disk``) the provider can hot-plug with ``systems.plug_device``; an empty
+        list means none. ``data.forced_unplug_devices`` is the sorted subset a forced un-plug
+        (``systems.force_unplug_device``) can remove; empty on every provider but fault-inject.
+        All four capability fields are absent when the System's provider is no
+        longer registered.
 
         ``data.supported_capture_methods`` is the sorted list of the provider's capture methods
         that this System's guest architecture can use (``fadump`` is dropped on ``x86_64``). It
@@ -366,6 +387,12 @@ def _register_systems_ssh_info(
         gap. For a remote System the endpoint is read live from the host, so an unreachable host
         surfaces as a transport failure rather than a cached value.
 
+        An **authority-owned** System reports the port its authority stored, with no libvirt
+        read, from its first provision: on loopback for local-libvirt, on the instance's
+        ``ssh_addr`` for remote-libvirt. It reports ``authority_ssh_forward_unreported`` when
+        no port was stored and ``authority_system_not_attachable`` once ownership leaves ``ready``
+        and ``activated``.
+
         ``host_scope`` is a locality signal for ``host``/``port``. ``worker_loopback`` means the
         coordinates are the worker host's own loopback — reachable only from a caller co-located
         with the worker, or via a populated ``jump_host`` — so a remote agent must not dial its
@@ -405,6 +432,11 @@ def _register_systems_check_ssh_reachable(
         ``true`` on a repeat call. Available on any ready System whose provider exposes an SSH
         forward; reports ``ssh_not_provisioned`` otherwise, or ``system_domain_not_found`` when a
         **local-libvirt** System has no libvirt domain on the libvirt connection this server reads.
+
+        An **authority-owned** System is probed on its stored port, and only after its first
+        activation: before that the call reports
+        ``authority_system_preactivation_mutation_fenced``. It reports
+        ``authority_ssh_forward_unreported`` when no port was stored.
 
         ``reachable`` confirms sshd is answering, not that your key is authorized — the probe
         sends no handshake and attempts no login. Call ``systems.authorize_ssh_key`` if a real
@@ -447,6 +479,13 @@ def _register_systems_authorize_ssh_key(
         ``system_domain_not_found`` when a **local-libvirt** System has no libvirt domain on the
         libvirt connection this server reads — an endpoint or liveness fault, not a provisioning
         gap.
+
+        An **authority-owned** System is reached on its stored port, and only after its first
+        activation: before that the call reports
+        ``authority_system_preactivation_mutation_fenced``. It reports
+        ``authority_ssh_forward_unreported`` when no port was stored, and its job fails
+        ``system_not_ready`` if the System leaves ``ready`` first. It cannot be reprovisioned, so
+        after a failed job only a different key applies.
         """
         return await _authorize_ssh_key(
             pool, current_context(), system_id, public_key, resolver=resolver
@@ -528,6 +567,15 @@ def _register_systems_teardown(
         tool returns `configuration_error` and enqueues no ordinary teardown job. A System without
         external-boot history that is mid-reprovision is refused with `conflict`
         (`current_status: reprovisioning`) and nothing is enqueued; retry once it settles.
+
+        Ordinary teardown permits one automatic recovery admission per current request after
+        worker-confirmed retryable exhaustion or reaper-confirmed lease exhaustion, using the
+        job's existing attempt budget. This
+        is a durable admission limit, with no timed retry promise. Terminal or unknown failures
+        and `teardown_automatic_replay_exhausted` stop automatic recovery. Inspect the job's
+        failure details, correct the cause, then call systems.teardown with a new or omitted
+        idempotency_key and poll jobs.wait; the original key replays its recorded response.
+        A live job replay preserves its allowance; an actual explicit failed-job restart resets it.
         """
         return await _teardown_system(
             pool, current_context(), system_id, idempotency_key=idempotency_key, resolver=resolver
@@ -744,6 +792,278 @@ def _register_systems_delete_snapshot(
             system_id,
             lambda runtime: _delete_snapshot(pool, ctx, runtime, system_id=system_id, name=name),
             required_role=Role.CONTRIBUTOR,
+        )
+
+
+_HOTPLUG_LIMITS = (
+    f"Limits: a System holds at most {DEVICE_LIMIT} device rows in any state, counted per System "
+    "(a ninth plug is refused `conflict`, `reason: device_limit`, `data.limit`; un-plug a "
+    "`failed`, `lost` or `attached` row to make room). The window bounds observation per "
+    "attempt, in seconds on the worker's monotonic clock from provider-step start (queue "
+    "and System-lock wait excluded). `systems.list_devices` shows the absolute "
+    "`settle_deadline` against its `server_time`. Expiry stops further observation. A started "
+    "mutation, including disk absence cleanup, retains the System lock until it finishes, "
+    "so settlement may be later. A definitive completed outcome is recorded; an outcome still "
+    "pending at expiry fails `control_failure` (`reason: settle_timeout`); the row becomes "
+    "`failed` with available recovery evidence. Call `systems.list_devices`, then "
+    "`systems.unplug_device` (safe to repeat) or plug again."
+)
+
+_HOTPLUG_ADMISSION = (
+    "READY Systems only (`conflict`, `reason: system_not_ready` otherwise). Refused `conflict` "
+    "with `reason: device_op_in_flight` while another plug, un-plug or forced un-plug job is "
+    "queued or running on the System; `control.power`, `systems.snapshot`, `systems.restore` and "
+    "`systems.reprovision` are refused the same way while a device job is active "
+    "(`systems.teardown` is not). A provider that cannot hot-plug the kind is refused "
+    "`configuration_error` (`reason: capability_unsupported`, `data.supported`); "
+    "`systems.get` reports `data.hotplug_devices` and `data.forced_unplug_devices`."
+)
+
+
+def _with_hotplug_limits(
+    *, window_s: float
+) -> Callable[[Callable[..., Awaitable[ToolResponse]]], Callable[..., Awaitable[ToolResponse]]]:
+    """Interpolate the shared admission/limit text and the enforced window into the docstring.
+
+    Applied under ``@app.tool`` so FastMCP reads the finished text.
+    """
+
+    def apply(
+        func: Callable[..., Awaitable[ToolResponse]],
+    ) -> Callable[..., Awaitable[ToolResponse]]:
+        if func.__doc__ is None:
+            raise AssertionError("systems device wrapper must have a docstring")
+        func.__doc__ = (
+            func.__doc__.replace("__WINDOW__", f"{window_s:g} s")
+            .replace("__ADMISSION__", _HOTPLUG_ADMISSION)
+            .replace("__LIMITS__", _HOTPLUG_LIMITS)
+        )
+        return func
+
+    return apply
+
+
+def _register_systems_plug_device(
+    app: FastMCP, pool: AsyncConnectionPool, resolver: ProviderResolver
+) -> None:
+    @app.tool(
+        name="systems.plug_device",
+        annotations=_docmeta.mutating(),
+        meta=_docmeta.maturity_meta("implemented"),
+    )
+    @_with_hotplug_limits(window_s=PLUG_WINDOW_S)
+    async def systems_plug_device(
+        system_id: Annotated[str, Field(description="The READY System to add a device to.")],
+        kind: Annotated[
+            str,
+            Field(
+                description="Device kind: `nic` (a network interface) or `disk` (a new, empty "
+                "scratch disk that kdive creates and removes). Anything else is "
+                "`configuration_error`, `reason: invalid_kind`."
+            ),
+        ],
+        network: Annotated[
+            str | None,
+            Field(
+                description=f"nic only: the provider network to attach to, 1..{NETWORK_MAX_LEN} "
+                "characters of letters, digits, '.', '_', '-'. Omit for the provider default. "
+                "Passing it with kind=disk is `parameter_mismatch`; a bad value is "
+                "`invalid_network`; a network the provider does not know fails the job "
+                "`configuration_error` (`reason: unknown_network`)."
+            ),
+        ] = None,
+        size_gb: Annotated[
+            int | None,
+            Field(
+                description=f"disk only, required: size in gigabytes, an integer "
+                f"{DISK_MIN_GB}..{DISK_MAX_GB} (one device). Out of range or missing is "
+                "`invalid_size`; passing it with kind=nic is `parameter_mismatch`."
+            ),
+        ] = None,
+        idempotency_key: Annotated[
+            str | None,
+            Field(
+                description="Replay-safe key; a repeated key returns the prior envelope with the "
+                "same device_id. Without a key every call plugs a new device."
+            ),
+        ] = None,
+    ) -> ToolResponse:
+        """Hot-plug a NIC or a new scratch disk into a running READY System, so a driver can be
+        tested against a device appearing live. Requires contributor. Enqueues a job and returns
+        `status: running` with `data.job_id`, `data.device_id`, `data.kind`, `data.state:
+        plugging` and `data.settle_timeout_s` (__WINDOW__); poll `jobs.wait` with the job
+        id, then read the result with `systems.list_devices` (`attached` on success, `failed`
+        with `detail` otherwise). The device is live-only: a power OFF or cycle and a snapshot
+        restore turn `attached` rows into `lost`, and the boot disk and SSH NIC are never
+        listed or touched. Not cancelable once enqueued. __ADMISSION__ __LIMITS__"""
+        ctx = current_context()
+        return await with_runtime_for_system(
+            pool,
+            resolver,
+            ctx,
+            system_id,
+            lambda runtime: _plug_device(
+                pool,
+                ctx,
+                runtime,
+                system_id=system_id,
+                kind=kind,
+                network=network,
+                size_gb=size_gb,
+                idempotency_key=idempotency_key,
+            ),
+            required_role=Role.CONTRIBUTOR,
+        )
+
+
+def _register_systems_unplug_device(
+    app: FastMCP, pool: AsyncConnectionPool, resolver: ProviderResolver
+) -> None:
+    @app.tool(
+        name="systems.unplug_device",
+        annotations=_docmeta.mutating(),
+        meta=_docmeta.maturity_meta("implemented"),
+    )
+    @_with_hotplug_limits(window_s=UNPLUG_WINDOW_S)
+    async def systems_unplug_device(
+        system_id: Annotated[str, Field(description="The READY System that holds the device.")],
+        device_id: Annotated[
+            str,
+            Field(
+                description="A device_id from systems.plug_device or systems.list_devices; an id "
+                "that is not a device of this System is `not_found`. Only `attached`, `failed` "
+                "and `lost` rows can be un-plugged."
+            ),
+        ],
+        idempotency_key: Annotated[
+            str | None,
+            Field(
+                description="Replay-safe key; a repeated key returns the prior envelope. Without "
+                "a key a retry after a finished job enqueues fresh work."
+            ),
+        ] = None,
+    ) -> ToolResponse:
+        """Gracefully remove a device that systems.plug_device added, freeing a scratch disk's
+        storage once it is gone; never forced, so a guest that is using the device can refuse.
+        Requires contributor. Enqueues a job and returns `status: running` with `data.job_id`,
+        `data.device_id`, `data.state: unplugging` and `data.settle_timeout_s`
+        (__WINDOW__); poll `jobs.wait`, then `systems.list_devices`: on success the row is
+        gone. If the guest or HMC refuses (`unplug_refused`), the row returns to the state it
+        started from and the job fails `control_failure`; the device stays in the guest. Repeating
+        the call on a `failed` or `lost` row is safe and clears it once the device is gone. Not
+        cancelable once enqueued. __ADMISSION__ __LIMITS__"""
+        ctx = current_context()
+        return await with_runtime_for_system(
+            pool,
+            resolver,
+            ctx,
+            system_id,
+            lambda runtime: _unplug_device(
+                pool,
+                ctx,
+                runtime,
+                system_id=system_id,
+                device_id=device_id,
+                idempotency_key=idempotency_key,
+            ),
+            required_role=Role.CONTRIBUTOR,
+        )
+
+
+def _register_systems_force_unplug_device(
+    app: FastMCP, pool: AsyncConnectionPool, resolver: ProviderResolver
+) -> None:
+    @app.tool(
+        name="systems.force_unplug_device",
+        annotations=_docmeta.destructive(),
+        meta=_docmeta.maturity_meta("implemented"),
+    )
+    @_with_hotplug_limits(window_s=UNPLUG_WINDOW_S)
+    async def systems_force_unplug_device(
+        system_id: Annotated[str, Field(description="The READY System that holds the device.")],
+        device_id: Annotated[
+            str,
+            Field(
+                description="A device_id from systems.plug_device or systems.list_devices; an id "
+                "that is not a device of this System is `not_found`. Only `attached` and `failed` "
+                "rows can be forced; a `lost` row is `device_not_forceable`."
+            ),
+        ],
+        idempotency_key: Annotated[
+            str | None,
+            Field(
+                description="Replay-safe key; a repeated key returns the prior envelope, but only "
+                "while the caller still passes the gate. Without a key a retry after a finished "
+                "job enqueues fresh work."
+            ),
+        ] = None,
+    ) -> ToolResponse:
+        """Forcibly remove a device that systems.plug_device added, without waiting for the guest
+        to release it, so a driver can be tested against a device vanishing under it. DESTRUCTIVE:
+        it can wedge or crash the guest. Requires the project's admin role AND the System's
+        provisioning profile opting in (`destructive_ops: ["force_unplug_device"]`); a denial
+        names every missing factor (`authorization_denied`, `data.missing_checks`) and is
+        audited. Only the fault-inject provider forces an un-plug today: local-libvirt and
+        remote-libvirt advertise no forced kind and answer `configuration_error` (`reason:
+        capability_unsupported`), even with the opt-in; `systems.get` reports
+        `data.forced_unplug_devices`. Enqueues a job and returns `status: running` with
+        `data.job_id`, `data.device_id`, `data.kind`, `data.state: unplugging`,
+        `data.settle_timeout_s` (__WINDOW__) and `data.forced: true`; poll `jobs.wait`, then
+        `systems.list_devices`: on success the row is gone. If the provider refuses
+        (`unplug_refused`), the row returns to the state it started from and the job fails
+        `control_failure`. A `lost` row is refused `conflict` (`reason: device_not_forceable`):
+        clear it with `systems.unplug_device`. Not cancelable once enqueued. __ADMISSION__
+        __LIMITS__"""
+        ctx = current_context()
+        return await with_runtime_for_system(
+            pool,
+            resolver,
+            ctx,
+            system_id,
+            lambda runtime: _force_unplug_device(
+                pool,
+                ctx,
+                runtime,
+                resolver,
+                system_id=system_id,
+                device_id=device_id,
+                idempotency_key=idempotency_key,
+            ),
+            # Membership only: the destructive-operation gate judges the admin role.
+            required_role=Role.VIEWER,
+        )
+
+
+def _register_systems_list_devices(
+    app: FastMCP, pool: AsyncConnectionPool, resolver: ProviderResolver
+) -> None:
+    @app.tool(
+        name="systems.list_devices",
+        annotations=_docmeta.read_only(),
+        meta=_docmeta.maturity_meta("implemented"),
+    )
+    async def systems_list_devices(
+        system_id: Annotated[str, Field(description="The System whose devices to list.")],
+    ) -> ToolResponse:
+        """List the devices kdive hot-plugged into a System (a database read, no provider
+        call). Requires viewer. `data` carries `devices`, `device_count`, `device_limit` (8)
+        and `server_time`. Each device has `device_id`, `kind`, `state` (`plugging`, `attached`,
+        `unplugging`, `failed`, `lost`), `network`, `size_gb`, `identity` (`mac` for a nic,
+        `serial` for a disk; empty until attached), `detail` (redacted provider text, set on
+        `failed`), `settle_deadline` (ISO-8601 UTC; set only while `plugging` or `unplugging`
+        and the job has started, else null; compare it with `server_time`, not your own clock),
+        `created_at` and `updated_at`. `lost` means a power OFF/cycle or snapshot restore
+        replaced the running guest: un-plug the row to clear it. The boot disk and SSH NIC are
+        never listed. Refused `configuration_error` (`capability_unsupported`) on a provider
+        that cannot hot-plug."""
+        ctx = current_context()
+        return await with_runtime_for_system(
+            pool,
+            resolver,
+            ctx,
+            system_id,
+            lambda runtime: _list_devices(pool, ctx, runtime, system_id=system_id),
+            required_role=Role.VIEWER,
         )
 
 

@@ -103,6 +103,36 @@ def test_native_spine_checks_lifecycle_compatibility_before_destructive_setup() 
     )
 
 
+def test_native_spine_reports_lifecycle_drift_and_still_fails() -> None:
+    """Exit 3 from the probe becomes a job output; the step keeps the probe's failing status."""
+    spine = _native_spine()
+    marker = 'echo "lifecycle_drift=true" >> "$GITHUB_OUTPUT"'
+    assert marker in spine
+    assert '[[ "$lifecycle_rc" == 0 ]] || exit "$lifecycle_rc"' in spine
+    assert spine.index(marker) < spine.index('echo "cleanup_required=true"')
+    guard = 'if [[ "$lifecycle_rc" == 3 ]]; then'
+    assert spine.index(guard) < spine.index(marker)
+    outputs = _load(_LIVE)["jobs"]["native"]["outputs"]
+    assert outputs == {"lifecycle_drift": "${{ steps.native-spine.outputs.lifecycle_drift }}"}
+
+
+def test_lifecycle_drift_job_is_scheduled_only_and_least_privilege() -> None:
+    doc = _load(_LIVE)
+    job = doc["jobs"]["lifecycle-drift"]
+    assert job["needs"] == "native"
+    assert "github.event_name == 'schedule'" in job["if"]
+    assert "needs.native.outputs.lifecycle_drift == 'true'" in job["if"]
+    assert job["permissions"] == {"contents": "read", "issues": "write"}
+    assert job["concurrency"]["cancel-in-progress"] is False
+    assert not any("checkout" in step.get("uses", "") for step in job["steps"])
+    script = "\n".join(step.get("run", "") for step in job["steps"])
+    assert "--state open" in script
+    assert "gh issue create" in script
+    assert doc["permissions"] == {"contents": "read"}
+    others = (n for n in doc["jobs"] if n != "lifecycle-drift")
+    assert all("issues" not in doc["jobs"][n].get("permissions", {}) for n in others)
+
+
 def _native_guest_image() -> str:
     prefix = "export KDIVE_GUEST_IMAGE="
     found = [ln.strip() for ln in _native_spine().splitlines() if ln.strip().startswith(prefix)]
@@ -134,8 +164,8 @@ def test_native_guest_image_names_the_rootfs_mint_system_stages() -> None:
         assert len(found) == 1, f"expected exactly one `{prefix}` line in {where}, got {len(found)}"
         return found[0][len(prefix) :].split(" #")[0].strip().strip("\"'")
 
-    # Compare the two shell sources to EACH OTHER, never to a resolved constant: ROOTFS_DIR is
-    # `config.require(LIBVIRT_ROOTFS_ROOT)`, so asserting against it would make this test's verdict
+    # Compare the two shell sources to EACH OTHER, never to a configured root: asserting against
+    # `config.require(LIBVIRT_ROOTFS_ROOT)` would make this test's verdict
     # depend on the runner's own environment and go red on an untouched workflow.
     rootfs_dir = _one("rootfs_dir=", mint, "mint-system.sh")
     staged = _one("staged_rootfs=", mint, "mint-system.sh")
@@ -226,10 +256,10 @@ def _tcg_stage_dir() -> str:
 def test_tcg_block_stages_inside_the_provider_allowed_root() -> None:
     """The provisioner only accepts rootfs paths under its allowed root (ADR-0224, #731).
 
-    ``LocalLibvirtProvisioning.from_env`` hardcodes ``allowed_roots=[Path(ROOTFS_DIR)]`` with no
-    env override, so a set staged anywhere else is rejected at provision time with "local component
+    The workflow stages under the provisioner's default allowed root. A set outside the configured
+    roots is rejected at provision time with "local component
     path is outside provider allowed roots" — minutes into the run, after the whole image build.
-    Compare against ``LIBVIRT_ROOTFS_ROOT.default``, not the runtime-resolved ``ROOTFS_DIR``:
+    Compare against ``LIBVIRT_ROOTFS_ROOT.default``, not the active ``rootfs_dir()``:
     the latter is ``config.require(LIBVIRT_ROOTFS_ROOT)``, so it follows whatever the developer
     running this test has set, while live.yml's literal is the setting's default (#2549).
     """
@@ -256,7 +286,7 @@ def test_tcg_allowed_root_is_backed_by_the_large_scratch_disk() -> None:
     back that path with the scratch disk. validate_local_component_path resolves both the candidate
     and the roots, so a symlinked root still matches; `df` follows it too, which keeps
     stage-tcg-images.sh's pre-stage free-space check measuring the disk the bytes actually land on.
-    Compare against ``LIBVIRT_ROOTFS_ROOT.default``, not the runtime-resolved ``ROOTFS_DIR``: see
+    Compare against ``LIBVIRT_ROOTFS_ROOT.default``, not the active ``rootfs_dir()``: see
     ``test_tcg_block_stages_inside_the_provider_allowed_root`` above (#2549).
     """
     from kdive.providers.local_libvirt.settings import LIBVIRT_ROOTFS_ROOT

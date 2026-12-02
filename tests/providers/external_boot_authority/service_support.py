@@ -8,7 +8,7 @@ import json
 from dataclasses import replace
 from pathlib import Path
 from typing import Literal, cast
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from kdive.db.external_boot_authority_journal import (
     AuthorityBinding,
@@ -20,6 +20,7 @@ from kdive.db.external_boot_authority_journal import (
 from kdive.domain.remote_module_attempt_preparation import ModuleAttemptPreparationRequestV1
 from kdive.providers.external_boot_authority.journal import FileAuthorityJournal
 from kdive.providers.external_boot_authority.protocol import (
+    AuthenticatedPeer,
     AuthorityAcknowledgementV1,
     AuthorityCleanupEvidenceContextV1,
     AuthorityCommitContextV1,
@@ -27,16 +28,13 @@ from kdive.providers.external_boot_authority.protocol import (
     AuthorityObservationV1,
     AuthorityOperation,
     AuthorityPreparationMutationRequestV1,
+    AuthorityServiceError,
     AuthorityTakeoverRequestV1,
     JournalPhase,
     JournalRecordV1,
     record_digest,
 )
-from kdive.providers.external_boot_authority.service import (
-    AuthenticatedPeer,
-    AuthorityServiceError,
-    ExternalBootAuthorityService,
-)
+from kdive.providers.external_boot_authority.service import ExternalBootAuthorityService
 
 _DIGEST_A = "sha256:" + "a" * 64
 _DIGEST_B = "sha256:" + "b" * 64
@@ -57,6 +55,19 @@ def _takeover() -> AuthorityTakeoverRequestV1:
         operation_identity="takeover-a",
         operation_digest=_DIGEST_B,
     )
+
+
+def _interrupted_record(system_id: UUID) -> JournalRecordV1:
+    """A non-terminal lane head, the shape an interrupted attempt leaves."""
+    values = _takeover().model_dump(mode="json", by_alias=True)
+    values |= {
+        "system_id": str(system_id),
+        "sequence": 1,
+        "previous_digest": "sha256:" + "0" * 64,
+        "phase": "watermark-installed",
+        "attempt_id": str(uuid4()),
+    }
+    return JournalRecordV1.model_validate(values)
 
 
 def _mutation(request: AuthorityTakeoverRequestV1) -> AuthorityMutationRequestV1:

@@ -200,7 +200,7 @@ class KdumpCapturer:
         )
         output = channel.exec_with_capability(
             domain,
-            capability_url=upload.url,
+            capability_urls=(upload.url,),
             argv=argv,
             owner_kind=OWNER_KIND,
             owner_id=str(run_id),

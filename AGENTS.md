@@ -239,10 +239,9 @@ Run `just test-linux` instead ([cross-platform guide](docs/development/cross-pla
   (ADR-0580): a run where Docker answered keeps every gated test, so a daemon that dies
   mid-run reddens the suite instead of quietly shrinking it, and a run where Docker never
   answered skips them as a set. Ryuk is disabled (ADR-0401), so a run killed outright
-  cannot reap its own shared backend container; the next run that starts one sweeps it
-  instead, keyed to a lock the owning run holds while alive (ADR-0551). Containers
-  started before ADR-0551 carry no `kdive.test-backend` label, and the sweep will not
-  touch what it cannot prove it owns. Clear that backlog once, with no test run in flight on the host:
+  cannot reap its own shared backend container. A later run reaps it when the labelled
+  witness UUID matches an unlocked file (ADR-0551, #3797). Missing witnesses and
+  containers with historical path-only or absent labels require operator cleanup. Clear that backlog once, with no test run in flight on the host:
 
   ```sh
   docker ps -aq --filter "label=org.testcontainers=true" | xargs -r docker rm -fv
@@ -258,7 +257,7 @@ Run `just test-linux` instead ([cross-platform guide](docs/development/cross-pla
   concurrent suites cannot reap each other's fixtures (#2219) — which puts those out of
   the ADR-0551 sweep's reach too. (One container in that module deliberately carries the
   repo-wide `kdive.test-backend` key, because a sibling suite's enumeration has to be able
-  to see it for the test to mean anything; that one stays reapable by the ordinary sweep.)
+  to see it for the test to mean anything. It has no witness labels, so the sweep preserves it.)
   All of them carry `kdive.test-scratch`, which is the only handle on one a killed run
   orphaned:
 
@@ -407,6 +406,15 @@ and constraint an agent must know, and does not invite a pattern the behavior di
 - **Releasing** — see [`docs/development/releasing.md`](docs/development/releasing.md) and
   [ADR-0041](docs/adr/0041-versioning-release-process.md) (SemVer, milestone→minor,
   tag-driven release).
+- **`verification:<arch>` labels are a completion gate.** An issue labelled
+  `verification:ppc64le` is not complete until its change has been exercised on a real ppc64le
+  CPU (POWER/PowerVM) and that run is recorded on the issue; `verification:x86` means the same
+  for a real x86_64 CPU. Merged code, green CI and TCG emulation do not satisfy the label: a PR
+  that lands the code without the hardware run must not close the issue, and the issue stays
+  open until the run is recorded. An issue carrying both labels needs both runs. Schedule a
+  labelled issue in the Milestone of the architecture arm whose hardware it waits on — a
+  `verification:ppc64le` issue belongs to the ppc64le release Milestone, not an x86-only one,
+  even when its code is architecture-neutral.
 - **Doc-style guard** (no check enforces it, but the prose rule is project-wide): use
   **Milestone**, never "Sprint"; keep prose plain and factual —
   avoid "critical", "robust", "comprehensive", "elegant". This applies to ADRs, specs,
@@ -462,7 +470,9 @@ and constraint an agent must know, and does not invite a pattern the behavior di
   project-wide relaxations); the operator-provided C extensions (`drgn`, `libguestfs`) suppress
   `unresolved-import` with a scoped per-site ignore, and the files importing them are the only
   `[[tool.ty.overrides]]` entry (`unused-ignore-comment` off, because those directives are used
-  in CI and unused on a host that has the extensions).
+  where an extension is absent and unused where it is present). CI's type check links the
+  libguestfs binding's Python wrapper into its venv, so a type error that needs the binding fails
+  there; drgn stays absent from CI.
 - Runtime env vars are `KDIVE_*` (`KDIVE_DATABASE_URL`, `KDIVE_OIDC_*`, `KDIVE_S3_*`,
   `KDIVE_HTTP_HOST/PORT`, `KDIVE_LOG_LEVEL`). The generated
   [config reference](docs/guide/reference/config.md) is the full list (`just config-docs` to

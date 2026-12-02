@@ -10,7 +10,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import inspect
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, LiteralString
@@ -105,7 +105,7 @@ class _Fixture:
 
 
 @asynccontextmanager
-async def _fixture(url: str) -> AsyncIterator[_Fixture]:
+async def _fixture(url: str) -> AsyncGenerator[_Fixture]:
     conn = await connect(url)
     try:
         async with runs_support.pool(url) as conn_pool:
@@ -430,7 +430,9 @@ def test_conflict_resolution_conflicts_when_no_activation_restricts_the_system(
     [
         (_STATE.RECOVERY_CONFLICT, _CONFLICT_ACTIONS),
         (_STATE.RECOVERY_FAILED, _CONFLICT_ACTIONS),
-        (_STATE.PREPARING, _CONFLICT_ACTIONS),
+        # An unowned preparing System is the stranded shape: teardown would foreclose settlement
+        # (ADR-0816), and the recovery tool is filtered for a caller without platform_admin.
+        (_STATE.PREPARING, ["runs.get"]),
     ],
 )
 def test_release_is_denied_outside_the_active_state(
@@ -961,7 +963,7 @@ _REVIEWED_FIRST_PARTY_IMPORTS = frozenset(
         "kdive.domain.errors:ErrorCategory",
         "kdive.domain.external_boot_activation:Digest",
         "kdive.domain.lifecycle.records:Run",
-        "kdive.jobs.handlers.external_boot.admission:build_external_boot_payload",
+        "kdive.services.external_boot.payloads:build_external_boot_payload",
         "kdive.jobs.payloads:ResolveRecoveryOrphanPayload",
         "kdive.domain.operations.jobs:JobKind",
         "kdive.jobs:queue",

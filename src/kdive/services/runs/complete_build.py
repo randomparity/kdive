@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -32,7 +32,7 @@ from kdive.config.core_settings import (
 )
 from kdive.db.locks import LockScope, advisory_xact_lock
 from kdive.db.repositories import ARTIFACTS, INVESTIGATIONS
-from kdive.domain.capacity.state import InvestigationState, RunState
+from kdive.domain.capacity.state import InvestigationState, RunState, ensure_transition
 from kdive.domain.catalog.artifacts import Sensitivity
 from kdive.domain.errors import CategorizedError
 from kdive.domain.lifecycle.records import Run
@@ -63,7 +63,7 @@ class _PhaseTimer:
         self._phases: dict[str, float] = {}
 
     @contextmanager
-    def phase(self, name: str) -> Iterator[None]:
+    def phase(self, name: str) -> Generator[None]:
         start = time.monotonic()
         try:
             yield
@@ -699,7 +699,7 @@ async def _finalize_external_build(
             await _insert_published_artifact_rows(conn, run.investigation_id, result, heads)
         await _insert_run_only_artifact_rows(conn, run.id, candidate, finalization)
         await _record_build_step(conn, run.id, result)
-        await _mark_run_succeeded(conn, run.id, result)
+        await _mark_run_succeeded(conn, run.id, state, result)
         await _record_complete_build_audit(conn, ctx, run)
         if not finalization.chunked:
             await upload_manifest.delete_manifest(conn, "runs", run.id)
@@ -828,8 +828,10 @@ async def _record_build_step(
 async def _mark_run_succeeded(
     conn: AsyncConnection,
     run_id: UUID,
+    state: RunState,
     result: BuildStepResult,
 ) -> None:
+    ensure_transition(state, RunState.SUCCEEDED)
     await conn.execute(
         "UPDATE runs SET kernel_ref = %s, debuginfo_ref = %s, build_ref = %s, state = %s "
         "WHERE id = %s AND state = %s",
@@ -839,7 +841,7 @@ async def _mark_run_succeeded(
             result.build_ref,
             RunState.SUCCEEDED.value,
             run_id,
-            RunState.CREATED.value,
+            state.value,
         ),
     )
 

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Mapping
 from datetime import timedelta
 from typing import cast
 
@@ -374,7 +374,7 @@ class _RecordingTelemetry:
         self.lane_unattempted.append(counts)
 
     @contextlib.contextmanager
-    def pass_span(self) -> Iterator[_RecordingSpan]:
+    def pass_span(self) -> Generator[_RecordingSpan]:
         yield self.span
 
 
@@ -527,10 +527,13 @@ def test_run_once_forwards_pool_reaper_and_config(monkeypatch: pytest.MonkeyPatc
     )
     captured: dict[str, object] = {}
 
-    async def _fake_reconcile_once(p: object, r: object, *, config: object) -> ReconcileReport:
+    async def _fake_reconcile_once(
+        p: object, r: object, *, config: object, **observations: object
+    ) -> ReconcileReport:
         captured["pool"] = p
         captured["reaper"] = r
         captured["config"] = config
+        captured["observations"] = observations
         return _empty_report()
 
     monkeypatch.setattr(reconciler_loop, "reconcile_once", _fake_reconcile_once)
@@ -539,6 +542,11 @@ def test_run_once_forwards_pool_reaper_and_config(monkeypatch: pytest.MonkeyPatc
     assert captured["pool"] is pool
     assert captured["reaper"] is reaper
     assert captured["config"] is cfg
+    assert set(cast(dict[str, object], captured["observations"])) == {
+        "external_boot_cursors",
+        "teardown_warnings",
+        "stalled_teardown_progress",
+    }
 
 
 def test_run_cancels_heartbeat_ticker_on_exit(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -573,7 +581,7 @@ def test_run_cancels_heartbeat_ticker_on_exit(monkeypatch: pytest.MonkeyPatch) -
             stop.set()
             return _empty_report()
 
-        reconciler.run_once = one_shot  # ty: ignore[invalid-assignment]
+        reconciler.run_once = one_shot
         await asyncio.wait_for(reconciler.run(stop), timeout=2)
 
         # Right after run() returns (still inside this loop), the never-ending ticker must

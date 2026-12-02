@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from uuid import UUID
+import threading
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from uuid import UUID, uuid4
 
 from kdive.providers.fault_inject.inventory import FaultInjectInventory, FaultInjectReaper
 
@@ -106,3 +109,97 @@ def test_reaper_satisfies_the_reconciler_infra_reaper_protocol() -> None:
     assert isinstance(reaper, InfraReaper)
     (owned,) = asyncio.run(reaper.list_owned())
     assert isinstance(owned, OwnedDomain)
+
+
+def test_next_draw_counts_per_domain_from_one_and_restarts_on_record_and_forget() -> None:
+    inventory = FaultInjectInventory()
+    system = uuid4()
+    inventory.record(system, "dom-a")
+    inventory.record(uuid4(), "dom-b")
+
+    assert [inventory.next_draw("dom-a") for _ in range(2)] == [(system, 1), (system, 2)]
+    assert inventory.next_draw("dom-b") is not None
+    inventory.record(system, "dom-a")
+    assert inventory.next_draw("dom-a") == (system, 1)
+    inventory.forget("dom-a")
+    assert inventory.next_draw("dom-a") is None
+
+
+def test_next_draw_hands_each_concurrent_caller_a_distinct_ordinal() -> None:
+    inventory = FaultInjectInventory()
+    inventory.record(_SYSTEM, "dom-a")
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        draws = list(pool.map(lambda _: inventory.next_draw("dom-a"), range(200)))
+
+    assert sorted(draw[1] for draw in draws if draw) == list(range(1, 201))
+
+
+class _MutatingDict(dict[str, UUID]):
+    """A domain map that lets another thread mutate it while ``items()`` is half-consumed."""
+
+    def __init__(self, mutate: Callable[[], None]) -> None:
+        super().__init__()
+        self._mutate = mutate
+
+    def items(self) -> Iterator[tuple[str, UUID]]:  # ty: ignore[invalid-method-override]
+        entries = iter(super().items())
+        yield next(entries)
+        self._mutate()
+        yield from entries
+
+
+def test_owned_domains_snapshot_survives_a_record_landing_mid_listing() -> None:
+    inventory = FaultInjectInventory()
+    entered = threading.Event()
+
+    def record_new() -> None:
+        entered.set()
+        inventory.record(_OTHER, "dom-new")
+
+    writer = threading.Thread(target=record_new)
+
+    def land_record_mid_iteration() -> None:
+        writer.start()
+        entered.wait()
+        # Unlocked, the writer finishes here and the iteration raises RuntimeError; locked, the
+        # writer blocks until the listing returns, so this wait times out by design.
+        writer.join(timeout=0.2)
+
+    inventory._domains = _MutatingDict(land_record_mid_iteration)
+    inventory._domains["dom-a"] = _SYSTEM
+    inventory._domains["dom-b"] = _SYSTEM
+
+    listed = inventory.owned_domains()
+    writer.join()
+
+    assert {d.name for d in listed} == {"dom-a", "dom-b"}
+    assert inventory.system_id_of("dom-new") == _OTHER
+
+
+def test_flag_orphan_after_forget_stores_nothing() -> None:
+    inventory = FaultInjectInventory()
+    inventory.record(_SYSTEM, "dom-a")
+    inventory.forget("dom-a")
+
+    inventory.flag_orphan("dom-a")
+    inventory.record(_OTHER, "dom-a")
+
+    assert inventory.is_orphaned("dom-a") is False
+
+
+def test_readers_wait_for_the_inventory_lock() -> None:
+    inventory = FaultInjectInventory()
+    inventory.record(_SYSTEM, "dom-a")
+    readers = {
+        "owned_domains": inventory.owned_domains,
+        "is_orphaned": lambda: inventory.is_orphaned("dom-a"),
+        "system_id_of": lambda: inventory.system_id_of("dom-a"),
+        "flag_orphan": lambda: inventory.flag_orphan("dom-a"),
+    }
+    for name, call in readers.items():
+        thread = threading.Thread(target=call, name=name)
+        with inventory._lock:
+            thread.start()
+            thread.join(timeout=0.2)
+            assert thread.is_alive(), f"{name} did not take the inventory lock"
+        thread.join()

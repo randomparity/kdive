@@ -26,6 +26,7 @@ from kdive.providers.core.discovery_registration import (
 )
 from kdive.providers.core.runtime import (
     BootstrapKeyCapabilities,
+    ConsoleCapabilities,
     DebugCapabilities,
     ProviderRuntime,
     ProviderSupport,
@@ -45,16 +46,23 @@ from kdive.providers.external_boot_authority.settings import (
 )
 from kdive.providers.infra.reaping import CaptureReaper, InfraReaper
 from kdive.providers.local_libvirt.config import local_guest_egress_for_resource
+from kdive.providers.local_libvirt.console import (
+    LocalLibvirtConsoleReader,
+    LocalLibvirtConsoleSnapshotter,
+)
+from kdive.providers.local_libvirt.debug.fault_inject import LocalLibvirtFaultInjection
 from kdive.providers.local_libvirt.debug.gdbmi import default_attach_seam
 from kdive.providers.local_libvirt.debug.introspect import LocalLibvirtVmcoreIntrospect
 from kdive.providers.local_libvirt.debug.live_introspect import LocalLibvirtLiveIntrospect
 from kdive.providers.local_libvirt.discovery import LocalLibvirtDiscovery
 from kdive.providers.local_libvirt.external_boot_authority import LocalExternalBootAuthorityAdapter
+from kdive.providers.local_libvirt.lifecycle.boot._artifact_staging import (
+    RealLocalExternalBootMaterializer,
+)
 from kdive.providers.local_libvirt.lifecycle.boot.external_boot import (
     LocalExternalBootIO,
     LocalLibvirtExternalBoot,
     RealLocalExternalBootIO,
-    RealLocalExternalBootMaterializer,
 )
 from kdive.providers.local_libvirt.lifecycle.boot.readiness import (
     LocalExternalBootReadiness,
@@ -84,8 +92,12 @@ from kdive.providers.local_libvirt.lifecycle.boot.session_mechanisms import (
 from kdive.providers.local_libvirt.lifecycle.capture_operation import (
     LocalLibvirtCaptureQuiescence,
 )
-from kdive.providers.local_libvirt.lifecycle.connect import LocalLibvirtConnect
+from kdive.providers.local_libvirt.lifecycle.connect import (
+    LibvirtDomainPresence,
+    LocalLibvirtConnect,
+)
 from kdive.providers.local_libvirt.lifecycle.control import LocalLibvirtControl
+from kdive.providers.local_libvirt.lifecycle.hotplug import ADVERTISED_KINDS, build_local_hotplug
 from kdive.providers.local_libvirt.lifecycle.install import LocalLibvirtInstall
 from kdive.providers.local_libvirt.lifecycle.provisioning import LocalLibvirtProvisioning
 from kdive.providers.local_libvirt.lifecycle.rootfs.overlay_customize import (
@@ -117,6 +129,7 @@ from kdive.providers.shared.debug_common.gdbmi.core.engine import GdbMiEngine
 from kdive.providers.shared.debug_common.gdbmi.policy.debuginfo import (
     real_module_debuginfo_resolver,
 )
+from kdive.providers.shared.runtime_paths import libvirt_system_handle
 from kdive.providers.shared.traffic_capture.execution import CaptureExecutor
 from kdive.providers.system_authority.manifest import (
     LocalAuthoritySystemManifestV1,
@@ -317,7 +330,7 @@ def authority_system_path_resolvers() -> tuple[SystemPath, SystemPath]:
 
     A host with an installed local System manifest provisions every local System under
     ``<authority_system_local_root>/rootfs`` (ADR-0623); any other host keeps the worker's
-    legacy ``ROOTFS_DIR`` layout. The session's ownership check compares against these exact
+    legacy rootfs directory layout. The session's ownership check compares against these exact
     strings, so they must equal ``build_local_authority_system_provider``'s ``ProvisioningFiles``.
     """
     host = AuthorityHostConfig.from_environment()
@@ -473,6 +486,11 @@ def build_runtime(
     live_introspector = LocalLibvirtLiveIntrospect.from_env(secret_registry=secret_registry)
     external_boot = build_external_boot(external_boot_io)
     return ProviderRuntime(
+        system_handle=libvirt_system_handle,
+        console=ConsoleCapabilities(
+            snapshotter=LocalLibvirtConsoleSnapshotter(store, secret_registry=secret_registry),
+            reader_factory=LocalLibvirtConsoleReader,
+        ),
         authority=build_authority_capability(authority_sender),
         profile_policy=LocalLibvirtProfilePolicy(),
         provisioner=provisioner,
@@ -484,9 +502,11 @@ def build_runtime(
         crash_postmortem=retrieve,
         vmcore_introspector=vmcore_introspector,
         live_introspector=live_introspector,
+        fault_injection=LocalLibvirtFaultInjection(secret_registry=secret_registry),
         external_boot=external_boot,
         external_boot_preparation=external_boot,
         external_boot_recovery_objects=external_boot,
+        domain_presence=LibvirtDomainPresence(lambda: libvirt.open(config.require(LIBVIRT_URI))),
         # ADR-0208: advertise the core-producing capture methods local can actually fetch a vmcore
         # for — KDUMP (host-side overlay harvest, #115/ADR-0203), FADUMP (the pseries firmware-
         # assisted variant sharing that harvest, ADR-0349; host support is gated at admission), and
@@ -513,6 +533,9 @@ def build_runtime(
             supports_diagnostic_sysrq=True,
             # Out-of-band crash-signature watch on the local guest's serial console (ADR-0367).
             supports_crash_watch=True,
+            # NIC and scratch-disk hot-plug on a live domain (ADR-0823, #3687); matches the wired
+            # ``device_hotplug`` port below.
+            hotplug_devices=ADVERTISED_KINDS,
         ),
         debug=DebugCapabilities(
             attach_seam=default_attach_seam,
@@ -536,6 +559,7 @@ def build_runtime(
         # Internal RAM+disk/disk-only domain snapshots (ADR-0378, #1254). Matches
         # ``support.supports_snapshots``; a snapshot-incapable provider leaves both unset.
         snapshot=LocalLibvirtSnapshotter.from_env(),
+        device_hotplug=build_local_hotplug(),
         # Host-side filter-dump traffic capture (ADR-0385, #1258). Matches
         # ``support.supports_traffic_capture``.
         traffic_capturer=traffic_capturer,

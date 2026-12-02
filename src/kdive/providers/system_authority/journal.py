@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
 
+from kdive.providers.shared.directory_listing import list_directory_descriptor
 from kdive.providers.system_authority.protocol import (
     GENESIS_DIGEST,
     MAX_MESSAGE_BYTES,
@@ -84,6 +85,18 @@ def _ownership_binding(record: AuthoritySystemJournalRecordV1) -> tuple[object, 
         record.authority_instance,
         record.profile_identity,
         record.root_identity,
+        record.bootstrap_identity,
+    )
+
+
+def _operation_binding(record: AuthoritySystemJournalRecordV1) -> tuple[object, ...]:
+    return (
+        record.authority_id,
+        record.generation,
+        record.attempt_id,
+        record.operation,
+        record.operation_identity,
+        record.operation_digest,
         record.bootstrap_identity,
     )
 
@@ -267,15 +280,7 @@ class FileAuthoritySystemJournal:
                 ownership_binding = _ownership_binding(record)
             elif _ownership_binding(record) != ownership_binding:
                 raise ValueError("authority System journal ownership binding changed")
-            binding = (
-                record.authority_id,
-                record.generation,
-                record.attempt_id,
-                record.operation,
-                record.operation_identity,
-                record.operation_digest,
-                record.bootstrap_identity,
-            )
+            binding = _operation_binding(record)
             begins_operation = (
                 prior_phase is None
                 or prior_phase is AuthoritySystemJournalPhase.TERMINAL
@@ -329,7 +334,7 @@ class FileAuthoritySystemJournal:
         return descriptor
 
     def _check_evidence_bounds(self, directory: int, evidence_name: str) -> None:
-        names = [name for name in os.listdir(directory) if name.endswith(".jsonl")]
+        names = [name for name in list_directory_descriptor(directory) if name.endswith(".jsonl")]
         if evidence_name in names:
             return
         own = [name for name in names if name.startswith(f"{self._system_id}.")]
@@ -455,27 +460,9 @@ class FileAuthoritySystemJournal:
             last is not None
             and last.phase is not AuthoritySystemJournalPhase.TERMINAL
             and record.phase is not AuthoritySystemJournalPhase.WATERMARK_INSTALLED
+            and _operation_binding(record) != _operation_binding(last)
         ):
-            prior_binding = (
-                last.authority_id,
-                last.generation,
-                last.attempt_id,
-                last.operation,
-                last.operation_identity,
-                last.operation_digest,
-                last.bootstrap_identity,
-            )
-            new_binding = (
-                record.authority_id,
-                record.generation,
-                record.attempt_id,
-                record.operation,
-                record.operation_identity,
-                record.operation_digest,
-                record.bootstrap_identity,
-            )
-            if new_binding != prior_binding:
-                raise ValueError("authority System journal append binding changed")
+            raise ValueError("authority System journal append binding changed")
         if (
             last is not None
             and last.phase is not AuthoritySystemJournalPhase.TERMINAL
@@ -538,7 +525,7 @@ def inventory_authority_system_journals(
         )
         try:
             _validate_directory(directory_fd, expected_uid)
-            names = os.listdir(directory_fd)
+            names = list_directory_descriptor(directory_fd)
             if ABANDONED_DIRECTORY in names:
                 abandoned_fd = os.open(
                     ABANDONED_DIRECTORY, os.O_RDONLY | os.O_DIRECTORY | _OPEN, dir_fd=directory_fd

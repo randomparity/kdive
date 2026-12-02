@@ -24,9 +24,10 @@ import subprocess  # noqa: S404 - fixed argv, no shell  # nosec B404
 import tempfile
 import xml.etree.ElementTree as ET  # noqa: S405 - the worker's own domain XML  # nosec B405
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import replace
 from functools import cache, partial
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 from uuid import uuid4
 
 import libvirt
@@ -36,6 +37,7 @@ from kdive.domain.errors import ErrorCategory
 from kdive.mcp.dev_harness import LiveStackClient, OidcIssuer
 from kdive.mcp.responses import ToolResponse
 from scripts.coverage_campaign.contract import Cell
+from tests.integration.live_stack import faultinject_proof
 from tests.integration.live_stack.cleanup import domain_disks
 from tests.integration.live_stack.image_smoke import Endpoint, os_matches, ssh
 from tests.integration.live_stack.scenario import (
@@ -45,7 +47,7 @@ from tests.integration.live_stack.scenario import (
     provision_catalog,
     ssh_probe,
 )
-from tests.integration.live_stack.spine import await_system_state, drain_job
+from tests.integration.live_stack.spine import await_system_state, drain_job, ok, scalar
 from tests.integration.live_stack.tool_cells import (
     IDENTITY_PROBE,
     REMOTE_LANE_FAMILIES,
@@ -70,6 +72,9 @@ from tests.mcp.json_data import data_mapping, data_str
 pytestmark = pytest.mark.live_stack
 
 TOOLS = (
+    "faultinject.inspect",
+    "faultinject.reset",
+    "faultinject.set",
     "systems.authorize_ssh_key",
     "systems.check_ssh_reachable",
     "systems.provision",
@@ -79,6 +84,9 @@ TOOLS = (
 )
 # Each tool's project gate, and the role one rank below it (none below viewer).
 _GATES = {
+    "faultinject.inspect": "viewer",
+    "faultinject.reset": "contributor",
+    "faultinject.set": "contributor",
     "systems.authorize_ssh_key": "contributor",
     "systems.check_ssh_reachable": "viewer",
     "systems.provision": "contributor",
@@ -198,6 +206,82 @@ async def _ssh_info(caller: HttpCaller, token: str, guest: Guest) -> dict[str, o
     return {"user": coords.get("user"), "port_matches_domain": True, "guest_is_domain": True}
 
 
+# Local-libvirt only (ADR-0825): the remote cells stay unbound and the contract classes them as a
+# capability_unsupported refusal.
+_LOCAL_ONLY = frozenset({"faultinject.inspect", "faultinject.reset", "faultinject.set"})
+_ARM = faultinject_proof.ARM
+
+
+async def _inspect(caller: HttpCaller, token: str, guest: Guest) -> dict[str, object]:
+    key, endpoint = guest.key, guest.endpoint
+    # The tool under test is viewer-gated: the operator client arms and clears the knob.
+    inert = {"system_id": guest.system_id, **faultinject_proof.INERT}
+    ok(await scalar(guest.op, "faultinject.set", **inert), "arm")
+    try:
+        views = await asyncio.to_thread(faultinject_proof.guest_views, endpoint, key)
+        env = await caller.call("faultinject.inspect", {"system_id": guest.system_id}, token)
+        assert isinstance(env, ToolResponse), "expected one envelope"
+        assert env.error_category is None, f"{env.error_category}: {env.detail}"
+        knobs = data_mapping(env, "knobs")
+        assert set(knobs) == set(faultinject_proof.KNOBS), f"knobs {sorted(knobs)}"
+        for knob, view in views.items():
+            assert view["present"] is True, f"the fixture kernel has no {knob}: {view}"
+            faultinject_proof.assert_matches_guest(knobs[knob], view, knob)
+        failslab = cast(dict[str, object], knobs["failslab"])
+        assert failslab["armed"] is True, failslab
+        assert cast(dict[str, object], knobs["fail_page_alloc"])["armed"] is False, knobs
+    finally:
+        await scalar(guest.op, "faultinject.reset", system_id=guest.system_id)
+    return {"knobs": len(knobs), "matches_guest_debugfs": True, "armed_knob_reported": True}
+
+
+async def _set(caller: HttpCaller, token: str, guest: Guest) -> dict[str, object]:
+    key, endpoint = guest.key, guest.endpoint
+    before = await asyncio.to_thread(faultinject_proof.guest_knob, endpoint, key, "failslab")
+    assert (before["probability"], before["times"]) == (0, 1), f"failslab is not at rest: {before}"
+    try:
+        env = await faultinject_proof.arm(caller, token, guest, _ARM)
+        reported = faultinject_proof.failslab_of(env)
+        # The next atomic allocation can spend the one failure before the helper's readback.
+        assert (reported["probability"], reported["verbose"]) == (100, 1), reported
+        assert reported["times"] in (0, 1), reported
+        assert reported["armed"] is (reported["times"] == 1), reported
+        spent = await faultinject_proof.await_fired(endpoint, key)
+        seen = await caller.call("faultinject.inspect", {"system_id": guest.system_id}, token)
+        assert isinstance(seen, ToolResponse) and seen.error_category is None, seen
+        inspected = faultinject_proof.failslab_of(seen)
+        faultinject_proof.assert_matches_guest(inspected, spent, "failslab")
+        assert inspected["armed"] is False, inspected
+    finally:
+        await faultinject_proof.reset(caller, token, guest)
+    return {
+        "failure_injected": True,
+        "times_before": before["times"],
+        "times_spent": spent["times"],
+        "inspect_armed": False,
+    }
+
+
+async def _reset(caller: HttpCaller, token: str, guest: Guest) -> dict[str, object]:
+    key, endpoint = guest.key, guest.endpoint
+    await faultinject_proof.arm(caller, token, guest, faultinject_proof.INERT)
+    armed = await asyncio.to_thread(faultinject_proof.guest_knob, endpoint, key, "failslab")
+    assert armed["probability"] == 100, f"the guest did not arm failslab: {armed}"
+    env = await faultinject_proof.reset(caller, token, guest)
+    knobs = data_mapping(env, "knobs")
+    assert all(cast(dict[str, object], knobs[k])["armed"] is False for k in knobs), knobs
+    after = await asyncio.to_thread(faultinject_proof.guest_views, endpoint, key)
+    for knob, view in after.items():
+        faultinject_proof.assert_matches_guest(knobs[knob], view, knob)
+    assert (after["failslab"]["probability"], after["failslab"]["interval"]) == (0, 1), after
+    assert after["failslab"]["times"] == 1, after
+    seen = await caller.call("faultinject.inspect", {"system_id": guest.system_id}, token)
+    assert isinstance(seen, ToolResponse) and seen.error_category is None, seen
+    inspected = faultinject_proof.failslab_of(seen)
+    assert inspected["armed"] is False, inspected
+    return {"disarmed_matches_guest_debugfs": True, "inspect_armed": False}
+
+
 async def _authorize(caller: HttpCaller, token: str, guest: Guest) -> dict[str, object]:
     before = _keys(await asyncio.to_thread(ssh, guest.endpoint, guest.key, _KEYS))
     key, public = await asyncio.to_thread(_keypair, guest.scratch / "second")
@@ -256,6 +340,9 @@ async def _teardown(caller: HttpCaller, token: str, guest: Guest) -> dict[str, o
 
 
 _FUNCTIONAL: dict[str, Body] = {
+    "faultinject.inspect": _inspect,
+    "faultinject.reset": _reset,
+    "faultinject.set": _set,
     "systems.authorize_ssh_key": _authorize,
     "systems.check_ssh_reachable": _check,
     "systems.provision": _provision,
@@ -272,15 +359,27 @@ async def _functional(
     project = f"cov-{secrets.token_hex(4)}"
     token = caller.token(_grants(project, _GATES[tool]))
     provision = _provisioner(caller, token) if tool == "systems.provision" else provision_catalog
+    body = partial(_FUNCTIONAL[tool], caller, token)
+    if tool in _LOCAL_ONLY:  # the lane's stock kernel has no fault injection: boot the fixture
+        body = partial(_on_fixture_kernel, run, body, *faultinject_proof.fixture(_arch(run)))
     await on_lane_system(
-        run,
-        base_url,
-        issuer,
-        db_url,
-        project=project,
-        body=partial(_FUNCTIONAL[tool], caller, token),
-        provision=provision,
+        run, base_url, issuer, db_url, project=project, body=body, provision=provision
     )
+
+
+def _arch(run: CellRun) -> str:
+    return str(run.cell.guest_arch)
+
+
+async def _on_fixture_kernel(
+    run: CellRun,
+    body: Callable[[Guest], Awaitable[dict[str, object]]],
+    tree: Path,
+    manifest: dict[str, Any],
+    guest: Guest,
+) -> dict[str, object]:
+    endpoint = await faultinject_proof.boot_fixture_kernel(run, guest, tree, manifest)
+    return await body(replace(guest, endpoint=endpoint))
 
 
 def _target_args(
@@ -290,6 +389,8 @@ def _target_args(
     if tool == "systems.provision":
         return {"allocation_id": allocation_id, "profile": profile}
     args: dict[str, object] = {"system_id": system_id}
+    if tool == "faultinject.set":
+        args.update(faultinject_proof.INERT)
     if tool == "systems.authorize_ssh_key":
         args["public_key"] = _public_key()
     if tool == "systems.reprovision":
@@ -336,7 +437,11 @@ def _cells() -> list[Cell]:
         c
         for c in tool_cells(TOOLS)
         if (c.provider == "local-libvirt" and c.guest_arch == host)
-        or (c.provider == "remote-libvirt" and c.guest_arch in REMOTE_LANE_FAMILIES)
+        or (
+            c.provider == "remote-libvirt"
+            and c.guest_arch in REMOTE_LANE_FAMILIES
+            and c.operation not in _LOCAL_ONLY
+        )
     ]
 
 

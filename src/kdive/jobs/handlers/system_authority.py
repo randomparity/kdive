@@ -16,10 +16,6 @@ from pydantic import SecretStr
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import Job, JobKind
 from kdive.jobs.external_boot_authority_client import AuthoritySystemSenderFactory
-from kdive.jobs.handlers.system_reclaim import (
-    RetiredKeyBatchDeleter,
-    reclaim_system_core_after_provider_teardown,
-)
 from kdive.jobs.payloads import SystemPayload, TeardownPayload, load_payload
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.ports.authority import AuthorityRequestSender
@@ -34,6 +30,10 @@ from kdive.providers.system_authority.protocol import (
 )
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.security.secrets.system_bootstrap_key import ensure_system_bootstrap_key
+from kdive.services.systems.reclaim import (
+    RetiredKeyBatchDeleter,
+    reclaim_system_core_after_provider_teardown,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -225,6 +225,7 @@ async def execute_authority_system_job(
             ports.artifact_store,
             marker.system_id,
             reclaim_snapshot_ledger=True,
+            reclaim_device_ledger=True,
             discharge_mutation_obligations=True,
         )
     await _finalize(conn, job, allocated, response, ports.incarnation_credential)

@@ -8,7 +8,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
 from typing import Literal, Protocol, cast, runtime_checkable
@@ -16,8 +16,22 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 
 from kdive.db.external_boot_authority_journal import AuthorityBinding, JournalHead, PrestopHolders
 from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.domain.external_boot_values import (
+    ExternalBootPreparationObservation,
+    RecoveryObjectObservation,
+    RunningKernelObservation,
+)
 from kdive.domain.remote_module_attempt_preparation import ModuleAttemptPreparationRequestV1
 from kdive.providers.external_boot_authority.journal import FileAuthorityJournal
+from kdive.providers.external_boot_authority.module_protocol import (
+    PREPARATION_ABANDONED,
+    RemoteModuleLifecycleRequestV1,
+    RemoteModuleLifecycleResponseV1,
+    RemoteModulePreparationBeginRequestV1,
+    RemoteModulePreparationBeginResponseV1,
+    RemoteModuleTerminalPreparationResponseV1,
+    RemoteModuleVolumePreparationRequestV1,
+)
 from kdive.providers.external_boot_authority.module_volume_sweep import (
     ModuleVolumeSweepRequestV1,
     ModuleVolumeSweepResponseV1,
@@ -25,11 +39,11 @@ from kdive.providers.external_boot_authority.module_volume_sweep import (
 from kdive.providers.external_boot_authority.protocol import (
     _TAKEOVER_PHASES,
     GENESIS_DIGEST,
+    AuthenticatedPeer,
     AuthorityAcknowledgementV1,
     AuthorityCleanupEvidenceContextV1,
     AuthorityCommitContextV1,
     AuthorityConflictResolutionRequestV1,
-    AuthorityInstallRefusalV1,
     AuthorityMutationRequestV1,
     AuthorityObservationV1,
     AuthorityOperation,
@@ -39,36 +53,41 @@ from kdive.providers.external_boot_authority.protocol import (
     AuthorityRecoveryOrphanDispositionRequestV1,
     AuthorityRecoveryOrphanDispositionResponseV1,
     AuthorityRunningObservationV1,
+    AuthorityServiceError,
+    AuthorityStrandedObservationRequestV1,
+    AuthorityStrandedObservationResponseV1,
     AuthorityTakeoverRequestV1,
     AuthorityTeardownMutationRequestV1,
     AuthorityTeardownProofV1,
     AuthorityTeardownResponseV1,
+    JournalConflictReason,
     JournalPhase,
     JournalRecordV1,
     record_digest,
     teardown_proof_digest,
 )
-from kdive.providers.external_boot_authority.service_teardown import teardown_proof
+from kdive.providers.external_boot_authority.service_preparation import (
+    refuse_absent_preparation,
+    verify_preparation_history,
+)
+from kdive.providers.external_boot_authority.service_teardown import (
+    interrupted_local_prepare,
+    local_teardown_context,
+    teardown_proof,
+    verified_materialization_receipt,
+)
+from kdive.providers.external_boot_authority.stranded import (
+    StrandedAuthorityFacts,
+    StrandedObservationRepository,
+    StrandedTarget,
+    stranded_composite_state,
+)
 from kdive.providers.external_boot_authority.teardown import (
     AuthoritySystemTeardownFacts,
     AuthorityTeardownReservationV1,
     AuthorityTeardownSnapshot,
     ProviderRecoveryRefusal,
     SystemTeardownSupersededError,
-)
-from kdive.providers.ports.external_boot import (
-    ExternalBootPreparationObservation,
-    RecoveryObjectObservation,
-    RunningKernelObservation,
-)
-from kdive.providers.remote_libvirt.external_boot_authority import (
-    PREPARATION_ABANDONED,
-    RemoteModuleLifecycleRequestV1,
-    RemoteModuleLifecycleResponseV1,
-    RemoteModulePreparationBeginRequestV1,
-    RemoteModulePreparationBeginResponseV1,
-    RemoteModuleTerminalPreparationResponseV1,
-    RemoteModuleVolumePreparationRequestV1,
 )
 from kdive.providers.system_authority.service import AuthoritySystemService
 from kdive.security.secrets.redaction import REDACTION
@@ -97,19 +116,19 @@ _CLEANUP_EVIDENCE_COMMITS = frozenset(
 )
 
 
-@dataclass(frozen=True, slots=True)
-class AuthenticatedPeer:
-    """Identity established by the hosting authentication boundary."""
-
-    incarnation_id: UUID | str
-
-
 class AuthorityMutationAdapter(Protocol):
     async def observe(self, request: AuthorityMutationRequestV1) -> AuthorityObservationV1: ...
 
     async def commit(
         self, request: AuthorityMutationRequestV1, context: AuthorityCommitContextV1
     ) -> AuthorityObservationV1: ...
+
+
+@runtime_checkable
+class AuthorityStrandedObserver(Protocol):
+    async def observe_stranded_absence(
+        self, activation_id: UUID, target: StrandedTarget
+    ) -> StrandedAuthorityFacts: ...
 
 
 class ProofBarrierAbort(RuntimeError):
@@ -294,6 +313,8 @@ class AuthorityTeardownRepository(Protocol):
         request: AuthorityTeardownMutationRequestV1,
         acknowledgement_sequence: int,
         acknowledgement_digest: str,
+        *,
+        include_preparation_commit: bool = False,
     ) -> AuthorityTeardownSnapshot | None: ...
 
 
@@ -368,80 +389,6 @@ class AuthorityReleasePhaseRepository(Protocol):
         acknowledgement_sequence: int,
         acknowledgement_digest: str,
     ) -> AuthorityBinding | None: ...
-
-
-JournalConflictReason = Literal[
-    "ack_watermark_missing",
-    "checkpoint_refused",
-    "completion_evidence_missing",
-    "finish_mutation_started_missing",
-    "head_absent_records_present",
-    "head_mismatch_observe",
-    "head_mismatch_recover",
-    "head_present_records_empty",
-    "head_unanchored_commit",
-    "head_unanchored_terminal",
-    "lane_failed_current_read",
-    "lane_failed_lifecycle",
-    "lane_failed_mutation",
-    "lane_failed_observe",
-    "lane_failed_takeover",
-    "lane_failed_terminal_preparation",
-    "latest_not_mutation_started",
-    "mutation_started_missing",
-    "observation_missing",
-    "observe_records_empty",
-    "orphan_binding_changed",
-    "orphan_binding_changed_after_disposition",
-    "orphan_digest_changed",
-    "orphan_row_foreign_authority",
-    "orphan_selection_malformed",
-    "orphan_system_mismatch",
-    "pending_predecessor_missing",
-    "phase_not_replayable",
-    "predecessor_not_target",
-    "predecessor_operation_mismatch",
-    "preparation_plan_missing",
-    "release_phase_mismatch",
-    "replay_mutation_started_missing",
-    "suspended_state_mismatch",
-    "takeover_head_missing",
-    "takeover_head_missing_after_watermark",
-    "terminal_operation_mismatch",
-    "terminal_record_missing",
-    "terminal_replay_mismatch",
-    "unresolved_binding_mismatch",
-    "unresolved_head_missing",
-]
-"""Closed set naming the check behind a `journal_conflict`; a log field, never a metric label."""
-
-
-class AuthorityServiceError(RuntimeError):
-    """Bounded failure safe to expose across the authority boundary."""
-
-    def __init__(
-        self,
-        category: Literal[
-            "unauthenticated",
-            "superseded",
-            "journal_conflict",
-            "provider_conflict",
-            "system_held",
-            "configuration_error",
-            "install_failure",
-        ],
-        *,
-        reason: JournalConflictReason | None = None,
-        telemetry_recorded: bool = False,
-        install_refusal: AuthorityInstallRefusalV1 | None = None,
-    ):
-        if (category == "install_failure") is (install_refusal is None):
-            raise ValueError("install_failure and install_refusal are a pair")
-        self.category = category
-        self.reason = reason
-        self.install_refusal = install_refusal
-        self.telemetry_recorded = telemetry_recorded
-        super().__init__(category)
 
 
 @dataclass(slots=True)
@@ -584,8 +531,10 @@ class ExternalBootAuthorityService:
         proof_checkpoint: AuthorityProofCheckpoint | None = None,
         system_service: AuthoritySystemService | None = None,
         module_volume_sweeper: ModuleVolumeSweepPort | None = None,
+        stranded_observations: StrandedObservationRepository | None = None,
     ) -> None:
         self._module_volume_sweeper = module_volume_sweeper
+        self._stranded_observations = stranded_observations
         self._repository = repository
         self._journal_factory = journal_factory
         self._adapter = adapter
@@ -641,7 +590,7 @@ class ExternalBootAuthorityService:
             raise failure
 
     @asynccontextmanager
-    async def quiesce_anchors(self) -> AsyncIterator[None]:
+    async def quiesce_anchors(self) -> AsyncGenerator[None]:
         """Hold new anchors and wait out in-flight ones, so every lane file equals its head.
 
         ADR-0584 amendment (#2899): only the periodic readiness check enters this, once per
@@ -899,7 +848,10 @@ class ExternalBootAuthorityService:
         )
 
     @staticmethod
-    def _operation_matches(record: JournalRecordV1, request: AuthorityMutationRequestV1) -> bool:
+    def _operation_matches(
+        record: JournalRecordV1,
+        request: AuthorityMutationRequestV1 | AuthorityPreparationMutationRequestV1,
+    ) -> bool:
         """Match immutable operation facts while allowing a successor authority generation."""
         return (
             record.system_id == request.system_id
@@ -1025,25 +977,11 @@ class ExternalBootAuthorityService:
         if not records:
             raise AuthorityServiceError("journal_conflict", reason="head_present_records_empty")
         last = records[-1]
-        inherited_terminal = (
-            last.phase is JournalPhase.TERMINAL
-            and last.generation < binding.generation
-            and head.pending_takeover is not None
-            and head.pending_takeover.authority_id == binding.authority_id
-            and head.pending_takeover.generation == binding.generation
-        )
-        if (
-            last.sequence != head.sequence
-            or record_digest(last) != head.digest
-            or last.phase is not head.phase
-            or (not inherited_terminal and last.authority_id != head.authority_id)
-            or (not inherited_terminal and last.generation != head.generation)
-            or last.operation_identity != head.operation_identity
-        ):
+        if not head.matches_record(last):
             raise AuthorityServiceError("journal_conflict", reason="head_mismatch_recover")
         return records
 
-    async def _observation_head_is_current(
+    async def _require_current_observation_head(
         self, binding: AuthorityBinding, records: list[JournalRecordV1]
     ) -> None:
         """Refuse an observation unless its local journal ends at the trusted exact head.
@@ -1222,7 +1160,10 @@ class ExternalBootAuthorityService:
                 (JournalPhase.TERMINAL, {"observation": observation, "outcome": "conflict"}),
             ):
                 records = await self._anchor(
-                    binding, journal, records, self._record(request, records, phase, **changes)
+                    binding,
+                    journal,
+                    records,
+                    self._build_journal_record(request, records, phase, **changes),
                 )
             try:
                 await self._finalize_adapter(request, records)
@@ -1305,7 +1246,7 @@ class ExternalBootAuthorityService:
         )
 
     @staticmethod
-    def _record(
+    def _build_journal_record(
         request: AuthorityTakeoverRequestV1 | AuthorityMutationRequestV1,
         records: list[JournalRecordV1],
         phase: JournalPhase,
@@ -1371,7 +1312,14 @@ class ExternalBootAuthorityService:
         if record.operation in {AuthorityOperation.MATERIALIZE, AuthorityOperation.PREPARE}:
             if binding.preparation_plan is None:
                 raise AuthorityServiceError("journal_conflict", reason="preparation_plan_missing")
-            values["plan"] = binding.preparation_plan
+            plan = binding.preparation_plan
+            if (
+                plan.identity != record.plan_identity
+                or plan.ownership.system_id != str(record.system_id)
+                or plan.ownership.run_id != str(record.run_id)
+            ):
+                raise AuthorityServiceError("journal_conflict", reason="suspended_state_mismatch")
+            values["plan"] = plan
             return cast(
                 AuthorityMutationRequestV1,
                 AuthorityPreparationMutationRequestV1.model_validate(values),
@@ -1431,7 +1379,9 @@ class ExternalBootAuthorityService:
     ) -> list[JournalRecordV1]:
         request = self._mutation_from_record(prior, binding)
         if prior.phase is JournalPhase.ADMITTED:
-            terminal = self._record(request, records, JournalPhase.TERMINAL, outcome="never-began")
+            terminal = self._build_journal_record(
+                request, records, JournalPhase.TERMINAL, outcome="never-began"
+            )
             return await self._anchor(binding, journal, records, terminal)
         if prior.phase is JournalPhase.MUTATION_STARTED:
             try:
@@ -1446,7 +1396,7 @@ class ExternalBootAuthorityService:
                 binding,
                 journal,
                 records,
-                self._record(request, records, JournalPhase.PROVIDER_RETURNED),
+                self._build_journal_record(request, records, JournalPhase.PROVIDER_RETURNED),
             )
         elif prior.phase is JournalPhase.PROVIDER_RETURNED:
             try:
@@ -1468,8 +1418,13 @@ class ExternalBootAuthorityService:
                 binding,
                 journal,
                 records,
-                self._record(request, records, JournalPhase.OBSERVED, observation=observation),
+                self._build_journal_record(
+                    request, records, JournalPhase.OBSERVED, observation=observation
+                ),
             )
+        if binding.purpose == "activate" and request.operation is AuthorityOperation.PREPARE:
+            # Keep the observed phase suspended for the next authorized teardown.
+            refuse_absent_preparation(prior, observation)
         outcome = (
             observation.category
             if observation.category in {"absent", "source", "target", "conflict"}
@@ -1479,7 +1434,7 @@ class ExternalBootAuthorityService:
             binding,
             journal,
             records,
-            self._record(
+            self._build_journal_record(
                 request,
                 records,
                 JournalPhase.TERMINAL,
@@ -1668,11 +1623,20 @@ class ExternalBootAuthorityService:
                             or pending.request_digest != request.operation_digest
                         ):
                             raise AuthorityServiceError("superseded")
-                        watermark = prior
+                        if prior.phase is JournalPhase.WATERMARK_INSTALLED:
+                            watermark = prior
+                        elif prior.phase is not JournalPhase.TAKEOVER_SUPERSEDED:
+                            raise AuthorityServiceError(
+                                "journal_conflict", reason="pending_predecessor_missing"
+                            )
                     elif pending.generation >= request.generation:
                         raise AuthorityServiceError("superseded")
                     else:
-                        superseded = self._record(
+                        if prior.phase is not JournalPhase.WATERMARK_INSTALLED:
+                            raise AuthorityServiceError(
+                                "journal_conflict", reason="pending_predecessor_missing"
+                            )
+                        superseded = self._build_journal_record(
                             request,
                             records,
                             JournalPhase.TAKEOVER_SUPERSEDED,
@@ -1682,7 +1646,9 @@ class ExternalBootAuthorityService:
                         )
                         records = await self._anchor(binding, journal, records, superseded)
                 if watermark is None:
-                    watermark = self._record(request, records, JournalPhase.WATERMARK_INSTALLED)
+                    watermark = self._build_journal_record(
+                        request, records, JournalPhase.WATERMARK_INSTALLED
+                    )
                     records = await self._anchor(binding, journal, records, watermark)
                 lane.watermark_generation = request.generation
                 active = lane.active
@@ -1690,7 +1656,7 @@ class ExternalBootAuthorityService:
                 # teardown's is fixed per activation); only operation phases say it is unresolved.
                 phases_by_operation = {
                     record.operation_identity: record.phase
-                    for record in records[:-1]
+                    for record in records
                     if record.phase not in _TAKEOVER_PHASES
                 }
                 unresolved_restart = any(
@@ -1709,7 +1675,7 @@ class ExternalBootAuthorityService:
                     )
                     unresolved = next(
                         record
-                        for record in reversed(records[:-1])
+                        for record in reversed(records)
                         if phases_by_operation.get(record.operation_identity) == record.phase
                         and record.phase
                         in {
@@ -1724,6 +1690,18 @@ class ExternalBootAuthorityService:
                         raise AuthorityServiceError(
                             "journal_conflict", reason="takeover_head_missing_after_watermark"
                         )
+                    if (
+                        request.operation is AuthorityOperation.TEARDOWN
+                        and unresolved.operation is AuthorityOperation.PREPARE
+                    ):
+                        confirmed = await self._repository.resolve_allocating(
+                            authenticated, request
+                        )
+                        if confirmed is None or not self._binding_matches(confirmed, request):
+                            raise AuthorityServiceError("superseded")
+                        binding = confirmed
+                        if binding.preparation_plan is not None:
+                            verified_materialization_receipt(binding, unresolved, records)
                     records = await self._recover_suspended(
                         binding,
                         journal,
@@ -1769,7 +1747,7 @@ class ExternalBootAuthorityService:
                     for phase in phases.values()
                 ):
                     raise AuthorityServiceError("provider_conflict")
-                acknowledgement = self._record(
+                acknowledgement = self._build_journal_record(
                     request,
                     records,
                     JournalPhase.TAKEOVER_ACKNOWLEDGED,
@@ -1792,6 +1770,86 @@ class ExternalBootAuthorityService:
             if projected is None or projected != response:
                 raise AuthorityServiceError("superseded")
             return projected
+
+    def _preparation_predecessor(
+        self,
+        request: AuthorityPreparationMutationRequestV1,
+        records: list[JournalRecordV1],
+    ) -> tuple[AuthorityPreparationMutationRequestV1 | None, str | None]:
+        predecessor: AuthorityPreparationMutationRequestV1 | None = None
+        predecessor_receipt_identity: str | None = None
+        predecessor_record = next(
+            (
+                record
+                for record in reversed(records)
+                if record.phase is JournalPhase.TERMINAL
+                and record.operation == request.operation
+                and record.activation_id == request.activation_id
+                and record.generation < request.generation
+            ),
+            None,
+        )
+        if predecessor_record is not None:
+            if (
+                predecessor_record.outcome != "target"
+                or predecessor_record.observation is None
+                or predecessor_record.observation.category != "target"
+            ):
+                raise AuthorityServiceError("journal_conflict", reason="predecessor_not_target")
+            predecessor_receipt_identity = predecessor_record.observation.composite_state
+            predecessor = request.model_copy(
+                update={
+                    "authority_id": predecessor_record.authority_id,
+                    "generation": predecessor_record.generation,
+                    "attempt_id": predecessor_record.attempt_id,
+                    "operation_identity": predecessor_record.operation_identity,
+                    "operation_digest": predecessor_record.operation_digest,
+                    "expected_source_identity": predecessor_record.expected_source_identity,
+                    "intended_target_identity": predecessor_record.intended_target_identity,
+                    "recovery_objects": predecessor_record.recovery_objects,
+                }
+            )
+            if not self._operation_matches(predecessor_record, predecessor):
+                raise AuthorityServiceError(
+                    "journal_conflict", reason="predecessor_operation_mismatch"
+                )
+        return predecessor, predecessor_receipt_identity
+
+    def _adopted_release_phase(
+        self, request: AuthorityMutationRequestV1, records: list[JournalRecordV1]
+    ) -> AuthorityObservationV1 | None:
+        adopted_release_phase: AuthorityObservationV1 | None = None
+        if request.purpose == "release" and request.operation in {
+            AuthorityOperation.RECOVER,
+            AuthorityOperation.CLEANUP,
+        }:
+            prior_release_terminals = self._prior_release_terminals(records, request)
+            prior_release_phase = prior_release_terminals[-1] if prior_release_terminals else None
+            if prior_release_phase is not None:
+                candidate = request.model_copy(
+                    update={
+                        "authority_id": prior_release_phase.authority_id,
+                        "generation": prior_release_phase.generation,
+                        "attempt_id": prior_release_phase.attempt_id,
+                        "operation_identity": prior_release_phase.operation_identity,
+                        "operation_digest": prior_release_phase.operation_digest,
+                        "expected_source_identity": prior_release_phase.expected_source_identity,
+                        "intended_target_identity": prior_release_phase.intended_target_identity,
+                        "recovery_objects": prior_release_phase.recovery_objects,
+                    }
+                )
+                expected_outcome = (
+                    "source" if request.operation is AuthorityOperation.RECOVER else "absent"
+                )
+                if (
+                    prior_release_phase.outcome != expected_outcome
+                    or prior_release_phase.observation is None
+                    or prior_release_phase.observation.category != expected_outcome
+                    or not self._operation_matches(prior_release_phase, candidate)
+                ):
+                    raise AuthorityServiceError("journal_conflict", reason="release_phase_mismatch")
+                adopted_release_phase = prior_release_phase.observation
+        return adopted_release_phase
 
     async def execute_mutation(
         self, peer: AuthenticatedPeer | None, request: AuthorityMutationRequestV1
@@ -1835,6 +1893,8 @@ class ExternalBootAuthorityService:
                         # resolved before creating any journal admission records.
                         await self._teardown_snapshot(authenticated, request, acknowledgement)
                     records = await self._recover(binding, journal, records)
+                    if isinstance(request, AuthorityPreparationMutationRequestV1):
+                        verify_preparation_history(request, records)
                     phases_by_operation: dict[str, JournalRecordV1] = {}
                     for record in reversed(records):
                         phases_by_operation.setdefault(record.operation_identity, record)
@@ -1854,91 +1914,11 @@ class ExternalBootAuthorityService:
                         return prior.observation
                     predecessor: AuthorityPreparationMutationRequestV1 | None = None
                     predecessor_receipt_identity: str | None = None
-                    adopted_release_phase: AuthorityObservationV1 | None = None
                     if isinstance(request, AuthorityPreparationMutationRequestV1):
-                        predecessor_record = next(
-                            (
-                                record
-                                for record in reversed(records)
-                                if record.phase is JournalPhase.TERMINAL
-                                and record.operation == request.operation
-                                and record.activation_id == request.activation_id
-                                and record.generation < request.generation
-                            ),
-                            None,
+                        predecessor, predecessor_receipt_identity = self._preparation_predecessor(
+                            request, records
                         )
-                        if predecessor_record is not None:
-                            if (
-                                predecessor_record.outcome != "target"
-                                or predecessor_record.observation is None
-                                or predecessor_record.observation.category != "target"
-                            ):
-                                raise AuthorityServiceError(
-                                    "journal_conflict", reason="predecessor_not_target"
-                                )
-                            predecessor_receipt_identity = (
-                                predecessor_record.observation.composite_state
-                            )
-                            predecessor = request.model_copy(
-                                update={
-                                    "authority_id": predecessor_record.authority_id,
-                                    "generation": predecessor_record.generation,
-                                    "attempt_id": predecessor_record.attempt_id,
-                                    "operation_identity": predecessor_record.operation_identity,
-                                    "operation_digest": predecessor_record.operation_digest,
-                                    "expected_source_identity": (
-                                        predecessor_record.expected_source_identity
-                                    ),
-                                    "intended_target_identity": (
-                                        predecessor_record.intended_target_identity
-                                    ),
-                                    "recovery_objects": predecessor_record.recovery_objects,
-                                }
-                            )
-                            if not self._operation_matches(predecessor_record, predecessor):
-                                raise AuthorityServiceError(
-                                    "journal_conflict", reason="predecessor_operation_mismatch"
-                                )
-                    if request.purpose == "release" and request.operation in {
-                        AuthorityOperation.RECOVER,
-                        AuthorityOperation.CLEANUP,
-                    }:
-                        prior_release_terminals = self._prior_release_terminals(records, request)
-                        prior_release_phase = (
-                            prior_release_terminals[-1] if prior_release_terminals else None
-                        )
-                        if prior_release_phase is not None:
-                            candidate = request.model_copy(
-                                update={
-                                    "authority_id": prior_release_phase.authority_id,
-                                    "generation": prior_release_phase.generation,
-                                    "attempt_id": prior_release_phase.attempt_id,
-                                    "operation_identity": prior_release_phase.operation_identity,
-                                    "operation_digest": prior_release_phase.operation_digest,
-                                    "expected_source_identity": (
-                                        prior_release_phase.expected_source_identity
-                                    ),
-                                    "intended_target_identity": (
-                                        prior_release_phase.intended_target_identity
-                                    ),
-                                    "recovery_objects": prior_release_phase.recovery_objects,
-                                }
-                            )
-                            expected_outcome = (
-                                "source"
-                                if request.operation is AuthorityOperation.RECOVER
-                                else "absent"
-                            )
-                            if (
-                                prior_release_phase.outcome != expected_outcome
-                                or prior_release_phase.observation is None
-                                or prior_release_phase.observation.category != expected_outcome
-                                or not self._operation_matches(prior_release_phase, candidate)
-                            ):
-                                raise AuthorityServiceError(
-                                    "journal_conflict", reason="release_phase_mismatch"
-                                )
-                            adopted_release_phase = prior_release_phase.observation
+                    adopted_release_phase = self._adopted_release_phase(request, records)
                     unresolved = next(
                         (
                             record
@@ -1997,7 +1977,7 @@ class ExternalBootAuthorityService:
                         binding,
                         journal,
                         records,
-                        self._record(request, records, JournalPhase.ADMITTED),
+                        self._build_journal_record(request, records, JournalPhase.ADMITTED),
                     )
                     lane.active = active
                 await asyncio.sleep(0)
@@ -2007,7 +1987,7 @@ class ExternalBootAuthorityService:
                             binding,
                             journal,
                             records,
-                            self._record(
+                            self._build_journal_record(
                                 request,
                                 records,
                                 JournalPhase.TERMINAL,
@@ -2019,7 +1999,7 @@ class ExternalBootAuthorityService:
                         binding,
                         journal,
                         records,
-                        self._record(request, records, JournalPhase.MUTATION_STARTED),
+                        self._build_journal_record(request, records, JournalPhase.MUTATION_STARTED),
                     )
                     active.phase = JournalPhase.MUTATION_STARTED
                     context = AuthorityCommitContextV1.for_record(records[-1])
@@ -2072,11 +2052,19 @@ class ExternalBootAuthorityService:
                     elif isinstance(request, AuthorityTeardownMutationRequestV1):
                         if not isinstance(self._adapter, AuthoritySystemTeardownAdapter):
                             raise AuthorityServiceError("provider_conflict")
+                        prepare = interrupted_local_prepare(request, records)
                         teardown_snapshot = await self._teardown_snapshot(
-                            authenticated, request, acknowledgement
+                            authenticated,
+                            request,
+                            acknowledgement,
+                            include_preparation_commit=prepare is not None,
                         )
                         await self._adapter.execute_system_teardown(
-                            request, context, teardown_snapshot.reservation
+                            request,
+                            local_teardown_context(
+                                context, prepare, records, teardown_snapshot.binding
+                            ),
+                            teardown_snapshot.reservation,
                         )
                     elif adopted_release_phase is None:
                         if (
@@ -2138,22 +2126,25 @@ class ExternalBootAuthorityService:
                         completion_binding,
                         journal,
                         records,
-                        self._record(request, records, JournalPhase.PROVIDER_RETURNED),
+                        self._build_journal_record(
+                            request, records, JournalPhase.PROVIDER_RETURNED
+                        ),
                     )
                 try:
-                    observation = (
-                        self._teardown_observation(
+                    if (
+                        isinstance(request, AuthorityTeardownMutationRequestV1)
+                        and teardown_snapshot is not None
+                    ):
+                        observation = self._teardown_observation(
                             teardown_proof(
                                 request,
                                 await self._system_teardown_facts(request, context),
                             )
                         )
-                        if isinstance(request, AuthorityTeardownMutationRequestV1)
-                        and teardown_snapshot is not None
-                        else adopted_release_phase
-                        if adopted_release_phase is not None
-                        else await self._adapter.observe(request)
-                    )
+                    elif adopted_release_phase is not None:
+                        observation = adopted_release_phase
+                    else:
+                        observation = await self._adapter.observe(request)
                 except AuthorityServiceError:
                     # Already a bounded category; re-classifying it as provider_conflict would
                     # lose a superseded verdict the adapter is entitled to reach.
@@ -2166,10 +2157,15 @@ class ExternalBootAuthorityService:
                         completion_binding,
                         journal,
                         records,
-                        self._record(
+                        self._build_journal_record(
                             request, records, JournalPhase.OBSERVED, observation=observation
                         ),
                     )
+                    if (
+                        completion_binding.purpose == "activate"
+                        and request.operation is AuthorityOperation.PREPARE
+                    ):
+                        refuse_absent_preparation(records[-1], observation)
                     outcome = (
                         observation.category
                         if observation.category in {"absent", "source", "target", "conflict"}
@@ -2179,7 +2175,7 @@ class ExternalBootAuthorityService:
                         completion_binding,
                         journal,
                         records,
-                        self._record(
+                        self._build_journal_record(
                             request,
                             records,
                             JournalPhase.TERMINAL,
@@ -2258,6 +2254,7 @@ class ExternalBootAuthorityService:
                 if binding is None or not self._binding_matches(binding, mutation):
                     raise AuthorityServiceError("superseded")
                 records = await self._recover(binding, journal, records)
+                verify_preparation_history(request, records)
                 latest = next(
                     (
                         record
@@ -2304,13 +2301,15 @@ class ExternalBootAuthorityService:
                         binding,
                         journal,
                         records,
-                        self._record(mutation, records, JournalPhase.ADMITTED),
+                        self._build_journal_record(mutation, records, JournalPhase.ADMITTED),
                     )
                     records = await self._anchor(
                         binding,
                         journal,
                         records,
-                        self._record(mutation, records, JournalPhase.MUTATION_STARTED),
+                        self._build_journal_record(
+                            mutation, records, JournalPhase.MUTATION_STARTED
+                        ),
                     )
                     anchored_here = True
                 receipt = await self._repository.open_remote_module_attempt(
@@ -2378,6 +2377,7 @@ class ExternalBootAuthorityService:
                     if binding is None or not self._binding_matches(binding, mutation):
                         raise AuthorityServiceError("superseded")
                     records = await self._recover(binding, journal, records)
+                    verify_preparation_history(request, records)
                     terminal = next(
                         (
                             record
@@ -2532,7 +2532,9 @@ class ExternalBootAuthorityService:
                         completion_binding,
                         journal,
                         records,
-                        self._record(mutation, records, JournalPhase.PROVIDER_RETURNED),
+                        self._build_journal_record(
+                            mutation, records, JournalPhase.PROVIDER_RETURNED
+                        ),
                     )
                 try:
                     observation = await self._adapter.observe(mutation)
@@ -2546,10 +2548,12 @@ class ExternalBootAuthorityService:
                         completion_binding,
                         journal,
                         records,
-                        self._record(
+                        self._build_journal_record(
                             mutation, records, JournalPhase.OBSERVED, observation=observation
                         ),
                     )
+                    if completion_binding.purpose == "activate":
+                        refuse_absent_preparation(records[-1], observation)
                     outcome = (
                         observation.category
                         if observation.category in {"absent", "source", "target", "conflict"}
@@ -2559,7 +2563,7 @@ class ExternalBootAuthorityService:
                         completion_binding,
                         journal,
                         records,
-                        self._record(
+                        self._build_journal_record(
                             mutation,
                             records,
                             JournalPhase.TERMINAL,
@@ -2669,19 +2673,21 @@ class ExternalBootAuthorityService:
                     binding,
                     journal,
                     records,
-                    self._record(mutation, records, JournalPhase.PROVIDER_RETURNED),
+                    self._build_journal_record(mutation, records, JournalPhase.PROVIDER_RETURNED),
                 )
                 records = await self._anchor(
                     binding,
                     journal,
                     records,
-                    self._record(mutation, records, JournalPhase.OBSERVED, observation=observation),
+                    self._build_journal_record(
+                        mutation, records, JournalPhase.OBSERVED, observation=observation
+                    ),
                 )
                 await self._anchor(
                     binding,
                     journal,
                     records,
-                    self._record(
+                    self._build_journal_record(
                         mutation,
                         records,
                         JournalPhase.TERMINAL,
@@ -2711,11 +2717,17 @@ class ExternalBootAuthorityService:
         peer: AuthenticatedPeer,
         request: AuthorityTeardownMutationRequestV1,
         acknowledgement: JournalRecordV1,
+        *,
+        include_preparation_commit: bool = False,
     ) -> AuthorityTeardownSnapshot:
         if not isinstance(self._repository, AuthorityTeardownRepository):
             raise AuthorityServiceError("provider_conflict")
         snapshot = await self._repository.resolve_current_teardown(
-            peer, request, acknowledgement.sequence, record_digest(acknowledgement)
+            peer,
+            request,
+            acknowledgement.sequence,
+            record_digest(acknowledgement),
+            include_preparation_commit=include_preparation_commit,
         )
         if snapshot is None or not self._binding_matches(
             snapshot.binding, cast(AuthorityMutationRequestV1, request)
@@ -2826,6 +2838,86 @@ class ExternalBootAuthorityService:
             journal_digest=record_digest(terminal),
         )
 
+    async def observe_stranded_activation(
+        self, peer: AuthenticatedPeer | None, request: AuthorityStrandedObservationRequestV1
+    ) -> AuthorityStrandedObservationResponseV1:
+        """Prove this lane quiescent, read its own daemon and store, and record absence.
+
+        The request names only an activation, so a peer cannot choose what this authority
+        testifies about. Nothing here journals: the recorder pins the head read under the lock.
+        """
+        if not self._accepting:
+            raise AuthorityServiceError("superseded")
+        task = asyncio.create_task(self._observe_stranded(peer, request))
+        self._track_completion(task)
+        return await asyncio.shield(task)
+
+    async def _observe_stranded(
+        self, peer: AuthenticatedPeer | None, request: AuthorityStrandedObservationRequestV1
+    ) -> AuthorityStrandedObservationResponseV1:
+        try:
+            if peer is None:
+                raise AuthorityServiceError("unauthenticated")
+            repository = self._stranded_observations
+            observer = self._adapter
+            if repository is None or not isinstance(observer, AuthorityStrandedObserver):
+                raise AuthorityServiceError("provider_conflict")
+            probe = await repository.read_target(request.activation_id)
+            if probe is None:
+                raise AuthorityServiceError("superseded")
+            lane = self._lane(probe.system_id)
+            try:
+                async with lane.lock:
+                    return await self._observe_stranded_locked(
+                        request.activation_id, probe.system_id, lane, repository, observer
+                    )
+            finally:
+                self._release_lane(probe.system_id, lane)
+        except AuthorityServiceError as error:
+            self._logger.warning(
+                "authority stranded observation rejected",
+                extra={"category": error.category, "reason": error.reason},
+            )
+            raise
+
+    async def _observe_stranded_locked(
+        self,
+        activation_id: UUID,
+        system_id: UUID,
+        lane: _Lane,
+        repository: StrandedObservationRepository,
+        observer: AuthorityStrandedObserver,
+    ) -> AuthorityStrandedObservationResponseV1:
+        if lane.failed:
+            raise AuthorityServiceError("journal_conflict", reason="stranded_lane_failed")
+        if lane.active is not None:
+            raise AuthorityServiceError("superseded")
+        _journal, records = self._lane_journal(system_id, lane)
+        target = await repository.read_target(activation_id)
+        if target is None or target.system_id != system_id:
+            raise AuthorityServiceError("superseded")
+        tail = (records[-1].sequence, record_digest(records[-1])) if records else (None, None)
+        if tail != (target.journal_sequence, target.journal_digest):
+            raise AuthorityServiceError("journal_conflict", reason="stranded_head_mismatch")
+        try:
+            facts = await observer.observe_stranded_absence(activation_id, target)
+        except AuthorityServiceError:
+            raise
+        except Exception as error:
+            self._logger.exception("authority stranded observation failed")
+            raise AuthorityServiceError("provider_conflict") from error
+        if not facts.domain_absent:
+            return AuthorityStrandedObservationResponseV1(disposition="domain_present")
+        if not facts.store_absent:
+            return AuthorityStrandedObservationResponseV1(
+                disposition="objects_present",
+                objects=(facts.recovery_ref, *target.object_refs),
+            )
+        composite_state = stranded_composite_state(activation_id, target)
+        if not await repository.record_absence(activation_id, target, composite_state):
+            raise AuthorityServiceError("superseded")
+        return AuthorityStrandedObservationResponseV1(disposition="recorded")
+
     async def observe_authority(
         self, peer: AuthenticatedPeer | None, request: AuthorityMutationRequestV1
     ) -> AuthorityObservationV1:
@@ -2872,7 +2964,7 @@ class ExternalBootAuthorityService:
                     if lane.active is not None:
                         raise AuthorityServiceError("superseded")
                     _journal, records = self._lane_journal(request.system_id, lane)
-                    await self._observation_head_is_current(trusted, records)
+                    await self._require_current_observation_head(trusted, records)
                     acknowledgements = [
                         record
                         for record in records
@@ -2898,7 +2990,7 @@ class ExternalBootAuthorityService:
                     )
                     if rechecked is None or not self._binding_matches(rechecked, request):
                         raise AuthorityServiceError("superseded")
-                    await self._observation_head_is_current(rechecked, records)
+                    await self._require_current_observation_head(rechecked, records)
                     return observation
             finally:
                 self._release_lane(trusted.system_id, lane)

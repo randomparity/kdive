@@ -32,7 +32,7 @@ import sys
 import tarfile
 import tempfile
 import time
-from collections.abc import AsyncIterator, Callable, Iterable, Mapping
+from collections.abc import AsyncGenerator, Callable, Iterable, Mapping
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -182,7 +182,7 @@ class SpinePhaseError(AssertionError):
 
 
 @asynccontextmanager
-async def phase(name: str) -> AsyncIterator[None]:
+async def phase(name: str) -> AsyncGenerator[None]:
     """Run a phase; convert any failure into a ``SpinePhaseError`` naming the phase."""
     try:
         yield
@@ -749,7 +749,7 @@ def check_spine_kernel_config(
     """
     if arch not in {"x86_64", "ppc64le"}:
         raise SpinePhaseError(phase_name, f"unsupported kernel arch {arch!r}")
-    if root_fs not in {None, "ext4", "xfs"}:
+    if root_fs not in {None, "ext4", "xfs", "btrfs"}:
         raise SpinePhaseError(phase_name, f"unsupported guest root filesystem {root_fs!r}")
     config_path = kernel_src / ".config"
     try:
@@ -770,6 +770,9 @@ def check_spine_kernel_config(
     elif root_fs == "xfs":
         if not config.is_builtin("XFS_FS"):
             missing.append("CONFIG_XFS_FS=y")
+    elif root_fs == "btrfs":
+        if not config.is_builtin("BTRFS_FS"):
+            missing.append("CONFIG_BTRFS_FS=y")
     elif not (config.is_builtin("EXT4_FS") or config.is_builtin("XFS_FS")):
         missing.append("CONFIG_EXT4_FS=y or CONFIG_XFS_FS=y")
     if require_initrd:

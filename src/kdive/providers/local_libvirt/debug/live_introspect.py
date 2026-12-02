@@ -11,8 +11,10 @@ from typing import cast
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.providers.ports.lifecycle import TransportHandleData
 from kdive.providers.ports.retrieve import IntrospectOutput, LiveIntrospector, LiveScriptOutput
+from kdive.providers.shared.bounded_ssh import run_bounded_ssh
 from kdive.providers.shared.debug_common.introspect import (
     _REPORT_BYTE_CAP,
+    LOCAL_LIVE_SSH_OUTPUT_BYTES,
     assemble_report,
     assemble_script_output,
 )
@@ -21,6 +23,7 @@ from kdive.providers.shared.ssh_connect_retry import (
     run_ssh_with_retry,
     ssh_failure_details,
 )
+from kdive.security.secrets.redaction import Redactor
 from kdive.security.secrets.secret_registry import SecretRegistry
 
 # The fixed live-helper set (ADR-0033 §2 / ADR-0085): the same three in-tree helpers as the
@@ -174,9 +177,18 @@ def _validate_ssh_target(transport_handle: str) -> int:
 
 
 def _live_ssh_argv(
-    transport_handle: str, secret_registry: SecretRegistry, drgn_args: list[str], key_path: str
+    transport_handle: str,
+    secret_registry: SecretRegistry,
+    drgn_args: list[str],
+    key_path: str,
+    *,
+    program: str = _DRGN_HELPER,
 ) -> list[str]:
-    """Build the fixed loopback SSH argv for an in-guest ``kdive-drgn`` invocation."""
+    """Build the fixed loopback SSH argv for an in-guest reviewed-program invocation.
+
+    ``program`` defaults to ``kdive-drgn``; ``kdive-faultinject`` is the other reviewed program
+    (ADR-0822, ADR-0825). Callers pass fixed arguments only, never caller text.
+    """
     port = _validate_ssh_target(transport_handle)
     del secret_registry  # key content is registered by the caller (the tool boundary)
     return [
@@ -195,7 +207,7 @@ def _live_ssh_argv(
         str(port),
         f"{_SSH_USER}@{_LOOPBACK_HOST}",
         "--",
-        _DRGN_HELPER,
+        program,
         *drgn_args,
     ]
 
@@ -205,29 +217,34 @@ def _real_run_live_helper(
 ) -> dict[str, object]:
     """SSH-exec ``kdive-drgn <helper>`` in the guest and return its section dict."""
     argv = _live_ssh_argv(transport_handle, secret_registry, [helper], key_path)
-    return _exec_live_helper(argv)
+    return _exec_live_helper(argv, secret_registry)
 
 
-def _raise_on_live_ssh_failure(proc: subprocess.CompletedProcess[bytes], message: str) -> None:
+def _raise_on_live_ssh_failure(
+    proc: subprocess.CompletedProcess[bytes], message: str, secret_registry: SecretRegistry
+) -> None:
     """Raise a diagnosable ``DEBUG_ATTACH_FAILURE`` when drgn-live SSH exits non-zero (#1008)."""
     if proc.returncode != 0:
         raise CategorizedError(
             message,
             category=ErrorCategory.DEBUG_ATTACH_FAILURE,
-            details=ssh_failure_details(proc.returncode, proc.stderr),
+            details=ssh_failure_details(
+                proc.returncode, proc.stderr, redact=Redactor(registry=secret_registry).redact_text
+            ),
         )
 
 
-def _exec_live_helper(argv: list[str]) -> dict[str, object]:  # pragma: no cover - live_vm
+def _exec_live_helper(  # pragma: no cover - live_vm
+    argv: list[str], secret_registry: SecretRegistry
+) -> dict[str, object]:
     """Run the fixed ssh argv and decode the in-guest helper's one JSON section object."""
 
     def run_once() -> subprocess.CompletedProcess[bytes]:
         try:
-            return subprocess.run(  # noqa: S603 - fixed argv; helper prevalidated  # nosec B603
+            return run_bounded_ssh(
                 argv,
                 timeout=_LIVE_INTROSPECT_SSH_TIMEOUT_S,
-                check=False,
-                capture_output=True,
+                max_output_bytes=LOCAL_LIVE_SSH_OUTPUT_BYTES,
             )
         except subprocess.TimeoutExpired as exc:
             raise CategorizedError(
@@ -243,7 +260,9 @@ def _exec_live_helper(argv: list[str]) -> dict[str, object]:  # pragma: no cover
 
     proc = run_ssh_with_retry(run_once, policy=_LIVE_SSH_RETRY)
     _raise_on_live_ssh_failure(
-        proc, "in-guest drgn helper exited non-zero (could not attach to the live kernel)"
+        proc,
+        "in-guest drgn helper exited non-zero (could not attach to the live kernel)",
+        secret_registry,
     )
     try:
         decoded = json.loads(proc.stdout.decode("utf-8"))
@@ -275,22 +294,21 @@ def _real_run_live_script(
         ["run-script", str(max(1, int(timeout_sec)))],
         key_path,
     )
-    return _exec_live_script(argv, script, timeout_sec + _LIVE_SCRIPT_SSH_SLACK_S)
+    return _exec_live_script(argv, script, timeout_sec + _LIVE_SCRIPT_SSH_SLACK_S, secret_registry)
 
 
 def _exec_live_script(  # pragma: no cover - live_vm
-    argv: list[str], script: str, ssh_timeout_s: float
+    argv: list[str], script: str, ssh_timeout_s: float, secret_registry: SecretRegistry
 ) -> str:
     """Run the fixed ssh argv with the caller script on stdin; return its raw stdout."""
 
     def run_once() -> subprocess.CompletedProcess[bytes]:
         try:
-            return subprocess.run(  # noqa: S603 - fixed argv; script via stdin  # nosec B603
+            return run_bounded_ssh(
                 argv,
-                input=script.encode("utf-8"),
+                input_bytes=script.encode("utf-8"),
                 timeout=ssh_timeout_s,
-                check=False,
-                capture_output=True,
+                max_output_bytes=LOCAL_LIVE_SSH_OUTPUT_BYTES,
             )
         except subprocess.TimeoutExpired as exc:
             raise CategorizedError(
@@ -306,7 +324,9 @@ def _exec_live_script(  # pragma: no cover - live_vm
 
     proc = run_ssh_with_retry(run_once, policy=_LIVE_SSH_RETRY)
     _raise_on_live_ssh_failure(
-        proc, "in-guest drgn script exited non-zero (script error or could not attach)"
+        proc,
+        "in-guest drgn script exited non-zero (script error or could not attach)",
+        secret_registry,
     )
     return proc.stdout.decode("utf-8", "replace")
 

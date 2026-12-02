@@ -38,7 +38,7 @@ _PROFILE_POLICY = LocalLibvirtProfilePolicy()
 # it never runs `runs.install` (the install lane sizes crashkernel against a kernel-under-test; the
 # warm rootfs carries its own modules) — ADR-0390 relaxes the ADR-0206/0272 "install-lane-only"
 # policy for that case. A profile with no `crashkernel` renders the bare baseline unchanged.
-_BASELINE_CMDLINE_TEMPLATE = "root=/dev/vda console={console} rw"
+_DEFAULT_ROOT_ARGUMENTS = ("root=/dev/vda",)
 
 
 def _ensure_namespaces_registered() -> None:
@@ -62,13 +62,15 @@ def render_domain_xml(
     accel: str = "kvm",
     emulator: str | None = None,
     authority_base_path: str | None = None,
+    root_arguments: tuple[str, ...] = _DEFAULT_ROOT_ARGUMENTS,
 ) -> str:
     """Render the tagged libvirt domain XML for a System (ADR-0025 §3, ADR-0272).
 
     A local-libvirt domain is always direct-kernel (the profile validator pairs ``disk-image`` with
     remote-libvirt only), so the ``<os>`` always carries a ``<kernel>`` pointing at the rootfs's own
     baseline kernel (``kernel_path``), an optional ``<initrd>`` (``initrd_path``), and a
-    ``<cmdline>`` of ``root=/dev/vda console=<device> rw`` whose serial console is arch-resolved
+    ``<cmdline>`` beginning with the selected storage arguments (whole-disk ``root=/dev/vda``
+    by default), followed by ``console=<device> rw``. The serial console is arch-resolved
     (``ttyS0`` on x86, ``hvc0`` on pseries — see ``kdive.domain.platform``). ``kernel_path`` is
     required: a ``None`` is a ``CONFIGURATION_ERROR``, not a silently disk-booting (and so
     non-booting) domain.
@@ -111,7 +113,6 @@ def render_domain_xml(
             profile rendered without ``gdb_port``, any domain rendered without ``ssh_port``, or a
             TCG domain (``accel != "kvm"``) rendered without an ``emulator``.
     """
-    _ensure_namespaces_registered()
     _PROFILE_POLICY.validate_profile(profile)
     require_concrete_sizing(profile)
     section = profile.provider.local_libvirt
@@ -131,6 +132,7 @@ def render_domain_xml(
         initrd_path=initrd_path,
         cpu_model=cpu_model,
         authority_base_path=authority_base_path,
+        root_arguments=root_arguments,
     )
 
     if section.debug.preserve_on_crash:
@@ -145,6 +147,7 @@ def render_domain_xml(
         domain, ssh_port, guest_egress=guest_egress, pin_nic_slot=traits.pin_nic_slot
     )
 
+    _ensure_namespaces_registered()
     return ET.tostring(domain, encoding="unicode")
 
 
@@ -161,6 +164,7 @@ def _build_baseline_domain(
     initrd_path: Path | None,
     cpu_model: str | None = None,
     authority_base_path: str | None = None,
+    root_arguments: tuple[str, ...],
 ) -> tuple[ET.Element, ET.Element]:
     """Build the always-present local-libvirt domain skeleton (ADR-0340, ADR-0369).
 
@@ -183,7 +187,10 @@ def _build_baseline_domain(
     os_el = _append_os(domain, arch=profile.arch, machine=machine)
     section = profile.provider.local_libvirt
     cmdline = _baseline_cmdline(
-        traits.console_device, crashkernel=section.crashkernel, fadump=section.debug.fadump
+        traits.console_device,
+        root_arguments=root_arguments,
+        crashkernel=section.crashkernel,
+        fadump=section.debug.fadump,
     )
     _append_direct_kernel(os_el, kernel_path, initrd_path, cmdline)
     if traits.emit_acpi_features:
@@ -251,7 +258,11 @@ def _append_os(domain: ET.Element, *, arch: str, machine: str) -> ET.Element:
 
 
 def _baseline_cmdline(
-    console_device: str, *, crashkernel: str | None = None, fadump: bool = False
+    console_device: str,
+    *,
+    root_arguments: tuple[str, ...] = _DEFAULT_ROOT_ARGUMENTS,
+    crashkernel: str | None = None,
+    fadump: bool = False,
 ) -> str:
     """Compose the direct-kernel baseline cmdline, arming kdump when ``crashkernel`` is set.
 
@@ -261,7 +272,7 @@ def _baseline_cmdline(
     lane's ``system_required_cmdline`` token order. ``None``/``False`` render the bare baseline —
     the transient customization boot never arms.
     """
-    cmdline = _BASELINE_CMDLINE_TEMPLATE.format(console=console_device)
+    cmdline = " ".join((*root_arguments, f"console={console_device}", "rw"))
     if crashkernel is None:
         return cmdline
     cmdline = f"{cmdline} crashkernel={crashkernel}"
@@ -324,7 +335,7 @@ def _append_direct_kernel(
     """Render the direct-kernel `<os>` body (ADR-0272); a local domain always boots a kernel.
 
     Built with ElementTree (no string interpolation), so no path can inject XML. ``cmdline`` is
-    the arch-resolved baseline (``root=/dev/vda console=<device> rw``).
+    the baseline with its selected root arguments and arch-resolved serial console.
 
     Raises:
         CategorizedError: ``CONFIGURATION_ERROR`` when no kernel path is supplied — a local-libvirt
@@ -480,7 +491,6 @@ def render_customization_domain_xml(
         CategorizedError: ``CONFIGURATION_ERROR`` for an unknown ``arch``, a missing
             ``kernel_path``, or a TCG domain (``accel != "kvm"``) rendered without an ``emulator``.
     """
-    _ensure_namespaces_registered()
     traits = arch_traits(arch)
     is_kvm = accel == "kvm"
     domain = ET.Element("domain", type="kvm" if is_kvm else "qemu")
@@ -501,6 +511,7 @@ def render_customization_domain_xml(
     _append_serial_console(devices, build_id)
     _append_guest_agent_channel(devices)
     _append_egress_nic(domain, pin_nic_slot=traits.pin_nic_slot)
+    _ensure_namespaces_registered()
     return ET.tostring(domain, encoding="unicode")
 
 

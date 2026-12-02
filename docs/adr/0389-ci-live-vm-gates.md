@@ -121,6 +121,32 @@ an operator step). The ADR stays **Proposed** until that first run records the
 number; the 30-minute floor is a safe default until then (the per-proof
 reachability deadline is 900 s, so three core proofs fit within it comfortably).
 
+### Amendment (2026-12-01): Hosted TCG build and SSH proof timings (#1327)
+
+The hosted runs below resolve the earlier deferred Task 7 measurement for the ppc64le
+rootfs build and SSH proof boot.
+GitHub's hosted job timestamps give the job, apt step, and spine step wall times. The
+`build-fs` interval runs from the CLI start to the `built debug rootfs` log line within
+the spine step. Times are rounded to the nearest second.
+
+| Hosted job | Full job | apt step | Spine step | `build-fs` within spine |
+| --- | ---: | ---: | ---: | ---: |
+| [Dec 1 push](https://github.com/randomparity/kdive/actions/runs/46724055973/job/142917007730) | 24m59s | 4m31s | 12m15s | 5m18s |
+| [Nov 30 schedule](https://github.com/randomparity/kdive/actions/runs/46500524723/job/142136974971) | 22m41s | 1m33s | 13m01s | 5m51s |
+
+The spine step includes image staging, stack startup, preflight, and pytest. Both hosted
+jobs passed the SSH reachability proof. Each skipped two proofs that require an explicit
+ppc64le bundle and the end-to-end fadump proof that requires native POWER with KVM.
+Boot-to-panic timing still requires a bundle-backed run. Native qualification is tracked
+in [#2818](https://github.com/randomparity/kdive/issues/2818).
+
+The [hosted job](../../.github/workflows/live.yml) uses the existing 50-minute cap. The
+longer non-apt wall time was 21m08s on the scheduled run. Multiplying by 1.5 and rounding
+up gives 32 minutes for the job outside apt. The hosted apt retry path can take about
+17 minutes, rounded up to an 18-minute allowance. This follows the measured job-time
+rule in [ADR-0571](0571-every-job-in-every-workflow-declares-a-timeout.md) and the apt
+retry budget from [ADR-0566](0566-bound-a-ci-apt-install-with-a-timeout-and-retry.md).
+
 ## Consequences
 
 Easier:

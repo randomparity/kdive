@@ -229,14 +229,19 @@ async def _expire_one(conn: AsyncConnection, allocation_id: UUID, project: str) 
             await allocation_release.guard_external_boot_release(
                 conn, allocation_id, project=project
             )
+            # Expiring a System with external-boot history that is not torn down hands it to the
+            # orphan lane, whose ordinary teardown the worker refuses; so expiry holds it until an
+            # operator tears it down, exactly as release does (ADR-0816, #3599).
+            await allocation_release.require_system_teardown(conn, allocation_id, project=project)
         except allocation_release.ExternalBootDenied as denied:
             # A bare `return False` here is indistinguishable from the two no-op returns
             # above, and `reclaimed` does not move either way, so the skip is invisible
             # (#2519). The cause comes from the denial rather than this message: the guard
             # raises for a restricting activation (ADR-0596) and for the ADR-0623
-            # authority-ownership fence, and only `details` tells the two apart.
+            # authority-ownership fence, the teardown fence for a System with history, and
+            # only `details` tells them apart.
             _log.warning(
-                "reconciler: allocation %s not expired — the external-boot admission guard "
+                "reconciler: allocation %s not expired — the external-boot release fence "
                 "refused the release; retried next pass: %s %s",
                 allocation_id,
                 denied,

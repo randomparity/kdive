@@ -162,6 +162,8 @@ _TOOL_SCOPES: dict[str, frozenset[ExposureScope]] = {
     "debug.resolve_symbol": _CONTRIBUTOR,
     "debug.backtrace": _CONTRIBUTOR,
     "debug.read_frame": _CONTRIBUTOR,
+    "debug.list_threads": _CONTRIBUTOR,
+    "debug.select_thread": _CONTRIBUTOR,
     "debug.disassemble": _CONTRIBUTOR,
     "debug.set_watchpoint": _CONTRIBUTOR,
     "debug.list_watchpoints": _CONTRIBUTOR,
@@ -182,6 +184,12 @@ _TOOL_SCOPES: dict[str, frozenset[ExposureScope]] = {
     # introspect.script runs a caller drgn script in the live guest (mutating; same live-debug
     # contributor gate as introspect.run / debug.*; ADR-0240).
     "introspect.script": _CONTRIBUTOR,
+    # faultinject: a viewer-level read of one System's guest debugfs state (ADR-0825); the writes
+    # below are contributor (ADR-0826)
+    "faultinject.inspect": _VIEWER,
+    # faultinject.set/reset write guest debugfs (bounded, finite); the live-debug contributor gate
+    "faultinject.set": _CONTRIBUTOR,
+    "faultinject.reset": _CONTRIBUTOR,
     # inventory (platform auditor)
     "inventory.list": _PLAT_AUDITOR,
     "inventory.clear_override": _PLAT_ADMIN,
@@ -214,6 +222,7 @@ _TOOL_SCOPES: dict[str, frozenset[ExposureScope]] = {
     "ops.force_release": _PLAT_ADMIN,
     "ops.force_teardown": _PLAT_ADMIN,
     "ops.resolve_recovery_orphan": _PLAT_ADMIN,
+    "ops.recover_stranded_activation": _PLAT_ADMIN,
     "ops.reconcile_systems": _PLAT_ADMIN,
     # postmortem
     "postmortem.crash": _CONTRIBUTOR,
@@ -254,6 +263,10 @@ _TOOL_SCOPES: dict[str, frozenset[ExposureScope]] = {
     "systems.restore": _CONTRIBUTOR,
     "systems.list_snapshots": _VIEWER,
     "systems.delete_snapshot": _CONTRIBUTOR,
+    "systems.plug_device": _CONTRIBUTOR,  # hot-plug on the leaseholder's own VM (ADR-0823)
+    "systems.unplug_device": _CONTRIBUTOR,
+    "systems.force_unplug_device": _ADMIN,  # destructive-operation gate (ADR-0828)
+    "systems.list_devices": _VIEWER,
     # vmcore
     "vmcore.fetch": _CONTRIBUTOR,
 }

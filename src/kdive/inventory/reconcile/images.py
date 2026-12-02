@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,6 +42,7 @@ from pydantic import ValidationError
 from kdive.artifacts.storage import ArtifactWriteRequest, StoredArtifact
 from kdive.domain.catalog.images import ImageState
 from kdive.domain.errors import CategorizedError
+from kdive.domain.external_boot_values import RootSpecV1
 from kdive.images.cataloging.object_keys import config_write_request
 from kdive.images.rootfs.staged_provenance import read_config_sibling, read_sidecar
 from kdive.inventory.errors import InventoryError
@@ -56,7 +57,6 @@ from kdive.inventory.model import (
 from kdive.inventory.reconcile.locks import inventory_pass_lock
 from kdive.inventory.reconcile.prune import prune_or_cordon_image
 from kdive.inventory.reconcile.records import CONFIG_MANAGED_BY, ReconcileDiff, ReconcileRecord
-from kdive.providers.ports.external_boot import RootSpecV1
 
 _log = logging.getLogger(__name__)
 
@@ -154,7 +154,7 @@ async def reconcile_images(
 
 
 @asynccontextmanager
-async def _autocommit(conn: AsyncConnection) -> AsyncIterator[None]:
+async def _autocommit(conn: AsyncConnection) -> AsyncGenerator[None]:
     """Set ``conn`` to autocommit for the block, restoring the prior mode on exit.
 
     Raises:

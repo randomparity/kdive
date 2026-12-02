@@ -314,7 +314,9 @@ def test_record_terminal_run_failure_rejects_an_illegal_source(migrated_url: str
             allocation = await ALLOCATIONS.insert(conn, _allocation(resource.id))
             system = await SYSTEMS.insert(conn, _system(allocation.id))
             investigation = await INVESTIGATIONS.insert(conn, _investigation())
-            run = await RUNS.insert(conn, _run(investigation.id, system.id))
+            run = await RUNS.insert(
+                conn, _run(investigation.id, system.id, state=RunState.CANCELED)
+            )
 
             with pytest.raises(IllegalTransition):
                 await RUNS.record_terminal_failure(
@@ -322,10 +324,10 @@ def test_record_terminal_run_failure_rejects_an_illegal_source(migrated_url: str
                     run.id,
                     ErrorCategory.INFRASTRUCTURE_FAILURE,
                     uuid4(),
-                    eligible_states=frozenset({RunState.CREATED}),
+                    eligible_states=frozenset({RunState.CANCELED}),
                 )
             reloaded = await RUNS.get(conn, run.id)
-            assert reloaded is not None and reloaded.state is RunState.CREATED
+            assert reloaded is not None and reloaded.state is RunState.CANCELED
 
     asyncio.run(_run_test())
 

@@ -7,8 +7,10 @@ provider port protocols and domain value types; concrete provider assembly stays
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from typing import Protocol
+from uuid import UUID
 
 from psycopg_pool import AsyncConnectionPool
 
@@ -18,7 +20,7 @@ from kdive.images.planes.base import RootfsBuildPlane
 from kdive.profiles.provider_policy import ProfilePolicy
 from kdive.profiles.provisioning import RootfsSource
 from kdive.providers.ports.authority import AuthorityCapability
-from kdive.providers.ports.console import ConsoleSnapshotter, RemoteConsoleReader
+from kdive.providers.ports.console import ConsoleReader, ConsoleSnapshotter
 from kdive.providers.ports.debug import (
     AttachSeam,
     GdbMiEngine,
@@ -28,11 +30,15 @@ from kdive.providers.ports.external_boot import (
     ExternalBootPreparationPorts,
     ExternalBootRecoveryObjectPorts,
 )
+from kdive.providers.ports.fault_injection import FaultInjectionInspector
+from kdive.providers.ports.handles import SystemHandle
 from kdive.providers.ports.lifecycle import (
     Booter,
     Connector,
     Controller,
     DebugTransportKind,
+    DeviceHotplugger,
+    HotplugDeviceKind,
     Installer,
     IntrospectionMode,
     Provisioner,
@@ -47,13 +53,14 @@ from kdive.providers.ports.retrieve import (
 from kdive.providers.ports.traffic import TrafficCaptureOperationPorts, TrafficCapturer
 from kdive.serialization import JsonValue
 
+type SystemHandleResolver = Callable[[UUID, str | None], SystemHandle]
 type DiscoveryRegistrar = Callable[[AsyncConnectionPool], Awaitable[None]]
 type RootfsValidator = Callable[[RootfsSource], None]
 type StagedVolumeProbe = Callable[[list[str]], Awaitable[dict[str, str]]]
 type ResourceDetailProjector = Callable[
     [AsyncConnectionPool, tuple[str, ...]], Awaitable[dict[str, JsonValue]]
 ]
-type ConsoleReaderFactory = Callable[[], RemoteConsoleReader]
+type ConsoleReaderFactory = Callable[[], ConsoleReader]
 
 
 def _unconfigured_component_sources() -> ComponentSourceCapabilities:
@@ -96,6 +103,12 @@ class ProviderSupport:
     # Required ports can be refusing stubs; their presence is not advertised support (ADR-0813).
     supports_build: bool = False
     supports_boot: bool = False
+    # Device hot-plug kinds this provider can prove (ADR-0823). Fail closed: empty means
+    # unsupported, and a provider advertises only the kinds it can attach and observe.
+    hotplug_devices: frozenset[HotplugDeviceKind] = frozenset()
+    # Kinds whose forced un-plug the provider proves leaves the device absent (ADR-0828). Must be
+    # a subset of `hotplug_devices`; empty means no forced un-plug.
+    forced_unplug_devices: frozenset[HotplugDeviceKind] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,14 +129,11 @@ class ResourceDetailCapabilities:
 
 @dataclass(frozen=True, slots=True)
 class ConsoleCapabilities:
-    """Provider-managed console artifact capture support."""
+    """Provider-managed console reads and artifact snapshots."""
 
     snapshotter: ConsoleSnapshotter
-    # Strict worker-side console read for a running System, used by tools whose whole output is the
-    # console they just read (post-SysRq capture, crash watch) — remote-libvirt only (ADR-0429/0433,
-    # #1435). A factory so the reader (which reaches the S3 object store) is built lazily at job
-    # time, keeping composition buildable without S3 config (ADR-0076); a provider whose console is
-    # a worker-local file (local-libvirt) leaves it None and the handler reads the file directly.
+    # Construct readers lazily so assembly needs no configured object store (ADR-0076).
+    # Required when SysRq or crash-watch is advertised; absence never selects local storage.
     reader_factory: ConsoleReaderFactory | None = None
 
 
@@ -139,6 +149,16 @@ class ResourceBindingCapabilities:
     """Per-resource runtime rebinding support for multi-resource providers."""
 
     rebind_for_resource: Callable[[str], ProviderRuntime]
+    # Optional: a provider whose behaviour is configured on the resource row's capabilities jsonb
+    # (fault-inject, ADR-0074) rebinds from ``(resource name, capabilities)``. Absent, the
+    # resolver's capabilities are ignored and ``rebind_for_resource`` serves every binding.
+    rebind_with_capabilities: Callable[[str, Mapping[str, object]], ProviderRuntime] | None = None
+
+
+class DomainPresence(Protocol):
+    """Whether this runtime's own daemon defines a domain; a fault raises, never reads absent."""
+
+    def is_defined(self, domain_name: str) -> bool: ...
 
 
 def _require_capability_port_parity(
@@ -162,6 +182,7 @@ class ProviderRuntime:
     crash_postmortem: CrashPostmortem
     vmcore_introspector: VmcoreIntrospector
     live_introspector: LiveIntrospector
+    system_handle: SystemHandleResolver
     # The platform-owned root device cmdline (ADR-0183). ``"root=/dev/vda"`` for direct-kernel
     # boot (local-libvirt's whole-disk-ext4 overlay); ``None`` when the in-guest bootloader owns
     # the root device (remote-libvirt inherits ``root=UUID=…`` via ``grubby --copy-default``).
@@ -183,8 +204,10 @@ class ProviderRuntime:
     # ``support.supports_traffic_capture is False``).
     traffic_capturer: TrafficCapturer | None = None
     traffic_capture_operation: TrafficCaptureOperationPorts | None = None
-    # Provider-neutral external Run-boot operations (ADR-0583). Existing providers leave this
-    # absent until their adapter issues land; legacy install and boot remain unchanged.
+    # Device hot-plug port (ADR-0823); ``None`` when ``support.hotplug_devices`` is empty.
+    device_hotplug: DeviceHotplugger | None = None
+    # Provider-neutral external Run-boot operations (ADR-0583); None when this runtime does not
+    # expose direct lifecycle mutation ports. Authority-backed execution uses its separate route.
     external_boot: ExternalBootPorts | None = None
     # Server-owned materialize/prepare receipt seam (ADR-0595). Kept separate from worker
     # lifecycle mutation ports so composition can fail closed for providers without receipts.
@@ -194,8 +217,16 @@ class ProviderRuntime:
     external_boot_recovery_objects: ExternalBootRecoveryObjectPorts | None = None
     # Internal worker route, not an advertised provider operation (ADR-0606).
     authority: AuthorityCapability | None = None
+    # What this runtime's own daemon defines. Absent where no stranded observation runs (ADR-0816).
+    domain_presence: DomainPresence | None = None
+    # Read-only guest fault-injection inspector (ADR-0825). Local-libvirt only; no support flag.
+    fault_injection: FaultInjectionInspector | None = None
 
     def __post_init__(self) -> None:
+        if (self.support.supports_diagnostic_sysrq or self.support.supports_crash_watch) and (
+            self.console is None or self.console.reader_factory is None
+        ):
+            raise ValueError("advertised console operations require a console reader")
         _require_capability_port_parity(
             advertised=self.support.supports_snapshots,
             port=self.snapshot,
@@ -208,18 +239,34 @@ class ProviderRuntime:
             capability_name="support.supports_traffic_capture",
             port_name="traffic_capturer",
         )
+        _require_capability_port_parity(
+            advertised=bool(self.support.hotplug_devices),
+            port=self.device_hotplug,
+            capability_name="support.hotplug_devices",
+            port_name="device_hotplug",
+        )
+        if not self.support.forced_unplug_devices <= self.support.hotplug_devices:
+            raise ValueError(
+                "support.forced_unplug_devices must be a subset of support.hotplug_devices: "
+                f"{sorted(self.support.forced_unplug_devices - self.support.hotplug_devices)}"
+            )
 
     async def register_discovery(self, pool: AsyncConnectionPool) -> None:
         if self.discovery_registrar is not None:
             await self.discovery_registrar(pool)
 
-    def for_resource(self, resource_name: str) -> ProviderRuntime:
+    def for_resource(
+        self, resource_name: str, capabilities: Mapping[str, object] | None = None
+    ) -> ProviderRuntime:
         """Return a runtime bound to ``resource_name``; identity when no rebind hook is set.
 
         The resolver calls this at the per-op chokepoint so a provider serving many hosts
         (remote-libvirt) resolves the *allocated* host's connection config, while single-host
-        providers return themselves unchanged (ADR-0187).
+        providers return themselves unchanged (ADR-0187). ``capabilities`` is the resource row's
+        jsonb; only a provider that sets ``rebind_with_capabilities`` reads it (ADR-0074).
         """
         if self.binding is None:
             return self
+        if capabilities is not None and self.binding.rebind_with_capabilities is not None:
+            return self.binding.rebind_with_capabilities(resource_name, capabilities)
         return self.binding.rebind_for_resource(resource_name)

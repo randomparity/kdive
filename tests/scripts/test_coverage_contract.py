@@ -232,11 +232,11 @@ def test_lifecycle_owners_follow_the_approved_split(inventory: Inventory) -> Non
         assert owners(operations, provider, "x86_64") == {owner}
     for provider in ("local-libvirt", "remote-libvirt"):
         assert owners(_LIFECYCLE_TOOLS | deep, provider, "ppc64le") == {2818}
-    assert len([c for c in cells if c.owner == 3062]) == 120
+    assert len([c for c in cells if c.owner == 3062]) == 180
     assert len([c for c in cells if c.owner == 3119]) == 96
     assert len([c for c in cells if c.owner == 2809]) == 8
     assert len([c for c in cells if c.owner == 2810]) == 8
-    assert len([c for c in cells if c.owner == 3080]) == 120
+    assert len([c for c in cells if c.owner == 3080]) == 180
     assert len([c for c in cells if c.owner == 3120]) == 96
     functional = [c for c in cells if c.kind == "functional" and c.operation in _LIFECYCLE_TOOLS]
     systems = {(c.roles, c.inputs) for c in functional if c.operation in _SYSTEM_TOOLS}
@@ -325,7 +325,19 @@ def test_pending_cells_have_owned_assertions_but_no_invented_nodes(inventory: In
     assert len(service) == 330 and {c.node_id for c in service} == {_RUN_SYSTEM_JOB_NODE}
     accounting = [c for c in contract.cells if c.operation in _SPLIT[3098]]
     assert len(accounting) == 348 and {c.node_id for c in accounting} == {_ACCOUNTING_NODE}
+    inspect = [c for c in contract.cells if c.operation.startswith("faultinject.")]
+    # Local cells (ppc64le included, as for power) share the System node; the remote ones stay
+    # unbound until #3080's lane covers the capability_unsupported refusal (ADR-0825).
+    assert {c.node_id for c in inspect if c.provider == "local-libvirt"} == {_SYSTEM_NODE}
+    assert {c.node_id for c in inspect if c.provider == "remote-libvirt"} == {None}
+    hotplug = [c for c in contract.cells if c.operation in _HOTPLUG_TOOLS]
+    # 3 tools x 2 kinds x 2 configurations x 2 exposures x 5 kinds x 2 providers x 2 arches; the
+    # arch-free scenario ids bind the ppc64le cells to the same node (#2818 proves them).
+    assert len(hotplug) == 480 and {c.node_id for c in hotplug} == {_HOTPLUG_NODE}
     bound = {
+        "faultinject.inspect",
+        "faultinject.reset",
+        "faultinject.set",
         "image-smoke",
         "deep-lifecycle",
         "host-install",
@@ -346,6 +358,7 @@ def test_pending_cells_have_owned_assertions_but_no_invented_nodes(inventory: In
         *_LOCAL_CONTROL_TOOLS,
         *_RUN_SYSTEM_JOB_TOOLS,
         *_SPLIT[3098],
+        *_HOTPLUG_TOOLS,
     }
     limits = [c for c in contract.cells if c.owner == 3118]
     local_limits = [c for c in limits if c.provider == "local-libvirt"]
@@ -693,6 +706,8 @@ def test_remote_publish_functional_cells_are_server_only_admission_refusals(
     assert {c.kind for c in local} == {"functional", "rejection"}
 
 
+_HOTPLUG_TOOLS = ("systems.list_devices", "systems.plug_device", "systems.unplug_device")
+_HOTPLUG_NODE = "tests/integration/test_hotplug_tool_cells_live.py::test_hotplug_tool_cell"
 _SNAPSHOT_TOOLS = {
     "systems.delete_snapshot",
     "systems.list_snapshots",
@@ -718,11 +733,12 @@ def test_capability_cells_follow_the_support_verdict(inventory: Inventory) -> No
         assert cell.assertions == ("capability", "unchanged-state", "cleanup")
     # Every capability the libvirt providers serve is supported, except fadump on x86_64,
     # which ArchTraits refuses after the provider verdict.
-    assert sorted(capability) == sorted(
+    expected = [
         f"tool/vmcore.fetch/fadump/{configuration}/{exposure}/local-libvirt/x86_64/capability"
         for configuration in ("default", "recovery")
         for exposure in ("direct", "gateway")
-    )
+    ]
+    assert sorted(capability) == sorted(expected)
     gated = {name for g in load_mapping().groups for name in g.capabilities}
     supported = [c for c in cells if c.operation in gated and c.kind == "functional"]
     assert supported and not any(c.id.rsplit("/", 1)[0] + "/capability" in by_id for c in supported)
@@ -858,7 +874,7 @@ def test_debug_owners_and_carrier_follow_the_approved_split(inventory: Inventory
     cells = [
         c for c in build_contract(inventory=inventory).cells if c.operation.startswith("debug.")
     ]
-    assert len({c.operation for c in cells}) == 21
+    assert len({c.operation for c in cells}) == 23
     for cell in cells:
         expected = (
             2818
@@ -871,12 +887,12 @@ def test_debug_owners_and_carrier_follow_the_approved_split(inventory: Inventory
     local = [c for c in cells if c.provider == "local-libvirt"]
     owned = [c for c in local if c.owner == 2813]
     kinds = Counter(c.kind for c in owned)
-    assert (len(owned), kinds["functional"], kinds["rejection"]) == (440, 88, 352)
+    assert (len(owned), kinds["functional"], kinds["rejection"]) == (480, 96, 384)
     assert not [c for c in owned if c.id.endswith("/capability")]
-    assert len(local) == 880 and {c.node_id for c in local} == {_DEBUG_NODE}
+    assert len(local) == 960 and {c.node_id for c in local} == {_DEBUG_NODE}
     remote = [c for c in cells if c.provider == "remote-libvirt"]
     # As for local: the remote ppc64le cells (#2818's) share the provider-qualified ids.
-    assert len(remote) == 880 and {c.node_id for c in remote} == {_DEBUG_NODE}
+    assert len(remote) == 960 and {c.node_id for c in remote} == {_DEBUG_NODE}
 
 
 _CLI_GROUPS = (2811, *_SPLIT)
@@ -890,7 +906,8 @@ def test_cli_cells_twin_the_core_direct_cells(inventory: Inventory) -> None:
     for cell in cli:
         twin = by_id[cell.id.replace("/cli/", "/direct/")]
         assert replace(cell, id=twin.id, exposure="direct", owner=twin.owner) == twin
-        assert cell.owner == 3099 and cell.node_id is not None
+        assert cell.owner == (2818 if cell.guest_arch == "ppc64le" else 3099)
+        assert cell.node_id is not None
     core = {t for g in load_mapping().groups if g.owner in _CLI_GROUPS for t in g.tools}
     assert {c.operation for c in cli} == core and len(core) == 52
 
@@ -1033,3 +1050,24 @@ def test_the_32_authority_cells_judge_the_serving_authority(
         assert verdict.qualified is (reason is None), verdict.reasons
         if reason is not None:
             assert reason in verdict.reasons
+
+
+def test_hotplug_ppc64le_cells_belong_to_the_power_lane(inventory: Inventory) -> None:
+    cells = [
+        c
+        for c in build_contract(inventory=inventory).cells
+        if c.operation in {"systems.plug_device", "systems.unplug_device", "systems.list_devices"}
+    ]
+    assert {c.owner for c in cells if c.guest_arch == "x86_64"} == {3687}
+    assert {c.owner for c in cells if c.guest_arch == "ppc64le"} == {2818}
+
+
+def test_closed_owner_ppc64le_cells_belong_to_the_power_lane(inventory: Inventory) -> None:
+    cells = build_contract(inventory=inventory).cells
+    stranded = [c for c in cells if c.operation == "ops.recover_stranded_activation"]
+    cli = [c for c in cells if c.exposure == "cli"]
+    assert {c.owner for c in stranded if c.guest_arch == "ppc64le"} == {2818}
+    assert {c.owner for c in stranded if c.guest_arch == "x86_64"} == {3552}
+    assert {c.owner for c in cli if c.guest_arch == "ppc64le"} == {2818}
+    assert {c.owner for c in cli if c.guest_arch == "x86_64"} == {3099}
+    assert not {c.id for c in cells if c.guest_arch == "ppc64le" and c.owner in {3552, 3099}}

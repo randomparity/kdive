@@ -68,13 +68,39 @@ Linux container at the engine's native architecture (arm64 on Apple silicon;
 - `just test-linux` tests `HEAD`; `just test-linux <sha>` tests another commit. Commit first:
   uncommitted edits are not tested, and the recipe warns when the tree is dirty.
 - `<sha>` must contain the `test-linux` change itself (#3072). An older commit fails inside the
-  container with `justfile does not contain recipe '--maxprocesses=8'`.
+  container with `justfile does not contain recipe '--maxprocesses=N'`.
 - `just test-linux HEAD tests/jobs` runs only the given paths.
 - The recipe works from a worktree. It mounts the git directory read-only and changes nothing
   in the checkout. A named volume, `kdive-test-linux-uv-cache`, keeps downloaded packages.
+  The runner explicitly enables the `kdive-test-backend-witnesses` volume for backend
+  ownership files. Startup requires a tester-owned writable directory with group and
+  other write access disabled. Native pytest uses its private run directory. The
+  next containerized suite can reap a stranded PostgreSQL or SeaweedFS backend when its
+  witness UUID matches and its lock is free. A missing witness or a historical path-only
+  label leaves the container for operator cleanup. Normal teardown removes its witness.
+  A crash can leave a small witness file after the container is reaped.
 - The container runs at most 8 xdist workers, the limit for the shared test PostgreSQL lock.
-- `CONTAINER_ENGINE=podman just test-linux` uses Podman. Only Docker Desktop is verified on
-  macOS.
+  The recipe lowers the cap to fit the engine's total memory: it keeps 1.5 GiB for the
+  pytest controller and the test backends and allows 1.5 GiB per worker, and prints the cap
+  it chose. An explicit `-n N` or `--maxprocesses=N` in the arguments replaces the memory
+  cap; `-n` stays at most 8.
+- The engine must report at least 6144 MiB of total memory. Below that, the recipe stops
+  before it starts a container and names the fix. A worker grows to about 1.7 GiB, and a
+  3.6 GiB VM OOM-killed even one worker; 6144 MiB is the set limit. A VM reports less than
+  its configured size (a 3814 MiB `podman machine` reports 3607 MiB), so set 8 GiB: run
+  `podman machine stop`, `podman machine set --memory 8192`, then `podman machine start`.
+- `CONTAINER_ENGINE=podman just test-linux` uses `podman machine`. A full run passed on
+  Podman 6.1.4 with an 8 GiB machine, rootless and rootful, and on Docker Desktop (see the
+  ADR-0717 amendment for the commits). Set `CONTAINER_CONNECTION` to choose the rootless
+  (`podman-machine-default`) or rootful (`podman-machine-default-root`) connection. The
+  recipe disables SELinux labels for the test container, because SELinux in the VM denies
+  the engine socket otherwise.
+- The engine VM must see the git directory. `podman machine` shares only `/Users`,
+  `/private` and `/var/folders` by default, so a checkout on another volume fails before
+  the suite with a message that names the directory. Use a checkout under a shared path,
+  or re-create the machine with the volume shared (`podman machine rm`, then
+  `podman machine init --volume <path>:<path>`; this drops the machine's images). Docker
+  Desktop shares `/Volumes` by default.
 - The container uses the engine's socket to start the test PostgreSQL and SeaweedFS
   containers, the same as `just test` on a Linux host with Docker.
 
@@ -100,6 +126,35 @@ procedure. The mirror resolves architecture-neutral JVM dependencies on the buil
 a target-native JRE. A first local build needs its base images and Maven dependencies; it does
 not work offline without those cached inputs. A published-image override needs registry access.
 There is no separate native-JVM issuer step in the POWER host flow.
+
+## Python 3.15 lane
+
+[`python-315.yml`](../../.github/workflows/python-315.yml) evaluates CPython 3.15 on
+linux/x86_64 only; it does not cover ppc64le. It runs on pull requests that change
+`pyproject.toml`, `uv.lock`, either Dockerfile or the workflow itself, weekly on Mondays, and on
+manual dispatch. It never gates: it is not part of the required check, and every probe continues
+on error ([ADR-0817](../adr/0817-python-315-informational-lane.md)).
+
+The project pins 3.14 exactly, so the lane's first step relaxes `requires-python` and the exact
+`==` pins to `>=` in its own checkout and requires installable artifacts for linux/x86_64 on
+3.15. The lock stays universal, so a forced bump can appear as a fork such as
+`v3.3.4 -> v3.3.4, v3.3.9`. The edit is never committed. Every uv step shares a seven-day release-age cooldown
+(`UV_EXCLUDE_NEWER="7 days"` on the job), so a release newer than a week is neither resolved nor
+installed. `uv lock` downgrades a locked version younger than that and fails when a
+`pyproject.toml` lower bound is younger (as after a hand bump); a fresh cp315 wheel for an old
+version is held back the same week. If `pyproject.toml` no longer carries the `==3.14.*` pin, that
+step fails and names the line to update. The lane then runs five probes with uv `0.13.6`: `uv lock`,
+`uv sync --locked`, `ruff check --target-version py315`, `ty check --python-version 3.15` and
+`just test`; `lock`, `sync` and `test` have step timeouts, so a hang shows as that probe's
+failure. The job summary lists each probe's outcome, the versions `uv lock` changed, the packages
+uv built from source in that run (the lane keeps no uv cache, so the list is always complete;
+`libvirt-python` and the project itself always appear) and the failing test node ids; each failed
+or skipped probe also raises a warning.
+
+Contract tests that read `pyproject.toml` or `uv.lock` fail in this lane by design, because they
+see the relaxed copy. A `test` failure with no failing node ids in the summary is
+infrastructure (for example a test-image pull), not a 3.15 result. Read test failures in two groups: those 3.14-contract tests, and genuine
+3.15 incompatibilities.
 
 ## Native POWER host integration
 
