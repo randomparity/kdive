@@ -478,8 +478,10 @@ class _FakeIO:
         binding: ExternalBootActivationBinding,
         plan_identity: str,
         authority: OpaqueProviderRef,
+        *,
+        materialization_receipt: str | None = None,
     ) -> Literal["removed", "absent", "not-partial"]:
-        del binding, plan_identity, authority
+        del binding, plan_identity, authority, materialization_receipt
         self.actions.append("abort-system-teardown-preparation")
         if self.partial_abort_result in {"removed", "absent"}:
             self.recovery_absent = True

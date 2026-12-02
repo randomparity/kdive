@@ -6941,9 +6941,10 @@ def _abortable_activation(
     with TargetProjectionStore(root) as projections:
         kernel = projections.publish(projection)
     activation = root / _BINDING.system_id / _BINDING.run_id / _BINDING.activation_id
+    digest_dir = activation / projection.digest.removeprefix("sha256:")
     for name in ("kernel", "modules"):
-        (activation / name).write_bytes(b"owned")
-        (activation / name).chmod(0o600)
+        (digest_dir / name).write_bytes(b"owned")
+        (digest_dir / name).chmod(0o600)
     materialization = _materialization().model_copy(
         update={
             "plan_identity": projection.plan_identity,
@@ -6983,6 +6984,66 @@ def test_authenticated_partial_abort_removes_activation_artifacts_before_absence
         assert not store.exact_recovery_absence(_BINDING)
         store.remove_abortable_partial(_BINDING, projection.plan_identity, authority)
         assert store.exact_recovery_absence(_BINDING)
+
+
+@pytest.mark.parametrize("parent_sentinel", [False, True])
+def test_teardown_checks_original_receipt_before_removing_only_owned_payloads(
+    tmp_path: Path, parent_sentinel: bool
+) -> None:
+    root = tmp_path / "recovery"
+    root.mkdir(mode=0o700)
+    projection, materialization, original = _abortable_activation(root)
+    digest = _digest_directory(root, projection)
+    sentinel = digest.parent / "kernel"
+    if parent_sentinel:
+        sentinel.write_bytes(b"foreign parent object")
+    intent = _pre_stop(_metadata()).model_copy(
+        update={
+            "plan_identity": projection.plan_identity,
+            "materialization_identity": materialization.identity,
+        }
+    )
+    teardown = OpaqueProviderRef(ref="authority/teardown/2/attempt")
+    original_receipt = ExternalBootPreparationObservation(
+        state="materialized",
+        binding=_BINDING,
+        plan_identity=projection.plan_identity,
+        authority=original,
+        operation_identity=_preparation_request("materialize").operation_identity,
+        materialization=materialization,
+    )
+    with RecoveryMetadataStore(root) as store:
+        store.publish_pre_stop(intent)
+        for bad_receipt in (
+            original_receipt.model_copy(update={"authority": teardown}),
+            original_receipt.model_copy(update={"operation_identity": "different-operation"}),
+        ):
+            with pytest.raises(ValueError, match="differs from committed"):
+                store.inspect_abortable_partial(
+                    _BINDING,
+                    projection.plan_identity,
+                    teardown,
+                    materialization_receipt=bad_receipt.identity,
+                )
+            assert (digest / "kernel").read_bytes() == b"owned"
+        checked = store.inspect_abortable_partial(
+            _BINDING,
+            projection.plan_identity,
+            teardown,
+            materialization_receipt=original_receipt.identity,
+        )
+        assert not isinstance(checked, str) and checked.materialization == materialization
+        store.remove_abortable_activation(_BINDING, projection.plan_identity, materialization)
+        store.remove_abortable_partial(
+            _BINDING,
+            projection.plan_identity,
+            teardown,
+            materialization_receipt=original_receipt.identity,
+        )
+        assert not digest.exists()
+        assert store.exact_recovery_absence(_BINDING) is (not parent_sentinel)
+        if parent_sentinel:
+            assert sentinel.read_bytes() == b"foreign parent object"
 
 
 def _digest_directory(root: Path, projection: TargetProjectionV1) -> Path:

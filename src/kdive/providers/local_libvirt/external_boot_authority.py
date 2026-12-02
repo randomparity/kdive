@@ -47,6 +47,7 @@ from kdive.providers.external_boot_authority.protocol import (
     ObservationCategory,
     operation_is_permitted,
 )
+from kdive.providers.external_boot_authority.service_teardown import InterruptedPreparationCommit
 from kdive.providers.external_boot_authority.stranded import (
     StrandedAuthorityFacts,
     StrandedTarget,
@@ -589,7 +590,12 @@ class LocalExternalBootAuthorityAdapter:
                 intent, point, _cleanup_proof(context, point), authority
             )
         else:
-            result = self._ports.abort_system_teardown_preparation(intent, authority)
+            if isinstance(context, InterruptedPreparationCommit):
+                result = self._ports.abort_system_teardown_preparation(
+                    intent, authority, materialization_receipt=context.materialization_receipt
+                )
+            else:
+                result = self._ports.abort_system_teardown_preparation(intent, authority)
             if result == "not-partial" and not self._ports.system_teardown_recovery_is_absent(
                 intent, authority
             ):

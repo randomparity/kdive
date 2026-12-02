@@ -14,8 +14,10 @@ estimate is 180–340 changed lines across the resolver, repository, service, te
    an interruption before preparation receipt publication and recovery after a service restart.
 3. Verify startup and retries at the supersession and inherited completion boundaries. For
    same-generation supersession install the missing watermark. Require a bounded refusal for a
-   newer claim that cannot link an installed predecessor watermark.
-4. Pass the exact committed materialization receipt proof through the internal local teardown
+   newer claim that cannot link an installed predecessor watermark. Restart after the inherited
+   prepare terminal clears the suspended record. Recheck release of the current leased teardown
+   and reject a changed SQL materialization before provider cleanup.
+4. Pass the verified receipt digest for the suspended prepare generation through the internal local teardown
    path. Use the production private receipt reader and owned-path removal against a retained
    foreign sibling and a same-named parent sentinel. Use the writer's production digest-directory
    layout for kernel, modules and optional payloads. Refuse a changed materialize authority, attempt, digest or pre-stop intent.
@@ -24,6 +26,11 @@ estimate is 180–340 changed lines across the resolver, repository, service, te
    and the allocation releases only after the authority proves absence. Run focused Linux tests,
    lint, type and the project's exact-commit gate. Coordinate the separately approved native
    ppc64le proof with the campaign owner.
+
+6. Reproduce three unacknowledged teardown attempts with real worker claims, expiring only
+   the disposable fixture leases. Prove a fresh authorized systems.teardown recycles the same
+   job, and that viewer, live, mismatched and ambiguous cases preserve the queue and fences.
+   Extend the existing read-only dispatch resolver in 0208 for this exact route.
 
 The granted function signature, transport schemas and persisted journal format are stable.
 No backfill is required. Deploy migration 0208 before starting the candidate authority.

@@ -41,7 +41,11 @@ from kdive.providers.external_boot_authority.journal import (
     TornTail,
 )
 from kdive.providers.external_boot_authority.proof_barrier import AuthorityProofBarrier
-from kdive.providers.external_boot_authority.protocol import JournalRecordV1, record_digest
+from kdive.providers.external_boot_authority.protocol import (
+    _TAKEOVER_PHASES,
+    JournalRecordV1,
+    record_digest,
+)
 from kdive.providers.external_boot_authority.settings import (
     AUTHORITY_CLIENT_GID,
     AUTHORITY_DENIED_IDENTITIES,
@@ -502,17 +506,17 @@ def _local_lanes(
     return lanes
 
 
-def _head_matches(record: JournalRecordV1, head: JournalHead, config: AuthorityHostConfig) -> bool:
-    return (
-        head.authority_instance == config.authority_instance
-        and record.authority_instance == head.authority_instance
-        and record.system_id == head.system_id
-        and record.sequence == head.sequence
-        and record_digest(record) == head.digest
-        and record.phase is head.phase
-        and record.authority_id == head.authority_id
-        and record.generation == head.generation
-        and record.operation_identity == head.operation_identity
+def _head_matches(
+    records: tuple[JournalRecordV1, ...], head: JournalHead, config: AuthorityHostConfig
+) -> bool:
+    if head.authority_instance != config.authority_instance:
+        return False
+    record = records[-1]
+    if record.authority_id == head.authority_id:
+        return head.matches_record(record)
+    last_takeover = next((r for r in reversed(records) if r.phase in _TAKEOVER_PHASES), None)
+    return last_takeover is not None and head.matches_record(
+        record, inventory_watermark=last_takeover
     )
 
 
@@ -531,7 +535,7 @@ def _unanchored_tail(
         ):
             return records[0]
         return None
-    if len(records) == head.sequence + 1 and _head_matches(records[-2], head, config):
+    if len(records) == head.sequence + 1 and _head_matches(records[:-1], head, config):
         return records[-1]
     return None
 
@@ -542,7 +546,7 @@ def _torn_tail_is_unanchored(
     """A torn line follows the head's own record, or is all a headless lane holds (#2983)."""
     if head is None:
         return not records
-    return bool(records) and _head_matches(records[-1], head, config)
+    return bool(records) and _head_matches(records, head, config)
 
 
 def _retract_unanchored_tail(
@@ -617,7 +621,7 @@ def _restore_journal_inventory(
             records = journal.load(deadline=deadline)
             if not records:
                 raise HostReadinessError("journal", "head-mismatch")
-            if not _head_matches(records[-1], head, config):
+            if not _head_matches(records, head, config):
                 raise HostReadinessError("journal", "head-mismatch")
             validated[system_id] = evidence
         except HostReadinessError:

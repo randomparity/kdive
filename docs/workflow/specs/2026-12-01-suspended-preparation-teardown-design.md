@@ -41,8 +41,10 @@ without its install can resume installation under the same claim. A newer claim 
 incomplete supersession refuses before provider access. Inherited provider-returned, observed
 and terminal records must be recognized on restart, including when a newer claim resumes.
 
-For local teardown of a private partial preparation, carry the authenticated materialization
-receipt from the file journal across the internal authority-to-provider boundary. Select the
+Pass the verified materialization receipt digest for the suspended prepare generation to local
+cleanup. When that generation adopted the materialization, its private receipt contains that
+generation’s authority and operation identity. Its digest can differ from the original
+SQL-anchored receipt that started the chain. Select the
 materialize terminal from the original prepare authority, generation and operation history on
 the exact Run, activation, System, instance and plan. Its observation digest is the canonical
 digest of the entire original receipt, including the attempt, authority, materialization and
@@ -56,6 +58,22 @@ An interrupted service can restart after the inherited terminal has cleared the 
 record. Recheck the committed SQL anchor and canonical adoption receipts against the exact
 journaled prepare through the currently acknowledged, leased teardown before physical cleanup.
 The public request schema and journal format remain stable.
+
+### Re-entry for the exhausted teardown
+
+After the final unacknowledged teardown lease expires, a fresh project admin request can
+recycle that same teardown job through the existing dispatch path. Extend its read-only
+route resolver when the newest unsettled activation is preparing, all earlier authorities
+are superseded, and the unique latest allocating teardown exactly owns this System, job
+attempt and marker. Its installed journal watermark and suspended prepare must name their
+respective owners, operation digests and generation on the same activation and route.
+Check the owning System and allocation and both durable records. Take the existing allocation
+authority and journal writers' System locks without waiting and re-read the witness. Lock the
+same exhausted job through the queue update; refuse when a writer holds it. Keep the existing admission
+authorization, marker equality and atomic recycle checks. Reject a live lease, stale or
+ambiguous owner, missing marker, mismatched predecessor, or acknowledged or settled state.
+The new claim must still authenticate the full materialization proof and complete provider
+cleanup. Routing and recycling grant no capacity credit.
 
 ## Failure and threat model
 
