@@ -148,13 +148,15 @@ case "$1" in
     echo "title=\\"$(sed -n 's/^title //p' "$entry")\\""
   done
   ;;
---info=DEFAULT)
+--info=DEFAULT|--info=0)
   saved="${STUB_SAVED_ENTRY:-fedora}"
+  if [ "${STUB_FAIL:-}" = fallback ]; then [ "$1" != --info=0 ] && exit 0; exit 1; fi
+  if [ "$1" = --info=0 ]; then saved=0; fi
   if [[ "$saved" =~ ^[0-9]+$ ]]; then
     mapfile -t ids < <(basename -s .conf -a "$entries"/*.conf | sort -Vr)
     saved="${ids[$saved]}"
   fi
-  echo "id=\\"$saved\\""
+  if [ -f "$entries/$saved.conf" ]; then echo "id=\\"$saved\\""; fi
   ;;
 --info=TITLE=kdive)
   [ "${STUB_FAIL:-}" != lookup ] || exit 1
@@ -167,11 +169,13 @@ case "$1" in
   [ "${STUB_FAIL:-}" != duplicate ] || echo 'id="second-slot"'
   ;;
 --add-kernel=*)
-  args=""
+  args="" copy=0
   for arg in "$@"; do
-    case "$arg" in --args=*) args="${arg#--args=}" ;; esac
+    case "$arg" in --args=*) args="${arg#--args=}" ;; --copy-default) copy=1 ;; esac
   done
-  args="$(sed -n 's/^options //p' "$entries/template.conf") $args"
+  if [ "$copy" = 1 ]; then
+    args="$(sed -n 's/^options //p' "$entries/template.conf") $args"
+  fi
   kernel="${1#--add-kernel=}"
   initrd="${2#--initrd=}"
   if [ "$STUB_BOOT_MOUNT" = 1 ]; then
@@ -294,7 +298,10 @@ def _options(tmp_path: Path) -> list[str]:
     return next(line.split()[1:] for line in entry.splitlines() if line.startswith("options "))
 
 
-@pytest.mark.parametrize(("saved", "inherited"), [("slot", "old=kdive"), ("1", "root=UUID=0000")])
+@pytest.mark.parametrize(
+    ("saved", "inherited"),
+    [("slot", "old=kdive"), ("1", "root=UUID=0000"), ("removed", "old=kdive")],
+)
 def test_reinstall_preserves_selected_entry_and_its_options(
     tmp_path: Path, saved: str, inherited: str
 ) -> None:
@@ -356,6 +363,7 @@ def test_wrong_generated_path_fails_the_install(tmp_path: Path, field: str) -> N
         ("relative", "invalid GRUB path"),
         ("list", "could not list"),
         ("lookup", "could not locate"),
+        ("fallback", "could not locate the fallback boot entry"),
         ("duplicate", "expected one boot entry"),
     ],
 )

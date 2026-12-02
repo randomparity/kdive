@@ -58,6 +58,10 @@ die_tempfail() {
 entry_id() {
   local info id
   info="$(grubby "$@")" || die "could not locate boot entry with $1"
+  # With a stale saved_entry, Fedora's --info=DEFAULT is empty but --copy-default uses index 0.
+  if [[ "$1" == --info=DEFAULT && -z "$info" ]]; then
+    info="$(grubby --info=0)" || die "could not locate the fallback boot entry at index 0"
+  fi
   id="$(sed -n 's/^id="\([^"]*\)"$/\1/p' <<<"$info")"
   [[ "$id" =~ ^[a-zA-Z0-9._+~-]+$ ]] || die "expected one boot entry ID for $1"
   printf '%s\n' "$id"
