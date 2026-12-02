@@ -56,15 +56,18 @@ die_tempfail() {
 # grubby --info reports a BLS filename without its .conf suffix. Refuse ambiguity
 # before using it beneath the guest's entries directory.
 entry_id() {
-  local info id
-  info="$(grubby "$@")" || die "could not locate boot entry with $1"
-  # With a stale saved_entry, Fedora's --info=DEFAULT is empty but --copy-default uses index 0.
-  if [[ "$1" == --info=DEFAULT && -z "$info" ]]; then
-    info="$(grubby --info=0)" || die "could not locate the fallback boot entry at index 0"
+  local reply=$1
+  shift
+  grubby "$@" >"$reply" || die "could not locate boot entry with $1"
+  # With a stale saved_entry, Fedora's --info=DEFAULT writes zero bytes but --copy-default uses 0.
+  if [[ "$1" == --info=DEFAULT && ! -s "$reply" ]]; then
+    grubby --info=0 >"$reply" || die "could not locate the fallback boot entry at index 0"
   fi
-  id="$(sed -n 's/^id="\([^"]*\)"$/\1/p' <<<"$info")"
-  [[ "$id" =~ ^[a-zA-Z0-9._+~-]+$ ]] || die "expected one boot entry ID for $1"
-  printf '%s\n' "$id"
+  awk '/^id=/ {count++; field = $0}
+    END {
+      if (count != 1 || field !~ /^id="[a-zA-Z0-9._+~-]+"$/) exit 1
+      print substr(field, 5, length(field) - 5)
+    }' "$reply" || die "expected one boot entry ID for $1"
 }
 
 grub_path() {
@@ -88,16 +91,16 @@ verify_boot_entry() {
 install_boot_entry() (
   local linux=$1 initrd=$2 cmdline=$3 entries="$BOOT_DIR/loader/entries" prefix=""
   local default_id listing old_id="" stage new_id target
-  default_id="$(entry_id --info=DEFAULT)"
+  stage="$(mktemp -d "$entries/.kdive-XXXXXXXX")"
+  trap 'rm -rf -- "$stage"' EXIT
+  default_id="$(entry_id "$stage/info" --info=DEFAULT)"
   listing="$(grubby --info=ALL)" || die "could not list the guest boot entries"
   if grep -Fxq "title=\"$KDIVE_TITLE\"" <<<"$listing"; then
-    old_id="$(entry_id --info="TITLE=$KDIVE_TITLE")"
+    old_id="$(entry_id "$stage/info" --info="TITLE=$KDIVE_TITLE")"
   fi
 
   # Removing a live slot can unset saved_entry or shift a numeric default before
   # --copy-default reads its options. Build against a private copy of that default.
-  stage="$(mktemp -d "$entries/.kdive-XXXXXXXX")"
-  trap 'rm -rf -- "$stage"' EXIT
   sed 's/^title[[:space:]].*/title template/' "$entries/$default_id.conf" >"$stage/template.conf" ||
     die "could not copy the default boot entry $default_id"
   : >"$stage/grubenv"
@@ -113,13 +116,16 @@ install_boot_entry() (
     die "grubby could not remove the inherited crashkernel= from the kdive slot" ;;
   esac
 
-  new_id="$(entry_id --info="TITLE=$KDIVE_TITLE" --bls-directory="$stage")"
+  new_id="$(entry_id "$stage/info" --info="TITLE=$KDIVE_TITLE" --bls-directory="$stage")"
   verify_boot_entry "$stage/$new_id.conf" "$linux" "$initrd"
   # Retain the old filename so saved IDs and numeric positions survive a reinstall.
   target="$entries/${old_id:-$new_id}.conf"
-  [[ -n "$old_id" || ! -e "$target" ]] ||
-    die "boot entry $new_id already exists; use a distinct kernel release"
-  mv -T -- "$stage/$new_id.conf" "$target" || die "could not publish the kdive boot entry"
+  if [[ -n "$old_id" ]]; then
+    mv -T -- "$stage/$new_id.conf" "$target" || die "could not replace the kdive boot entry"
+  else
+    ln -T -- "$stage/$new_id.conf" "$target" ||
+      die "could not publish a new boot entry $new_id; check for a filename collision"
+  fi
 )
 
 do_install() {

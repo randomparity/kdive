@@ -150,6 +150,8 @@ case "$1" in
   ;;
 --info=DEFAULT|--info=0)
   saved="${STUB_SAVED_ENTRY:-fedora}"
+  if [ "${STUB_FAIL:-}" = default-fail ]; then exit 1; fi
+  if [ "${STUB_FAIL:-}" = blank ] && [ "$1" = --info=DEFAULT ]; then echo; exit 0; fi
   if [ "${STUB_FAIL:-}" = fallback ]; then [ "$1" != --info=0 ] && exit 0; exit 1; fi
   if [ "$1" = --info=0 ]; then saved=0; fi
   if [[ "$saved" =~ ^[0-9]+$ ]]; then
@@ -167,6 +169,7 @@ case "$1" in
     fi
   done
   [ "${STUB_FAIL:-}" != duplicate ] || echo 'id="second-slot"'
+  [ "${STUB_FAIL:-}" != mixed ] || echo 'id="bad"suffix"'
   ;;
 --add-kernel=*)
   args="" copy=0
@@ -245,6 +248,15 @@ def _stub_guest(
             f'exec {real_rm} "$@" ;; esac\n'
         ),
     }
+    for name in ("ln", "mv"):
+        bodies[name] = (
+            "#!/bin/bash\nset -eu\n"
+            'case "${STUB_OCCUPY:-}" in\n'
+            '  symlink) /bin/ln -s missing "${@: -1}" ;;\n'
+            '  competing) printf "another entry" >"${@: -1}" ;;\n'
+            "esac\n"
+            f'exec /bin/{name} "$@"\n'
+        )
     for name in ("depmod", "cp"):
         bodies[name] = "#!/bin/bash\nexit 0\n"
     for name, body in bodies.items():
@@ -330,6 +342,17 @@ def test_first_install_adds_one_slot_without_changing_the_fedora_entry(tmp_path:
     assert "title kdive" in (entries / "new.conf").read_text().splitlines()
 
 
+@pytest.mark.parametrize("occupant", ["symlink", "competing"])
+def test_first_install_preserves_an_occupied_destination(tmp_path: Path, occupant: str) -> None:
+    rc, err = _install(tmp_path, "console=hvc0", "gdbstub", previous=False, STUB_OCCUPY=occupant)
+    assert rc == 1, err
+    target = tmp_path / "boot/loader/entries/new.conf"
+    if occupant == "symlink":
+        assert target.readlink() == Path("missing")
+    else:
+        assert target.read_text() == "another entry"
+
+
 @pytest.mark.parametrize(("subvolume", "mounted"), [("", "1"), ("boot", "1"), ("boot", "0")])
 def test_grub_loads_both_installed_files_from_the_boot_filesystem(
     tmp_path: Path, subvolume: str, mounted: str
@@ -365,6 +388,9 @@ def test_wrong_generated_path_fails_the_install(tmp_path: Path, field: str) -> N
         ("lookup", "could not locate"),
         ("fallback", "could not locate the fallback boot entry"),
         ("duplicate", "expected one boot entry"),
+        ("mixed", "expected one boot entry"),
+        ("blank", "expected one boot entry"),
+        ("default-fail", "could not locate boot entry"),
     ],
 )
 def test_install_rejects_unresolved_or_ambiguous_slot(
