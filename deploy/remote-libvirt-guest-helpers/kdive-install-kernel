@@ -80,7 +80,7 @@ kdive_entry_id() {
 }
 
 check_fallback_release() {
-  local release=$1 kdive_id=$2 entries="$BOOT_DIR/loader/entries" entry collision
+  local release=$1 kdive_id=$2 entries="$BOOT_DIR/loader/entries" entry references
   local -a fallback=()
   [[ -d "$entries" && -r "$entries" && -x "$entries" ]] ||
     die "could not read fallback boot entries in $entries"
@@ -93,8 +93,8 @@ check_fallback_release() {
 
   # A BLS entry can identify its release in version, a flat boot filename, or
   # the release directory below its entry token. Inspect every initrd reference.
-  collision="$(awk -v release="$release" '
-    $1 == "version" && ("v" $2 == "v" release) { print 1; exit }
+  references="$(awk -v release="$release" '
+    $1 == "version" && ("v" $2 == "v" release) { print "collision"; exit }
     $1 == "linux" || $1 == "initrd" {
       for (i = 2; i <= NF; i++) {
         count = split($i, components, "/")
@@ -102,15 +102,38 @@ check_fallback_release() {
         directory = components[count - 1]
         if (name == "vmlinuz-" release || name == "initramfs-" release ".img" ||
             "v" directory == "v" release) {
-          print 1
+          print "collision"
           exit
         }
+        if ($i ~ /^\//) print $i
       }
     }' "${fallback[@]}")" ||
     die "could not inspect fallback boot entries for kernel release $release"
-  [[ -z "$collision" ]] ||
+  if grep -Fxq collision <<<"$references" || fallback_references_destination "$release" "$references"; then
     die "kernel release $release is used by a fallback boot entry." \
       "Rebuild with a distinct kernel release (set LOCALVERSION)."
+  fi
+}
+
+fallback_references_destination() {
+  local kernel="$BOOT_DIR/vmlinuz-$1" initrd="$BOOT_DIR/initramfs-$1.img" references=$2
+  local boot_prefix reference path
+  [[ -n "$references" && (-e "$kernel" || -e "$initrd") ]] || return 1
+
+  # GRUB paths are relative to the filesystem. Map the path of /boot on that
+  # filesystem back to the guest mount before comparing the referenced files.
+  boot_prefix="$(grub2-mkrelpath "$BOOT_DIR")" || die "GRUB could not resolve $BOOT_DIR"
+  [[ (-z "$boot_prefix" || "$boot_prefix" == /*) && "$boot_prefix" != *[[:space:]]* ]] ||
+    die "invalid GRUB path for $BOOT_DIR"
+  boot_prefix="${boot_prefix%/}/"
+  while IFS= read -r reference; do
+    [[ "$reference" == "$boot_prefix"* ]] || continue
+    path="$BOOT_DIR/${reference#"$boot_prefix"}"
+    if [[ "$path" -ef "$kernel" || "$path" -ef "$initrd" ]]; then
+      return 0
+    fi
+  done <<<"$references"
+  return 1
 }
 
 grub_path() {
@@ -212,9 +235,12 @@ do_install() (
   # on a fault no retry can clear.
   command -v curl >/dev/null 2>&1 || die "curl is not installed in this guest image"
 
-  local tmp
+  local tmp payload
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' EXIT
+  # The archive and grubby output must occupy disjoint directories.
+  payload="$tmp/payload"
+  mkdir -- "$payload"
 
   # curl's own --retry covers seconds; it does not cover an object store that is restarting or a
   # presigned URL that has already expired. Those need the worker's retry, which mints a new URL.
@@ -230,19 +256,19 @@ do_install() (
   esac
   # Deterministic, not tempfail: curl already fails a short transfer, so bytes that arrived whole
   # and still will not extract are a bad object, and re-downloading them yields the same bytes.
-  tar xzf "$tmp/bundle.tar.gz" -C "$tmp" || die "bundle extract failed"
-  [ -f "$tmp/boot/vmlinuz" ] || die "bundle missing boot/vmlinuz"
-  [ -d "$tmp/lib/modules" ] || die "bundle missing lib/modules"
+  tar xzf "$tmp/bundle.tar.gz" -C "$payload" || die "bundle extract failed"
+  [ -f "$payload/boot/vmlinuz" ] || die "bundle missing boot/vmlinuz"
+  [ -d "$payload/lib/modules" ] || die "bundle missing lib/modules"
 
   local ver old_id
-  ver="$(find "$tmp/lib/modules" -maxdepth 1 -mindepth 1 -type d -printf '%f\n' | head -n1)"
+  ver="$(find "$payload/lib/modules" -maxdepth 1 -mindepth 1 -type d -printf '%f\n' | head -n1)"
   [ -n "$ver" ] || die "no kernel version in lib/modules"
   old_id="$(kdive_entry_id "$tmp/boot-info")"
   check_fallback_release "$ver" "$old_id"
 
-  install -m 0644 "$tmp/boot/vmlinuz" "$BOOT_DIR/vmlinuz-$ver"
+  install -m 0644 "$payload/boot/vmlinuz" "$BOOT_DIR/vmlinuz-$ver"
   rm -rf "/lib/modules/$ver"
-  cp -a "$tmp/lib/modules/$ver" "/lib/modules/$ver"
+  cp -a "$payload/lib/modules/$ver" "/lib/modules/$ver"
   depmod "$ver"
   dracut --force "$BOOT_DIR/initramfs-$ver.img" "$ver" || die "dracut failed for $ver"
 

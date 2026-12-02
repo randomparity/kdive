@@ -239,7 +239,7 @@ def _stub_guest(
             '[ "${STUB_FAIL:-}" != resolve ] || exit 1\n'
             'if [ "${STUB_FAIL:-}" = relative ]; then echo relative; exit; fi\n'
             'relative=$(realpath -e --relative-to="$STUB_STATE/disk" "$1")\n'
-            'printf "/%s\\n" "$relative"\n'
+            'if [ "$relative" != . ]; then printf "/%s\\n" "$relative"; fi\n'
         ),
         "install": (
             '#!/bin/bash\n[[ "${@: -1}" == "$STUB_BOOT/"* ]] || exit 1\n'
@@ -281,7 +281,7 @@ def _stub_guest(
     return f"{stubs}:/usr/bin:/bin", env
 
 
-def _bundle(tmp_path: Path) -> str:
+def _bundle(tmp_path: Path, *, include_boot_info: bool = False) -> str:
     src = tmp_path / "bundle-src"
     (src / "boot").mkdir(parents=True)
     (src / "boot" / "vmlinuz").write_bytes(b"kernel")
@@ -292,6 +292,10 @@ def _bundle(tmp_path: Path) -> str:
     with tarfile.open(bundle, "w:gz") as tar:
         tar.add(src / "boot", arcname="boot")
         tar.add(src / "lib", arcname="lib")
+        if include_boot_info:
+            member = tarfile.TarInfo("boot-info")
+            member.type = tarfile.DIRTYPE
+            tar.addfile(member)
     return f"file://{bundle}"
 
 
@@ -402,6 +406,52 @@ def test_fallback_release_collision_preserves_guest_assets(
         "slot.conf",
     ]
     assert [module.name for module in modules.iterdir()] == ["stock.ko"]
+
+
+@requires_curl
+@pytest.mark.parametrize("subvolume", ["", "boot"])
+@pytest.mark.parametrize("asset", ["linux", "initrd"])
+def test_fallback_alias_protects_existing_guest_assets(
+    tmp_path: Path, subvolume: str, asset: str
+) -> None:
+    path, env = _stub_guest(tmp_path, subvolume)
+    boot = tmp_path / "boot"
+    kernel = boot / f"vmlinuz-{_KVER}"
+    image = boot / f"initramfs-{_KVER}.img"
+    kernel.write_bytes(b"stock kernel")
+    image.write_bytes(b"stock initramfs")
+    target = kernel if asset == "linux" else image
+    alias = boot / "fallback-asset"
+    alias.symlink_to(target.name)
+    prefix = f"/{subvolume}" if subvolume else ""
+    fallback = boot / "loader/entries/emergency.conf"
+    fallback.write_text(f"title Fedora fallback\n{asset} {prefix}/{alias.name}\n")
+    modules = tmp_path / "modules" / _KVER
+    modules.mkdir()
+    stock_module = modules / "stock.ko"
+    stock_module.write_bytes(b"stock module")
+    before = {p: p.read_bytes() for p in (kernel, image, fallback, alias, stock_module)}
+
+    proc = _run(*_install_args(_bundle(tmp_path)), path=path, env=env)
+
+    assert proc.returncode == 1, proc.stderr
+    assert _KVER in proc.stderr
+    assert "distinct kernel release" in proc.stderr
+    assert {p: p.read_bytes() for p in before} == before
+    assert alias.readlink() == Path(target.name)
+    assert list(modules.iterdir()) == [stock_module]
+
+
+@requires_curl
+def test_grubby_scratch_does_not_share_archive_member_paths(tmp_path: Path) -> None:
+    path, env = _stub_guest(tmp_path)
+    url = _bundle(tmp_path, include_boot_info=True)
+
+    proc = _run(*_install_args(url), path=path, env=env)
+
+    assert proc.returncode == 0, proc.stderr
+    assert (tmp_path / "boot" / f"vmlinuz-{_KVER}").read_bytes() == b"kernel"
+    assert (tmp_path / "boot/loader/entries/slot.conf").is_file()
 
 
 @requires_curl
