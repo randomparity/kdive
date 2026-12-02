@@ -42,6 +42,11 @@ _EXHAUSTED_TEARDOWN_SQL: LiteralString = (
     "FROM resolve_exhausted_external_boot_system_teardown_dispatch_binding(%s)"
 )
 
+_PENDING_ACTIVATE_SQL: LiteralString = (
+    "SELECT activation_id, run_id, plan_identity, provider_kind, authority_instance "
+    "FROM resolve_pending_activate_teardown_dispatch_binding(%s)"
+)
+
 _WRITTEN_SINCE_SQL: LiteralString = "SELECT updated_at >= %s FROM jobs WHERE id = %s"
 
 
@@ -67,7 +72,7 @@ async def route_external_boot_teardown(
     *,
     on_recycle: Callable[[Job], Awaitable[None]] | None = None,
     recorder: TeardownRecorder | None = None,
-    allow_exhausted_readmission: bool = False,
+    allow_admin_recovery: bool = False,
 ) -> Job | None:
     """Route a System with any external-boot activation to its authority teardown, else ``None``.
 
@@ -93,7 +98,7 @@ async def route_external_boot_teardown(
         resolver,
         on_recycle=on_recycle,
         recorder=recorder,
-        allow_exhausted_readmission=allow_exhausted_readmission,
+        allow_admin_recovery=allow_admin_recovery,
     )
 
 
@@ -183,7 +188,7 @@ async def _enqueue_authority_teardown(
     *,
     on_recycle: Callable[[Job], Awaitable[None]] | None,
     recorder: TeardownRecorder | None,
-    allow_exhausted_readmission: bool,
+    allow_admin_recovery: bool,
 ) -> Job:
     """Route every durable external-boot history through its exact authority marker."""
     if resolver is None:
@@ -197,10 +202,16 @@ async def _enqueue_authority_teardown(
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(_SYSTEM_TEARDOWN_AUTHORITY_SQL, (system.id,))
         bindings = await cur.fetchall()
-        exhausted_readmission = not bindings and allow_exhausted_readmission
-        if exhausted_readmission:
+        exhausted_readmission = False
+        pending_activate = False
+        if not bindings and allow_admin_recovery:
             await cur.execute(_EXHAUSTED_TEARDOWN_SQL, (system.id,))
             bindings = await cur.fetchall()
+            exhausted_readmission = bool(bindings)
+            if not bindings:
+                await cur.execute(_PENDING_ACTIVATE_SQL, (system.id,))
+                bindings = await cur.fetchall()
+                pending_activate = bool(bindings)
     if len(bindings) != 1 or UUID(str(bindings[0]["activation_id"])) != activation.id:
         raise TeardownRoutingDenied(
             CategorizedError(
@@ -213,6 +224,14 @@ async def _enqueue_authority_teardown(
     # The worker refuses an ordinary teardown for external-boot history before any provider call,
     # so a settled ordinary job is replaced by the authority teardown (ADR-0620 amendment, #2966).
     replaces_ordinary = _is_settled_ordinary_teardown(prior)
+    if pending_activate and prior is not None and prior.state is not JobState.QUEUED:
+        raise TeardownRoutingDenied(
+            CategorizedError(
+                "pending activation recovery requires a new or identical queued teardown",
+                category=ErrorCategory.CONFLICT,
+                details={"reason": "external_boot_teardown_authority_unresolved"},
+            )
+        )
     if prior is not None and not replaces_ordinary:
         marker = prior.payload.get(_AUTHORITY_MARKER)
         if not isinstance(marker, dict) or marker.get("activation_id") != str(activation.id):
@@ -226,7 +245,11 @@ async def _enqueue_authority_teardown(
         final_attempt_running = (
             prior.state is JobState.RUNNING and prior.attempt >= prior.max_attempts
         )
-        if prior.state is not JobState.FAILED and not final_attempt_running:
+        if (
+            not pending_activate
+            and prior.state is not JobState.FAILED
+            and not final_attempt_running
+        ):
             return prior
     operation_identity = (
         "sha256:"
@@ -256,6 +279,16 @@ async def _enqueue_authority_teardown(
                 details={"reason": "external_boot_teardown_authority_unresolved"},
             )
         ) from exc
+    if pending_activate and prior is not None:
+        if prior.kind != kind or dump_payload(kind, payload) != prior.payload:
+            raise TeardownRoutingDenied(
+                CategorizedError(
+                    "queued teardown payload differs from the pending activation route",
+                    category=ErrorCategory.CONFLICT,
+                    details={"reason": "external_boot_teardown_authority_unresolved"},
+                )
+            )
+        return prior
     if (
         prior is not None
         and not replaces_ordinary

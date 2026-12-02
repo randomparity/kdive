@@ -477,7 +477,7 @@ class LocalExternalBootAuthorityAdapter:
     ) -> AuthorityObservationV1:
         return AuthorityObservationV1(
             observation_id=uuid5(_OBSERVATION_NAMESPACE, receipt.identity),
-            category="target",
+            category="absent" if receipt.state == "absent" else "target",
             composite_state=receipt.identity,
         )
 

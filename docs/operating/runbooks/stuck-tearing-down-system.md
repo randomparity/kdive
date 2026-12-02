@@ -105,6 +105,12 @@ authenticated preparation history before it removes the owned projection. If ano
 the same boot job adopted the materialization, the authority checks the committed receipt and
 each adoption against its own journal observation. The job may have advanced to a later attempt.
 
+An activation retry can report `provider_conflict` with reason `predecessor_not_target`
+when its predecessor has no completed preparation receipt. Keep the System and Allocation
+fenced. A project admin can submit `systems.teardown` for that System. When the latest
+watermark and the suspended PREPARE match the same boot job and activation, the worker
+can attempt the existing authority cleanup. Check the teardown job before releasing capacity.
+
 After the final unacknowledged teardown lease expires, submit a fresh `systems.teardown`
 for the same System. A matching local teardown job, installed watermark and suspended prepare
 allow the admin request to recycle that job. The next worker takes a new charged attempt.

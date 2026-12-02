@@ -578,7 +578,7 @@ async def _teardown_locked(
                 resolver,
                 on_recycle=partial(_audit_teardown_recycle, conn, ctx, system),
                 recorder=record_routed_job if idempotency_key is not None else None,
-                allow_exhausted_readmission=True,
+                allow_admin_recovery=True,
             )
         except TeardownRoutingDenied as exc:
             return teardown_routing_failure(system_id, exc.error, ctx)
