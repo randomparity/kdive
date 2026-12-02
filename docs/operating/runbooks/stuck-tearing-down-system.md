@@ -95,6 +95,46 @@ The authority teardown runs whatever the Allocation state, including after the l
   `allocations.release` succeed while that domain still runs. A direct write to any other state
   uses a transition the System state machine does not have.
 
+### Teardown after interrupted external-boot preparation
+
+If materialization committed and preparation stopped before publishing its result, teardown
+can install a higher-generation watermark over the original preparation. The authority uses
+the original job's plan and checks its System, Run and activation against the suspended
+operation. Local cleanup compares the materialization receipt and pre-stop intent with the
+authenticated preparation history before it removes the owned projection. If another attempt of
+the same boot job adopted the materialization, the authority checks the committed receipt and
+each adoption against its own journal observation. The job may have advanced to a later attempt.
+
+After the final unacknowledged teardown lease expires, submit a fresh `systems.teardown`
+for the same System. A matching local teardown job, installed watermark and suspended prepare
+allow the admin request to recycle that job. The next worker takes a new charged attempt.
+Use a fresh idempotency key for that request. If its response is lost, repeat that same key
+as the same project admin while the recycled job is queued or leased. It returns the original
+job envelope while its ownership and newest activation still match.
+If routing returns `external_boot_teardown_authority_unresolved`, keep the journal, System and
+allocation fenced and check the job, activation and watermark with the authority operator.
+A repeated `journal_conflict` with reason `preparation_plan_missing` or
+`suspended_state_mismatch` means the authority could not confirm that history. Preserve
+the journal, the original boot job and its plan, and the provider's private preparation
+records. Check the deployed migration and authority versions and compare the approved
+evidence with the named System, Run, activation and authority generation before retrying.
+If the evidence conflicts, retain the allocation and escalate to the authority operator.
+A later claim can return `pending_predecessor_missing` when the previous claimant stopped
+between supersession and installation of its watermark. Preserve that journal for the
+authority operator as well.
+
+Two other local recovery states require operator inspection. Preserve the private files,
+journal and database records, keep the allocation fenced and escalate to the authority
+operator in each case.
+
+- If complete recovery metadata or its temporary publication exists, the partial preparation
+  receipt does not establish ownership of that published point. Preserve both for
+  reconciliation with the original preparation authority. Completed-point cleanup follows
+  its own operation and evidence requirements ([ADR-0620](../../adr/0620-authority-owned-system-teardown.md)).
+- A prior teardown can remove the partial directory and stop before unlinking its private
+  abort receipt. The receipt belongs to that teardown authority. Preserve it for the owning
+  authority's retry or operator investigation if that authority has been superseded.
+
 ## Ordinary teardown after automatic recovery stops
 
 For an ordinary teardown without an authority marker or unsettled activation, automatic repair

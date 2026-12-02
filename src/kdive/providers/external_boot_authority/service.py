@@ -66,7 +66,12 @@ from kdive.providers.external_boot_authority.protocol import (
     record_digest,
     teardown_proof_digest,
 )
-from kdive.providers.external_boot_authority.service_teardown import teardown_proof
+from kdive.providers.external_boot_authority.service_teardown import (
+    interrupted_local_prepare,
+    local_teardown_context,
+    teardown_proof,
+    verified_materialization_receipt,
+)
 from kdive.providers.external_boot_authority.stranded import (
     StrandedAuthorityFacts,
     StrandedObservationRepository,
@@ -304,6 +309,8 @@ class AuthorityTeardownRepository(Protocol):
         request: AuthorityTeardownMutationRequestV1,
         acknowledgement_sequence: int,
         acknowledgement_digest: str,
+        *,
+        include_preparation_commit: bool = False,
     ) -> AuthorityTeardownSnapshot | None: ...
 
 
@@ -966,21 +973,7 @@ class ExternalBootAuthorityService:
         if not records:
             raise AuthorityServiceError("journal_conflict", reason="head_present_records_empty")
         last = records[-1]
-        inherited_terminal = (
-            last.phase is JournalPhase.TERMINAL
-            and last.generation < binding.generation
-            and head.pending_takeover is not None
-            and head.pending_takeover.authority_id == binding.authority_id
-            and head.pending_takeover.generation == binding.generation
-        )
-        if (
-            last.sequence != head.sequence
-            or record_digest(last) != head.digest
-            or last.phase is not head.phase
-            or (not inherited_terminal and last.authority_id != head.authority_id)
-            or (not inherited_terminal and last.generation != head.generation)
-            or last.operation_identity != head.operation_identity
-        ):
+        if not head.matches_record(last):
             raise AuthorityServiceError("journal_conflict", reason="head_mismatch_recover")
         return records
 
@@ -1315,7 +1308,14 @@ class ExternalBootAuthorityService:
         if record.operation in {AuthorityOperation.MATERIALIZE, AuthorityOperation.PREPARE}:
             if binding.preparation_plan is None:
                 raise AuthorityServiceError("journal_conflict", reason="preparation_plan_missing")
-            values["plan"] = binding.preparation_plan
+            plan = binding.preparation_plan
+            if (
+                plan.identity != record.plan_identity
+                or plan.ownership.system_id != str(record.system_id)
+                or plan.ownership.run_id != str(record.run_id)
+            ):
+                raise AuthorityServiceError("journal_conflict", reason="suspended_state_mismatch")
+            values["plan"] = plan
             return cast(
                 AuthorityMutationRequestV1,
                 AuthorityPreparationMutationRequestV1.model_validate(values),
@@ -1616,10 +1616,19 @@ class ExternalBootAuthorityService:
                             or pending.request_digest != request.operation_digest
                         ):
                             raise AuthorityServiceError("superseded")
-                        watermark = prior
+                        if prior.phase is JournalPhase.WATERMARK_INSTALLED:
+                            watermark = prior
+                        elif prior.phase is not JournalPhase.TAKEOVER_SUPERSEDED:
+                            raise AuthorityServiceError(
+                                "journal_conflict", reason="pending_predecessor_missing"
+                            )
                     elif pending.generation >= request.generation:
                         raise AuthorityServiceError("superseded")
                     else:
+                        if prior.phase is not JournalPhase.WATERMARK_INSTALLED:
+                            raise AuthorityServiceError(
+                                "journal_conflict", reason="pending_predecessor_missing"
+                            )
                         superseded = self._build_journal_record(
                             request,
                             records,
@@ -1640,7 +1649,7 @@ class ExternalBootAuthorityService:
                 # teardown's is fixed per activation); only operation phases say it is unresolved.
                 phases_by_operation = {
                     record.operation_identity: record.phase
-                    for record in records[:-1]
+                    for record in records
                     if record.phase not in _TAKEOVER_PHASES
                 }
                 unresolved_restart = any(
@@ -1659,7 +1668,7 @@ class ExternalBootAuthorityService:
                     )
                     unresolved = next(
                         record
-                        for record in reversed(records[:-1])
+                        for record in reversed(records)
                         if phases_by_operation.get(record.operation_identity) == record.phase
                         and record.phase
                         in {
@@ -1674,6 +1683,18 @@ class ExternalBootAuthorityService:
                         raise AuthorityServiceError(
                             "journal_conflict", reason="takeover_head_missing_after_watermark"
                         )
+                    if (
+                        request.operation is AuthorityOperation.TEARDOWN
+                        and unresolved.operation is AuthorityOperation.PREPARE
+                    ):
+                        confirmed = await self._repository.resolve_allocating(
+                            authenticated, request
+                        )
+                        if confirmed is None or not self._binding_matches(confirmed, request):
+                            raise AuthorityServiceError("superseded")
+                        binding = confirmed
+                        if binding.preparation_plan is not None:
+                            verified_materialization_receipt(binding, unresolved, records)
                     records = await self._recover_suspended(
                         binding,
                         journal,
@@ -2022,11 +2043,19 @@ class ExternalBootAuthorityService:
                     elif isinstance(request, AuthorityTeardownMutationRequestV1):
                         if not isinstance(self._adapter, AuthoritySystemTeardownAdapter):
                             raise AuthorityServiceError("provider_conflict")
+                        prepare = interrupted_local_prepare(request, records)
                         teardown_snapshot = await self._teardown_snapshot(
-                            authenticated, request, acknowledgement
+                            authenticated,
+                            request,
+                            acknowledgement,
+                            include_preparation_commit=prepare is not None,
                         )
                         await self._adapter.execute_system_teardown(
-                            request, context, teardown_snapshot.reservation
+                            request,
+                            local_teardown_context(
+                                context, prepare, records, teardown_snapshot.binding
+                            ),
+                            teardown_snapshot.reservation,
                         )
                     elif adopted_release_phase is None:
                         if (
@@ -2670,11 +2699,17 @@ class ExternalBootAuthorityService:
         peer: AuthenticatedPeer,
         request: AuthorityTeardownMutationRequestV1,
         acknowledgement: JournalRecordV1,
+        *,
+        include_preparation_commit: bool = False,
     ) -> AuthorityTeardownSnapshot:
         if not isinstance(self._repository, AuthorityTeardownRepository):
             raise AuthorityServiceError("provider_conflict")
         snapshot = await self._repository.resolve_current_teardown(
-            peer, request, acknowledgement.sequence, record_digest(acknowledgement)
+            peer,
+            request,
+            acknowledgement.sequence,
+            record_digest(acknowledgement),
+            include_preparation_commit=include_preparation_commit,
         )
         if snapshot is None or not self._binding_matches(
             snapshot.binding, cast(AuthorityMutationRequestV1, request)

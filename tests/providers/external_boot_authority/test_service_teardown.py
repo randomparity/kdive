@@ -54,7 +54,10 @@ class _TeardownRepository(_Repository):
         request: AuthorityTeardownMutationRequestV1,
         acknowledgement_sequence: int,
         acknowledgement_digest: str,
+        *,
+        include_preparation_commit: bool = False,
     ) -> AuthorityTeardownSnapshot | None:
+        assert not include_preparation_commit
         binding = await self.resolve_current(
             peer,
             cast(AuthorityMutationRequestV1, request),
