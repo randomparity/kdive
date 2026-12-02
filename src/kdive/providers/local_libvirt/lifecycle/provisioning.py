@@ -42,6 +42,7 @@ from kdive.domain.catalog.resource_capabilities import (
     resolve_accel_emulator,
 )
 from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.domain.external_boot_values import RootSpecV1
 from kdive.domain.platform.arch_traits import SUPPORTED_ARCHES
 from kdive.profiles.provisioning import (
     ProvisioningProfile,
@@ -284,6 +285,7 @@ class LocalLibvirtProvisioning:
         selected_ssh_port: int | None = None,
         before_extract_baseline: Callable[[BaselineKernel], None] | None = None,
         expected_guest_arch: tuple[str, str | None] | None = None,
+        root_spec: RootSpecV1 | None = None,
     ) -> str:
         """Define and start the tagged domain, wait for its first boot to be ready; return its name.
 
@@ -347,6 +349,7 @@ class LocalLibvirtProvisioning:
                 base,
                 section.baseline_kernel,
                 before_extract_baseline=before_extract_baseline,
+                root_spec=root_spec,
             )
             overlay_created = not pre_existing.overlay
             overlay = self._files.prepare_overlay(system_id, base=base, disk_gb=profile.disk_gb)
@@ -372,6 +375,7 @@ class LocalLibvirtProvisioning:
                 ssh_port=ssh_port,
                 kernel_path=baseline.kernel,
                 initrd_path=baseline.initrd,
+                root_arguments=baseline.root_arguments,
                 guest_egress=self._guest_egress,
                 accel=accel,
                 emulator=emulator,
@@ -517,25 +521,33 @@ class LocalLibvirtProvisioning:
         baseline_kernel: str | None,
         *,
         before_extract_baseline: Callable[[BaselineKernel], None] | None = None,
+        root_spec: RootSpecV1 | None = None,
     ) -> BaselineKernel:
         """Extract the rootfs's baseline kernel once; reuse an already-extracted directory.
 
-        Mirrors the overlay's create-only-when-absent contract (ADR-0060/0272): a present baseline
-        directory (the atomic all-or-nothing marker) is reused so a provision retry never re-mounts
-        the base. Presence is checked through the injected ``baseline_exists`` seam (like
-        ``overlay_exists``), so the reuse path is unit-testable without touching the real FS.
+        The retained directory is the atomic completeness marker (ADR-0060/0272).
+        For an initrd-less filesystem UUID, the authority reopens the verified base read-only
+        to prove the root still fills the disk before it reuses the selected kernel.
 
         ``baseline_kernel`` is the optional profile hint (ADR-0310) that disambiguates a
         multi-kernel ``/boot``; it is consulted only on a fresh extraction — a reused directory
         already holds the resolved kernel, so an idempotent retry stays stable.
         """
         dest = Path(self._files.baseline_dir_for(system_id))
+        callback = before_extract_baseline or self._before_extract_baseline
+        retained = None
         if self._files.baseline_exists(str(dest)):
             initrd = dest / "initrd"
             present_initrd = initrd if self._files.baseline_exists(str(initrd)) else None
-            return BaselineKernel(kernel=dest / "kernel", initrd=present_initrd)
-        callback = before_extract_baseline or self._before_extract_baseline
-        if callback is None:
+            retained = BaselineKernel(kernel=dest / "kernel", initrd=present_initrd)
+            if root_spec is None:
+                return retained
+            if present_initrd is not None or not root_spec.root.startswith("UUID="):
+                selected = retained.with_inspected_root(root_spec)
+                if callback is not None:
+                    callback(selected)
+                return selected
+        if callback is None and root_spec is None:
             return self._extract_baseline_kernel(Path(base), dest, baseline_kernel)
         extractor = self._extract_baseline_kernel
         if extractor is not _real_extract_baseline_kernel:
@@ -548,6 +560,8 @@ class LocalLibvirtProvisioning:
             dest,
             baseline_kernel,
             before_extract=callback,
+            retained=retained,
+            root_spec=root_spec,
         )
 
     def _gdb_port_for(self, system_id: UUID) -> int:
