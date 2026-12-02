@@ -22,8 +22,8 @@ or the built kernel tree.
 - A reachable libvirt/QEMU host exporting `qemu+tls://…/system`, with x509 mutual TLS configured
   on `libvirtd` or `virtproxyd` (server cert signed by a CA the worker trusts; `no_verify` is forbidden).
 - An **operator-staged base-OS qcow2 volume** on the remote host's storage pool, carrying:
-  qemu-guest-agent (enabled), a kdump-capable base OS, `drgn`, and a matching
-  `vmlinux`/debuginfo. Provisioning verifies the volume **exists**, not its contents — these
+  qemu-guest-agent (enabled), a kdump-capable base OS, `drgn`, and current in-guest install helpers.
+  Upload matching kernel DWARF when live analysis is required. Provisioning verifies the volume **exists**, not its contents — these
   image-content obligations are the operator's (ADR-0078/0079).
 - The local stack backends up (Postgres + SeaweedFS + mock OIDC) and the host
   `server`/`worker`/`reconciler` running, exactly as in the [local runbook](live-stack.md)
@@ -822,9 +822,7 @@ boundaries are the local cells' of the
   counts must reach 0, and every session row of the Run must read `detached`. A fresh attach must
   then show one socket at each end, and none after it ends, so an observer that cannot see the
   connection fails the cell. Run the tests on the control-plane host.
-- The `drgn-live` start cells stop `blocked` when the start's `missing_debuginfo` warning gives
-  the reason `debuginfo_unloadable`. That is the symptom of remote guests never receiving the
-  uploaded vmlinux (#3124); any other warning fails the cell.
+- The `drgn-live` start cells require the installed DWARF and verify the guest's release.
 - Rejection cells aim at one torn-down remote System per stack whose Run booted the fixture and
   whose gdbstub session ended. That target proves its own connection released the same way. Its
   protected state is the project's rows, the jobs naming the System or Run, and the domain's
@@ -850,9 +848,7 @@ uv run python -m scripts.coverage_campaign qualify --inputs inputs.json --result
 ```
 
 Each configuration records 240 cells, 48 functional and 192 rejection, and skips the other
-configuration's 240. While #3124 is open, expect 46 `success` and 2 `blocked` functional cells
-per configuration. `qualify` then qualifies 476 of the 480 and lists the 4 `drgn-live` cells,
-so it exits non-zero by design. After the run, `demo-down.sh --wipe --yes` clears the stack.
+configuration's 240. Expect 48 functional successes per configuration. After the run, `demo-down.sh --wipe --yes` clears the stack.
 Then check the provider: `virsh list --all` shows no `kdive-` domain, and the pool holds no
 `kdive-` overlay.
 
@@ -919,9 +915,8 @@ differs:
   System still `crashed`.
 - A remote `host_dump` capture owns `kdive-host-dump-<system>.kdump` in the provider's pool before
   the capture starts, and proves it absent right after the capture and again after release.
-- The `introspect.run` and `introspect.script` functional cells record `blocked` on #3124 before
-  provisioning: remote guests do not receive the uploaded `vmlinux`, so drgn-live in the guest
-  cannot resolve kernel symbols. Their rejection cells run.
+- The `introspect.run` and `introspect.script` functional cells install the uploaded DWARF
+  and require guest symbol resolution.
 - Rejection cells aim at one torn-down remote fixture System per stack, whose Run opened and ended a
   drgn-live session. Its protected state is the project's rows, the jobs naming the System or Run
   and the domain's definedness on the provider host.
@@ -951,11 +946,8 @@ uv run python -m tests.integration.live_stack.evidence assemble \
 uv run python -m scripts.coverage_campaign qualify --inputs inputs.json --results results.json
 ```
 
-Each configuration records 90 cells and skips the other configuration's 90. While #3124 is open,
-expect 14 `success`, 4 `unsupported` and 4 `blocked` System cells per configuration. `qualify`
-then qualifies 172 of the 180 and lists the 8 `introspect.run` and `introspect.script` cells, so it
-exits non-zero by design. A remote kdump, console or dump-volume failure is a failing cell, not a
-skipped one. After the run, `demo-down.sh --wipe --yes` clears the stack. Then check the provider:
+Each configuration records 90 cells and skips the other configuration's 90. Expect 18 successes and four unsupported System cells per configuration.
+After the run, `demo-down.sh --wipe --yes` clears the stack. Then check the provider:
 `virsh list --all` shows no `kdive-` domain, and the pool holds no `kdive-` overlay or
 `kdive-host-dump-` volume.
 

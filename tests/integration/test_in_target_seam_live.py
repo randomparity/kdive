@@ -82,7 +82,7 @@ def test_guest_agent_pull_returns_output_and_masks_the_capability_url() -> None:
         )
         output = channel.exec_with_capability(
             domain,
-            capability_url=capability_url,
+            capability_urls=(capability_url,),
             argv=[_GUEST_CURL, "-fsS", capability_url],
             owner_kind="systems",
             owner_id=uuid4().hex,

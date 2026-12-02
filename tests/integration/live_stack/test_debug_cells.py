@@ -851,11 +851,10 @@ def _drgn_record(_args: Mapping[str, object]) -> ToolResponse:
     return ToolResponse.success("ses-1", "live", data=cast(Any, data))
 
 
-def test_remote_drgn_live_stops_blocked_on_its_symptom() -> None:
+def test_remote_drgn_live_fails_when_uploaded_symbols_are_unloadable() -> None:
     debugger = _Debugger({"debug.get_session": _drgn_record}, start_data=dict(_UNLOADABLE))
-    with pytest.raises(ScenarioStop, match=r"#3124.*debuginfo_unloadable") as stop:
+    with pytest.raises(AssertionError, match="without debuginfo"):
         _run_session(_drgn_session(debugger, REMOTE))
-    assert stop.value.outcome is Outcome.BLOCKED
     ended = [args["session_id"] for tool, args in debugger.calls if tool == "debug.end_session"]
     assert ended == ["ses-1"]
 

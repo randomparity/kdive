@@ -11,12 +11,13 @@ import base64
 import json
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import libvirt
 import pytest
 
-from kdive.artifacts.storage import ArtifactWriteRequest, StoredArtifact
+from kdive.artifacts.storage import ArtifactWriteRequest, HeadResult, StoredArtifact
 from kdive.domain.capture import CaptureMethod
 from kdive.domain.errors import CategorizedError, ErrorCategory, retryable_category
 from kdive.providers.ports.lifecycle import InstallRequest
@@ -31,6 +32,8 @@ from kdive.security.secrets.secret_registry import SecretRegistry
 from tests.providers.remote_libvirt.conftest import RecordingBackend, libvirt_error
 
 _URL = "https://store.example/t/runs/r1/kernel?X-Amz-Signature=deadbeefcafe&X-Amz-Expires=3600"
+
+_DEBUG_URL = "https://store.example/object-2?capability=second-secret"
 
 type _Handler = Callable[[list[str]], AgentExecResult]
 
@@ -104,9 +107,13 @@ class _FakeStore:
         self.writes: list[ArtifactWriteRequest] = []
         self.presigned: list[tuple[str, int, str | None]] = []
 
+    def head(self, key: str, *, version_id: str | None = None) -> HeadResult | None:
+        assert key == "build/vmlinux"
+        return HeadResult(123, None, "etag", datetime.now(UTC), version_id or "current-version")
+
     def presign_get(self, key: str, *, expires_in: int, version_id: str | None = None) -> str:
         self.presigned.append((key, expires_in, version_id))
-        return _URL
+        return _DEBUG_URL if key == "build/vmlinux" else _URL
 
     def put_artifact(self, request: ArtifactWriteRequest) -> StoredArtifact:
         self.writes.append(request)
@@ -146,7 +153,7 @@ def _backend() -> RecordingBackend:
 
 
 def _install(
-    handler: _Handler, store: _FakeStore, registry: SecretRegistry
+    handler: _Handler, store: _FakeStore, registry: SecretRegistry, *, install_timeout_s: float = 60
 ) -> RemoteLibvirtInstall:
     return RemoteLibvirtInstall(
         secret_registry=registry,
@@ -156,6 +163,7 @@ def _install(
         agent_command=_ScriptedAgent(handler),
         secret_backend_factory=_backend,
         sleep=lambda _s: None,
+        install_timeout_s=install_timeout_s,
     )
 
 
@@ -199,6 +207,72 @@ def test_install_composes_helper_argv_with_url_cmdline_and_method() -> None:
         "host_dump",
     ]
     assert store.presigned == [("remote-libvirt/runs/r1/kernel", 3600, None)]
+
+
+@pytest.mark.parametrize("version", ["recorded-version", None])
+def test_install_stages_version_pinned_debug_object_and_masks_both_urls(
+    version: str | None,
+) -> None:
+    store = _FakeStore()
+    registry = SecretRegistry()
+    seen = []
+
+    def helper(argv: list[str]) -> AgentExecResult:
+        seen.append(argv)
+        assert {_URL, _DEBUG_URL} <= registry.snapshot()
+        return AgentExecResult(0, _DEBUG_URL.encode(), _URL.encode())
+
+    request = replace(
+        _request(CaptureMethod.HOST_DUMP, "console=hvc0"),
+        debuginfo_ref="build/vmlinux",
+        artifact_versions={"vmlinux": version} if version else None,
+    )
+    _install(helper, store, registry, install_timeout_s=42.5).install(request)
+    assert store.presigned[-1] == ("build/vmlinux", 3600, version or "current-version")
+    assert seen[0][-6:] == [
+        "--debuginfo-url",
+        _DEBUG_URL,
+        "--debuginfo-bytes",
+        "123",
+        "--install-timeout-seconds",
+        "42.5",
+    ]
+    assert not {_URL, _DEBUG_URL} & registry.snapshot()
+    assert all(url.encode() not in store.writes[0].data for url in (_URL, _DEBUG_URL))
+
+
+def test_missing_vmlinux_version_fails_before_guest_exec(monkeypatch) -> None:
+    store = _FakeStore()
+    monkeypatch.setattr(store, "head", lambda *a, **kw: None)
+    request = replace(
+        _request(CaptureMethod.HOST_DUMP, "console=hvc0"),
+        debuginfo_ref="build/vmlinux",
+        artifact_versions={"vmlinux": "missing-version"},
+    )
+
+    def unexpected(argv: list[str]) -> AgentExecResult:
+        pytest.fail("missing DWARF must fail before guest exec")
+
+    recovery = r"vmlinux version is missing.*fresh Investigation.*new Run.*upload and complete"
+    with pytest.raises(CategorizedError, match=recovery) as caught:
+        _install(unexpected, store, SecretRegistry()).install(request)
+    assert caught.value.category is ErrorCategory.STALE_HANDLE
+    assert not store.writes
+
+
+@pytest.mark.parametrize("flag", ["--debuginfo-url", "--install-timeout-seconds"])
+def test_old_image_explains_how_to_restore_vmlinux_support(flag: str) -> None:
+    def legacy(argv: list[str]) -> AgentExecResult:
+        return AgentExecResult(
+            1, b"", f"kdive-install-kernel: unknown install arg: {flag}".encode()
+        )
+
+    request = replace(
+        _request(CaptureMethod.HOST_DUMP, "console=hvc0"), debuginfo_ref="build/vmlinux"
+    )
+    with pytest.raises(CategorizedError, match="rebuild.*provision a fresh System") as caught:
+        _install(legacy, _FakeStore(), SecretRegistry()).install(request)
+    assert caught.value.category is ErrorCategory.INSTALL_FAILURE
 
 
 def test_install_presigns_the_catalogued_kernel_version() -> None:
