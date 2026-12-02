@@ -290,6 +290,7 @@ test-linux $sha="HEAD" *ARGS:
     exec "$engine" run --rm --init "${engine_args[@]}" \
       --volume "$common_dir:/repo:ro" \
       --volume "$socket:/var/run/docker.sock" \
+      --volume kdive-test-backend-witnesses:/home/tester/backend-witnesses \
       --volume kdive-test-linux-uv-cache:/home/tester/.cache/uv \
       --env PYTHONHASHSEED \
       --env TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal \

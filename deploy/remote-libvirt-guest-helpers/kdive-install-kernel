@@ -37,6 +37,7 @@
 # image built before this contract existed (exit 1 for everything) keeps its old behaviour.
 set -euo pipefail
 
+BOOT_DIR=/boot
 KDIVE_TITLE="kdive"
 readonly EX_DETERMINISTIC=1
 readonly EX_TEMPFAIL=75
@@ -52,16 +53,80 @@ die_tempfail() {
   exit "$EX_TEMPFAIL"
 }
 
-# Remove every existing grub entry titled "kdive" so install replaces a single slot.
-remove_kdive_slot() {
-  # grubby indexes BLS entries; iterate titles and remove matching kernels by path.
-  local idx kernel
-  while read -r idx; do
-    [ -n "$idx" ] || continue
-    kernel="$(grubby --info="$idx" 2>/dev/null | sed -n 's/^kernel="\?\([^"]*\)"\?/\1/p')"
-    [ -n "$kernel" ] && grubby --remove-kernel="$kernel" >/dev/null 2>&1 || true
-  done < <(grubby --info=ALL 2>/dev/null | awk -F\" -v t="$KDIVE_TITLE" '/^title=/{ if ($2==t) print NR }' | sed 's/[^0-9]//g')
+# grubby --info reports a BLS filename without its .conf suffix. Refuse ambiguity
+# before using it beneath the guest's entries directory.
+entry_id() {
+  local reply=$1
+  shift
+  grubby "$@" >"$reply" || die "could not locate boot entry with $1"
+  # With a stale saved_entry, Fedora's --info=DEFAULT writes zero bytes but --copy-default uses 0.
+  if [[ "$1" == --info=DEFAULT && ! -s "$reply" ]]; then
+    grubby --info=0 >"$reply" || die "could not locate the fallback boot entry at index 0"
+  fi
+  awk '/^id=/ {count++; field = $0}
+    END {
+      if (count != 1 || field !~ /^id="[a-zA-Z0-9._+~-]+"$/) exit 1
+      print substr(field, 5, length(field) - 5)
+    }' "$reply" || die "expected one boot entry ID for $1"
 }
+
+grub_path() {
+  local path=$1 relative
+  [ -f "$path" ] || die "missing installed boot file: $path"
+  relative="$(grub2-mkrelpath "$path")" || die "GRUB could not resolve boot file $path"
+  [[ "$relative" == /* && "$relative" != *[[:space:]]* ]] || die "invalid GRUB path for $path"
+  printf '%s\n' "$relative"
+}
+
+verify_boot_entry() {
+  local entry=$1 linux=$2 initrd=$3
+  # grubby --info prepends the mount point. Compare the on-disk BLS fields instead.
+  awk -v linux="$linux" -v initrd="$initrd" '
+    $1 == "linux"  { kernels++; if (NF != 2 || $2 != linux) bad = 1 }
+    $1 == "initrd" { images++; if (NF != 2 || $2 != initrd) bad = 1 }
+    END { if (kernels != 1 || images != 1 || bad) exit 1 }
+  ' "$entry" || die "boot entry does not reference the installed kernel and initramfs"
+}
+
+install_boot_entry() (
+  local linux=$1 initrd=$2 cmdline=$3 entries="$BOOT_DIR/loader/entries" prefix=""
+  local default_id listing old_id="" stage new_id target
+  stage="$(mktemp -d "$entries/.kdive-XXXXXXXX")"
+  trap 'rm -rf -- "$stage"' EXIT
+  default_id="$(entry_id "$stage/info" --info=DEFAULT)"
+  listing="$(grubby --info=ALL)" || die "could not list the guest boot entries"
+  if grep -Fxq "title=\"$KDIVE_TITLE\"" <<<"$listing"; then
+    old_id="$(entry_id "$stage/info" --info="TITLE=$KDIVE_TITLE")"
+  fi
+
+  # Removing a live slot can unset saved_entry or shift a numeric default before
+  # --copy-default reads its options. Build against a private copy of that default.
+  sed 's/^title[[:space:]].*/title template/' "$entries/$default_id.conf" >"$stage/template.conf" ||
+    die "could not copy the default boot entry $default_id"
+  : >"$stage/grubenv"
+  # grubby strips one mount-point prefix; GRUB's own path may also start with /boot.
+  if mountpoint -q "$BOOT_DIR"; then prefix="$BOOT_DIR"; fi
+  grubby --add-kernel="$prefix$linux" --initrd="$prefix$initrd" --title="$KDIVE_TITLE" \
+    --args="$cmdline" --copy-default --bls-directory="$stage" --env="$stage/grubenv" ||
+    die "grubby add-kernel failed"
+  # grubby also copies an image default's crashkernel=. Drop it unless requested (#3094).
+  case "$cmdline" in
+  *crashkernel=*) ;;
+  *) grubby --update-kernel="TITLE=$KDIVE_TITLE" --remove-args=crashkernel --bls-directory="$stage" ||
+    die "grubby could not remove the inherited crashkernel= from the kdive slot" ;;
+  esac
+
+  new_id="$(entry_id "$stage/info" --info="TITLE=$KDIVE_TITLE" --bls-directory="$stage")"
+  verify_boot_entry "$stage/$new_id.conf" "$linux" "$initrd"
+  # Retain the old filename so saved IDs and numeric positions survive a reinstall.
+  target="$entries/${old_id:-$new_id}.conf"
+  if [[ -n "$old_id" ]]; then
+    mv -T -- "$stage/$new_id.conf" "$target" || die "could not replace the kdive boot entry"
+  else
+    ln -T -- "$stage/$new_id.conf" "$target" ||
+      die "could not publish a new boot entry $new_id; check for a filename collision"
+  fi
+)
 
 do_install() (
   local url="" cmdline="" method="" debug_url="" debug_bytes="" debug_timeout="" debug_deadline=""
@@ -134,30 +199,20 @@ do_install() (
   ver="$(find "$tmp/lib/modules" -maxdepth 1 -mindepth 1 -type d -printf '%f\n' | head -n1)"
   [ -n "$ver" ] || die "no kernel version in lib/modules"
 
-  install -m 0644 "$tmp/boot/vmlinuz" "/boot/vmlinuz-$ver"
+  install -m 0644 "$tmp/boot/vmlinuz" "$BOOT_DIR/vmlinuz-$ver"
   rm -rf "/lib/modules/$ver"
   cp -a "$tmp/lib/modules/$ver" "/lib/modules/$ver"
   depmod "$ver"
-  dracut --force "/boot/initramfs-$ver.img" "$ver" || die "dracut failed for $ver"
+  dracut --force "$BOOT_DIR/initramfs-$ver.img" "$ver" || die "dracut failed for $ver"
 
   if [ -n "$debug_url" ]; then
     python3 /usr/local/sbin/kdive_stage_vmlinux.py "$ver" "$debug_url" "$debug_bytes" "$debug_deadline"
   fi
-  remove_kdive_slot
-  grubby --add-kernel="/boot/vmlinuz-$ver" \
-    --initrd="/boot/initramfs-$ver.img" \
-    --title="$KDIVE_TITLE" \
-    --args="$cmdline" \
-    --copy-default || die "grubby add-kernel failed"
-  # --copy-default also copies the image default's crashkernel= (Rocky 10 ships one). The worker
-  # asks for a reservation only on a kdump-family install, so drop one it did not ask for: a
-  # reserved but never-armed guest fails boot's kdump-arming gate (#3094). Substring match, as
-  # the kernel's own crashkernel= parse is a strstr over the cmdline.
-  case "$cmdline" in
-  *crashkernel=*) ;;
-  *) grubby --update-kernel="TITLE=$KDIVE_TITLE" --remove-args=crashkernel ||
-    die "grubby could not remove the inherited crashkernel= from the kdive slot" ;;
-  esac
+
+  local linux initrd
+  linux="$(grub_path "$BOOT_DIR/vmlinuz-$ver")"
+  initrd="$(grub_path "$BOOT_DIR/initramfs-$ver.img")"
+  install_boot_entry "$linux" "$initrd" "$cmdline"
 
   if [ "$method" = "kdump" ]; then
     systemctl enable kdump.service >/dev/null 2>&1 || true
