@@ -39,6 +39,68 @@ def test_debug_file_states(tmp_path: Path) -> None:
         debug_state(tmp_path, _RELEASE)
 
 
+def test_fedora_alias_absent_present_and_removed(tmp_path: Path) -> None:
+    debug = tmp_path / "usr/lib/debug"
+    lib = debug / "usr/lib"
+    lib.mkdir(parents=True)
+    (debug / "lib").symlink_to("usr/lib")
+    assert debug_state(tmp_path, _RELEASE) is None
+    file = lib / "modules" / _RELEASE / "vmlinux"
+    file.parent.mkdir(parents=True)
+    file.write_bytes(b"uploaded")
+    assert debug_state(tmp_path, _RELEASE) == {
+        "size": 8,
+        "sha256": hashlib.sha256(b"uploaded").hexdigest(),
+    }
+    file.unlink()
+    assert debug_state(tmp_path, _RELEASE) is None
+
+
+@pytest.mark.parametrize("target", ["other", "../lib", "/usr/lib/debug/usr/lib", "./usr/lib"])
+def test_debug_lib_rejects_other_aliases(tmp_path: Path, target: str) -> None:
+    debug = tmp_path / "usr/lib/debug"
+    (debug / "usr/lib").mkdir(parents=True)
+    (debug / "lib").symlink_to(target)
+    with pytest.raises((OSError, ValueError)):
+        debug_state(tmp_path, _RELEASE)
+
+
+@pytest.mark.parametrize("component", ["usr", "lib", "modules", _RELEASE, "vmlinux"])
+def test_fedora_alias_refuses_indirect_links(tmp_path: Path, component: str) -> None:
+    debug = tmp_path / "usr/lib/debug"
+    debug.mkdir(parents=True)
+    (debug / "lib").symlink_to("usr/lib")
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    path = debug
+    for part in ("usr", "lib", "modules", _RELEASE, "vmlinux"):
+        path /= part
+        if part == component:
+            path.symlink_to(outside)
+            break
+        path.mkdir()
+    with pytest.raises((OSError, ValueError)):
+        debug_state(tmp_path, _RELEASE)
+
+
+@pytest.mark.parametrize("directory", [".", "usr", "usr/lib"])
+def test_fedora_alias_requires_protected_directories(tmp_path: Path, directory: str) -> None:
+    debug = tmp_path / "usr/lib/debug"
+    (debug / "usr/lib").mkdir(parents=True)
+    (debug / "lib").symlink_to("usr/lib")
+    (debug / directory).chmod(0o775)
+    with pytest.raises(ValueError, match="untrusted"):
+        debug_state(tmp_path, _RELEASE)
+
+
+def test_fedora_alias_with_missing_target_is_an_error(tmp_path: Path) -> None:
+    debug = tmp_path / "usr/lib/debug"
+    (debug / "usr").mkdir(parents=True)
+    (debug / "lib").symlink_to("usr/lib")
+    with pytest.raises((OSError, ValueError)):
+        debug_state(tmp_path, _RELEASE)
+
+
 @pytest.mark.parametrize("raw", [b"../escaped\n", b"wrong\nrelease\n", b"7", b"x" * 65 + b"\n"])
 def test_release_pin_refuses_malformed(tmp_path: Path, raw: bytes) -> None:
     pin = tmp_path / "pin"
@@ -59,7 +121,10 @@ def test_named_driver_observes_before_install_and_after_restore(
     release_file = tmp_path / "include/config/kernel.release"
     release_file.parent.mkdir(parents=True)
     release_file.write_text(_RELEASE)
-    path = tmp_path / f"usr/lib/debug/lib/modules/{_RELEASE}/vmlinux"
+    debug = tmp_path / "usr/lib/debug"
+    debug.mkdir(parents=True)
+    (debug / "lib").symlink_to("usr/lib")
+    path = debug / "usr/lib/modules" / _RELEASE / "vmlinux"
     path.parent.mkdir(parents=True)
     path.write_bytes(b"prior")
     monkeypatch.setenv("KDIVE_KERNEL_SRC", str(tmp_path))

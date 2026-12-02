@@ -11,7 +11,10 @@ kernel's release even when the baseline runs a different release.
    shell compatible with sshd ForceCommand. Give it no administrative groups, sudo,
    or writable boot/debug files. The kernel notes and any original regular debug file
    must be readable with the account's ordinary permissions. An unreadable file fails
-   the proof. Each path component of the canonical debug file must be a directory.
+   the proof. Each ancestor must be a directory, with one supported package layout:
+   Fedora's root-owned `/usr/lib/debug/lib -> usr/lib` alias. Its two fixed target
+   components and containing debug directory must be root-owned directories without group
+   or other write permission. Other symlinks fail the observation.
 2. Install [baseline_observer.py](baseline_observer.py) root-owned at
    `/usr/libexec/kdive-baseline-observer.py` (0644). Install the uploaded kernel tree's
    `include/config/kernel.release` at `/etc/kdive-proof/upload-release` (0644, root-owned).

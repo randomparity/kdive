@@ -25,6 +25,39 @@ def pinned_release(pin: Path) -> str:
     return release
 
 
+def _open_directory(stack: ExitStack, parent: int, name: str) -> int:
+    fd = os.open(name, _DIRECTORY, dir_fd=parent)
+    stack.callback(os.close, fd)
+    return fd
+
+
+def _debug_lib(stack: ExitStack, debug: int, root_uid: int) -> int:
+    link = os.stat("lib", dir_fd=debug, follow_symlinks=False)
+    if not stat.S_ISLNK(link.st_mode):
+        return _open_directory(stack, debug, "lib")
+
+    # Fedora's filesystem package ships this single relative alias. Open the fixed
+    # target components by descriptor, so the kernel never follows the link itself.
+    def validate_alias() -> None:
+        current = os.stat("lib", dir_fd=debug, follow_symlinks=False)
+        if not os.path.samestat(link, current) or current.st_ctime_ns != link.st_ctime_ns:
+            raise ValueError("fixture debug lib alias changed")
+
+    try:
+        if link.st_uid != root_uid or os.readlink("lib", dir_fd=debug) != "usr/lib":
+            raise ValueError("unexpected fixture debug lib symlink")
+        stack.callback(validate_alias)
+        usr = _open_directory(stack, debug, "usr")
+        lib = _open_directory(stack, usr, "lib")
+        for fd in (debug, usr, lib):
+            owner = os.fstat(fd)
+            if owner.st_uid != root_uid or owner.st_mode & 0o022:
+                raise ValueError("untrusted fixture debug lib directory")
+        return lib
+    except FileNotFoundError as exc:
+        raise ValueError("incomplete Fedora debug lib alias") from exc
+
+
 def debug_state(root: Path, release: str) -> dict[str, int | str] | None:
     if not _RELEASE.fullmatch(release):
         raise ValueError("invalid fixture upload release")
@@ -32,9 +65,12 @@ def debug_state(root: Path, release: str) -> dict[str, int | str] | None:
         directory = os.open(root, _DIRECTORY)
         stack.callback(os.close, directory)
         try:
-            for part in ("usr", "lib", "debug", "lib", "modules", release):
-                directory = os.open(part, _DIRECTORY, dir_fd=directory)
-                stack.callback(os.close, directory)
+            root_uid = os.fstat(directory).st_uid
+            for part in ("usr", "lib", "debug"):
+                directory = _open_directory(stack, directory, part)
+            directory = _debug_lib(stack, directory, root_uid)
+            for part in ("modules", release):
+                directory = _open_directory(stack, directory, part)
             fd = os.open("vmlinux", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
         except FileNotFoundError:
             return None
