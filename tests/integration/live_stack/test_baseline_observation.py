@@ -5,6 +5,9 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
+import subprocess
+import sys
 from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -307,3 +310,32 @@ def test_partial_observer_configuration_requests_the_proof_and_fails(
     assert driver.BaselineObserver.requested()
     with pytest.raises(ValueError, match="set KDIVE_PROOF_OBSERVER_"):
         driver.BaselineObserver.configured()
+
+
+def test_host_key_symlink_supports_regular_file_and_refuses_fifo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    identity = tmp_path / "identity"
+    identity.touch(mode=0o600)
+    target, link = tmp_path / "host.pub", tmp_path / "current.pub"
+    target.write_text("ssh-ed25519 " + "A" * 68 + " example")
+    link.symlink_to(target)
+    monkeypatch.setenv("KDIVE_PROOF_OBSERVER_IDENTITY", str(identity))
+    monkeypatch.setenv("KDIVE_PROOF_OBSERVER_HOST_PUBKEY", str(link))
+    assert driver.BaselineObserver.configured().host_key == "ssh-ed25519 " + "A" * 68
+    target.unlink()
+    os.mkfifo(target)
+    # A subprocess bounds the regression where opening a FIFO waits for a writer.
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from tests.integration.live_stack.baseline_observation import BaselineObserver; "
+            "BaselineObserver.configured()",
+        ],
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert b"KDIVE_PROOF_OBSERVER_HOST_PUBKEY needs a regular file" in result.stderr

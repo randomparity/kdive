@@ -33,7 +33,8 @@ ADR-0723/0724 remain Proposed; merged implementation provenance does not ratify 
 For this one native local System: the authority route and installed revision match
 the recorded candidate; the active domain is ppc64le KVM with KVM-HV evidence;
 the Run uploads the pinned 433,015,104-byte DWARF input; the guest's local search path
-has that SHA-256, mode 0644 and owner 0:0; actual default-search drgn resolves the
+has that size and SHA-256; provider tests cover mode 0644 and owner 0:0.
+Actual default-search drgn resolves the
 uploaded release and walks live tasks with no debuginfo warning.
 Normal external-boot release restores the baseline kernel and prior file or absence.
 The original carrier teardown/release completes; independent authority inventory,
