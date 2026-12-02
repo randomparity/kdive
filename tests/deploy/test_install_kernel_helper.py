@@ -177,7 +177,7 @@ case "$1" in
     case "$arg" in --args=*) args="${arg#--args=}" ;; --copy-default) copy=1 ;; esac
   done
   if [ "$copy" = 1 ]; then
-    args="$(sed -n 's/^options //p' "$entries/template.conf") $args"
+    args="$(sed -n 's/^options //p' "$entries/template.conf")${args:+ $args}"
   fi
   kernel="${1#--add-kernel=}"
   initrd="${2#--initrd=}"
@@ -187,8 +187,14 @@ case "$1" in
   fi
   if [ "${STUB_CORRUPT:-}" = linux ]; then kernel=/missing; fi
   if [ "${STUB_CORRUPT:-}" = initrd ]; then initrd=/missing; fi
-  printf 'title kdive\\nlinux %s\\ninitrd %s\\noptions %s\\n' \\
-    "$kernel" "$initrd" "$args" >"$entries/new.conf"
+  printf 'title kdive\\nlinux %s\\ninitrd %s\\noptions $kernelopts\\n' \\
+    "$kernel" "$initrd" >"$entries/new.conf"
+  # Fedora's set_bls_value() uses a sed replacement, where an ampersand expands.
+  sed -i "s|^options .*|options $args|" "$entries/new.conf"
+  case "${STUB_CORRUPT:-}" in
+    missing-options) sed -i '/^options /d' "$entries/new.conf" ;;
+    duplicate-options) printf 'options ro\\n' >>"$entries/new.conf" ;;
+  esac
   ;;
 --update-kernel=TITLE=kdive)
   [ -z "${STUB_FAIL_UPDATE:-}" ] || exit 1
@@ -423,6 +429,49 @@ def test_kdump_install_keeps_its_requested_crashkernel(tmp_path: Path) -> None:
     assert "crashkernel=256M" in _options(tmp_path)
     assert "--remove-args" not in _state(tmp_path, "grubby.log")
     assert "enable kdump.service" in _state(tmp_path, "systemctl.log")
+
+
+@pytest.mark.parametrize(
+    ("cmdline", "method", "expected"),
+    [
+        (
+            "console=hvc0 systemd.setenv=LABEL=A&B",
+            "gdbstub",
+            "ro root=UUID=0000 rhgb console=hvc0 systemd.setenv=LABEL=A&B",
+        ),
+        (
+            "console=hvc0 crashkernel=256M systemd.setenv=LABEL=A&B&&C",
+            "kdump",
+            f"{_DEFAULT_ARGS} console=hvc0 crashkernel=256M systemd.setenv=LABEL=A&B&&C",
+        ),
+    ],
+)
+def test_install_preserves_literal_ampersands_in_bls_options(
+    tmp_path: Path, cmdline: str, method: str, expected: str
+) -> None:
+    rc, err = _install(tmp_path, cmdline, method)
+    assert rc == 0, err
+    entry = (tmp_path / "boot/loader/entries/slot.conf").read_text().splitlines()
+    assert [line for line in entry if line.startswith("options ")] == [f"options {expected}"]
+
+
+@pytest.mark.parametrize("corruption", ["missing-options", "duplicate-options"])
+def test_literal_options_require_one_staged_options_field(tmp_path: Path, corruption: str) -> None:
+    rc, err = _install(tmp_path, "crashkernel=256M label=A&B", "kdump", STUB_CORRUPT=corruption)
+    assert rc == 1
+    assert "expected one options field" in err
+    entries = tmp_path / "boot/loader/entries"
+    assert (entries / "slot.conf").read_text() == "title kdive\nlinux /stale\noptions old=kdive\n"
+    assert not list(entries.glob(".kdive-*"))
+    assert not _state(tmp_path, "systemctl.log")
+
+
+@pytest.mark.parametrize("line_break", ["\n", "\r"])
+def test_literal_options_require_a_single_line(tmp_path: Path, line_break: str) -> None:
+    rc, err = _install(tmp_path, f"label=A&B{line_break}options root=other", "gdbstub")
+    assert rc == 1
+    assert "kernel command line must be a single line" in err
+    assert _options(tmp_path) == ["old=kdive"]
 
 
 @requires_curl
