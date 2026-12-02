@@ -1,0 +1,27 @@
+# Implement suspended preparation recovery
+
+The scope and acceptance criteria are frozen on #3806 under q3806-514f8d54. The implementation
+estimate is 180–340 changed lines across the resolver, repository, service, tests and runbook.
+
+1. Extend the existing plan resolver in migration 0208. Join the leased successor to its pending
+   and suspended records, then read the exact predecessor job and verify its plan. Preserve the
+   original activation projection and grants. Exercise invalid peer, purpose, generation,
+   System, Run and plan identities, plus suspended materialize or missing commit with the real authority database role.
+2. Reconfirm the teardown binding after watermark installation. Resume observation with the
+   predecessor request and leave the teardown on the existing proof-based release path. Exercise
+   an interruption before preparation receipt publication and recovery after a service restart.
+3. Verify startup and retries at the supersession and inherited completion boundaries. For
+   same-generation supersession install the missing watermark. Require a bounded refusal for a
+   newer claim that cannot link an installed predecessor watermark.
+4. Pass the exact committed materialization receipt proof through the internal local teardown
+   path. Use the production private receipt reader and owned-path removal against a retained
+   foreign sibling and a same-named parent sentinel. Use the writer's production digest-directory
+   layout for kernel, modules and optional payloads. Refuse a changed materialize authority, attempt, digest or pre-stop intent.
+5. Extend the recovery runbook with the observable refusal and the supported retry route.
+   Verify the database and file journal agree, provider cleanup is limited to the owning System
+   and the allocation releases only after the authority proves absence. Run focused Linux tests,
+   lint, type and the project's exact-commit gate. Coordinate the separately approved native
+   ppc64le proof with the campaign owner.
+
+The granted function signature, transport schemas and persisted journal format are stable.
+No backfill is required. Deploy migration 0208 before starting the candidate authority.

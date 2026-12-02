@@ -1,0 +1,66 @@
+# Teardown takeover of a suspended preparation
+
+## Problem and scope
+
+An external-boot preparation can stop a guest before publishing its receipt. A subsequent
+teardown installs its watermark, then fails to reconstruct the preparation request because its
+own job has no boot plan. The authority journal records the plan identity and operation binding.
+The original boot job retains the plan. Issue #3806 requires the authority to join these facts
+before observing the interrupted operation. ADR-0584 governs takeover and ADR-0620 governs
+System teardown.
+
+## Design
+
+Keep the signature and grants of the authority-only plan resolver introduced in migration 0135.
+Preserve its existing activation branch. For teardown, require the authenticated active worker,
+the latest allocating teardown claim and the teardown job's current attempt and unexpired lease.
+Look up its pending takeover and suspended prepare on the System and authority
+instance. Match the predecessor authority ID, older generation, activation, System, Run, provider
+kind and plan identity. The original job attempt, audited materialization commit, activation materialization ownership
+and plan hash must match that authority. The prior job
+can have finished and its worker can have terminated.
+
+Once the watermark is anchored, the service confirms the teardown binding with the repository
+before reconstructing the predecessor. Retain the existing local-journal to database checks,
+including operation identity, request digest, attempt, phase and ownership digest. Observe the
+predecessor using its own plan and operation identifiers. Keep the successor as the writer of
+inherited completion. A restart resumes from the latest anchored operation phase. The typed
+teardown then inspects its owned objects and commits only its existing proof of terminal absence.
+
+The pending watermark distinguishes the successor writer from an inherited phase's original
+authority. Inventory and request replay compare sequence, digest, operation, phase, System,
+instance and pending writer. Earlier files alone confer no provenance. An exact supersession
+without its install can resume installation under the same claim. A newer claim facing that
+incomplete supersession refuses before provider access. Inherited provider-returned, observed
+and terminal records must be recognized on restart, including when a newer claim resumes.
+
+For local teardown of a private partial preparation, carry the authenticated materialization
+receipt from the file journal across the internal authority-to-provider boundary. Select the
+materialize terminal from the original prepare authority, generation and operation history on
+the exact Run, activation, System, instance and plan. Its observation digest is the canonical
+digest of the entire original receipt, including the attempt, authority, materialization and
+operation. Require the stored receipt and private pre-stop intent to agree on materialization
+identity and check the domain inspection and existing path ownership rules. Verify the same
+ownership before partial directory removal. Remove payload files relative to the verified projection
+digest directory. Preserve a same-named file in the activation parent and withhold release
+while foreign residue prevents exact absence. The successor remains the actor for removal and
+the abort receipt. A matching preparation observation does not authorize capacity release.
+The public request schema and journal format remain stable.
+
+## Failure and threat model
+
+A missing plan, wrong plan owner, digest mismatch or unmatched predecessor must leave the
+watermark in place and capacity fenced. Reject before provider observation if the plan cannot
+be authenticated. A superseded or expired teardown claim confers no plan access. A restarted
+service must distinguish an inherited journal record from the database writer that anchored it.
+Admission and allocation release retain their current authorization and concurrency rules.
+Compare unrelated provider objects and allocations before and after teardown.
+
+## Validation
+
+Exercise the actual authority service, file journal and authority-role database connection.
+Interrupt prepare after a committed materialization and retry teardown, including a previously
+installed watermark. Verify ownership, generation, plan authentication, refusal before observation,
+retained capacity until terminal absence and isolation of a second System. On the retained
+native ppc64le lane, use a verified candidate and supported teardown only after the operator
+approves its bounded deployment. Record the observed outcome on #3806.
