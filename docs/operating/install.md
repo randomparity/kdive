@@ -119,8 +119,8 @@ running the commit hooks. Native libraries and tools come from distribution pack
 or sudo required); pinned user tools go into `uv tool dir --bin`. These include `prek`,
 ShellCheck, actionlint, Helm, gitleaks, and promtool. Docker and Compose are required
 for developer setup, as are the compiler and native headers exercised by the tests.
-Go tools build natively. Fedora POWER uses the signed ShellCheck package when it matches
-the required version. POWER builds ShellCheck with Cabal when the pinned package is unavailable.
+Go tools build natively. If ShellCheck is absent on Fedora POWER, setup installs the signed
+RPM when it matches the required version. Other POWER setups build ShellCheck with Cabal.
 
 KDIVE installs its pinned shfmt 3.13.1 into `build/dev-tools/bin` within each checkout.
 `just lint-shell` and developer preflight prefer that formatter; when it is absent, they accept

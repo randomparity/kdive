@@ -172,7 +172,7 @@ install_developer_dependencies() {
         "https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.${host_arch}.tar.xz" \
         "${shellcheck_digest}" shellcheck-v0.11.0/shellcheck
     elif [[ "${distro}:${host_arch}" == fedora:ppc64le ]] && ! command_exists shellcheck &&
-      shellcheck_rpm="$(dnf repoquery --queryformat '%{version} %{name}-%{version}-%{release}.%{arch}' ShellCheck |
+      shellcheck_rpm="$(dnf repoquery --queryformat '%{version} %{name}-%{version}-%{release}.%{arch}\n' ShellCheck |
         awk '$1 == "0.11.0" && $2 ~ /^ShellCheck-.*[.]ppc64le$/ && !selected {print $2; selected = 1}')" &&
       [[ -n "${shellcheck_rpm}" ]]; then
       dev_install_packages "${shellcheck_rpm}"

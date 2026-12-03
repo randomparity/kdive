@@ -42,7 +42,15 @@ printf 'uv %s\\n' "$*" >> "$TEST_LOG"
 """,
     )
     _stub(bindir / "shellcheck", 'echo "version: 0.10.0"\n')
-    _stub(bindir / "dnf", 'printf "%s\\n" "$TEST_SHELLCHECK_RPM"\n')
+    _stub(
+        bindir / "dnf",
+        r"""if [[ "$3" == *'\n' ]]; then
+  printf '%s\n' "$TEST_SHELLCHECK_RPM"
+else
+  printf '%s' "${TEST_SHELLCHECK_RPM//$'\n'/}"
+fi
+""",
+    )
     _stub(
         bindir / "docker",
         """
@@ -192,7 +200,10 @@ def test_power_builds_shellcheck_natively(tmp_path: Path) -> None:
 def test_fedora_power_uses_only_the_pinned_shellcheck_rpm(
     tmp_path: Path, package_version: str
 ) -> None:
-    metadata = f"{package_version} ShellCheck-{package_version}-4.fc44.ppc64le"
+    metadata = (
+        f"0.12.0 ShellCheck-0.12.0-1.fc44.ppc64le\n"
+        f"{package_version} ShellCheck-{package_version}-4.fc44.ppc64le"
+    )
     result, log = _run(
         tmp_path,
         arch="ppc64le",
