@@ -93,21 +93,26 @@ _NO_EFFECTIVE_CONFIG_REMEDIATION = (
 
 MISSING_DEBUGINFO_REASON = "missing_debuginfo"
 # No released drgn reads kernel BTF (#3121): in-guest drgn-live resolves symbols from the Run's
-# uploaded DWARF vmlinux, staged under /usr/lib/debug. The kernel .config therefore plays no part.
+# uploaded DWARF vmlinux. Its guest path depends on the provider's install route.
+_DEBUGINFO_STAGING = (
+    "Local-libvirt (both installer and external-boot authority) and standard remote-libvirt "
+    "stage it at /usr/lib/debug/lib/modules/<release>/vmlinux. The remote-libvirt external-boot "
+    "authority stages it at /lib/modules/<release>/vmlinux."
+)
 _DEBUGINFO_REMEDIATION = (
     "upload the kernel's matching vmlinux (built with CONFIG_DEBUG_INFO_DWARF5, "
     "CONFIG_DEBUG_INFO_DWARF4 or CONFIG_DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT) with the build; "
-    "drgn-live reads it from /usr/lib/debug/lib/modules/<release>/vmlinux in the guest and "
-    f"does not read kernel BTF (see {_EXTERNAL_BUILD_CONTRACT_URI})"
+    "drgn-live does not read kernel BTF. "
+    f"{_DEBUGINFO_STAGING} See {_EXTERNAL_BUILD_CONTRACT_URI}"
 )
 
 # The static check above proves no vmlinux was uploaded, not that the guest could load the one that
 # was: the runtime probe emits this distinct reason when guest drgn still resolves no symbol.
 DEBUGINFO_UNLOADABLE_REASON = "debuginfo_unloadable"
 _DEBUGINFO_UNLOADABLE_REMEDIATION = (
-    "the in-guest drgn could not resolve kernel symbols: no matching DWARF vmlinux is "
-    "readable at /usr/lib/debug/lib/modules/<release>/vmlinux; upload the matching vmlinux "
-    f"and use an install path that stages it (see {_EXTERNAL_BUILD_CONTRACT_URI})"
+    "the in-guest drgn could not resolve kernel symbols. Upload the matching DWARF vmlinux "
+    "and verify it is readable in the guest. "
+    f"{_DEBUGINFO_STAGING} See {_EXTERNAL_BUILD_CONTRACT_URI}"
 )
 
 
