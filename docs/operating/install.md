@@ -205,7 +205,7 @@ sudo apt install build-essential pkg-config libvirt-dev python3-dev \
 **Fedora:**
 
 ```bash
-sudo dnf install gcc make pkgconf-pkg-config libvirt-devel python3-devel \
+sudo dnf install gcc gcc-c++ make pkgconf-pkg-config libvirt-devel python3-devel \
   elfutils-libelf-devel ShellCheck shfmt git curl
 ```
 

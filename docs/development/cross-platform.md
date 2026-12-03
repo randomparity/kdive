@@ -24,11 +24,14 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 . "$HOME/.cargo/env"
 ```
 
-For `grpcio` source builds, use the system OpenSSL and zlib rather than its bundled libraries.
-On Debian/Ubuntu, install their headers and export the flags before syncing the environment:
+The locked `grpcio` source build on POWER needs a C++ compiler and the system OpenSSL
+and zlib headers. Fedora POWER `just setup` installs `gcc-c++` when `c++` is absent.
+`just setup` and `just sync` select the system libraries on POWER. On Debian/Ubuntu,
+install the compiler and headers before a manual sync, and set both flags when invoking
+`uv sync` directly:
 
 ```bash
-sudo apt install libssl-dev zlib1g-dev
+sudo apt install g++ libssl-dev zlib1g-dev
 export GRPC_PYTHON_BUILD_SYSTEM_OPENSSL=1
 export GRPC_PYTHON_BUILD_SYSTEM_ZLIB=1
 ```
