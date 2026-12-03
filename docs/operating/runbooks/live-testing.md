@@ -2724,6 +2724,15 @@ for drgn. It no longer requires `CONFIG_DEBUG_INFO_BTF`: no released drgn reads 
 see
 [live and host-side debug information](../external-build-upload.md#choosing-your-kernel-config).
 
+The live-script spine collects one case per invocation. Ordinary guests run the `[http]`
+case. To verify the staged file and its restoration, run on the worker host with the
+[private observation fixture](../../../tests/integration/live_stack/fixture/README.md).
+Set both `KDIVE_PROOF_OBSERVER_IDENTITY` and `KDIVE_PROOF_OBSERVER_HOST_PUBKEY` to its
+protected local key paths. Specifying either selects the `[restoration]` case, which
+requires both. For a qualification run, select
+`tests/integration/test_live_stack.py::test_spine_live_script_over_the_wire[restoration]`
+explicitly so missing fixture configuration cannot select the ordinary case.
+
 The pinned debug fragment, `fixtures/kernel/debug.config`, sets the virtio, ext4, btrfs,
 fault-injection (`FAILSLAB`, `FAIL_PAGE_ALLOC`) and debug-info symbols with `VIRTIO_NET=y`, and
 `ppc64le_defconfig` supplies the kdump ones, so a
