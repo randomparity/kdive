@@ -1,5 +1,5 @@
 [build-system]
-requires = ["uv_build==0.13.7"]
+requires = ["uv_build==0.13.10"]
 build-backend = "uv_build"
 
 [project]
@@ -12,7 +12,7 @@ readme = "README.md"
 requires-python = "==3.14.*"
 dependencies = [
   "fastmcp-slim[server,client]==3.4.4",
-  "psycopg[binary]==3.3.8",
+  "psycopg[binary]==3.3.9",
   "psycopg-pool==3.3.3",
   "boto3==1.43.21",
   "botocore==1.43.126",
@@ -26,9 +26,9 @@ dependencies = [
   "opentelemetry-sdk==1.45.2",
   "opentelemetry-exporter-otlp-proto-grpc==1.45.2",
   "opentelemetry-instrumentation-logging==0.66b2",
-  "pydantic==2.14.3",
+  "pydantic==2.14.4",
   "pygdbmi==0.11.0.0",
-  "pyyaml==6.0.3",
+  "pyyaml==6.0.4",
   "starlette==1.10.0",
   "uvicorn==0.54.0",
 ]
@@ -41,12 +41,12 @@ Changelog = "https://github.com/randomparity/kdive/blob/main/CHANGELOG.md"
 
 [dependency-groups]
 dev = [
-  "ruff==0.17.4",
-  "ty==0.0.99",
+  "ruff==0.17.6",
+  "ty==0.0.111",
   "pytest==9.2.0",
   "pytest-xdist==3.8.0",
   "testcontainers==4.15.0",
-  "hypothesis==6.170.15",
+  "hypothesis==6.170.17",
   "jinja2==3.1.6",
   "jsonschema==4.26.0",
   "openpyxl==3.1.5",
