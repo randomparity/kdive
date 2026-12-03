@@ -35,10 +35,10 @@ export GRPC_PYTHON_BUILD_SYSTEM_ZLIB=1
 
 `just setup` installs the developer libraries and tools, including Go and the pinned
 workflow linter, building natively on POWER. If ShellCheck is absent on Fedora POWER, setup
-uses its signed package when the repository offers the required version. Other POWER setups build ShellCheck with
-Cabal because upstream does not publish a POWER binary. These source builds make a first
-setup slower. Later runs reuse installed tools and compiler caches. Manual package commands above are
-useful for bootstrap or operator environments; developer setup installs those headers too.
+uses the matching RPM from the configured repositories under the host's DNF signature policy.
+Other POWER setups build ShellCheck with Cabal because upstream does not publish a POWER
+binary. Source builds make first setup slower. Later runs reuse installed tools and compiler
+caches. The manual package commands above also apply to bootstrap and operator environments.
 
 For the optional `live` dependency group, install the native `drgn` build dependencies before
 `uv sync --locked --group live`. On Debian/Ubuntu:
