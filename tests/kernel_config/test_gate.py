@@ -105,6 +105,22 @@ def test_unloadable_warning_is_distinct_reason_naming_vmlinux():
     assert "vmlinux" in cast(str, warning["remediation"])
 
 
+@pytest.mark.parametrize("runtime", [False, True], ids=["missing-upload", "unloadable-in-guest"])
+def test_live_drgn_warnings_name_both_staging_routes(runtime: bool):
+    warning = (
+        debuginfo_unloadable_warning()
+        if runtime
+        else _call(config=all_builtin(set()), has_uploaded_vmlinux=False)
+    )
+    assert warning is not None
+    remediation = cast(str, warning["remediation"])
+    local, remote_authority = remediation.split("The remote-libvirt external-boot authority")
+    assert "Local-libvirt (both installer and external-boot authority)" in local
+    assert "standard remote-libvirt" in local
+    assert local.endswith("stage it at /usr/lib/debug/lib/modules/<release>/vmlinux. ")
+    assert remote_authority.startswith(" stages it at /lib/modules/<release>/vmlinux.")
+
+
 def _rootfs_call(
     config: KernelConfig | None,
     *,
