@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -22,6 +23,9 @@ def _run(
     *,
     failure: str = "",
     arch: str = "x86_64",
+    distro: str = "debian",
+    shellcheck_rpm: str = "",
+    missing_tool: str = "",
     uv_bin: str = "",
     path_entry: str = "",
     library: Path = _LIBRARY,
@@ -39,6 +43,16 @@ printf 'uv %s\\n' "$*" >> "$TEST_LOG"
 """,
     )
     _stub(bindir / "shellcheck", 'echo "version: 0.10.0"\n')
+    _stub(bindir / "c++", "exit 0\n")
+    _stub(
+        bindir / "dnf",
+        r"""if [[ "$3" == *'\n' ]]; then
+  printf '%s\n' "$TEST_SHELLCHECK_RPM"
+else
+  printf '%s' "${TEST_SHELLCHECK_RPM//$'\n'/}"
+fi
+""",
+    )
     _stub(
         bindir / "docker",
         """
@@ -60,17 +74,23 @@ if [[ "$1" == compose ]]; then echo 'Docker Compose version v2'; exit; fi
     script.write_text(f"""#!/bin/bash
 set -euo pipefail
 source '{library}'
-distro=debian
+distro="$TEST_DISTRO"
 distro_exact=ubuntu
 host_arch="$TEST_ARCH"
 required_packages=(libvirt-dev)
 recommended_packages=(make)
-command_exists() {{ [[ "$1" != promtool ]] && command -v "$1" >/dev/null 2>&1; }}
+command_exists() {{
+  [[ "$1" != promtool && "$1" != "$TEST_MISSING_TOOL" ]] &&
+    command -v "$1" >/dev/null 2>&1
+}}
 package_for() {{ printf '%s' "$1"; }}
 arch_needs_rust() {{ [[ "$1" == ppc64le ]]; }}
 probe_all() {{ :; }}
 dev_install_packages() {{
   printf 'packages %s\\n' "$*" >> "$TEST_LOG"
+  if [[ "$*" == ShellCheck-0.11.0-4.fc44.ppc64le ]]; then
+    printf '#!/bin/sh\\necho version: 0.11.0\\n' > "$TEST_BIN/shellcheck"
+  fi
   [[ "$TEST_FAILURE" != packages ]]
 }}
 dev_install_archive() {{
@@ -101,6 +121,9 @@ echo complete
             "TEST_LOG": str(log),
             "TEST_FAILURE": failure,
             "TEST_ARCH": arch,
+            "TEST_DISTRO": distro,
+            "TEST_SHELLCHECK_RPM": shellcheck_rpm,
+            "TEST_MISSING_TOOL": missing_tool,
         },
         text=True,
         capture_output=True,
@@ -173,6 +196,58 @@ def test_power_builds_shellcheck_natively(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert "cabal install ShellCheck-0.11.0" in log
     assert "archive shellcheck" not in log
+
+
+@pytest.mark.parametrize("package_version", ["0.11.0", "0.11.01", ""])
+def test_fedora_power_uses_only_the_pinned_shellcheck_rpm(
+    tmp_path: Path, package_version: str
+) -> None:
+    metadata = (
+        f"0.12.0 ShellCheck-0.12.0-1.fc44.ppc64le\n"
+        f"{package_version} ShellCheck-{package_version}-4.fc44.ppc64le"
+    )
+    result, log = _run(
+        tmp_path,
+        arch="ppc64le",
+        distro="fedora",
+        shellcheck_rpm=metadata if package_version else "",
+        missing_tool="shellcheck",
+    )
+    assert result.returncode == 0, result.stderr
+    assert ("packages ShellCheck-0.11.0-4.fc44.ppc64le" in log) == (package_version == "0.11.0")
+    assert ("cabal install ShellCheck-0.11.0" in log) == (package_version != "0.11.0")
+
+
+@pytest.mark.parametrize("missing_tool", ["c++", ""])
+def test_fedora_power_installs_cxx_when_needed(tmp_path: Path, missing_tool: str) -> None:
+    result, log = _run(tmp_path, arch="ppc64le", distro="fedora", missing_tool=missing_tool)
+    assert result.returncode == 0, result.stderr
+    assert ("gcc-c++" in log) == (missing_tool == "c++")
+
+
+@pytest.mark.parametrize("arch, flags", [("ppc64le", "1 1"), ("x86_64", "unset unset")])
+def test_sync_uses_system_crypto_for_power(tmp_path: Path, arch: str, flags: str) -> None:
+    just = shutil.which("just")
+    if just is None:
+        pytest.skip("just is required to exercise the sync recipe")
+    _stub(tmp_path / "uname", f"echo {arch}\n")
+    _stub(
+        tmp_path / "uv",
+        'printf "%s %s %s\\n" "$*" "${GRPC_PYTHON_BUILD_SYSTEM_OPENSSL-unset}" '
+        '"${GRPC_PYTHON_BUILD_SYSTEM_ZLIB-unset}"\n',
+    )
+    env = dict(os.environ, PATH=f"{tmp_path}:{os.environ['PATH']}")
+    for name in ("GRPC_PYTHON_BUILD_SYSTEM_OPENSSL", "GRPC_PYTHON_BUILD_SYSTEM_ZLIB"):
+        env.pop(name, None)
+    result = subprocess.run(
+        [just, "--justfile", str(_ROOT / "justfile"), "sync"],
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == f"sync --locked {flags}"
 
 
 def test_archive_checksum_failure_cannot_install_a_binary(tmp_path: Path) -> None:
