@@ -18,7 +18,7 @@
 # them natively on the amd64 CI runner instead of running Maven's JVM under qemu-user
 # emulation — which segfaults for ppc64le (ADR-0355). The runtime stage below is the only
 # arch-specific layer, and it merely COPYs jars, so no target-arch code executes at build.
-FROM --platform=$BUILDPLATFORM maven:3-eclipse-temurin-26@sha256:d5617b9a6307e1b51dc7c55edf09bacb66f1c91fb861949c34a3a0d4e16bd241 AS builder
+FROM --platform=$BUILDPLATFORM maven:3-eclipse-temurin-27@sha256:6cf6dbf7adbc1b36134edad7a1f0f0b3c1b2426f0ad9d1816e8aced6cee814c8 AS builder
 
 # The one version pin that drives the image; keep in lockstep with pom.xml.
 ARG MOCK_OAUTH2_SERVER_VERSION=3.0.3
