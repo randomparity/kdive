@@ -30,4 +30,5 @@ def _config(tmp_path: Path) -> AuthorityHostConfig:
         worker_client_ca=_file(tmp_path / "worker-client-ca", mode=0o400),
         health_client_certificate=_file(tmp_path / "health-client-certificate", mode=0o400),
         health_client_key=_file(tmp_path / "health-client-key", mode=0o400),
+        state_dir=tmp_path / "state",
     )

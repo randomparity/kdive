@@ -484,6 +484,7 @@ def _config(tmp_path: Path, material: dict[str, Path], instance: str = "authorit
         worker_client_ca=material["worker_client_ca"],
         health_client_certificate=material["health_client_certificate"],
         health_client_key=material["health_client_key"],
+        state_dir=tmp_path / "state",
     )
 
 
@@ -1647,3 +1648,10 @@ def test_stranded_observation_refuses_a_peer_supplied_fact_at_encode() -> None:
             },
             "credential",
         )
+
+
+def test_config_helper_keeps_the_system_manifest_below_tmp_path(tmp_path: Path) -> None:
+    # The default state directory is the installed authority's; a provisioned host denies it.
+    config = _config(tmp_path, _tls_material(tmp_path, "authority-a"))
+
+    assert config.authority_system_manifest.is_relative_to(tmp_path)
