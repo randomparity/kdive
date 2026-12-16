@@ -273,6 +273,7 @@ def _host_config(secure: Path, instance: str, database_dsn: str) -> AuthorityHos
         worker_client_ca=material["server_ca"],
         health_client_certificate=material["client_certificate"],
         health_client_key=material["client_key"],
+        state_dir=secure / "state",
     )
 
 
@@ -808,3 +809,10 @@ async def test_periodic_check_racing_an_anchor_waits_for_the_head_advance(
             # A failure before the check must not leave the paused anchor holding close() open.
             check_failed.set()
             await service.close()
+
+
+def test_host_config_keeps_the_system_manifest_below_its_directory(tmp_path: Path) -> None:
+    # The default state directory is the installed authority's; a provisioned host denies it.
+    config = _host_config(tmp_path, "authority-a", "postgresql:///kdive")
+
+    assert config.authority_system_manifest.is_relative_to(tmp_path)
