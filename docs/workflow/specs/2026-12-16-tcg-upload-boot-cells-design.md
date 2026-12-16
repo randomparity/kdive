@@ -28,13 +28,19 @@ supporting artifacts (`live_stack/power_snapshots.py`); this carrier does the sa
      builder refuses a foreign build, so the guest kernel is built on a native host of the guest
      architecture and copied to the same absolute path on the test host. The `-<arch>` suffix
      keeps it apart from the native `root/<name>` tree the deep lifecycle uses on the same host.
-   - `scenario(run, base_url, issuer, db_url, *, tmp)`: a missing `KDIVE_FIXTURE_ROOT` or a
-     fixture that `verify` rejects stops the cell `blocked`. Otherwise it runs
-     `on_catalog_system` with `provision_tcg` and `tcg_body`.
+   - `scenario(run, base_url, issuer, db_url, *, tmp)` stops the cell `blocked`
+     (`missing-prerequisite`) when one of these host prerequisites is missing:
+     `KDIVE_FIXTURE_ROOT` is unset; `verify` rejects the fixture; `KDIVE_PPC64LE_BUNDLE` is set
+     for a ppc64le guest (that path uploads a different boot member and no module stage); the
+     guest's qemu system emulator is not on `PATH` (`conftest.require_guest_arch`); or the host
+     `strip --strip-debug` cannot read the fixture's `drivers/block/loop.ko`. The upload strips
+     every module with the host `strip` (`spine.combined_kernel_tar`, `INSTALL_MOD_STRIP=1`), so
+     a single-target binutils fails there. Otherwise it runs `on_catalog_system` with
+     `provision_tcg` and `tcg_body`.
    - `provision_tcg` provisions and waits for `ready` within `TCG_PHASE_DEADLINE_S` (3600 s).
    - `tcg_body` runs `deep_body` on a scratch `CellRun` that shares the writer and the observed
-     context. It passes `drain_deadline_s=TCG_PHASE_DEADLINE_S` and an `installed_kernel` that
-     reads the domain's `<os><kernel>`. It then proves:
+     context. It passes `drain_deadline_s=TCG_PHASE_DEADLINE_S` and
+     `installed_kernel=resource_limits.domain_kernel`, which reads the domain's `<os><kernel>`. It then proves:
      - `effect`: the digests of the deep `upload` and `install` artifacts and the installed
        kernel digest;
      - `terminal`: the domain type read again after the boot, the contract accelerator
@@ -68,11 +74,14 @@ No ownership transition is needed: the deep-lifecycle helpers stay in their modu
 3. Accepted failure classes:
    - On a host that is neither x86_64 nor ppc64le the node collects no parameter. No cell names
      such a host.
-   - The run uses the host toolchain on the foreign tree: `make modules_install`, and `strip`
-     for a ppc64le boot member. A host whose tools reject the foreign tree fails the cell; the
-     runbook names the prerequisite.
-   - The 3600 s phase window can be too short on a slow host. The cell then fails with the phase
-     name; it is not converted to a skip.
+   - The run uses the host `make` and `strip` on the foreign tree: module stripping in both
+     directions, and the boot-member strip for a ppc64le guest (upload and `bindings`). The
+     `scenario` check covers module stripping only; another tool failure fails the cell, and
+     `bindings` exits with the tool's error.
+   - `TCG_PHASE_DEADLINE_S` bounds provision and the install and boot drains only. The SSH
+     authorization (900 s), reboot SSH readiness (300 s) and the server's own TCG boot window
+     keep their values. A slow host that exceeds one of them fails the cell with the phase name;
+     it is not converted to a skip.
 4. Covered elsewhere: release enforcement (#2819); product defects the runs find (one issue
    each); remote faultinject and stranded-activation cells (#3846).
 
@@ -92,9 +101,10 @@ No ownership transition is needed: the deep-lifecycle helpers stay in their modu
 | `cells(host_arch)` | focused-test | `tests/integration/live_stack/test_tcg_upload_boot.py` |
 | `guest_image`, `foreign_fixture` path | focused-test | same file |
 | `bindings` context | focused-test | same file |
-| `scenario` blocked paths | focused-test | same file |
-| `tcg_body` proofs and the non-TCG refusal | focused-test | same file, with `deep_body` and `domain_xml` faked |
-| `drain_deadline_s` pass-through | focused-test | `tests/integration/live_stack/test_deep_lifecycle.py` |
+| `scenario` blocked paths (five prerequisites) | focused-test | same file |
+| `tcg_body` proofs, keywords and the non-TCG refusal | focused-test | same file, with `deep_body` and `domain_xml` faked |
+| `_install_and_boot` drain pass-through | focused-test | `tests/integration/live_stack/test_deep_lifecycle.py` |
+| `deep_body` forwards `drain_deadline_s` | task-test-not-applicable | one keyword forwarded in a body that needs a live stack; `ty` checks the call signature |
 | mapping | focused-test | `tests/scripts/test_coverage_contract.py`; `just coverage-check` |
 | live behavior | task-test-not-applicable | needs a deployed stack on each native host; run by hand and reported |
 | runbook text | task-test-not-applicable | prose; `just docs-check` covers links only |

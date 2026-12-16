@@ -71,23 +71,27 @@ module exists is `ModuleNotFoundError`):
   exactly one cell with `accelerator == "tcg"`, `guest_os == "fedora:44"`,
   `guest_arch == "x86_64"`, the staged file's digest and the fake kernel fields; with
   `root=None` the kernel fields are `None`.
-- `scenario`: `KDIVE_FIXTURE_ROOT` unset → `ScenarioStop` `blocked`; set to an empty
-  directory → `ScenarioStop` `blocked` naming `longterm-x86_64`.
+- `scenario` blocked paths, each `ScenarioStop` with `Outcome.BLOCKED`: `KDIVE_FIXTURE_ROOT`
+  unset; an empty root (message names `longterm-x86_64`); `KDIVE_PPC64LE_BUNDLE` set for a
+  ppc64le guest; `require_guest_arch` skipping (monkeypatched); the strip probe failing
+  (`tcg_upload_boot.subprocess.run` monkeypatched to return exit 1).
 - `tcg_body`: with `deep_body` faked to prove the five deep assertions and set
   `kernel_sha256` and `kernel_build_id`, and `domain_xml` faked to return
   `<domain type='qemu'/>`, `run.assertions` keys are `{"effect", "terminal"}`, the five deep
-  artifacts are in `run.artifacts`, and `run.observed["accelerator"] == "tcg"`; with
+  artifacts are in `run.artifacts`, `run.observed["accelerator"] == "tcg"`, and the fake saw
+  `drain_deadline_s == TCG_PHASE_DEADLINE_S` and `installed_kernel is domain_kernel`; with
   `<domain type='kvm'/>` it raises `AssertionError` matching `not TCG`.
 
 Interfaces: consumes `deep_body`, `bound_kernel`, `file_sha256`, `FIXTURE_ROOT_ENV`,
-`REPRESENTATIVES` (`deep_lifecycle`); `CellRun`, `ScenarioStop`, `accelerator`, `domain_xml`,
+`REPRESENTATIVES` (`deep_lifecycle`); `domain_kernel` (`resource_limits`);
+`require_guest_arch` (`live_stack.conftest`); `CellRun`, `ScenarioStop`, `accelerator`, `domain_xml`,
 `on_catalog_system` (`scenario`); `await_system_state`, `ok`, `scalar` (`spine`);
 `staged_image` (`image_smoke`); `verify` (`scripts.kernel_fixtures`); `data_str`
 (`tests.mcp.json_data`). Produces `OPERATION`, `BASELINE`, `TCG_PHASE_DEADLINE_S`,
 `cells(host_arch: str) -> list[Cell]`, `guest_image(cell: Cell) -> str`,
 `foreign_fixture(root: Path, name: str, arch: str) -> tuple[Path, dict[str, Any]]`,
 `provision_tcg(op, allocation_id, profile) -> str`,
-`domain_kernel(system_id, endpoint, key, release) -> tuple[str, str]`,
+`host_prerequisites(arch: str, tree: Path) -> None` (raises `ScenarioStop` blocked),
 `tcg_body(run, op, system_id, owned, *, entry, tree, manifest, tmp) -> None`,
 `scenario(run, base_url, issuer, db_url, *, tmp) -> None`,
 `bindings(candidate, *, root, host_os, host_arch, matrix, staged=staged_image,
@@ -128,6 +132,9 @@ Steps:
                                  for k in ("reconnect", "boot-identity", "modules")}})
    ```
 
+   `host_prerequisites` checks the bundle variable, `require_guest_arch(arch)` (a
+   `pytest.skip.Exception` becomes `blocked`) and
+   `subprocess.run(["strip", "--strip-debug", "-o", os.devnull, str(tree / "drivers/block/loop.ko")])`.
    `main` mirrors `deep_lifecycle.main` (`bindings --candidate --out`, host identity from
    `/etc/os-release` and `platform.machine()`, prints the cell count and how many have a
    verified fixture).
@@ -171,7 +178,9 @@ Steps:
    of the guest architecture into `$KDIVE_FIXTURE_ROOT/longterm-<guest>` and copied with its
    source tree to the same absolute paths, the guest image build, bindings, run, assemble and
    qualify commands, the host prerequisites (foreign emulator, libvirt advertising the guest
-   under TCG, host `make`/`strip` accepting the foreign tree) and the outcomes.
+   under TCG, a multi-target `strip` such as Debian/Ubuntu `binutils-multiarch`, with the
+   pre-run check `strip --strip-debug -o /dev/null "$tree/drivers/block/loop.ko"`), the server
+   TCG boot multiplier as the lever for a slow boot job, and the outcomes.
 5. Run `just lint`, `just type`, `just test-changed`, `just coverage-check`; expect green.
    Commit `test: map the TCG upload-and-boot cells`.
 
