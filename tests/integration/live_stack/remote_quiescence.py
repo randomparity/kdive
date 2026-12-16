@@ -45,15 +45,15 @@ from tests.integration.live_stack.evidence import key_values
 from tests.integration.live_stack.image_smoke import os_matches
 from tests.integration.live_stack.remote_lifecycle import (
     HOST_SSH_ENV,
-    REMOTE_REPRESENTATIVES,
     destination,
     observer,
     on_remote_system,
     remote_host,
+    remote_representative,
     staged_base_volume,
     volume_sha256,
 )
-from tests.integration.live_stack.scenario import CellRun
+from tests.integration.live_stack.scenario import CellRun, ScenarioStop, accelerator
 
 # This fixed helper neither interprets commands nor writes host files. EOF and a
 # total deadline release the peer even if the owning test disappears.
@@ -342,7 +342,9 @@ def verify_domain(configuration: RemoteCaptureConfiguration, domain: str, destin
     return hashlib.sha256(configuration.to_canonical_json() + observed_uuid.encode()).hexdigest()
 
 
-def guest_identity(configuration: RemoteCaptureConfiguration, domain: str) -> dict[str, str]:
+def guest_identity(
+    configuration: RemoteCaptureConfiguration, domain: str, arch: str
+) -> dict[str, str]:
     """Read only native guest identity over the already selected Resource's agent."""
     executor = GuestAgentExec(
         agent_command=qemu_agent_command,
@@ -351,11 +353,11 @@ def guest_identity(configuration: RemoteCaptureConfiguration, domain: str) -> di
     with tls(configuration) as connection:
         handle = connection.lookupByName(domain)
         release = executor.run(handle, ["/usr/bin/cat", "/etc/os-release"])
-        arch = executor.run(handle, ["/usr/bin/uname", "-m"])
-    assert release.exit_status == arch.exit_status == 0, "guest identity command failed"
+        machine = executor.run(handle, ["/usr/bin/uname", "-m"])
+    assert release.exit_status == machine.exit_status == 0, "guest identity command failed"
     fields = key_values(release.stdout.decode())
-    fields["machine"] = arch.stdout.decode().strip()
-    image = REMOTE_REPRESENTATIVES["enterprise"]
+    fields["machine"] = machine.stdout.decode().strip()
+    image = remote_representative("enterprise", arch)
     assert os_matches(image, fields), "guest identity differs from bound catalog image"
     return {"guest_os": f"{image.distro}:{image.version}", "guest_arch": image.arch}
 
@@ -372,11 +374,7 @@ def require_remote_lane() -> None:
 
 
 def cells() -> list[Cell]:
-    return [
-        cell
-        for cell in build_contract().cells
-        if cell.operation == "remote-quiescence" and cell.owner == 2816
-    ]
+    return [cell for cell in build_contract().cells if cell.operation == "remote-quiescence"]
 
 
 async def scenario(run: CellRun, base_url: str, issuer: OidcIssuer, db_url: str) -> None:
@@ -387,7 +385,9 @@ async def scenario(run: CellRun, base_url: str, issuer: OidcIssuer, db_url: str)
         configuration = await configuration_for(db_url, system_id)
         domain = domain_name_for(UUID(system_id))
         binding = await asyncio.to_thread(verify_domain, configuration, domain, host.dest)
-        run.observed |= await asyncio.to_thread(guest_identity, configuration, domain)
+        run.observed |= await asyncio.to_thread(
+            guest_identity, configuration, domain, str(run.cell.guest_arch)
+        )
         result = await asyncio.to_thread(ordered, configuration, domain, host.dest)
         result["resource_binding_sha256"] = binding
         for assertion in ("accepted-mutation", "client-terminated", "fresh-monitor-ordering"):
@@ -401,7 +401,7 @@ async def scenario(run: CellRun, base_url: str, issuer: OidcIssuer, db_url: str)
 def bindings(candidate: str) -> InputBindings:
     """Bind the staged image before running, independently of submitted evidence."""
     host = remote_host()
-    image = REMOTE_REPRESENTATIVES["enterprise"]
+    image = remote_representative("enterprise", host.host_arch)
     digest = volume_sha256(host.dest, host.pool, staged_base_volume(image))
     return InputBindings(
         version=1,
@@ -414,11 +414,12 @@ def bindings(candidate: str) -> InputBindings:
                     "host_arch": host.host_arch,
                     "guest_os": f"{image.distro}:{image.version}",
                     "guest_arch": image.arch,
-                    "accelerator": "kvm",
+                    "accelerator": accelerator("kvm", host.host_arch),
                     "image_sha256": digest,
                 }
             )
             for cell in cells()
+            if cell.guest_arch == host.host_arch
         },
     )
 
@@ -428,7 +429,12 @@ def main() -> int:
     parser.add_argument("--candidate", required=True)
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
-    args.out.write_text(bindings(args.candidate).model_dump_json(indent=1) + "\n", encoding="utf-8")
+    try:
+        inputs = bindings(args.candidate)
+    except ScenarioStop as stop:
+        print(f"cannot bind the remote cells: {stop}")
+        return 2
+    args.out.write_text(inputs.model_dump_json(indent=1) + "\n", encoding="utf-8")
     return 0
 
 
