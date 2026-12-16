@@ -10,8 +10,10 @@ native architectures and skip the cell that the provider host cannot run.
 
 Tech stack: Python 3.14, pytest, `uv`, `just`.
 
-Expected implementation size: 220–320 changed lines (M) — five tasks over six helper modules,
-three live nodes, five unit-test files, the mapping and two runbook sections.
+Expected implementation size: 600–700 changed lines (M) — five tasks over six helper modules,
+three live nodes, six unit-test files, the mapping and two runbook sections, counted as added plus
+deleted lines. (Corrected after the build: the first estimate, 220–320, counted only the helper
+and node changes and left out the unit tests, which are about half of the diff.)
 
 ## Global Constraints
 
