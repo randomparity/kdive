@@ -55,6 +55,7 @@ Steps:
    ```python
    _DOMAIN_TYPES = {"kvm": "kvm", "qemu": "tcg", "tcg": "tcg"}
 
+
    def accelerator(kind: str, arch: object) -> str:
        """The contract accelerator of libvirt domain type or admission accel ``kind`` on ``arch``.
 
@@ -95,6 +96,7 @@ Steps:
            raise ScenarioStop(Outcome.BLOCKED, f"no {arch} remote {family} representative image")
        return image
 
+
    def skip_foreign_provider(cell: Cell) -> None:
        """Skip remote ``cell`` when the provider host is another architecture (no record).
 
@@ -103,7 +105,7 @@ Steps:
        try:
            dest = destination()
            arch = host_probe(dest)["host_arch"] if dest is not None else None
-       except (AssertionError, OSError, subprocess.SubprocessError, ValueError):
+       except AssertionError, OSError, subprocess.SubprocessError, ValueError:
            return
        if arch and arch != cell.guest_arch:
            pytest.skip(f"the provider host is {arch}; {cell.id} needs {cell.guest_arch}")
@@ -145,13 +147,15 @@ Steps:
    RESOURCE_FAILURES = ("minimum-cpu-ram", "insufficient-disk", "slow-boot")
    IMAGES = {"x86_64": "rocky-kdive-ready-10", "ppc64le": "rocky-kdive-ready-10-ppc64le"}
 
+
    def cells(provider: str, failures: Sequence[str], arch: str | None) -> list[Cell]:
        """``failures``' ``failure-resource`` cells of ``provider`` for guest ``arch``.
 
        ``None`` selects every native architecture (a remote node, whose host is the provider's).
        """
        return [
-           c for c in build_contract().cells
+           c
+           for c in build_contract().cells
            if c.operation == "failure-resource"
            and failure(c) in failures
            and c.provider == provider
