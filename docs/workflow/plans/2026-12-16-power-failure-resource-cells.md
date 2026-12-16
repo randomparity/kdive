@@ -80,7 +80,7 @@ Verification:
   `Outcome.BLOCKED`. Red: import error.
 - `skip_foreign_provider` — Mode: focused-test. Monkeypatch `destination` and `host_probe`:
   matching arch returns `None`; foreign arch raises `pytest.skip.Exception`; `destination()` →
-  `None`, `ValueError`, or a probe `OSError` returns `None` (no skip).
+  `None`, `ValueError`, a probe `OSError`, or an empty `host_arch` returns `None` (no skip).
   Green: `uv run python -m pytest tests/integration/live_stack/test_remote_lifecycle.py -q`.
 
 Steps:
@@ -105,7 +105,7 @@ Steps:
            arch = host_probe(dest)["host_arch"] if dest is not None else None
        except (AssertionError, OSError, subprocess.SubprocessError, ValueError):
            return
-       if arch is not None and arch != cell.guest_arch:
+       if arch and arch != cell.guest_arch:
            pytest.skip(f"the provider host is {arch}; {cell.id} needs {cell.guest_arch}")
    ```
 
@@ -117,41 +117,45 @@ Steps:
 
 Verification:
 - `cells` — Mode: focused-test. `test_resource_limits.py`: `cells("local-libvirt",
-  arch="ppc64le")` is the three `local-libvirt/ppc64le` resource cells; `cells()` without arch
-  uses `platform.machine()` (monkeypatched); `cells(arch=None)` with `provider="remote-libvirt"`
-  and `every_arch=True` covers both archs; `cells(failures=of.FAILURES)` is the orchestration set.
+  RESOURCE_FAILURES, "ppc64le")` is the three `local-libvirt/ppc64le` resource cells;
+  `cells("remote-libvirt", RESOURCE_FAILURES, None)` covers both archs;
+  `cells("local-libvirt", of.FAILURES, "x86_64")` is the three orchestration cells.
+- host independence — Mode: focused-test. Run the two unit files with `platform.machine`
+  monkeypatched to `ppc64le` and `aarch64` (an autouse parametrized fixture in a new test
+  `test_unit_tests_do_not_read_the_host`, or by running the green command inside
+  `just test` on the POWER host); expect green.
 - `fixture(arch)`, `IMAGES` — Mode: focused-test: monkeypatch `load_fixture` and assert the arch
   argument; `IMAGES[a]` catalog entry has `arch == a` for both archs.
 - `provider_accelerator` — Mode: focused-test: monkeypatch `subprocess.run`, assert `--arch
   ppc64le` in argv and `kvm-hv` returned on success.
 - bindings — Mode: focused-test: `bindings(..., host_arch="ppc64le")` binds only ppc64le cells
   with the ppc64le image; `remote_bindings` binds only `host.host_arch` cells; `main` accepts
-  `--failures orchestration`.
+  `--failures orchestration` (default `resource`); `main` exits 2 with `cannot bind` for a host
+  arch outside `IMAGES` and for a provider arch with no remote representative.
 
 Steps:
-1. Update `test_cells_are_the_six_x86_limit_cells`, `test_cells_select_by_owner`,
-   `test_bindings_select_by_owner` to the new signature; add the tests above. Expect failures.
+1. Migrate every existing unit-test caller to explicit arguments: `test_resource_limits.py`
+   `_cell` (:25), `test_cells_are_the_six_x86_limit_cells`, `test_cells_select_by_owner`,
+   `test_bindings_select_by_owner`, :318, :395-397 (`"x86_64"`), :423 (`"x86_64"`), and
+   `test_orchestration_faults.py` :304 and :334 (`of.FAILURES, "x86_64"`). Add the tests above.
+   Expect failures.
 2. In `resource_limits.py`:
 
    ```python
    RESOURCE_FAILURES = ("minimum-cpu-ram", "insufficient-disk", "slow-boot")
    IMAGES = {"x86_64": "rocky-kdive-ready-10", "ppc64le": "rocky-kdive-ready-10-ppc64le"}
 
-   def cells(
-       provider: str | None = None,
-       failures: Sequence[str] = RESOURCE_FAILURES,
-       arch: str | None = None,
-       *,
-       every_arch: bool = False,
-   ) -> list[Cell]:
-       """``failures``' ``failure-resource`` cells of ``provider`` for ``arch`` (this host's)."""
-       arch = arch or platform.machine()
+   def cells(provider: str, failures: Sequence[str], arch: str | None) -> list[Cell]:
+       """``failures``' ``failure-resource`` cells of ``provider`` for guest ``arch``.
+
+       ``None`` selects every native architecture (a remote node, whose host is the provider's).
+       """
        return [
            c for c in build_contract().cells
            if c.operation == "failure-resource"
            and failure(c) in failures
-           and (provider is None or c.provider == provider)
-           and (every_arch or c.guest_arch == arch)
+           and c.provider == provider
+           and (arch is None or c.guest_arch == arch)
        ]
    ```
 
@@ -163,13 +167,14 @@ Steps:
    `accelerator("kvm", arch)` on success. `bindings`/`remote_bindings` take `failures` instead of
    `owner`, select `cells(provider, failures, host_arch)`, and use `IMAGES[host_arch]` /
    `remote_representative`. `main` replaces `--owner` with
-   `--failures {resource,orchestration}`; `orchestration` maps to `orchestration_faults.FAILURES`
+   `--failures {resource,orchestration}` (default `resource`), and prints `cannot bind ...` and
+   returns 2 when `platform.machine()` is not in `IMAGES` or `remote_representative` stops; `orchestration` maps to `orchestration_faults.FAILURES`
    imported inside `main` (the module imports `resource_limits`).
 3. In `orchestration_faults.py` replace `OWNER` with
    `FAILURES = ("worker-interruption", "lost-response", "backing-service")`; `frame` calls
    `fixture(str(run.cell.guest_arch))`.
-4. Live nodes: local `cells("local-libvirt", ...)`, `ids=failure`; remote
-   `cells("remote-libvirt", ..., every_arch=True)`, `ids=lambda c: f"{c.guest_arch}/{failure(c)}"`,
+4. Live nodes: local `cells("local-libvirt", <failures>, platform.machine())`, `ids=failure`;
+   remote `cells("remote-libvirt", <failures>, None)`, `ids=lambda c: f"{c.guest_arch}/{failure(c)}"`,
    and `skip_foreign_provider(cell)` before `run_cell`.
 5. Green: `uv run python -m pytest tests/integration/live_stack/test_resource_limits.py
    tests/integration/live_stack/test_orchestration_faults.py -q`. Commit
@@ -179,7 +184,8 @@ Steps:
 
 Verification: Mode: focused-test. `test_remote_quiescence.py`: `cells()` returns one cell per
 native arch; `guest_identity`/`bindings` use `remote_representative("enterprise", arch)` and the
-binding accelerator is `accelerator("kvm", arch)`. Green:
+binding accelerator is `accelerator("kvm", arch)`; `main` prints `cannot bind` and returns 2 when
+the provider's arch has no representative. Green:
 `uv run python -m pytest tests/integration/live_stack/test_remote_quiescence.py -q`.
 
 Steps: `cells()` filters `operation == "remote-quiescence"` only. `guest_identity` takes the cell
@@ -195,8 +201,13 @@ quiescence cell bound. Green: `just coverage-check` and
 `uv run python -m pytest tests/scripts/test_coverage_contract.py -q`. Runbook text:
 Mode: task-test-not-applicable — prose with no executable consumer; `just docs-check` covers links.
 
-Steps: add the 13 lines after their x86_64 siblings; update the runbook `--owner 3117` commands to
-`--failures orchestration` and the cell names to `<arch>`. Commit
+Steps: in `test_pending_cells_have_owned_assertions_but_no_invented_nodes` select the limit and
+fault cells by operation and failure instead of `owner == 3118/3117` (:363-375), so the 12
+ppc64le cells count as bound; in `test_failure_ownership_and_remote_quiescence_binding` bind
+by failure and provider (:50) and expect every quiescence cell bound (:63-64). Add the 13 lines
+after their x86_64 siblings; update the runbook `--owner 3117` commands to
+`--failures orchestration`, keep the commands that omit the flag, change the cell names to
+`<arch>`, and add the PowerNV `kvm_hv` prerequisite for the ppc64le cells. Commit
 `test: map the native POWER failure and quiescence cells`.
 
 ## Then

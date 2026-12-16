@@ -20,11 +20,14 @@ are always `not-run`. The live helpers also select x86_64 only:
 
 Change the live test helpers so that the architecture comes from the cell, then map the 13 cells.
 
-1. **Cell selection.** `resource_limits.cells(provider, failures, arch, *, every_arch)`
-   returns the `failure-resource` cells of `provider` whose failure is in `failures` and whose
-   guest is `arch` (default: this host's), or every native guest with `every_arch`. `RESOURCE_FAILURES` and `orchestration_faults.FAILURES` name the two failure sets.
-   The owner filter is removed. The `bindings --owner` option becomes
-   `bindings --failures {resource,orchestration}`.
+1. **Cell selection.** `resource_limits.cells(provider, failures, arch)` returns the
+   `failure-resource` cells of `provider` whose failure is in `failures` and whose guest is
+   `arch`, or every native guest when `arch` is `None`. All three arguments are required, so no
+   caller depends on the host it runs on: the live nodes pass `platform.machine()` or `None`, and
+   the unit tests pass an explicit architecture. `RESOURCE_FAILURES` and
+   `orchestration_faults.FAILURES` name the two failure sets. The owner filter is removed. The
+   `bindings --owner` option becomes `bindings --failures {resource,orchestration}`, default
+   `resource`.
 2. **Host architecture.**
    - A local cell runs on this host, so the local nodes select `arch = platform.machine()` at
      collection.
@@ -35,6 +38,8 @@ Change the live test helpers so that the architecture comes from the cell, then 
      architecture is not the provider's. A skipped cell writes no record, so it stays `not-run`.
      When the destination is unset, malformed or unreachable, the helper does not skip:
      the scenario records `blocked` as it does today.
+   - The helper skips only when the probe returns a non-empty architecture that differs from the
+     cell's; an empty `host_arch` falls through to the scenario, which records it.
    - Remote parameter IDs become `<arch>/<failure>` because two architectures share a node.
 3. **Architecture of the cell.** `fixture(arch)` loads that architecture's longterm fixture.
    `IMAGES = {"x86_64": "rocky-kdive-ready-10", "ppc64le": "rocky-kdive-ready-10-ppc64le"}`
@@ -44,6 +49,10 @@ Change the live test helpers so that the architecture comes from the cell, then 
    remote image, or stops the cell `blocked` when the image's architecture is not `arch`. No
    ppc64le remote image exists, so the remote ppc64le cells record `blocked` until #3849 adds one.
    `on_remote_system`, `resource_limits.remote_guest` and the quiescence scenario use it.
+   The bindings commands run outside `run_cell`, so they refuse instead: `resource_limits main`
+   prints `cannot bind ...` and exits 2 when this host's architecture has no `IMAGES` entry or
+   the provider's architecture has no remote representative; `remote_quiescence main` does the
+   same for the provider.
 5. **Accelerator name.** `scenario.accelerator(kind, arch)` maps a libvirt domain type or an
    admission accelerator (`kvm`, `qemu`, `tcg`) to the contract value: `kvm` on ppc64le is
    `kvm-hv`. It replaces every `ACCELERATORS.get(...)` call in `tests/integration/live_stack/`.
@@ -65,6 +74,9 @@ No transition of ownership is needed: the helpers stay in their modules.
 3. Accepted failure classes:
    - A remote cell whose architecture is not the provider's is skipped, not recorded. This is
      the honest `not-run`; a recorded `blocked` would claim that the run tried it.
+   - KVM on a ppc64le host is recorded `kvm-hv`. The cells assume a PowerNV host with `kvm_hv`;
+     a KVM-PR host (an LPAR or nested guest) is not a named deployment. The runbook states the
+     prerequisite.
    - A remote cell probes the provider host once more before `run_cell`. The cost is one SSH
      command per remote cell.
 4. Covered elsewhere: the remote live runs and a ppc64le remote image (#3849); release
