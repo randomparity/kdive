@@ -2712,3 +2712,8 @@ def test_periodic_check_refuses_a_persistent_lane_fault(
     with pytest.raises(HostReadinessError, match=f"journal: {reason}"):
         asyncio.run(validator.validate_current(config))
     assert (heads_read, quiescence.entered) == (reads, entered)
+
+
+def test_config_helper_keeps_the_system_manifest_below_tmp_path(tmp_path: Path) -> None:
+    # The default state directory is the installed authority's; a provisioned host denies it.
+    assert _config(tmp_path).authority_system_manifest.is_relative_to(tmp_path)
