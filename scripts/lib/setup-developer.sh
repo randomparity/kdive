@@ -114,7 +114,8 @@ install_developer_dependencies() {
     printf 'Install the bootstrap runner uv, then rerun just setup.\n' >&2
     return 1
   }
-  local dev_bin setup_scripts command module shellcheck_digest prometheus_arch prometheus_digest
+  local dev_bin setup_scripts command module shellcheck_digest shellcheck_rpm
+  local prometheus_arch prometheus_digest
   local -a packages=()
   # uv reports $XDG_DATA_HOME/../bin unnormalized. Fold the `..` lexically (-s keeps a
   # symlinked spelling that PATH may name literally); -m because the directory may not exist.
@@ -160,7 +161,7 @@ install_developer_dependencies() {
   dev_install_packages "${packages[@]}"
   hash -r
   uv tool install 'prek==0.4.3'
-  if ! shellcheck --version 2>/dev/null | grep -Fq 'version: 0.11.0'; then
+  if ! shellcheck --version 2>/dev/null | grep -Fxq 'version: 0.11.0'; then
     case "${host_arch}" in
     x86_64) shellcheck_digest=8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198 ;;
     aarch64) shellcheck_digest=12b331c1d2db6b9eb13cfca64306b1b157a86eb69db83023e261eaa7e7c14588 ;;
@@ -170,6 +171,11 @@ install_developer_dependencies() {
       dev_install_archive shellcheck \
         "https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.${host_arch}.tar.xz" \
         "${shellcheck_digest}" shellcheck-v0.11.0/shellcheck
+    elif [[ "${distro}:${host_arch}" == fedora:ppc64le ]] && ! command_exists shellcheck &&
+      shellcheck_rpm="$(dnf repoquery --queryformat '%{version} %{name}-%{version}-%{release}.%{arch}\n' ShellCheck |
+        awk '$1 == "0.11.0" && $2 ~ /^ShellCheck-.*[.]ppc64le$/ && !selected {print $2; selected = 1}')" &&
+      [[ -n "${shellcheck_rpm}" ]]; then
+      dev_install_packages "${shellcheck_rpm}"
     else
       # ShellCheck has no upstream POWER binary. Build natively instead of installing an
       # x86 executable or silently accepting an older distro linter than CI uses.
@@ -209,7 +215,7 @@ install_developer_dependencies() {
       "${prometheus_digest}" "prometheus-3.12.0.linux-${prometheus_arch}/promtool"
   fi
   hash -r
-  shellcheck --version | grep -F 'version: 0.11.0'
+  shellcheck --version | grep -Fx 'version: 0.11.0'
   docker compose version
   if ! docker info >/dev/null 2>&1; then
     printf 'Docker is installed but unavailable to this session. Start your daemon and grant this user access (then start a new login session), or select a reachable Docker context; rerun just setup.\n' >&2
