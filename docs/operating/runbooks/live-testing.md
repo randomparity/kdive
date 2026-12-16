@@ -1211,9 +1211,12 @@ proved their outcome, `same-reproducer-config`, `debug-or-crash-evidence` and `c
 #### Local resource-boundary cells (#3118)
 
 `tests/integration/test_resource_limits_live.py::test_local_resource_boundary` has one parameter
-for each `failure-resource/local-libvirt/x86_64/{minimum-cpu-ram,insufficient-disk,slow-boot}`
-cell. Every parameter uses the `rocky-kdive-ready-10` image and the longterm fixture kernel, and
-proves its resource outcome plus `no-duplicates`, `protected-state` and `cleanup`:
+for each `failure-resource/local-libvirt/<arch>/{minimum-cpu-ram,insufficient-disk,slow-boot}`
+cell of the host's architecture (`x86_64` or `ppc64le`). Every parameter uses that
+architecture's Rocky 10 image (`rocky-kdive-ready-10` or `rocky-kdive-ready-10-ppc64le`) and
+longterm fixture kernel, and proves its resource outcome plus `no-duplicates`,
+`protected-state` and `cleanup`. A ppc64le cell records the `kvm-hv` accelerator, so run it on a
+PowerNV host with `kvm_hv` loaded, not in an LPAR or nested guest:
 
 - `minimum-cpu-ram` requests the seeded `small` shape (1 vCPU, 1024 MiB, 10 GB). It checks the
   domain XML and the overlay's virtual size, then uploads, installs and boots the fixture kernel
@@ -1243,6 +1246,7 @@ sha=$(git rev-parse HEAD)
 export KDIVE_FIXTURE_ROOT=$HOME/kfix
 python3 scripts/kernel_fixtures.py build --baseline longterm --arch "$(uname -m)" \
   --source "$KDIVE_FIXTURE_ROOT/src-longterm" --output "$KDIVE_FIXTURE_ROOT/longterm" --jobs "$(nproc)"
+# On ppc64le build rocky-kdive-ready-10-ppc64le instead.
 examples/local-libvirt/build-image.sh rocky-kdive-ready-10
 uv run python -m tests.integration.live_stack.resource_limits bindings --candidate "$sha" --out inputs.json
 export KDIVE_ARTIFACT_DIR=$(mktemp -d)
@@ -1256,7 +1260,7 @@ uv run python -m scripts.coverage_campaign qualify --inputs inputs.json --result
 
 A cell whose loop filesystem cannot be proven unchanged keeps it mounted and records
 `bounded_mount: retained` with its target, loop device and backing image; unmount and detach
-it by hand after checking that no job is running. The three `remote-libvirt` cells are in the
+it by hand after checking that no job is running. The `remote-libvirt` cells are in the
 [remote runbook](remote-live-stack.md#10-remote-resource-boundary-cells-3118).
 
 Last run: candidate `3a0081d02`, a Rocky 10.2 x86_64 KVM host (SELinux enforcing) with the
@@ -1271,13 +1275,14 @@ reading one in place.
 #### Local orchestration-fault cells (#3117)
 
 `tests/integration/test_orchestration_faults_live.py::test_local_orchestration_fault` has one
-parameter for each `failure-resource/local-libvirt/x86_64/{worker-interruption,lost-response,backing-service}`
-cell. Each cell provisions the `rocky-kdive-ready-10` image at the default shape on the direct
-provision path (a stack with no installed authority) and binds the longterm fixture kernel's
-inputs without booting it. The worker pause and the Postgres outage land in the provision's
-first boot, while the domain is running and attempt 1 still holds the job; the lost-response
-replay runs while the provision job is running. Each cell proves its recovery
-outcome plus `no-duplicates`, `protected-state` and `cleanup`.
+parameter for each
+`failure-resource/local-libvirt/<arch>/{worker-interruption,lost-response,backing-service}` cell of
+the host's architecture. Each cell provisions that architecture's Rocky 10 image at the default
+shape on the direct provision path (a stack with no installed authority) and binds the longterm
+fixture kernel's inputs without booting it. The worker pause and the Postgres outage land in the
+provision's first boot, while the domain is running and attempt 1 still holds the job; the
+lost-response replay runs while the provision job is running. Each cell proves its recovery outcome
+plus `no-duplicates`, `protected-state` and `cleanup`.
 
 - `worker-interruption` pauses the worker holding the job with `SIGSTOP`. It never restarts
   the unit, because an out-of-band restart wedges the slot. After the 5-minute lease lapses,
@@ -1308,7 +1313,7 @@ database.
 ```bash
 sha=$(git rev-parse HEAD)
 export KDIVE_FIXTURE_ROOT=$HOME/kfix
-uv run python -m tests.integration.live_stack.resource_limits bindings --owner 3117 \
+uv run python -m tests.integration.live_stack.resource_limits bindings --failures orchestration \
   --candidate "$sha" --out inputs.json
 export KDIVE_ARTIFACT_DIR=$(mktemp -d)
 uv run python -m pytest -m live_stack tests/integration/test_orchestration_faults_live.py \
@@ -1327,8 +1332,8 @@ After the run, check all of the following:
 A cell that stops mid-fault resumes the paused worker and restarts Postgres in its own
 `finally`. If the run itself is killed, send `SIGCONT` to the paused unit's main PID and run
 `docker compose start postgres` by hand before anything else. A wedged slot is recovered with
-`worker-lifecycle.sh recover` (see the live-stack runbook). The three `remote-libvirt` cells are
-in the [remote runbook](remote-live-stack.md#11-remote-orchestration-fault-cells-3117).
+`worker-lifecycle.sh recover` (see the live-stack runbook). The `remote-libvirt` cells
+are in the [remote runbook](remote-live-stack.md#11-remote-orchestration-fault-cells-3117).
 
 #### Core tool cells and server configurations (#2811)
 

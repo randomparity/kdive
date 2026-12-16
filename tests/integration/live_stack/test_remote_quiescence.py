@@ -185,7 +185,8 @@ def test_actual_context_and_bound_node_qualify_without_authority(
     monkeypatch.setattr(proof, "staged_base_volume", lambda image: "image.qcow2")
     monkeypatch.setattr(proof, "volume_sha256", lambda *args: "b" * 64)
     inputs = proof.bindings(candidate)
-    cell = proof.cells()[0]
+    cell = next(c for c in proof.cells() if c.guest_arch == "x86_64")
+    assert set(inputs.cells) == {cell.id}
     expected = inputs.cells[cell.id]
     assert expected.guest_os == "rocky:10" and expected.guest_arch == "x86_64"
     identity = RunIdentity(
@@ -316,13 +317,13 @@ def test_guest_identity_requires_actual_matching_agent_results(
     monkeypatch.setattr(proof, "tls", tls)
     monkeypatch.setattr(proof, "qemu_agent_command", agent)
     if fault is None:
-        assert proof.guest_identity(configuration, "owned-domain") == {
+        assert proof.guest_identity(configuration, "owned-domain", "x86_64") == {
             "guest_os": "rocky:10",
             "guest_arch": "x86_64",
         }
     else:
         with pytest.raises(AssertionError):
-            proof.guest_identity(configuration, "owned-domain")
+            proof.guest_identity(configuration, "owned-domain", "x86_64")
     assert programs == ["/usr/bin/cat", "/usr/bin/uname"]
 
 
@@ -377,3 +378,25 @@ def test_remote_lane_gate_fails_loud_on_a_malformed_destination(
     monkeypatch.setenv("REMOTE_PROVIDER_SSH", "not a destination")
     with pytest.raises(ValueError, match="REMOTE_PROVIDER_SSH"):
         proof.require_remote_lane()
+
+
+def test_cells_are_the_quiescence_cell_of_each_native_arch() -> None:
+    assert sorted(str(c.guest_arch) for c in proof.cells()) == ["ppc64le", "x86_64"]
+    assert all(c.operation == "remote-quiescence" for c in proof.cells())
+
+
+def test_bindings_refuse_a_provider_arch_with_no_remote_image(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(
+        proof,
+        "remote_host",
+        lambda: RemoteHost("provider.invalid", "default", "ubuntu:24.04", "ppc64le", "none"),
+    )
+    out = tmp_path / "inputs.json"
+    monkeypatch.setattr(
+        "sys.argv", ["remote_quiescence", "--candidate", "a" * 40, "--out", str(out)]
+    )
+    assert proof.main() == 2
+    assert "cannot bind the remote cells: no ppc64le remote enterprise" in capsys.readouterr().out
+    assert not out.exists()

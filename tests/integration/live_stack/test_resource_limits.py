@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import json
 import shlex
-from functools import partial
+import subprocess
 from pathlib import Path
 
 import pytest
 
-from scripts.coverage_campaign.contract import Contract, build_contract
+from scripts.coverage_campaign.contract import Cell, Contract, build_contract
 from scripts.coverage_campaign.evidence import Context, Evidence, InputBindings, Outcome
 from scripts.coverage_campaign.results import qualify
+from tests.integration.live_stack import orchestration_faults as of
 from tests.integration.live_stack import resource_limits as rl
 from tests.integration.live_stack.evidence import EvidenceWriter, RunIdentity, build_record
 from tests.integration.live_stack.scenario import CellRun
@@ -22,50 +23,118 @@ _RELEASE = "6.18.54-kdive"
 
 
 def _cell(failure: str, root: Path) -> CellRun:
-    cell = next(c for c in rl.cells("local-libvirt") if rl.failure(c) == failure)
+    cell = next(c for c in _limits("local-libvirt") if rl.failure(c) == failure)
     return CellRun(cell, EvidenceWriter(root))
 
 
-def test_cells_are_the_six_x86_limit_cells() -> None:
-    selected = rl.cells()
-    assert {(c.provider, rl.failure(c)) for c in selected} == {
-        (p, f)
-        for p in ("local-libvirt", "remote-libvirt")
-        for f in ("minimum-cpu-ram", "insufficient-disk", "slow-boot")
-    }
-    assert {c.guest_arch for c in selected} == {"x86_64"}
+def _limits(provider: str, arch: str | None = "x86_64") -> list[Cell]:
+    return rl.cells(provider, rl.RESOURCE_FAILURES, arch)
 
 
-def test_cells_select_by_owner() -> None:
-    contract_ids = {c.id for c in build_contract().cells if c.owner == 3118}
-    assert {c.id for c in rl.cells()} == contract_ids
-    faults = rl.cells(owner=3117)
-    assert {(c.provider, rl.failure(c)) for c in faults} == {
-        (p, f)
-        for p in ("local-libvirt", "remote-libvirt")
-        for f in ("worker-interruption", "lost-response", "backing-service")
+def _contract_cells(provider: str, failures: tuple[str, ...], arch: str | None) -> set[str]:
+    return {
+        c.id
+        for c in build_contract().cells
+        if c.operation == "failure-resource"
+        and c.provider == provider
+        and c.id.rsplit("/", 1)[1] in failures
+        and arch in (None, c.guest_arch)
     }
 
 
-def test_bindings_select_by_owner(tmp_path: Path) -> None:
+@pytest.mark.parametrize("arch", ["x86_64", "ppc64le"])
+@pytest.mark.parametrize("provider", ["local-libvirt", "remote-libvirt"])
+def test_cells_select_by_provider_failures_and_arch(provider: str, arch: str) -> None:
+    selected = _limits(provider, arch)
+    assert {rl.failure(c) for c in selected} == set(rl.RESOURCE_FAILURES)
+    assert {(c.provider, c.guest_arch) for c in selected} == {(provider, arch)}
+    assert {c.id for c in selected} == _contract_cells(provider, rl.RESOURCE_FAILURES, arch)
+    faults = rl.cells(provider, of.FAILURES, arch)
+    assert {c.id for c in faults} == _contract_cells(provider, of.FAILURES, arch)
+
+
+def test_no_arch_selects_every_native_architecture() -> None:
+    selected = _limits("remote-libvirt", None)
+    assert {c.guest_arch for c in selected} == {"x86_64", "ppc64le"}
+    assert len(selected) == 6
+
+
+@pytest.mark.parametrize("host", ["ppc64le", "aarch64"])
+def test_unit_callers_do_not_read_the_host(monkeypatch: pytest.MonkeyPatch, host: str) -> None:
+    before = [c.id for c in _limits("local-libvirt")]
+    monkeypatch.setattr(rl.platform, "machine", lambda: host)
+    assert [c.id for c in _limits("local-libvirt")] == before
+    assert {c.guest_arch for c in _limits("local-libvirt")} == {"x86_64"}
+
+
+def test_images_name_a_catalog_image_of_each_native_arch() -> None:
+    catalog = rl.load_rootfs_catalog()
+    for arch, name in rl.IMAGES.items():
+        assert catalog[name].arch == arch
+
+
+@pytest.mark.parametrize("arch", ["x86_64", "ppc64le"])
+def test_fixture_loads_the_longterm_kernel_of_the_cells_arch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, arch: str
+) -> None:
+    calls: list[tuple[object, ...]] = []
+
+    def load(*args: object) -> tuple[Path, dict[str, object]]:
+        calls.append(args)
+        return tmp_path, {}
+
+    monkeypatch.setenv(rl.FIXTURE_ROOT_ENV, str(tmp_path))
+    monkeypatch.setattr(rl, "load_fixture", load)
+    assert rl.fixture(arch) == (tmp_path, {})
+    assert calls == [(tmp_path, "longterm", arch)]
+
+
+@pytest.mark.parametrize(("arch", "expected"), [("x86_64", "kvm"), ("ppc64le", "kvm-hv")])
+def test_provider_accelerator_asks_for_the_cells_arch(
+    monkeypatch: pytest.MonkeyPatch, arch: str, expected: str
+) -> None:
+    argv: list[list[str]] = []
+
+    def run(args: list[str], **_k: object) -> subprocess.CompletedProcess[str]:
+        argv.append(args)
+        return subprocess.CompletedProcess(args, 0, "<domainCapabilities>", "")
+
+    monkeypatch.setattr(rl.subprocess, "run", run)
+    assert rl.provider_accelerator("op@host", arch) == expected
+    assert argv[0][-1].endswith(f"--virttype kvm --arch {arch}")
+
+
+def test_provider_accelerator_without_kvm_is_tcg(monkeypatch: pytest.MonkeyPatch) -> None:
+    def run(args: list[str], **_k: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args, 1, "", "unsupported")
+
+    monkeypatch.setattr(rl.subprocess, "run", run)
+    assert rl.provider_accelerator("op@host", "ppc64le") == "tcg"
+
+
+def _bind(tmp_path: Path, arch: str, failures: tuple[str, ...]) -> InputBindings:
     image = tmp_path / "rocky.qcow2"
     image.write_bytes(b"qcow")
-    bind = partial(
-        rl.bindings,
+    return rl.bindings(
         "a" * 40,
         root=tmp_path,
         host_os="rocky:10",
-        host_arch="x86_64",
+        host_arch=arch,
         matrix="b" * 64,
         staged=lambda _name: image,
         fixture_at=_unbuilt,
+        failures=failures,
     )
-    default = bind()
-    assert set(default.cells) == {
-        c.id for c in build_contract().cells if c.owner == 3118 and c.provider == "local-libvirt"
-    }
-    faults = bind(owner=3117)
-    assert set(faults.cells) == {c.id for c in rl.cells("local-libvirt", owner=3117)}
+
+
+@pytest.mark.parametrize(("arch", "accel"), [("x86_64", "kvm"), ("ppc64le", "kvm-hv")])
+def test_bindings_select_by_failures_and_host_arch(tmp_path: Path, arch: str, accel: str) -> None:
+    default = _bind(tmp_path, arch, rl.RESOURCE_FAILURES)
+    assert set(default.cells) == _contract_cells("local-libvirt", rl.RESOURCE_FAILURES, arch)
+    for context in default.cells.values():
+        assert (context.guest_arch, context.accelerator) == (arch, accel)
+    faults = _bind(tmp_path, arch, of.FAILURES)
+    assert set(faults.cells) == _contract_cells("local-libvirt", of.FAILURES, arch)
     host = rl.RemoteHost("op@host", "default", "rocky:10.2", "x86_64", "kvm")
     remote = rl.remote_bindings(
         "a" * 40,
@@ -74,10 +143,32 @@ def test_bindings_select_by_owner(tmp_path: Path) -> None:
         host=host,
         digest=lambda *_a: "c" * 64,
         staged=lambda _name: "rocky-10-kdive-remote-base.qcow2",
-        owner=3117,
+        failures=of.FAILURES,
     )
-    bound = {c.id for c in rl.cells("remote-libvirt", owner=3117) if c.node_id is not None}
+    bound = {c.id for c in rl.cells("remote-libvirt", of.FAILURES, "x86_64") if c.node_id}
     assert set(remote.cells) == bound
+
+
+def test_main_refuses_a_host_arch_with_no_image(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(rl.platform, "machine", lambda: "aarch64")
+    out = tmp_path / "inputs.json"
+    assert rl.main(["bindings", "--candidate", "a" * 40, "--out", str(out)]) == 2
+    assert "cannot bind the local cells: no aarch64 resource-limit image" in capsys.readouterr().out
+    assert not out.exists()
+
+
+def test_main_refuses_a_provider_with_no_remote_image(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    host = rl.RemoteHost("op@host", "default", "ubuntu:24.04", "ppc64le", "none")
+    monkeypatch.setattr(rl, "remote_host", lambda: host)
+    out = tmp_path / "inputs.json"
+    argv = ["bindings", "--candidate", "a" * 40, "--out", str(out), "--remote"]
+    assert rl.main([*argv, "--failures", "orchestration"]) == 2
+    assert "cannot bind the remote cells: no ppc64le remote" in capsys.readouterr().out
+    assert not out.exists()
 
 
 def _unbuilt(*_a: object) -> tuple[Path, dict[str, object]]:
@@ -315,7 +406,7 @@ def test_bindings_bind_every_local_cell_and_leave_unbuilt_inputs_null(tmp_path: 
         staged=lambda _name: image,
         fixture_at=unbuilt,
     )
-    assert set(inputs.cells) == {c.id for c in rl.cells("local-libvirt")}
+    assert set(inputs.cells) == {c.id for c in _limits("local-libvirt")}
     for context in inputs.cells.values():
         assert (context.guest_os, context.accelerator) == ("rocky:10", "kvm")
         assert context.image_sha256 == rl.file_sha256(image)
@@ -392,9 +483,9 @@ def test_each_local_cell_qualifies_only_with_its_exact_assertions(tmp_path: Path
         version=1,
         candidate_sha=_HEAD,
         matrix_sha256=contract.matrix_sha256,
-        cells={c.id: Context.model_validate(_CONTEXT) for c in rl.cells("local-libvirt")},
+        cells={c.id: Context.model_validate(_CONTEXT) for c in _limits("local-libvirt")},
     )
-    for cell in rl.cells("local-libvirt"):
+    for cell in _limits("local-libvirt"):
         run = CellRun(cell, EvidenceWriter(tmp_path))
         for name in (*cell.assertions, "upload", "boot-identity"):  # deep_body's sub-proofs too
             run.prove(name, {"cell": cell.id})
@@ -420,7 +511,7 @@ def test_remote_bindings_cover_only_the_bound_remote_cells() -> None:
         digest=lambda *_a: "c" * 64,
         staged=lambda _name: "rocky-10-kdive-remote-base.qcow2",
     )
-    bound = {c.id for c in rl.cells("remote-libvirt") if c.node_id is not None}
+    bound = {c.id for c in _limits("remote-libvirt") if c.node_id is not None}
     assert set(inputs.cells) == bound and len(bound) == 3
     for context in inputs.cells.values():
         assert (context.host_os, context.guest_os, context.image_sha256) == (
