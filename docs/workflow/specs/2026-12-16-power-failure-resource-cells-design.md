@@ -47,7 +47,8 @@ Change the live test helpers so that the architecture comes from the cell, then 
    `provider_accelerator(dest, arch)` asks libvirt for `--arch <arch>`.
 4. **Remote image.** `remote_lifecycle.remote_representative(family, arch)` returns the family's
    remote image, or stops the cell `blocked` when the image's architecture is not `arch`. No
-   ppc64le remote image exists, so the remote ppc64le cells record `blocked` until #3849 adds one.
+   ppc64le remote image exists, so the remote ppc64le cells record `blocked` until one is built
+   (no owner yet; reported to the campaign as a follow-up candidate).
    `on_remote_system`, `resource_limits.remote_guest` and the quiescence scenario use it.
    The bindings commands run outside `run_cell`, so they refuse instead: `resource_limits main`
    prints `cannot bind ...` and exits 2 when this host's architecture has no `IMAGES` entry or
@@ -79,7 +80,7 @@ No transition of ownership is needed: the helpers stay in their modules.
      prerequisite.
    - A remote cell probes the provider host once more before `run_cell`. The cost is one SSH
      command per remote cell.
-4. Covered elsewhere: the remote live runs and a ppc64le remote image (#3849); release
+4. Covered elsewhere: the remote live runs (#3849); a ppc64le remote image (follow-up candidate); release
    enforcement (#2819); TCG upload-and-boot cells (#3845); remote faultinject and
    stranded-activation cells (#3846); product defects the runs find (one issue each).
 

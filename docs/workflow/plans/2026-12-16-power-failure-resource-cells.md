@@ -121,9 +121,9 @@ Verification:
   `cells("remote-libvirt", RESOURCE_FAILURES, None)` covers both archs;
   `cells("local-libvirt", of.FAILURES, "x86_64")` is the three orchestration cells.
 - host independence — Mode: focused-test. Run the two unit files with `platform.machine`
-  monkeypatched to `ppc64le` and `aarch64` (an autouse parametrized fixture in a new test
-  `test_unit_tests_do_not_read_the_host`, or by running the green command inside
-  `just test` on the POWER host); expect green.
+  monkeypatched to `ppc64le` and `aarch64`: a committed test
+  `test_unit_callers_do_not_read_the_host` asserts the explicit-arch selections are unchanged
+  under both values; expect green.
 - `fixture(arch)`, `IMAGES` — Mode: focused-test: monkeypatch `load_fixture` and assert the arch
   argument; `IMAGES[a]` catalog entry has `arch == a` for both archs.
 - `provider_accelerator` — Mode: focused-test: monkeypatch `subprocess.run`, assert `--arch
