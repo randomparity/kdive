@@ -84,6 +84,11 @@ setup-remote-libvirt host user="root" uri="":
 
 # Create the venv and install pinned dependencies from the lockfile.
 sync:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ "$(uname -m)" == ppc64le ]]; then
+        export GRPC_PYTHON_BUILD_SYSTEM_OPENSSL=1 GRPC_PYTHON_BUILD_SYSTEM_ZLIB=1
+    fi
     uv sync --locked
 
 # Install the pinned Ansible collections from the source lock. `just setup` and CI both call

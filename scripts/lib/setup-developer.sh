@@ -151,6 +151,9 @@ install_developer_dependencies() {
       pkg-config --exists "${module}" 2>/dev/null || packages+=("$(dev_package_for "${module}")")
     done
   fi
+  if [[ "${distro}:${host_arch}" == fedora:ppc64le ]] && ! command_exists c++; then
+    packages+=(gcc-c++)
+  fi
   # A working externally configured daemon is respected. Never replace an existing engine.
   if ! docker compose version >/dev/null 2>&1; then
     packages+=("$(dev_package_for compose)")
