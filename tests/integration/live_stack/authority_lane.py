@@ -59,9 +59,9 @@ from tests.integration.live_stack.remote_lifecycle import (
     remote_host,
 )
 from tests.integration.live_stack.scenario import (
-    ACCELERATORS,
     CellRun,
     ScenarioStop,
+    accelerator,
     acquire_image,
     domain_xml,
 )
@@ -727,7 +727,7 @@ async def _create_remote_and_run(
     assert facts is not None and facts.active, (
         "the System's domain is not running on the remote authority daemon"
     )
-    run.observed["accelerator"] = ACCELERATORS.get(facts.kind, "none")
+    run.observed["accelerator"] = accelerator(facts.kind, run.cell.guest_arch)
     return await body(
         AuthoritySystem(op, frame.project, frame.allocation, system_id, config, frame.ledger)
     )
@@ -790,7 +790,7 @@ async def _create_and_run(
     assert facts is not None and facts.active, (
         "the System's domain is not running on the authority daemon"
     )
-    run.observed["accelerator"] = ACCELERATORS.get(facts.kind, "none")
+    run.observed["accelerator"] = accelerator(facts.kind, run.cell.guest_arch)
     observed = await body(
         AuthoritySystem(op, frame.project, frame.allocation, system_id, config, frame.ledger)
     )

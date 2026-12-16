@@ -47,11 +47,11 @@ from tests.integration.live_stack.deep_lifecycle import (
 from tests.integration.live_stack.evidence import key_values, os_identity
 from tests.integration.live_stack.image_smoke import Endpoint, ssh
 from tests.integration.live_stack.scenario import (
-    ACCELERATORS,
     CatalogBody,
     CellRun,
     Provision,
     ScenarioStop,
+    accelerator,
     cleanup_attempt,
     provision_catalog,
 )
@@ -381,8 +381,8 @@ async def on_remote_system(
         try:
             system_id = await provision(op, allocation, remote_profile(image.arch, volume))
             xml = await asyncio.to_thread(remote_xml, host.dest, system_id)
-            accelerator = ET.fromstring(xml).get("type", "")  # noqa: S314  # nosec B314
-            run.observed["accelerator"] = ACCELERATORS.get(accelerator, "none")
+            domain_type = ET.fromstring(xml).get("type", "")  # noqa: S314  # nosec B314
+            run.observed["accelerator"] = accelerator(domain_type, run.cell.guest_arch)
             owned = domain_disks(xml)
             await body(op, system_id, owned)
             cleanup = await remote_cleanup(

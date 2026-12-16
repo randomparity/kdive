@@ -60,10 +60,10 @@ from tests.integration.live_stack.resource_limits import (
     worker_journal,
 )
 from tests.integration.live_stack.scenario import (
-    ACCELERATORS,
     DEFAULT_SIZING,
     CellRun,
     ScenarioStop,
+    accelerator,
 )
 from tests.integration.live_stack.skew import readyz_urls
 from tests.integration.live_stack.spine import mint_role_token, ok, scalar
@@ -403,8 +403,8 @@ def record_domain(held: Held, xml: str) -> None:
     """Keep the System's overlay for the frame's proofs and its accelerator for the cell context."""
     held.overlays = domain_disks(xml)
     held.disks = list(held.overlays)
-    accelerator = ET.fromstring(xml).get("type", "")  # noqa: S314  # nosec B314
-    held.run.observed["accelerator"] = ACCELERATORS.get(accelerator, "none")
+    domain_type = ET.fromstring(xml).get("type", "")  # noqa: S314  # nosec B314
+    held.run.observed["accelerator"] = accelerator(domain_type, held.run.cell.guest_arch)
 
 
 async def in_flight(

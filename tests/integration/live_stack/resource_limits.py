@@ -91,11 +91,11 @@ from tests.integration.live_stack.remote_lifecycle import (
     volume_sha256,
 )
 from tests.integration.live_stack.scenario import (
-    ACCELERATORS,
     DEFAULT_SIZING,
     CellRun,
     ScenarioStop,
     Sizing,
+    accelerator,
     acquire_image,
     authorize_ssh,
     catalog_profile,
@@ -751,8 +751,8 @@ class Held:
         assert self.system_id is not None
         await await_system_state(self.op, "provision", self.system_id, "ready")
         xml = await asyncio.to_thread(self.provider.xml, self.system_id)
-        accelerator = ET.fromstring(xml).get("type", "")  # noqa: S314  # nosec B314
-        self.run.observed["accelerator"] = ACCELERATORS.get(accelerator, "none")
+        domain_type = ET.fromstring(xml).get("type", "")  # noqa: S314  # nosec B314
+        self.run.observed["accelerator"] = accelerator(domain_type, self.run.cell.guest_arch)
         self.overlays = domain_disks(xml)
         self.disks = list(self.overlays)
         assert self.sampler is not None
@@ -1058,8 +1058,8 @@ async def local_insufficient_disk(
             terminal = await attempts(db_url, job, since)
             # No domain ever existed; the accelerator is the one admission resolved for it.
             got = await scalar(held.op, "systems.get", system_id=held.system_id)
-            accel = got.data.get("accel")
-            run.observed["accelerator"] = accel if accel in {"kvm", "tcg"} else "none"
+            accel = str(got.data.get("accel"))
+            run.observed["accelerator"] = accelerator(accel, run.cell.guest_arch)
             journal = await asyncio.to_thread(worker_journal, since)
             assert (env.status, env.error_category) == ("failed", "infrastructure_failure"), (
                 f"provision {env.status} {env.error_category}"
