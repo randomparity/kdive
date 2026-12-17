@@ -1028,13 +1028,14 @@ def test_a_root_whose_keys_are_all_unattributable_is_reported(
 
     async def _run() -> None:
         store = _FakeUploadStore({"local/runs/not-a-uuid/kernel": _GRACE * 2})
-        with caplog.at_level(
-            logging.WARNING,
-            logger="kdive.reconciler.cleanup.uploads.upload_orphans",
-        ):
+        with caplog.at_level(logging.WARNING, logger=upload_orphans.__name__):
             async with AsyncConnectionPool(migrated_url, min_size=1, max_size=4) as pool:
                 assert await run_repair(pool, _sweep(store)) == 0
-        warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        warnings = [
+            record.getMessage()
+            for record in caplog.records
+            if record.name == upload_orphans.__name__ and record.levelno == logging.WARNING
+        ]
         assert len(warnings) == 1  # only the root that listed something warns
         assert "attributed none of 1 version entry(s) under local/runs/" in warnings[0]
 
@@ -1051,13 +1052,10 @@ def test_a_clean_sweep_logs_no_drift_warning(
         async with await connect(migrated_url) as seed:
             await upload_manifest.delete_manifest(seed, "runs", run_id)
         store = _FakeUploadStore({f"{prefix}kernel": _GRACE * 2})
-        with caplog.at_level(
-            logging.WARNING,
-            logger="kdive.reconciler.cleanup.uploads.upload_orphans",
-        ):
+        with caplog.at_level(logging.WARNING, logger=upload_orphans.__name__):
             async with AsyncConnectionPool(migrated_url, min_size=1, max_size=4) as pool:
                 assert await run_repair(pool, _sweep(store)) == 1
-        assert caplog.records == []
+        assert [record for record in caplog.records if record.name == upload_orphans.__name__] == []
 
     asyncio.run(_run())
 

@@ -668,9 +668,13 @@ async def test_remote_adapter_replays_materialize_and_prepare_without_repeating_
             journal_digest="sha256:" + "a" * 64,
         )
 
+    assert (await adapter.observe(materialize_request)).category == "absent"
     first_m = await adapter.commit(materialize_request, context(materialize_request))
+    assert first_m.category == "target"
+    assert (await adapter.observe(prepare_request)).category == "absent"
     assert await adapter.commit(materialize_request, context(materialize_request)) == first_m
     first_p = await adapter.commit(prepare_request, context(prepare_request))
+    assert first_p.category == "target"
     assert await adapter.commit(prepare_request, context(prepare_request)) == first_p
     assert calls == ["materialize", "prepare"]
     assert await adapter.preparation_receipt(prepare_request) is not None

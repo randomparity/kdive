@@ -20,7 +20,7 @@ import asyncio
 import hashlib
 import json
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -48,22 +48,18 @@ from kdive.domain.external_boot_values import (
     OpaqueProviderRef,
     RunningKernelObservation,
 )
-from kdive.domain.operations.jobs import Job, JobKind
+from kdive.domain.operations.jobs import Job
 from kdive.jobs import queue
 from kdive.jobs.authority_sender import _failure, _install_failure
 from kdive.jobs.external_boot_models import (
     ExternalBootAuthorityFailure,
     ExternalBootAuthorityMarkerV1,
-    ExternalBootAuthorityResultV1,
     _FailureResult,
 )
-from kdive.jobs.handlers.external_boot.ports import ExternalBootHandlerPorts
 from kdive.jobs.handlers.external_boot.runner import (
     COMMITTABLE_ERROR_CATEGORIES,
     OperationContext,
     _render_cmdline,
-    authority_ref,
-    run_operation,
 )
 from kdive.jobs.worker import _authority_binding_matches
 from kdive.providers.core.resolver import ProviderResolver
@@ -90,20 +86,22 @@ from kdive.security.secrets.redaction import Redactor
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.services.external_boot.routing import AuthorityReservationGeometry
 from tests.jobs.handlers.external_boot.conftest import resolver_for, role_connection
+from tests.jobs.handlers.external_boot.runner_support import (
+    _drive,
+    _job,
+    _marker,
+    _ports,
+    _run,
+)
 from tests.jobs.handlers.external_boot.seeding import (
     RESERVED_BYTES,
     RecordingAcknowledger,
-    SeededCase,
     seed_case,
     store_identity,
 )
-from tests.jobs.handlers.external_boot.support import build_job
 from tests.jobs.handlers.external_boot.vehicle import Vehicle, build_vehicle
 from tests.mcp.systems_support import provider_resolver
 from tests.support.external_boot_plan import external_boot_materialization
-
-ACTIVATING = frozenset({ExternalBootActivationState.ACTIVATING})
-NO_EVIDENCE: frozenset[str] = frozenset()
 
 
 def test_cmdline_rendering_redacts_before_distinct_bounded_escaping() -> None:
@@ -417,46 +415,6 @@ def test_competing_activations_serialize_recovery_capacity_debit(
     _drive(migrated_url, body, authority_role_dsns("kdive_worker"))
 
 
-async def _no_preconditions(
-    _conn: AsyncConnection,
-    _activation: ExternalBootActivation,
-    _marker: ExternalBootAuthorityMarkerV1,
-) -> Mapping[str, Any]:
-    return {}
-
-
-def _marker(case: SeededCase, **overrides: Any) -> ExternalBootAuthorityMarkerV1:
-    return ExternalBootAuthorityMarkerV1.model_validate(case.marker | overrides)
-
-
-def _job(case: SeededCase) -> Job:
-    kind = JobKind.TEARDOWN if case.purpose == "teardown" else JobKind.BOOT
-    key = "system_id" if kind is JobKind.TEARDOWN else "run_id"
-    value = case.vehicle.system_id if kind is JobKind.TEARDOWN else case.vehicle.run_id
-    job = build_job(
-        kind,
-        {
-            key: str(value),
-            "external_boot_authority_v1": case.marker,
-            "external_boot_plan_v1": case.vehicle.plan.model_dump(mode="json", by_alias=True),
-        },
-    )
-    return job.model_copy(
-        update={
-            "id": case.job_id,
-            "attempt": case.attempt,
-            "worker_id": case.worker_incarnation,
-        }
-    )
-
-
-def _observe(context: OperationContext) -> RunningKernelObservation:
-    recovery = context.activation.recovery_point
-    assert recovery is not None
-    assert context.port is not None
-    return context.port.observe(recovery, authority_ref(context))
-
-
 async def _authority_count(conn: AsyncConnection) -> int:
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute("SELECT count(*) AS n FROM external_boot_authorities")
@@ -473,72 +431,6 @@ async def _job_row(conn: AsyncConnection, job_id: Any) -> dict[str, Any]:
         row = await cur.fetchone()
     assert row is not None
     return dict(row)
-
-
-def _ports(
-    case: SeededCase, *, resolver: ProviderResolver, acknowledger: object | None = None
-) -> ExternalBootHandlerPorts:
-    return ExternalBootHandlerPorts(
-        resolver=resolver,
-        incarnation_credential=SecretStr(case.credential),
-        secret_registry=SecretRegistry(),
-        acknowledger=cast(Any, acknowledger),
-        reservation_geometry=lambda _binding: AuthorityReservationGeometry(
-            store_identity(case.vehicle), RESERVED_BYTES, RESERVED_BYTES * 2
-        ),
-    )
-
-
-async def _run(
-    conn: AsyncConnection,
-    case: SeededCase,
-    *,
-    ports: ExternalBootHandlerPorts,
-    marker: ExternalBootAuthorityMarkerV1 | None = None,
-    job: Job | None = None,
-    require_activation_state: frozenset[ExternalBootActivationState] = ACTIVATING,
-    require_activation_evidence: frozenset[str] = NO_EVIDENCE,
-    require_preconditions: Callable[..., Awaitable[Mapping[str, Any]]] = _no_preconditions,
-    call_port: Callable[[OperationContext], RunningKernelObservation | None] = _observe,
-) -> tuple[OperationContext, RunningKernelObservation | None]:
-    """Drive one operation and hand back what ``build_result`` was given.
-
-    ``build_result`` returns a ``None`` the runner only passes through — Task 3 is about the
-    admission order and the failure wrapping, and composing real evidence is the operation
-    handlers' job. The cast is confined to this helper so no production path sees it.
-    """
-    captured: list[tuple[OperationContext, RunningKernelObservation | None]] = []
-
-    def build(
-        context: OperationContext, observation: RunningKernelObservation | None
-    ) -> ExternalBootAuthorityResultV1:
-        captured.append((context, observation))
-        return cast(ExternalBootAuthorityResultV1, None)
-
-    await run_operation(
-        conn,
-        _job(case) if job is None else job,
-        marker or _marker(case),
-        ports=ports,
-        require_activation_state=require_activation_state,
-        require_activation_evidence=require_activation_evidence,
-        require_preconditions=require_preconditions,
-        call_port=call_port,
-        build_result=build,
-    )
-    return captured[0]
-
-
-def _drive(migrated_url: str, body: Callable[..., Awaitable[None]], dsn: str | None = None) -> None:
-    async def _main() -> None:
-        async with await psycopg.AsyncConnection.connect(migrated_url, autocommit=True) as seed:
-            if dsn is None:
-                await body(seed, seed)
-                return
-            async with await role_connection(dsn) as worker:
-                await body(seed, worker)
-
-    asyncio.run(_main())
 
 
 def test_preparing_without_executor_refuses_before_authority_or_provider(

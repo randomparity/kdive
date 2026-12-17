@@ -97,3 +97,18 @@ def test_command_failure_and_missing_identity_do_not_retry(
         scenario.probe_new_boot(Endpoint("127.0.0.1", 22), tmp_path / "key", "old")
     assert len(clock.timeouts) == 1
     assert not clock.sleeps
+
+
+@pytest.mark.parametrize(
+    ("kind", "arch", "expected"),
+    [
+        ("kvm", "x86_64", "kvm"),
+        ("kvm", "ppc64le", "kvm-hv"),
+        ("qemu", "ppc64le", "tcg"),
+        ("tcg", "x86_64", "tcg"),
+        ("", "ppc64le", "none"),
+        ("kvm", None, "kvm"),
+    ],
+)
+def test_accelerator_names_the_contract_value(kind: str, arch: str | None, expected: str) -> None:
+    assert scenario.accelerator(kind, arch) == expected

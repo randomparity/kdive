@@ -1718,13 +1718,20 @@ def test_teardown_recycles_lapsed_final_authority_attempt(migrated_url: str) -> 
             await _run_final_attempt(pool, job_id, lease="-1 second")
             async with pool.connection() as conn:
                 before = await (await conn.execute(_RUNNING_JOB_COLUMNS, (job_id,))).fetchone()
-            response = await _teardown(
+            response = await teardown_system(
                 pool,
                 ctx(Role.ADMIN),
                 system_id,
+                idempotency_key="retired-route",
                 resolver=provider_resolver(external_boot=ExternalBootOperations()),
             )
             async with pool.connection() as conn:
+                key = await conn.execute(
+                    "SELECT result FROM idempotency_keys WHERE principal=%s AND key=%s",
+                    ("user-1", "retired-route"),
+                )
+                recorded = await key.fetchone()
+                assert recorded is not None and set(recorded[0]) == {"envelope"}
                 after = await (await conn.execute(_RUNNING_JOB_COLUMNS, (job_id,))).fetchone()
             audited = await _recycle_audit_principals(pool, system_id)
 

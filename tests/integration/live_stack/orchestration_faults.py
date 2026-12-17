@@ -1,6 +1,6 @@
 """Orchestration-fault carriers: worker interruption, lost response, backing service (#3117).
 
-Each ``failure-resource/<provider>/x86_64/{worker-interruption,lost-response,backing-service}``
+Each ``failure-resource/<provider>/<arch>/{worker-interruption,lost-response,backing-service}``
 cell proves its recovery outcome plus ``no-duplicates``, ``protected-state`` and ``cleanup`` on
 the managed host stack's direct provision path
 (``docs/workflow/specs/2026-10-20-orchestration-fault-proofs-design.md``). The worker and
@@ -60,10 +60,10 @@ from tests.integration.live_stack.resource_limits import (
     worker_journal,
 )
 from tests.integration.live_stack.scenario import (
-    ACCELERATORS,
     DEFAULT_SIZING,
     CellRun,
     ScenarioStop,
+    accelerator,
 )
 from tests.integration.live_stack.skew import readyz_urls
 from tests.integration.live_stack.spine import mint_role_token, ok, scalar
@@ -75,7 +75,7 @@ from tests.live_vm.installed_local_authority_support import (
     wait_for_reclaimed_job,
 )
 
-OWNER = 3117
+FAILURES = ("worker-interruption", "lost-response", "backing-service")
 PROJECT = "orchestration-faults"
 STALE_DROPPED = "completed but was reclaimed; result dropped"
 HEARTBEAT_LOST = "heartbeat for job {job_id} failed; stopping (lease will lapse)"
@@ -403,8 +403,8 @@ def record_domain(held: Held, xml: str) -> None:
     """Keep the System's overlay for the frame's proofs and its accelerator for the cell context."""
     held.overlays = domain_disks(xml)
     held.disks = list(held.overlays)
-    accelerator = ET.fromstring(xml).get("type", "")  # noqa: S314  # nosec B314
-    held.run.observed["accelerator"] = ACCELERATORS.get(accelerator, "none")
+    domain_type = ET.fromstring(xml).get("type", "")  # noqa: S314  # nosec B314
+    held.run.observed["accelerator"] = accelerator(domain_type, held.run.cell.guest_arch)
 
 
 async def in_flight(
@@ -549,7 +549,7 @@ async def frame(
 
     ``body`` gets the guest profile and the provision's first-boot window.
     """
-    kernel = fixture()
+    kernel = fixture(str(run.cell.guest_arch))
     if not remote:
 
         async def local(held: Held) -> None:

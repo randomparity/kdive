@@ -1149,6 +1149,72 @@ installed kernel behind (#3078).
 | `enterprise/longterm`, `enterprise/stable` | `rocky:10` | success |
 | `suse/longterm`, `suse/stable` | `opensuse-leap:15.6` | success |
 
+#### Foreign-architecture TCG upload and boot (#3845)
+
+`tests/integration/test_tcg_upload_boot_live.py::test_tcg_upload_boot` has one parameter: the
+`tcg-upload-boot` cell whose host architecture is this host's. On ppc64le it runs
+`tcg-upload-boot/ppc64le/x86_64` (parameter `ppc64le-x86_64`); on x86_64 it runs
+`tcg-upload-boot/x86_64/ppc64le` (parameter `x86_64-ppc64le`). The parameter provisions the
+guest architecture's Fedora image (`fedora-kdive-ready-44` or `fedora-kdive-ready-44-ppc64le`),
+which libvirt runs under TCG. It uploads, installs and boots the guest architecture's pinned
+`longterm` fixture kernel through the deep-lifecycle checks above. It then records `effect` (the
+upload and the installed kernel), `terminal` (the domain type read again after the boot, the
+accelerator `tcg`, the running release and the GNU build ID) and `cleanup`. Fedora is the image
+family for both directions: a TCG x86_64 domain has no `<cpu>` element, and the Rocky 10 x86_64
+userspace needs x86-64-v3.
+
+The fixture builder refuses a foreign build, so build the guest architecture's fixture on a
+native host of that architecture. Name the output `longterm-<guest arch>` under the same
+`KDIVE_FIXTURE_ROOT` path that the test host uses. Then copy the output and source trees to the
+same absolute paths on the test host: `verify` checks the build Makefile, which names both
+paths. The `-<guest arch>` suffix keeps the tree apart from the native `longterm` tree of the
+deep lifecycle.
+
+```bash
+# On a native host of the guest architecture (x86_64 for a POWER test host):
+export KDIVE_FIXTURE_ROOT=/srv/kfix         # the same path on both hosts
+python3 scripts/kernel_fixtures.py build --baseline longterm --arch "$(uname -m)" \
+  --source "$KDIVE_FIXTURE_ROOT/src-longterm-$(uname -m)" \
+  --output "$KDIVE_FIXTURE_ROOT/longterm-$(uname -m)" --jobs "$(nproc)"
+# Copy $KDIVE_FIXTURE_ROOT/longterm-<arch> and src-longterm-<arch> to the test host, same paths.
+
+# On the test host:
+guest=x86_64                                # ppc64le on an x86_64 test host
+strip --strip-debug -o /dev/null "$KDIVE_FIXTURE_ROOT/longterm-$guest/drivers/block/loop.ko"
+examples/local-libvirt/build-image.sh <fedora-kdive-ready-44 or fedora-kdive-ready-44-ppc64le>
+sha=$(git rev-parse HEAD)
+uv run python -m tests.integration.live_stack.tcg_upload_boot bindings --candidate "$sha" --out inputs.json
+export KDIVE_ARTIFACT_DIR=$(mktemp -d)
+uv run python -m pytest -m live_stack tests/integration/test_tcg_upload_boot_live.py
+uv run python -m tests.integration.live_stack.evidence assemble \
+  "$KDIVE_ARTIFACT_DIR/coverage-evidence" --candidate "$sha" --out results.json
+uv run python -m scripts.coverage_campaign qualify --inputs inputs.json --results results.json
+```
+
+The test host needs these items. Each missing one records `blocked` (`missing-prerequisite`):
+
+- `KDIVE_FIXTURE_ROOT` and a fixture tree that `verify` accepts;
+- the guest's qemu system emulator on `PATH` (`qemu-system-x86_64` or `qemu-system-ppc64`);
+- a host `strip` that reads the foreign ELF, which the `strip` check above tests. The upload strips
+  every module with the host `strip`, so a single-target binutils fails. Install a multi-target
+  binutils, such as `binutils-multiarch` on Debian and Ubuntu;
+- `KDIVE_PPC64LE_BUNDLE` unset: it replaces the fixture upload with a prebuilt bundle.
+
+An unregistered image is also `blocked`. The host libvirt must also advertise the guest
+architecture under TCG; without it the provision fails and the cell records `failure`. On an x86_64
+test host the bindings and the upload also
+run `strip -s` on the ppc64le `vmlinux`; a `strip` that cannot read it makes `bindings` exit with
+the tool's error and the cell fail.
+
+Provision and the install and boot drains have a 3600 s window (`TCG_PHASE_DEADLINE_S`). The
+SSH authorization (900 s), the reboot SSH readiness (300 s) and the provider's TCG boot window
+keep their values. When the boot job ends `boot_timeout`, raise
+`KDIVE_LIBVIRT_TCG_DEADLINE_MULTIPLIER` on the worker.
+A host of another architecture collects no parameter.
+
+Last run: none yet. The POWER-host direction needs the live stack on native POWER, and the
+x86_64-host direction needs an x86_64 host; until a run, both cells report `missing-result`.
+
 #### Broken/fixed kernel corpus (#2817)
 
 `tests/integration/test_kernel_corpus_live.py::test_kernel_corpus` has one parameter for each
@@ -1211,9 +1277,12 @@ proved their outcome, `same-reproducer-config`, `debug-or-crash-evidence` and `c
 #### Local resource-boundary cells (#3118)
 
 `tests/integration/test_resource_limits_live.py::test_local_resource_boundary` has one parameter
-for each `failure-resource/local-libvirt/x86_64/{minimum-cpu-ram,insufficient-disk,slow-boot}`
-cell. Every parameter uses the `rocky-kdive-ready-10` image and the longterm fixture kernel, and
-proves its resource outcome plus `no-duplicates`, `protected-state` and `cleanup`:
+for each `failure-resource/local-libvirt/<arch>/{minimum-cpu-ram,insufficient-disk,slow-boot}`
+cell of the host's architecture (`x86_64` or `ppc64le`). Every parameter uses that
+architecture's Rocky 10 image (`rocky-kdive-ready-10` or `rocky-kdive-ready-10-ppc64le`) and
+longterm fixture kernel, and proves its resource outcome plus `no-duplicates`,
+`protected-state` and `cleanup`. A ppc64le cell records the `kvm-hv` accelerator, so run it on a
+PowerNV host with `kvm_hv` loaded, not in an LPAR or nested guest:
 
 - `minimum-cpu-ram` requests the seeded `small` shape (1 vCPU, 1024 MiB, 10 GB). It checks the
   domain XML and the overlay's virtual size, then uploads, installs and boots the fixture kernel
@@ -1243,6 +1312,7 @@ sha=$(git rev-parse HEAD)
 export KDIVE_FIXTURE_ROOT=$HOME/kfix
 python3 scripts/kernel_fixtures.py build --baseline longterm --arch "$(uname -m)" \
   --source "$KDIVE_FIXTURE_ROOT/src-longterm" --output "$KDIVE_FIXTURE_ROOT/longterm" --jobs "$(nproc)"
+# On ppc64le build rocky-kdive-ready-10-ppc64le instead.
 examples/local-libvirt/build-image.sh rocky-kdive-ready-10
 uv run python -m tests.integration.live_stack.resource_limits bindings --candidate "$sha" --out inputs.json
 export KDIVE_ARTIFACT_DIR=$(mktemp -d)
@@ -1256,7 +1326,7 @@ uv run python -m scripts.coverage_campaign qualify --inputs inputs.json --result
 
 A cell whose loop filesystem cannot be proven unchanged keeps it mounted and records
 `bounded_mount: retained` with its target, loop device and backing image; unmount and detach
-it by hand after checking that no job is running. The three `remote-libvirt` cells are in the
+it by hand after checking that no job is running. The `remote-libvirt` cells are in the
 [remote runbook](remote-live-stack.md#10-remote-resource-boundary-cells-3118).
 
 Last run: candidate `3a0081d02`, a Rocky 10.2 x86_64 KVM host (SELinux enforcing) with the
@@ -1271,13 +1341,14 @@ reading one in place.
 #### Local orchestration-fault cells (#3117)
 
 `tests/integration/test_orchestration_faults_live.py::test_local_orchestration_fault` has one
-parameter for each `failure-resource/local-libvirt/x86_64/{worker-interruption,lost-response,backing-service}`
-cell. Each cell provisions the `rocky-kdive-ready-10` image at the default shape on the direct
-provision path (a stack with no installed authority) and binds the longterm fixture kernel's
-inputs without booting it. The worker pause and the Postgres outage land in the provision's
-first boot, while the domain is running and attempt 1 still holds the job; the lost-response
-replay runs while the provision job is running. Each cell proves its recovery
-outcome plus `no-duplicates`, `protected-state` and `cleanup`.
+parameter for each
+`failure-resource/local-libvirt/<arch>/{worker-interruption,lost-response,backing-service}` cell of
+the host's architecture. Each cell provisions that architecture's Rocky 10 image at the default
+shape on the direct provision path (a stack with no installed authority) and binds the longterm
+fixture kernel's inputs without booting it. The worker pause and the Postgres outage land in the
+provision's first boot, while the domain is running and attempt 1 still holds the job; the
+lost-response replay runs while the provision job is running. Each cell proves its recovery outcome
+plus `no-duplicates`, `protected-state` and `cleanup`.
 
 - `worker-interruption` pauses the worker holding the job with `SIGSTOP`. It never restarts
   the unit, because an out-of-band restart wedges the slot. After the 5-minute lease lapses,
@@ -1308,7 +1379,7 @@ database.
 ```bash
 sha=$(git rev-parse HEAD)
 export KDIVE_FIXTURE_ROOT=$HOME/kfix
-uv run python -m tests.integration.live_stack.resource_limits bindings --owner 3117 \
+uv run python -m tests.integration.live_stack.resource_limits bindings --failures orchestration \
   --candidate "$sha" --out inputs.json
 export KDIVE_ARTIFACT_DIR=$(mktemp -d)
 uv run python -m pytest -m live_stack tests/integration/test_orchestration_faults_live.py \
@@ -1327,8 +1398,8 @@ After the run, check all of the following:
 A cell that stops mid-fault resumes the paused worker and restarts Postgres in its own
 `finally`. If the run itself is killed, send `SIGCONT` to the paused unit's main PID and run
 `docker compose start postgres` by hand before anything else. A wedged slot is recovered with
-`worker-lifecycle.sh recover` (see the live-stack runbook). The three `remote-libvirt` cells are
-in the [remote runbook](remote-live-stack.md#11-remote-orchestration-fault-cells-3117).
+`worker-lifecycle.sh recover` (see the live-stack runbook). The `remote-libvirt` cells
+are in the [remote runbook](remote-live-stack.md#11-remote-orchestration-fault-cells-3117).
 
 #### Core tool cells and server configurations (#2811)
 
@@ -2723,6 +2794,15 @@ preflight names (`ppc64le_defconfig` already sets them). The preflight of
 for drgn. It no longer requires `CONFIG_DEBUG_INFO_BTF`: no released drgn reads kernel BTF (#3121);
 see
 [live and host-side debug information](../external-build-upload.md#choosing-your-kernel-config).
+
+The live-script spine collects one case per invocation. Ordinary guests run the `[http]`
+case. To verify the staged file and its restoration, run on the worker host with the
+[private observation fixture](../../../tests/integration/live_stack/fixture/README.md).
+Set both `KDIVE_PROOF_OBSERVER_IDENTITY` and `KDIVE_PROOF_OBSERVER_HOST_PUBKEY` to its
+protected local key paths. Specifying either selects the `[restoration]` case, which
+requires both. For a qualification run, select
+`tests/integration/test_live_stack.py::test_spine_live_script_over_the_wire[restoration]`
+explicitly so missing fixture configuration cannot select the ordinary case.
 
 The pinned debug fragment, `fixtures/kernel/debug.config`, sets the virtio, ext4, btrfs,
 fault-injection (`FAILSLAB`, `FAIL_PAGE_ALLOC`) and debug-info symbols with `VIRTIO_NET=y`, and

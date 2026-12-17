@@ -27,6 +27,7 @@ from pathlib import Path
 from uuid import UUID
 
 import libvirt
+import pytest
 
 from kdive.inventory.loader import load_inventory_optional
 from kdive.inventory.model import StagedSource
@@ -47,11 +48,11 @@ from tests.integration.live_stack.deep_lifecycle import (
 from tests.integration.live_stack.evidence import key_values, os_identity
 from tests.integration.live_stack.image_smoke import Endpoint, ssh
 from tests.integration.live_stack.scenario import (
-    ACCELERATORS,
     CatalogBody,
     CellRun,
     Provision,
     ScenarioStop,
+    accelerator,
     cleanup_attempt,
     provision_catalog,
 )
@@ -112,6 +113,14 @@ def remote_cells() -> list[Cell]:
         for cell in build_contract().cells
         if cell.operation == "deep-lifecycle" and cell.owner == 2810
     ]
+
+
+def remote_representative(family: str, arch: str) -> RemoteImage:
+    """``family``'s remote base image for guest ``arch``; blocked when none is built for it."""
+    image = REMOTE_REPRESENTATIVES[family]
+    if image.arch != arch:
+        raise ScenarioStop(Outcome.BLOCKED, f"no {arch} remote {family} representative image")
+    return image
 
 
 def destination() -> str | None:
@@ -246,6 +255,22 @@ def remote_host() -> RemoteHost:
     return RemoteHost(dest, configuration.storage_pool, **probe, pcap_pool=configuration.pcap_pool)
 
 
+def skip_foreign_provider(cell: Cell) -> None:
+    """Skip remote ``cell`` when the provider host is another architecture; no record is written.
+
+    The cell of the provider's architecture is the one this host can run. An unset, malformed or
+    unreachable provider, or one whose probe names no architecture, does not skip: the scenario
+    records it ``blocked``.
+    """
+    try:
+        dest = destination()
+        arch = host_probe(dest)["host_arch"] if dest is not None else ""
+    except AssertionError, OSError, subprocess.SubprocessError, ValueError:
+        return
+    if arch and arch != cell.guest_arch:
+        pytest.skip(f"the provider host is {arch}; {cell.id} needs {cell.guest_arch}")
+
+
 def observe_host(run: CellRun, host: RemoteHost) -> None:
     """Record the provider host as the cell's host; a foreign architecture is blocked."""
     if host.host_arch != run.cell.guest_arch:
@@ -349,9 +374,9 @@ async def on_remote_system(
     """
     if family in REMOTE_BLOCKED:
         raise ScenarioStop(Outcome.BLOCKED, REMOTE_BLOCKED[family])
-    image = REMOTE_REPRESENTATIVES[family]
     host = remote_host()
     observe_host(run, host)
+    image = remote_representative(family, str(run.cell.guest_arch))
     volume = staged_base_volume(image)
     run.observed["image_sha256"] = await asyncio.to_thread(
         volume_sha256, host.dest, host.pool, volume
@@ -381,8 +406,8 @@ async def on_remote_system(
         try:
             system_id = await provision(op, allocation, remote_profile(image.arch, volume))
             xml = await asyncio.to_thread(remote_xml, host.dest, system_id)
-            accelerator = ET.fromstring(xml).get("type", "")  # noqa: S314  # nosec B314
-            run.observed["accelerator"] = ACCELERATORS.get(accelerator, "none")
+            domain_type = ET.fromstring(xml).get("type", "")  # noqa: S314  # nosec B314
+            run.observed["accelerator"] = accelerator(domain_type, run.cell.guest_arch)
             owned = domain_disks(xml)
             await body(op, system_id, owned)
             cleanup = await remote_cleanup(

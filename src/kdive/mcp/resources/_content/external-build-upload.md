@@ -156,8 +156,8 @@ injection and coverage — each with what it finds and what it costs.
 
 **Live and host-side debug information share one file.** The matching unstripped DWARF `vmlinux`
 you upload serves offline `introspect.from_vmcore` and host GDB, and it is also what drgn-live
-reads even when the kernel carries BTF. The local-libvirt legacy installer and the standard
-remote-libvirt installer stage it at
+reads even when the kernel carries BTF. The local-libvirt installer, the local-libvirt external-boot
+authority and the standard remote-libvirt installer stage it at
 `/usr/lib/debug/lib/modules/<release>/vmlinux` in the guest. For an older standard remote
 image, rebuild and restage the base with the updated guest helpers and provision a fresh System.
 The remote-libvirt external-boot authority stages the file at `/lib/modules/<release>/vmlinux`.

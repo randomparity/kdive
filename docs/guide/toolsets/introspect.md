@@ -17,8 +17,8 @@ Check the execution path and guest prerequisites:
   support the requested live operation and its guest channel must be reachable.
 - The guest needs the KDIVE helper, drgn, access to its running kernel's `/proc/kcore`, and
   usable matching debug information for typed lookups. drgn does not read kernel BTF; it reads
-  the matching DWARF `vmlinux` uploaded with the Run's build. The local-libvirt legacy
-  installer and the standard remote-libvirt installer stage it at
+  the matching DWARF `vmlinux` uploaded with the Run's build. The local-libvirt installer, the local-libvirt
+  external-boot authority and the standard remote-libvirt installer stage it at
   `/usr/lib/debug/lib/modules/<release>/vmlinux`. The remote-libvirt external-boot
   authority stages it at `/lib/modules/<release>/vmlinux`. drgn searches both locations.
   Older standard remote images need a rebuilt and restaged base with the updated guest

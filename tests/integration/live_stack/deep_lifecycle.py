@@ -49,6 +49,7 @@ from tests.integration.live_stack.scenario import (
     ssh_probe,
 )
 from tests.integration.live_stack.spine import (
+    DRAIN_DEADLINE_S,
     build_and_upload_kernel,
     build_profile,
     drain_job,
@@ -257,6 +258,7 @@ async def deep_body(
     tmp: Path,
     installed_kernel: InstalledKernel,
     step: StepCall | None = None,
+    drain_deadline_s: float = DRAIN_DEADLINE_S,
 ) -> str:
     """Upload → install and boot → installed kernel → reconnect → build identity → module load.
 
@@ -265,6 +267,7 @@ async def deep_body(
     Provider-neutral: ``installed_kernel`` observes the kernel the install put in place, after the
     reboot into it; a host path it returns joins ``owned``, which the caller's cleanup proves
     absent. ``step`` issues ``runs.install`` and ``runs.boot``; the default is ``op``.
+    ``drain_deadline_s`` bounds each of those two jobs; an emulated guest passes a longer one.
     """
     endpoint, key = await asyncio.wait_for(
         authorize_ssh(op, system_id, tmp, "deep-lifecycle"), timeout=900
@@ -290,7 +293,7 @@ async def deep_body(
             "create-run",
         ).object_id
         await _upload(run, op, run_id, tree, manifest, upload)
-        steps = await _install_and_boot(op, run_id, step)
+        steps = await _install_and_boot(op, run_id, step, drain_deadline_s=drain_deadline_s)
         endpoint = await ssh_endpoint(op, system_id)
         # Before the reconnect, so a host path the install created joins `owned` even when a
         # later assertion fails and only the cleanup attempt runs.
@@ -351,13 +354,17 @@ async def _upload(
 
 
 async def _install_and_boot(
-    op: LiveStackClient, run_id: str, step: StepCall | None = None
+    op: LiveStackClient,
+    run_id: str,
+    step: StepCall | None = None,
+    *,
+    drain_deadline_s: float = DRAIN_DEADLINE_S,
 ) -> Mapping[str, object]:
     """Drain ``runs.install`` and ``runs.boot``; return the Run's read-back ``steps``."""
     for name in ("install", "boot"):
         call = step(name, run_id) if step else scalar(op, f"runs.{name}", run_id=run_id)
         env = ok(await call, name)
-        await drain_job(op, name, env.object_id)
+        await drain_job(op, name, env.object_id, deadline_s=drain_deadline_s)
     steps = data_mapping(ok(await scalar(op, "runs.get", run_id=run_id), "read-back"), "steps")
     assert (steps.get("install"), steps.get("boot")) == ("succeeded", "succeeded"), steps
     return steps

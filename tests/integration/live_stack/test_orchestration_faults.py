@@ -300,12 +300,17 @@ def test_compose_argv_is_fixed_to_postgres(tmp_path: Path) -> None:
         of.compose_argv(tmp_path, "restart")  # ty: ignore[invalid-argument-type]
 
 
-def test_cells_are_the_six_orchestration_cells() -> None:
-    assert {(c.provider, failure(c)) for c in cells(owner=of.OWNER)} == {
-        (p, f)
-        for p in ("local-libvirt", "remote-libvirt")
-        for f in ("worker-interruption", "lost-response", "backing-service")
-    }
+def test_cells_are_the_orchestration_cells_of_each_arch() -> None:
+    for arch in ("x86_64", "ppc64le"):
+        selected = [
+            *cells("local-libvirt", of.FAILURES, arch),
+            *cells("remote-libvirt", of.FAILURES, arch),
+        ]
+        assert {(c.provider, failure(c), c.guest_arch) for c in selected} == {
+            (p, f, arch)
+            for p in ("local-libvirt", "remote-libvirt")
+            for f in ("worker-interruption", "lost-response", "backing-service")
+        }
 
 
 def test_ready_urls_probe_every_running_slot_and_no_witness() -> None:
@@ -331,7 +336,7 @@ _XML = (
 
 def _held(tmp_path: Path) -> Held:
     provider = Provider({}, set, lambda _s: _XML, lambda _p: 0, lambda: None, lambda _p: False)
-    run = CellRun(cells("local-libvirt", owner=of.OWNER)[0], EvidenceWriter(tmp_path))
+    run = CellRun(cells("local-libvirt", of.FAILURES, "x86_64")[0], EvidenceWriter(tmp_path))
     return Held(run, cast(Any, None), provider, "alloc", 0, set(), system_id=_UUID)
 
 

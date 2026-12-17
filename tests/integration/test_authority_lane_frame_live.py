@@ -26,7 +26,7 @@ from tests.integration.live_stack.authority_lane import (
 )
 from tests.integration.live_stack.conftest import require_issuer, require_stack
 from tests.integration.live_stack.evidence import EvidenceWriter
-from tests.integration.live_stack.scenario import CellRun
+from tests.integration.live_stack.scenario import CellRun, accelerator
 from tests.integration.live_stack.spine import ok, scalar
 from tests.live_vm.installed_local_authority_support import OwnedResource
 
@@ -89,7 +89,7 @@ def test_authority_frame_success(tmp_path: Path, provider: str, config_env: str,
     run = _run(tmp_path, provider, arch)
     _frame(run, body, config_env)
     assert set(run.assertions) == {"effect", "cleanup"}
-    assert run.observed["accelerator"] == "kvm"
+    assert run.observed["accelerator"] == accelerator("kvm", arch)
 
 
 @ARMS

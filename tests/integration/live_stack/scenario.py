@@ -57,8 +57,17 @@ from tests.integration.live_stack.spine import (
 )
 from tests.mcp.json_data import data_mapping
 
-ACCELERATORS = {"kvm": "kvm", "qemu": "tcg"}
+_ACCELERATORS = {"kvm": "kvm", "qemu": "tcg", "tcg": "tcg"}
 _REBOOT_DEADLINE_S = 300.0
+
+
+def accelerator(kind: str, arch: object) -> str:
+    """The contract accelerator of libvirt domain type or admission accel ``kind`` on ``arch``.
+
+    Native ppc64le KVM is KVM-HV, a separate contract value from x86_64 KVM.
+    """
+    name = _ACCELERATORS.get(kind, "none")
+    return "kvm-hv" if name == "kvm" and arch == "ppc64le" else name
 
 
 @dataclass(frozen=True)
@@ -369,8 +378,8 @@ async def on_catalog_system(
                 op, allocation, catalog_profile(entry, image, f"{project}-unread", sizing)
             )
             xml = domain_xml(system_id)
-            accelerator = ET.fromstring(xml).get("type", "")  # noqa: S314  # nosec B314
-            run.observed["accelerator"] = ACCELERATORS.get(accelerator, "none")
+            domain_type = ET.fromstring(xml).get("type", "")  # noqa: S314  # nosec B314
+            run.observed["accelerator"] = accelerator(domain_type, run.cell.guest_arch)
             owned = domain_disks(xml)
             await body(op, system_id, owned)
             run.prove("cleanup", await _cleanup(op, allocation, system_id, owned, in_use_before))

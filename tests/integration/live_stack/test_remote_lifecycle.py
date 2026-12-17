@@ -15,7 +15,7 @@ import yaml
 from kdive.images.rootfs.catalog import load_rootfs_catalog
 from kdive.mcp.dev_harness import LiveStackClient
 from kdive.profiles.provisioning import ProvisioningProfile
-from scripts.coverage_campaign.contract import image_family
+from scripts.coverage_campaign.contract import Cell, build_contract, image_family
 from scripts.coverage_campaign.evidence import Outcome
 from tests.integration.live_stack import remote_lifecycle
 from tests.integration.live_stack.deep_lifecycle import baseline
@@ -344,3 +344,63 @@ def test_missing_installed_kernel_never_probes_another_path(
     with pytest.raises(AssertionError, match="cannot read the installed kernel"):
         guest_boot_kernel("s", Endpoint("192.0.2.10", 47201), Path("k"), "6.18", family=family)
     assert len(commands) == 1
+
+
+def _quiescence_cell(arch: str) -> Cell:
+    return next(
+        c
+        for c in build_contract().cells
+        if c.operation == "remote-quiescence" and c.guest_arch == arch
+    )
+
+
+def test_remote_representative_is_the_family_image_of_its_arch() -> None:
+    image = remote_lifecycle.remote_representative("enterprise", "x86_64")
+    assert image == REMOTE_REPRESENTATIVES["enterprise"]
+
+
+def test_remote_representative_of_an_unbuilt_arch_is_blocked() -> None:
+    with pytest.raises(ScenarioStop) as stop:
+        remote_lifecycle.remote_representative("enterprise", "ppc64le")
+    assert stop.value.outcome is Outcome.BLOCKED
+    assert "no ppc64le remote enterprise representative image" in str(stop.value)
+
+
+def _provider(monkeypatch: pytest.MonkeyPatch, dest: object, probe: object) -> None:
+    def destination_() -> str | None:
+        if isinstance(dest, Exception):
+            raise dest
+        return cast("str | None", dest)
+
+    def host_probe(_dest: str) -> dict[str, str]:
+        if isinstance(probe, Exception):
+            raise probe
+        return {"host_os": "rocky:10.2", "host_arch": cast("str", probe), "virt": "none"}
+
+    monkeypatch.setattr(remote_lifecycle, "destination", destination_)
+    monkeypatch.setattr(remote_lifecycle, "host_probe", host_probe)
+
+
+def test_a_foreign_provider_skips_the_cell(monkeypatch: pytest.MonkeyPatch) -> None:
+    _provider(monkeypatch, "op@host", "x86_64")
+    with pytest.raises(pytest.skip.Exception, match="the provider host is x86_64"):
+        remote_lifecycle.skip_foreign_provider(_quiescence_cell("ppc64le"))
+
+
+@pytest.mark.parametrize(
+    ("dest", "probe"),
+    [
+        ("op@host", "x86_64"),
+        (None, "ppc64le"),
+        (ValueError("bad destination"), "ppc64le"),
+        ("op@host", OSError("unreachable")),
+        ("op@host", subprocess.SubprocessError("ssh")),
+        ("op@host", AssertionError("probe exited 255")),
+        ("op@host", ""),
+    ],
+)
+def test_a_matching_or_unknown_provider_runs_the_cell(
+    monkeypatch: pytest.MonkeyPatch, dest: object, probe: object
+) -> None:
+    _provider(monkeypatch, dest, probe)
+    assert remote_lifecycle.skip_foreign_provider(_quiescence_cell("x86_64")) is None
