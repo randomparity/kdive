@@ -213,8 +213,11 @@ def test_stop_postgres_leaves_no_dangling_volume_behind(tmp_path: Path) -> None:
         assert container_labels[xdist_backend.BACKEND_LABEL] == "pg"
         assert labels.items() <= container_labels.items()
         volume_holder = client.containers.create(db_conftest._POSTGRES_IMAGE)
-        volumes = {m["Name"] for m in client.api.inspect_container(volume_holder.id)["Mounts"]}
-        db_conftest._stop_postgres(volume_holder.id)
+        try:
+            mounts = client.api.inspect_container(volume_holder.id)["Mounts"]
+            volumes = {m["Name"] for m in mounts}
+        finally:
+            db_conftest._stop_postgres(volume_holder.id)
 
     assert volumes, "the unmounted postgres image is expected to create an anonymous volume"
     surviving = volumes & {v.id for v in client.volumes.list()}
