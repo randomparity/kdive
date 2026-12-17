@@ -13,6 +13,7 @@
 #       Preserve fallback assets: reject a release that a non-KDIVE BLS entry in
 #       /boot/loader/entries uses, or any release when such an entry's files or module release
 #       cannot be resolved. Menu entries written directly in grub.cfg are not inspected.
+#       Refuse a <cmdline> that holds '&' or a backslash before any download or write (#3803).
 #       Does NOT change the boot selection. method=kdump also enables the kdump service.
 #       Idempotent: re-running converges to the same /boot + grub state.
 #   boot-id
@@ -362,6 +363,14 @@ do_install() (
   fi
   [ -n "$url" ] || die "install requires --url"
   [ -n "$cmdline" ] || die "install requires --cmdline"
+  # grubby writes the arguments through a sed replacement, which expands '&' and consumes
+  # backslashes, and Fedora GRUB parses BLS options as script, where a bare '&' is a syntax error.
+  local char
+  for char in '&' "\\"; do
+    [[ "$cmdline" != *"$char"* ]] ||
+      die "kernel command line contains '$char', which grubby and GRUB change in the boot entry;" \
+        "remove '$char' from the requested boot arguments"
+  done
 
   # A base image with no curl is an image defect, never a transient. Check it BEFORE the fetch:
   # `curl ... || die_tempfail` cannot tell curl's own failure from the shell's 127 for a program
