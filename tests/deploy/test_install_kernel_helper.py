@@ -183,7 +183,7 @@ case "$1" in
     case "$arg" in --args=*) args="${arg#--args=}" ;; --copy-default) copy=1 ;; esac
   done
   if [ "$copy" = 1 ]; then
-    args="$(sed -n 's/^options //p' "$entries/template.conf")${args:+ $args}"
+    args="$(sed -n 's/^options //p' "$entries/template.conf") $args"
   fi
   kernel="${1#--add-kernel=}"
   initrd="${2#--initrd=}"
@@ -193,23 +193,13 @@ case "$1" in
   fi
   if [ "${STUB_CORRUPT:-}" = linux ]; then kernel=/missing; fi
   if [ "${STUB_CORRUPT:-}" = initrd ]; then initrd=/missing; fi
-  printf 'title kdive\\nlinux %s\\ninitrd %s\\noptions $kernelopts\\n' \\
-    "$kernel" "$initrd" >"$entries/new.conf"
-  # Fedora's set_bls_value() uses a sed replacement, where an ampersand expands.
-  sed -i "s|^options .*|options $args|" "$entries/new.conf"
-  case "${STUB_CORRUPT:-}" in
-    missing-options) sed -i '/^options /d' "$entries/new.conf" ;;
-    duplicate-options) printf 'options ro\\n' >>"$entries/new.conf" ;;
-  esac
+  printf 'title kdive\\nlinux %s\\ninitrd %s\\noptions %s\\n' \\
+    "$kernel" "$initrd" "$args" >"$entries/new.conf"
   ;;
 --update-kernel=TITLE=kdive)
   [ -z "${STUB_FAIL_UPDATE:-}" ] || exit 1
   key="${2#--remove-args=}" kept=()
-  args="$(sed -n 's/^options //p' "$entries/new.conf")"
-  if [ -n "${STUB_KERNEL_OPTS:-}" ]; then
-    args="${args//'$kernelopts'/"$STUB_KERNEL_OPTS"}"
-  fi
-  for tok in $args; do
+  for tok in $(sed -n 's/^options //p' "$entries/new.conf"); do
     case "$tok" in "$key" | "$key"=*) ;; *) kept+=("$tok") ;; esac
   done
   sed -i "s/^options .*/options ${kept[*]}/" "$entries/new.conf"
@@ -220,11 +210,7 @@ esac
 
 
 def _stub_guest(
-    tmp_path: Path,
-    subvolume: str = "",
-    *,
-    previous: bool = True,
-    default_options: str = _DEFAULT_ARGS,
+    tmp_path: Path, subvolume: str = "", *, previous: bool = True
 ) -> tuple[str, dict[str, str]]:
     """Keep every guest write within the temporary boot filesystem or scratch directory."""
     real_rm = shutil.which("rm")
@@ -243,7 +229,7 @@ def _stub_guest(
     entries = filesystem / "loader/entries"
     if previous:
         (entries / "slot.conf").write_text("title kdive\nlinux /stale\noptions old=kdive\n")
-    (entries / "fedora.conf").write_text(f"title Fedora\noptions {default_options}\n")
+    (entries / "fedora.conf").write_text(f"title Fedora\noptions {_DEFAULT_ARGS}\n")
     (entries / "emergency.conf").write_text("title rescue\noptions root=rescue\n")
     bodies = {
         "grubby": _GRUBBY_STUB,
@@ -254,15 +240,6 @@ def _stub_guest(
             'if [ "${STUB_FAIL:-}" = relative ]; then echo relative; exit; fi\n'
             'relative=$(realpath -e --relative-to="$STUB_STATE/disk" "$1")\n'
             'if [ "$relative" != . ]; then printf "/%s\\n" "$relative"; fi\n'
-        ),
-        "grub2-editenv": (
-            "#!/bin/bash\nset -eu\n"
-            '[ "${STUB_FAIL:-}" != grubenv ] || exit 1\n'
-            'if [ "${STUB_FAIL:-}" = kernelopts-unset ]; then\n'
-            '  printf "saved_entry=fedora\\n"\n'
-            "else\n"
-            '  printf "kernelopts=%s\\n" "${STUB_KERNEL_OPTS:-}"\n'
-            "fi\n"
         ),
         "install": (
             '#!/bin/bash\n[[ "${@: -1}" == "$STUB_BOOT/"* ]] || exit 1\n'
@@ -334,10 +311,9 @@ def _install(
     *,
     subvolume: str = "",
     previous: bool = True,
-    default_options: str = _DEFAULT_ARGS,
     **extra_env: str,
 ) -> tuple[int, str]:
-    path, env = _stub_guest(tmp_path, subvolume, previous=previous, default_options=default_options)
+    path, env = _stub_guest(tmp_path, subvolume, previous=previous)
     url = _bundle(tmp_path)
     args = ["install", "--url", url, "--cmdline", cmdline, "--method", method]
     proc = _run(*args, path=path, env={**env, **extra_env})
@@ -913,162 +889,32 @@ def test_kdump_install_keeps_its_requested_crashkernel(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("cmdline", "method", "expected"),
-    [
-        (
-            "console=hvc0 systemd.setenv=LABEL=A&B",
-            "gdbstub",
-            "ro root=UUID=0000 rhgb console=hvc0 systemd.setenv=LABEL=A&B",
-        ),
-        (
-            "console=hvc0 crashkernel=256M systemd.setenv=LABEL=A&B&&C",
-            "kdump",
-            f"{_DEFAULT_ARGS} console=hvc0 crashkernel=256M systemd.setenv=LABEL=A&B&&C",
-        ),
-    ],
+    ("char", "cmdline"),
+    [("&", "console=hvc0 systemd.setenv=LABEL=A&B"), ("\\", r"root=LABEL=Fedora\x20Root")],
 )
-def test_install_preserves_literal_ampersands_in_bls_options(
-    tmp_path: Path, cmdline: str, method: str, expected: str
+def test_install_refuses_text_grubby_and_grub_change_before_any_write(
+    tmp_path: Path, char: str, cmdline: str
 ) -> None:
-    rc, err = _install(tmp_path, cmdline, method)
-    assert rc == 0, err
-    entry = (tmp_path / "boot/loader/entries/slot.conf").read_text().splitlines()
-    assert [line for line in entry if line.startswith("options ")] == [f"options {expected}"]
+    """grubby's sed and Fedora GRUB's BLS parser change these characters (#3803).
 
-
-@pytest.mark.parametrize("corruption", ["missing-options", "duplicate-options"])
-def test_literal_options_require_one_staged_options_field(tmp_path: Path, corruption: str) -> None:
-    rc, err = _install(tmp_path, "crashkernel=256M label=A&B", "kdump", STUB_CORRUPT=corruption)
-    assert rc == 1
-    assert "expected one options field" in err
+    The bundle URL names no file, so a fetch would exit tempfail: the deterministic exit
+    shows the refusal ran first.
+    """
+    path, env = _stub_guest(tmp_path)
     entries = tmp_path / "boot/loader/entries"
-    assert (entries / "slot.conf").read_text() == "title kdive\nlinux /stale\noptions old=kdive\n"
-    assert not list(entries.glob(".kdive-*"))
+    before = {entry.name: entry.read_text() for entry in entries.iterdir()}
+    url = f"file://{tmp_path / 'missing.tar.gz'}"
+    args = ["install", "--url", url, "--cmdline", cmdline, "--method", "kdump"]
+    proc = _run(*args, path=path, env=env)
+    assert proc.returncode == 1, proc.stderr
+    assert f"contains '{char}'" in proc.stderr
+    assert f"remove '{char}' from the requested boot arguments" in proc.stderr
+    assert {entry.name: entry.read_text() for entry in entries.iterdir()} == before
+    assert not list((tmp_path / "boot").glob("vmlinuz-*"))
+    assert not list((tmp_path / "modules").iterdir())
+    assert not list((tmp_path / "scratch").iterdir())
+    assert not _state(tmp_path, "grubby.log")
     assert not _state(tmp_path, "systemctl.log")
-
-
-@pytest.mark.parametrize("line_break", ["\n", "\r"])
-def test_literal_options_require_a_single_line(tmp_path: Path, line_break: str) -> None:
-    rc, err = _install(tmp_path, f"label=A&B{line_break}options root=other", "gdbstub")
-    assert rc == 1
-    assert "kernel command line must be a single line" in err
-    assert _options(tmp_path) == ["old=kdive"]
-
-
-@pytest.mark.parametrize(
-    ("default_options", "kernelopts", "method", "cmdline"),
-    [
-        ("ro root=LABEL=A&B", "", "gdbstub", "label=C&D"),
-        ("ro root=LABEL=A&B", "", "kdump", "crashkernel=256M label=C&D"),
-        ("$kernelopts", "ro root=LABEL=A&B", "gdbstub", "label=C&D"),
-    ],
-)
-def test_install_rejects_unverifiable_inherited_ampersands(
-    tmp_path: Path, default_options: str, kernelopts: str, method: str, cmdline: str
-) -> None:
-    rc, err = _install(
-        tmp_path, cmdline, method, default_options=default_options, STUB_KERNEL_OPTS=kernelopts
-    )
-    assert rc == 1
-    assert "inherited boot options contain an ampersand" in err
-    assert _options(tmp_path) == ["old=kdive"]
-    assert not _state(tmp_path, "systemctl.log")
-
-
-def test_literal_options_require_readable_kernelopts_when_grubby_expands_them(
-    tmp_path: Path,
-) -> None:
-    rc, err = _install(
-        tmp_path, "label=A&B", "gdbstub", default_options="$kernelopts", STUB_FAIL="grubenv"
-    )
-    assert rc == 1
-    assert "could not inspect inherited kernelopts" in err
-    assert _options(tmp_path) == ["old=kdive"]
-
-
-@pytest.mark.parametrize(
-    ("condition", "kernelopts"), [("kernelopts-unset", ""), ("", ""), ("", " \t ")]
-)
-def test_literal_options_require_resolved_kernelopts_to_remove_crashkernel(
-    tmp_path: Path, condition: str, kernelopts: str
-) -> None:
-    rc, err = _install(
-        tmp_path,
-        "label=A&B",
-        "gdbstub",
-        default_options="$kernelopts",
-        STUB_FAIL=condition,
-        STUB_KERNEL_OPTS=kernelopts,
-    )
-    assert rc == 1
-    assert "cannot remove inherited crashkernel without kernelopts" in err
-    entries = tmp_path / "boot/loader/entries"
-    assert (entries / "slot.conf").read_text() == "title kdive\nlinux /stale\noptions old=kdive\n"
-    assert not list(entries.glob(".kdive-*"))
-
-
-@pytest.mark.parametrize(
-    ("default_options", "kernelopts", "method", "cmdline"),
-    [
-        (r"ro root=LABEL=Fedora\x20Root", "", "gdbstub", "label=C&D"),
-        (r"ro root=LABEL=Fedora\x20Root", "", "kdump", "crashkernel=256M label=C&D"),
-        ("$kernelopts", r"ro root=LABEL=Fedora\x20Root", "gdbstub", "label=C&D"),
-        (r"ro label=x\x20\x22--\x22 root=UUID=0000", "", "gdbstub", "label=C&D"),
-    ],
-)
-def test_literal_options_reject_corrupted_inherited_root(
-    tmp_path: Path, default_options: str, kernelopts: str, method: str, cmdline: str
-) -> None:
-    rc, err = _install(
-        tmp_path, cmdline, method, default_options=default_options, STUB_KERNEL_OPTS=kernelopts
-    )
-    assert rc == 1
-    assert "inherited root options changed" in err
-    assert _options(tmp_path) == ["old=kdive"]
-    assert not _state(tmp_path, "systemctl.log")
-
-
-@pytest.mark.parametrize(
-    ("method", "cmdline", "expected"),
-    [
-        (
-            "gdbstub",
-            "label=C&D",
-            ["ro", "root=UUID=0000", "rhgb", "label=C&D"],
-        ),
-        (
-            "kdump",
-            "crashkernel=256M label=C&D",
-            ["$kernelopts", "crashkernel=256M", "label=C&D"],
-        ),
-    ],
-)
-def test_literal_options_keep_the_root_referenced_by_kernelopts(
-    tmp_path: Path, method: str, cmdline: str, expected: list[str]
-) -> None:
-    rc, err = _install(
-        tmp_path, cmdline, method, default_options="$kernelopts", STUB_KERNEL_OPTS=_DEFAULT_ARGS
-    )
-    assert rc == 0, err
-    assert _options(tmp_path) == expected
-
-
-@pytest.mark.parametrize("condition", ["kernelopts-unset", "grubenv"])
-def test_literal_kdump_options_keep_an_unset_kernelopts_reference(
-    tmp_path: Path, condition: str
-) -> None:
-    """A requested crashkernel= needs no removal, so grubenv's kernelopts is never read."""
-    rc, err = _install(
-        tmp_path,
-        "crashkernel=256M label=C&D",
-        "kdump",
-        default_options="$kernelopts",
-        STUB_FAIL=condition,
-    )
-    assert rc == 0, err
-    assert _options(tmp_path) == ["$kernelopts", "crashkernel=256M", "label=C&D"]
-    assert "--remove-args" not in _state(tmp_path, "grubby.log")
-    assert "enable kdump.service" in _state(tmp_path, "systemctl.log")
 
 
 @requires_curl
