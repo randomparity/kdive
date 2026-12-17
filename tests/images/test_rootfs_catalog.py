@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -154,6 +155,34 @@ def test_suse_rows_pin_versioned_cloud_images() -> None:
     assert tumbleweed.url.endswith(".qcow2") and leap.url.endswith(".qcow2")
     assert "Minimal-VM.x86_64" in tumbleweed.url
     assert "Minimal-VM.x86_64" in leap.url
+
+
+_ROCKY_ARCHIVE_PREFIX = "https://dl.rockylinux.org/vault/rocky/"
+_ROCKY_POINT_RELEASE_ROWS = (
+    "rocky-kdive-ready-9",
+    "rocky-kdive-ready-9-ppc64le",
+    "rocky-kdive-ready-10",
+    "rocky-kdive-ready-10-ppc64le",
+)
+
+
+def test_rocky_point_release_rows_pin_the_versioned_archive() -> None:
+    """A Rocky row pinned to a point release uses the vault path for that release.
+
+    The rolling `pub/rocky/<major>/` path holds only the newest point release, so the vendor
+    prunes the pinned file there at the next release; the vault path keeps it.
+    """
+    cat = load_rootfs_catalog()
+    for name in _ROCKY_POINT_RELEASE_ROWS:
+        entry = cat[name]
+        src = entry.source
+        assert isinstance(src, CloudImageSource), name
+        file_name = src.url.rsplit("/", 1)[-1]
+        release = re.search(rf"^Rocky-{entry.version}-GenericCloud-Base-([\d.]+)-", file_name)
+        assert release, name
+        assert src.url == (
+            f"{_ROCKY_ARCHIVE_PREFIX}{release.group(1)}/images/{entry.arch}/{file_name}"
+        ), name
 
 
 def test_ubuntu_rows_pin_dated_release_serials() -> None:
