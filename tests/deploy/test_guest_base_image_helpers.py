@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -138,6 +139,28 @@ def test_leap_source_pin_reaches_existing_downloader() -> None:
     expression = Environment(autoescape=False).from_string(download["checksum"])
     assert expression.render(image=leap, omit="omitted") == checksum
     assert expression.render(image={}, omit="omitted") == "omitted"
+
+
+def test_ppc64le_remote_bases_reuse_the_local_fedora_pin_and_keep_x86_64() -> None:
+    # #3860: virt-builder has no ppc64le Fedora 43, so POWER uses the pinned cloud image.
+    group_vars = yaml.safe_load((BUILD_ONE.parents[3] / "inventory/group_vars/all.yml").read_text())
+    defaults = group_vars["kdive_image_defaults"]
+    rows = {row["name"]: row for row in group_vars["kdive_image_catalog"]}
+    local = tomllib.loads(
+        (BUILD_ONE.parents[5] / "fixtures/local-libvirt/rootfs_catalog.toml").read_text()
+    )
+    pin = next(i for i in local["image"] if i["name"] == "fedora-kdive-ready-43-cloud-ppc64le")
+    fedora = rows["fedora-kdive-remote-base-43-ppc64le"]
+    assert (fedora["distro"], fedora["version"]) == ("fedora", "43")
+    assert fedora["source"] == "cloud-image"
+    assert fedora["arches"] == ["ppc64le"]
+    assert fedora["cloud_image_url"] == pin["source"]["url"]
+    assert fedora["cloud_image_checksum"] == f"sha256:{pin['source']['sha256']}"
+    assert not fedora.get("fadump_capture", defaults["fadump_capture"])
+    assert rows["rocky-10-kdive-remote-base"]["arches"] == ["x86_64", "ppc64le"]
+    x86 = rows["fedora-kdive-remote-base-43"]
+    assert x86["source"] == "virt-builder" and "arches" not in x86
+    assert defaults["arches"] == ["x86_64"]
 
 
 @pytest.fixture
