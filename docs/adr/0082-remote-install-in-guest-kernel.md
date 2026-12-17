@@ -199,19 +199,20 @@ now spend the boot window before failing; the `BOOT_TIMEOUT` therefore names the
 category and error in its details instead of presuming a slow boot. Operator decision
 (2026-10-13) folded this fix into #3118.
 
-### Amendment (2026-12-17): verbatim means unchanged or refused (#3803)
+### Amendment (2026-12-17): the Fedora helper refuses `&` and backslash (#3803)
 
-This qualifies Decision 1's "`<cmdline>` verbatim". The helper writes each requested argument
-unchanged, or it refuses the install. It never reports success for a slot whose arguments
-differ from the request. The reference helper for the Fedora/RHEL family (Fedora and Rocky
-images: BLS entries, grubby and GRUB's BLS loader) cannot carry two characters. grubby writes
-the arguments through a sed replacement, which expands `&` into the matched text and consumes
-backslashes. Fedora GRUB then parses the BLS options as GRUB script, where a bare `&` is a
-syntax error. That helper now refuses a `<cmdline>` with `&` or a backslash. The refusal is a
-deterministic exit `1` (ADR-0489), and it runs before the download and before any guest write.
-The Debian-family (ADR-0766) and SUSE-family (ADR-0767) helpers quote each argument as a GRUB
-word in their own generator, so this refusal does not apply to them. Other GRUB script
-characters are not checked. Operator decision (2026-12-17) on #3803.
+This qualifies Decision 1's "`<cmdline>` verbatim" for two characters in the reference helper for
+the Fedora/RHEL family (Fedora and Rocky images: BLS entries, grubby and GRUB's BLS loader).
+grubby writes the arguments through a sed replacement, which expands `&` into the matched text
+and consumes backslashes. Fedora GRUB then parses the BLS options as GRUB script, where a bare
+`&` is a syntax error. That helper now refuses a `<cmdline>` with `&` or a backslash. The
+refusal is a deterministic exit `1` (ADR-0489), and it runs before the download and before any
+guest write. The helper does not check other GRUB script characters; #3864 tracks arguments
+that GRUB cannot parse. The Debian-family (ADR-0766) and SUSE-family (ADR-0767) helpers do not
+have this refusal. Both split the request with Python's `shlex.split` before they quote each
+word for GRUB. `shlex.split` removes a backslash, and the install still reports success. It
+also removes quote characters from the words; what the booted kernel then receives was not
+checked. `&` passes through both helpers unchanged. Operator decision (2026-12-17) on #3803.
 
 ## Consequences
 
