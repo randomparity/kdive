@@ -156,6 +156,7 @@ _POWER_NODE = (
 _CAPTURE_NODE = "tests/integration/test_capture_tool_cells_live.py::test_capture_tool_cell"
 _CONTROL_NODE = "tests/integration/test_control_tool_cells_live.py::test_control_tool_cell"
 _DEEP_NODE = "tests/integration/test_deep_lifecycle_live.py::test_deep_lifecycle"
+_TCG_NODE = "tests/integration/test_tcg_upload_boot_live.py::test_tcg_upload_boot"
 _CORPUS_NODE = "tests/integration/test_kernel_corpus_live.py::test_kernel_corpus"
 _ORCHESTRATION = {"worker-interruption", "lost-response", "backing-service"}
 _LIMITS_NODE = "tests/integration/test_resource_limits_live.py::test_local_resource_boundary"
@@ -271,6 +272,8 @@ def test_pending_cells_have_owned_assertions_but_no_invented_nodes(inventory: In
     deep = [c for c in contract.cells if c.operation == "deep-lifecycle"]
     assert {c.node_id for c in deep if c.provider == "local-libvirt"} == {_DEEP_NODE}
     assert {c.node_id for c in deep if c.provider == "remote-libvirt"} == {_REMOTE_DEEP_NODE}
+    tcg = [c for c in contract.cells if c.operation == "tcg-upload-boot"]
+    assert len(tcg) == 2 and {c.node_id for c in tcg} == {_TCG_NODE}
     host_install = [c for c in contract.cells if c.scenario_id == "host-install"]
     assert len(host_install) == 6
     assert {c.node_id for c in host_install} == {
@@ -345,6 +348,7 @@ def test_pending_cells_have_owned_assertions_but_no_invented_nodes(inventory: In
         "faultinject.set",
         "image-smoke",
         "deep-lifecycle",
+        "tcg-upload-boot",
         "host-install",
         "remote-quiescence",
         "kernel-corpus",

@@ -1149,6 +1149,71 @@ installed kernel behind (#3078).
 | `enterprise/longterm`, `enterprise/stable` | `rocky:10` | success |
 | `suse/longterm`, `suse/stable` | `opensuse-leap:15.6` | success |
 
+#### Foreign-architecture TCG upload and boot (#3845)
+
+`tests/integration/test_tcg_upload_boot_live.py::test_tcg_upload_boot` has one parameter: the
+`tcg-upload-boot` cell whose host architecture is this host's. On ppc64le it runs
+`tcg-upload-boot/ppc64le/x86_64` (parameter `ppc64le-x86_64`); on x86_64 it runs
+`tcg-upload-boot/x86_64/ppc64le` (parameter `x86_64-ppc64le`). The parameter provisions the
+guest architecture's Fedora image (`fedora-kdive-ready-44` or `fedora-kdive-ready-44-ppc64le`),
+which libvirt runs under TCG. It uploads, installs and boots the guest architecture's pinned
+`longterm` fixture kernel through the deep-lifecycle checks above. It then records `effect` (the
+upload and the installed kernel), `terminal` (the domain type read again after the boot, the
+accelerator `tcg`, the running release and the GNU build ID) and `cleanup`. Fedora is the image
+family for both directions: a TCG x86_64 domain has no `<cpu>` element, and the Rocky 10 x86_64
+userspace needs x86-64-v3.
+
+The fixture builder refuses a foreign build, so build the guest architecture's fixture on a
+native host of that architecture. Name the output `longterm-<guest arch>` under the same
+`KDIVE_FIXTURE_ROOT` path that the test host uses. Then copy the output and source trees to the
+same absolute paths on the test host: `verify` checks the build Makefile, which names both
+paths. The `-<guest arch>` suffix keeps the tree apart from the native `longterm` tree of the
+deep lifecycle.
+
+```bash
+# On a native host of the guest architecture (x86_64 for a POWER test host):
+export KDIVE_FIXTURE_ROOT=/srv/kfix         # the same path on both hosts
+python3 scripts/kernel_fixtures.py build --baseline longterm --arch "$(uname -m)" \
+  --source "$KDIVE_FIXTURE_ROOT/src-longterm-$(uname -m)" \
+  --output "$KDIVE_FIXTURE_ROOT/longterm-$(uname -m)" --jobs "$(nproc)"
+# Copy $KDIVE_FIXTURE_ROOT/longterm-<arch> and src-longterm-<arch> to the test host, same paths.
+
+# On the test host:
+guest=x86_64                                # ppc64le on an x86_64 test host
+strip --strip-debug -o /dev/null "$KDIVE_FIXTURE_ROOT/longterm-$guest/drivers/block/loop.ko"
+examples/local-libvirt/build-image.sh <fedora-kdive-ready-44 or fedora-kdive-ready-44-ppc64le>
+sha=$(git rev-parse HEAD)
+uv run python -m tests.integration.live_stack.tcg_upload_boot bindings --candidate "$sha" --out inputs.json
+export KDIVE_ARTIFACT_DIR=$(mktemp -d)
+uv run python -m pytest -m live_stack tests/integration/test_tcg_upload_boot_live.py
+uv run python -m tests.integration.live_stack.evidence assemble \
+  "$KDIVE_ARTIFACT_DIR/coverage-evidence" --candidate "$sha" --out results.json
+uv run python -m scripts.coverage_campaign qualify --inputs inputs.json --results results.json
+```
+
+The test host needs these items. Each missing one records `blocked` (`missing-prerequisite`):
+
+- `KDIVE_FIXTURE_ROOT` and a fixture tree that `verify` accepts;
+- the guest's qemu system emulator on `PATH` (`qemu-system-x86_64` or `qemu-system-ppc64`), and
+  a libvirt that advertises the guest architecture under TCG;
+- a host `strip` that reads the foreign ELF, which the `strip` check above tests. The upload strips
+  every module with the host `strip`, so a single-target binutils fails. Install a multi-target
+  binutils, such as `binutils-multiarch` on Debian and Ubuntu;
+- `KDIVE_PPC64LE_BUNDLE` unset: it replaces the fixture upload with a prebuilt bundle.
+
+An unregistered image is also `blocked`. On an x86_64 test host the bindings and the upload also
+run `strip -s` on the ppc64le `vmlinux`; a `strip` that cannot read it makes `bindings` exit with
+the tool's error and the cell fail.
+
+Provision and the install and boot drains have a 3600 s window (`TCG_PHASE_DEADLINE_S`). The
+SSH authorization (900 s), the reboot SSH readiness (300 s) and the provider's TCG boot window
+keep their values. When the boot job ends `boot_timeout`, raise
+`KDIVE_LIBVIRT_TCG_DEADLINE_MULTIPLIER` on the worker.
+A host of another architecture collects no parameter.
+
+Last run: none yet. The POWER-host direction needs the live stack on native POWER, and the
+x86_64-host direction needs an x86_64 host; until a run, both cells report `missing-result`.
+
 #### Broken/fixed kernel corpus (#2817)
 
 `tests/integration/test_kernel_corpus_live.py::test_kernel_corpus` has one parameter for each
