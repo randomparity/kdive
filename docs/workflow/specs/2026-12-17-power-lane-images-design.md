@@ -9,9 +9,10 @@ Lane tables hold x86_64 images only, so ppc64le cells stop `blocked` or go uncol
 - `tool_cells.py`: ppc64le `LANE_IMAGES` (`fedora-kdive-ready-44-ppc64le`), `PUBLISHED_IMAGES`
   (`direct` `fedora-kdive-ready-43-cloud-ppc64le`, `gateway` `rocky-kdive-ready-9-ppc64le`),
   `REMOTE_LANE_FAMILIES` (`fedora`). `remote_lane_image(arch)` returns the lane family's
-  representative or stops `blocked`. On a remote non-admission cell, `run_tool_cell` calls
-  `skip_foreign_provider`, then `require_kernel_controller`. `bindings` binds remote kernel
-  inputs for the provider arch: null when the controller holds no fixture of that arch.
+  representative or stops `blocked`. Seven carriers collect remote cells by that table, so
+  `run_tool_cell` calls `skip_foreign_provider`, then `require_kernel_controller`, on a remote
+  non-admission cell. `bindings` binds remote kernel inputs for the provider arch (null when
+  the controller has no such fixture).
 - `remote_lifecycle.py`: `REMOTE_REPRESENTATIVES` keyed `(family, arch)` with ppc64le Fedora
   (`fedora-kdive-remote-base-43-ppc64le`) and Enterprise (`rocky-10-kdive-remote-base`), read by
   `remote_representative`. `require_kernel_controller(cell)` stops `blocked` naming the needed
@@ -24,8 +25,8 @@ Lane tables hold x86_64 images only, so ppc64le cells stop `blocked` or go uncol
   and its ids gain the arch (`x86_64-fedora-longterm`; nothing names the old ids).
 - `group_vars/all.yml`: Rocky 10 `arches: [x86_64, ppc64le]`; new cloud-image entry
   `fedora-kdive-remote-base-43-ppc64le`, `arches: [ppc64le]`, URL and sha256 of the pin in
-  `fixtures/local-libvirt/rootfs_catalog.toml`, fadump false; no role change. Runbooks list them.
-  Debian and SUSE stay `blocked` on ppc64le (no such cell exists).
+  `fixtures/local-libvirt/rootfs_catalog.toml`, fadump false; no role change. Runbooks list them;
+  Debian and SUSE have no ppc64le cell.
 
 ### Failure model
 
@@ -39,8 +40,8 @@ Lane tables hold x86_64 images only, so ppc64le cells stop `blocked` or go uncol
 
 ## Success
 
-1. On ppc64le, local, publish and remote cells select ppc64le images; every remote selection
-   in `tests/integration` yields an image of the cell's guest arch.
+1. On ppc64le, local, publish and remote cells select ppc64le images; each remote selection in
+   `tests/integration` yields the cell's guest arch.
 2. `bindings --remote` accepts a ppc64le provider; x86_64 outputs do not change.
 3. A foreign-provider remote cell skips with no record; a cross-arch kernel cell stops first.
 
@@ -50,8 +51,7 @@ Lane tables hold x86_64 images only, so ppc64le cells stop `blocked` or go uncol
   are ppc64le catalog entries.
 - Representatives — focused-test `test_remote_lifecycle.py`: key arch equals image arch,
   `remote_lane_image(a).arch == a`. Each entry's red: break the named behavior.
-- Every reader — focused-test: an AST scan finds `REMOTE_REPRESENTATIVES` only in
-  `remote_lifecycle.py` and its unit test.
+- Every reader — focused-test: an AST scan finds `REMOTE_REPRESENTATIVES` in no harness or carrier but its own.
 - Bindings — focused-test: ppc64le host binds ppc64le contexts (CLI exits 0); cross-arch kernel
   is null; x86_64 output and deep cell set unchanged.
 - Skips and guard — focused-test: tool and deep paths skip a foreign provider; guard blocks both
