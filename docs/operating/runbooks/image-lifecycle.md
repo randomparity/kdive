@@ -151,12 +151,20 @@ selected row in `fixtures/local-libvirt/rootfs_catalog.toml`:
    [CentOS Stream 10](https://cloud.centos.org/centos/10-stream/x86_64/images/), or
    [Tumbleweed appliances](https://download.opensuse.org/tumbleweed/appliances/).
    Tumbleweed's snapshot also determines the row's `version`; CentOS keeps its major release.
+   Rocky keeps each point release in a versioned archive at
+   `https://dl.rockylinux.org/vault/rocky/<point release>/images/<arch>/`, while
+   `https://dl.rockylinux.org/pub/rocky/<major>/images/<arch>/` holds only the newest point
+   release. A Rocky row pinned to a point release uses the archive URL.
 2. Download that exact image and its vendor checksum metadata into an owned build workspace.
    CentOS publishes a `.SHA256SUM` sidecar with `SHA256 (filename) = digest`; Tumbleweed
    publishes `.sha256` with `digest  filename`. Match the checksum entry to the exact basename.
    Compute `sha256sum IMAGE` and compare the full digest before changing the catalog. Stop on
    a missing checksum, download failure or mismatch; rediscover the candidate if it was pruned
    during verification. Preserve the vendor URL, checksum record and downloaded byte digest.
+   When the vendor moved the identical file to a versioned archive, fetch the `.CHECKSUM`
+   file beside the archived image. If its SHA-256 entry for the exact basename equals the
+   row's existing pin, change only the URL and keep the pin. Rocky's `.CHECKSUM` file uses
+   the `SHA256 (filename) = digest` form.
 3. Update the selected row's exact URL and SHA-256, and its snapshot version where applicable.
    Keep unrelated rows unchanged, including other architectures: an x86_64 download does not
    verify a ppc64le source. Build with the catalog's default package set; do not copy the
