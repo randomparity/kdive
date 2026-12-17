@@ -221,10 +221,10 @@ Verification:
   break-glass carrier 32 remote stranded cells (16 `ppc64le`). Mode: focused-test.
   `test_tool_cell_carriers.py -k collects`. Red: drop `c.operation in _FAULTS or` from the
   system carrier's `_cells()`, or `c.operation == _STRANDED or` from the break-glass one.
-- W2 routing: the system `_scenario` sends an `unsupported` cell to `_refused` before the
-  functional branch; the break-glass `_scenario` calls `stranded_activation.require_local` first
-  in its functional branch for the stranded tool. Mode: focused-test.
-  `test_tool_cell_carriers.py -k routes`. Red: delete the `require_local` statement, or move the
+- W2 routing (order checks, not exact text): the system `_scenario` has its `unsupported`
+  branch, which calls `_refused`, before the functional branch; the first statement of the
+  break-glass functional branch calls `stranded_activation.require_local`. Mode: focused-test.
+  `test_tool_cell_carriers.py -k "routes or blocks"`. Red: delete the `require_local` statement, or move the
   `unsupported` branch below the `functional` branch.
 - W3 both carriers call `skip_foreign_provider(cell)` under the remote guard before
   `run_tool_cell`. Mode: focused-test. `test_tool_cell_carriers.py -k skips`. Red: move
@@ -260,6 +260,8 @@ Steps:
    _INTEGRATION = _ROOT / "tests" / "integration"
    _SYSTEM = "test_system_tool_cells_live.py"
    _BREAKGLASS = "test_breakglass_tool_cells_live.py"
+   # No live stack: tests/conftest.py probes KDIVE_STACK_BASE_URL at session start.
+   _ENV = {k: v for k, v in os.environ.items() if k != "KDIVE_STACK_BASE_URL"} | {"PYTEST_ADDOPTS": ""}
 
 
    def _remote_ids(carrier: str) -> list[str]:
@@ -277,7 +279,7 @@ Steps:
                str(_INTEGRATION / carrier),
            ],
            cwd=_ROOT,
-           env={**os.environ, "PYTEST_ADDOPTS": ""},
+           env=_ENV,
            capture_output=True,
            text=True,
            check=True,
@@ -329,24 +331,22 @@ Steps:
        assert ast.unparse(run) == "run_tool_cell(cell, _scenario)"
 
 
+   def _calls(node: ast.AST) -> set[str]:
+       return {ast.unparse(call.func) for call in ast.walk(node) if isinstance(call, ast.Call)}
+
+
    def test_the_system_carrier_routes_an_unsupported_cell_to_its_refusal() -> None:
        body = _function(_SYSTEM, "_scenario").body
        unsupported, refusal = _branch(body, "run.cell.kind == 'unsupported'")
        functional, _node = _branch(body, "run.cell.kind == 'functional'")
        assert unsupported < functional
-       assert [ast.unparse(node) for node in refusal.body] == [
-           "await _refused(run, caller, base_url, issuer, db_url)",
-           "return",
-       ]
+       assert "_refused" in _calls(refusal)
 
 
-   def test_the_breakglass_carrier_routes_a_remote_stranded_cell_to_its_block() -> None:
+   def test_the_breakglass_carrier_blocks_a_remote_stranded_cell_first() -> None:
        _index, functional = _branch(_function(_BREAKGLASS, "_scenario").body, "run.cell.kind == 'functional'")
        stranded = functional.body[0]
-       assert isinstance(stranded, ast.If) and ast.unparse(stranded.test) == "tool == _STRANDED"
-       assert [ast.unparse(node) for node in stranded.body] == [
-           "stranded_activation.require_local(run.cell)"
-       ]
+       assert "stranded_activation.require_local" in _calls(stranded)
    ```
 
    Run `just format` before the commit; ruff reflows the long lines.
@@ -371,6 +371,10 @@ Verification:
   faultinject functional rows map to their nodes. Mode: focused-test.
   `uv run pytest -q -p no:randomly -p no:cacheprovider tests/scripts/test_coverage_contract.py`
   and `just coverage-check`. Red: remove one row of each kind.
+- Matrix hash. Mode: focused-test. `uv run python -m scripts.coverage_campaign check` prints
+  `Matrix: <sha256>`; record the head's value in the build evidence. Red: restore
+  `scripts/coverage_campaign/contract.py` from `1ab50b0d4` (before the correction) in the working
+  tree; the hash changes to that commit's value; restore the file.
 - Runbook text. Mode: task-test-not-applicable. Surface: prose in two runbooks; no executable
   consumer reads it, and `just docs-check` covers only its links.
 
