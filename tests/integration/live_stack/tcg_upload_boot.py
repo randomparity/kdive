@@ -80,9 +80,15 @@ def guest_image(cell: Cell) -> str:
 
 
 def foreign_fixture(root: Path, name: str, arch: str) -> tuple[Path, dict[str, Any]]:
-    """The verified ``arch`` fixture tree ``root/<name>-<arch>``; ``ValueError`` when invalid."""
+    """The verified ``arch`` fixture tree ``root/<name>-<arch>``; ``ValueError`` when invalid.
+
+    ``verify`` also runs ``git`` and ``readelf``; a copied tree they reject is invalid too.
+    """
     tree = root / f"{name}-{arch}"
-    return tree, verify(tree, baseline=name, arch=arch)
+    try:
+        return tree, verify(tree, baseline=name, arch=arch)
+    except subprocess.CalledProcessError as exc:
+        raise ValueError(f"{exc.cmd[0]} exited {exc.returncode} checking {tree.name}") from None
 
 
 def host_prerequisites(arch: str, tree: Path) -> None:

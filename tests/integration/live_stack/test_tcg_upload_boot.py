@@ -64,6 +64,17 @@ def test_foreign_fixture_names_the_architecture(
     assert manifest == {"arch": "x86_64"}
 
 
+def test_foreign_fixture_turns_a_tool_rejection_into_an_invalid_fixture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def verify(_tree: Path, *, baseline: str, arch: str) -> dict[str, Any]:
+        raise subprocess.CalledProcessError(128, ["git", "status"])
+
+    monkeypatch.setattr(tcg_upload_boot, "verify", verify)
+    with pytest.raises(ValueError, match="git exited 128 checking longterm-x86_64"):
+        foreign_fixture(tmp_path, "longterm", "x86_64")
+
+
 def _manifest(arch: str) -> dict[str, Any]:
     return {
         "arch": arch,
