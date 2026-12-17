@@ -151,6 +151,11 @@ selected row in `fixtures/local-libvirt/rootfs_catalog.toml`:
    [CentOS Stream 10](https://cloud.centos.org/centos/10-stream/x86_64/images/), or
    [Tumbleweed appliances](https://download.opensuse.org/tumbleweed/appliances/).
    Tumbleweed's snapshot also determines the row's `version`; CentOS keeps its major release.
+   The CentOS server answers HTTP 502, not 404, for a file that it removed, so compare the pinned
+   filename with the index before you treat a 502 as an outage. The index listing suggests that the
+   server keeps about one image for each older month and every image of the last weeks. The vendor
+   does not promise this. Select the newest date of an older month, because the server seems to
+   remove most of the recent dates later.
    Rocky keeps each point release in a versioned archive at
    `https://dl.rockylinux.org/vault/rocky/<point release>/images/<arch>/`, while
    `https://dl.rockylinux.org/pub/rocky/<major>/images/<arch>/` holds only the newest point
