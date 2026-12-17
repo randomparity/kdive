@@ -28,6 +28,7 @@ import secrets
 import stat
 import subprocess  # noqa: S404 - fixed argv, no shell  # nosec B404
 import time
+import xml.etree.ElementTree as ET  # noqa: S405 - the worker's own domain XML  # nosec B405
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -140,6 +141,20 @@ FIXTURE_PROVENANCE = (
     "private daemon by scripts/live-vm/provision-authority-fixture.py, and admitted to "
     "the authority by the Resource's relocated_authority_instance declaration (ADR-0752); every "
     "operation under test runs against the real authority"
+)
+# Operator decision D1 (#3186) for a System the frame leaves on the worker (#3846, ADR-0816).
+STRANDED_PROVENANCE = (
+    "fixture-mode System: provisioned through the fixed worker and left on the worker's daemon; "
+    "the Resource's relocated_authority_instance declaration (ADR-0752) admits its Runs to the "
+    "real authority, which cannot find its domain, so an external boot strands in preparing"
+)
+UNSETTLED_TEARDOWN = (
+    "the System holds a preparing activation that ops.recover_stranded_activation has not "
+    "settled; a teardown now would put it past recovery, so recover the lane with "
+    "docs/operating/runbooks/stranded-activation-recovery.md"
+)
+_PREPARING = (
+    "SELECT count(*) FROM external_boot_activations WHERE system_id = %s AND state = 'preparing'"
 )
 # Every non-terminal job that names the System or one of its Runs.
 _OPEN_JOBS = (
@@ -522,6 +537,7 @@ class _Frame:
     worker_disks: list[str] = field(default_factory=list)
     fixture: NativeAuthorityConfig | None = None
     ledger: ResourceLedger | None = None
+    relocate: bool = True
 
 
 def _require_systems_toml() -> Path:
@@ -587,11 +603,13 @@ async def on_authority_system(
     *,
     project: str,
     body: AuthorityBody,
+    relocate: bool = True,
 ) -> None:
     """Create an authority-owned System in ``project``, run ``body``, then prove ``cleanup``.
 
     ``body`` returns the ``effect`` observation; the frame adds the exposure. Cleanup runs
-    whether or not ``body`` raised, including on interruption.
+    whether or not ``body`` raised, including on interruption. ``relocate=False`` leaves the
+    local System on the worker's daemon, the stranded shape of ADR-0816 (#3846).
     """
     if run.cell.provider == "remote-libvirt":
         await _on_remote_authority_system(run, base_url, issuer, db_url, project=project, body=body)
@@ -618,7 +636,7 @@ async def on_authority_system(
 
         await _allocate_and_run(
             run,
-            _Frame(op, db_url, project, before),
+            _Frame(op, db_url, project, before, relocate=relocate),
             {"mode": "kind"},
             disk_gb=LOCAL_ALLOCATION_DISK_GB,
             create=create,
@@ -781,20 +799,44 @@ async def _create_and_run(
         authority_service=lane.authority_service,
         barrier_socket=lane.barrier_socket,
     )
-    frame.fixture, frame.ledger = config, ResourceLedger(prefix, fixture_system=config.system_id)
+    frame.ledger = ResourceLedger(prefix, fixture_system=config.system_id)
+    if frame.relocate:
+        kind = await _relocate(frame, config, running)
+        provenance = FIXTURE_PROVENANCE
+    else:
+        kind = await asyncio.to_thread(_worker_owned, system_id)
+        provenance = STRANDED_PROVENANCE
+    run.observed["accelerator"] = accelerator(kind, run.cell.guest_arch)
+    observed = await body(
+        AuthoritySystem(op, frame.project, frame.allocation, system_id, config, frame.ledger)
+    )
+    return {"system_provenance": provenance, **observed}
+
+
+async def _relocate(frame: _Frame, config: NativeAuthorityConfig, running: str) -> str:
+    """Move the System onto the private daemon and verify it; return the domain type there."""
+    assert frame.system_id is not None and frame.ledger is not None
+    frame.fixture = config
     await _move_to_authority(frame, config)
     await asyncio.to_thread(require_authority_artifact_confinement, config, running)
     verify = config.model_copy(update={"fixture_mode": "verify-existing"})
     await provision_authority_fixture(frame.db_url, verify, frame.ledger)
-    facts = (await asyncio.to_thread(authority_inventory, system_id)).system
+    facts = (await asyncio.to_thread(authority_inventory, frame.system_id)).system
     assert facts is not None and facts.active, (
         "the System's domain is not running on the authority daemon"
     )
-    run.observed["accelerator"] = accelerator(facts.kind, run.cell.guest_arch)
-    observed = await body(
-        AuthoritySystem(op, frame.project, frame.allocation, system_id, config, frame.ledger)
+    return facts.kind
+
+
+def _worker_owned(system_id: str) -> str:
+    """Require the domain on the worker's daemon alone; return its libvirt domain type."""
+    assert domain_name_for(UUID(system_id)) in worker_domains(), (
+        "the System's domain is not defined on the worker's daemon"
     )
-    return {"system_provenance": FIXTURE_PROVENANCE, **observed}
+    assert authority_inventory(system_id).system is None, (
+        "the authority's daemon holds a domain for a System the frame left on the worker"
+    )
+    return ET.fromstring(domain_xml(system_id)).get("type", "")  # noqa: S314  # nosec B314
 
 
 async def _close_investigations(op: LiveStackClient, ledger: ResourceLedger) -> None:
@@ -839,6 +881,16 @@ async def _release(frame: _Frame) -> dict[str, object]:
     return {"allocation": "released", "in_use": in_use}
 
 
+async def _require_no_preparing(db_url: str, system_id: str) -> None:
+    """Refuse a teardown that would end an unsettled stranded activation (ADR-0816 runbook)."""
+    async with await psycopg.AsyncConnection.connect(db_url) as conn:
+        await conn.set_read_only(True)
+        row = await (await conn.execute(_PREPARING, (system_id,))).fetchone()
+    assert row is not None
+    if int(row[0]):
+        raise AssertionError(UNSETTLED_TEARDOWN)
+
+
 def _require_unchanged(before: dict[str, object], after: dict[str, object]) -> None:
     changed = sorted(key for key in after if after[key] != before.get(key))
     assert not changed, f"the authority lane inventory changed in {changed}"
@@ -855,11 +907,14 @@ async def _cleanup(frame: _Frame) -> dict[str, object]:
         drained: list[str] = []
     else:
         drained = await drain_system_jobs(op, frame.db_url, frame.system_id)
-        if frame.fixture is not None and frame.ledger is not None:
+        if frame.ledger is not None:
             await _close_investigations(op, frame.ledger)
+        if frame.fixture is not None and frame.ledger is not None:
             owned += [r.identity for r in frame.ledger.resources if r.kind == "authority-fixture"]
             await asyncio.to_thread(remove_authority_fixture, frame.fixture, frame.ledger)
         owned.append(frame.system_id)
+        if not frame.relocate:
+            await _require_no_preparing(frame.db_url, frame.system_id)
         await _teardown(op, frame.system_id)
         released = await release_and_verify(
             op,

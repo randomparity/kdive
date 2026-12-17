@@ -95,8 +95,12 @@ async def run_authority_cell(
     body: CellBody,
     *,
     project: str,
+    relocate: bool = True,
 ) -> None:
-    """Frame ``project``'s authority System and run ``body`` inside it."""
+    """Frame ``project``'s authority System and run ``body`` inside it.
+
+    ``relocate=False`` leaves the local System on the worker's daemon (the stranded shape).
+    """
     remote = run.cell.provider == _REMOTE
     tree, manifest = _fixture()
 
@@ -105,7 +109,9 @@ async def run_authority_cell(
             await observe_remote_authority(run, system, db_url)
         return await body(system, tree, manifest)
 
-    await on_authority_system(run, base_url, issuer, db_url, project=project, body=framed)
+    await on_authority_system(
+        run, base_url, issuer, db_url, project=project, body=framed, relocate=relocate
+    )
 
 
 async def _rows(db_url: str, sql: LiteralString, run_id: str) -> list[tuple[object, ...]]:

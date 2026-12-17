@@ -61,8 +61,10 @@ def _fake_lanes(monkeypatch: pytest.MonkeyPatch, calls: list[str]) -> None:
         calls.append("fixture")
         return _TREE, _MANIFEST
 
-    async def frame(run: CellRun, *_args: object, project: str, body: Any) -> None:
-        calls.append(f"frame:{project}")
+    async def frame(
+        run: CellRun, *_args: object, project: str, body: Any, relocate: bool = True
+    ) -> None:
+        calls.append(f"frame:{project}" + ("" if relocate else ":unmoved"))
         calls.append(f"effect:{sorted(await body(_system(run.cell.provider != 'local-libvirt')))}")
 
     async def observe_remote(*_args: object) -> None:
