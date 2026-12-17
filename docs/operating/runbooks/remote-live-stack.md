@@ -499,9 +499,9 @@ target and answer as the local ones. The 12 remote functional cells per guest ar
 those tools are the contract's provider refusal: each provisions the representative in a fresh
 project, calls the tool on the `ready` System, and requires `configuration_error` with
 `data.reason` `capability_unsupported` and the project unchanged. The
-break-glass node carries the remote cells of `ops.recover_stranded_activation`: its rejection
-cells, and a functional cell that stops `blocked`, because a remote settle refuses
-`stranded_observation_unsupported` (ADR-0816; #3859). Both nodes skip a remote cell whose guest
+break-glass node carries the remote rejection cells of `ops.recover_stranded_activation`. The
+contract has no remote functional cell for that tool, because only local-libvirt carries the
+stranded observation (ADR-0816; #3859). Both nodes skip a remote cell whose guest
 architecture differs from the provider host's. On a ppc64le provider, the other ppc64le remote
 cells boot `fedora-kdive-remote-base-43-ppc64le` (#3860).
 A remote cell with kernel inputs records `blocked` when the controller architecture differs from

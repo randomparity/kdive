@@ -341,8 +341,8 @@ def test_pending_cells_have_owned_assertions_but_no_invented_nodes(inventory: In
     assert len(remote_inspect) == 120
     assert {c.node_id for c in remote_inspect} == {_SYSTEM_NODE}
     stranded = [c for c in contract.cells if c.operation == "ops.recover_stranded_activation"]
-    # Both providers and arches (#3846); the remote functional cells stop blocked (ADR-0816).
-    assert len(stranded) == 64 and {c.node_id for c in stranded} == {_BREAKGLASS_NODE}
+    # Both providers and arches (#3846); remote-libvirt has rejection cells only (ADR-0816, #3859).
+    assert len(stranded) == 56 and {c.node_id for c in stranded} == {_BREAKGLASS_NODE}
     hotplug = [c for c in contract.cells if c.operation in _HOTPLUG_TOOLS]
     # 3 tools x 2 kinds x 2 configurations x 2 exposures x 5 kinds x 2 providers x 2 arches; the
     # arch-free scenario ids bind the ppc64le cells to the same node (#2818 proves them).
@@ -677,6 +677,25 @@ def test_filtered_list_boundaries_are_the_adr_named_pairs(inventory: Inventory) 
 
 def boundary_of(cell: Cell) -> str:
     return cell.scenario_id.rsplit("/", 1)[1]
+
+
+def test_only_the_remote_stranded_functional_cells_leave_the_contract(
+    inventory: Inventory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ADR-0816 gives remote-libvirt no stranded shape (#3859): the rule removes exactly the 8
+    # remote functional cells, and every other cell is unchanged, rejection cells included.
+    ruled = set(build_contract(inventory=inventory).cells)
+    monkeypatch.setattr(contract, "_LOCAL_ONLY_FUNCTIONAL", frozenset())
+    mapping = load_mapping().model_copy(deep=True)
+    scenario = "tool/remote-libvirt/ops.recover_stranded_activation/default/functional"
+    mapping.implementations[scenario] = _BREAKGLASS_NODE
+    unruled = set(build_contract(mapping=mapping, inventory=inventory).cells)
+    removed = unruled - ruled
+    assert ruled < unruled
+    assert len(removed) == 8
+    assert {(c.operation, c.provider, c.kind) for c in removed} == {
+        ("ops.recover_stranded_activation", "remote-libvirt", "functional")
+    }
 
 
 def test_remote_faultinject_functional_cells_are_provider_refusals(inventory: Inventory) -> None:

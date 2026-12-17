@@ -70,7 +70,7 @@ def _calls(node: ast.AST) -> set[str]:
 
 @pytest.mark.parametrize(
     ("carrier", "tool", "total"),
-    [(_SYSTEM, "faultinject.", 120), (_BREAKGLASS, "ops.recover_stranded_activation", 32)],
+    [(_SYSTEM, "faultinject.", 120), (_BREAKGLASS, "ops.recover_stranded_activation", 24)],
 )
 def test_a_carrier_collects_the_remote_cells_of_both_architectures(
     carrier: str, tool: str, total: int
@@ -103,9 +103,3 @@ def test_the_system_carrier_routes_an_unsupported_cell_to_its_refusal() -> None:
     functional, _node = _branch(body, "run.cell.kind == 'functional'")
     assert unsupported < functional
     assert "_refused" in _calls(refusal)
-
-
-def test_the_breakglass_carrier_blocks_a_remote_stranded_cell_first() -> None:
-    body = _function(_BREAKGLASS, "_scenario").body
-    _index, functional = _branch(body, "run.cell.kind == 'functional'")
-    assert "stranded_activation.require_local" in _calls(functional.body[0])

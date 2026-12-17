@@ -79,6 +79,9 @@ _PROVIDER_REFUSALS = {
         "ADR-0826: faultinject.set refuses remote-libvirt with capability_unsupported"
     ),
 }
+# Tools whose functional cell exists on local-libvirt alone: ADR-0816 gives no other provider the
+# stranded observation, and a remote System never reaches the stranded shape (#3859).
+_LOCAL_ONLY_FUNCTIONAL = frozenset({"ops.recover_stranded_activation"})
 # vmcore.fetch admits only core-producing methods; it refuses any other advertised method itself,
 # on every lane, with no capability_unsupported envelope (ADR-0722, 2026-10-20 amendment).
 _CORE_METHODS = frozenset(method.value for method in VMCORE_METHODS)
@@ -322,7 +325,7 @@ def _tool_cells(row: CensusRow, group: OperationGroup, inventory: Inventory) -> 
                         kind="functional" if supported else "unsupported",
                         unsupported_reason=None if supported else source,
                     )
-                    if not (observes_guest and arch is None):
+                    if _carries_functional(cell, observes_guest=observes_guest):
                         cells.append(_refused(cell))
                     if provider == "service" and arch is not None:
                         continue
@@ -369,6 +372,13 @@ def _refused(cell: Cell) -> Cell:
     if key in _PROVIDER_REFUSALS:
         return _provider_refusal(cell, _PROVIDER_REFUSALS[key])
     return cell
+
+
+def _carries_functional(cell: Cell, *, observes_guest: bool) -> bool:
+    """Whether the contract requires ``cell``, the functional cell of its lane."""
+    if observes_guest and cell.guest_arch is None:
+        return False
+    return cell.operation not in _LOCAL_ONLY_FUNCTIONAL or cell.provider == "local-libvirt"
 
 
 def _provider_refusal(cell: Cell, rule: str) -> Cell:
