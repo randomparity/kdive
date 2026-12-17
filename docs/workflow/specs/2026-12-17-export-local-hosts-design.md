@@ -8,8 +8,8 @@ local-libvirt row; the reconcile overlay sets `name`, `cost_class`, `pool` and t
 
 ## Scope
 
-- `_read_resources` in `src/kdive/inventory/serialize.py` reads local-libvirt rows only with
-  `managed_by='discovery'` and a name. It skips a row whose name is the reconcile's auto name
+- A new `_read_declared_local` in `src/kdive/inventory/serialize.py` reads local-libvirt rows only
+  with `managed_by='discovery'` and a name. It skips a row whose name is the reconcile's auto name
   for its `host_uri` (`discovered-*`, given to a discovered host with no declaration). The
   reconcile module makes that naming rule public, so the two cannot drift.
 - The override ledger does not filter local-libvirt rows. ADR-0199 keeps them outside the

@@ -4,7 +4,8 @@ Three layers, each tested at its own boundary:
 
 * TOML emitter primitives — injection-safe, deterministic escaping (no DB).
 * ``serialize_inventory`` — pure ``InventorySnapshot`` → deterministic ``systems.toml`` text.
-* ``read_inventory_snapshot`` — live config-owned rows → snapshot, honoring the override ledger.
+* ``read_inventory_snapshot`` — live config-owned rows and declared local-libvirt rows →
+  snapshot, honoring the override ledger for the config-owned rows.
 """
 
 from __future__ import annotations
