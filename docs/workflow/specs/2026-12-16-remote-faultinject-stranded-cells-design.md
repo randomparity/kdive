@@ -94,6 +94,8 @@ the same node. This is a mapping only; the x86_64 runs are not part of this chan
 6. **Mapping.** `implementations` gains the 12 remote faultinject rejection scenario ids
    (`test_system_tool_cell`) and the 8 stranded scenario ids (`test_breakglass_tool_cell`).
    `tests/scripts/test_coverage_contract.py` asserts the new bindings.
+   With the pending correction, the 3 remote faultinject `functional` scenario ids also map to
+   `test_system_tool_cell`.
 7. **Docs.** The live-testing and remote runbook sections for these two files name the new
    cells, the strand arm and the blocked remote functional cells.
 
@@ -154,7 +156,7 @@ and `_provider_refusal` in `contract.py`, `faultinject_proof.refused`, the carri
 
 | Contract | Mode | Evidence |
 |---|---|---|
-| remote faultinject selection | focused-test | `tests/integration/live_stack/test_faultinject_proof.py` (`remote_bound`) |
+| remote faultinject refusal proof | focused-test | `tests/integration/live_stack/test_faultinject_proof.py` (`refused`); `tests/integration/live_stack/test_tool_cells.py` (provider-guest binding) |
 | stranded rejection arguments | focused-test | `tests/integration/live_stack/test_stranded_activation.py` (`rejection_args`) |
 | remote functional stranded blocked | focused-test | same file (`require_local`) |
 | carrier wiring and `skip_foreign_provider` call | task-test-not-applicable | collected test modules cannot be imported (`tests/test_test_module_dependencies.py`); the selection rules live in the support modules above |
