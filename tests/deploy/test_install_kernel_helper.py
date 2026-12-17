@@ -1053,6 +1053,24 @@ def test_literal_options_keep_the_root_referenced_by_kernelopts(
     assert _options(tmp_path) == expected
 
 
+@pytest.mark.parametrize("condition", ["kernelopts-unset", "grubenv"])
+def test_literal_kdump_options_keep_an_unset_kernelopts_reference(
+    tmp_path: Path, condition: str
+) -> None:
+    """A requested crashkernel= needs no removal, so grubenv's kernelopts is never read."""
+    rc, err = _install(
+        tmp_path,
+        "crashkernel=256M label=C&D",
+        "kdump",
+        default_options="$kernelopts",
+        STUB_FAIL=condition,
+    )
+    assert rc == 0, err
+    assert _options(tmp_path) == ["$kernelopts", "crashkernel=256M", "label=C&D"]
+    assert "--remove-args" not in _state(tmp_path, "grubby.log")
+    assert "enable kdump.service" in _state(tmp_path, "systemctl.log")
+
+
 @requires_curl
 def test_failed_crashkernel_removal_exits_deterministic(tmp_path: Path) -> None:
     """A grubby that cannot edit the slot is an image defect like every other grubby step."""
