@@ -409,10 +409,13 @@ def test_fallback_release_collision_preserves_guest_assets(
 
 
 @requires_curl
-@pytest.mark.parametrize("subvolume", ["", "boot"])
+@pytest.mark.parametrize(
+    ("subvolume", "absolute", "unresolved"),
+    [("", False, False), ("boot", False, False), ("", True, False), ("", True, True)],
+)
 @pytest.mark.parametrize("asset", ["linux", "initrd"])
 def test_fallback_alias_protects_existing_guest_assets(
-    tmp_path: Path, subvolume: str, asset: str
+    tmp_path: Path, subvolume: str, absolute: bool, unresolved: bool, asset: str
 ) -> None:
     path, env = _stub_guest(tmp_path, subvolume)
     boot = tmp_path / "boot"
@@ -422,7 +425,9 @@ def test_fallback_alias_protects_existing_guest_assets(
     image.write_bytes(b"stock initramfs")
     target = kernel if asset == "linux" else image
     alias = boot / "fallback-asset"
-    alias.symlink_to(target.name)
+    link_name = alias.name if unresolved else target.name
+    link_target = f"/{link_name}" if absolute else link_name
+    alias.symlink_to(link_target)
     prefix = f"/{subvolume}" if subvolume else ""
     fallback = boot / "loader/entries/emergency.conf"
     fallback.write_text(f"title Fedora fallback\n{asset} {prefix}/{alias.name}\n")
@@ -430,16 +435,127 @@ def test_fallback_alias_protects_existing_guest_assets(
     modules.mkdir()
     stock_module = modules / "stock.ko"
     stock_module.write_bytes(b"stock module")
-    before = {p: p.read_bytes() for p in (kernel, image, fallback, alias, stock_module)}
+    before = {p: p.read_bytes() for p in (kernel, image, fallback, stock_module)}
 
     proc = _run(*_install_args(_bundle(tmp_path)), path=path, env=env)
 
     assert proc.returncode == 1, proc.stderr
     assert _KVER in proc.stderr
     assert "distinct kernel release" in proc.stderr
+    if unresolved:
+        assert "could not resolve fallback boot path" in proc.stderr
+        assert "repair or remove that boot entry" in proc.stderr
     assert {p: p.read_bytes() for p in before} == before
-    assert alias.readlink() == Path(target.name)
+    assert alias.readlink() == Path(link_target)
     assert list(modules.iterdir()) == [stock_module]
+
+
+@requires_curl
+@pytest.mark.parametrize("mounted", ["0", "1"])
+def test_fallback_alias_outside_boot_directory_preserves_existing_kernel(
+    tmp_path: Path, mounted: str
+) -> None:
+    path, env = _stub_guest(tmp_path, "boot")
+    env["STUB_BOOT_MOUNT"] = mounted
+    boot = tmp_path / "boot"
+    kernel = boot / f"vmlinuz-{_KVER}"
+    kernel.write_bytes(b"stock kernel")
+    alias = boot.resolve().parent / "outside-alias"
+    target = Path("boot") / kernel.name
+    alias.symlink_to(target)
+    fallback = boot / "loader/entries/emergency.conf"
+    fallback.write_text("title Fedora fallback\nlinux /outside-alias\n")
+    before = fallback.read_bytes()
+
+    proc = _run(*_install_args(_bundle(tmp_path)), path=path, env=env)
+
+    assert proc.returncode == 1, proc.stderr
+    assert _KVER in proc.stderr
+    assert "distinct kernel release" in proc.stderr
+    if mounted == "1":
+        assert "could not resolve fallback boot path" in proc.stderr
+        assert "repair or remove that boot entry" in proc.stderr
+    assert alias.readlink() == target
+    assert alias.read_bytes() == kernel.read_bytes() == b"stock kernel"
+    assert fallback.read_bytes() == before
+    assert not (boot / f"initramfs-{_KVER}.img").exists()
+
+
+@requires_curl
+@pytest.mark.parametrize("versioned_directory", [True, False])
+def test_fallback_module_release_checked_without_flat_boot_files(
+    tmp_path: Path, versioned_directory: bool
+) -> None:
+    path, env = _stub_guest(tmp_path)
+    boot = tmp_path / "boot"
+    fallback = boot / "loader/entries/emergency.conf"
+    target = Path("fedora") / _KVER if versioned_directory else Path("unversioned")
+    kernel = boot / target / "linux"
+    kernel.parent.mkdir(parents=True)
+    kernel.write_bytes(b"stock kernel")
+    image = kernel.with_name("initrd")
+    image.write_bytes(b"stock initramfs")
+    alias = boot / "fallback"
+    alias.symlink_to(target)
+    fallback.write_text("title Fedora fallback\nlinux /fallback/linux\ninitrd /fallback/initrd\n")
+    modules = tmp_path / "modules" / _KVER
+    modules.mkdir()
+    module = modules / "stock.ko"
+    module.write_bytes(b"stock module")
+    before = {p: p.read_bytes() for p in (kernel, image, fallback, module)}
+
+    proc = _run(*_install_args(_bundle(tmp_path)), path=path, env=env)
+
+    assert proc.returncode == 1, proc.stderr
+    assert _KVER in proc.stderr
+    assert "distinct kernel release" in proc.stderr
+    if not versioned_directory:
+        assert "could not determine the fallback module release" in proc.stderr
+        assert "repair or remove that boot entry" in proc.stderr
+    assert {p: p.read_bytes() for p in before} == before
+    assert alias.readlink() == target
+    assert list(modules.iterdir()) == [module]
+    assert not (boot / f"vmlinuz-{_KVER}").exists()
+    assert not (boot / f"initramfs-{_KVER}.img").exists()
+
+
+@requires_curl
+def test_fallback_hard_link_to_destination_preserves_existing_initramfs(tmp_path: Path) -> None:
+    path, env = _stub_guest(tmp_path)
+    boot = tmp_path / "boot"
+    image = boot / f"initramfs-{_KVER}.img"
+    image.write_bytes(b"stock initramfs")
+    linked = boot / "initramfs-fallback.img"
+    linked.hardlink_to(image)
+    fallback = boot / "loader/entries/emergency.conf"
+    fallback.write_text("title rescue\nversion 0-rescue\ninitrd /initramfs-fallback.img\n")
+
+    proc = _run(*_install_args(_bundle(tmp_path)), path=path, env=env)
+
+    assert proc.returncode == 1, proc.stderr
+    assert "distinct kernel release" in proc.stderr
+    assert linked.read_bytes() == image.read_bytes() == b"stock initramfs"
+    assert not (boot / f"vmlinuz-{_KVER}").exists()
+
+
+@requires_curl
+def test_independent_fallback_with_grub_variable_allows_install(tmp_path: Path) -> None:
+    path, env = _stub_guest(tmp_path)
+    boot = tmp_path / "boot"
+    (boot / "vmlinuz-0-rescue").write_bytes(b"rescue kernel")
+    rescue = boot / "loader/entries/emergency.conf"
+    rescue.write_text(
+        "title rescue\nversion 0-rescue\nlinux /vmlinuz-0-rescue\n"
+        "initrd /initramfs-0-rescue.img $tuned_initrd\n"
+    )
+    before = rescue.read_bytes()
+
+    proc = _run(*_install_args(_bundle(tmp_path)), path=path, env=env)
+
+    assert proc.returncode == 0, proc.stderr
+    assert (boot / f"vmlinuz-{_KVER}").read_bytes() == b"kernel"
+    assert (boot / "vmlinuz-0-rescue").read_bytes() == b"rescue kernel"
+    assert rescue.read_bytes() == before
 
 
 @requires_curl

@@ -10,7 +10,8 @@
 #       curl the ADR-0081 gzip bundle (boot/vmlinuz + lib/modules/<ver>), install it, and
 #       add-or-replace ONE deterministic grub slot (title "kdive"): the default entry's args plus
 #       <cmdline>, minus any crashkernel= the default carried when <cmdline> has none.
-#       Preserve fallback assets by rejecting a release already used by a non-KDIVE boot entry.
+#       Preserve fallback assets: reject a release that a non-KDIVE boot entry uses, or any
+#       release when a fallback entry's files or module release cannot be resolved.
 #       Does NOT change the boot selection. method=kdump also enables the kdump service.
 #       Idempotent: re-running converges to the same /boot + grub state.
 #   boot-id
@@ -40,6 +41,9 @@ set -euo pipefail
 
 BOOT_DIR=/boot
 KDIVE_TITLE="kdive"
+# The boot filesystem layout, loaded once when a fallback entry names a boot file.
+BOOT_REAL="" BOOT_PREFIX="" BOOT_FS_ROOT=""
+GUEST="" RESOLVED_GRUB="" RESOLVED_GUEST=""
 readonly EX_DETERMINISTIC=1
 readonly EX_TEMPFAIL=75
 
@@ -80,7 +84,7 @@ kdive_entry_id() {
 }
 
 check_fallback_release() {
-  local release=$1 kdive_id=$2 entries="$BOOT_DIR/loader/entries" entry references
+  local release=$1 kdive_id=$2 entries="$BOOT_DIR/loader/entries" entry
   local -a fallback=()
   [[ -d "$entries" && -r "$entries" && -x "$entries" ]] ||
     die "could not read fallback boot entries in $entries"
@@ -89,51 +93,131 @@ check_fallback_release() {
     [[ -f "$entry" ]] || die "could not inspect fallback boot entry $entry"
     fallback+=("$entry")
   done
-  (("${#fallback[@]}")) || return 0
+  for entry in "${fallback[@]}"; do
+    check_fallback_entry "$release" "$entry"
+  done
+}
 
-  # A BLS entry can identify its release in version, a flat boot filename, or
-  # the release directory below its entry token. Inspect every initrd reference.
-  references="$(awk -v release="$release" '
-    $1 == "version" && ("v" $2 == "v" release) { print "collision"; exit }
-    $1 == "linux" || $1 == "initrd" {
-      for (i = 2; i <= NF; i++) {
-        count = split($i, components, "/")
-        name = components[count]
-        directory = components[count - 1]
-        if (name == "vmlinuz-" release || name == "initramfs-" release ".img" ||
-            "v" directory == "v" release) {
-          print "collision"
-          exit
-        }
-        if ($i ~ /^\//) print $i
-      }
-    }' "${fallback[@]}")" ||
-    die "could not inspect fallback boot entries for kernel release $release"
-  if grep -Fxq collision <<<"$references" || fallback_references_destination "$release" "$references"; then
-    die "kernel release $release is used by a fallback boot entry." \
-      "Rebuild with a distinct kernel release (set LOCALVERSION)."
+refuse_release() {
+  die "kernel release $1: $2." "${3:-Rebuild with a distinct kernel release (set LOCALVERSION).}"
+}
+
+refuse_unproven() {
+  refuse_release "$1" "$2" "Cannot prove a distinct kernel release; repair or remove that boot entry."
+}
+
+# A fallback entry owns its version, every linux and initrd file, and the module
+# tree of its kernel release. Refuse unless all of them are independent of $release.
+check_fallback_entry() {
+  local release=$1 entry=$2 fields key token version="" kernel_release="" has_linux=0
+  fields="$(awk '$1 == "version" || $1 == "linux" || $1 == "initrd" {
+      for (i = 2; i <= NF; i++) print $1, $i
+    }' "$entry")" || die "could not inspect fallback boot entry $entry"
+  while read -r key token; do
+    case $key in
+    version)
+      version=$token
+      [[ "$version" != "$release" ]] || refuse_release "$release" "fallback boot entry $entry uses it"
+      ;;
+    linux | initrd)
+      # GRUB expands variables such as $tuned_initrd at boot; the helper writes none of them.
+      [[ "$token" != \$* ]] || continue
+      check_fallback_path "$release" "$entry" "$token"
+      if [[ $key == linux ]]; then
+        has_linux=1
+        [[ "${RESOLVED_GRUB##*/}" != vmlinuz-* ]] || kernel_release="${RESOLVED_GRUB##*/vmlinuz-}"
+      fi
+      ;;
+    esac
+  done <<<"$fields"
+  ((has_linux == 0)) || [[ -n "$version$kernel_release" ]] ||
+    refuse_unproven "$release" "could not determine the fallback module release of $entry"
+}
+
+# Refuse when a fallback file has the release in its name or Type #1 release
+# directory, or is the file the install would replace, before or after aliases.
+check_fallback_path() {
+  local release=$1 entry=$2 token=$3 path
+  if [[ "$token" != /* ]] || ! resolve_grub_path "$token"; then
+    refuse_unproven "$release" "could not resolve fallback boot path $token in $entry"
+  fi
+  for path in "$token" "$RESOLVED_GRUB"; do
+    if [[ "${path##*/}" == "vmlinuz-$release" || "${path##*/}" == "initramfs-$release.img" ||
+      "$path" == */"$release"/* ]]; then
+      refuse_release "$release" "fallback boot entry $entry uses $token"
+    fi
+  done
+  if [[ -n "$RESOLVED_GUEST" && ("$RESOLVED_GUEST" -ef "$BOOT_DIR/vmlinuz-$release" ||
+    "$RESOLVED_GUEST" -ef "$BOOT_DIR/initramfs-$release.img") ]]; then
+    refuse_release "$release" "fallback boot entry $entry uses $token"
   fi
 }
 
-fallback_references_destination() {
-  local kernel="$BOOT_DIR/vmlinuz-$1" initrd="$BOOT_DIR/initramfs-$1.img" references=$2
-  local boot_prefix reference path
-  [[ -n "$references" && (-e "$kernel" || -e "$initrd") ]] || return 1
-
-  # GRUB paths are relative to the filesystem. Map the path of /boot on that
-  # filesystem back to the guest mount before comparing the referenced files.
-  boot_prefix="$(grub2-mkrelpath "$BOOT_DIR")" || die "GRUB could not resolve $BOOT_DIR"
-  [[ (-z "$boot_prefix" || "$boot_prefix" == /*) && "$boot_prefix" != *[[:space:]]* ]] ||
+# GRUB reads BLS paths on the boot filesystem and resolves an absolute symlink
+# from that filesystem's root, not from the guest root. Record where /boot sits
+# on that filesystem and, when it is visible, the guest path of its root.
+load_boot_layout() {
+  local root rest top
+  [[ -z "$BOOT_REAL" ]] || return 0
+  BOOT_REAL="$(cd -P -- "$BOOT_DIR" && pwd)" || die "could not resolve $BOOT_DIR"
+  BOOT_PREFIX="$(grub2-mkrelpath "$BOOT_DIR")" || die "GRUB could not resolve $BOOT_DIR"
+  [[ (-z "$BOOT_PREFIX" || "$BOOT_PREFIX" == /*) && "$BOOT_PREFIX" != *[[:space:]]* ]] ||
     die "invalid GRUB path for $BOOT_DIR"
-  boot_prefix="${boot_prefix%/}/"
-  while IFS= read -r reference; do
-    [[ "$reference" == "$boot_prefix"* ]] || continue
-    path="$BOOT_DIR/${reference#"$boot_prefix"}"
-    if [[ "$path" -ef "$kernel" || "$path" -ef "$initrd" ]]; then
-      return 0
-    fi
-  done <<<"$references"
-  return 1
+  BOOT_PREFIX="${BOOT_PREFIX%/}"
+  # A dedicated /boot hides everything above its own mount from the guest.
+  [[ -n "$BOOT_PREFIX" ]] && ! mountpoint -q "$BOOT_DIR" || return 0
+  root=$BOOT_REAL rest=$BOOT_PREFIX
+  while [[ -n "$rest" && -n "$root" ]]; do
+    root="${root%/*}" rest="${rest%/*}"
+  done
+  [[ -z "$rest" ]] || return 0
+  root="${root:-/}"
+  if top="$(grub2-mkrelpath "$root")" && [[ -z "$top" || "$top" == / ]]; then
+    BOOT_FS_ROOT=$root
+  fi
+}
+
+# Set GUEST to the guest path of a GRUB path, or to empty for a directory that
+# leads to /boot but is not visible from the guest. Fail when GRUB can reach the
+# path but the guest cannot.
+guest_path() {
+  local path=$1
+  if [[ -n "$BOOT_FS_ROOT" ]]; then
+    GUEST="${BOOT_FS_ROOT%/}$path"
+  elif [[ "$path" == "$BOOT_PREFIX" || "$path" == "$BOOT_PREFIX"/* ]]; then
+    GUEST="$BOOT_REAL${path#"$BOOT_PREFIX"}"
+  elif [[ "$BOOT_PREFIX" == "$path"/* ]]; then
+    GUEST=""
+  else
+    return 1
+  fi
+}
+
+# Follow symlinks the way GRUB does and set RESOLVED_GRUB and RESOLVED_GUEST.
+resolve_grub_path() {
+  local pending=$1 resolved="" component target hops=0
+  load_boot_layout
+  while [[ -n "$pending" ]]; do
+    pending="${pending#/}"
+    component="${pending%%/*}"
+    if [[ "$pending" == */* ]]; then pending="${pending#*/}"; else pending=""; fi
+    case $component in
+    "" | .) continue ;;
+    ..)
+      resolved="${resolved%/*}"
+      continue
+      ;;
+    esac
+    resolved+="/$component"
+    guest_path "$resolved" || return 1
+    [[ -n "$GUEST" && -L "$GUEST" ]] || continue
+    ((++hops <= 40)) || return 1
+    target="$(readlink -- "$GUEST")" || return 1
+    if [[ "$target" == /* ]]; then resolved=""; else resolved="${resolved%/*}"; fi
+    pending="$target/$pending"
+  done
+  guest_path "$resolved" || return 1
+  RESOLVED_GRUB=$resolved RESOLVED_GUEST=$GUEST
 }
 
 grub_path() {
