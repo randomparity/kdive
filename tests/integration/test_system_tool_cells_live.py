@@ -3,12 +3,14 @@
 ``live_stack``-marked (ADR-0722). One parameter per local-libvirt contract cell of this host's
 architecture and per x86_64 remote-libvirt contract cell of the six ``systems.*`` lifecycle
 tools, per local cell of the three ``faultinject.*`` tools, and per remote ``faultinject.*``
-rejection cell of every native architecture, framed by
+cell of every native architecture, framed by
 :func:`~tests.integration.live_stack.tool_cells.run_tool_cell`. A functional cell provisions its
 provider's lane image in a fresh ``cov-<hex>`` project through
 :func:`~tests.integration.live_stack.tool_cells.on_lane_system`, calls the tool in the cell's
 exposure, proves its effect against the provider's libvirt domain, the guest over SSH and its
-disks, and proves owned cleanup. A rejection cell aims at the stack's
+disks, and proves owned cleanup. A remote ``faultinject.*`` functional cell is the contract's
+provider refusal: the tool refuses the ready lane System with ``capability_unsupported`` and
+leaves its project unchanged. A rejection cell aims at the stack's
 :func:`~tests.integration.live_stack.tool_cells.lane_target` for its provider, a torn-down System
 and its released Allocation. A remote cell whose architecture is not the provider host's is
 skipped. ``docs/operating/runbooks/live-testing.md`` covers the local run,
@@ -420,8 +422,25 @@ def _rejection(tool: str, boundary: Boundary, target: LaneTarget) -> Rejection:
     return Rejection(args, _stranger(), frozenset({category.value}), absent_twin=twin)
 
 
+async def _refused(
+    run: CellRun, caller: HttpCaller, base_url: str, issuer: OidcIssuer, db_url: str
+) -> None:
+    """A remote faultinject cell: the tool refuses a ready provider-lane System (#3846)."""
+    tool = run.cell.operation
+    project = f"cov-{secrets.token_hex(4)}"
+    token = caller.token(_grants(project, _GATES[tool]))
+    snapshot = partial(project_state, db_url, project)
+    body = partial(faultinject_proof.refused, caller, token, tool, snapshot)
+    await on_lane_system(
+        run, base_url, issuer, db_url, project=project, body=body, provision=provision_catalog
+    )
+
+
 async def _scenario(run: CellRun, base_url: str, issuer: OidcIssuer, db_url: str) -> None:
     caller = HttpCaller(cast(Exposure, run.cell.exposure), base_url, issuer)
+    if run.cell.kind == "unsupported":
+        await _refused(run, caller, base_url, issuer, db_url)
+        return
     if run.cell.kind == "functional":
         await _functional(run, caller, base_url, issuer, db_url)
         return
@@ -441,11 +460,8 @@ def _cells() -> list[Cell]:
         if (c.provider == "local-libvirt" and c.guest_arch == host)
         or (
             c.provider == "remote-libvirt"
-            and (
-                faultinject_proof.remote_bound(c)
-                if c.operation in _FAULTS
-                else c.guest_arch in REMOTE_LANE_FAMILIES
-            )
+            # Every remote faultinject cell of every architecture (#3846).
+            and (c.operation in _FAULTS or c.guest_arch in REMOTE_LANE_FAMILIES)
         )
     ]
 
