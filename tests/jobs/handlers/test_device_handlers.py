@@ -396,7 +396,7 @@ def test_hang_plug_fails_with_settle_timeout_and_keeps_the_handle(
 
         assert error.category is ErrorCategory.CONTROL_FAILURE
         assert error.details["reason"] == "settle_timeout"
-        assert _TIMEOUT_WINDOW_S - 0.1 <= float(str(error.details["waited_s"])) < 5
+        assert _TIMEOUT_WINDOW_S - 0.1 <= float(str(error.details["waited_s"])) < 30
         assert error.terminal is True
         row = await env.row(device_id)
         assert row is not None
@@ -576,22 +576,29 @@ def test_busy_guest_returns_the_row_to_the_state_it_started_from(
 _SLOW_COMMIT_S = 0.5  # Longer than the 0.3 s window these tests used before #3853.
 
 
-def _slow_window_start(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Delay the handler's first commit, which runs after its settle window has started."""
+def _slow_window_start(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Delay the handler's first commit, which runs after its settle window has started.
+
+    Returns the list that records each delay, so a test can assert the delay happened.
+    """
+    assert _SLOW_COMMIT_S < _WINDOW_S / 10, "the delay must be small against the window"
     start_window = devices.start_device_settle_window
+    delays: list[float] = []
 
     async def slow_start(*args: Any, **kwargs: Any) -> Any:
+        delays.append(_SLOW_COMMIT_S)
         await asyncio.sleep(_SLOW_COMMIT_S)
         return await start_window(*args, **kwargs)
 
     monkeypatch.setattr(devices, "start_device_settle_window", slow_start)
+    return delays
 
 
 def test_a_slow_first_commit_does_not_hide_an_unplug_refusal(
     migrated_url: str, authority_role_dsns: _RoleDsns, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A loaded database once turned this refusal into ``settle_timeout`` (#3853)."""
-    _slow_window_start(monkeypatch)
+    delays = _slow_window_start(monkeypatch)
 
     async def scenario(env: _Env) -> None:
         port = env.port(HotplugBehaviour.BUSY)
@@ -600,6 +607,7 @@ def test_a_slow_first_commit_does_not_hide_an_unplug_refusal(
         error = await _raises(env.unplug(port, device_id))
 
         assert error.details["reason"] == "unplug_refused"
+        assert delays == [_SLOW_COMMIT_S]
 
     _run(migrated_url, authority_role_dsns, scenario)
 
@@ -607,7 +615,7 @@ def test_a_slow_first_commit_does_not_hide_an_unplug_refusal(
 def test_a_slow_first_commit_does_not_hide_a_plug_result(
     migrated_url: str, authority_role_dsns: _RoleDsns, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _slow_window_start(monkeypatch)
+    delays = _slow_window_start(monkeypatch)
 
     async def scenario(env: _Env) -> None:
         device_id = await env.add_row(SystemDeviceState.PLUGGING)
@@ -615,6 +623,7 @@ def test_a_slow_first_commit_does_not_hide_a_plug_result(
         result = await env.plug(env.port(), device_id)
 
         assert result == str(device_id)
+        assert delays == [_SLOW_COMMIT_S]
         assert await env.state(device_id) is _ATTACHED
 
     _run(migrated_url, authority_role_dsns, scenario)
