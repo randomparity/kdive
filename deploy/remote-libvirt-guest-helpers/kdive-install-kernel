@@ -105,7 +105,8 @@ refuse_release() {
 }
 
 refuse_unproven() {
-  refuse_release "$1" "$2" "Cannot prove a distinct kernel release; repair or remove that boot entry."
+  refuse_release "$1" "$2" \
+    "Cannot prove a distinct kernel release; repair or remove that boot entry."
 }
 
 # A fallback entry owns its version, every linux and initrd file, and the module
@@ -121,7 +122,8 @@ check_fallback_entry() {
     case $key in
     version)
       version=$token
-      [[ "$version" != "$release" ]] || refuse_release "$release" "fallback boot entry $entry uses it"
+      [[ "$version" != "$release" ]] ||
+        refuse_release "$release" "fallback boot entry $entry uses it"
       ;;
     linux | initrd)
       # tuned's $tuned_initrd names tuned's own image, which the helper never writes.
@@ -151,7 +153,8 @@ check_fallback_modules() {
     ! fallback="$(realpath -m -- "$MODULES_DIR/$fallback_release")"; then
     refuse_unproven "$release" "could not resolve the module tree of $entry"
   fi
-  if [[ "$fallback" == "$written" || "$fallback" == "$written"/* || "$written" == "$fallback"/* ]]; then
+  if [[ "$fallback" == "$written" || "$fallback" == "$written"/* ||
+    "$written" == "$fallback"/* ]]; then
     refuse_release "$release" "fallback boot entry $entry uses its module tree"
   fi
 }
