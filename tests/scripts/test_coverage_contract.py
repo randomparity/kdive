@@ -334,14 +334,12 @@ def test_pending_cells_have_owned_assertions_but_no_invented_nodes(inventory: In
     accounting = [c for c in contract.cells if c.operation in _SPLIT[3098]]
     assert len(accounting) == 348 and {c.node_id for c in accounting} == {_ACCOUNTING_NODE}
     inspect = [c for c in contract.cells if c.operation.startswith("faultinject.")]
-    # Local cells (ppc64le included, as for power) share the System node. The remote rejection
-    # cells of both arches share the provider-qualified ids (#3846); the remote functional cells
-    # are the contract's capability_unsupported refusal and stay unbound (ADR-0825).
+    # Local cells (ppc64le included, as for power) share the System node, and so do the remote
+    # rejection and capability_unsupported refusal cells of both arches (#3846).
     assert {c.node_id for c in inspect if c.provider == "local-libvirt"} == {_SYSTEM_NODE}
     remote_inspect = [c for c in inspect if c.provider == "remote-libvirt"]
     assert len(remote_inspect) == 120
-    assert {c.node_id for c in remote_inspect if c.kind == "rejection"} == {_SYSTEM_NODE}
-    assert {c.node_id for c in remote_inspect if c.kind != "rejection"} == {None}
+    assert {c.node_id for c in remote_inspect} == {_SYSTEM_NODE}
     stranded = [c for c in contract.cells if c.operation == "ops.recover_stranded_activation"]
     # Both providers and arches (#3846); the remote functional cells stop blocked (ADR-0816).
     assert len(stranded) == 64 and {c.node_id for c in stranded} == {_BREAKGLASS_NODE}
