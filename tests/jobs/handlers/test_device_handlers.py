@@ -25,6 +25,7 @@ from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.lifecycle.records import SystemDevice
 from kdive.domain.operations.jobs import Job, JobKind
 from kdive.jobs import queue
+from kdive.jobs.handlers import devices
 from kdive.jobs.handlers.devices import plug_device_handler, unplug_device_handler
 from kdive.jobs.payloads import Authorizing, PlugDevicePayload, UnplugDevicePayload
 from kdive.providers.core.resolver import ProviderResolver
@@ -46,7 +47,11 @@ from tests.mcp.systems_support import provider_resolver
 from tests.support.worker_fence import dequeue_as_current_worker, incarnation_credential
 
 _DT = datetime(2026, 11, 19, tzinfo=UTC)
-_WINDOW_S = 0.3
+# The window starts before the handler's first commit, so a slow database spends part of it.
+# Give operations that must settle a window that no commit exhausts (#3853).
+_WINDOW_S = 60.0
+# Only for tests that wait for the window to end.
+_TIMEOUT_WINDOW_S = 2.0
 _POLL_S = 0.01
 _ATTACHED, _FAILED, _LOST = (
     SystemDeviceState.ATTACHED,
@@ -219,14 +224,16 @@ class _Env:
         assert job is not None and job.id == queued.id
         return job
 
-    async def plug(self, port: object, device_id: UUID, **kw: Any) -> str | None:
+    async def plug(
+        self, port: object, device_id: UUID, *, window_s: float = _WINDOW_S, **kw: Any
+    ) -> str | None:
         return await plug_device_handler(
             self.worker,
             await self.job(JobKind.PLUG_DEVICE, device_id),
             resolver=provider_resolver(hotplugger=port),
             secret_registry=self.secrets,
             incarnation_credential=incarnation_credential("device-handler-worker"),
-            window_s=_WINDOW_S,
+            window_s=window_s,
             poll_interval_s=_POLL_S,
             **kw,
         )
@@ -237,6 +244,8 @@ class _Env:
         device_id: UUID,
         from_state: SystemDeviceState = _ATTACHED,
         kind: JobKind = JobKind.UNPLUG_DEVICE,
+        *,
+        window_s: float = _WINDOW_S,
     ) -> str | None:
         return await unplug_device_handler(
             self.worker,
@@ -244,7 +253,7 @@ class _Env:
             resolver=provider_resolver(hotplugger=port),
             secret_registry=self.secrets,
             incarnation_credential=incarnation_credential("device-handler-worker"),
-            window_s=_WINDOW_S,
+            window_s=window_s,
             poll_interval_s=_POLL_S,
         )
 
@@ -381,11 +390,13 @@ def test_hang_plug_fails_with_settle_timeout_and_keeps_the_handle(
     async def scenario(env: _Env) -> None:
         device_id = await env.add_row(SystemDeviceState.PLUGGING)
 
-        error = await _raises(env.plug(env.port(HotplugBehaviour.HANG), device_id))
+        error = await _raises(
+            env.plug(env.port(HotplugBehaviour.HANG), device_id, window_s=_TIMEOUT_WINDOW_S)
+        )
 
         assert error.category is ErrorCategory.CONTROL_FAILURE
         assert error.details["reason"] == "settle_timeout"
-        assert _WINDOW_S - 0.1 <= float(str(error.details["waited_s"])) < 5
+        assert _TIMEOUT_WINDOW_S - 0.1 <= float(str(error.details["waited_s"])) < 5
         assert error.terminal is True
         row = await env.row(device_id)
         assert row is not None
@@ -562,6 +573,53 @@ def test_busy_guest_returns_the_row_to_the_state_it_started_from(
     _run(migrated_url, authority_role_dsns, scenario)
 
 
+_SLOW_COMMIT_S = 0.5  # Longer than the 0.3 s window these tests used before #3853.
+
+
+def _slow_window_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Delay the handler's first commit, which runs after its settle window has started."""
+    start_window = devices.start_device_settle_window
+
+    async def slow_start(*args: Any, **kwargs: Any) -> Any:
+        await asyncio.sleep(_SLOW_COMMIT_S)
+        return await start_window(*args, **kwargs)
+
+    monkeypatch.setattr(devices, "start_device_settle_window", slow_start)
+
+
+def test_a_slow_first_commit_does_not_hide_an_unplug_refusal(
+    migrated_url: str, authority_role_dsns: _RoleDsns, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A loaded database once turned this refusal into ``settle_timeout`` (#3853)."""
+    _slow_window_start(monkeypatch)
+
+    async def scenario(env: _Env) -> None:
+        port = env.port(HotplugBehaviour.BUSY)
+        device_id = await env.add_plugged(port, SystemDeviceState.UNPLUGGING)
+
+        error = await _raises(env.unplug(port, device_id))
+
+        assert error.details["reason"] == "unplug_refused"
+
+    _run(migrated_url, authority_role_dsns, scenario)
+
+
+def test_a_slow_first_commit_does_not_hide_a_plug_result(
+    migrated_url: str, authority_role_dsns: _RoleDsns, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _slow_window_start(monkeypatch)
+
+    async def scenario(env: _Env) -> None:
+        device_id = await env.add_row(SystemDeviceState.PLUGGING)
+
+        result = await env.plug(env.port(), device_id)
+
+        assert result == str(device_id)
+        assert await env.state(device_id) is _ATTACHED
+
+    _run(migrated_url, authority_role_dsns, scenario)
+
+
 def test_a_refused_unplug_of_a_failed_row_keeps_it_failed_and_says_why(
     migrated_url: str, authority_role_dsns: _RoleDsns
 ) -> None:
@@ -640,10 +698,10 @@ def test_hang_unplug_fails_with_settle_timeout_and_the_device_stays(
         port = env.port(HotplugBehaviour.HANG)
         device_id = await env.add_plugged(port, SystemDeviceState.UNPLUGGING)
 
-        error = await _raises(env.unplug(port, device_id))
+        error = await _raises(env.unplug(port, device_id, window_s=_TIMEOUT_WINDOW_S))
 
         assert error.details["reason"] == "settle_timeout"
-        assert float(str(error.details["waited_s"])) >= _WINDOW_S - 0.1
+        assert float(str(error.details["waited_s"])) >= _TIMEOUT_WINDOW_S - 0.1
         row = await env.row(device_id)
         assert row is not None and row.state is _FAILED and row.settle_deadline is None
         assert (
@@ -874,7 +932,7 @@ def test_a_forced_unplug_that_never_settles_fails_the_row(
         spy = _ForceSpy(force_returns=False)
         device_id = await env.add_row(SystemDeviceState.UNPLUGGING)
 
-        error = await _raises(env.unplug(spy, device_id, kind=_FORCE))
+        error = await _raises(env.unplug(spy, device_id, kind=_FORCE, window_s=_TIMEOUT_WINDOW_S))
 
         assert error.details["reason"] == "settle_timeout"
         assert await env.state(device_id) is _FAILED
