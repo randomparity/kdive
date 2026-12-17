@@ -300,6 +300,163 @@ def test_success_orders_effects_and_proves_cleanup(
     assert "real authority" in effect["system_provenance"]
 
 
+def _unmoved(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    worker: list[str] | None = None,
+    authority: authority_lane.DomainFacts | None = None,
+    preparing: int = 0,
+) -> list[str]:
+    """The fake lane for ``relocate=False``: the domain on the worker's daemon alone."""
+    calls = _fake_lane(monkeypatch, tmp_path)
+    domain = "kdive-" + _SYSTEM
+    held = [domain] if worker is None else worker
+    inventory = authority_lane.AuthorityInventory([], {}, authority)
+
+    def worker_domains() -> list[str]:
+        calls.append("worker_domains")
+        return held
+
+    def authority_inventory(*_args: object) -> authority_lane.AuthorityInventory:
+        calls.append("authority_inventory")
+        return inventory
+
+    async def no_preparing(_db: str, _system: str) -> None:
+        calls.append("no_preparing")
+        if preparing:
+            raise AssertionError(authority_lane.UNSETTLED_TEARDOWN)
+
+    monkeypatch.setattr(authority_lane, "worker_domains", worker_domains)
+    monkeypatch.setattr(authority_lane, "authority_inventory", authority_inventory)
+    monkeypatch.setattr(authority_lane, "domain_xml", lambda _id: '<domain type="kvm"/>')
+    monkeypatch.setattr(authority_lane, "_require_no_preparing", no_preparing)
+    return calls
+
+
+def _unmoved_frame(run: CellRun, body: authority_lane.AuthorityBody) -> None:
+    asyncio.run(
+        authority_lane.on_authority_system(
+            run, "u", cast(OidcIssuer, object()), "db", project="cov-t", body=body, relocate=False
+        )
+    )
+
+
+def test_unmoved_frame_leaves_the_system_on_the_worker(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls = _unmoved(monkeypatch, tmp_path)
+    run = _run(tmp_path)
+    _unmoved_frame(run, _body_ok)
+    assert not [c for c in calls if c.startswith(("fixture-", "remove"))]
+    assert "confinement" not in calls
+    order = [
+        "systems.provision",
+        "require_root_provenance",
+        "worker_domains",
+        "authority_inventory",
+        "drain_system_jobs",
+        "no_preparing",
+        "systems.teardown",
+        "release_and_verify",
+    ]
+    assert [c for c in calls if c in set(order)] == order
+    assert run.observed["accelerator"] == "kvm"
+    effect = json.loads((tmp_path / "artifacts" / run.assertions["effect"]).read_text())
+    assert effect["system_provenance"] == authority_lane.STRANDED_PROVENANCE
+    assert "cleanup" in run.assertions
+
+
+def test_unmoved_cleanup_closes_the_ledger_investigations(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls = _unmoved(monkeypatch, tmp_path)
+
+    async def body(system: authority_lane.AuthoritySystem) -> dict[str, object]:
+        system.ledger.record(authority_lane.OwnedResource(kind="investigation", identity="inv"))
+        return {"observed": True}
+
+    _unmoved_frame(_run(tmp_path), body)
+    order = ["investigations.get", "investigations.close", "systems.teardown"]
+    assert [c for c in calls if c in set(order)] == order
+
+
+@pytest.mark.parametrize(
+    ("worker", "authority", "message"),
+    [
+        ([], None, "not defined on the worker"),
+        (None, authority_lane.DomainFacts(True, "kvm"), "authority's daemon holds"),
+    ],
+)
+def test_unmoved_frame_refuses_a_domain_off_the_worker(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    worker: list[str] | None,
+    authority: authority_lane.DomainFacts | None,
+    message: str,
+) -> None:
+    calls = _unmoved(monkeypatch, tmp_path, worker=worker, authority=authority)
+    with pytest.raises(AssertionError, match=message):
+        _unmoved_frame(_run(tmp_path), _body_ok)
+    assert "release_and_verify" in calls
+
+
+def test_unmoved_cleanup_refuses_to_tear_down_a_preparing_activation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls = _unmoved(monkeypatch, tmp_path, preparing=1)
+    with pytest.raises(ExceptionGroup) as group:
+        _unmoved_frame(_run(tmp_path), _body_fails)
+    _primary, cleanup = group.value.exceptions
+    assert "stranded-activation-recovery.md" in str(cleanup)
+    assert "systems.teardown" not in calls
+    assert "release_and_verify" not in calls
+
+
+def test_require_no_preparing_reads_the_system_activations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[tuple[str, tuple[object, ...]]] = []
+
+    class _Cursor:
+        def __init__(self, count: int) -> None:
+            self.count = count
+
+        async def fetchone(self) -> tuple[int]:
+            return (self.count,)
+
+    class _Conn:
+        def __init__(self, count: int) -> None:
+            self.count = count
+
+        async def __aenter__(self) -> _Conn:
+            return self
+
+        async def __aexit__(self, *_exc: object) -> None:
+            return None
+
+        async def set_read_only(self, _value: bool) -> None:
+            return None
+
+        async def execute(self, sql: str, args: tuple[object, ...]) -> _Cursor:
+            seen.append((sql, args))
+            return _Cursor(self.count)
+
+    for count, refused in ((0, False), (1, True)):
+
+        async def connect(_url: str, count: int = count) -> _Conn:
+            return _Conn(count)
+
+        monkeypatch.setattr(authority_lane.psycopg.AsyncConnection, "connect", connect)
+        check = authority_lane._require_no_preparing("db", _SYSTEM)
+        if refused:
+            with pytest.raises(AssertionError, match="not settled"):
+                asyncio.run(check)
+        else:
+            asyncio.run(check)
+    assert all("state = 'preparing'" in sql and args == (_SYSTEM,) for sql, args in seen)
+
+
 def test_routed_resource_is_blocked_and_released(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

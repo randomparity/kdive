@@ -62,6 +62,13 @@ FILTERED_LIST_BOUNDARIES = frozenset(
 # Reviewed admission refusals: the server answers these functional cells synchronously, so they
 # observe the server host alone, with no guest, image or accelerator.
 _ADMISSION_REFUSALS = {
+    ("remote-libvirt", "images.publish"): (
+        "ADR-0759: images.publish refuses remote-libvirt with not_implemented before enqueue"
+    ),
+}
+# Reviewed provider refusals: the tool resolves a ready System and then refuses its binding, so
+# these functional cells observe a guest of the provider lane (#3846).
+_PROVIDER_REFUSALS = {
     ("remote-libvirt", "faultinject.inspect"): (
         "ADR-0825: faultinject.inspect refuses remote-libvirt with capability_unsupported"
     ),
@@ -70,9 +77,6 @@ _ADMISSION_REFUSALS = {
     ),
     ("remote-libvirt", "faultinject.set"): (
         "ADR-0826: faultinject.set refuses remote-libvirt with capability_unsupported"
-    ),
-    ("remote-libvirt", "images.publish"): (
-        "ADR-0759: images.publish refuses remote-libvirt with not_implemented before enqueue"
     ),
 }
 # vmcore.fetch admits only core-producing methods; it refuses any other advertised method itself,
@@ -318,9 +322,8 @@ def _tool_cells(row: CensusRow, group: OperationGroup, inventory: Inventory) -> 
                         kind="functional" if supported else "unsupported",
                         unsupported_reason=None if supported else source,
                     )
-                    refusal = _ADMISSION_REFUSALS.get((provider, row.tool))
                     if not (observes_guest and arch is None):
-                        cells.append(cell if refusal is None else _admission_refusal(cell, refusal))
+                        cells.append(_refused(cell))
                     if provider == "service" and arch is not None:
                         continue
                     boundaries = ["authentication"]
@@ -356,6 +359,29 @@ def _tool_cells(row: CensusRow, group: OperationGroup, inventory: Inventory) -> 
                         for boundary in boundaries
                     )
     return cells
+
+
+def _refused(cell: Cell) -> Cell:
+    """``cell`` as its reviewed admission or provider refusal, or unchanged when it has none."""
+    key = (cell.provider, cell.operation)
+    if key in _ADMISSION_REFUSALS:
+        return _admission_refusal(cell, _ADMISSION_REFUSALS[key])
+    if key in _PROVIDER_REFUSALS:
+        return _provider_refusal(cell, _PROVIDER_REFUSALS[key])
+    return cell
+
+
+def _provider_refusal(cell: Cell, rule: str) -> Cell:
+    return replace(
+        cell,
+        observation=(
+            f"Verify {cell.operation} refuses a ready {cell.provider} System with "
+            "configuration_error reason capability_unsupported and leaves its project unchanged."
+        ),
+        inputs=(),
+        kind="unsupported",
+        unsupported_reason=rule,
+    )
 
 
 def _admission_refusal(cell: Cell, rule: str) -> Cell:

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
-from contextlib import suppress
+from collections.abc import Generator, Mapping
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 import psycopg
@@ -9,6 +9,8 @@ import pytest
 
 from tests.db import conftest as db_conftest
 from tests.support import xdist_backend
+
+_DATA_DIR = db_conftest._POSTGRES_DATA_DIR
 
 
 def _isolate_root(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
@@ -113,10 +115,11 @@ def test_stop_postgres_removes_the_containers_anonymous_volume(
 ) -> None:
     """`remove` must be called with `v=True`.
 
-    postgres:17 declares VOLUME /var/lib/postgresql/data, so dropping `v` leaks one
-    dangling anonymous volume per run — invisible to the suite (it stays green) and
-    only noticed when the disk fills. Asserted on the call because the leak has no
-    in-process observable; the real-Docker proof below covers the end state.
+    A container whose image declares a VOLUME (postgres:17 declares one at the data
+    directory) gets an anonymous volume, and dropping `v` leaks one dangling volume per
+    run — invisible to the suite (it stays green) and only noticed when the disk fills.
+    Asserted on the call because the leak has no in-process observable; the real-Docker
+    proof below covers the end state.
     """
     import testcontainers.core.docker_client as tc_docker
 
@@ -144,40 +147,79 @@ def test_stop_postgres_removes_the_containers_anonymous_volume(
     assert calls["force"] is True
 
 
-def test_stop_postgres_leaves_no_dangling_volume_behind(tmp_path: Path) -> None:
-    """End-to-end: start the real container the fixture starts, stop it the way the
-    fixture stops it, and assert the anonymous volume it created is gone.
+@contextmanager
+def _fixture_postgres(tmp_path: Path) -> Generator[tuple[str, Mapping[str, str]]]:
+    """Start the real container the fixture starts, and stop it the way the fixture does.
 
-    The volume is read off *this* container's own mounts rather than by diffing the
-    daemon's volume list before and after. Under xdist the other workers are starting
-    and stopping their own containers concurrently, so a global diff would attribute
-    their volumes to this container and fail for someone else's leak.
-
-    The liveness lock is held for the container's whole life for the same reason: this
-    host runs concurrent suites, and an unheld lock is precisely the signal that tells
-    another run's sweep to reap the container out from under this test.
+    The liveness lock is held for the container's whole life: this host runs concurrent
+    suites, and an unheld lock is precisely the signal that tells another run's sweep to
+    reap the container out from under the caller (ADR-0551, #1910).
     """
     xdist_backend.skip_without_docker()
-    import docker
-
-    client = docker.from_env()
     with xdist_backend._hold_witness(xdist_backend.backend_witness_root(tmp_path), "pg") as labels:
         _server_url, container_id = db_conftest._start_postgres(labels)
-        volumes: set[str] = set()
         try:
-            container = client.containers.get(container_id)
-            mounts = container.attrs["Mounts"]
-            volumes = {m["Name"] for m in mounts if m["Type"] == "volume"}
-            # The crash reaper is inert unless `with_kwargs(labels=…)` really reaches the
-            # daemon, and every unit test in this suite would still pass if it did not
-            # (ADR-0551, #1910). Read them back off the running container instead.
-            assert container.labels[xdist_backend.BACKEND_LABEL] == "pg"
-            assert labels.items() <= container.labels.items()
+            yield container_id, labels
         finally:
             db_conftest._stop_postgres(container_id)
             Path(labels[xdist_backend.LIVENESS_LABEL]).unlink()
 
-    assert volumes, "the postgres container is expected to create an anonymous volume"
+
+def test_started_postgres_keeps_its_data_directory_on_tmpfs(tmp_path: Path) -> None:
+    """The container `_start_postgres` starts holds its data in memory, not on disk.
+
+    A disk-backed data directory makes every commit wait for the disk, which on a slow
+    host starves the cluster-global role lock (#3854). Read off the running container:
+    the kernel's own filesystem type for the data directory, so a builder argument that
+    never reaches the daemon cannot pass, and no volume under it.
+    """
+    import docker
+
+    client = docker.from_env()
+    with _fixture_postgres(tmp_path) as (container_id, _labels):
+        exit_code, output = client.containers.get(container_id).exec_run(
+            ["stat", "-f", "-c", "%T", _DATA_DIR]
+        )
+        volume_mounts = [
+            m for m in client.api.inspect_container(container_id)["Mounts"] if m["Type"] == "volume"
+        ]
+
+    assert exit_code == 0, output
+    assert output.decode().strip() == "tmpfs", f"{_DATA_DIR} is not a tmpfs mount"
+    assert not volume_mounts, f"the data directory still sits on a volume: {volume_mounts}"
+
+
+def test_stop_postgres_leaves_no_dangling_volume_behind(tmp_path: Path) -> None:
+    """End-to-end: stop a container that holds an anonymous volume the way the fixture
+    stops its own, and assert the volume is gone.
+
+    The fixture container keeps its data on tmpfs, so it creates no anonymous volume and
+    cannot show the leak. A second container from the same image, created without the
+    mount, does: Docker creates the image's VOLUME at create time, with no start needed.
+
+    The volume is read off *that* container's own mounts rather than by diffing the
+    daemon's volume list before and after. Under xdist the other workers are starting
+    and stopping their own containers concurrently, so a global diff would attribute
+    their volumes to this container and fail for someone else's leak.
+    """
+    import docker
+
+    client = docker.from_env()
+    with _fixture_postgres(tmp_path) as (container_id, labels):
+        # The crash reaper is inert unless `with_kwargs(labels=…)` really reaches the
+        # daemon, and every unit test in this suite would still pass if it did not
+        # (ADR-0551, #1910). Read them back off the running container instead.
+        container_labels = client.containers.get(container_id).labels
+        assert container_labels[xdist_backend.BACKEND_LABEL] == "pg"
+        assert labels.items() <= container_labels.items()
+        volume_holder = client.containers.create(db_conftest._POSTGRES_IMAGE)
+        try:
+            mounts = client.api.inspect_container(volume_holder.id)["Mounts"]
+            volumes = {m["Name"] for m in mounts}
+        finally:
+            db_conftest._stop_postgres(volume_holder.id)
+
+    assert volumes, "the unmounted postgres image is expected to create an anonymous volume"
     surviving = volumes & {v.id for v in client.volumes.list()}
     # Reap before asserting: on a regression this test would otherwise leak a volume
     # per run — the very thing it exists to catch — and the failure output would be

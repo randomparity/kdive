@@ -50,6 +50,7 @@ from tests.integration.live_stack.tool_cells import (
     HttpCaller,
     Rejection,
     _empty_page,
+    admission_refusal,
     bindings,
     claims_of,
     configuration_of,
@@ -750,6 +751,35 @@ def test_remote_bindings_carry_the_provider_host() -> None:
         "x86_64",
     )
     assert (bound.accelerator, bound.image_sha256) == ("kvm", "f" * 64)
+
+
+@pytest.mark.parametrize("tool", ["faultinject.inspect", "faultinject.reset", "faultinject.set"])
+def test_remote_faultinject_refusals_bind_the_provider_guest(tool: str) -> None:
+    # The tool refuses a ready provider-lane System (#3846), so the cell binds the provider host
+    # and the remote representative, unlike ADR-0759's server-only admission refusal.
+    refused = _bound(_cell(tool, "remote-libvirt", "x86_64", kind="unsupported"))
+    assert not admission_refusal(refused)
+    host = RemoteHost("operator@provider.example", "default", "rocky:10.2", "x86_64", "kvm")
+    inputs = bindings(
+        "a" * 40,
+        host_os="ubuntu:26.04",
+        host_arch="x86_64",
+        matrix="b" * 64,
+        cells=[refused],
+        staged=lambda _name: None,
+        remote=host,
+        digest=lambda *_: "f" * 64,
+        volumes=lambda name: f"{name}.qcow2",
+    )
+    bound = inputs.cells[refused.id]
+    assert bound.model_dump(exclude_none=True) == {
+        "host_os": "rocky:10.2",
+        "host_arch": "x86_64",
+        "guest_os": "fedora:43",
+        "guest_arch": "x86_64",
+        "accelerator": "kvm",
+        "image_sha256": "f" * 64,
+    }
 
 
 def test_remote_bindings_refuse_a_provider_without_a_lane_image(
