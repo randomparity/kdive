@@ -40,6 +40,7 @@
 set -euo pipefail
 
 BOOT_DIR=/boot
+MODULES_DIR=/lib/modules
 KDIVE_TITLE="kdive"
 # The boot filesystem layout, loaded once when a fallback entry names a boot file.
 BOOT_REAL="" BOOT_PREFIX="" BOOT_FS_ROOT=""
@@ -87,10 +88,10 @@ check_fallback_release() {
   local release=$1 kdive_id=$2 entries="$BOOT_DIR/loader/entries" entry
   local -a fallback=()
   [[ -d "$entries" && -r "$entries" && -x "$entries" ]] ||
-    die "could not read fallback boot entries in $entries"
+    refuse_unproven "$release" "could not read fallback boot entries in $entries"
   for entry in "$entries"/*.conf; do
     [[ -e "$entry" && "$entry" != "$entries/$kdive_id.conf" ]] || continue
-    [[ -f "$entry" ]] || die "could not inspect fallback boot entry $entry"
+    [[ -f "$entry" ]] || refuse_unproven "$release" "could not inspect fallback boot entry $entry"
     fallback+=("$entry")
   done
   for entry in "${fallback[@]}"; do
@@ -112,7 +113,7 @@ check_fallback_entry() {
   local release=$1 entry=$2 fields key token version="" kernel_release="" has_linux=0
   fields="$(awk '$1 == "version" || $1 == "linux" || $1 == "initrd" {
       for (i = 2; i <= NF; i++) print $1, $i
-    }' "$entry")" || die "could not inspect fallback boot entry $entry"
+    }' "$entry")" || refuse_unproven "$release" "could not inspect fallback boot entry $entry"
   while read -r key token; do
     case $key in
     version)
@@ -132,6 +133,22 @@ check_fallback_entry() {
   done <<<"$fields"
   ((has_linux == 0)) || [[ -n "$version$kernel_release" ]] ||
     refuse_unproven "$release" "could not determine the fallback module release of $entry"
+  for token in "$version" "$kernel_release"; do
+    [[ -z "$token" ]] || check_fallback_modules "$release" "$token" "$entry"
+  done
+}
+
+# The install replaces the uploaded release's module tree at its physical path.
+# Refuse when a fallback module tree resolves to it, inside it, or around it.
+check_fallback_modules() {
+  local release=$1 fallback_release=$2 entry=$3 written fallback
+  if ! written="$(realpath -m -- "$MODULES_DIR")/$release" ||
+    ! fallback="$(realpath -m -- "$MODULES_DIR/$fallback_release")"; then
+    refuse_unproven "$release" "could not resolve the module tree of $entry"
+  fi
+  if [[ "$fallback" == "$written" || "$fallback" == "$written"/* || "$written" == "$fallback"/* ]]; then
+    refuse_release "$release" "fallback boot entry $entry uses its module tree"
+  fi
 }
 
 # Refuse when a fallback file has the release in its name or Type #1 release
@@ -351,8 +368,8 @@ do_install() (
   check_fallback_release "$ver" "$old_id"
 
   install -m 0644 "$payload/boot/vmlinuz" "$BOOT_DIR/vmlinuz-$ver"
-  rm -rf "/lib/modules/$ver"
-  cp -a "$payload/lib/modules/$ver" "/lib/modules/$ver"
+  rm -rf "${MODULES_DIR:?}/${ver:?}"
+  cp -a "$payload/lib/modules/$ver" "$MODULES_DIR/$ver"
   depmod "$ver"
   dracut --force "$BOOT_DIR/initramfs-$ver.img" "$ver" || die "dracut failed for $ver"
 

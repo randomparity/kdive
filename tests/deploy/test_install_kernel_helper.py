@@ -45,10 +45,10 @@ def guest_boot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     modules_path = shlex.quote(str(tmp_path / "modules"))
     source = HELPER.read_text()
     assert "BOOT_DIR=/boot\n" in source
-    assert source.count('"/lib/modules/$ver"') == 2
+    assert "MODULES_DIR=/lib/modules\n" in source
     helper.write_text(
         source.replace("BOOT_DIR=/boot\n", f"BOOT_DIR={boot_path}\n", 1).replace(
-            '"/lib/modules/$ver"', f'{modules_path}/"$ver"'
+            "MODULES_DIR=/lib/modules\n", f"MODULES_DIR={modules_path}\n", 1
         )
     )
     monkeypatch.setattr(__name__ + ".HELPER", helper)
@@ -398,7 +398,7 @@ def test_fallback_release_collision_preserves_guest_assets(
 
     assert proc.returncode == 1, proc.stderr
     assert _KVER in proc.stderr
-    assert "distinct kernel release" in proc.stderr
+    assert "set LOCALVERSION" in proc.stderr
     assert {asset: asset.read_bytes() for asset in protected} == before
     assert sorted(entry.name for entry in entries.iterdir()) == [
         "emergency.conf",
@@ -441,10 +441,11 @@ def test_fallback_alias_protects_existing_guest_assets(
 
     assert proc.returncode == 1, proc.stderr
     assert _KVER in proc.stderr
-    assert "distinct kernel release" in proc.stderr
     if unresolved:
         assert "could not resolve fallback boot path" in proc.stderr
         assert "repair or remove that boot entry" in proc.stderr
+    else:
+        assert "set LOCALVERSION" in proc.stderr
     assert {p: p.read_bytes() for p in before} == before
     assert alias.readlink() == Path(link_target)
     assert list(modules.iterdir()) == [stock_module]
@@ -471,10 +472,11 @@ def test_fallback_alias_outside_boot_directory_preserves_existing_kernel(
 
     assert proc.returncode == 1, proc.stderr
     assert _KVER in proc.stderr
-    assert "distinct kernel release" in proc.stderr
     if mounted == "1":
         assert "could not resolve fallback boot path" in proc.stderr
         assert "repair or remove that boot entry" in proc.stderr
+    else:
+        assert "set LOCALVERSION" in proc.stderr
     assert alias.readlink() == target
     assert alias.read_bytes() == kernel.read_bytes() == b"stock kernel"
     assert fallback.read_bytes() == before
@@ -508,8 +510,9 @@ def test_fallback_module_release_checked_without_flat_boot_files(
 
     assert proc.returncode == 1, proc.stderr
     assert _KVER in proc.stderr
-    assert "distinct kernel release" in proc.stderr
-    if not versioned_directory:
+    if versioned_directory:
+        assert "set LOCALVERSION" in proc.stderr
+    else:
         assert "could not determine the fallback module release" in proc.stderr
         assert "repair or remove that boot entry" in proc.stderr
     assert {p: p.read_bytes() for p in before} == before
@@ -533,9 +536,41 @@ def test_fallback_hard_link_to_destination_preserves_existing_initramfs(tmp_path
     proc = _run(*_install_args(_bundle(tmp_path)), path=path, env=env)
 
     assert proc.returncode == 1, proc.stderr
-    assert "distinct kernel release" in proc.stderr
+    assert "set LOCALVERSION" in proc.stderr
     assert linked.read_bytes() == image.read_bytes() == b"stock initramfs"
     assert not (boot / f"vmlinuz-{_KVER}").exists()
+
+
+@requires_curl
+@pytest.mark.parametrize("aliased", ["fallback", "upload"])
+def test_fallback_module_tree_alias_is_never_replaced(tmp_path: Path, aliased: str) -> None:
+    path, env = _stub_guest(tmp_path)
+    boot = tmp_path / "boot"
+    (boot / "vmlinuz-6.0-stock").write_bytes(b"stock kernel")
+    (boot / "loader/entries/emergency.conf").write_text(
+        "title rescue\nversion 6.0-stock\nlinux /vmlinuz-6.0-stock\n"
+    )
+    modules = tmp_path / "modules"
+    real, alias = (modules / _KVER, modules / "6.0-stock")
+    if aliased == "upload":
+        real, alias = alias, real
+    real.mkdir()
+    stock_module = real / "stock.ko"
+    stock_module.write_bytes(b"stock module")
+    alias.symlink_to(real.name)
+
+    proc = _run(*_install_args(_bundle(tmp_path)), path=path, env=env)
+
+    assert stock_module.read_bytes() == b"stock module"
+    if aliased == "fallback":
+        assert proc.returncode == 1, proc.stderr
+        assert "uses its module tree" in proc.stderr
+        assert "set LOCALVERSION" in proc.stderr
+        assert alias.readlink() == Path(real.name)
+        assert not (boot / f"vmlinuz-{_KVER}").exists()
+    else:
+        assert proc.returncode == 0, proc.stderr
+        assert [module.name for module in alias.iterdir()] == ["uploaded.ko"]
 
 
 @requires_curl
@@ -589,6 +624,8 @@ def test_install_does_not_write_assets_if_fallback_entries_cannot_be_checked(
 
     assert proc.returncode == 1, proc.stderr
     assert message in proc.stderr
+    assert _KVER in proc.stderr
+    assert "repair or remove that boot entry" in proc.stderr
     assert not (boot / f"vmlinuz-{_KVER}").exists()
     assert not (boot / f"initramfs-{_KVER}.img").exists()
     assert not (tmp_path / "modules" / _KVER).exists()
