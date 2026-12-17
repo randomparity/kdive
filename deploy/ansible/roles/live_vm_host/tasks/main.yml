@@ -1820,6 +1820,10 @@
     group: root
     mode: "0644"
 
+# libvirt always sets RLIMIT_MEMLOCK for a ppc64 guest, and the operator-owned daemon cannot
+# raise it past its hard limit; a system unit otherwise gets the 8 MiB default. These match
+# install-live-worker-lifecycle.sh's prlimit (#2376, #3868). A running daemon keeps the limit it
+# started with, so verify.yml refuses one that predates them instead of restarting its guests.
 - name: Install the boot-persistent session libvirtd system unit
   ansible.builtin.copy:
     dest: /etc/systemd/system/kdive-libvirtd-live.service
@@ -1833,6 +1837,8 @@
       Group={{ live_vm_host_operator_user }}
       SupplementaryGroups=kvm {{ live_vm_host_worker_libvirt_group }}
       Environment=XDG_RUNTIME_DIR=/run/kdive/live-libvirt
+      LimitMEMLOCK=infinity
+      LimitCORE=infinity
       ExecStart=/usr/sbin/libvirtd --daemon --config /etc/kdive/libvirtd-live.conf --pid-file /run/kdive/live-libvirt/libvirt/libvirtd.pid
       PIDFile=/run/kdive/live-libvirt/libvirt/libvirtd.pid
       Restart=on-failure
