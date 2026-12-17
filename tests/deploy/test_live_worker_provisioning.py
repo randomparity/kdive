@@ -2113,6 +2113,82 @@ def test_session_libvirtd_has_system_manager_credentials() -> None:
     )
 
 
+def test_session_libvirtd_unit_matches_the_installer_limits() -> None:
+    """#3868: libvirt sets RLIMIT_MEMLOCK for a ppc64 guest; the boot unit must allow it."""
+    tasks = yaml.safe_load(_text(MAIN_TASKS))
+    install = _task(tasks, "Install the boot-persistent session libvirtd system unit")
+    content = cast(dict[str, str], install["ansible.builtin.copy"])["content"]
+    service = content.split("[Service]\n", 1)[1].split("\n[", 1)[0].splitlines()
+    assert "LimitMEMLOCK=infinity" in service
+    assert "LimitCORE=infinity" in service
+    assert "prlimit --memlock=unlimited --core=unlimited --" in _text(INSTALLER)
+
+
+def _session_libvirtd_memlock_tasks() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    tasks = yaml.safe_load(_text(VERIFY_TASKS))
+    names = [t["name"] for t in tasks]
+    pid = _task(tasks, "Read the selected session libvirtd main PID")
+    limit = _task(tasks, "Read the selected session libvirtd locked-memory limit")
+    check = _task(tasks, "Require an unlimited selected session libvirtd memlock limit")
+    live = names.index("Verify the selected session libvirtd process is live")
+    assert live < names.index(pid["name"]) < names.index(limit["name"]) < names.index(check["name"])
+    return pid, limit, check
+
+
+def test_verify_reads_the_running_session_libvirtd_memlock_limit() -> None:
+    """#3868: a daemon started before the unit carried the limit keeps the old 8 MiB limit."""
+    pid, limit, check = _session_libvirtd_memlock_tasks()
+    assert pid["ansible.builtin.command"]["argv"] == [
+        "systemctl",
+        "show",
+        "--property=MainPID",
+        "--value",
+        "kdive-libvirtd-live.service",
+    ]
+    assert "become_user" not in pid
+    assert limit["ansible.builtin.command"]["argv"] == [
+        "prlimit",
+        "--memlock",
+        "--noheadings",
+        "--output=SOFT,HARD",
+        "--pid={{ live_vm_host_system_libvirt_main_pid.stdout }}",
+    ]
+    # prlimit localizes "unlimited" through gettext.
+    assert limit["environment"] == {"LC_ALL": "C"}
+    assert limit["changed_when"] is False
+    message = check["ansible.builtin.assert"]["fail_msg"]
+    for evidence in ("#3868", "Drain", "systemctl restart kdive-libvirtd-live.service", "rerun"):
+        assert evidence in message
+
+
+@pytest.mark.parametrize(
+    "main_pid,limits,allowed",
+    [
+        ("4242", "unlimited unlimited\n", True),
+        ("4242", "8388608 8388608\n", False),
+        ("4242", "unlimited 8388608\n", False),
+        ("0", "", False),
+        ("", "", False),
+    ],
+)
+def test_verify_refuses_a_session_libvirtd_without_unlimited_memlock(
+    main_pid: str, limits: str, allowed: bool
+) -> None:
+    _, limit, check = _session_libvirtd_memlock_tasks()
+    environment = Environment(undefined=StrictUndefined)
+    context: dict[str, object] = {
+        "live_vm_host_system_libvirt_main_pid": {"stdout": main_pid},
+    }
+    if bool(environment.compile_expression(limit["when"])(**context)):
+        context["live_vm_host_system_libvirt_memlock"] = {"stdout": limits}
+    # Ansible's assert stops at the first false condition, so a skipped read is never consulted.
+    verdicts = (
+        bool(environment.compile_expression(expression)(**context))
+        for expression in check["ansible.builtin.assert"]["that"]
+    )
+    assert all(verdicts) is allowed
+
+
 @pytest.mark.parametrize(
     "state,allowed",
     [("active", False), ("activating", False), ("inactive", True), ("failed", True)],
