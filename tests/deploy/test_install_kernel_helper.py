@@ -267,6 +267,11 @@ def _stub_guest(
             f'exec /bin/{name} "$@"\n'
         )
     bodies["depmod"] = "#!/bin/bash\nexit 0\n"
+    bodies["rpm"] = (
+        '#!/bin/bash\n[ "$1" = -qf ] || exit 2\n'
+        'if [ -e "${@: -1}/.packaged" ]; then echo kernel-modules; exit 0; fi\n'
+        'echo "file ${@: -1} is not owned by any package"; exit 1\n'
+    )
     for name, body in bodies.items():
         stub = stubs / name
         stub.write_text(body)
@@ -644,12 +649,13 @@ _RESCUE_ENTRY = (
 
 
 @requires_curl
-def test_rescue_entry_protects_an_unowned_module_tree(tmp_path: Path) -> None:
+def test_rescue_entry_protects_a_packaged_module_tree(tmp_path: Path) -> None:
     path, env = _stub_guest(tmp_path)
     boot = tmp_path / "boot"
     (boot / "loader/entries/emergency.conf").write_text(_RESCUE_ENTRY)
     modules = tmp_path / "modules" / _KVER
     modules.mkdir()
+    (modules / ".packaged").touch()
     stock_module = modules / "stock.ko"
     stock_module.write_bytes(b"stock module")
 
@@ -657,9 +663,25 @@ def test_rescue_entry_protects_an_unowned_module_tree(tmp_path: Path) -> None:
 
     assert proc.returncode == 1, proc.stderr
     assert "rescue entry" in proc.stderr
-    assert "repair or remove that boot entry" in proc.stderr
-    assert list(modules.iterdir()) == [stock_module]
+    assert _KVER in proc.stderr
+    assert "set LOCALVERSION" in proc.stderr
+    assert sorted(module.name for module in modules.iterdir()) == [".packaged", "stock.ko"]
+    assert stock_module.read_bytes() == b"stock module"
     assert not (boot / f"vmlinuz-{_KVER}").exists()
+
+
+@requires_curl
+def test_rescue_entry_allows_a_retry_after_a_partial_install(tmp_path: Path) -> None:
+    path, env = _stub_guest(tmp_path, previous=False)
+    (tmp_path / "boot/loader/entries/emergency.conf").write_text(_RESCUE_ENTRY)
+    args = _install_args(_bundle(tmp_path))
+
+    partial = _run(*args, path=path, env={**env, "STUB_FAIL": "missing"})
+    retry = _run(*args, path=path, env=env)
+
+    assert partial.returncode == 1
+    assert (tmp_path / "modules" / _KVER / "uploaded.ko").exists()
+    assert retry.returncode == 0, retry.stderr
 
 
 @requires_curl
@@ -675,6 +697,28 @@ def test_rescue_entry_allows_first_install_and_kdive_reinstall(tmp_path: Path) -
     assert repeat.returncode == 0, repeat.stderr
     modules = tmp_path / "modules" / _KVER
     assert [module.name for module in modules.iterdir()] == ["uploaded.ko"]
+
+
+@requires_curl
+@pytest.mark.parametrize("link", ["dangling", "entry", "directory"])
+def test_linked_boot_entries_are_refused_as_unresolvable(tmp_path: Path, link: str) -> None:
+    path, env = _stub_guest(tmp_path)
+    boot = tmp_path / "boot"
+    entries = boot / "loader/entries"
+    if link == "dangling":
+        (entries / "linked.conf").symlink_to("/loader/real/linked.conf")
+    elif link == "entry":
+        (entries / "linked.conf").symlink_to("emergency.conf")
+    else:
+        entries.rename(boot / "loader/real")
+        entries.symlink_to("real")
+
+    proc = _run(*_install_args(_bundle(tmp_path)), path=path, env=env)
+
+    assert proc.returncode == 1, proc.stderr
+    assert _KVER in proc.stderr
+    assert "repair or remove that boot entry" in proc.stderr
+    assert not (boot / f"vmlinuz-{_KVER}").exists()
 
 
 @requires_curl

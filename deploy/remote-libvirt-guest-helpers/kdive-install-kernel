@@ -88,32 +88,38 @@ kdive_entry_id() {
 check_fallback_release() {
   local release=$1 kdive_id=$2 entries="$BOOT_DIR/loader/entries" entry
   local -a fallback=()
-  [[ -d "$entries" && -r "$entries" && -x "$entries" ]] ||
+  # GRUB and Linux can resolve a linked entry differently; Fedora never links them.
+  if [[ -L "$BOOT_DIR/loader" || -L "$entries" || ! -d "$entries" || ! -r "$entries" ||
+    ! -x "$entries" ]]; then
     refuse_unproven "$release" "could not read fallback boot entries in $entries"
+  fi
   for entry in "$entries"/*.conf; do
-    [[ -e "$entry" && "$entry" != "$entries/$kdive_id.conf" ]] || continue
-    [[ -f "$entry" ]] || refuse_unproven "$release" "could not inspect fallback boot entry $entry"
+    if [[ (! -e "$entry" && ! -L "$entry") || "$entry" == "$entries/$kdive_id.conf" ]]; then
+      continue
+    fi
+    [[ -f "$entry" && ! -L "$entry" ]] ||
+      refuse_unproven "$release" "could not inspect fallback boot entry $entry"
     fallback+=("$entry")
   done
   for entry in "${fallback[@]}"; do
     check_fallback_entry "$release" "$entry"
   done
-  # A Type #2 rescue kernel loads modules from its original release, which its
-  # entry does not name. Only a tree the KDIVE slot already owns is known to be free.
-  if [[ -n "$RESCUE_ENTRY" && (-e "$MODULES_DIR/$release" || -L "$MODULES_DIR/$release") ]] &&
-    ! kdive_slot_owns "$release" "$entries/$kdive_id.conf"; then
-    refuse_unproven "$release" "rescue entry $RESCUE_ENTRY may use $MODULES_DIR/$release"
+  # A Type #2 rescue kernel is a copy of a packaged kernel and loads that release's
+  # modules, which its entry does not name. A tree KDIVE installed is never packaged.
+  if [[ -n "$RESCUE_ENTRY" ]] && module_tree_packaged "$release"; then
+    refuse_release "$release" \
+      "rescue entry $RESCUE_ENTRY may use the packaged $MODULES_DIR/$release"
   fi
 }
 
-kdive_slot_owns() {
-  [[ -f "$2" ]] && awk -v release="$1" '
-    $1 == "version" && "v" $2 == "v" release { found = 1 }
-    $1 == "linux" {
-      count = split($2, parts, "/")
-      if (parts[count] == "vmlinuz-" release) found = 1
-    }
-    END { exit !found }' "$2"
+# Succeed when a package owns the module tree, or when ownership cannot be read.
+module_tree_packaged() {
+  local tree="$MODULES_DIR/$1" owner
+  [[ -e "$tree" || -L "$tree" ]] || return 1
+  if owner="$(LC_ALL=C rpm -qf -- "$tree" 2>&1)"; then
+    return 0
+  fi
+  [[ "$owner" != *"is not owned by any package"* ]]
 }
 
 refuse_release() {
