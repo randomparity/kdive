@@ -178,6 +178,14 @@ def test_scenario_blocks_when_strip_rejects_the_module(
     assert argv == [["strip", "--strip-debug", "-o", "/dev/null", str(module)]]
 
 
+def test_scenario_blocks_without_a_host_strip(tmp_path: Path, verified: pytest.MonkeyPatch) -> None:
+    def missing(*_args: object, **_kwargs: object) -> None:
+        raise FileNotFoundError("strip")
+
+    verified.setattr(tcg_upload_boot.subprocess, "run", missing)
+    assert "FileNotFoundError" in str(_stop(_run(tmp_path), tmp_path))
+
+
 def _deep_fake(calls: list[dict[str, object]]) -> object:
     async def deep_body(deep: CellRun, *_args: object, **kwargs: object) -> str:
         calls.append(kwargs)

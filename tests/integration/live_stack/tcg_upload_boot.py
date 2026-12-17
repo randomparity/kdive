@@ -103,16 +103,20 @@ def host_prerequisites(arch: str, tree: Path) -> None:
     except pytest.skip.Exception as exc:
         raise ScenarioStop(Outcome.BLOCKED, str(exc)) from None
     module = tree / _PROBE_MODULE
-    probe = subprocess.run(  # noqa: S603,S607 - fixed argv  # nosec B603 B607
-        ["strip", "--strip-debug", "-o", os.devnull, str(module)],
-        capture_output=True,
-        timeout=60.0,
-        check=False,
-    )
-    if probe.returncode != 0:
+    try:
+        probe = subprocess.run(  # noqa: S603,S607 - fixed argv  # nosec B603 B607
+            ["strip", "--strip-debug", "-o", os.devnull, str(module)],
+            capture_output=True,
+            timeout=60.0,
+            check=False,
+        )
+        status = f"exit {probe.returncode}" if probe.returncode else ""
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        status = type(exc).__name__
+    if status:
         raise ScenarioStop(
             Outcome.BLOCKED,
-            f"host strip cannot read the {arch} module {_PROBE_MODULE} (exit {probe.returncode}); "
+            f"host strip cannot read the {arch} module {_PROBE_MODULE} ({status}); "
             "install a multi-target binutils such as binutils-multiarch",
         )
 
