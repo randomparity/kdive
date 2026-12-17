@@ -38,6 +38,7 @@ from tests.live_vm.installed_local_authority_support import start_external_boot_
 TOOL = "ops.recover_stranded_activation"
 ID_KEY = "activation_id"
 REASON = "coverage #3846"
+# The contract question of the remote functional cells this reason blocks is #3859.
 REMOTE_BLOCKED = (
     "ADR-0816: only local-libvirt carries the stranded observation, so a remote-libvirt settle "
     "refuses stranded_observation_unsupported, and no remote stranded fixture exists: a remote "

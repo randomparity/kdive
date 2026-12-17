@@ -319,7 +319,10 @@ Steps:
 
    @pytest.mark.parametrize(
        ("carrier", "test", "remote"),
-       [(_BREAKGLASS, "test_breakglass_tool_cell", "_REMOTE"), (_SYSTEM, "test_system_tool_cell", "'remote-libvirt'")],
+       [
+           (_BREAKGLASS, "test_breakglass_tool_cell", "_REMOTE"),
+           (_SYSTEM, "test_system_tool_cell", "'remote-libvirt'"),
+       ],
    )
    def test_a_remote_cell_skips_a_foreign_provider_before_it_runs(
        carrier: str, test: str, remote: str
@@ -344,7 +347,9 @@ Steps:
 
 
    def test_the_breakglass_carrier_blocks_a_remote_stranded_cell_first() -> None:
-       _index, functional = _branch(_function(_BREAKGLASS, "_scenario").body, "run.cell.kind == 'functional'")
+       _index, functional = _branch(
+           _function(_BREAKGLASS, "_scenario").body, "run.cell.kind == 'functional'"
+       )
        stranded = functional.body[0]
        assert "stranded_activation.require_local" in _calls(stranded)
    ```
