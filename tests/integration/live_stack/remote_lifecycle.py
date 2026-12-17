@@ -1,6 +1,6 @@
 """Remote deep-lifecycle frame, provider-host observer and bindings (#2810, ADR-0715).
 
-The ``deep-lifecycle/remote-libvirt/x86_64`` cells run #2809's provider-neutral ``deep_body`` on
+The ``deep-lifecycle/remote-libvirt/<arch>`` cells run #2809's provider-neutral ``deep_body`` on
 a System of a separate ``remote-libvirt`` host. The provider host is observed through the
 operator's own SSH access (:data:`HOST_SSH_ENV`), never the worker's TLS identity:
 :func:`host_probe` reads its OS, architecture and virtualization, and :func:`observer` opens
@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import os
+import platform
 import re
 import shlex
 import subprocess  # noqa: S404 - fixed argv, no shell  # nosec B404
@@ -95,32 +96,60 @@ class RemoteHost:
     pcap_pool: str = "kdive-pcap"
 
 
-# One remote base image per family; Fedora and Enterprise Linux stay distinct (#2803 req 7).
+# One remote base image per (family, guest arch); Fedora and Enterprise Linux stay distinct
+# (#2803 req 7). Debian and SUSE have no ppc64le image: Leap 15.6 publishes none, and no remote
+# ppc64le cell of either family exists (#3860). Read it through remote_representative.
 REMOTE_REPRESENTATIVES = {
-    "suse": RemoteImage("opensuse-leap-15.6-kdive-remote-base", "opensuse-leap", "15.6", "x86_64"),
-    "debian": RemoteImage("ubuntu-2404-kdive-remote-base", "ubuntu", "24.04", "x86_64"),
-    "fedora": RemoteImage("fedora-kdive-remote-base-43", "fedora", "43", "x86_64"),
-    "enterprise": RemoteImage("rocky-10-kdive-remote-base", "rocky", "10", "x86_64"),
+    ("suse", "x86_64"): RemoteImage(
+        "opensuse-leap-15.6-kdive-remote-base", "opensuse-leap", "15.6", "x86_64"
+    ),
+    ("debian", "x86_64"): RemoteImage("ubuntu-2404-kdive-remote-base", "ubuntu", "24.04", "x86_64"),
+    ("fedora", "x86_64"): RemoteImage("fedora-kdive-remote-base-43", "fedora", "43", "x86_64"),
+    ("fedora", "ppc64le"): RemoteImage(
+        "fedora-kdive-remote-base-43-ppc64le", "fedora", "43", "ppc64le"
+    ),
+    ("enterprise", "x86_64"): RemoteImage("rocky-10-kdive-remote-base", "rocky", "10", "x86_64"),
+    ("enterprise", "ppc64le"): RemoteImage("rocky-10-kdive-remote-base", "rocky", "10", "ppc64le"),
 }
+REMOTE_FAMILIES = frozenset(family for family, _arch in REMOTE_REPRESENTATIVES)
 # Families with no remote full cycle yet, and the issue that owns the gap.
 REMOTE_BLOCKED: dict[str, str] = {}
+# The Context fields a cell binds from the kernel fixture it uploads.
+KERNEL_INPUTS = frozenset(
+    {"kernel_sha256", "kernel_source_sha", "kernel_config_sha256", "compiler_id", "kernel_build_id"}
+)
 
 
 def remote_cells() -> list[Cell]:
-    """The remote ``deep-lifecycle`` cells #2810 owns (x86_64; ppc64le is #2818's)."""
+    """Every remote ``deep-lifecycle`` cell: x86_64 (#2810) and ppc64le (#2818)."""
     return [
         cell
         for cell in build_contract().cells
-        if cell.operation == "deep-lifecycle" and cell.owner == 2810
+        if cell.operation == "deep-lifecycle" and cell.provider == "remote-libvirt"
     ]
 
 
 def remote_representative(family: str, arch: str) -> RemoteImage:
     """``family``'s remote base image for guest ``arch``; blocked when none is built for it."""
-    image = REMOTE_REPRESENTATIVES[family]
-    if image.arch != arch:
+    image = REMOTE_REPRESENTATIVES.get((family, arch))
+    if image is None:
         raise ScenarioStop(Outcome.BLOCKED, f"no {arch} remote {family} representative image")
     return image
+
+
+def require_kernel_controller(cell: Cell) -> None:
+    """Block ``cell`` when it uploads a kernel of another architecture than this controller's.
+
+    The kernel fixture and its build profile are this controller's architecture, so a cell with
+    kernel inputs needs a controller of its guest architecture.
+    """
+    controller = platform.machine()
+    if cell.guest_arch != controller and KERNEL_INPUTS & set(cell.inputs):
+        raise ScenarioStop(
+            Outcome.BLOCKED,
+            f"{cell.id} uploads a {cell.guest_arch} kernel: run it from a {cell.guest_arch} "
+            f"controller, not {controller}",
+        )
 
 
 def destination() -> str | None:
@@ -255,6 +284,20 @@ def remote_host() -> RemoteHost:
     return RemoteHost(dest, configuration.storage_pool, **probe, pcap_pool=configuration.pcap_pool)
 
 
+def cross_arch_note(arch: str) -> str:
+    """Why a controller of another architecture leaves the provider cells' kernel fields null."""
+    return (
+        f"kernel fields stay null: the {arch} cells with kernel inputs need a {arch} controller "
+        "and record blocked from this one"
+    )
+
+
+@cache
+def provider_arch(dest: str) -> str:
+    """The provider host's ``uname -m``, probed once per destination; a failure is not cached."""
+    return host_probe(dest)["host_arch"]
+
+
 def skip_foreign_provider(cell: Cell) -> None:
     """Skip remote ``cell`` when the provider host is another architecture; no record is written.
 
@@ -264,7 +307,7 @@ def skip_foreign_provider(cell: Cell) -> None:
     """
     try:
         dest = destination()
-        arch = host_probe(dest)["host_arch"] if dest is not None else ""
+        arch = provider_arch(dest) if dest is not None else ""
     except AssertionError, OSError, subprocess.SubprocessError, ValueError:
         return
     if arch and arch != cell.guest_arch:
@@ -301,7 +344,7 @@ def guest_boot_kernel(
     _system_id: str, endpoint: Endpoint, key: Path, release: str, *, family: str
 ) -> tuple[str, None]:
     """Hash the exact family-owned installed artifact; never fall back to another kernel."""
-    if family not in REMOTE_REPRESENTATIVES:
+    if family not in REMOTE_FAMILIES:
         raise ValueError(f"no remote kernel observation path for family {family}")
     directory = "/boot/kdive" if family in {"debian", "suse"} else "/boot"
     command = f"sha256sum -- {shlex.quote(f'{directory}/vmlinuz-{release}')}"
@@ -442,18 +485,26 @@ def bindings(
     root: Path | None,
     matrix: str,
     host: RemoteHost,
+    controller_arch: str,
     digest: Callable[[str, str, str], str] = volume_sha256,
     fixture: Fixture = load_fixture,
     staged: Callable[[str], str | None] = staged_volume,
 ) -> InputBindings:
-    """The expected ``Context`` of every #2810 cell; null guest fields for a blocked family."""
+    """The expected ``Context`` of every remote deep cell of the provider host's architecture.
+
+    A blocked family has null guest fields. A controller of another architecture binds no kernel:
+    :func:`require_kernel_controller` blocks those cells.
+    """
+    kernel_root = root if controller_arch == host.host_arch else None
     kernels: dict[str, dict[str, str]] = {}
     cells = {}
-    for cell in remote_cells():
-        image = REMOTE_REPRESENTATIVES.get(str(cell.family))
+    for cell in (c for c in remote_cells() if c.guest_arch == host.host_arch):
+        image = REMOTE_REPRESENTATIVES.get((str(cell.family), host.host_arch))
         volume = staged(image.name) if image is not None else None
         if baseline(cell) not in kernels:
-            kernels[baseline(cell)] = bound_kernel(root, baseline(cell), host.host_arch, fixture)
+            kernels[baseline(cell)] = bound_kernel(
+                kernel_root, baseline(cell), host.host_arch, fixture
+            )
         guest = (
             {
                 "guest_os": f"{image.distro}:{image.version}",
@@ -493,10 +544,13 @@ def main(argv: list[str] | None = None) -> int:
         root=Path(root) if root else None,
         matrix=build_contract().matrix_sha256,
         host=host,
+        controller_arch=platform.machine(),
     )
     args.out.write_text(inputs.model_dump_json(indent=1) + "\n", encoding="utf-8")
     bound = sum(c.kernel_build_id is not None for c in inputs.cells.values())
     print(f"wrote {len(inputs.cells)} binding(s); {bound} with a verified kernel fixture")
+    if host.host_arch != platform.machine():
+        print(cross_arch_note(host.host_arch))
     return 0
 
 

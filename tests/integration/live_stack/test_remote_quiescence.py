@@ -391,12 +391,12 @@ def test_bindings_refuse_a_provider_arch_with_no_remote_image(
     monkeypatch.setattr(
         proof,
         "remote_host",
-        lambda: RemoteHost("provider.invalid", "default", "ubuntu:24.04", "ppc64le", "none"),
+        lambda: RemoteHost("provider.invalid", "default", "ubuntu:24.04", "s390x", "none"),
     )
     out = tmp_path / "inputs.json"
     monkeypatch.setattr(
         "sys.argv", ["remote_quiescence", "--candidate", "a" * 40, "--out", str(out)]
     )
     assert proof.main() == 2
-    assert "cannot bind the remote cells: no ppc64le remote enterprise" in capsys.readouterr().out
+    assert "cannot bind the remote cells: no s390x remote enterprise" in capsys.readouterr().out
     assert not out.exists()

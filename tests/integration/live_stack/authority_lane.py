@@ -55,7 +55,6 @@ from tests.integration.live_stack.cleanup import (
     release_and_verify,
 )
 from tests.integration.live_stack.remote_lifecycle import (
-    REMOTE_REPRESENTATIVES,
     observe_host,
     remote_host,
 )
@@ -78,7 +77,7 @@ from tests.integration.live_stack.spine import (
     seed_metering,
     worker_libvirt_uri,
 )
-from tests.integration.live_stack.tool_cells import REMOTE_LANE_FAMILIES, lane_image
+from tests.integration.live_stack.tool_cells import lane_image, remote_lane_image
 from tests.live_vm.installed_local_authority_support import (
     NativeAuthorityConfig,
     OwnedResource,
@@ -420,7 +419,7 @@ async def observe_remote_authority(run: CellRun, system: AuthoritySystem, db_url
     assert isinstance(system.config, RemoteAuthorityProofConfig)
     arch = str(run.cell.guest_arch)
     observe_host(run, await asyncio.to_thread(remote_host))
-    representative = REMOTE_REPRESENTATIVES[REMOTE_LANE_FAMILIES[arch]]
+    representative = remote_lane_image(arch)
     _, image, _ = await remote_root(db_url, system.config.resource_name, arch)
     if image != representative.name:
         # The lane's image name stays out of the reason: it comes from private lane inputs.

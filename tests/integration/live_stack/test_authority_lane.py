@@ -27,9 +27,9 @@ from tests.integration._seed import seed_granted_allocation, seed_running_run, s
 from tests.integration.conftest import open_pool
 from tests.integration.live_stack import authority_lane
 from tests.integration.live_stack.evidence import EvidenceWriter, RunIdentity
-from tests.integration.live_stack.remote_lifecycle import REMOTE_REPRESENTATIVES, RemoteHost
+from tests.integration.live_stack.remote_lifecycle import RemoteHost
 from tests.integration.live_stack.scenario import CellRun, ScenarioStop
-from tests.integration.live_stack.tool_cells import _lane_contexts, tool_cells
+from tests.integration.live_stack.tool_cells import _lane_contexts, remote_lane_image, tool_cells
 from tests.live_vm.installed_remote_authority_support import (
     RemoteAuthorityInventory,
     RemoteAuthorityProofConfig,
@@ -1232,7 +1232,7 @@ def test_a_remote_authority_record_matches_its_binding(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # #3186: qualify compares the whole context, so the provider host and guest must be observed.
-    representative = REMOTE_REPRESENTATIVES["fedora"]
+    representative = remote_lane_image("x86_64")
     run, cell = _observe_remote(tmp_path, monkeypatch, representative.name)
     identity = RunIdentity(_REVISION, "b" * 64, "ubuntu:26.04", "x86_64", True, {})
     bound = _lane_contexts([cell], "fedora:44", "x86_64", representative, "c" * 64, kernel=None)
