@@ -693,21 +693,26 @@ def _read_private_file(directory_fd: int, name: str, *, sync: bool = False) -> b
         os.close(fd)
 
 
-def _unlink_owned_temporaries(directory_fd: int) -> None:
+def _unlink_owned_payloads(directory_fd: int, names: set[str] | frozenset[str]) -> None:
     """Unlink the interrupted materialize/verify temporaries a digest directory may hold (#3011).
 
     Only `_OWNED_TEMPORARY_NAMES` that are private regular files go; anything else is left so the
     caller's `rmdir` stops and the entry is quarantined (ADR-0710).
     """
     removed = False
-    for name in sorted(_OWNED_TEMPORARY_NAMES):
+    for name in sorted(names):
         try:
             # lstat, not open: a FIFO or symlink under an owned name must not block or be followed.
             status = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
         except FileNotFoundError:
             continue
-        if not stat.S_ISREG(status.st_mode) or status.st_mode & 0o077:
-            raise ValueError(f"owned temporary {name!r} is not a private regular file")
+        if (
+            not stat.S_ISREG(status.st_mode)
+            or status.st_mode & 0o077
+            or status.st_uid != os.geteuid()
+        ):
+            kind = "temporary" if name in _OWNED_TEMPORARY_NAMES else "payload"
+            raise ValueError(f"owned {kind} {name!r} is not a private regular file")
         with suppress(FileNotFoundError):
             os.unlink(name, dir_fd=directory_fd)
             removed = True
@@ -1418,6 +1423,8 @@ class RecoveryMetadataStore:
         binding: ExternalBootActivationBinding,
         plan_identity: Digest,
         authority: OpaqueProviderRef,
+        *,
+        materialization_receipt: Digest | None = None,
     ) -> AbortablePartial | Literal["absent", "not-partial"]:
         name = recovery_directory_name(_recovery_ref(binding), binding)
         abort_name = f".{name}.abort.json"
@@ -1472,15 +1479,35 @@ class RecoveryMetadataStore:
                     raise ValueError("recovery partial does not match teardown request")
             if _PREPARATION_NAME in entries:
                 receipts = self._read_preparation(directory_fd)
+                if materialization_receipt is not None:
+                    original = receipts.materialize
+                    if (
+                        original is None
+                        or original.identity != materialization_receipt
+                        or original.materialization is None
+                        or receipts.prepare is not None
+                        or (intent is None and abort_receipt is None)
+                        or (
+                            intent is not None
+                            and intent.materialization_identity != original.materialization.identity
+                        )
+                    ):
+                        raise ValueError("recovery partial differs from committed materialization")
                 for receipt in (receipts.materialize, receipts.prepare):
                     if receipt is not None and (
                         receipt.binding != binding
                         or receipt.plan_identity != plan_identity
-                        or receipt.authority != authority
+                        or (materialization_receipt is None and receipt.authority != authority)
                     ):
                         raise ValueError("recovery partial does not match teardown request")
                 receipt = receipts.prepare or receipts.materialize
                 materialization = None if receipt is None else receipt.materialization
+            if (
+                materialization_receipt is not None
+                and materialization is None
+                and abort_receipt is None
+            ):
+                raise ValueError("recovery partial lacks the committed materialization receipt")
             if intent is None and materialization is None and abort_receipt is None:
                 raise ValueError("recovery partial has no owned record")
             return AbortablePartial(intent=intent, materialization=materialization)
@@ -1492,8 +1519,12 @@ class RecoveryMetadataStore:
         binding: ExternalBootActivationBinding,
         plan_identity: Digest,
         authority: OpaqueProviderRef,
+        *,
+        materialization_receipt: Digest | None = None,
     ) -> None:
-        checked = self.inspect_abortable_partial(binding, plan_identity, authority)
+        checked = self.inspect_abortable_partial(
+            binding, plan_identity, authority, materialization_receipt=materialization_receipt
+        )
         if isinstance(checked, str):
             return
         name = recovery_directory_name(_recovery_ref(binding), binding)
@@ -1593,13 +1624,11 @@ class RecoveryMetadataStore:
                                     )
                                 os.unlink(_PROJECTION_NAME, dir_fd=digest_fd)
                                 os.fsync(digest_fd)
-                            _unlink_owned_temporaries(digest_fd)
+                            _unlink_owned_payloads(
+                                digest_fd, _OWNED_TEMPORARY_NAMES | {item[5] for item in parts}
+                            )
                         finally:
                             os.close(digest_fd)
-                    for item in parts:
-                        with suppress(FileNotFoundError):
-                            os.unlink(item[5], dir_fd=activation_fd)
-                            os.fsync(activation_fd)
                     with suppress(FileNotFoundError):
                         os.rmdir(parts[0][4], dir_fd=activation_fd)
                         os.fsync(activation_fd)

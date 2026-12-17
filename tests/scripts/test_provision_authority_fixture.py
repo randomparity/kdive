@@ -23,8 +23,23 @@ def _script() -> ModuleType:
     spec = importlib.util.spec_from_file_location("provision_authority_fixture", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # The script points the libvirt settings at the authority daemon at import; keep that out
+    # of every later test in this process.
+    environment = os.environ.copy()
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        os.environ.clear()
+        os.environ.update(environment)
     return module
+
+
+def test_loading_the_script_leaves_the_process_environment_unchanged() -> None:
+    before = dict(os.environ)
+
+    _script()
+
+    assert dict(os.environ) == before
 
 
 def test_authority_fixture_uses_the_provisioned_private_session_daemon() -> None:

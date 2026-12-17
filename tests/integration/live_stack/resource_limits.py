@@ -1,6 +1,6 @@
 """Resource-boundary carriers: minimum sizing, insufficient disk and slow boot (#3118, ADR-0715).
 
-Each ``failure-resource/<provider>/x86_64/{minimum-cpu-ram,insufficient-disk,slow-boot}`` cell
+Each ``failure-resource/<provider>/<arch>/{minimum-cpu-ram,insufficient-disk,slow-boot}`` cell
 proves its operation-specific outcome plus ``no-duplicates``, ``protected-state`` and ``cleanup``
 on a real stack (``docs/workflow/specs/2026-10-08-resource-boundary-proofs-design.md``).
 
@@ -33,7 +33,7 @@ import shlex
 import subprocess  # noqa: S404 - fixed argv, no shell  # nosec B404
 import time
 import xml.etree.ElementTree as ET  # noqa: S405 - the worker's own domain XML  # nosec B405
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from functools import partial
 from pathlib import Path
@@ -76,7 +76,6 @@ from tests.integration.live_stack.deep_lifecycle import (
 from tests.integration.live_stack.evidence import os_identity
 from tests.integration.live_stack.image_smoke import Endpoint, GuestIdentity, ssh, staged_image
 from tests.integration.live_stack.remote_lifecycle import (
-    REMOTE_REPRESENTATIVES,
     RemoteHost,
     guest_boot_kernel,
     observe_host,
@@ -84,6 +83,7 @@ from tests.integration.live_stack.remote_lifecycle import (
     remote_host,
     remote_kdive_domains,
     remote_profile,
+    remote_representative,
     remote_volume_absent,
     remote_xml,
     staged_base_volume,
@@ -91,11 +91,11 @@ from tests.integration.live_stack.remote_lifecycle import (
     volume_sha256,
 )
 from tests.integration.live_stack.scenario import (
-    ACCELERATORS,
     DEFAULT_SIZING,
     CellRun,
     ScenarioStop,
     Sizing,
+    accelerator,
     acquire_image,
     authorize_ssh,
     catalog_profile,
@@ -116,10 +116,11 @@ from tests.integration.live_stack.spine import (
     worker_libvirt_uri,
 )
 
-OWNER = 3118
+RESOURCE_FAILURES = ("minimum-cpu-ram", "insufficient-disk", "slow-boot")
 PROJECT = "resource-limits"
-# The enterprise-family representative, the same image the deep-lifecycle cells boot.
-IMAGE = "rocky-kdive-ready-10"
+# The enterprise-family representative of each native architecture, the image the deep-lifecycle
+# cells boot.
+IMAGES = {"x86_64": "rocky-kdive-ready-10", "ppc64le": "rocky-kdive-ready-10-ppc64le"}
 REMOTE_FAMILY = "enterprise"
 SMALL = Sizing(vcpu=1, memory_mb=1024, disk_gb=10, shape="small")
 # The bounded filesystem: far below any real rootfs plus the 1 GiB staging floor.
@@ -136,18 +137,30 @@ _SAMPLE_S = 15.0
 _TERMINAL_JOB = frozenset({"succeeded", "failed", "canceled"})
 
 
-def cells(provider: str | None = None, *, owner: int = OWNER) -> list[Cell]:
-    """The six x86_64 ``failure-resource`` cells ``owner`` holds, optionally for one provider."""
+def cells(provider: str, failures: Sequence[str], arch: str | None) -> list[Cell]:
+    """The ``failure-resource`` cells of ``provider`` proving ``failures`` on guest ``arch``.
+
+    ``None`` selects every native architecture: a remote node's host is the provider host, which
+    collection cannot see.
+    """
     return [
         cell
         for cell in build_contract().cells
-        if cell.owner == owner and (provider is None or cell.provider == provider)
+        if cell.operation == "failure-resource"
+        and cell.provider == provider
+        and failure(cell) in failures
+        and (arch is None or cell.guest_arch == arch)
     ]
 
 
 def failure(cell: Cell) -> str:
     """The resource condition a cell proves: its scenario's last segment."""
     return cell.scenario_id.rsplit("/", 1)[1]
+
+
+def arch_failure(cell: Cell) -> str:
+    """``<arch>/<failure>``: a parameter ID unique across the architectures of one node."""
+    return f"{cell.guest_arch}/{failure(cell)}"
 
 
 # --- per-attempt evidence (spec: "Per-attempt evidence") -----------------------------------
@@ -751,8 +764,8 @@ class Held:
         assert self.system_id is not None
         await await_system_state(self.op, "provision", self.system_id, "ready")
         xml = await asyncio.to_thread(self.provider.xml, self.system_id)
-        accelerator = ET.fromstring(xml).get("type", "")  # noqa: S314  # nosec B314
-        self.run.observed["accelerator"] = ACCELERATORS.get(accelerator, "none")
+        domain_type = ET.fromstring(xml).get("type", "")  # noqa: S314  # nosec B314
+        self.run.observed["accelerator"] = accelerator(domain_type, self.run.cell.guest_arch)
         self.overlays = domain_disks(xml)
         self.disks = list(self.overlays)
         assert self.sampler is not None
@@ -861,13 +874,13 @@ async def on_allocation(
 Kernel = tuple[Path, dict[str, Any]]
 
 
-def fixture() -> Kernel:
-    """The verified longterm fixture kernel; absent or changed is a blocked cell."""
+def fixture(arch: str) -> Kernel:
+    """The verified longterm fixture kernel of ``arch``; absent or changed is a blocked cell."""
     root = os.environ.get(FIXTURE_ROOT_ENV)
     if not root:
         raise ScenarioStop(Outcome.BLOCKED, f"{FIXTURE_ROOT_ENV} unset; build the longterm fixture")
     try:
-        return load_fixture(Path(root), "longterm", "x86_64")
+        return load_fixture(Path(root), "longterm", arch)
     except ValueError as exc:
         raise ScenarioStop(Outcome.BLOCKED, f"longterm fixture: {exc}") from None
 
@@ -880,8 +893,9 @@ async def registered(
     Every cell binds the guest and kernel it was set up with, including a cell whose provision
     is refused before that kernel could boot.
     """
-    entry = load_rootfs_catalog()[IMAGE]
-    acquired = await acquire_image(op, IMAGE, entry.arch)
+    image = IMAGES[str(run.cell.guest_arch)]
+    entry = load_rootfs_catalog()[image]
+    acquired = await acquire_image(op, image, entry.arch)
     run.observed |= {
         "image_sha256": str(acquired["digest"]).removeprefix("sha256:"),
         "guest_os": f"{entry.distro}:{entry.version}",
@@ -927,7 +941,9 @@ class Guest:
 async def local_guest(op: LiveStackClient, run: CellRun, kernel: Kernel) -> Guest:
     entry = await registered(op, run, kernel)
     return Guest(
-        lambda sizing: catalog_profile(entry, IMAGE, f"{PROJECT}-unread", sizing),
+        lambda sizing: catalog_profile(
+            entry, IMAGES[str(run.cell.guest_arch)], f"{PROJECT}-unread", sizing
+        ),
         entry,
         domain_kernel,
         local_window_s(),
@@ -936,8 +952,8 @@ async def local_guest(op: LiveStackClient, run: CellRun, kernel: Kernel) -> Gues
 
 
 def remote_guest(run: CellRun, host: RemoteHost, kernel: Kernel) -> Guest:
-    """The enterprise remote representative on its staged base volume."""
-    image = REMOTE_REPRESENTATIVES[REMOTE_FAMILY]
+    """The enterprise remote representative of the cell's arch on its staged base volume."""
+    image = remote_representative(REMOTE_FAMILY, str(run.cell.guest_arch))
     volume = staged_base_volume(image)
     run.observed |= {
         "image_sha256": volume_sha256(host.dest, host.pool, volume),
@@ -975,7 +991,7 @@ async def boot_cell(
     body: Callable[[Held, Guest, Kernel], Awaitable[None]],
 ) -> None:
     """Set up the provider and guest for a boot cell and hold one Allocation for ``body``."""
-    kernel = fixture()
+    kernel = fixture(str(run.cell.guest_arch))
     if not remote:
 
         async def local(held: Held) -> None:
@@ -1026,12 +1042,13 @@ async def local_insufficient_disk(
     run: CellRun, base_url: str, issuer: OidcIssuer, db_url: str, *, tmp: Path
 ) -> None:
     """A provision whose upload cannot be staged fails ``infrastructure_failure``, leaks nothing."""
-    tree, manifest = fixture()
-    image = staged_image(IMAGE)
+    tree, manifest = fixture(str(run.cell.guest_arch))
+    name = IMAGES[str(run.cell.guest_arch)]
+    image = staged_image(name)
     if image is None:
         raise ScenarioStop(
             Outcome.BLOCKED,
-            f"no staged {IMAGE} in KDIVE_SYSTEMS_TOML; build it and export the inventory path",
+            f"no staged {name} in KDIVE_SYSTEMS_TOML; build it and export the inventory path",
         )
 
     async def body(held: Held) -> None:
@@ -1058,8 +1075,8 @@ async def local_insufficient_disk(
             terminal = await attempts(db_url, job, since)
             # No domain ever existed; the accelerator is the one admission resolved for it.
             got = await scalar(held.op, "systems.get", system_id=held.system_id)
-            accel = got.data.get("accel")
-            run.observed["accelerator"] = accel if accel in {"kvm", "tcg"} else "none"
+            accel = str(got.data.get("accel"))
+            run.observed["accelerator"] = accelerator(accel, run.cell.guest_arch)
             journal = await asyncio.to_thread(worker_journal, since)
             assert (env.status, env.error_category) == ("failed", "infrastructure_failure"), (
                 f"provision {env.status} {env.error_category}"
@@ -1158,22 +1175,23 @@ def bounded_pool(dest: str, target: Path, image: str) -> None:
         raise ScenarioStop(Outcome.BLOCKED, "the pool's loop device is not the owned image")
 
 
-def provider_accelerator(dest: str) -> str:
-    """``kvm`` when the provider host's libvirt offers KVM guests, else ``tcg``."""
+def provider_accelerator(dest: str, arch: str) -> str:
+    """The KVM accelerator of ``arch`` when the provider's libvirt offers it, else ``tcg``."""
     result = subprocess.run(  # noqa: S603,S607 - fixed argv, validated destination  # nosec B603 B607
         [
             "ssh",
             "-o",
             "BatchMode=yes",
             dest,
-            "virsh -q -c qemu:///system domcapabilities --virttype kvm --arch x86_64",
+            f"virsh -q -c qemu:///system domcapabilities --virttype kvm --arch {shlex.quote(arch)}",
         ],
         capture_output=True,
         text=True,
         timeout=60.0,
         check=False,
     )
-    return "kvm" if result.returncode == 0 and "<domainCapabilities>" in result.stdout else "tcg"
+    offered = result.returncode == 0 and "<domainCapabilities>" in result.stdout
+    return accelerator("kvm", arch) if offered else "tcg"
 
 
 def pool_free(dest: str, target: Path) -> dict[str, int]:
@@ -1238,7 +1256,9 @@ async def remote_insufficient_disk(
             assert not added - held.domains_before, "a domain was defined"
             # Remote admission resolves no accelerator and no domain ever existed, so record
             # the one the provider host would have run it under.
-            run.observed["accelerator"] = await asyncio.to_thread(provider_accelerator, host.dest)
+            run.observed["accelerator"] = await asyncio.to_thread(
+                provider_accelerator, host.dest, str(run.cell.guest_arch)
+            )
             run.prove(
                 "insufficient-disk",
                 {
@@ -1406,11 +1426,15 @@ def bindings(
     matrix: str,
     staged: Callable[[str], Path | None] = staged_image,
     fixture_at: Fixture = load_fixture,
-    owner: int = OWNER,
+    failures: Sequence[str] = RESOURCE_FAILURES,
 ) -> InputBindings:
-    """The expected ``Context`` of every local ``owner`` cell; null where unstaged or unbuilt."""
-    entry = load_rootfs_catalog()[IMAGE]
-    image = staged(IMAGE)
+    """The expected ``Context`` of every local ``failures`` cell of ``host_arch``.
+
+    Null where unstaged or unbuilt.
+    """
+    name = IMAGES[host_arch]
+    entry = load_rootfs_catalog()[name]
+    image = staged(name)
     kernel = bound_kernel(root, "longterm", host_arch, fixture_at)
     contexts = {
         cell.id: Context.model_validate(
@@ -1424,7 +1448,7 @@ def bindings(
                 **kernel,
             }
         )
-        for cell in cells("local-libvirt", owner=owner)
+        for cell in cells("local-libvirt", failures, host_arch)
     }
     return InputBindings(version=1, candidate_sha=candidate, matrix_sha256=matrix, cells=contexts)
 
@@ -1438,10 +1462,10 @@ def remote_bindings(
     digest: Callable[[str, str, str], str] = volume_sha256,
     staged: Callable[[str], str | None] = staged_volume,
     fixture_at: Fixture = load_fixture,
-    owner: int = OWNER,
+    failures: Sequence[str] = RESOURCE_FAILURES,
 ) -> InputBindings:
-    """The expected ``Context`` of every bound remote ``owner`` cell, on ``host``."""
-    image = REMOTE_REPRESENTATIVES[REMOTE_FAMILY]
+    """The expected ``Context`` of every bound remote ``failures`` cell of ``host``'s arch."""
+    image = remote_representative(REMOTE_FAMILY, host.host_arch)
     volume = staged(image.name)
     kernel = bound_kernel(root, "longterm", host.host_arch, fixture_at)
     contexts = {
@@ -1456,7 +1480,7 @@ def remote_bindings(
                 **kernel,
             }
         )
-        for cell in cells("remote-libvirt", owner=owner)
+        for cell in cells("remote-libvirt", failures, host.host_arch)
         if cell.node_id is not None
     }
     return InputBindings(version=1, candidate_sha=candidate, matrix_sha256=matrix, cells=contexts)
@@ -1469,27 +1493,42 @@ def main(argv: list[str] | None = None) -> int:
     write.add_argument("--candidate", required=True)
     write.add_argument("--out", type=Path, required=True)
     write.add_argument("--remote", action="store_true", help="bind the remote-libvirt cells")
-    write.add_argument("--owner", type=int, default=OWNER, help="the issue owning the cells")
+    write.add_argument(
+        "--failures",
+        choices=("resource", "orchestration"),
+        default="resource",
+        help="the resource-boundary (#3118) or orchestration-fault (#3117) cells",
+    )
     args = parser.parse_args(argv)
+    failures = RESOURCE_FAILURES
+    if args.failures == "orchestration":
+        # Imported here: orchestration_faults imports this module.
+        from tests.integration.live_stack.orchestration_faults import FAILURES
+
+        failures = FAILURES
     root = Path(os.environ[FIXTURE_ROOT_ENV]) if os.environ.get(FIXTURE_ROOT_ENV) else None
     matrix = build_contract().matrix_sha256
     if args.remote:
         try:
             host = remote_host()
+            inputs = remote_bindings(
+                args.candidate, root=root, matrix=matrix, host=host, failures=failures
+            )
         except ScenarioStop as stop:
             print(f"cannot bind the remote cells: {stop}")
             return 2
-        inputs = remote_bindings(
-            args.candidate, root=root, matrix=matrix, host=host, owner=args.owner
-        )
     else:
+        host_arch = platform.machine()
+        if host_arch not in IMAGES:
+            print(f"cannot bind the local cells: no {host_arch} resource-limit image")
+            return 2
         inputs = bindings(
             args.candidate,
             root=root,
             host_os=os_identity(Path("/etc/os-release").read_text(encoding="utf-8")),
-            host_arch=platform.machine(),
+            host_arch=host_arch,
             matrix=matrix,
-            owner=args.owner,
+            failures=failures,
         )
     args.out.write_text(inputs.model_dump_json(indent=1) + "\n", encoding="utf-8")
     print(f"wrote {len(inputs.cells)} binding(s)")

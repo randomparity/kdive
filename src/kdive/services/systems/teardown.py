@@ -37,12 +37,23 @@ _SYSTEM_TEARDOWN_AUTHORITY_SQL: LiteralString = (
     "FROM resolve_external_boot_system_teardown_dispatch_binding(%s)"
 )
 
+_EXHAUSTED_TEARDOWN_SQL: LiteralString = (
+    "SELECT activation_id, run_id, plan_identity, provider_kind, authority_instance "
+    "FROM resolve_exhausted_external_boot_system_teardown_dispatch_binding(%s)"
+)
+
+_PENDING_ACTIVATE_SQL: LiteralString = (
+    "SELECT activation_id, run_id, plan_identity, provider_kind, authority_instance "
+    "FROM resolve_pending_activate_teardown_dispatch_binding(%s)"
+)
+
 _WRITTEN_SINCE_SQL: LiteralString = "SELECT updated_at >= %s FROM jobs WHERE id = %s"
 
 
 # The adapter records its existing response inside the transaction. A true flag skips
-# a key already naming this job when replacing a settled job's payload.
-type TeardownRecorder = Callable[[AsyncConnection, Job, bool], Awaitable[None]]
+# a key already naming this job when replacing a settled job's payload. The final flag
+# identifies an actual ADR-0875 readmission under its locked dispatch binding.
+type TeardownRecorder = Callable[[AsyncConnection, Job, bool, bool], Awaitable[None]]
 
 
 class TeardownRoutingDenied(Exception):
@@ -61,6 +72,7 @@ async def route_external_boot_teardown(
     *,
     on_recycle: Callable[[Job], Awaitable[None]] | None = None,
     recorder: TeardownRecorder | None = None,
+    allow_admin_recovery: bool = False,
 ) -> Job | None:
     """Route a System with any external-boot activation to its authority teardown, else ``None``.
 
@@ -86,6 +98,7 @@ async def route_external_boot_teardown(
         resolver,
         on_recycle=on_recycle,
         recorder=recorder,
+        allow_admin_recovery=allow_admin_recovery,
     )
 
 
@@ -136,7 +149,7 @@ async def _route_settled_teardown(
     if changed and on_recycle is not None:
         await on_recycle(job)
     if recorder is not None:
-        await recorder(conn, job, True)
+        await recorder(conn, job, True, False)
     return job
 
 
@@ -175,6 +188,7 @@ async def _enqueue_authority_teardown(
     *,
     on_recycle: Callable[[Job], Awaitable[None]] | None,
     recorder: TeardownRecorder | None,
+    allow_admin_recovery: bool,
 ) -> Job:
     """Route every durable external-boot history through its exact authority marker."""
     if resolver is None:
@@ -188,6 +202,16 @@ async def _enqueue_authority_teardown(
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(_SYSTEM_TEARDOWN_AUTHORITY_SQL, (system.id,))
         bindings = await cur.fetchall()
+        exhausted_readmission = False
+        pending_activate = False
+        if not bindings and allow_admin_recovery:
+            await cur.execute(_EXHAUSTED_TEARDOWN_SQL, (system.id,))
+            bindings = await cur.fetchall()
+            exhausted_readmission = bool(bindings)
+            if not bindings:
+                await cur.execute(_PENDING_ACTIVATE_SQL, (system.id,))
+                bindings = await cur.fetchall()
+                pending_activate = bool(bindings)
     if len(bindings) != 1 or UUID(str(bindings[0]["activation_id"])) != activation.id:
         raise TeardownRoutingDenied(
             CategorizedError(
@@ -200,6 +224,14 @@ async def _enqueue_authority_teardown(
     # The worker refuses an ordinary teardown for external-boot history before any provider call,
     # so a settled ordinary job is replaced by the authority teardown (ADR-0620 amendment, #2966).
     replaces_ordinary = _is_settled_ordinary_teardown(prior)
+    if pending_activate and prior is not None and prior.state is not JobState.QUEUED:
+        raise TeardownRoutingDenied(
+            CategorizedError(
+                "pending activation recovery requires a new or identical queued teardown",
+                category=ErrorCategory.CONFLICT,
+                details={"reason": "external_boot_teardown_authority_unresolved"},
+            )
+        )
     if prior is not None and not replaces_ordinary:
         marker = prior.payload.get(_AUTHORITY_MARKER)
         if not isinstance(marker, dict) or marker.get("activation_id") != str(activation.id):
@@ -213,7 +245,11 @@ async def _enqueue_authority_teardown(
         final_attempt_running = (
             prior.state is JobState.RUNNING and prior.attempt >= prior.max_attempts
         )
-        if prior.state is not JobState.FAILED and not final_attempt_running:
+        if (
+            not pending_activate
+            and prior.state is not JobState.FAILED
+            and not final_attempt_running
+        ):
             return prior
     operation_identity = (
         "sha256:"
@@ -234,7 +270,7 @@ async def _enqueue_authority_teardown(
             resolver=resolver,
         )
     except CategorizedError as exc:
-        if prior is not None and prior.state is JobState.RUNNING:
+        if not exhausted_readmission and prior is not None and prior.state is JobState.RUNNING:
             return prior
         raise TeardownRoutingDenied(
             CategorizedError(
@@ -243,12 +279,30 @@ async def _enqueue_authority_teardown(
                 details={"reason": "external_boot_teardown_authority_unresolved"},
             )
         ) from exc
+    if pending_activate and prior is not None:
+        if prior.kind != kind or dump_payload(kind, payload) != prior.payload:
+            raise TeardownRoutingDenied(
+                CategorizedError(
+                    "queued teardown payload differs from the pending activation route",
+                    category=ErrorCategory.CONFLICT,
+                    details={"reason": "external_boot_teardown_authority_unresolved"},
+                )
+            )
+        return prior
     if (
         prior is not None
         and not replaces_ordinary
         and dump_payload(kind, payload).get(_AUTHORITY_MARKER)
         != prior.payload.get(_AUTHORITY_MARKER)
     ):
+        if exhausted_readmission:
+            raise TeardownRoutingDenied(
+                CategorizedError(
+                    "the rebuilt teardown authority marker differs from the exhausted job",
+                    category=ErrorCategory.CONFIGURATION_ERROR,
+                    details={"reason": "external_boot_teardown_authority_unresolved"},
+                )
+            )
         return prior
     # A failed authority teardown, or one whose final attempt's lease lapsed, with the identical
     # marker is re-run (ADR-0620 amendments). The lapse is judged only by enqueue's UPDATE on the
@@ -275,5 +329,5 @@ async def _enqueue_authority_teardown(
         await on_recycle(job)
     # Only ordinary-row replacement may already have recorded this same job handle.
     if recorder is not None:
-        await recorder(conn, job, replaces_ordinary)
+        await recorder(conn, job, replaces_ordinary, exhausted_readmission and changed)
     return job

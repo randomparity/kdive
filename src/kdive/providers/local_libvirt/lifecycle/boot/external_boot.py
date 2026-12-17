@@ -397,6 +397,8 @@ class LocalPartialRecoveryOperation(Protocol):
         binding: ExternalBootActivationBinding,
         plan_identity: Digest,
         authority: OpaqueProviderRef,
+        *,
+        materialization_receipt: Digest | None = None,
     ) -> PartialAbortResult: ...
     def recovery_is_absent(self, binding: ExternalBootActivationBinding) -> bool: ...
 
@@ -1399,10 +1401,17 @@ class _RealLocalExternalBootOperation:
         binding: ExternalBootActivationBinding,
         plan_identity: Digest,
         authority: OpaqueProviderRef,
+        *,
+        materialization_receipt: Digest | None = None,
     ) -> PartialAbortResult:
         # The System is being torn down, so its prior running power is not restored (#2898).
         result = self._abort_preparation(
-            binding, plan_identity, authority, expected_identities=None, restore_power=False
+            binding,
+            plan_identity,
+            authority,
+            expected_identities=None,
+            restore_power=False,
+            materialization_receipt=materialization_receipt,
         )
         if result in {"removed", "absent"}:
             with RecoveryMetadataStore(self._recovery_root) as store:
@@ -1417,9 +1426,12 @@ class _RealLocalExternalBootOperation:
         *,
         expected_identities: tuple[str, str] | None,
         restore_power: bool,
+        materialization_receipt: Digest | None = None,
     ) -> PartialAbortResult:
         with RecoveryMetadataStore(self._recovery_root) as store:
-            partial = store.inspect_abortable_partial(binding, plan_identity, authority)
+            partial = store.inspect_abortable_partial(
+                binding, plan_identity, authority, materialization_receipt=materialization_receipt
+            )
             if isinstance(partial, str):
                 return cast(PartialAbortResult, partial)
             intent = partial.intent
@@ -1443,7 +1455,9 @@ class _RealLocalExternalBootOperation:
                         raise ValueError("source readiness failed while aborting preparation")
             if partial.materialization is not None:
                 store.remove_abortable_activation(binding, plan_identity, partial.materialization)
-            store.remove_abortable_partial(binding, plan_identity, authority)
+            store.remove_abortable_partial(
+                binding, plan_identity, authority, materialization_receipt=materialization_receipt
+            )
             return "removed"
 
     def recovery_is_absent(self, binding: ExternalBootActivationBinding) -> bool:
@@ -2341,10 +2355,15 @@ class LocalLibvirtExternalBoot:
         self,
         intent: LocalSystemTeardownIntentV1,
         authority: OpaqueProviderRef,
+        *,
+        materialization_receipt: Digest | None = None,
     ) -> PartialAbortResult:
         with self._io.open(authority, _expected_binding(intent.binding)) as operation:
             return cast(LocalPartialRecoveryOperation, operation).abort_system_teardown_preparation(
-                intent.binding, intent.plan_identity, authority
+                intent.binding,
+                intent.plan_identity,
+                authority,
+                materialization_receipt=materialization_receipt,
             )
 
     def recovery_is_absent(

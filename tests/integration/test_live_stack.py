@@ -27,13 +27,16 @@ The shared phase-naming contract has its own non-gated unit tests in
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import os
 import platform
+import re
 import subprocess
 import time
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import cast
 from uuid import uuid4
 
@@ -49,12 +52,14 @@ from kdive.mcp.dev_harness import (
 from kdive.mcp.responses import ToolResponse
 from kdive.profiles.provisioning import ProvisioningProfile, reconcile_profile_sizing
 from kdive.providers.local_libvirt.profile_policy import LocalLibvirtProfilePolicy
+from tests.integration.live_stack.baseline_observation import BaselineObserver
 from tests.integration.live_stack.conftest import (
     expected_accel,
     require_guest_arch,
     require_issuer,
     require_stack,
 )
+from tests.integration.live_stack.live_script_scenario import exercise_named_driver
 from tests.integration.live_stack.spine import (
     LOCAL_ALLOCATION_DISK_GB,
     SpinePhaseError,
@@ -79,6 +84,7 @@ from tests.integration.live_stack.spine import (
     worker_libvirt_uri,
 )
 from tests.live_vm import require_native_guest_arch
+from tests.live_vm.installed_local_authority_support import release_external_boot
 from tests.mcp.json_data import data_mapping, data_str
 
 _GUEST_IMAGE_ENV = "KDIVE_GUEST_IMAGE"
@@ -671,23 +677,61 @@ def test_install_cmdline_sweep_two_boots_one_build_over_the_wire() -> None:
     asyncio.run(_run())
 
 
+@pytest.mark.parametrize(
+    "defect",
+    [
+        "none",
+        "ordinary",
+        "bytes",
+        "kernel",
+        "job",
+        "observer",
+        "target-bytes",
+        "target-release",
+        "drgn",
+    ],
+)
+def test_named_driver_observes_before_install_and_after_restore(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, defect: str
+) -> None:
+    exercise_named_driver(request.module, monkeypatch, tmp_path, defect)
+
+
 @pytest.mark.live_stack
-def test_spine_live_script_over_the_wire() -> None:
+@pytest.mark.parametrize(
+    "with_observer",
+    [BaselineObserver.requested()],
+    ids=lambda enabled: "restoration" if enabled else "http",
+)
+def test_spine_live_script_over_the_wire(with_observer: bool) -> None:
     """Boot a guest, attach drgn-live, and run a real caller drgn script via introspect.script.
 
     The online half of the introspect surface (#762, ADR-0240): allocate → … → boot →
     debug.start_session("drgn-live") → introspect.script(real `drgn -k` script). Asserts the script
     ran in the live guest kernel (a proof marker + a non-empty live task walk) and that an
-    over-cap script is rejected before any guest send. Self-cleans (end_session + release).
+    over-cap script is rejected before any guest send. With the observer, release the external
+    boot and compare the restored kernel and debug file with the original guest before teardown.
     """
     issuer, base_url, db_url = _spine_preflight()
     arch = require_native_guest_arch()
     operator_token = _token(issuer, role="operator")
     admin_token = _token(issuer, role="admin")
 
+    observer = BaselineObserver.configured() if with_observer else None
+    upload_release = ""
+    if observer is not None:
+        tree = Path(os.environ[_KERNEL_TREE_ENV])
+        upload_release = (tree / "include/config/kernel.release").read_text().strip()
+
+    async def teardown(op: LiveStackClient, system_id: str) -> None:
+        async with LiveStackClient.over_http(base_url, admin_token) as admin:
+            ok(await scalar(admin, "systems.teardown", system_id=system_id), "teardown")
+        await await_system_state(op, "teardown", system_id, "torn_down")
+
     async def _run() -> None:
         op = LiveStackClient.over_http(base_url, operator_token)
-        allocation_id = session_id = ""
+        allocation_id = session_id = system_id = ""
+        teardown_started = False
         released = False
         async with op:
             await seed_metering(db_url, _PROJECT)
@@ -743,20 +787,57 @@ def test_spine_live_script_over_the_wire() -> None:
                     )
                     run_id = env.object_id
                 async with phase("upload-build"):
-                    await build_and_upload_kernel(
-                        op,
-                        run_id=run_id,
-                        arch=arch,
-                        root_fs="ext4",
-                        require_network=True,
-                        require_live_debug=True,
-                        require_kdump=True,
-                        with_vmlinux=True,
-                    )
+                    with TemporaryDirectory() as directory:
+                        evidence = Path(directory) / "upload"
+                        await build_and_upload_kernel(
+                            op,
+                            run_id=run_id,
+                            arch=arch,
+                            root_fs="ext4",
+                            require_network=True,
+                            require_live_debug=True,
+                            require_kdump=True,
+                            with_vmlinux=True,
+                            evidence_dir=evidence,
+                        )
+                        (declaration,) = (
+                            item
+                            for item in json.loads((evidence / "upload.json").read_text())[
+                                "artifacts"
+                            ]
+                            if item["name"] == "vmlinux"
+                        )
+                        uploaded_file = {
+                            "size": declaration["size_bytes"],
+                            "sha256": base64.b64decode(declaration["sha256"], validate=True).hex(),
+                        }
+                if observer is not None:
+                    async with phase("observe-baseline"):
+                        baseline = await observer.read(
+                            op, system_id, arch=arch, upload_release=upload_release
+                        )
                 for step in ("install", "boot"):
                     async with phase(step):
                         env = ok(await scalar(op, f"runs.{step}", run_id=run_id), step)
                         await drain_job(op, step, env.object_id)
+                if observer is not None:
+                    async with phase("observe-installed-target"):
+                        target = await observer.read(
+                            op, system_id, arch=arch, upload_release=upload_release
+                        )
+                        assert target["release"] == upload_release, (
+                            "guest did not boot the uploaded release"
+                        )
+                        assert target["debug_file"] == uploaded_file, (
+                            "guest debug file differs from upload"
+                        )
+                        assert (baseline["release"], baseline["kernel_notes_sha256"]) != (
+                            target["release"],
+                            target["kernel_notes_sha256"],
+                        ), "fixture baseline and uploaded kernel are indistinguishable"
+                        assert baseline["debug_file"] != uploaded_file, (
+                            "fixture already contains the uploaded debug file"
+                        )
                 async with phase("attach-drgn-live"):
                     env = ok(
                         await scalar(
@@ -783,10 +864,20 @@ def test_spine_live_script_over_the_wire() -> None:
                         f"introspect.script lacked DWARF: {env.data!r}"
                     )
                     output = data_str(env, "output")
-                    assert "DRGN_LIVE_PROOF" in output, f"proof marker missing: {output!r}"
-                    assert "ntasks=" in output and "ntasks=0" not in output, (
-                        f"no live task walk: {output!r}"
+                    proof_lines = [
+                        line for line in output.splitlines() if line.startswith("DRGN_LIVE_PROOF")
+                    ]
+                    assert len(proof_lines) == 1, f"expected one drgn proof line: {output!r}"
+                    marker = re.fullmatch(
+                        r"DRGN_LIVE_PROOF release=(?P<release>\S+) "
+                        r"init_comm=(\S[^\r\n]*) ntasks=([1-9][0-9]*)",
+                        proof_lines[0],
                     )
+                    assert marker, f"unexpected drgn task walk: {output!r}"
+                    if observer is not None:
+                        assert marker["release"] == upload_release, (
+                            f"unexpected drgn task walk for {upload_release}: {output!r}"
+                        )
                     assert env.data["truncated"] is False, "unexpected truncation under cap"
                 async with phase("oversize-script-rejected"):
                     denied = await scalar(
@@ -804,16 +895,20 @@ def test_spine_live_script_over_the_wire() -> None:
                         )
                 async with phase("end-session"):
                     ok(await scalar(op, "debug.end_session", session_id=session_id), "end-session")
-                async with phase("teardown"):
-                    # Teardown first, then release: an external-boot authority fences
-                    # allocations.release while its activation is active, and systems.teardown
-                    # (project ADMIN) is the admitted exit (#3135).
-                    async with LiveStackClient.over_http(base_url, admin_token) as admin:
-                        ok(
-                            await scalar(admin, "systems.teardown", system_id=system_id),
-                            "teardown",
+                if observer is not None:
+                    async with phase("restore-baseline"):
+                        restore = await release_external_boot(op, run_id)
+                        await drain_job(op, "restore-baseline", restore.object_id)
+                    async with phase("verify-restored-baseline"):
+                        restored = await observer.read(
+                            op, system_id, arch=arch, upload_release=upload_release
                         )
-                    await await_system_state(op, "teardown", system_id, "torn_down")
+                        assert restored == baseline, (
+                            f"restored guest differs: {baseline=} {restored=}"
+                        )
+                async with phase("teardown"):
+                    teardown_started = True
+                    await teardown(op, system_id)
                 async with phase("release"):
                     ok(
                         await scalar(op, "allocations.release", allocation_id=allocation_id),
@@ -822,8 +917,15 @@ def test_spine_live_script_over_the_wire() -> None:
                     released = True
             finally:
                 # Failure-path net (#2520) — the "release" phase is the success-path assertion.
-                if allocation_id and not released:
-                    await scalar(op, "allocations.release", allocation_id=allocation_id)
+                try:
+                    if system_id and not teardown_started:
+                        await teardown(op, system_id)
+                finally:
+                    if allocation_id and not released:
+                        ok(
+                            await scalar(op, "allocations.release", allocation_id=allocation_id),
+                            "release",
+                        )
 
     asyncio.run(_run())
 

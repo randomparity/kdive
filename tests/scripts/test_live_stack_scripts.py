@@ -107,6 +107,19 @@ def _copied_lifecycle(tmp_path: Path, installed_python: Path) -> Path:
     return lifecycle
 
 
+def _lifecycle_env(tmp_path: Path, **overrides: str) -> dict[str, str]:
+    """The environment for a copied wrapper, independent of the host's published files.
+
+    A provisioned host publishes /etc/kdive contracts that the wrapper reads by default, and an
+    ambient libvirt endpoint that disagrees with them adds a warning to stderr.
+    """
+    return _libvirt_env(
+        LIBVIRT_ENV=str(tmp_path / "absent-libvirt.env"),
+        AUTHORITY_ROUTE_ENV=str(tmp_path / "absent-authority-route.env"),
+        **overrides,
+    )
+
+
 @pytest.mark.parametrize("operation", ("start 1", "status", "stop", "recover"))
 def test_lifecycle_protocol_mismatch_fails_before_mutation(tmp_path: Path, operation: str) -> None:
     installed_python = _installed_protocol_python(tmp_path, "0:incompatible")
@@ -124,11 +137,7 @@ def test_lifecycle_protocol_mismatch_fails_before_mutation(tmp_path: Path, opera
             str(lifecycle),
         ],
         cwd=tmp_path,
-        env={
-            **os.environ,
-            "KDIVE_PYTHON": sys.executable,
-            "PYTHONPATH": str(tmp_path),
-        },
+        env=_lifecycle_env(tmp_path, KDIVE_PYTHON=sys.executable, PYTHONPATH=str(tmp_path)),
         capture_output=True,
         text=True,
         check=False,
@@ -154,7 +163,7 @@ def test_lifecycle_compatibility_command_succeeds_without_a_lifecycle_request(
     result = subprocess.run(
         ["bash", str(lifecycle), "compatibility"],
         cwd=tmp_path,
-        env={**os.environ, "KDIVE_PYTHON": sys.executable, "PYTHONPATH": str(tmp_path)},
+        env=_lifecycle_env(tmp_path, KDIVE_PYTHON=sys.executable, PYTHONPATH=str(tmp_path)),
         capture_output=True,
         text=True,
         check=False,
@@ -171,7 +180,7 @@ def test_lifecycle_compatibility_command_exits_3_on_mismatch(tmp_path: Path) -> 
     result = subprocess.run(
         ["bash", str(lifecycle), "compatibility"],
         cwd=tmp_path,
-        env={**os.environ, "KDIVE_PYTHON": sys.executable, "PYTHONPATH": str(tmp_path)},
+        env=_lifecycle_env(tmp_path, KDIVE_PYTHON=sys.executable, PYTHONPATH=str(tmp_path)),
         capture_output=True,
         text=True,
         check=False,
@@ -189,7 +198,7 @@ def test_lifecycle_compatibility_command_exits_3_when_installed_protocol_is_unav
     result = subprocess.run(
         ["bash", str(lifecycle), "compatibility"],
         cwd=tmp_path,
-        env={**os.environ, "KDIVE_PYTHON": sys.executable, "PYTHONPATH": str(tmp_path)},
+        env=_lifecycle_env(tmp_path, KDIVE_PYTHON=sys.executable, PYTHONPATH=str(tmp_path)),
         capture_output=True,
         text=True,
         check=False,
@@ -229,12 +238,12 @@ def test_lifecycle_matching_protocol_ignores_shadows_and_reaches_request(tmp_pat
     result = subprocess.run(
         ["bash", str(lifecycle), "status"],
         cwd=tmp_path,
-        env={
-            **os.environ,
-            "KDIVE_PYTHON": sys.executable,
-            "LIFECYCLE_REQUEST_PROBE": str(request_probe),
-            "PYTHONPATH": str(tmp_path / "shadow"),
-        },
+        env=_lifecycle_env(
+            tmp_path,
+            KDIVE_PYTHON=sys.executable,
+            LIFECYCLE_REQUEST_PROBE=str(request_probe),
+            PYTHONPATH=str(tmp_path / "shadow"),
+        ),
         capture_output=True,
         text=True,
         check=False,
@@ -275,19 +284,19 @@ def _lifecycle_status(
         capture_output=True,
         text=True,
         check=False,
-        env={
-            **os.environ,
-            "PYTHONPATH": str(tmp_path),
-            "KDIVE_RESPONSE": response,
-            "KDIVE_ENV_PROBE": str(probe),
-            "KDIVE_LIFECYCLE_EXPECTED_SLOTS": expected_slots,
-            "KDIVE_DATABASE_URL": "generic-canary",
-            "KDIVE_MIGRATION_DATABASE_URL": "migration-canary",
-            "KDIVE_SERVER_DATABASE_URL": "server-canary",
-            "KDIVE_RECONCILER_DATABASE_URL": "reconciler-canary",
-            "KDIVE_HARNESS_DATABASE_URL": "harness-canary",
-            "KDIVE_WORKER_DATABASE_URL": "worker-canary",
-        },
+        env=_lifecycle_env(
+            tmp_path,
+            PYTHONPATH=str(tmp_path),
+            KDIVE_RESPONSE=response,
+            KDIVE_ENV_PROBE=str(probe),
+            KDIVE_LIFECYCLE_EXPECTED_SLOTS=expected_slots,
+            KDIVE_DATABASE_URL="generic-canary",
+            KDIVE_MIGRATION_DATABASE_URL="migration-canary",
+            KDIVE_SERVER_DATABASE_URL="server-canary",
+            KDIVE_RECONCILER_DATABASE_URL="reconciler-canary",
+            KDIVE_HARNESS_DATABASE_URL="harness-canary",
+            KDIVE_WORKER_DATABASE_URL="worker-canary",
+        ),
     )
 
 

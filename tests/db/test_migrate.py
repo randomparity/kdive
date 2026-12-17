@@ -328,6 +328,8 @@ def test_rerun_is_a_noop(pg_conn: psycopg.Connection) -> None:
         "0205",
         "0206",
         "0207",
+        "0208",
+        "0209",
     ]
     assert second == []
 
@@ -338,7 +340,11 @@ def test_investigation_build_migration_tail_is_unique_and_monotonic() -> None:
     versions = [migration.version for migration in migrations]
 
     assert len(versions) == len(set(versions))
-    assert [(migration.version, migration.filename) for migration in migrations[-103:]] == [
+    assert [
+        (migration.version, migration.filename)
+        for migration in migrations
+        if migration.version >= "0099"
+    ] == [
         ("0099", "0099_investigation_build_use_recovery.sql"),
         ("0100", "0100_build_use_recovery_bounds.sql"),
         ("0101", "0101_investigation_build_gc_indexes.sql"),
@@ -442,6 +448,8 @@ def test_investigation_build_migration_tail_is_unique_and_monotonic() -> None:
         ("0205", "0205_authority_teardown_repair_fairness.sql"),
         ("0206", "0206_worker_claimable_receipt_fence.sql"),
         ("0207", "0207_authority_system_quarantine_takeover.sql"),
+        ("0208", "0208_suspended_prepare_takeover_plan.sql"),
+        ("0209", "0209_pending_activate_teardown_route.sql"),
     ]
 
 
@@ -1230,6 +1238,8 @@ def test_0042_backfills_target_kind_from_resource_kind(
         "0205",
         "0206",
         "0207",
+        "0208",
+        "0209",
     ]
     assert _scalar("SELECT target_kind FROM runs") == "remote-libvirt"
 
@@ -1708,6 +1718,8 @@ def test_advisory_lock_serializes_migrators(pg_conn: psycopg.Connection, postgre
         "0205",
         "0206",
         "0207",
+        "0208",
+        "0209",
     ]
 
 

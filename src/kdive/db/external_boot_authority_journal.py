@@ -10,9 +10,9 @@ from uuid import UUID
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
-from pydantic import SecretStr
+from pydantic import BaseModel, ConfigDict, PositiveInt, SecretStr
 
-from kdive.domain.external_boot_values import ExternalBootPlan
+from kdive.domain.external_boot_values import Digest, ExternalBootMaterialization, ExternalBootPlan
 from kdive.providers.external_boot_authority.protocol import (
     AuthenticatedPeer,
     AuthorityOperation,
@@ -21,6 +21,7 @@ from kdive.providers.external_boot_authority.protocol import (
     JournalPhase,
     JournalRecordV1,
     canonical_record_bytes,
+    record_digest,
 )
 from kdive.serialization import validate_stored
 
@@ -46,6 +47,22 @@ def _positive(value: object) -> int:
     return integer
 
 
+class MaterializationCommit(BaseModel):
+    """Protected SQL commit and same-job owners eligible to adopt its receipt."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    prepare_owner: UUID
+    prepare_generation: PositiveInt
+    materialization: ExternalBootMaterialization
+    sequence: PositiveInt
+    digest: Digest
+    authority_id: UUID
+    generation: PositiveInt
+    operation_identity: str
+    operation_digest: Digest
+    owners: dict[int, UUID]
+
+
 @dataclass(frozen=True, slots=True)
 class AuthorityBinding:
     """Opaque immutable authority facts resolved from migration 0122."""
@@ -65,6 +82,7 @@ class AuthorityBinding:
     operation_digest: str
     state: Literal["allocating", "current"]
     preparation_plan: ExternalBootPlan | None = None
+    materialization_commit: MaterializationCommit | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,6 +129,55 @@ class JournalHead:
     operation_identity: str
     pending_takeover: PendingTakeover | None
     suspended_operation: SuspendedOperation | None
+
+    def matches_record(
+        self, record: JournalRecordV1, *, inventory_watermark: JournalRecordV1 | None = None
+    ) -> bool:
+        """Verify a file record against the database writer's exact anchored head."""
+        if not (
+            self.authority_instance == record.authority_instance
+            and self.system_id == record.system_id
+            and self.sequence == record.sequence
+            and self.digest == record_digest(record)
+            and self.phase is record.phase
+            and self.operation_identity == record.operation_identity
+        ):
+            return False
+        if (self.authority_id, self.generation) == (record.authority_id, record.generation):
+            return True
+        if inventory_watermark is not None:
+            # The bounded startup inventory omits pending JSON. The validated file chain ending
+            # at the SQL digest supplies its last takeover event, including the exact writer.
+            return (
+                inventory_watermark.phase is JournalPhase.WATERMARK_INSTALLED
+                and inventory_watermark.authority_id == self.authority_id
+                and inventory_watermark.generation == self.generation
+                and inventory_watermark.system_id == self.system_id
+                and inventory_watermark.authority_instance == self.authority_instance
+                and inventory_watermark.sequence < record.sequence
+                and record.generation < self.generation
+                and record.phase
+                in {JournalPhase.PROVIDER_RETURNED, JournalPhase.OBSERVED, JournalPhase.TERMINAL}
+            )
+        pending = self.pending_takeover
+        if (
+            pending is None
+            or (self.authority_id, self.generation) != (pending.authority_id, pending.generation)
+            or record.generation >= self.generation
+        ):
+            return False
+        suspended = self.suspended_operation
+        if record.phase is JournalPhase.TERMINAL:
+            return suspended is None
+        return (
+            record.phase in {JournalPhase.PROVIDER_RETURNED, JournalPhase.OBSERVED}
+            and suspended is not None
+            and suspended.authority_id == record.authority_id
+            and suspended.generation == record.generation
+            and suspended.operation_identity == record.operation_identity
+            and suspended.attempt_id == record.attempt_id
+            and suspended.phase == record.phase.value
+        )
 
 
 class AuthorityPeerAuthenticationError(RuntimeError):

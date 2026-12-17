@@ -191,3 +191,24 @@ def test_install_and_boot_use_the_step() -> None:
     steps = asyncio.run(deep_lifecycle._install_and_boot(op, "r", step))
     assert calls == [("install", "r"), ("boot", "r")]
     assert steps["boot"] == "succeeded"
+
+
+def test_install_and_boot_pass_the_drain_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    deadlines: list[float] = []
+
+    async def drain(_op: object, _name: str, _job: str, *, deadline_s: float) -> None:
+        deadlines.append(deadline_s)
+
+    class _Op:
+        async def call_tool(self, name: str, **_args: object) -> ToolResponse:
+            assert name == "runs.get", f"unexpected operator call {name}"
+            steps = {"install": "succeeded", "boot": "succeeded"}
+            return ToolResponse.success("r", "succeeded", data={"steps": steps})
+
+    async def step(name: str, _run_id: str) -> ToolResponse:
+        return ToolResponse.success(f"job-{name}", "queued")
+
+    monkeypatch.setattr(deep_lifecycle, "drain_job", drain)
+    op = cast(LiveStackClient, _Op())
+    asyncio.run(deep_lifecycle._install_and_boot(op, "r", step, drain_deadline_s=1234.0))
+    assert deadlines == [1234.0, 1234.0]

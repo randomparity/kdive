@@ -634,18 +634,24 @@ System, overlay and allocation are checked for cleanup. The listener has a
 60-second total lifetime and closes on controller EOF. No firewall change or
 installed external authority is part of this proof.
 
-The x86 cell is `remote-quiescence/remote-libvirt/x86_64`. The original fault and
-resource-limit cells remain required under #3117 and #3118; POWER evidence remains
-under #2818. This finite ordering observation does not establish those separate
-obligations or durable capture finalization.
+The cells are `remote-quiescence/remote-libvirt/{x86_64,ppc64le}`. The carrier has one parameter
+per cell and skips, without a record, the cell whose architecture is not the provider host's. No
+ppc64le remote base image exists yet, so a ppc64le provider records those cells `blocked`, and its
+bindings command exits 2. The original fault and resource-limit cells remain required under #3117
+and #3118; POWER evidence remains under #2818. This finite ordering observation does not establish
+those separate obligations or durable capture finalization.
 
 ## 10. Remote resource-boundary cells (#3118)
 
-`tests/integration/test_resource_limits_live.py::test_remote_resource_boundary` has one
-parameter per `failure-resource/remote-libvirt/x86_64/*` cell. They use the enterprise remote
-base (`rocky-10-kdive-remote-base`) and the longterm fixture kernel, with the observer access
-of section 7 (`REMOTE_PROVIDER_SSH`). Each proves its resource outcome, no duplicate owned
-System, domain or volume, a held Allocation and charged capacity throughout, and cleanup.
+`tests/integration/test_resource_limits_live.py::test_remote_resource_boundary` has one parameter
+per `failure-resource/remote-libvirt/<arch>/*` resource cell, with the parameter ID
+`<arch>/<failure>`. Each node collects the cells of both native architectures and skips, without a
+record, the cell whose architecture is not the provider host's. No ppc64le remote base image exists
+yet, so a ppc64le provider records those cells `blocked`, and its bindings command exits 2. They
+use the enterprise remote base (`rocky-10-kdive-remote-base`) and the longterm fixture kernel, with
+the observer access of section 7 (`REMOTE_PROVIDER_SSH`). Each proves its resource outcome, no
+duplicate owned System, domain or volume, a held Allocation and charged capacity throughout, and
+cleanup.
 
 - `minimum-cpu-ram` provisions the seeded `small` shape and requires 1 vCPU, 1024 MiB and a
   10 GiB overlay (remote overlays take the base's capacity), then boots the fixture kernel.
@@ -678,10 +684,13 @@ overlay-create refusal and the job failed `provisioning_failure` with no partial
 ## 11. Remote orchestration-fault cells (#3117)
 
 `tests/integration/test_orchestration_faults_live.py::test_remote_orchestration_fault` has one
-parameter for each `failure-resource/remote-libvirt/x86_64/*` cell that #3117 owns. The cells
-run the same faults as the
-[local cells](live-testing.md#local-orchestration-fault-cells-3117) against the enterprise remote
-base, with the observer access of section 7 (`REMOTE_PROVIDER_SSH`):
+parameter for each `failure-resource/remote-libvirt/<arch>/*` orchestration cell, with the
+parameter ID `<arch>/<failure>`. Each node collects the cells of both native architectures and
+skips, without a record, the cell whose architecture is not the provider host's. No ppc64le remote
+base image exists yet, so a ppc64le provider records those cells `blocked`, and its bindings
+command exits 2. The cells run the same faults as the [local
+cells](live-testing.md#local-orchestration-fault-cells-3117) against the enterprise remote base,
+with the observer access of section 7 (`REMOTE_PROVIDER_SSH`):
 
 - a worker pause;
 - a lost provision response;
@@ -692,8 +701,8 @@ and the preconditions are on the control-plane host; domains and volumes are che
 provider host.
 
 ```bash
-uv run python -m tests.integration.live_stack.resource_limits bindings --remote --owner 3117 \
-  --candidate "$(git rev-parse HEAD)" --out inputs.json
+uv run python -m tests.integration.live_stack.resource_limits bindings --remote \
+  --failures orchestration --candidate "$(git rev-parse HEAD)" --out inputs.json
 uv run python -m pytest -m live_stack tests/integration/test_orchestration_faults_live.py \
   -k test_remote_orchestration_fault
 ```

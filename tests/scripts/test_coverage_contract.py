@@ -47,8 +47,8 @@ def test_failure_ownership_and_remote_quiescence_binding(inventory: Inventory) -
         )
         assert cell.scenario_id == cell.id
         assert cell.assertions == (failure, "no-duplicates", "protected-state", "cleanup")
-        bound = {3118: _LIMIT_NODES, 3117: _FAULT_NODES}.get(cell.owner, {}).get(cell.provider)
-        assert cell.node_id == bound
+        nodes = _FAULT_NODES if failure in orchestration else _LIMIT_NODES
+        assert cell.node_id == nodes[cell.provider]
     proofs = [cell for cell in cells if cell.operation == "remote-quiescence"]
     assert {cell.guest_arch for cell in proofs} == set(inventory.arches)
     for cell in proofs:
@@ -61,7 +61,7 @@ def test_failure_ownership_and_remote_quiescence_binding(inventory: Inventory) -
             "cleanup",
         )
         assert cell.owner == (2816 if cell.guest_arch == "x86_64" else 2818)
-        assert (cell.node_id is not None) == (cell.guest_arch == "x86_64")
+        assert cell.node_id == _QUIESCENCE_NODE
 
 
 @pytest.mark.parametrize("provider", ["local-libvirt", "remote-libvirt"])
@@ -156,7 +156,9 @@ _POWER_NODE = (
 _CAPTURE_NODE = "tests/integration/test_capture_tool_cells_live.py::test_capture_tool_cell"
 _CONTROL_NODE = "tests/integration/test_control_tool_cells_live.py::test_control_tool_cell"
 _DEEP_NODE = "tests/integration/test_deep_lifecycle_live.py::test_deep_lifecycle"
+_TCG_NODE = "tests/integration/test_tcg_upload_boot_live.py::test_tcg_upload_boot"
 _CORPUS_NODE = "tests/integration/test_kernel_corpus_live.py::test_kernel_corpus"
+_ORCHESTRATION = {"worker-interruption", "lost-response", "backing-service"}
 _LIMITS_NODE = "tests/integration/test_resource_limits_live.py::test_local_resource_boundary"
 _LIMIT_NODES = {
     "local-libvirt": _LIMITS_NODE,
@@ -164,6 +166,10 @@ _LIMIT_NODES = {
         "tests/integration/test_resource_limits_live.py::test_remote_resource_boundary"
     ),
 }
+_QUIESCENCE_NODE = (
+    "tests/integration/test_remote_capture_operation_quiescence_live.py"
+    "::test_remote_capture_operation_waits_for_fresh_monitor_ordering"
+)
 _FAULTS_LIVE = "tests/integration/test_orchestration_faults_live.py"
 _FAULT_NODES = {
     "local-libvirt": f"{_FAULTS_LIVE}::test_local_orchestration_fault",
@@ -266,6 +272,8 @@ def test_pending_cells_have_owned_assertions_but_no_invented_nodes(inventory: In
     deep = [c for c in contract.cells if c.operation == "deep-lifecycle"]
     assert {c.node_id for c in deep if c.provider == "local-libvirt"} == {_DEEP_NODE}
     assert {c.node_id for c in deep if c.provider == "remote-libvirt"} == {_REMOTE_DEEP_NODE}
+    tcg = [c for c in contract.cells if c.operation == "tcg-upload-boot"]
+    assert len(tcg) == 2 and {c.node_id for c in tcg} == {_TCG_NODE}
     host_install = [c for c in contract.cells if c.scenario_id == "host-install"]
     assert len(host_install) == 6
     assert {c.node_id for c in host_install} == {
@@ -340,6 +348,7 @@ def test_pending_cells_have_owned_assertions_but_no_invented_nodes(inventory: In
         "faultinject.set",
         "image-smoke",
         "deep-lifecycle",
+        "tcg-upload-boot",
         "host-install",
         "remote-quiescence",
         "kernel-corpus",
@@ -360,19 +369,17 @@ def test_pending_cells_have_owned_assertions_but_no_invented_nodes(inventory: In
         *_SPLIT[3098],
         *_HOTPLUG_TOOLS,
     }
-    limits = [c for c in contract.cells if c.owner == 3118]
+    failures = [c for c in contract.cells if c.operation == "failure-resource"]
+    faults = [c for c in failures if c.id.rsplit("/", 1)[1] in _ORCHESTRATION]
+    limits = [c for c in failures if c not in faults]
     local_limits = [c for c in limits if c.provider == "local-libvirt"]
-    assert len(local_limits) == 3 and {c.node_id for c in local_limits} == {_LIMITS_NODE}
-    bound_limits = [c for c in limits if c.node_id is not None]
-    assert len(bound_limits) == 6
-    faults = [c for c in contract.cells if c.owner == 3117]
-    assert len(faults) == 6
+    assert len(local_limits) == 6 and {c.node_id for c in local_limits} == {_LIMITS_NODE}
+    assert len(limits) == 12 and {(c.provider, c.node_id) for c in limits} == set(
+        _LIMIT_NODES.items()
+    )
+    assert len(faults) == 12
     assert {(c.provider, c.node_id) for c in faults} == set(_FAULT_NODES.items())
-    unbound = [
-        c
-        for c in contract.cells
-        if c.operation not in bound and c not in bound_limits and c not in faults
-    ]
+    unbound = [c for c in contract.cells if c.operation not in bound and c not in failures]
     assert all(c.node_id is None for c in unbound)
     assert len({c.id for c in contract.cells}) == len(contract.cells)
     recovery = [c for c in contract.cells if c.operation == "ops.recover_build_use"]

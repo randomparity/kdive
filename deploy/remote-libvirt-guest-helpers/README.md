@@ -83,8 +83,9 @@ A missing core is different from a failed transfer. Follow the
 
 The drgn fixed reports produce JSON. `run-script <timeout>` consumes the caller's script
 from stdin and runs it under the supplied timeout. The helper runs `drgn -k` without `-s`: no released drgn reads kernel BTF, so drgn's default
-debug-info search finds the DWARF vmlinux the install path stages at
-`/usr/lib/debug/lib/modules/<release>/vmlinux` ([ADR-0723](../../docs/adr/0723-drgn-live-reads-a-staged-dwarf-vmlinux.md)).
+debug-info search finds the matching DWARF vmlinux at
+`/usr/lib/debug/lib/modules/<release>/vmlinux` for the standard remote installer or
+`/lib/modules/<release>/vmlinux` for the remote external-boot authority ([ADR-0723](../../docs/adr/0723-drgn-live-reads-a-staged-dwarf-vmlinux.md)).
 Live analysis needs a working drgn, that staged vmlinux, plus the guest
 access prerequisites in the [introspection guide](../../docs/guide/toolsets/introspect.md).
 Shared report producers live under
