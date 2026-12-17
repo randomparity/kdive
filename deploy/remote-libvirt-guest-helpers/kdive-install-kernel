@@ -357,14 +357,14 @@ append_boot_options() {
 install_boot_entry() (
   local linux=$1 initrd=$2 cmdline=$3 old_id=$4 entries="$BOOT_DIR/loader/entries" prefix=""
   local default_id stage new_id target inherited_roots=""
-  local grubby_args=$cmdline remove_crashkernel=1
+  local grubby_args=$cmdline literal_options=0 remove_crashkernel=1
   if [[ "$cmdline" == *crashkernel=* ]]; then remove_crashkernel=0; fi
   # Fedora grubby expands literal ampersands in its sed replacement, including when
   # it removes inherited crashkernel=. Write such requests after both grubby operations.
   if [[ "$cmdline" == *'&'* ]]; then
     [[ "$cmdline" != *$'\n'* && "$cmdline" != *$'\r'* ]] ||
       die "kernel command line must be a single line for the boot options field"
-    grubby_args=""
+    literal_options=1 grubby_args=""
   fi
   stage="$(mktemp -d "$entries/.kdive-XXXXXXXX")"
   trap 'rm -rf -- "$stage"' EXIT
@@ -374,7 +374,7 @@ install_boot_entry() (
   # --copy-default reads its options. Build against a private copy of that default.
   sed 's/^title[[:space:]].*/title template/' "$entries/$default_id.conf" >"$stage/template.conf" ||
     die "could not copy the default boot entry $default_id"
-  if [[ -z "$grubby_args" ]]; then
+  if ((literal_options)); then
     inherited_roots="$(inherited_boot_roots "$stage/template.conf" "$remove_crashkernel")"
   fi
   : >"$stage/grubenv"
@@ -392,7 +392,7 @@ install_boot_entry() (
 
   new_id="$(entry_id "$stage/info" --info="TITLE=$KDIVE_TITLE" --bls-directory="$stage")"
   verify_boot_entry "$stage/$new_id.conf" "$linux" "$initrd"
-  if [[ -z "$grubby_args" ]]; then
+  if ((literal_options)); then
     append_boot_options "$stage/$new_id.conf" "$cmdline" "$inherited_roots"
   fi
   # Retain the old filename so saved IDs and numeric positions survive a reinstall.
