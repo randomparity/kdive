@@ -25,8 +25,9 @@ the same node. This is a mapping only; the x86_64 runs are not part of this chan
    existing `_rejection` arguments and aim at the stack's remote `lane_target`: every
    faultinject tool checks project membership and role before it reads System state
    (`src/kdive/mcp/tools/debug/faultinject.py` `_resolve_guest`), so a torn-down System is a
-   valid target, as it is for the local cells. The remote functional (`unsupported`) cells are
-   not collected and their three scenario ids stay unmapped (see *Pending correction*).
+   valid target, as it is for the local cells. With the pending correction, the remote
+   functional (`unsupported`) cells are collected too, as the provider refusal on a ready lane
+   System, and their three scenario ids are mapped (see *Pending correction*).
 2. **Stranded cells in the break-glass carrier.** `ops.recover_stranded_activation` joins
    `TOOLS` in `tests/integration/test_breakglass_tool_cells_live.py`.
    - Rejection cells: `_args` gives `{"activation_id": <target system id>, "step": "observe",
@@ -143,9 +144,10 @@ and `_provider_refusal` in `contract.py`, `faultinject_proof.refused`, the carri
 ## Success
 
 - `just coverage-check` passes; the 48 remote faultinject rejection cells and the 32 stranded
-  cells of ppc64le carry a `node_id`.
+  cells of ppc64le carry a `node_id`, and with the pending correction so do the 12 remote
+  faultinject refusal cells.
 - On either host architecture the system node collects the remote faultinject rejection cells
-  of both architectures; the break-glass node collects the stranded local cells of the host
+  (with the correction, every remote faultinject cell) of both architectures; the break-glass node collects the stranded local cells of the host
   architecture and the stranded remote cells of both architectures.
 - The remote functional stranded cell records `blocked` with the ADR-0816 reason on a provider
   of its architecture or with no provider.
