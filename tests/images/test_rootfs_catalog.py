@@ -36,8 +36,8 @@ _EXPECTED_MAKEDUMPFILE: dict[str, str] = {
     "rocky-kdive-ready-10": "1.7.8",
     "rocky-kdive-ready-9": "1.7.6",
     "rocky-kdive-ready-8": "1.7.2",
-    "centos-stream-kdive-ready-10": "1.7.8",
-    "centos-stream-kdive-ready-9": "1.7.6",
+    "centos-stream-kdive-ready-10": "1.8.0",
+    "centos-stream-kdive-ready-9": "1.8.0",
     "debian-kdive-ready-12": "1.7.2",
     "debian-kdive-ready-13": "1.7.6",
     "ubuntu-kdive-ready-24.04": "1.7.5",
@@ -45,8 +45,8 @@ _EXPECTED_MAKEDUMPFILE: dict[str, str] = {
     "fedora-kdive-ready-43-cloud-ppc64le": "1.7.8",
     "rocky-kdive-ready-9-ppc64le": "1.7.6",
     "rocky-kdive-ready-10-ppc64le": "1.7.8",
-    "centos-stream-kdive-ready-9-ppc64le": "1.7.6",
-    "centos-stream-kdive-ready-10-ppc64le": "1.7.8",
+    "centos-stream-kdive-ready-9-ppc64le": "1.8.0",
+    "centos-stream-kdive-ready-10-ppc64le": "1.8.0",
     "opensuse-tumbleweed-kdive-ready": "1.7.7",
     "opensuse-leap-kdive-ready-15.6": "1.7.4",
 }
@@ -64,8 +64,8 @@ _EXPECTED_DRGN: dict[str, str | None] = {
     "rocky-kdive-ready-8": "0.0.32",
     "rocky-kdive-ready-9": "0.0.33",
     "rocky-kdive-ready-10": "0.0.33",
-    "centos-stream-kdive-ready-9": "0.0.33",
-    "centos-stream-kdive-ready-10": "0.0.33",
+    "centos-stream-kdive-ready-9": "0.3.0",
+    "centos-stream-kdive-ready-10": "0.3.0",
     "debian-kdive-ready-12": "0.0.22",
     "debian-kdive-ready-13": "0.0.31",
     "ubuntu-kdive-ready-24.04": "0.0.25",
@@ -73,8 +73,8 @@ _EXPECTED_DRGN: dict[str, str | None] = {
     "fedora-kdive-ready-43-cloud-ppc64le": "0.2.0",
     "rocky-kdive-ready-9-ppc64le": "0.0.33",
     "rocky-kdive-ready-10-ppc64le": "0.0.33",
-    "centos-stream-kdive-ready-9-ppc64le": "0.0.33",
-    "centos-stream-kdive-ready-10-ppc64le": "0.0.33",
+    "centos-stream-kdive-ready-9-ppc64le": "0.3.0",
+    "centos-stream-kdive-ready-10-ppc64le": "0.3.0",
     "opensuse-tumbleweed-kdive-ready": "0.1.0",
     "opensuse-leap-kdive-ready-15.6": None,
 }
@@ -323,10 +323,17 @@ def test_debug_row_drgn_evidence_matches_family_capability() -> None:
         assert (entry.drgn_version is not None) is (Capability.DRGN in capabilities), entry.name
 
 
-_CAPABLE_ROWS = {"fedora-kdive-ready-44", "fedora-kdive-ready-44-ppc64le"}
+_CAPABLE_ROWS = {
+    "fedora-kdive-ready-44",
+    "fedora-kdive-ready-44-ppc64le",
+    "centos-stream-kdive-ready-9",
+    "centos-stream-kdive-ready-9-ppc64le",
+    "centos-stream-kdive-ready-10",
+    "centos-stream-kdive-ready-10-ppc64le",
+}
 
 
-def test_only_fedora_44_is_capable_for_the_default_basis() -> None:
+def test_only_rows_with_makedumpfile_1_7_9_or_newer_are_capable_for_the_default_basis() -> None:
     """Guard: against the characterized basis, only the >= 1.7.9 rows compute ``capable``."""
     cat = load_rootfs_catalog()
     for name in _EXPECTED_MAKEDUMPFILE:
