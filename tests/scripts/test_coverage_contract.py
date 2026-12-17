@@ -158,7 +158,6 @@ _CONTROL_NODE = "tests/integration/test_control_tool_cells_live.py::test_control
 _DEEP_NODE = "tests/integration/test_deep_lifecycle_live.py::test_deep_lifecycle"
 _TCG_NODE = "tests/integration/test_tcg_upload_boot_live.py::test_tcg_upload_boot"
 _CORPUS_NODE = "tests/integration/test_kernel_corpus_live.py::test_kernel_corpus"
-_ORCHESTRATION = {"worker-interruption", "lost-response", "backing-service"}
 _LIMITS_NODE = "tests/integration/test_resource_limits_live.py::test_local_resource_boundary"
 _LIMIT_NODES = {
     "local-libvirt": _LIMITS_NODE,
