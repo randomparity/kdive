@@ -21,8 +21,8 @@ The runbook force-unplug section gives both configurations.
   `data.kind == "fault-inject"` raises `ScenarioStop(BLOCKED)` naming `KDIVE_FAULT_INJECT=1`.
   Teardown runs in `finally`; then `cleanup` is re-proven: every System `torn_down`, every
   Allocation `released`, the Resource deregistered.
-- Functional: the existing body; the tool under test is called in the cell's exposure.
-- Authorization: a contributor on the opted-in System (gate precedes device checks).
+- Functional: the existing body, calling the tool in the cell's exposure. Authorization: a
+  contributor on the opted-in System (the gate precedes device checks).
 - Project-isolation: an admin of another project, `not_found`, with an absent-System twin.
 - Authentication and validation need no provider: forged token, or `system_id: 7`, on a fresh
   empty project. Rejections use `prove_rejection`; the project snapshot brackets the call.
