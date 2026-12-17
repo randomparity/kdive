@@ -104,32 +104,53 @@ Steps:
    ```python
    def cells(host_arch: str) -> list[Cell]:
        return [
-           c for c in build_contract().cells
-           if c.operation == OPERATION and c.host_arch == host_arch
+           c for c in build_contract().cells if c.operation == OPERATION and c.host_arch == host_arch
        ]
+
 
    def foreign_fixture(root: Path, name: str, arch: str) -> tuple[Path, dict[str, Any]]:
        tree = root / f"{name}-{arch}"
        return tree, verify(tree, baseline=name, arch=arch)
 
+
    async def tcg_body(run, op, system_id, owned, *, entry, tree, manifest, tmp) -> None:
        deep = CellRun(run.cell, run.writer, observed=run.observed)
-       await deep_body(deep, op, system_id, owned, project=PROJECT, entry=entry, tree=tree,
-                       manifest=manifest, tmp=tmp, installed_kernel=domain_kernel,
-                       drain_deadline_s=TCG_PHASE_DEADLINE_S)
+       await deep_body(
+           deep,
+           op,
+           system_id,
+           owned,
+           project=PROJECT,
+           entry=entry,
+           tree=tree,
+           manifest=manifest,
+           tmp=tmp,
+           installed_kernel=domain_kernel,
+           drain_deadline_s=TCG_PHASE_DEADLINE_S,
+       )
        run.artifacts.extend(deep.assertions.values())
-       run.prove("effect", {"upload": deep.assertions["upload"],
-                            "install": deep.assertions["install"],
-                            "kernel_sha256": run.observed["kernel_sha256"]})
+       run.prove(
+           "effect",
+           {
+               "upload": deep.assertions["upload"],
+               "install": deep.assertions["install"],
+               "kernel_sha256": run.observed["kernel_sha256"],
+           },
+       )
        domain_type = ET.fromstring(await asyncio.to_thread(domain_xml, system_id)).get("type", "")
        accel = accelerator(domain_type, entry.arch)
        assert accel == "tcg", f"the booted domain type {domain_type!r} is not TCG"
        run.observed["accelerator"] = accel
-       run.prove("terminal", {"accelerator": accel, "domain_type": domain_type,
-                              "release": manifest["release"],
-                              "build_id": run.observed["kernel_build_id"],
-                              **{k: deep.assertions[k]
-                                 for k in ("reconnect", "boot-identity", "modules")}})
+       run.prove(
+           "terminal",
+           {
+               "accelerator": accel,
+               "domain_type": domain_type,
+               "release": manifest["release"],
+               "build_id": run.observed["kernel_build_id"],
+               **{k: deep.assertions[k] for k in ("reconnect", "boot-identity", "modules")},
+           },
+       )
    ```
 
    `host_prerequisites` checks the bundle variable, `require_guest_arch(arch)` (a
@@ -162,6 +183,7 @@ Steps:
 
    ```python
    pytestmark = pytest.mark.live_stack
+
 
    @pytest.mark.parametrize(
        "cell", cells(platform.machine()), ids=lambda c: f"{c.host_arch}-{c.guest_arch}"
