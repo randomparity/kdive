@@ -12,8 +12,8 @@ existing fault-inject test proves the tool but writes no evidence record.
 Replace `tests/integration/test_force_unplug_tool_cell_live.py` with
 `test_force_unplug_tool_cells_live.py::test_force_unplug_tool_cell`, one parameter per cell,
 framed by `run_tool_cell`; the old proof becomes the functional body. `obligations.toml` binds
-the 5 scenario ids to that node; the group owner is #2818, the epic that stays open until every
-cell passes. `test_coverage_contract.py` asserts that no cell lacks a node.
+the 5 scenario ids to that node; the group owner is #3879, the issue that delivers the cells, like
+the other groups. `test_coverage_contract.py` asserts that no cell lacks a node.
 
 - Fixture, per cell: a fresh `cov-<hex>` project, a `fault-inject` Resource, an opted-in and a
   plain System. `resources.register` answering `configuration_error` with `data.kind ==
