@@ -10,6 +10,9 @@
 #       curl the ADR-0081 gzip bundle (boot/vmlinuz + lib/modules/<ver>), install it, and
 #       add-or-replace ONE deterministic grub slot (title "kdive"): the default entry's args plus
 #       <cmdline>, minus any crashkernel= the default carried when <cmdline> has none.
+#       Preserve fallback assets: reject a release that a non-KDIVE BLS entry in
+#       /boot/loader/entries uses, or any release when such an entry's files or module release
+#       cannot be resolved. Menu entries written directly in grub.cfg are not inspected.
 #       Does NOT change the boot selection. method=kdump also enables the kdump service.
 #       Idempotent: re-running converges to the same /boot + grub state.
 #   boot-id
@@ -38,7 +41,11 @@
 set -euo pipefail
 
 BOOT_DIR=/boot
+MODULES_DIR=/lib/modules
 KDIVE_TITLE="kdive"
+# The boot filesystem layout, loaded once when a fallback entry names a boot file.
+BOOT_REAL="" BOOT_PREFIX="" BOOT_FS_ROOT=""
+GUEST="" RESOLVED_GRUB="" RESOLVED_GUEST="" RESCUE_ENTRY=""
 readonly EX_DETERMINISTIC=1
 readonly EX_TEMPFAIL=75
 
@@ -70,6 +77,199 @@ entry_id() {
     }' "$reply" || die "expected one boot entry ID for $1"
 }
 
+kdive_entry_id() {
+  local info=$1 listing
+  listing="$(grubby --info=ALL)" || die "could not list the guest boot entries"
+  if grep -Fxq "title=\"$KDIVE_TITLE\"" <<<"$listing"; then
+    entry_id "$info" --info="TITLE=$KDIVE_TITLE"
+  fi
+}
+
+check_fallback_release() {
+  local release=$1 kdive_id=$2 entries="$BOOT_DIR/loader/entries" entry
+  local -a fallback=()
+  # GRUB and Linux can resolve a linked entry differently; Fedora never links them.
+  if [[ -L "$BOOT_DIR/loader" || -L "$entries" || ! -d "$entries" || ! -r "$entries" ||
+    ! -x "$entries" ]]; then
+    refuse_unproven "$release" "could not read fallback boot entries in $entries"
+  fi
+  for entry in "$entries"/*.conf; do
+    if [[ (! -e "$entry" && ! -L "$entry") || "$entry" == "$entries/$kdive_id.conf" ]]; then
+      continue
+    fi
+    [[ -f "$entry" && ! -L "$entry" ]] ||
+      refuse_unproven "$release" "could not inspect fallback boot entry $entry"
+    fallback+=("$entry")
+  done
+  for entry in "${fallback[@]}"; do
+    check_fallback_entry "$release" "$entry"
+  done
+  # A Type #2 rescue kernel is a copy of a packaged kernel and loads that release's
+  # modules, which its entry does not name. A tree KDIVE installed is never packaged.
+  if [[ -n "$RESCUE_ENTRY" ]] && module_tree_packaged "$release"; then
+    refuse_release "$release" \
+      "rescue entry $RESCUE_ENTRY may use the packaged $MODULES_DIR/$release"
+  fi
+}
+
+# Succeed when a package owns the module tree, or when ownership cannot be read.
+module_tree_packaged() {
+  local tree="$MODULES_DIR/$1" owner
+  [[ -e "$tree" || -L "$tree" ]] || return 1
+  if owner="$(LC_ALL=C rpm -qf -- "$tree" 2>&1)"; then
+    return 0
+  fi
+  [[ "$owner" != *"is not owned by any package"* ]]
+}
+
+refuse_release() {
+  die "kernel release $1: $2." "${3:-Rebuild with a distinct kernel release (set LOCALVERSION).}"
+}
+
+refuse_unproven() {
+  refuse_release "$1" "$2" \
+    "Cannot prove a distinct kernel release; repair or remove that boot entry."
+}
+
+# A fallback entry owns its version, every linux and initrd file, and the module
+# tree of its kernel release. Refuse unless all of them are independent of $release.
+# The module release is the entry's version, else its vmlinuz-<release> file name;
+# the kernel image itself is not read.
+check_fallback_entry() {
+  local release=$1 entry=$2 fields key token version="" kernel_release="" has_linux=0
+  fields="$(awk '$1 == "version" || $1 == "linux" || $1 == "initrd" {
+      for (i = 2; i <= NF; i++) print $1, $i
+    }' "$entry")" || refuse_unproven "$release" "could not inspect fallback boot entry $entry"
+  while read -r key token; do
+    case $key in
+    version)
+      version=$token
+      [[ "$version" != "$release" ]] ||
+        refuse_release "$release" "fallback boot entry $entry uses it"
+      ;;
+    linux | initrd)
+      # tuned's $tuned_initrd names tuned's own image, which the helper never writes.
+      # Any other GRUB variable is set outside the entry, so it cannot be resolved here.
+      [[ "$key" != initrd || "$token" != "\$tuned_initrd" ]] || continue
+      check_fallback_path "$release" "$entry" "$token"
+      if [[ $key == linux ]]; then
+        has_linux=1
+        [[ "${RESOLVED_GRUB##*/}" != vmlinuz-* ]] || kernel_release="${RESOLVED_GRUB##*/vmlinuz-}"
+      fi
+      ;;
+    esac
+  done <<<"$fields"
+  if ((has_linux)) && [[ -z "$version$kernel_release" ]]; then
+    refuse_unproven "$release" "could not determine the fallback module release of $entry"
+  fi
+  for token in "$version" "$kernel_release"; do
+    [[ -z "$token" ]] || check_fallback_modules "$release" "$token" "$entry"
+    [[ "$token" != 0-rescue-* ]] || RESCUE_ENTRY=$entry
+  done
+}
+
+# The install replaces the uploaded release's module tree at its physical path.
+# Refuse when a fallback module tree resolves to it, inside it, or around it.
+check_fallback_modules() {
+  local release=$1 fallback_release=$2 entry=$3 written fallback
+  if ! written="$(realpath -m -- "$MODULES_DIR")/$release" ||
+    ! fallback="$(realpath -m -- "$MODULES_DIR/$fallback_release")"; then
+    refuse_unproven "$release" "could not resolve the module tree of $entry"
+  fi
+  if [[ "$fallback" == "$written" || "$fallback" == "$written"/* ||
+    "$written" == "$fallback"/* ]]; then
+    refuse_release "$release" "fallback boot entry $entry uses its module tree"
+  fi
+}
+
+# Refuse when a fallback file has the release in its name or Type #1 release
+# directory, or is the file the install would replace, before or after aliases.
+check_fallback_path() {
+  local release=$1 entry=$2 token=$3 path
+  if [[ "$token" != /* || "$token" == *\$* ]] || ! resolve_grub_path "$token"; then
+    refuse_unproven "$release" "could not resolve fallback boot path $token in $entry"
+  fi
+  for path in "$token" "$RESOLVED_GRUB"; do
+    if [[ "${path##*/}" == "vmlinuz-$release" || "${path##*/}" == "initramfs-$release.img" ||
+      "$path" == */"$release"/* ]]; then
+      refuse_release "$release" "fallback boot entry $entry uses $token"
+    fi
+  done
+  if [[ -n "$RESOLVED_GUEST" && ("$RESOLVED_GUEST" -ef "$BOOT_DIR/vmlinuz-$release" ||
+    "$RESOLVED_GUEST" -ef "$BOOT_DIR/initramfs-$release.img") ]]; then
+    refuse_release "$release" "fallback boot entry $entry uses $token"
+  fi
+}
+
+# GRUB reads BLS paths on the boot filesystem and resolves an absolute symlink
+# from that filesystem's root, not from the guest root. Record where /boot sits
+# on that filesystem and, when it is visible, the guest path of its root.
+load_boot_layout() {
+  local root rest top
+  [[ -z "$BOOT_REAL" ]] || return 0
+  BOOT_REAL="$(cd -P -- "$BOOT_DIR" && pwd)" || die "could not resolve $BOOT_DIR"
+  BOOT_PREFIX="$(grub2-mkrelpath "$BOOT_DIR")" || die "GRUB could not resolve $BOOT_DIR"
+  [[ (-z "$BOOT_PREFIX" || "$BOOT_PREFIX" == /*) && "$BOOT_PREFIX" != *[[:space:]]* ]] ||
+    die "invalid GRUB path for $BOOT_DIR"
+  BOOT_PREFIX="${BOOT_PREFIX%/}"
+  # A dedicated /boot hides everything above its own mount from the guest.
+  if [[ -z "$BOOT_PREFIX" ]] || mountpoint -q "$BOOT_DIR"; then
+    return 0
+  fi
+  root=$BOOT_REAL rest=$BOOT_PREFIX
+  while [[ -n "$rest" && -n "$root" ]]; do
+    root="${root%/*}" rest="${rest%/*}"
+  done
+  [[ -z "$rest" ]] || return 0
+  root="${root:-/}"
+  if top="$(grub2-mkrelpath "$root")" && [[ -z "$top" || "$top" == / ]]; then
+    BOOT_FS_ROOT=$root
+  fi
+}
+
+# Set GUEST to the guest path of a GRUB path, or to empty for a directory that
+# leads to /boot but is not visible from the guest. Fail when GRUB can reach the
+# path but the guest cannot.
+guest_path() {
+  local path=$1
+  if [[ -n "$BOOT_FS_ROOT" ]]; then
+    GUEST="${BOOT_FS_ROOT%/}$path"
+  elif [[ "$path" == "$BOOT_PREFIX" || "$path" == "$BOOT_PREFIX"/* ]]; then
+    GUEST="$BOOT_REAL${path#"$BOOT_PREFIX"}"
+  elif [[ "$BOOT_PREFIX" == "$path"/* ]]; then
+    GUEST=""
+  else
+    return 1
+  fi
+}
+
+# Follow symlinks the way GRUB does and set RESOLVED_GRUB and RESOLVED_GUEST.
+resolve_grub_path() {
+  local pending=$1 resolved="" component target hops=0
+  load_boot_layout
+  while [[ -n "$pending" ]]; do
+    pending="${pending#/}"
+    component="${pending%%/*}"
+    if [[ "$pending" == */* ]]; then pending="${pending#*/}"; else pending=""; fi
+    case $component in
+    "" | .) continue ;;
+    ..)
+      resolved="${resolved%/*}"
+      continue
+      ;;
+    esac
+    resolved+="/$component"
+    guest_path "$resolved" || return 1
+    [[ -n "$GUEST" && -L "$GUEST" ]] || continue
+    ((++hops <= 40)) || return 1
+    target="$(readlink -- "$GUEST")" || return 1
+    if [[ "$target" == /* ]]; then resolved=""; else resolved="${resolved%/*}"; fi
+    pending="$target/$pending"
+  done
+  guest_path "$resolved" || return 1
+  RESOLVED_GRUB=$resolved RESOLVED_GUEST=$GUEST
+}
+
 grub_path() {
   local path=$1 relative
   [ -f "$path" ] || die "missing installed boot file: $path"
@@ -89,15 +289,11 @@ verify_boot_entry() {
 }
 
 install_boot_entry() (
-  local linux=$1 initrd=$2 cmdline=$3 entries="$BOOT_DIR/loader/entries" prefix=""
-  local default_id listing old_id="" stage new_id target
+  local linux=$1 initrd=$2 cmdline=$3 old_id=$4 entries="$BOOT_DIR/loader/entries" prefix=""
+  local default_id stage new_id target
   stage="$(mktemp -d "$entries/.kdive-XXXXXXXX")"
   trap 'rm -rf -- "$stage"' EXIT
   default_id="$(entry_id "$stage/info" --info=DEFAULT)"
-  listing="$(grubby --info=ALL)" || die "could not list the guest boot entries"
-  if grep -Fxq "title=\"$KDIVE_TITLE\"" <<<"$listing"; then
-    old_id="$(entry_id "$stage/info" --info="TITLE=$KDIVE_TITLE")"
-  fi
 
   # Removing a live slot can unset saved_entry or shift a numeric default before
   # --copy-default reads its options. Build against a private copy of that default.
@@ -173,9 +369,12 @@ do_install() (
   # on a fault no retry can clear.
   command -v curl >/dev/null 2>&1 || die "curl is not installed in this guest image"
 
-  local tmp
+  local tmp payload
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' EXIT
+  # The archive and grubby output must occupy disjoint directories.
+  payload="$tmp/payload"
+  mkdir -- "$payload"
 
   # curl's own --retry covers seconds; it does not cover an object store that is restarting or a
   # presigned URL that has already expired. Those need the worker's retry, which mints a new URL.
@@ -191,17 +390,19 @@ do_install() (
   esac
   # Deterministic, not tempfail: curl already fails a short transfer, so bytes that arrived whole
   # and still will not extract are a bad object, and re-downloading them yields the same bytes.
-  tar xzf "$tmp/bundle.tar.gz" -C "$tmp" || die "bundle extract failed"
-  [ -f "$tmp/boot/vmlinuz" ] || die "bundle missing boot/vmlinuz"
-  [ -d "$tmp/lib/modules" ] || die "bundle missing lib/modules"
+  tar xzf "$tmp/bundle.tar.gz" -C "$payload" || die "bundle extract failed"
+  [ -f "$payload/boot/vmlinuz" ] || die "bundle missing boot/vmlinuz"
+  [ -d "$payload/lib/modules" ] || die "bundle missing lib/modules"
 
-  local ver
-  ver="$(find "$tmp/lib/modules" -maxdepth 1 -mindepth 1 -type d -printf '%f\n' | head -n1)"
+  local ver old_id
+  ver="$(find "$payload/lib/modules" -maxdepth 1 -mindepth 1 -type d -printf '%f\n' | head -n1)"
   [ -n "$ver" ] || die "no kernel version in lib/modules"
+  old_id="$(kdive_entry_id "$tmp/boot-info")"
+  check_fallback_release "$ver" "$old_id"
 
-  install -m 0644 "$tmp/boot/vmlinuz" "$BOOT_DIR/vmlinuz-$ver"
-  rm -rf "/lib/modules/$ver"
-  cp -a "$tmp/lib/modules/$ver" "/lib/modules/$ver"
+  install -m 0644 "$payload/boot/vmlinuz" "$BOOT_DIR/vmlinuz-$ver"
+  rm -rf "${MODULES_DIR:?}/${ver:?}"
+  cp -a "$payload/lib/modules/$ver" "$MODULES_DIR/$ver"
   depmod "$ver"
   dracut --force "$BOOT_DIR/initramfs-$ver.img" "$ver" || die "dracut failed for $ver"
 
@@ -212,7 +413,7 @@ do_install() (
   local linux initrd
   linux="$(grub_path "$BOOT_DIR/vmlinuz-$ver")"
   initrd="$(grub_path "$BOOT_DIR/initramfs-$ver.img")"
-  install_boot_entry "$linux" "$initrd" "$cmdline"
+  install_boot_entry "$linux" "$initrd" "$cmdline" "$old_id"
 
   if [ "$method" = "kdump" ]; then
     systemctl enable kdump.service >/dev/null 2>&1 || true
