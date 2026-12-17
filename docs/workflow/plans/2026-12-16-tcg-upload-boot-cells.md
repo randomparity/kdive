@@ -9,9 +9,11 @@ Spec: `docs/workflow/specs/2026-12-16-tcg-upload-boot-cells-design.md`.
 
 Tech stack: Python 3.14, pytest, `uv`, `ruff`, `ty`.
 
-Expected implementation size: 300–380 changed lines (M) — new module (~150), its unit tests
-(~130), live node (~25), deep-lifecycle parameter and test (~20), mapping and contract test (~5),
-runbook section (~50).
+Expected implementation size: 600–650 changed lines (M) — new module (~270, with the five host
+prerequisite checks the design review added), its unit tests (~220), live node (~30),
+deep-lifecycle parameter and test (~35), mapping and contract test (~5), runbook section (~65).
+The first estimate (300–380) predates the review's prerequisite checks and undercounted the
+formatted module and tests; the built branch measured 626 lines.
 
 ## Global Constraints
 
