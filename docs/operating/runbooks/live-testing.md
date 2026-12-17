@@ -2074,8 +2074,12 @@ rm -r "$override_dir"
 Each pass proves 10 cells and skips the 10 of the configuration the stack does not serve.
 Records go under `coverage-evidence/` in the report artifact directory. If `8090` is taken, set
 `KDIVE_OIDC_PORT` to a free `ADDR:PORT` and use that port in the override and in
-`KDIVE_OIDC_ISSUER`. On a macOS host, run the pytest step in a Linux container on the stack's
-network instead: the harness records the controller's Linux identity and cannot run on macOS.
+`KDIVE_OIDC_ISSUER`. On a macOS host the harness cannot run: it records the controller's Linux
+identity. Run the pytest step in a Linux container on the stack's network instead (for example
+the `just test-linux` image on `${COMPOSE_PROJECT_NAME}_default`), from a clean clone of the
+candidate, with `KDIVE_STACK_BASE_URL=http://server:8000/mcp`,
+`KDIVE_OIDC_ISSUER=http://oidc:8080/default` and the harness DSN at `postgres:5432`. In-network,
+the server's own issuer applies and its aux listener needs no published port.
 
 #### Ordinary teardown replay after a provider fault (#3775)
 
