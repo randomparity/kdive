@@ -33,7 +33,10 @@ the same node. This is a mapping only; the x86_64 runs are not part of this chan
      "reason": ...}`. The tool requires `platform_admin` before it reads the id
      (`breakglass.recover_stranded_activation`), so the id need not name an activation. The
      cells use the existing ops-tool branch: `platform_operator` for authentication and
-     authorization, `platform_admin` with `activation_id: 7` for validation.
+     authorization, `platform_admin` with `activation_id: 7` for validation (the validation key
+     is `activation_id`, not `system_id`). The id names no activation, so the cells'
+     `unchanged-state` assertion proves no more than the boundary observation does: past the
+     gate the tool would answer `not_found` and change nothing.
    - Local functional cell: the `_authority` path with a new arm,
      `stranded_activation.recovered`, on an authority frame that does not move the System onto
      the authority daemon (item 3).
@@ -47,7 +50,14 @@ the same node. This is a mapping only; the x86_64 runs are not part of this chan
    worker as today, then skips the fixture move, the confinement probes and the fixture
    verification. It instead requires the System's domain to be defined on the worker's daemon
    and absent from the authority's, and it records the accelerator from the worker's domain
-   type. `_cleanup` closes the ledger's Investigations whenever a ledger exists, not only when
+   type. The effect names `STRANDED_PROVENANCE` ("fixture-mode System provisioned through the
+   fixed worker and left on the worker's daemon; the Resource's relocated_authority_instance
+   declaration admits its Runs to the authority, which cannot find its domain") instead of
+   `FIXTURE_PROVENANCE`, as operator decision D1 (#3186) requires a record to say how its System
+   was made. Before `systems.teardown`, the un-moved branch of `_cleanup` reads the System's
+   latest activation: when it is `preparing` and unsettled, cleanup raises an error naming the
+   stranded-activation runbook instead of tearing down, because a teardown before settlement
+   puts the System past recovery (`system_ended`). `_cleanup` closes the ledger's Investigations whenever a ledger exists, not only when
    a fixture was made. The fixture-mode lane inventory (`relocated_authority_instance`) admits
    `runs.install` and `runs.boot` of that System to the authority (ADR-0752), which cannot find
    its domain: the activation strands in `preparing` (#3138, ADR-0816).
@@ -56,8 +66,11 @@ the same node. This is a mapping only; the x86_64 runs are not part of this chan
    1. Read the worker domain's disks. Start one external boot with
       `start_external_boot_activation` (the frame's fixture tree, the lane image's
       architecture), without draining its `boot` job.
-   2. Wait, bounded by `STRAND_DEADLINE_S`, until that job has spent its attempts: a terminal
-      state, or `running` with `attempt >= max_attempts` and a lapsed lease. Then require the
+   2. Wait, bounded by `STRAND_DEADLINE_S` (1800 s: three 300 s leases plus retry backoff and
+      claim latency), until that job has spent its attempts. The predicate is evaluated in SQL
+      on the database clock: a terminal state, or the exact migration 0198 clauses (`running`,
+      `attempt >= max_attempts`, `lease_expires_at < clock_timestamp()`, and
+      `NOT has_acknowledged_external_boot_retry_proof(job)`). Then require the
       activation `preparing`, the domain still on the worker's daemon and absent from the
       authority's, and `allocations.release` denied with `external_boot_restricted`.
    3. Through the cell's exposure as an outside `platform_admin`: `observe` must answer
@@ -102,16 +115,20 @@ held out of the hand-off until the operator answers. `images.publish` (ADR-0759)
    ran); no failed or blocked run becomes a skip or a success; the lane's daemons end as they
    began; x86_64 cells keep their assertions and outcomes.
 3. Accepted failure classes:
-   - A strand cell that fails before `settled` leaves a stranded System on the lane; the frame's
-     cleanup then fails (its job drain times out), and the cell fails with both errors. The
-     operator recovers the lane with the stranded-activation runbook.
+   - A strand cell that fails before `settled` leaves a stranded System on the lane. The frame's
+     cleanup then fails, either because its job drain times out on a `running` exhausted boot
+     job or because the activation guard refuses the teardown, and the cell fails with both
+     errors. The operator recovers the lane with the stranded-activation runbook.
    - The strand takes up to the boot job's three lease periods (5 minutes each), so the cell is
      slow; `STRAND_DEADLINE_S` bounds it.
    - If the authority refuses the un-moved System in a way that never strands the activation,
      the cell fails at step 4.2: that is a product or lane finding, reported, not hidden.
    - Local cells on a ppc64le host stop `blocked` while `LANE_IMAGES` names no ppc64le image,
      and remote ppc64le cells stop `blocked` while no ppc64le remote representative exists
-     (follow-up candidates).
+     (follow-up candidates reported to the campaign; no owner yet).
+   - The strand premise (an un-moved System on a `relocated_authority_instance` Resource
+     strands; ADR-0752 Consequences) has not run live in this change: no fixture-mode lane is
+     available to it. The PR reports the cell as not run.
 4. Covered elsewhere: the remote live runs (#3849); the local POWER runs (#3848); release
    enforcement (#2819); product defects found by the runs (one issue each).
 

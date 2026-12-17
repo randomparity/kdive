@@ -21,7 +21,9 @@ Files: `tests/integration/live_stack/authority_lane.py`,
   absent from `authority_inventory(system_id)`, and records the accelerator from the worker
   domain's type. Both build the `NativeAuthorityConfig` and ledger; only `relocate=True` sets
   `frame.fixture`. The record names `STRANDED_PROVENANCE` instead of `FIXTURE_PROVENANCE`.
-- `_cleanup`: close Investigations whenever `frame.ledger` is set.
+- `_cleanup`: close Investigations whenever `frame.ledger` is set; in the un-moved branch,
+  refuse `systems.teardown` while the latest activation is `preparing` and unsettled, naming
+  the runbook.
 - Tests: the un-moved branch never runs the fixture script and fails when the domain is on the
   authority's daemon or missing from the worker's; cleanup closes the ledger's Investigations
   with no fixture.
@@ -32,7 +34,9 @@ Files: new `tests/integration/live_stack/stranded_activation.py`, new
 `tests/integration/live_stack/test_stranded_activation.py`.
 
 - `REMOTE_BLOCKED`, `STRAND_DEADLINE_S`, `TOOL = "ops.recover_stranded_activation"`.
-- `await_exhausted(db_url, job_id, *, deadline_s, poll_s, clock, sleep)`: polls the job row.
+- `await_exhausted(db_url, job_id, *, deadline_s, poll_s, clock, sleep)`: polls an SQL
+  predicate with migration 0198's clauses on the database clock; the local clock bounds only
+  the deadline.
 - `settle(call, activation_id, *, deadline_s, poll_s, clock, sleep)`: one `observe`, then
   `settle` while `observation_pending`.
 - `recovered(system, db_url, call, *, kernel_tree)`: the sequence in spec item 4, returning the
@@ -50,7 +54,7 @@ Files: `tests/integration/test_breakglass_tool_cells_live.py`,
 `tests/integration/live_stack/test_power_tool_cell_carriers.py`.
 
 - Break-glass: add the tool to `TOOLS`, its `_ARMS` entry, `_args` case, `relocate` choice,
-  the remote functional `blocked` stop, `_cells()` remote selection, and
+  the remote functional `blocked` stop, the `activation_id` validation key, `_cells()` remote selection, and
   `skip_foreign_provider` for remote cells in the test function.
 - System: collect remote faultinject rejection cells of both architectures;
   `skip_foreign_provider` for remote cells.
@@ -66,6 +70,9 @@ Files: `scripts/coverage_campaign/obligations.toml`, `tests/scripts/test_coverag
 - Runbook notes for the new cells, the strand arm, its lane prerequisites and its slow path.
 
 ## Task 5 — pending contract correction (held for the operator)
+
+Built last, as separate commits, per the campaign lead's DECISION; not handed off until the
+operator answers.
 
 Separate final commits: `contract.py` correction and its contract test; the refusal proof in
 `test_system_tool_cells_live.py` and its unit test; the three functional mapping rows.
