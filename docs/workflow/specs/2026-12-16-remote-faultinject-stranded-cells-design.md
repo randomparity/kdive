@@ -107,7 +107,9 @@ not_implemented before enqueue". The tool answers `configuration_error` with `da
 `capability_unsupported`, and only for a `ready` remote System. The correction (provider-lane
 `unsupported` cells that bind the guest, roles server/worker/reconciler, a corrected observation;
 a refusal proof on a remote lane System; three mapping rows) is built as separate final commits,
-held out of the hand-off until the operator answers. `images.publish` (ADR-0759) is unchanged.
+held out of the hand-off until the operator answers. The correction is built: `_PROVIDER_REFUSALS`
+and `_provider_refusal` in `contract.py`, `faultinject_proof.refused`, the carrier's
+`_refused` scenario, and the three `functional` mapping rows. `images.publish` (ADR-0759) is unchanged.
 
 ### Failure model
 

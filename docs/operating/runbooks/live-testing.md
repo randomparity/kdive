@@ -1740,8 +1740,8 @@ remote-libvirt cells (#3080), which block without a provider host, so select the
   allocation and proves the domain undefined, the disks gone and capacity returned. The
   `systems.provision` cell provisions through the cell's exposure itself.
 - `faultinject.inspect` (#3683, ADR-0825) is a local-libvirt cell of this file with no remote
-  counterpart. Its remote functional cells are the contract's capability_unsupported refusal and
-  stay unbound. Its remote rejection cells run on the provider lane of the
+  counterpart. Its remote functional cells are the contract's capability_unsupported refusal.
+  They and its remote rejection cells run on the provider lane of the
   [remote runbook](remote-live-stack.md#8-remote-system-tool-cells-3080) (#3846).
   The lane's stock Fedora kernel is built without `CONFIG_FAULT_INJECTION`, so the three
   `faultinject.*` functional cells (#3726) first upload, install and boot the verified `longterm`
@@ -1756,7 +1756,7 @@ remote-libvirt cells (#3080), which block without a provider host, so select the
   needs a staged `fedora-kdive-ready-44` built after #3694, because an older image has no
   `kdive-faultinject` and the tool then answers `helper_not_installed`.
 - `faultinject.set` and `faultinject.reset` (#3684, ADR-0826, #3726) are local-libvirt cells of the
-  same file. Their remote functional cells are the capability_unsupported refusal and stay unbound;
+  same file. Their remote functional cells are the capability_unsupported refusal; those cells and
   their remote rejection cells run on the provider lane, as for `faultinject.inspect`. The `set`
   cell arms `failslab` with `probability` 100, `times` 1 and `verbose` 1, compares the readback with
   the guest's debugfs, and then observes the injected failure in the guest: its own debugfs `times`
