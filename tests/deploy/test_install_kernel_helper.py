@@ -619,6 +619,25 @@ def test_independent_fallback_with_grub_variable_allows_install(tmp_path: Path) 
 
 
 @requires_curl
+@pytest.mark.parametrize("line", ["linux $kernel", "linux /boot/${kernel}", "initrd $other_initrd"])
+def test_fallback_grub_variable_is_refused_as_unresolvable(tmp_path: Path, line: str) -> None:
+    path, env = _stub_guest(tmp_path)
+    boot = tmp_path / "boot"
+    kernel = boot / f"vmlinuz-{_KVER}"
+    kernel.write_bytes(b"stock kernel")
+    (boot / "loader/entries/emergency.conf").write_text(
+        f"title rescue\n{line}\ninitrd /initramfs-0-rescue.img $tuned_initrd\n"
+    )
+
+    proc = _run(*_install_args(_bundle(tmp_path)), path=path, env=env)
+
+    assert proc.returncode == 1, proc.stderr
+    assert "could not resolve fallback boot path" in proc.stderr
+    assert "repair or remove that boot entry" in proc.stderr
+    assert kernel.read_bytes() == b"stock kernel"
+
+
+@requires_curl
 def test_grubby_scratch_does_not_share_archive_member_paths(tmp_path: Path) -> None:
     path, env = _stub_guest(tmp_path)
     url = _bundle(tmp_path, include_boot_info=True)

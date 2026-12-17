@@ -121,8 +121,9 @@ check_fallback_entry() {
       [[ "$version" != "$release" ]] || refuse_release "$release" "fallback boot entry $entry uses it"
       ;;
     linux | initrd)
-      # GRUB expands variables such as $tuned_initrd at boot; the helper writes none of them.
-      [[ "$token" != \$* ]] || continue
+      # tuned's $tuned_initrd names tuned's own image, which the helper never writes.
+      # Any other GRUB variable is set outside the entry, so it cannot be resolved here.
+      [[ "$key" != initrd || "$token" != "\$tuned_initrd" ]] || continue
       check_fallback_path "$release" "$entry" "$token"
       if [[ $key == linux ]]; then
         has_linux=1
@@ -155,7 +156,7 @@ check_fallback_modules() {
 # directory, or is the file the install would replace, before or after aliases.
 check_fallback_path() {
   local release=$1 entry=$2 token=$3 path
-  if [[ "$token" != /* ]] || ! resolve_grub_path "$token"; then
+  if [[ "$token" != /* || "$token" == *\$* ]] || ! resolve_grub_path "$token"; then
     refuse_unproven "$release" "could not resolve fallback boot path $token in $entry"
   fi
   for path in "$token" "$RESOLVED_GRUB"; do
