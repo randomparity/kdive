@@ -2078,8 +2078,9 @@ Records go under `coverage-evidence/` in the report artifact directory. If `8090
 identity. Run the pytest step in a Linux container on the stack's network instead (for example
 the `just test-linux` image on `${COMPOSE_PROJECT_NAME}_default`), from a clean clone of the
 candidate, with `KDIVE_STACK_BASE_URL=http://server:8000/mcp`,
-`KDIVE_OIDC_ISSUER=http://oidc:8080/default` and the harness DSN at `postgres:5432`. In-network,
-the server's own issuer applies and its aux listener needs no published port.
+`KDIVE_OIDC_ISSUER=http://oidc:8080/default` and the harness DSN at `postgres:5432`. For this
+path, remove the server's `KDIVE_OIDC_ISSUER` line from the override, so that the server keeps
+the Compose issuer that in-network tokens carry. The aux listener then needs no published port.
 
 #### Ordinary teardown replay after a provider fault (#3775)
 
