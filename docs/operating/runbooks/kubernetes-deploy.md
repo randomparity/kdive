@@ -1988,6 +1988,12 @@ An inventory with no remote_libvirt host and no `defined` image carries no place
 `ops.export_systems_toml(persist=true)` persists it directly (images / cost_classes round-trip
 with no operator step).
 
+A `[[local_libvirt]]` block has the name, `host_uri`, cost class, pool and allocation cap of each
+declared local host. The DB does not hold `guest_egress`, `authority_instance` or
+`relocated_authority_instance`, so a comment before each block names these fields. If the source
+file declares one of them, add it to the exported text and persist that text with `document`. A
+bare `persist=true` writes a file without these fields.
+
 ### Propagation and the `file` target
 
 After a successful ConfigMap patch, a **running** reconciler in another pod re-reads the updated
