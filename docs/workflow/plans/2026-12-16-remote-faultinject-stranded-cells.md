@@ -54,8 +54,8 @@ Files: `tests/integration/test_breakglass_tool_cells_live.py`,
 `tests/integration/live_stack/test_power_tool_cell_carriers.py`.
 
 - Break-glass: add the tool to `TOOLS`, its `_ARMS` entry, `_args` case, `relocate` choice,
-  the remote functional `blocked` stop, the `activation_id` validation key, `_cells()` remote selection, and
-  `skip_foreign_provider` for remote cells in the test function.
+  the remote functional `blocked` stop, the `activation_id` validation key, `_cells()` remote
+  selection, and `skip_foreign_provider` for remote cells in the test function.
 - System: collect remote faultinject rejection cells of both architectures;
   `skip_foreign_provider` for remote cells.
 - Tests: collection on a faked x86_64 and ppc64le host; stranded rejection arguments per
