@@ -2403,7 +2403,7 @@ compares. `ops.force_teardown` alone does not require the provider `authority` r
   stops `blocked`: a remote settle refuses `stranded_observation_unsupported`
   ([ADR-0816](../../adr/0816-stranded-activation-settlement.md); #3859).
 - A remote cell whose guest architecture is not the provider host's architecture is skipped. A
-  ppc64le remote cell stops `blocked` while the lane has no ppc64le remote image (#3860).
+  ppc64le remote cell on a ppc64le provider boots `fedora-kdive-remote-base-43-ppc64le` (#3860).
 
 Run the cells on a stack prepared as for the System cells above, with the remote prerequisites
 of the remote runbook's §8. The provider host serves only this run while it lasts: another

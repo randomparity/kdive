@@ -502,8 +502,8 @@ project, calls the tool on the `ready` System, and requires `configuration_error
 break-glass node carries the remote cells of `ops.recover_stranded_activation`: its rejection
 cells, and a functional cell that stops `blocked`, because a remote settle refuses
 `stranded_observation_unsupported` (ADR-0816; #3859). Both nodes skip a remote cell whose guest
-architecture differs from the provider host's. With no ppc64le remote image in the lane, every
-other ppc64le remote cell boots `fedora-kdive-remote-base-43-ppc64le` on a ppc64le provider (#3860).
+architecture differs from the provider host's. On a ppc64le provider, the other ppc64le remote
+cells boot `fedora-kdive-remote-base-43-ppc64le` (#3860).
 A remote cell with kernel inputs records `blocked` when the controller architecture differs from
 its guest architecture, and `bindings --remote` then leaves its kernel fields null and prints a
 note.
