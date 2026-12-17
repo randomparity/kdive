@@ -29,7 +29,6 @@ import httpx
 import pytest
 
 from kdive.domain.errors import ErrorCategory
-from kdive.images.rootfs.catalog import load_rootfs_catalog
 from kdive.mcp.dev_harness import LiveStackClient, OidcIssuer
 from kdive.mcp.responses import ToolResponse
 from kdive.providers.shared.runtime_paths import domain_name_for
@@ -73,6 +72,7 @@ from tests.integration.live_stack.tool_cells import (
     Snapshot,
     boundary_of,
     caller_for,
+    lane_image,
     one,
     prove_functional,
     prove_rejection,
@@ -98,7 +98,6 @@ TOOLS = (
     "investigations.unlink",
 )
 _REF_B = {"tracker": "cov", "id": "B-2", "url": "https://tracker.invalid/B-2"}
-_IMAGE = "fedora-kdive-ready-44"
 _PART_SETTLE_S = 60.0
 _PART_DEADLINE_S = 600.0
 _SYSTEM_PARTS: LiteralString = (
@@ -141,17 +140,17 @@ async def _session_system(base_url: str, issuer: OidcIssuer, db_url: str) -> _Sy
         system = _SYSTEMS[base_url]
         assert system.settled, "the session System failed to provision in an earlier cell"
         return system
+    image, entry = lane_image()
     project = _funded_project()
-    entry = load_rootfs_catalog()[_IMAGE]
     operator = HttpCaller("direct", base_url, issuer)
     async with LiveStackClient.over_http(base_url, _operator_token(operator, project)) as op:
-        await acquire_image(op, _IMAGE, entry.arch)
+        await acquire_image(op, image, entry.arch)
         in_use = await capacity_in_use(op)
         sizing = {"vcpus": 1, "memory_gb": 1, "disk_gb": LOCAL_ALLOCATION_DISK_GB}
         allocation = one(await op.call_tool("allocations.request", project=project, **sizing))
         system = _System(base_url, issuer, project, allocation.object_id, in_use)
         _SYSTEMS[base_url] = system
-        profile = {**catalog_profile(entry, _IMAGE, f"{project}-unread"), "vcpu": 1}
+        profile = {**catalog_profile(entry, image, f"{project}-unread"), "vcpu": 1}
         profile["memory_mb"] = 1024
         system_id = await provision_to_ready(
             op, allocation_id=system.allocation, profile=profile, phase_name="session-system"
