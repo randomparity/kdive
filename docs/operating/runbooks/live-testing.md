@@ -1739,8 +1739,8 @@ remote-libvirt cells (#3080), which block without a provider host, so select the
   exposure, proves its effect against the worker's libvirt domain and the guest, then releases the
   allocation and proves the domain undefined, the disks gone and capacity returned. The
   `systems.provision` cell provisions through the cell's exposure itself.
-- `faultinject.inspect` (#3683, ADR-0825) is a local-libvirt cell of this file with no remote
-  counterpart. Its remote functional cells are the contract's capability_unsupported refusal.
+- `faultinject.inspect` (#3683, ADR-0825) is a local-libvirt cell of this file. Its remote
+  functional cells are the contract's capability_unsupported refusal.
   They and its remote rejection cells run on the provider lane of the
   [remote runbook](remote-live-stack.md#8-remote-system-tool-cells-3080) (#3846).
   The lane's stock Fedora kernel is built without `CONFIG_FAULT_INJECTION`, so the three
@@ -2399,9 +2399,9 @@ compares. `ops.force_teardown` alone does not require the provider `authority` r
   recover it with the
   [stranded activation runbook](stranded-activation-recovery.md). The remote functional cell
   stops `blocked`: a remote settle refuses `stranded_observation_unsupported`
-  ([ADR-0816](../../adr/0816-stranded-activation-settlement.md)).
+  ([ADR-0816](../../adr/0816-stranded-activation-settlement.md); #3859).
 - A remote cell whose guest architecture is not the provider host's architecture is skipped. A
-  ppc64le remote cell stops `blocked` while the lane has no ppc64le remote image.
+  ppc64le remote cell stops `blocked` while the lane has no ppc64le remote image (#3860).
 
 Run the cells on a stack prepared as for the System cells above, with the remote prerequisites
 of the remote runbook's §8. The provider host serves only this run while it lasts: another

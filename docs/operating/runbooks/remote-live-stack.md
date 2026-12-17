@@ -487,9 +487,10 @@ project, calls the tool on the `ready` System, and requires `configuration_error
 `data.reason` `capability_unsupported` and the project unchanged. The
 break-glass node carries the remote cells of `ops.recover_stranded_activation`: its rejection
 cells, and a functional cell that stops `blocked`, because a remote settle refuses
-`stranded_observation_unsupported` (ADR-0816). Both nodes skip a remote cell whose guest
+`stranded_observation_unsupported` (ADR-0816; #3859). Both nodes skip a remote cell whose guest
 architecture differs from the provider host's. With no ppc64le remote image in the lane, a ppc64le
-remote cell on a ppc64le provider stops `blocked` with `no remote lane image for ppc64le`.
+remote cell on a ppc64le provider stops `blocked` with `no remote lane image for ppc64le`
+(#3860).
 
 `bindings --remote` observes the provider host first and exits 2 naming the blocker when it
 cannot. On an x86_64 provider, each pytest run records the 90 cells of its configuration (60
