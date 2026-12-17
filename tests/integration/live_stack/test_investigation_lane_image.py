@@ -11,8 +11,7 @@ import pytest
 
 from kdive.mcp.dev_harness import OidcIssuer
 from scripts.coverage_campaign.evidence import Outcome
-from tests.integration import test_investigation_tool_cells_live as investigation_cells
-from tests.integration.live_stack import tool_cells
+from tests.integration.live_stack import investigation_system, tool_cells
 from tests.integration.live_stack.scenario import ScenarioStop
 
 
@@ -22,14 +21,14 @@ class _ImageChosen(Exception):  # noqa: N818 - stops the System before it touche
 
 def _session_system() -> None:
     issuer = cast(OidcIssuer, object())
-    asyncio.run(investigation_cells._session_system("http://stack.invalid", issuer, "db"))
+    asyncio.run(investigation_system.session_system("http://stack.invalid", issuer, "db"))
 
 
 @pytest.fixture(autouse=True)
 def _no_cached_systems() -> Iterator[None]:
-    investigation_cells._SYSTEMS.clear()
+    investigation_system.SYSTEMS.clear()
     yield
-    investigation_cells._SYSTEMS.clear()
+    investigation_system.SYSTEMS.clear()
 
 
 @pytest.mark.parametrize(
@@ -51,10 +50,10 @@ def test_session_system_acquires_the_lane_image_of_the_host(
 
     monkeypatch.setattr(tool_cells.platform, "machine", lambda: host_arch)
     monkeypatch.setenv("KDIVE_PROJECT", "cov-project")
-    monkeypatch.setattr(investigation_cells.LiveStackClient, "over_http", over_http)
-    monkeypatch.setattr(investigation_cells, "HttpCaller", lambda *_args: object())
-    monkeypatch.setattr(investigation_cells, "_operator_token", lambda *_args: "token")
-    monkeypatch.setattr(investigation_cells, "acquire_image", acquire)
+    monkeypatch.setattr(investigation_system.LiveStackClient, "over_http", over_http)
+    monkeypatch.setattr(investigation_system, "HttpCaller", lambda *_args: object())
+    monkeypatch.setattr(investigation_system, "operator_token", lambda *_args: "token")
+    monkeypatch.setattr(investigation_system, "acquire_image", acquire)
 
     with pytest.raises(_ImageChosen):
         _session_system()

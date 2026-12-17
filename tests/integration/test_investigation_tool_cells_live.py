@@ -16,29 +16,30 @@ from __future__ import annotations
 
 import asyncio
 import gzip
-import os
 import secrets
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from functools import partial
 from typing import Any, LiteralString, cast
-from uuid import UUID
 
 import httpx
 import pytest
 
 from kdive.domain.errors import ErrorCategory
-from kdive.mcp.dev_harness import LiveStackClient, OidcIssuer
+from kdive.mcp.dev_harness import OidcIssuer
 from kdive.mcp.responses import ToolResponse
-from kdive.providers.shared.runtime_paths import domain_name_for
 from scripts.coverage_campaign.contract import FILTERED_LIST_BOUNDARIES, Cell
-from tests.integration.live_stack.cleanup import capacity_in_use, domain_disks, release_and_verify
+from tests.integration.live_stack.investigation_system import (
+    SYSTEM_PARTS,
+    SYSTEMS,
+    System,
+    funded_project,
+    release_system,
+    session_system,
+)
 from tests.integration.live_stack.scenario import (
     CellRun,
-    acquire_image,
-    catalog_profile,
-    domain_xml,
 )
 from tests.integration.live_stack.service_cells import (
     _ABSENT_ID,
@@ -61,7 +62,6 @@ from tests.integration.live_stack.service_cells import (
     _unbound_run,
     _viewer,
 )
-from tests.integration.live_stack.spine import LOCAL_ALLOCATION_DISK_GB, provision_to_ready
 from tests.integration.live_stack.tool_cells import (
     Boundary,
     FilteredListControl,
@@ -72,7 +72,6 @@ from tests.integration.live_stack.tool_cells import (
     Snapshot,
     boundary_of,
     caller_for,
-    lane_image,
     one,
     prove_functional,
     prove_rejection,
@@ -98,116 +97,20 @@ TOOLS = (
     "investigations.unlink",
 )
 _REF_B = {"tracker": "cov", "id": "B-2", "url": "https://tracker.invalid/B-2"}
-_PART_SETTLE_S = 60.0
-_PART_DEADLINE_S = 600.0
-_SYSTEM_PARTS: LiteralString = (
-    "SELECT id, object_key FROM artifacts WHERE owner_kind = 'systems' AND owner_id = %s "
-    "AND sensitivity = 'redacted' ORDER BY created_at DESC, id DESC"
-)
-
-
-def _funded_project() -> str:
-    """The project the bring-up onboarded with budget and quota (``KDIVE_PROJECT``)."""
-    project = os.environ.get("KDIVE_PROJECT")
-    assert project, "KDIVE_PROJECT is unset; source examples/local-libvirt/env.sh"
-    return project
-
-
-@dataclass
-class _System:
-    """The session's System in ``KDIVE_PROJECT``; ``id`` is empty until it is ``ready``."""
-
-    base_url: str
-    issuer: OidcIssuer
-    project: str
-    allocation: str
-    in_use_before: int
-    id: str = ""
-    disks: list[str] = field(default_factory=list)
-    settled: bool = False
-
-
-_SYSTEMS: dict[str, _System] = {}
-
-
-def _operator_token(caller: HttpCaller, project: str) -> str:
-    return caller.token(Grants(f"{project}-cov", (project,), {project: "operator"}))
-
-
-async def _session_system(base_url: str, issuer: OidcIssuer, db_url: str) -> _System:
-    """The session's ``ready`` System with settled console parts, provisioned on first use."""
-    if base_url in _SYSTEMS:
-        system = _SYSTEMS[base_url]
-        assert system.settled, "the session System failed to provision in an earlier cell"
-        return system
-    image, entry = lane_image()
-    project = _funded_project()
-    operator = HttpCaller("direct", base_url, issuer)
-    async with LiveStackClient.over_http(base_url, _operator_token(operator, project)) as op:
-        await acquire_image(op, image, entry.arch)
-        in_use = await capacity_in_use(op)
-        sizing = {"vcpus": 1, "memory_gb": 1, "disk_gb": LOCAL_ALLOCATION_DISK_GB}
-        allocation = one(await op.call_tool("allocations.request", project=project, **sizing))
-        system = _System(base_url, issuer, project, allocation.object_id, in_use)
-        _SYSTEMS[base_url] = system
-        profile = {**catalog_profile(entry, image, f"{project}-unread"), "vcpu": 1}
-        profile["memory_mb"] = 1024
-        system_id = await provision_to_ready(
-            op, allocation_id=system.allocation, profile=profile, phase_name="session-system"
-        )
-    system.id = system_id
-    system.disks = domain_disks(await asyncio.to_thread(domain_xml, system_id))
-    await _settled_parts(db_url, system_id)
-    system.settled = True
-    return system
-
-
-async def _settled_parts(db_url: str, system_id: str) -> None:
-    """Wait until the System holds a redacted console part and the set stopped changing."""
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + _PART_DEADLINE_S
-    seen: list[str] = []
-    stable_since = loop.time()
-    while loop.time() < deadline:
-        ids = [str(row["id"]) for row in await _rows(db_url, _SYSTEM_PARTS, (system_id,))]
-        if ids != seen:
-            seen, stable_since = ids, loop.time()
-        elif seen and loop.time() - stable_since >= _PART_SETTLE_S:
-            return
-        await asyncio.sleep(10.0)
-    raise AssertionError(f"System {system_id} console parts did not settle: {len(seen)} part(s)")
-
-
-async def _release(system: _System) -> None:
-    """Release the session System and prove its domain, disks and capacity were reclaimed."""
-    operator = HttpCaller("direct", system.base_url, system.issuer)
-    token = _operator_token(operator, system.project)
-    async with LiveStackClient.over_http(system.base_url, token) as op:
-        if not system.id:
-            one(await op.call_tool("allocations.release", allocation_id=system.allocation))
-            return
-        await release_and_verify(
-            op,
-            allocation_id=system.allocation,
-            system_id=system.id,
-            domain=domain_name_for(UUID(system.id)),
-            disks=system.disks,
-            in_use_before=system.in_use_before,
-        )
 
 
 @pytest.fixture(scope="module", autouse=True)
 def _release_session_systems() -> Iterator[None]:
     """Release every session System when the module's cells are done."""
     yield
-    systems = list(_SYSTEMS.values())
-    _SYSTEMS.clear()
+    systems = list(SYSTEMS.values())
+    SYSTEMS.clear()
     for system in systems:
-        asyncio.run(_release(system))
+        asyncio.run(release_system(system))
 
 
 async def _oldest_part(db_url: str, system_id: str) -> dict[str, Any]:
-    rows = await _rows(db_url, _SYSTEM_PARTS, (system_id,))
+    rows = await _rows(db_url, SYSTEM_PARTS, (system_id,))
     assert rows, f"System {system_id} has no redacted console part"
     return rows[-1]
 
@@ -490,13 +393,13 @@ async def _fetch_raw(caller: HttpCaller, grants: Grants, *, db_url: str) -> dict
 
 
 async def _artifacts_list(caller: HttpCaller, grants: Grants, *, db_url: str) -> dict[str, object]:
-    system = await _session_system(caller.base_url, caller.issuer, db_url)
+    system = await session_system(caller.base_url, caller.issuer, db_url)
     token = caller.token(grants)
     args = {"system_id": system.id, "limit": 1}
     for _ in range(2):
-        before = [str(r["id"]) for r in await _rows(db_url, _SYSTEM_PARTS, (system.id,))]
+        before = [str(r["id"]) for r in await _rows(db_url, SYSTEM_PARTS, (system.id,))]
         listed = await _pages(caller, "artifacts.list", token, args, "flat")
-        after = [str(r["id"]) for r in await _rows(db_url, _SYSTEM_PARTS, (system.id,))]
+        after = [str(r["id"]) for r in await _rows(db_url, SYSTEM_PARTS, (system.id,))]
         if before == after:
             break
     else:
@@ -515,7 +418,7 @@ def _literal(body: bytes) -> str:
 
 
 async def _artifacts_get(caller: HttpCaller, grants: Grants, *, db_url: str) -> dict[str, object]:
-    system = await _session_system(caller.base_url, caller.issuer, db_url)
+    system = await session_system(caller.base_url, caller.issuer, db_url)
     part = await _oldest_part(db_url, system.id)
     raw, metadata = await asyncio.to_thread(_stored, str(part["object_key"]))
     assert metadata.get("sensitivity") == "redacted", f"stored sensitivity {metadata}"
@@ -588,7 +491,7 @@ _ISOLATION = {
 
 def _functional_grants(tool: str, project: str) -> Grants:
     if tool in _SYSTEM_TOOLS:
-        funded = _funded_project()
+        funded = funded_project()
         return Grants(f"{project}-viewer", (funded,), {funded: "viewer"})
     return _viewer(project) if tool in _READERS else _contributor(project)
 
@@ -660,7 +563,7 @@ def _rejection(tool: str, boundary: Boundary, project: str) -> Rejection:
         categories = frozenset({category.value})
         return Rejection(args, _stranger(), categories, absent_twin=twin)
     if tool in _SYSTEM_TOOLS:
-        return Rejection(args, _member(_funded_project()))
+        return Rejection(args, _member(funded_project()))
     grants = _member(project) if tool in _READERS else _viewer(project)
     return Rejection(args, grants)
 
@@ -689,7 +592,7 @@ def _target_setup(
     return setup
 
 
-async def _system_args(tool: str, db_url: str, system: _System) -> dict[str, object]:
+async def _system_args(tool: str, db_url: str, system: System) -> dict[str, object]:
     if tool == "artifacts.list":
         return {"system_id": system.id}
     part = await _oldest_part(db_url, system.id)
@@ -723,14 +626,14 @@ async def _part_state(db_url: str, system_id: str, part_id: str) -> dict[str, ob
 
 
 async def _filtered_control(
-    db_url: str, project: str, system: _System | None
+    db_url: str, project: str, system: System | None
 ) -> tuple[FilteredListControl, Snapshot | None]:
     """The positive control of a filtered list cell and, for a System, its narrow snapshot."""
     if system is None:
         return FilteredListControl(
             _viewer(project), partial(_live_investigation, db_url, project)
         ), None
-    rows = await _rows(db_url, _SYSTEM_PARTS, (system.id,))
+    rows = await _rows(db_url, SYSTEM_PARTS, (system.id,))
     assert rows, f"System {system.id} has no redacted console part"
     part = str(rows[0]["id"])
 
@@ -756,7 +659,7 @@ async def _scenario(run: CellRun, base_url: str, issuer: OidcIssuer, db_url: str
         # Console rotation adds parts to the System whenever its guest writes enough, so its
         # rows stay out of the snapshot; artifacts.list compares them inside its body, and its
         # filtered isolation cell protects one selected part (_part_state).
-        system = await _session_system(base_url, issuer, db_url)
+        system = await session_system(base_url, issuer, db_url)
     if cell.kind == "functional":
         body = cast(Functional, partial(_FUNCTIONAL[tool], db_url=db_url))
         await prove_functional(run, caller, _functional_grants(tool, project), body, snapshot)
