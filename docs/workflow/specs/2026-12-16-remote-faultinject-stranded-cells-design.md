@@ -54,8 +54,8 @@ the same node. This is a mapping only; the x86_64 runs are not part of this chan
    fixed worker and left on the worker's daemon; the Resource's relocated_authority_instance
    declaration admits its Runs to the authority, which cannot find its domain") instead of
    `FIXTURE_PROVENANCE`, as operator decision D1 (#3186) requires a record to say how its System
-   was made. Before `systems.teardown`, the un-moved branch of `_cleanup` reads the System's
-   latest activation: when it is `preparing` and unsettled, cleanup raises an error naming the
+   was made. Before `systems.teardown`, the un-moved branch of `_cleanup` counts the System's
+   activations in `preparing`: when any is still `preparing`, cleanup raises an error naming the
    stranded-activation runbook instead of tearing down, because a teardown before settlement
    puts the System past recovery (`system_ended`). `_cleanup` closes the ledger's Investigations whenever a ledger exists, not only when
    a fixture was made. The fixture-mode lane inventory (`relocated_authority_instance`) admits
@@ -85,9 +85,11 @@ the same node. This is a mapping only; the x86_64 runs are not part of this chan
    The frame then releases the allocation and compares both daemons' listings with the
    listing taken before the cell.
 5. **Remote selection by provider architecture.** Each of the two live nodes calls
-   `remote_lifecycle.skip_foreign_provider(cell)` before `run_tool_cell` for a remote-libvirt
-   cell that observes a guest, so a cell whose architecture is not the provider host's is
-   skipped and writes no record (#3855). With no remote image for ppc64le, a remote ppc64le
+   `remote_lifecycle.skip_foreign_provider(cell)` before `run_tool_cell` for every remote-libvirt
+   cell, so a cell whose architecture is not the provider host's is skipped and writes no record
+   (#3855). This includes the remote functional stranded cell: it records `blocked` only on a
+   provider of its architecture or with no provider. A foreign-architecture skip is the cell of
+   another host, not a blocked run. With no remote image for ppc64le, a remote ppc64le
    rejection cell on a ppc64le provider records `blocked` from `lane_target`.
 6. **Mapping.** `implementations` gains the 12 remote faultinject rejection scenario ids
    (`test_system_tool_cell`) and the 8 stranded scenario ids (`test_breakglass_tool_cell`).
@@ -141,7 +143,8 @@ held out of the hand-off until the operator answers. `images.publish` (ADR-0759)
 - On either host architecture the system node collects the remote faultinject rejection cells
   of both architectures; the break-glass node collects the stranded local cells of the host
   architecture and the stranded remote cells of both architectures.
-- The remote functional stranded cell records `blocked` with the ADR-0816 reason.
+- The remote functional stranded cell records `blocked` with the ADR-0816 reason on a provider
+  of its architecture or with no provider.
 - The strand arm passes its unit tests with faked HTTP and lane reads, and refuses each
   wrong answer named in item 4.
 

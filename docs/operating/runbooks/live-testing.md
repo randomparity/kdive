@@ -2422,9 +2422,10 @@ uv run python -m tests.integration.live_stack.evidence assemble \
 uv run python -m scripts.coverage_campaign qualify --inputs inputs.json --results results.json
 ```
 
-On the demo-up lane, each configuration records 68 cells (4 `success`, 52 `rejection` and 12
-`blocked`) and skips the
-other configuration's 68. `qualify` then qualifies 112 of the 136 and lists the 24 blocked cells,
+On the demo-up lane with an x86_64 host and provider, each configuration records 84 cells (4
+`success`, 64 `rejection` and 16 `blocked`): the 68 above plus the 16 x86_64
+`ops.recover_stranded_activation` cells. It skips the other configuration's 84 and every ppc64le
+remote cell. `qualify` then qualifies 136 of the 168 x86_64 cells and lists the 32 blocked cells,
 so it exits non-zero by design. `demo-down.sh --wipe --yes` clears the stack and the worker's
 libvirt, but it does not reach the provider host. So before each wipe, including the one between
 the configurations, check the provider: `virsh list --all` there must show no `kdive-` domain,

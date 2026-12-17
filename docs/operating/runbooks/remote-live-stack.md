@@ -479,8 +479,8 @@ uv run python -m tests.integration.live_stack.evidence assemble \
 uv run python -m scripts.coverage_campaign qualify --inputs inputs.json --results results.json
 ```
 
-The same node also carries the 12 remote-libvirt rejection cells of `faultinject.inspect`,
-`faultinject.reset` and `faultinject.set` per guest architecture (#3846). They aim at the same
+The same node also carries the 48 remote-libvirt rejection cells (12 scenario ids) of
+`faultinject.inspect`, `faultinject.reset` and `faultinject.set` per guest architecture (#3846). They aim at the same
 target and answer as the local ones. The remote functional cells of those tools stay unbound. The
 break-glass node carries the remote cells of `ops.recover_stranded_activation`: its rejection
 cells, and a functional cell that stops `blocked`, because a remote settle refuses
@@ -489,7 +489,9 @@ architecture differs from the provider host's. With no ppc64le remote image in t
 remote cell on a ppc64le provider stops `blocked` with `no remote lane image for ppc64le`.
 
 `bindings --remote` observes the provider host first and exits 2 naming the blocker when it
-cannot. Each pytest run records the 60 cells of its configuration and skips the other 60. A
+cannot. On an x86_64 provider, each pytest run records the 84 cells of its configuration (60
+lifecycle and 24 faultinject rejection cells) and skips the other configuration's 84 and every
+ppc64le cell. A
 blocked remote prerequisite (§7's list) blocks the cell. A cell blocked before the provider host
 is observed records the control-plane host, so `qualify` adds context-mismatch reasons beside
 `missing-prerequisite`. After the run, `demo-down.sh --wipe --yes` clears the stack. Then check
