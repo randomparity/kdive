@@ -68,14 +68,16 @@ the same node. This is a mapping only; the x86_64 runs are not part of this chan
       architecture), without draining its `boot` job.
    2. Wait, bounded by `STRAND_DEADLINE_S` (1800 s: three 300 s leases plus retry backoff and
       claim latency), until that job has spent its attempts. The predicate is evaluated in SQL
-      on the database clock: a terminal state, or the exact migration 0198 clauses (`running`,
-      `attempt >= max_attempts`, `lease_expires_at < clock_timestamp()`, and
-      `NOT has_acknowledged_external_boot_retry_proof(job)`). Then require the
+      on the database clock: a terminal state, or the migration 0198 clauses `running`,
+      `attempt >= max_attempts` and `lease_expires_at < clock_timestamp()`. The harness role
+      cannot call the revoked `has_acknowledged_external_boot_retry_proof`, so the predicate
+      omits that clause; settlement then answers `job_live`, and the cell observes again. Then
+      require the
       activation `preparing`, the domain still on the worker's daemon and absent from the
       authority's, and `allocations.release` denied with `external_boot_restricted`.
    3. Through the cell's exposure as an outside `platform_admin`: `observe` must answer
-      `observation_requested`; `settle` is repeated while it answers `observation_pending`, and
-      any other refusal fails the cell. It must end `settled` with `data.system_id` equal to the
+      `observation_requested`; `settle` is repeated while it answers `observation_pending`,
+      a `job_live` answer observes again, and any other refusal fails the cell. It must end `settled` with `data.system_id` equal to the
       System. The activation row must then read `abandoned`.
    4. `ops.force_teardown` by the same caller; drain the job; wait for `torn_down`. Require the
       domain absent from the worker's daemon, every recorded disk absent, and no domain for the
@@ -147,10 +149,10 @@ held out of the hand-off until the operator answers. `images.publish` (ADR-0759)
 
 | Contract | Mode | Evidence |
 |---|---|---|
-| collection of both nodes | focused-test | `tests/integration/live_stack/test_power_tool_cell_carriers.py` (node `_cells()` per host arch) |
-| stranded rejection arguments | focused-test | same file |
-| remote functional stranded blocked | focused-test | same file |
-| `skip_foreign_provider` call per remote cell | focused-test | same file |
+| remote faultinject selection | focused-test | `tests/integration/live_stack/test_faultinject_proof.py` (`remote_bound`) |
+| stranded rejection arguments | focused-test | `tests/integration/live_stack/test_stranded_activation.py` (`rejection_args`) |
+| remote functional stranded blocked | focused-test | same file (`require_local`) |
+| carrier wiring and `skip_foreign_provider` call | task-test-not-applicable | collected test modules cannot be imported (`tests/test_test_module_dependencies.py`); the selection rules live in the support modules above |
 | frame without relocation | focused-test | `tests/integration/live_stack/test_authority_lane.py` |
 | strand arm sequence and refusals | focused-test | `tests/integration/live_stack/test_stranded_activation.py` |
 | mapping | focused-test | `just coverage-check`; `tests/scripts/test_coverage_contract.py` |

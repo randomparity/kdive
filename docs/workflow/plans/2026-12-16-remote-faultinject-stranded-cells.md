@@ -50,8 +50,10 @@ Files: new `tests/integration/live_stack/stranded_activation.py`, new
 ## Task 3 — carriers and selection
 
 Files: `tests/integration/test_breakglass_tool_cells_live.py`,
-`tests/integration/test_system_tool_cells_live.py`, new
-`tests/integration/live_stack/test_power_tool_cell_carriers.py`.
+`tests/integration/test_system_tool_cells_live.py`, `faultinject_proof.py` (`TOOLS`,
+`remote_bound`) and `stranded_activation.py` (`rejection_args`, `require_local`), with their
+tests. A collected test module must not be imported by another test, so the selection rules
+live in the support modules.
 
 - Break-glass: add the tool to `TOOLS`, its `_ARMS` entry, `_args` case, `relocate` choice,
   the remote functional `blocked` stop, the `activation_id` validation key, `_cells()` remote
