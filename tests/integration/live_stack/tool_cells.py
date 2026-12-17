@@ -99,15 +99,19 @@ from tests.integration.live_stack.image_smoke import (
 )
 from tests.integration.live_stack.remote_lifecycle import (
     HOST_SSH_ENV,
-    REMOTE_REPRESENTATIVES,
     RemoteHost,
+    RemoteImage,
+    cross_arch_note,
     guest_boot_kernel,
     observer,
     on_remote_system,
     remote_host,
     remote_profile,
+    remote_representative,
     remote_volume_absent,
     remote_xml,
+    require_kernel_controller,
+    skip_foreign_provider,
     staged_base_volume,
     staged_volume,
     volume_sha256,
@@ -141,9 +145,9 @@ _AUDIT_TABLES = frozenset({"audit_log", "platform_audit_log", "tool_invocation"}
 _JWT_STANDARD = frozenset({"sub", "iss", "aud", "exp", "iat", "nbf", "jti"})
 _CONFIGURATIONS: dict[str, tuple[str, list[str]]] = {}
 # The catalog image every provider cell of a host architecture boots.
-LANE_IMAGES = {"x86_64": "fedora-kdive-ready-44"}
+LANE_IMAGES = {"x86_64": "fedora-kdive-ready-44", "ppc64le": "fedora-kdive-ready-44-ppc64le"}
 # The remote representative family every remote provider cell of a guest architecture boots.
-REMOTE_LANE_FAMILIES = {"x86_64": "fedora"}
+REMOTE_LANE_FAMILIES = {"x86_64": "fedora", "ppc64le": "fedora"}
 PUBLISH_TOOL = "images.publish"
 # The single-kernel catalog image a functional images.publish cell publishes and boots, per
 # (architecture, exposure). One image per exposure: images.publish never recycles a finished
@@ -151,6 +155,8 @@ PUBLISH_TOOL = "images.publish"
 PUBLISHED_IMAGES = {
     ("x86_64", "direct"): "fedora-kdive-ready-43-cloud",
     ("x86_64", "gateway"): "rocky-kdive-ready-9",
+    ("ppc64le", "direct"): "fedora-kdive-ready-43-cloud-ppc64le",
+    ("ppc64le", "gateway"): "rocky-kdive-ready-9-ppc64le",
 }
 # The DMI product UUID a KVM guest reports is its libvirt domain UUID.
 IDENTITY_PROBE = PROBE + '; printf "product_uuid=%s\\n" "$(cat /sys/class/dmi/id/product_uuid)"'
@@ -996,12 +1002,16 @@ def run_tool_cell(cell: Cell, scenario: ToolScenario) -> None:
 
     A completed rejection cell records ``rejection``, an unsupported one ``unsupported`` and a
     functional one ``success``. A local provider cell, or a server-only admission refusal, of
-    another host architecture is skipped before the stack is read; any other remote cell's host
-    is the provider host, which its frame observes.
+    another host architecture is skipped before the stack is read. Any other remote cell's host is
+    the provider host: a cell of another architecture than the provider skips, and a cell that
+    uploads a kernel of another architecture than this controller's records ``blocked`` before
+    its scenario runs.
     """
     on_server = cell.provider != "remote-libvirt" or admission_refusal(cell)
     if on_server and cell.host_arch not in (None, platform.machine()):
         pytest.skip(f"{cell.id} runs on a {cell.host_arch} host")
+    if not on_server:
+        skip_foreign_provider(cell)
     base_url = require_stack()
     try:
         issuer = require_issuer()
@@ -1015,6 +1025,8 @@ def run_tool_cell(cell: Cell, scenario: ToolScenario) -> None:
     async def proven(run: CellRun, url: str, issuer: OidcIssuer, db_url: str) -> None:
         proof = {"cell": run.cell.id, "configuration": configuration, "recovery_tools": listed}
         run.artifacts.append(run.writer.artifact(proof))
+        if not on_server:
+            require_kernel_controller(run.cell)
         await scenario(run, url, issuer, db_url)
 
     proves = {"rejection": Outcome.REJECTION, "unsupported": Outcome.UNSUPPORTED}
@@ -1043,10 +1055,12 @@ def bindings(
     digest, null when unstaged. With ``remote``, a remote cell of the provider host's
     architecture boots that architecture's remote representative there: its host is the provider
     host and its ``image_sha256`` the staged base volume's digest, null when unstaged. ``kernel``
-    fills only the kernel fields a cell declares. A functional ``images.publish`` cell boots
-    ``PUBLISHED_IMAGES[(host_arch, exposure)]``, the image it publishes, with a null
-    ``image_sha256``. An unsupported provider cell without a guest is a server-only admission
-    refusal (ADR-0759): like a service cell it binds this host alone, on its own architecture.
+    fills only the kernel fields a cell declares, and only for cells of ``host_arch``: a remote
+    cell of another architecture keeps them null and records ``blocked``. A functional
+    ``images.publish`` cell boots ``PUBLISHED_IMAGES[(host_arch, exposure)]``, the image it
+    publishes, with a null ``image_sha256``. An unsupported provider cell without a guest is a
+    server-only admission refusal (ADR-0759): like a service cell it binds this host alone, on
+    its own architecture.
     """
     bound = [c for c in cells if c.scenario_id.startswith("tool/") and c.node_id]
     contexts = {
@@ -1074,16 +1088,17 @@ def bindings(
         sha = file_sha256(image) if image is not None else None
         entry = load_rootfs_catalog()[name]
         contexts |= _lane_contexts(native, host_os, host_arch, entry, sha, kernel=kernel)
-    family = REMOTE_LANE_FAMILIES.get(remote.host_arch) if remote is not None else None
-    if remote is not None and family is not None:
+    if remote is not None and remote.host_arch in REMOTE_LANE_FAMILIES:
         hosted = [
             c for c in bound if c.provider == "remote-libvirt" and c.guest_arch == remote.host_arch
         ]
-        base = REMOTE_REPRESENTATIVES[family]
+        base = remote_lane_image(remote.host_arch)
         volume = volumes(base.name) if hosted else None
         sha = digest(remote.dest, remote.pool, volume) if volume else None
+        # The controller uploads its own kernel fixture: another architecture binds none.
+        remote_kernel = kernel if remote.host_arch == host_arch else None
         contexts |= _lane_contexts(
-            hosted, remote.host_os, remote.host_arch, base, sha, kernel=kernel
+            hosted, remote.host_os, remote.host_arch, base, sha, kernel=remote_kernel
         )
     return InputBindings(version=1, candidate_sha=candidate, matrix_sha256=matrix, cells=contexts)
 
@@ -1111,6 +1126,17 @@ def _lane_contexts(
         )
         for cell in cells
     }
+
+
+def remote_lane_image(arch: str) -> RemoteImage:
+    """The remote representative every remote provider cell of guest ``arch`` boots.
+
+    An architecture with no lane family, or whose family has no image for it, is blocked.
+    """
+    family = REMOTE_LANE_FAMILIES.get(arch)
+    if family is None:
+        raise ScenarioStop(Outcome.BLOCKED, f"no remote lane image for {arch}")
+    return remote_representative(family, arch)
 
 
 def lane_image() -> tuple[str, RootfsCatalogEntry]:
@@ -1232,10 +1258,8 @@ def _local_lane() -> Lane:
 
 
 def _remote_lane(arch: str) -> Lane:
-    family = REMOTE_LANE_FAMILIES.get(arch)
-    if family is None:
-        raise ScenarioStop(Outcome.BLOCKED, f"no remote lane image for {arch}")
-    image = REMOTE_REPRESENTATIVES[family]
+    image = remote_lane_image(arch)
+    family = REMOTE_LANE_FAMILIES[arch]
     host = remote_host()
     volume = staged_base_volume(image)
 
@@ -1502,6 +1526,8 @@ def main(argv: list[str] | None = None) -> int:
         for cell_id, c in inputs.cells.items()
         if cell_id not in published
     )
+    if remote is not None and remote.host_arch != host_arch:
+        print(cross_arch_note(remote.host_arch))
     if unstaged:
         print(
             f"{unstaged} provider binding(s) have no image digest: stage the lane image "

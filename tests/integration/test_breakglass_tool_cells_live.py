@@ -52,7 +52,6 @@ from tests.integration.live_stack.authority_faults import ToolCall
 from tests.integration.live_stack.authority_lane import AuthoritySystem
 from tests.integration.live_stack.image_smoke import staged_image
 from tests.integration.live_stack.remote_lifecycle import (
-    REMOTE_REPRESENTATIVES,
     observer,
     remote_host,
     remote_kdive_domains,
@@ -77,6 +76,7 @@ from tests.integration.live_stack.tool_cells import (
     one,
     project_state,
     prove_rejection,
+    remote_lane_image,
     run_tool_cell,
     tool_cells,
 )
@@ -164,7 +164,7 @@ def _inventory(cell: Cell) -> tuple[set[str], bool]:
     """The provider's ``kdive-`` domains, and whether the lane's staged base still exists."""
     if cell.provider == _REMOTE:
         host = remote_host()
-        image = REMOTE_REPRESENTATIVES[REMOTE_LANE_FAMILIES[str(cell.guest_arch)]]
+        image = remote_lane_image(str(cell.guest_arch))
         conn = observer(host.dest)
         try:
             present = _volume_present(conn, host.pool, staged_base_volume(image))

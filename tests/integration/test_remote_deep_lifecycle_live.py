@@ -1,6 +1,7 @@
 """Remote deep lifecycle on a separate provider host (#2810, ADR-0715).
 
-``live_stack``-marked. One parameter per ``deep-lifecycle/remote-libvirt/x86_64`` contract cell:
+``live_stack``-marked. One parameter per ``deep-lifecycle/remote-libvirt/<arch>`` contract cell;
+a cell of another architecture than the provider host skips with no record. For the others,
 the family's remote base image is provisioned on the ``remote-libvirt`` host, the cell's pinned
 fixture kernel is uploaded, completed, installed in-guest and booted over HTTP, and the test
 reconnects with the same key, checks the running release and GNU build ID, reads the installed
@@ -32,10 +33,12 @@ from tests.integration.live_stack.deep_lifecycle import (
 )
 from tests.integration.live_stack.remote_lifecycle import (
     REMOTE_BLOCKED,
-    REMOTE_REPRESENTATIVES,
     guest_boot_kernel,
     on_remote_system,
     remote_cells,
+    remote_representative,
+    require_kernel_controller,
+    skip_foreign_provider,
 )
 from tests.integration.live_stack.scenario import CellRun, ScenarioStop, run_cell
 
@@ -48,6 +51,7 @@ async def _deep(run: CellRun, base_url: str, issuer: OidcIssuer, db_url: str, *,
     family = str(run.cell.family)
     if family in REMOTE_BLOCKED:
         raise ScenarioStop(Outcome.BLOCKED, REMOTE_BLOCKED[family])
+    require_kernel_controller(run.cell)
     root = os.environ.get(FIXTURE_ROOT_ENV)
     if not root:
         raise ScenarioStop(
@@ -66,7 +70,7 @@ async def _deep(run: CellRun, base_url: str, issuer: OidcIssuer, db_url: str, *,
             system_id,
             owned,
             project=_PROJECT,
-            entry=REMOTE_REPRESENTATIVES[family],
+            entry=remote_representative(family, arch),
             tree=tree,
             manifest=manifest,
             tmp=tmp,
@@ -81,7 +85,10 @@ async def _deep(run: CellRun, base_url: str, issuer: OidcIssuer, db_url: str, *,
     )
 
 
-@pytest.mark.parametrize("cell", remote_cells(), ids=lambda c: f"{c.family}-{baseline(c)}")
+@pytest.mark.parametrize(
+    "cell", remote_cells(), ids=lambda c: f"{c.guest_arch}-{c.family}-{baseline(c)}"
+)
 def test_remote_deep_lifecycle(cell: Cell, tmp_path: Path) -> None:
     """Upload → install → boot → reconnect → build identity → module → remote-side cleanup."""
+    skip_foreign_provider(cell)
     run_cell(cell, partial(_deep, tmp=tmp_path))

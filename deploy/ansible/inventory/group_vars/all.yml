@@ -67,6 +67,17 @@ kdive_image_catalog:
     distro: fedora
     version: "43"
     source: virt-builder
+  # virt-builder publishes no ppc64le Fedora 43 template, so POWER uses the pinned Fedora cloud
+  # image (the same pin as fixtures/local-libvirt/rootfs_catalog.toml). Defined, not yet built
+  # or booted on POWER (#3860).
+  - name: fedora-kdive-remote-base-43-ppc64le
+    distro: fedora
+    version: "43"
+    source: cloud-image
+    arches: [ppc64le]
+    cloud_image_url: >-
+      https://dl.fedoraproject.org/pub/fedora-secondary/releases/43/Cloud/ppc64le/images/Fedora-Cloud-Base-Generic-43-1.6.ppc64le.qcow2
+    cloud_image_checksum: sha256:50c51fb73f01722b737031c333e92c0fe5bd0c3760421fe104bd888941cd41bb
   - name: ubuntu-2404-kdive-remote-base
     distro: ubuntu
     version: "24.04"
@@ -116,6 +127,7 @@ kdive_image_catalog:
     distro: rocky
     version: "10"
     source: cloud-image  # RHEL-family: Fedora helpers/packages apply
+    arches: [x86_64, ppc64le]  # ppc64le defined, not yet built or booted on POWER (#3860)
     cloud_image_url: >-
       https://dl.rockylinux.org/pub/rocky/10/images/{{ ansible_architecture
       }}/Rocky-10-GenericCloud-Base.latest.{{ ansible_architecture }}.qcow2

@@ -6,7 +6,7 @@ import asyncio
 import base64
 import hashlib
 import json
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -17,6 +17,7 @@ from uuid import UUID
 import pytest
 
 from kdive.domain.errors import ErrorCategory
+from kdive.images.rootfs.catalog import load_rootfs_catalog
 from kdive.mcp.dev_harness import LiveStackToolError, OidcIssuer
 from kdive.mcp.responses import ToolResponse
 from kdive.mcp.tools._common import capability_unsupported
@@ -26,7 +27,7 @@ from kdive.serialization import JsonValue
 from scripts.coverage_campaign.contract import Cell, build_contract, load_mapping, read_inventory
 from scripts.coverage_campaign.evidence import Context, Evidence, Outcome
 from scripts.coverage_campaign.results import _context_errors, qualify
-from tests.integration.live_stack import scenario, tool_cells
+from tests.integration.live_stack import remote_lifecycle, scenario, tool_cells
 from tests.integration.live_stack.allocation_accounting_cells import _SYSTEM_BODIES
 from tests.integration.live_stack.evidence import EvidenceWriter, RunIdentity
 from tests.integration.live_stack.remote_lifecycle import RemoteHost, guest_boot_kernel
@@ -782,6 +783,91 @@ def test_remote_faultinject_refusals_bind_the_provider_guest(tool: str) -> None:
     }
 
 
+def test_the_x86_64_lane_selections_are_unchanged() -> None:
+    assert tool_cells.LANE_IMAGES["x86_64"] == "fedora-kdive-ready-44"
+    assert tool_cells.REMOTE_LANE_FAMILIES["x86_64"] == "fedora"
+    assert {e: n for (a, e), n in tool_cells.PUBLISHED_IMAGES.items() if a == "x86_64"} == {
+        "direct": "fedora-kdive-ready-43-cloud",
+        "gateway": "rocky-kdive-ready-9",
+    }
+    assert tool_cells.remote_lane_image("x86_64").name == "fedora-kdive-remote-base-43"
+
+
+def test_the_ppc64le_lane_boots_ppc64le_catalog_images() -> None:
+    catalog = load_rootfs_catalog()
+    assert catalog[tool_cells.LANE_IMAGES["ppc64le"]].arch == "ppc64le"
+    published = {e: n for (a, e), n in tool_cells.PUBLISHED_IMAGES.items() if a == "ppc64le"}
+    # One image per exposure: images.publish never recycles a finished job of the same name.
+    assert set(published) == {"direct", "gateway"} and len(set(published.values())) == 2
+    assert {catalog[name].arch for name in published.values()} == {"ppc64le"}
+
+
+@pytest.mark.parametrize("arch", sorted(tool_cells.REMOTE_LANE_FAMILIES))
+def test_the_remote_lane_image_is_of_its_guest_arch(arch: str) -> None:
+    assert tool_cells.remote_lane_image(arch).arch == arch
+
+
+def test_an_arch_without_a_remote_lane_is_blocked() -> None:
+    with pytest.raises(ScenarioStop) as stop:
+        tool_cells.remote_lane_image("aarch64")
+    assert stop.value.outcome is Outcome.BLOCKED
+    assert "no remote lane image for aarch64" in str(stop.value)
+
+
+@pytest.mark.parametrize(("controller", "kernel"), [("ppc64le", "c" * 64), ("x86_64", None)])
+def test_a_ppc64le_provider_binds_ppc64le_guests_and_only_a_native_kernel(
+    controller: str, kernel: str | None
+) -> None:
+    install = _bound(_cell("runs.install", "remote-libvirt", "ppc64le"))
+    ssh_info = _bound(_cell("systems.ssh_info", "remote-libvirt", "ppc64le"))
+    foreign = _bound(_cell("systems.ssh_info", "remote-libvirt", "x86_64"))
+    host = RemoteHost("operator@provider.example", "default", "fedora:43", "ppc64le", "kvm")
+    inputs = bindings(
+        "a" * 40,
+        host_os="ubuntu:26.04",
+        host_arch=controller,
+        matrix="b" * 64,
+        cells=[install, ssh_info, foreign],
+        staged=lambda _name: None,
+        kernel={"kernel_sha256": "c" * 64},
+        remote=host,
+        digest=lambda *_: "f" * 64,
+        volumes=lambda name: f"{name}.qcow2",
+    )
+    assert set(inputs.cells) == {install.id, ssh_info.id}
+    for cell in (install, ssh_info):
+        bound = inputs.cells[cell.id]
+        assert (bound.host_arch, bound.guest_os, bound.guest_arch) == (
+            "ppc64le",
+            "fedora:43",
+            "ppc64le",
+        )
+    assert inputs.cells[install.id].kernel_sha256 == kernel
+
+
+def test_remote_bindings_accept_a_ppc64le_provider(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    host = RemoteHost("operator@provider.example", "default", "fedora:43", "ppc64le", "kvm")
+    release = tmp_path / "os-release"
+    release.write_text('ID=ubuntu\nVERSION_ID="26.04"\n', encoding="utf-8")
+    monkeypatch.setattr(tool_cells, "remote_host", lambda: host)
+    monkeypatch.setattr(tool_cells.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(
+        tool_cells, "Path", lambda p: release if p == "/etc/os-release" else Path(p)
+    )
+    monkeypatch.setenv("KDIVE_SYSTEMS_TOML", str(tmp_path / "absent.toml"))
+    out = tmp_path / "inputs.json"
+    argv = ["bindings", "--remote", "--candidate", "a" * 40, "--out", str(out)]
+    assert tool_cells.main(argv) == 0
+    cells = json.loads(out.read_text(encoding="utf-8"))["cells"]
+    remote = [c for i, c in cells.items() if "/remote-libvirt/ppc64le/" in i and "guest_os" in c]
+    assert remote and {(c["host_arch"], c["guest_arch"]) for c in remote} == {
+        ("ppc64le", "ppc64le")
+    }
+    assert "need a ppc64le controller" in capsys.readouterr().out
+
+
 def test_remote_bindings_refuse_a_provider_without_a_lane_image(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -897,6 +983,7 @@ def test_remote_cell_is_not_skipped_by_control_plane_arch(
     def stack() -> str:
         raise RuntimeError("stack read")
 
+    monkeypatch.delenv("REMOTE_PROVIDER_SSH", raising=False)
     monkeypatch.setattr(tool_cells, "require_stack", stack)
     monkeypatch.setattr(tool_cells.platform, "machine", lambda: "aarch64")
 
@@ -909,6 +996,61 @@ def test_remote_cell_is_not_skipped_by_control_plane_arch(
             tool_cells.run_tool_cell(cell, never)
     except pytest.skip.Exception as exc:
         pytest.fail(f"the remote cell was skipped by the control plane's arch: {exc}")
+
+
+def test_a_remote_cell_skips_a_foreign_provider_before_the_stack_is_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def foreign(cell: object) -> None:
+        pytest.skip(f"the provider host is ppc64le; {cell} needs x86_64")
+
+    def stack() -> str:
+        raise AssertionError("the stack must not be read")
+
+    async def never(*_: object) -> None:
+        raise AssertionError("the scenario must not run")
+
+    monkeypatch.setattr(tool_cells, "skip_foreign_provider", foreign)
+    monkeypatch.setattr(tool_cells, "require_stack", stack)
+    with pytest.raises(pytest.skip.Exception, match="the provider host is ppc64le"):
+        tool_cells.run_tool_cell(_cell("systems.ssh_info", "remote-libvirt", "x86_64"), never)
+
+
+@pytest.mark.parametrize(("controller", "guest"), [("x86_64", "ppc64le"), ("ppc64le", "x86_64")])
+def test_a_cross_arch_kernel_cell_records_blocked_before_its_scenario(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, controller: str, guest: str
+) -> None:
+    ran: list[str] = []
+    recorded: list[object] = []
+    monkeypatch.setattr(tool_cells, "skip_foreign_provider", lambda _cell: None)
+    monkeypatch.setattr(tool_cells, "require_stack", lambda: "http://stack.test/mcp")
+    monkeypatch.setattr(tool_cells, "require_issuer", lambda: cast(OidcIssuer, object()))
+    monkeypatch.setattr(
+        tool_cells, "server_configuration", lambda *_: ("default", sorted(RECOVERY_TOOLS))
+    )
+    monkeypatch.setattr(remote_lifecycle.platform, "machine", lambda: controller)
+
+    def run_cell(cell: Cell, body: Callable[..., Awaitable[None]], *, proves: Outcome) -> None:
+        run = CellRun(cell, EvidenceWriter(tmp_path))
+        try:
+            asyncio.run(body(run, "u", object(), "db"))
+        except ScenarioStop as stop:
+            recorded.append(stop.outcome)
+
+    async def scenario_(*_: object) -> None:
+        ran.append("scenario")
+
+    monkeypatch.setattr(tool_cells, "run_cell", run_cell)
+    install = _cell("runs.install", "remote-libvirt", guest)
+    assert install.configuration == "default"
+    tool_cells.run_tool_cell(install, scenario_)
+    assert (recorded, ran) == ([Outcome.BLOCKED], [])
+    monkeypatch.setattr(remote_lifecycle.platform, "machine", lambda: guest)
+    tool_cells.run_tool_cell(install, scenario_)
+    ssh_info = _cell("systems.ssh_info", "remote-libvirt", guest)
+    monkeypatch.setattr(remote_lifecycle.platform, "machine", lambda: controller)
+    tool_cells.run_tool_cell(ssh_info, scenario_)
+    assert (recorded, ran) == ([Outcome.BLOCKED], ["scenario", "scenario"])
 
 
 def test_lane_target_prepares_once_per_provider(

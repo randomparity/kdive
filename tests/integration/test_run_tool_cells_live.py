@@ -59,10 +59,7 @@ from tests.integration.live_stack.deep_lifecycle import (
     uploaded_kernel_inputs,
 )
 from tests.integration.live_stack.image_smoke import Endpoint, provenance_matches, ssh
-from tests.integration.live_stack.remote_lifecycle import (
-    REMOTE_REPRESENTATIVES,
-    guest_boot_kernel,
-)
+from tests.integration.live_stack.remote_lifecycle import guest_boot_kernel
 from tests.integration.live_stack.scenario import CellRun, ScenarioStop, on_catalog_system
 from tests.integration.live_stack.service_cells import (
     _fixture,
@@ -94,6 +91,7 @@ from tests.integration.live_stack.tool_cells import (
     project_state,
     prove_refusal,
     prove_rejection,
+    remote_lane_image,
     run_tool_cell,
     settled,
     tool_cells,
@@ -524,7 +522,7 @@ async def _publish_state(db_url: str, provider: str, name: str) -> dict[str, obj
 def _rejected_image(cell: Cell) -> str:
     """The image name a publish rejection aims at: the published image, or the remote lane's."""
     if cell.provider == _REMOTE:
-        return REMOTE_REPRESENTATIVES[REMOTE_LANE_FAMILIES[str(cell.guest_arch)]].name
+        return remote_lane_image(str(cell.guest_arch)).name
     return PUBLISHED_IMAGES[(platform.machine(), cell.exposure)]
 
 
