@@ -91,7 +91,10 @@ def _carries_functional(cell: Cell, *, observes_guest: bool) -> bool:
 8. Delete `test_require_local_blocks_every_remote_functional_cell` and its unused imports from
    `test_stranded_activation.py`. In `test_tool_cell_carriers.py`, change `32` to `24` and delete
    `test_the_breakglass_carrier_blocks_a_remote_stranded_cell_first`.
-9. Update the two runbook sentences that name #3859.
+9. Update the two runbook sentences that name #3859, and the demo-up count paragraph of
+   `live-testing.md`: 84 → 82 cells per configuration, 16 → 14 blocked, 16 → 14 x86_64 stranded
+   cells, 168 → 164 x86_64 cells and 32 → 28 blocked. Recompute each number from
+   `build_contract()` before writing it. Leave the historical "Last run" records unchanged.
 10. Run the green commands, `just lint` and `just type`; commit.
 
 Acceptance: the steps' green commands pass; `build_contract()` gives 6,999 cells, #2818 2,630,

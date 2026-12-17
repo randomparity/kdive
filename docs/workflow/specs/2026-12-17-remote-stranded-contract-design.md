@@ -40,7 +40,9 @@ a remote fixture.
   `stranded_activation.require_local` call and its docstring clause. `stranded_activation.py`
   drops `REMOTE_BLOCKED`, `require_local` and their imports. `_cells()` does not change.
 - The runbooks `live-testing.md` and `remote-live-stack.md` say that the contract has no remote
-  functional cell for this tool (ADR-0816; #3859).
+  functional cell for this tool (ADR-0816; #3859). The demo-up count paragraph of
+  `live-testing.md` ("Break-glass provider tool cells") becomes 82 cells per configuration
+  (14 blocked, 14 stranded) and `qualify` 136 of 164 with 28 blocked.
 
 No ADR: the rule applies ADR-0816 and decision A, and it decides nothing new.
 
