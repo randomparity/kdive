@@ -13,11 +13,8 @@ import pytest
 from kdive.domain.errors import ErrorCategory
 from kdive.mcp.responses import ToolResponse
 from kdive.serialization import JsonValue
-from scripts.coverage_campaign.evidence import Outcome
 from tests.integration.live_stack import stranded_activation
 from tests.integration.live_stack.authority_lane import AuthorityInventory, AuthoritySystem
-from tests.integration.live_stack.scenario import ScenarioStop
-from tests.integration.live_stack.tool_cells import tool_cells
 from tests.live_vm.installed_local_authority_support import ActivationJob, ResourceLedger
 
 _SYSTEM = "11111111-2222-4333-8444-555555555555"
@@ -258,22 +255,3 @@ def test_rejection_args_observe_the_named_activation() -> None:
     args = stranded_activation.rejection_args(_SYSTEM)
     assert args == {"activation_id": _SYSTEM, "step": "observe", "reason": "coverage #3846"}
     assert stranded_activation.ID_KEY in args
-
-
-@pytest.mark.parametrize("arch", ["x86_64", "ppc64le"])
-def test_require_local_blocks_every_remote_functional_cell(arch: str) -> None:
-    cells = [
-        c
-        for c in tool_cells((stranded_activation.TOOL,))
-        if c.kind == "functional" and c.guest_arch == arch
-    ]
-    assert {c.provider for c in cells} == {"local-libvirt", "remote-libvirt"}
-    for cell in cells:
-        if cell.provider == "local-libvirt":
-            assert stranded_activation.require_local(cell) is None
-            continue
-        with pytest.raises(ScenarioStop) as stop:
-            stranded_activation.require_local(cell)
-        assert stop.value.outcome is Outcome.BLOCKED
-        assert "ADR-0816" in str(stop.value)
-        assert "stranded_observation_unsupported" in str(stop.value)

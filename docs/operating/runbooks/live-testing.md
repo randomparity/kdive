@@ -2399,8 +2399,9 @@ compares. `ops.force_teardown` alone does not require the provider `authority` r
   `ops.force_teardown` must leave the System `torn_down`, the domain undefined on both daemons and
   its disks gone. If the cell fails before it settles, the frame refuses to tear the System down;
   recover it with the
-  [stranded activation runbook](stranded-activation-recovery.md). The remote functional cell
-  stops `blocked`: a remote settle refuses `stranded_observation_unsupported`
+  [stranded activation runbook](stranded-activation-recovery.md). The contract has no remote
+  functional cell for this tool: only local-libvirt carries the stranded observation, and no
+  remote System reaches the stranded shape
   ([ADR-0816](../../adr/0816-stranded-activation-settlement.md); #3859).
 - A remote cell whose guest architecture is not the provider host's architecture is skipped. A
   ppc64le remote cell on a ppc64le provider boots `fedora-kdive-remote-base-43-ppc64le` (#3860).
@@ -2424,10 +2425,10 @@ uv run python -m tests.integration.live_stack.evidence assemble \
 uv run python -m scripts.coverage_campaign qualify --inputs inputs.json --results results.json
 ```
 
-On the demo-up lane with an x86_64 host and provider, each configuration records 84 cells (4
-`success`, 64 `rejection` and 16 `blocked`): the 68 above plus the 16 x86_64
-`ops.recover_stranded_activation` cells. It skips the other configuration's 84 and every ppc64le
-remote cell. `qualify` then qualifies 136 of the 168 x86_64 cells and lists the 32 blocked cells,
+On the demo-up lane with an x86_64 host and provider, each configuration records 82 cells (4
+`success`, 64 `rejection` and 14 `blocked`): the 68 above plus the 14 x86_64
+`ops.recover_stranded_activation` cells. It skips the other configuration's 82 and every ppc64le
+remote cell. `qualify` then qualifies 136 of the 164 x86_64 cells and lists the 28 blocked cells,
 so it exits non-zero by design. `demo-down.sh --wipe --yes` clears the stack and the worker's
 libvirt, but it does not reach the provider host. So before each wipe, including the one between
 the configurations, check the provider: `virsh list --all` there must show no `kdive-` domain,

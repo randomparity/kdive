@@ -15,9 +15,9 @@ authority lanes through :func:`~tests.integration.live_stack.authority_cells.run
 outside platform admin through the cell's exposure; ``resolve_external_boot_conflict`` runs its
 conflict arm on the frame's own client. ``recover_stranded_activation`` runs
 :func:`~tests.integration.live_stack.stranded_activation.recovered` on an authority frame that
-leaves its System on the worker (ADR-0816); its remote functional cell stops ``blocked``, as the
-recovery is local-libvirt only. A remote cell whose architecture is not the provider host's is
-skipped. A rejection cell aims at the stack's
+leaves its System on the worker (ADR-0816); the contract has no remote functional cell for it, as
+the recovery is local-libvirt only (#3859). A remote cell whose architecture is not the provider
+host's is skipped. A rejection cell aims at the stack's
 :func:`~tests.integration.live_stack.tool_cells.lane_target` for its provider.
 ``docs/operating/runbooks/live-testing.md`` covers both lanes.
 """
@@ -292,8 +292,6 @@ async def _scenario(run: CellRun, base_url: str, issuer: OidcIssuer, db_url: str
     caller = HttpCaller(cast(Exposure, run.cell.exposure), base_url, issuer)
     tool = run.cell.operation
     if run.cell.kind == "functional":
-        if tool == _STRANDED:
-            stranded_activation.require_local(run.cell)
         if tool != _TEARDOWN:
             await _authority(run, caller, base_url, issuer, db_url)
             return

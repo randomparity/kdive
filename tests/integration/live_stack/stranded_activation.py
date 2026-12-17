@@ -21,8 +21,6 @@ import psycopg
 
 from kdive.mcp.responses import ToolResponse
 from kdive.providers.shared.runtime_paths import domain_name_for
-from scripts.coverage_campaign.contract import Cell
-from scripts.coverage_campaign.evidence import Outcome
 from tests.integration.live_stack.authority_faults import ToolCall, activation_of
 from tests.integration.live_stack.authority_lane import (
     AuthoritySystem,
@@ -30,7 +28,7 @@ from tests.integration.live_stack.authority_lane import (
     worker_domains,
 )
 from tests.integration.live_stack.cleanup import disk_absent, domain_disks
-from tests.integration.live_stack.scenario import ScenarioStop, domain_xml
+from tests.integration.live_stack.scenario import domain_xml
 from tests.integration.live_stack.spine import await_system_state, drain_job, ok, scalar
 from tests.integration.live_stack.tool_cells import lane_image
 from tests.live_vm.installed_local_authority_support import start_external_boot_activation
@@ -38,12 +36,6 @@ from tests.live_vm.installed_local_authority_support import start_external_boot_
 TOOL = "ops.recover_stranded_activation"
 ID_KEY = "activation_id"
 REASON = "coverage #3846"
-# The contract question of the remote functional cells this reason blocks is #3859.
-REMOTE_BLOCKED = (
-    "ADR-0816: only local-libvirt carries the stranded observation, so a remote-libvirt settle "
-    "refuses stranded_observation_unsupported, and no remote stranded fixture exists: a remote "
-    "strand needs an authority route added to the Resource after its System was provisioned"
-)
 # Three 300 s leases of the stranding boot job, plus its retry backoff and claim latency.
 STRAND_DEADLINE_S = 1800.0
 SETTLE_DEADLINE_S = 900.0
@@ -66,12 +58,6 @@ Pause = Callable[[], Awaitable[None]]
 def rejection_args(activation_id: str) -> dict[str, object]:
     """The ``observe`` call of a rejection cell; ``platform_admin`` is checked before the id."""
     return {ID_KEY: activation_id, "step": "observe", "reason": REASON}
-
-
-def require_local(cell: Cell) -> None:
-    """Stop a remote ``cell`` ``blocked``: the recovery is local-libvirt only (ADR-0816)."""
-    if cell.provider != "local-libvirt":
-        raise ScenarioStop(Outcome.BLOCKED, REMOTE_BLOCKED)
 
 
 async def _pause() -> None:
