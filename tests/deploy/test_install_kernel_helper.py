@@ -452,6 +452,31 @@ def test_fallback_alias_protects_existing_guest_assets(
 
 
 @requires_curl
+@pytest.mark.parametrize("asset", ["linux", "initrd"])
+def test_absolute_alias_chain_restarts_at_the_boot_filesystem_root(
+    tmp_path: Path, asset: str
+) -> None:
+    path, env = _stub_guest(tmp_path)
+    boot = tmp_path / "boot"
+    target = boot / (f"vmlinuz-{_KVER}" if asset == "linux" else f"initramfs-{_KVER}.img")
+    target.write_bytes(b"stock asset")
+    (boot / "stock").symlink_to(target.name)
+    (boot / "sub").mkdir()
+    alias = boot / "sub/alias"
+    alias.symlink_to("/stock")
+    fallback = boot / "loader/entries/emergency.conf"
+    fallback.write_text(f"title rescue\nversion 0-rescue\n{asset} /sub/alias\n")
+
+    proc = _run(*_install_args(_bundle(tmp_path)), path=path, env=env)
+
+    assert proc.returncode == 1, proc.stderr
+    assert _KVER in proc.stderr
+    assert "set LOCALVERSION" in proc.stderr
+    assert target.read_bytes() == b"stock asset"
+    assert alias.readlink() == Path("/stock")
+
+
+@requires_curl
 @pytest.mark.parametrize("mounted", ["0", "1"])
 def test_fallback_alias_outside_boot_directory_preserves_existing_kernel(
     tmp_path: Path, mounted: str
