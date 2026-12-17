@@ -162,12 +162,12 @@ def test_main_refuses_a_host_arch_with_no_image(
 def test_main_refuses_a_provider_with_no_remote_image(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    host = rl.RemoteHost("op@host", "default", "ubuntu:24.04", "ppc64le", "none")
+    host = rl.RemoteHost("op@host", "default", "ubuntu:24.04", "s390x", "none")
     monkeypatch.setattr(rl, "remote_host", lambda: host)
     out = tmp_path / "inputs.json"
     argv = ["bindings", "--candidate", "a" * 40, "--out", str(out), "--remote"]
     assert rl.main([*argv, "--failures", "orchestration"]) == 2
-    assert "cannot bind the remote cells: no ppc64le remote" in capsys.readouterr().out
+    assert "cannot bind the remote cells: no s390x remote" in capsys.readouterr().out
     assert not out.exists()
 
 
