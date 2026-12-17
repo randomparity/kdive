@@ -10,8 +10,9 @@
 #       curl the ADR-0081 gzip bundle (boot/vmlinuz + lib/modules/<ver>), install it, and
 #       add-or-replace ONE deterministic grub slot (title "kdive"): the default entry's args plus
 #       <cmdline>, minus any crashkernel= the default carried when <cmdline> has none.
-#       Preserve fallback assets: reject a release that a non-KDIVE boot entry uses, or any
-#       release when a fallback entry's files or module release cannot be resolved.
+#       Preserve fallback assets: reject a release that a non-KDIVE BLS entry in
+#       /boot/loader/entries uses, or any release when such an entry's files or module release
+#       cannot be resolved. Menu entries written directly in grub.cfg are not inspected.
 #       Does NOT change the boot selection. method=kdump also enables the kdump service.
 #       Idempotent: re-running converges to the same /boot + grub state.
 #   boot-id
@@ -109,6 +110,8 @@ refuse_unproven() {
 
 # A fallback entry owns its version, every linux and initrd file, and the module
 # tree of its kernel release. Refuse unless all of them are independent of $release.
+# The module release is the entry's version, else its vmlinuz-<release> file name;
+# the kernel image itself is not read.
 check_fallback_entry() {
   local release=$1 entry=$2 fields key token version="" kernel_release="" has_linux=0
   fields="$(awk '$1 == "version" || $1 == "linux" || $1 == "initrd" {
