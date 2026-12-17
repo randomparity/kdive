@@ -108,6 +108,24 @@ def test_a_runnable_cell_frames_its_body_with_the_bound_fixture(
     assert seen == [(_TREE, _MANIFEST)]
 
 
+def test_an_unmoved_cell_frames_its_system_without_relocation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+    _fake_lanes(monkeypatch, calls)
+    run = CellRun(_cell("ops.force_release", "local-libvirt"), EvidenceWriter(tmp_path))
+
+    async def body(_system: AuthoritySystem, _tree: Path, _manifest: object) -> dict[str, object]:
+        return {"effect": True}
+
+    asyncio.run(
+        authority_cells.run_authority_cell(
+            run, "url", cast(Any, None), "db", body, project="p", relocate=False
+        )
+    )
+    assert calls == ["fixture", "frame:p:unmoved", "effect:['effect']"]
+
+
 class _Caller:
     """An exposure that records its grants and answers with fixed envelopes."""
 

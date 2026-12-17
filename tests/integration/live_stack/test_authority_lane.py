@@ -367,6 +367,20 @@ def test_unmoved_frame_leaves_the_system_on_the_worker(
     assert "cleanup" in run.assertions
 
 
+def test_unmoved_cleanup_closes_the_ledger_investigations(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls = _unmoved(monkeypatch, tmp_path)
+
+    async def body(system: authority_lane.AuthoritySystem) -> dict[str, object]:
+        system.ledger.record(authority_lane.OwnedResource(kind="investigation", identity="inv"))
+        return {"observed": True}
+
+    _unmoved_frame(_run(tmp_path), body)
+    order = ["investigations.get", "investigations.close", "systems.teardown"]
+    assert [c for c in calls if c in set(order)] == order
+
+
 @pytest.mark.parametrize(
     ("worker", "authority", "message"),
     [
