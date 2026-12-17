@@ -16,7 +16,7 @@ The coverage contract has 92 ppc64le tool cells with no mapped test:
   file under `tests/integration` calls the tool.
 
 The scenario ids carry no architecture, so a mapping also binds the matching x86_64 cells to
-the same node. This is a mapping only; the x86_64 runs are not part of this change.
+the same node. The x86_64 cells are not run in this change.
 
 ## Scope
 
@@ -50,16 +50,15 @@ the same node. This is a mapping only; the x86_64 runs are not part of this chan
 3. **Frame without relocation.** `on_authority_system` and `run_authority_cell` take a keyword
    `relocate: bool = True`. With `relocate=False` the local branch provisions through the fixed
    worker as today, then skips the fixture move, the confinement probes and the fixture
-   verification. It instead (`_worker_owned`) requires the System's domain to be defined on the worker's daemon
+   verification. It instead requires the System's domain to be defined on the worker's daemon
    and absent from the authority's, and it records the accelerator from the worker's domain
    type. The effect names `STRANDED_PROVENANCE` ("fixture-mode System provisioned through the
    fixed worker and left on the worker's daemon; the Resource's relocated_authority_instance
    declaration admits its Runs to the authority, which cannot find its domain") instead of
    `FIXTURE_PROVENANCE`, as operator decision D1 (#3186) requires a record to say how its System
-   was made. Before `systems.teardown`, the un-moved branch of `_cleanup`
-   (`_require_no_preparing`) counts the System's activations in `preparing`: when any activation
-   of the System is `preparing`, cleanup raises `UNSETTLED_TEARDOWN`, which names the
-   stranded-activation runbook, instead of tearing down, because a teardown before settlement
+   was made. Before `systems.teardown`, the un-moved branch of `_cleanup` counts the System's
+   activations in `preparing`: when any activation of the System is `preparing`, cleanup raises
+   an error that names the stranded-activation runbook, instead of tearing down, because a teardown before settlement
    puts the System past recovery (`system_ended`). `_cleanup` closes the ledger's Investigations whenever a ledger exists, not only when
    a fixture was made. The fixture-mode lane inventory (`relocated_authority_instance`) admits
    `runs.install` and `runs.boot` of that System to the authority (ADR-0752), which cannot find
@@ -121,8 +120,8 @@ port (ADR-0825, ADR-0826). The correction:
   either table. `_provider_refusal` keeps the cell's guest, accelerator and roles
   (server/worker/reconciler), sets `kind="unsupported"`, empty `inputs`, and an observation that
   names `capability_unsupported` and the unchanged project. The matrix hash changes.
-- `faultinject_proof.refused` calls the tool on the ready lane System (`faultinject.set` with
-  the inert arguments) and requires `configuration_error`, `retryable` false and `data` equal to
+- `faultinject_proof.refused` calls the cell's tool on the ready lane System (with the inert
+  arguments for `faultinject.set`) and requires `configuration_error`, `retryable` false and `data` equal to
   `REMOTE_REFUSAL` on its four keys, with the project state unchanged.
 - The system carrier's `_refused` scenario provisions the provider-lane representative in a fresh
   project through `on_lane_system` and runs `refused` as the body.
@@ -136,7 +135,8 @@ port (ADR-0825, ADR-0826). The correction:
    collects these nodes and runs their unit tests.
 2. Invariants and assets: evidence identity (a record names the cell of the architecture that
    ran); no failed or blocked run becomes a skip or a success; the lane's daemons end as they
-   began; x86_64 cells keep their assertions and outcomes.
+   began; x86_64 cells outside the remote faultinject tools keep their assertions and outcomes
+   (the 12 x86_64 remote faultinject functional cells change per *Contract correction*).
 3. Accepted failure classes:
    - A strand cell that fails before `settled` leaves a stranded System on the lane. The frame's
      cleanup then fails, either because its job drain times out on a `running` exhausted boot
@@ -164,11 +164,13 @@ port (ADR-0825, ADR-0826). The correction:
   contract; `images.publish` keeps its admission refusal.
 - On either host architecture the system node collects the 120 remote faultinject cells of both
   architectures; the break-glass node collects the stranded local cells of the host
-  architecture and the stranded remote cells of both architectures.
+  architecture and the 32 stranded remote cells of both architectures. A unit test pins both
+  counts.
 - The remote functional stranded cell records `blocked` with the ADR-0816 reason on a provider
   of its architecture or with no provider.
 - The strand arm passes its unit tests with faked HTTP and lane reads, and refuses each
-  wrong answer named in item 4.
+  wrong answer named in item 4, except a teardown that never reaches `torn_down`, which
+  `await_system_state` reports on its own.
 
 ## Validation
 
@@ -178,8 +180,9 @@ port (ADR-0825, ADR-0826). The correction:
 | remote faultinject refusal proof | focused-test | `tests/integration/live_stack/test_faultinject_proof.py` (`refused`) |
 | stranded rejection arguments | focused-test | `tests/integration/live_stack/test_stranded_activation.py` (`rejection_args`) |
 | remote functional stranded blocked | focused-test | same file (`require_local`) |
-| carrier selection | focused-test | collection of `tests/integration/test_system_tool_cells_live.py` and `test_breakglass_tool_cells_live.py` (`pytest --collect-only`) |
-| carrier `skip_foreign_provider` call order | focused-test | `tests/integration/live_stack/test_carrier_provider_skip.py`: parses both carrier files (no import, so `tests/test_test_module_dependencies.py` holds) and requires the remote guard and its `skip_foreign_provider(cell)` call before `run_tool_cell` |
+| carrier selection | focused-test | `tests/integration/live_stack/test_tool_cell_carriers.py`: `pytest --collect-only` of both carriers in a subprocess; the remote-libvirt ids only, so the counts do not depend on the host |
+| carrier routing and `skip_foreign_provider` call order | focused-test | same file: reads the carrier source with `ast` (no import, so `tests/test_test_module_dependencies.py` holds); pins the remote guard before `run_tool_cell`, the `unsupported` route to `_refused`, and `require_local` before a stranded functional cell runs |
+| carrier arguments, arms and `relocate` choice | task-test-not-applicable | they run only inside a live scenario (`lane_target`, `run_authority_cell`); the tool's answer to them is observable only on a live stack, and a source pin would assert code text, not behavior |
 | `run_authority_cell` passes `relocate` | focused-test | `tests/integration/live_stack/test_authority_cells.py` |
 | frame without relocation, guard, Investigations without a fixture | focused-test | `tests/integration/live_stack/test_authority_lane.py` |
 | strand arm sequence and refusals, settled answer for another System | focused-test | `tests/integration/live_stack/test_stranded_activation.py` |

@@ -17,8 +17,8 @@ Tech stack: Python 3.14, pytest, `uv`; no new dependency.
 Branch `feat/remote-faultinject-stranded-cells-3846`, base `main` (fork point
 `a447f0aee0ee8f11be0b3d20e2b92372c4149474`).
 
-Expected implementation size: 1150–1200 changed lines (M) — the 1090 lines built at `e235820bf`
-plus about 60–110 lines of new tests and doc citations in this pass. The overrun against the
+Expected implementation size: 1200–1300 changed lines (M) — the 1090 lines built at `e235820bf`
+plus about 120–200 lines of new tests and doc edits in this pass. The overrun against the
 250-line denominator is the unit tests of the strand arm and the frame (about 600 lines).
 
 ## Global Constraints
@@ -44,7 +44,7 @@ plus about 60–110 lines of new tests and doc citations in this pass. The overr
 | `tests/integration/test_breakglass_tool_cells_live.py` | break-glass carrier | stranded tool, arms, selection |
 | `scripts/coverage_campaign/contract.py` | coverage contract | `_PROVIDER_REFUSALS`, `_refused`, `_provider_refusal` |
 | `scripts/coverage_campaign/obligations.toml` | mapping | 23 rows |
-| `tests/integration/live_stack/test_carrier_provider_skip.py` (new) | carrier call order | all |
+| `tests/integration/live_stack/test_tool_cell_carriers.py` (new) | carrier selection, routing, call order | all |
 | unit tests beside each module; `tests/scripts/test_coverage_contract.py` | proofs | see tasks |
 | `docs/operating/runbooks/live-testing.md`, `remote-live-stack.md` | runbooks | cell notes, #3859/#3860 |
 
@@ -160,40 +160,56 @@ Verification:
 - C8 `recovered`: requires `preparing`, the worker's domain alone, release fenced, a settled
   answer for this System, `abandoned`, `ops.force_teardown`, no domain and no disk after
   teardown. Mode: focused-test. `test_stranded_activation.py`. The settled-System clause uses
-  the new case `settled-another-system`. Red: `assert True or (settled.data or {}).get(
-  "system_id") == system_id`.
+  the new case `settled-another-system`; the post-teardown authority clause uses the new case
+  `authority-domain-left`. Red: `assert True or (settled.data or {}).get("system_id") ==
+  system_id`, and `assert held["worker"] is False` in place of the post-teardown `held`
+  comparison.
 
 Steps:
 
-1. In `tests/integration/live_stack/test_stranded_activation.py`, add a field to `_Lab` after
-   `torn_down: bool = False`:
+1. In `tests/integration/live_stack/test_stranded_activation.py`, add the module constant
+   `_OTHER = "aaaaaaaa-2222-4333-8444-555555555555"` beside `_SYSTEM`. In `_Lab`, replace
+   `authority: bool = False` with
+
+   ```python
+       authority: dict[bool, bool] = field(default_factory=lambda: {False: False, True: False})
+   ```
+
+   and add after `torn_down: bool = False`:
 
    ```python
        settled_system: str = _SYSTEM
    ```
 
-   and in `_Lab.call` replace `settled.data["system_id"] = _SYSTEM` with
+   In `_Lab.call`, replace `settled.data["system_id"] = _SYSTEM` with
    `settled.data["system_id"] = self.settled_system`.
-2. Add the case `(_Lab(settled_system=_OTHER), "settled another System")` with the id
-   `"settled-another-system"` to `test_each_wrong_answer_fails_the_cell`, after
-   `settle-refused`, and the module constant `_OTHER = "aaaaaaaa-2222-4333-8444-555555555555"`
-   beside `_SYSTEM`.
-3. Run `uv run pytest -q -p no:randomly -p no:cacheprovider
+2. In `_install`, delete the `inventory = AuthorityInventory(...)` line and set the
+   `"authority_inventory"` patch to
+
+   ```python
+           "authority_inventory": lambda _id: AuthorityInventory(
+               [], {}, cast(Any, object()) if lab.authority[lab.torn_down] else None
+           ),
+   ```
+
+3. In `test_each_wrong_answer_fails_the_cell`, change the `authority-holds-domain` case to
+   `_Lab(authority={False: True, True: True})`, and add, with their ids:
+   `(_Lab(settled_system=_OTHER), "settled another System")` as `settled-another-system` after
+   `settle-refused`, and `(_Lab(authority={False: False, True: True}), "domain left after
+   teardown")` as `authority-domain-left` after `worker-domain-left`.
+4. Run `uv run pytest -q -p no:randomly -p no:cacheprovider
    tests/integration/live_stack/test_stranded_activation.py`; expect every test passed.
-4. Apply the C8 settled-System break; expect `settled-another-system` to fail; restore.
-5. Commit `test: refuse a settled answer for another System`.
+5. Apply each C8 break of this task; expect its new case to fail; restore.
+6. Commit `test: refuse a wrong System and a left authority domain`.
 
 ## Task 3 — carriers and selection
 
-Built in `737ed5bd3` and `1cf00cb6d`; this pass adds the call-order test and the #3859
-citation. Files: `tests/integration/test_breakglass_tool_cells_live.py`,
+Built in `737ed5bd3` and `1cf00cb6d`; this pass adds `test_tool_cell_carriers.py` and the
+#3859 citation. Files: `tests/integration/test_breakglass_tool_cells_live.py`,
 `tests/integration/test_system_tool_cells_live.py`, `stranded_activation.py`
-(`rejection_args`, `require_local`), new `test_carrier_provider_skip.py`.
-
-Interfaces (as built): `rejection_args(activation_id: str) -> dict[str, object]`;
-`require_local(cell: Cell) -> None` (raises `ScenarioStop(Outcome.BLOCKED, REMOTE_BLOCKED)`);
-each carrier's test function is `if cell.provider == <remote>: skip_foreign_provider(cell)`
-then `run_tool_cell(cell, _scenario)`.
+(`rejection_args`, `require_local`), new `tests/integration/live_stack/test_tool_cell_carriers.py`.
+The carriers are collected test modules, so the new test runs their collection in a subprocess
+and reads their source with `ast`; it imports neither.
 
 Verification:
 
@@ -201,79 +217,146 @@ Verification:
   `test_stranded_activation.py -k rejection_args`. Red: `"step": "settle"`.
 - C10 `require_local` blocks every remote cell. Mode: focused-test.
   `test_stranded_activation.py -k require_local`. Red: invert the provider test.
-- W1 break-glass selection: every remote stranded cell of both architectures. Mode:
-  focused-test. `uv run pytest --collect-only -q -m live_stack -p no:cacheprovider
-  tests/integration/test_breakglass_tool_cells_live.py`; expect 32 ids containing
-  `remote-libvirt` and `ops.recover_stranded_activation`, 16 of them `ppc64le`. Red: drop
-  `c.operation == _STRANDED or`; the 16 `ppc64le` ids go.
-- W2 system selection: every remote faultinject cell of both architectures. Mode:
-  focused-test. `uv run pytest --collect-only -q -m live_stack -p no:cacheprovider
-  tests/integration/test_system_tool_cells_live.py`; expect 120 ids containing
-  `remote-libvirt` and `faultinject`, 60 of them `ppc64le`. Red: drop `c.operation in _FAULTS or`;
-  the 60 `ppc64le` ids go.
+- W1 selection: the system carrier collects 120 remote faultinject cells (60 `ppc64le`) and the
+  break-glass carrier 32 remote stranded cells (16 `ppc64le`). Mode: focused-test.
+  `test_tool_cell_carriers.py -k collects`. Red: drop `c.operation in _FAULTS or` from the
+  system carrier's `_cells()`, or `c.operation == _STRANDED or` from the break-glass one.
+- W2 routing: the system `_scenario` sends an `unsupported` cell to `_refused` before the
+  functional branch; the break-glass `_scenario` calls `stranded_activation.require_local` first
+  in its functional branch for the stranded tool. Mode: focused-test.
+  `test_tool_cell_carriers.py -k routes`. Red: delete the `require_local` statement, or move the
+  `unsupported` branch below the `functional` branch.
 - W3 both carriers call `skip_foreign_provider(cell)` under the remote guard before
-  `run_tool_cell`. Mode: focused-test.
-  `test_carrier_provider_skip.py` (new); it reads the carrier source with `ast` and imports
-  nothing from it. Red: move `run_tool_cell(cell, _scenario)` above the guard in one carrier.
-- W4 the break-glass arms, `_args` case, `relocate=False` choice, the remote functional stop
-  and the `activation_id` validation key; the system carrier's routing of an `unsupported` cell
-  to `_refused`. Mode: task-test-not-applicable. Surface: private functions of collected test
-  modules, which no other test may import; their only executable observation is a live run on
-  the fixture-mode authority lane or a provider host, which this change does not have.
+  `run_tool_cell`. Mode: focused-test. `test_tool_cell_carriers.py -k skips`. Red: move
+  `run_tool_cell(cell, _scenario)` above the guard in one carrier.
+- W4 the break-glass `_ARMS` entry, the `_args` case, the `activation_id` validation key and the
+  `relocate` choice. Mode: task-test-not-applicable. Surface: code that runs only inside a live
+  scenario (`lane_target`, `run_authority_cell`); the tool's answer to these arguments is
+  observable only on a live stack, and a source pin would assert code text, not behavior.
 
 Steps:
 
-1. Create `tests/integration/live_stack/test_carrier_provider_skip.py`:
+1. Create `tests/integration/live_stack/test_tool_cell_carriers.py`:
 
    ```python
-   """The live tool-cell carriers skip a foreign provider before they run a cell (#3846).
+   """The live tool-cell carriers select, route and skip their remote cells (#3846).
 
    The carriers are collected test modules, which no test may import
-   (``tests/test_test_module_dependencies.py``), so this reads their source.
+   (``tests/test_test_module_dependencies.py``), so this collects them in a subprocess and reads
+   their source.
    """
 
    from __future__ import annotations
 
    import ast
+   import os
+   import subprocess
+   import sys
    from pathlib import Path
 
    import pytest
 
-   _INTEGRATION = Path(__file__).resolve().parents[1]
-   _CARRIERS = {
-       "test_breakglass_tool_cells_live.py": ("test_breakglass_tool_cell", "_REMOTE"),
-       "test_system_tool_cells_live.py": ("test_system_tool_cell", "'remote-libvirt'"),
-   }
+   _ROOT = Path(__file__).resolve().parents[3]
+   _INTEGRATION = _ROOT / "tests" / "integration"
+   _SYSTEM = "test_system_tool_cells_live.py"
+   _BREAKGLASS = "test_breakglass_tool_cells_live.py"
 
 
-   def _body(carrier: str, name: str) -> list[ast.stmt]:
+   def _remote_ids(carrier: str) -> list[str]:
+       result = subprocess.run(
+           [
+               sys.executable,
+               "-m",
+               "pytest",
+               "--collect-only",
+               "-q",
+               "-m",
+               "live_stack",
+               "-p",
+               "no:cacheprovider",
+               str(_INTEGRATION / carrier),
+           ],
+           cwd=_ROOT,
+           env={**os.environ, "PYTEST_ADDOPTS": ""},
+           capture_output=True,
+           text=True,
+           check=True,
+       )
+       return [line for line in result.stdout.splitlines() if "/remote-libvirt/" in line]
+
+
+   def _function(carrier: str, name: str) -> ast.FunctionDef | ast.AsyncFunctionDef:
        path = _INTEGRATION / carrier
        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-       function = next(
-           node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == name
+       return next(
+           node
+           for node in tree.body
+           if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name
        )
-       return function.body
 
 
-   @pytest.mark.parametrize("carrier", sorted(_CARRIERS))
-   def test_a_remote_cell_skips_a_foreign_provider_before_it_runs(carrier: str) -> None:
-       name, remote = _CARRIERS[carrier]
-       _docstring, guard, run = _body(carrier, name)
+   def _branch(body: list[ast.stmt], test: str) -> tuple[int, ast.If]:
+       return next(
+           (index, node)
+           for index, node in enumerate(body)
+           if isinstance(node, ast.If) and ast.unparse(node.test) == test
+       )
+
+
+   @pytest.mark.parametrize(
+       ("carrier", "tool", "total"),
+       [(_SYSTEM, "faultinject.", 120), (_BREAKGLASS, "ops.recover_stranded_activation", 32)],
+   )
+   def test_a_carrier_collects_the_remote_cells_of_both_architectures(
+       carrier: str, tool: str, total: int
+   ) -> None:
+       ids = [i for i in _remote_ids(carrier) if f"[tool/{tool}" in i]
+       assert len(ids) == total
+       assert len([i for i in ids if "/ppc64le/" in i]) == total // 2
+
+
+   @pytest.mark.parametrize(
+       ("carrier", "test", "remote"),
+       [(_BREAKGLASS, "test_breakglass_tool_cell", "_REMOTE"), (_SYSTEM, "test_system_tool_cell", "'remote-libvirt'")],
+   )
+   def test_a_remote_cell_skips_a_foreign_provider_before_it_runs(
+       carrier: str, test: str, remote: str
+   ) -> None:
+       _docstring, guard, run = _function(carrier, test).body
        assert isinstance(guard, ast.If) and not guard.orelse
        assert ast.unparse(guard.test) == f"cell.provider == {remote}"
-       assert [ast.unparse(statement) for statement in guard.body] == [
-           "skip_foreign_provider(cell)"
-       ]
+       assert [ast.unparse(node) for node in guard.body] == ["skip_foreign_provider(cell)"]
        assert ast.unparse(run) == "run_tool_cell(cell, _scenario)"
+
+
+   def test_the_system_carrier_routes_an_unsupported_cell_to_its_refusal() -> None:
+       body = _function(_SYSTEM, "_scenario").body
+       unsupported, refusal = _branch(body, "run.cell.kind == 'unsupported'")
+       functional, _node = _branch(body, "run.cell.kind == 'functional'")
+       assert unsupported < functional
+       assert [ast.unparse(node) for node in refusal.body] == [
+           "await _refused(run, caller, base_url, issuer, db_url)",
+           "return",
+       ]
+
+
+   def test_the_breakglass_carrier_routes_a_remote_stranded_cell_to_its_block() -> None:
+       _index, functional = _branch(_function(_BREAKGLASS, "_scenario").body, "run.cell.kind == 'functional'")
+       stranded = functional.body[0]
+       assert isinstance(stranded, ast.If) and ast.unparse(stranded.test) == "tool == _STRANDED"
+       assert [ast.unparse(node) for node in stranded.body] == [
+           "stranded_activation.require_local(run.cell)"
+       ]
    ```
 
+   Run `just format` before the commit; ruff reflows the long lines.
 2. In `stranded_activation.py`, extend the comment above `REMOTE_BLOCKED` to name #3859 as the
    owner of the remote functional cells' contract question.
 3. Run `uv run pytest -q -p no:randomly -p no:cacheprovider
-   tests/integration/live_stack/test_carrier_provider_skip.py
-   tests/test_test_module_dependencies.py`; expect 3 passed.
-4. Apply the W3 break; expect one failure; restore.
-5. Commit `test: pin the provider skip before each remote cell`.
+   tests/integration/live_stack/test_tool_cell_carriers.py tests/test_test_module_dependencies.py`;
+   expect every test passed.
+4. Apply each W1-W3 break; expect its test to fail; restore.
+5. Commit `test: pin the selection, routing and skip of the remote cells`.
 
 ## Task 4 — mapping and docs
 
@@ -296,7 +379,8 @@ Steps:
 1. In `live-testing.md`, append `(#3859)` to the sentence that says the remote functional
    stranded cell stops `blocked`, and `(#3860)` to the sentence that says a ppc64le remote cell
    stops `blocked` while the lane has no ppc64le remote image. Do the same in
-   `remote-live-stack.md` §8.
+   `remote-live-stack.md` §8. In the `faultinject.inspect` note of `live-testing.md`, delete
+   "with no remote counterpart", which the next sentence contradicts.
 2. Run `just docs-check`; expect exit 0.
 3. Commit `docs: name the owners of the blocked POWER cells`.
 
@@ -305,11 +389,6 @@ Steps:
 Built in `273d9d345`, `1cf00cb6d`, `29aa2e617`. Files: `scripts/coverage_campaign/contract.py`,
 `tests/integration/live_stack/faultinject_proof.py`, `test_faultinject_proof.py`,
 `test_tool_cells.py`, `tests/scripts/test_coverage_contract.py`.
-
-Interfaces (as built): `_PROVIDER_REFUSALS: dict[tuple[str, str], str]`;
-`_refused(cell: Cell) -> Cell`; `_provider_refusal(cell: Cell, rule: str) -> Cell`;
-`faultinject_proof.REMOTE_REFUSAL`; `async faultinject_proof.refused(caller, token, tool,
-snapshot, guest) -> dict[str, object]`.
 
 Verification:
 
