@@ -334,10 +334,15 @@ def test_pending_cells_have_owned_assertions_but_no_invented_nodes(inventory: In
     accounting = [c for c in contract.cells if c.operation in _SPLIT[3098]]
     assert len(accounting) == 348 and {c.node_id for c in accounting} == {_ACCOUNTING_NODE}
     inspect = [c for c in contract.cells if c.operation.startswith("faultinject.")]
-    # Local cells (ppc64le included, as for power) share the System node; the remote ones stay
-    # unbound until #3080's lane covers the capability_unsupported refusal (ADR-0825).
+    # Local cells (ppc64le included, as for power) share the System node, and so do the remote
+    # rejection and capability_unsupported refusal cells of both arches (#3846).
     assert {c.node_id for c in inspect if c.provider == "local-libvirt"} == {_SYSTEM_NODE}
-    assert {c.node_id for c in inspect if c.provider == "remote-libvirt"} == {None}
+    remote_inspect = [c for c in inspect if c.provider == "remote-libvirt"]
+    assert len(remote_inspect) == 120
+    assert {c.node_id for c in remote_inspect} == {_SYSTEM_NODE}
+    stranded = [c for c in contract.cells if c.operation == "ops.recover_stranded_activation"]
+    # Both providers and arches (#3846); the remote functional cells stop blocked (ADR-0816).
+    assert len(stranded) == 64 and {c.node_id for c in stranded} == {_BREAKGLASS_NODE}
     hotplug = [c for c in contract.cells if c.operation in _HOTPLUG_TOOLS]
     # 3 tools x 2 kinds x 2 configurations x 2 exposures x 5 kinds x 2 providers x 2 arches; the
     # arch-free scenario ids bind the ppc64le cells to the same node (#2818 proves them).
@@ -361,6 +366,7 @@ def test_pending_cells_have_owned_assertions_but_no_invented_nodes(inventory: In
         *_SYSTEM_TOOLS,
         *_RUN_TOOLS,
         *_OPERATOR_SPLIT[3112],
+        "ops.recover_stranded_activation",
         *_POWER_SNAPSHOT_TOOLS,
         *_CAPTURE_TOOLS,
         *(c.operation for c in contract.cells if c.operation.startswith("debug.")),
@@ -671,6 +677,25 @@ def test_filtered_list_boundaries_are_the_adr_named_pairs(inventory: Inventory) 
 
 def boundary_of(cell: Cell) -> str:
     return cell.scenario_id.rsplit("/", 1)[1]
+
+
+def test_remote_faultinject_functional_cells_are_provider_refusals(inventory: Inventory) -> None:
+    # The tool resolves a ready System before it refuses the remote binding (#3846), so each
+    # functional cell observes a guest of its provider lane, unlike ADR-0759's admission refusal.
+    cells = build_contract(inventory=inventory).cells
+    tools = ("faultinject.inspect", "faultinject.reset", "faultinject.set")
+    remote = [c for c in cells if c.operation in tools and c.provider == "remote-libvirt"]
+    refused = [c for c in remote if c.kind == "unsupported"]
+    assert not [c for c in remote if c.kind == "functional"]
+    assert len(refused) == 3 * 2 * 2 * len(SUPPORTED_ARCHES)
+    for cell in refused:
+        assert cell.scenario_id == f"tool/remote-libvirt/{cell.operation}/default/functional"
+        assert cell.guest_arch == cell.host_arch and cell.accelerator != "none"
+        assert cell.roles == ("server", "worker", "reconciler")
+        assert cell.inputs == ()
+        assert cell.unsupported_reason and "capability_unsupported" in cell.unsupported_reason
+        assert "capability_unsupported" in cell.observation
+        assert "not_implemented" not in cell.observation
 
 
 def test_remote_publish_functional_cells_are_server_only_admission_refusals(

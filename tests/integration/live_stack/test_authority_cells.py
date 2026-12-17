@@ -61,8 +61,10 @@ def _fake_lanes(monkeypatch: pytest.MonkeyPatch, calls: list[str]) -> None:
         calls.append("fixture")
         return _TREE, _MANIFEST
 
-    async def frame(run: CellRun, *_args: object, project: str, body: Any) -> None:
-        calls.append(f"frame:{project}")
+    async def frame(
+        run: CellRun, *_args: object, project: str, body: Any, relocate: bool = True
+    ) -> None:
+        calls.append(f"frame:{project}" + ("" if relocate else ":unmoved"))
         calls.append(f"effect:{sorted(await body(_system(run.cell.provider != 'local-libvirt')))}")
 
     async def observe_remote(*_args: object) -> None:
@@ -104,6 +106,24 @@ def test_a_runnable_cell_frames_its_body_with_the_bound_fixture(
     remote = ["observe_remote_authority"] if provider == "remote-libvirt" else []
     assert calls == ["fixture", "frame:p", *remote, "effect:['effect']"]
     assert seen == [(_TREE, _MANIFEST)]
+
+
+def test_an_unmoved_cell_frames_its_system_without_relocation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+    _fake_lanes(monkeypatch, calls)
+    run = CellRun(_cell("ops.force_release", "local-libvirt"), EvidenceWriter(tmp_path))
+
+    async def body(_system: AuthoritySystem, _tree: Path, _manifest: object) -> dict[str, object]:
+        return {"effect": True}
+
+    asyncio.run(
+        authority_cells.run_authority_cell(
+            run, "url", cast(Any, None), "db", body, project="p", relocate=False
+        )
+    )
+    assert calls == ["fixture", "frame:p:unmoved", "effect:['effect']"]
 
 
 class _Caller:

@@ -1739,8 +1739,10 @@ remote-libvirt cells (#3080), which block without a provider host, so select the
   exposure, proves its effect against the worker's libvirt domain and the guest, then releases the
   allocation and proves the domain undefined, the disks gone and capacity returned. The
   `systems.provision` cell provisions through the cell's exposure itself.
-- `faultinject.inspect` (#3683, ADR-0825) is a local-libvirt cell of this file with no remote
-  counterpart: the remote cells are the contract's capability_unsupported refusal and stay unbound.
+- `faultinject.inspect` (#3683, ADR-0825) is a local-libvirt cell of this file. Its remote
+  functional cells are the contract's capability_unsupported refusal.
+  They and its remote rejection cells run on the provider lane of the
+  [remote runbook](remote-live-stack.md#8-remote-system-tool-cells-3080) (#3846).
   The lane's stock Fedora kernel is built without `CONFIG_FAULT_INJECTION`, so the three
   `faultinject.*` functional cells (#3726) first upload, install and boot the verified `longterm`
   kernel fixture, whose `fixtures/kernel/debug.config` enables `CONFIG_FAULT_INJECTION`,
@@ -1754,7 +1756,8 @@ remote-libvirt cells (#3080), which block without a provider host, so select the
   needs a staged `fedora-kdive-ready-44` built after #3694, because an older image has no
   `kdive-faultinject` and the tool then answers `helper_not_installed`.
 - `faultinject.set` and `faultinject.reset` (#3684, ADR-0826, #3726) are local-libvirt cells of the
-  same file; the remote cells are the capability_unsupported refusal and stay unbound. The `set`
+  same file. Their remote functional cells are the capability_unsupported refusal; those cells and
+  their remote rejection cells run on the provider lane, as for `faultinject.inspect`. The `set`
   cell arms `failslab` with `probability` 100, `times` 1 and `verbose` 1, compares the readback with
   the guest's debugfs, and then observes the injected failure in the guest: its own debugfs `times`
   falls from 1 to 0, which the kernel does only when it injects a failure, and `faultinject.inspect`
@@ -2383,6 +2386,22 @@ compares. `ops.force_teardown` alone does not require the provider `authority` r
     answers another project's System with `not_found`, identical to its answer for an absent
     System.
   - A validation cell mistypes the id.
+- `ops.recover_stranded_activation` (#3846) runs from the same file. Its rejection cells refuse a
+  `platform_operator` with `authorization_denied` and mistype `activation_id`. Its local
+  functional cell runs on the fixture-mode authority lane
+  ([authority functional tool cells](#authority-functional-tool-cells-3186)) with a System that
+  the fixture script does not move onto the authority. The install and boot then go to the
+  authority, which cannot find the domain, so the activation strands in `preparing`. The cell
+  waits for the boot job to exhaust its attempts and its lease (up to 30 minutes), observes and
+  settles the activation through the cell's exposure, and requires it `abandoned`. Then
+  `ops.force_teardown` must leave the System `torn_down`, the domain undefined on both daemons and
+  its disks gone. If the cell fails before it settles, the frame refuses to tear the System down;
+  recover it with the
+  [stranded activation runbook](stranded-activation-recovery.md). The remote functional cell
+  stops `blocked`: a remote settle refuses `stranded_observation_unsupported`
+  ([ADR-0816](../../adr/0816-stranded-activation-settlement.md); #3859).
+- A remote cell whose guest architecture is not the provider host's architecture is skipped. A
+  ppc64le remote cell stops `blocked` while the lane has no ppc64le remote image (#3860).
 
 Run the cells on a stack prepared as for the System cells above, with the remote prerequisites
 of the remote runbook's §8. The provider host serves only this run while it lasts: another
@@ -2403,9 +2422,10 @@ uv run python -m tests.integration.live_stack.evidence assemble \
 uv run python -m scripts.coverage_campaign qualify --inputs inputs.json --results results.json
 ```
 
-On the demo-up lane, each configuration records 68 cells (4 `success`, 52 `rejection` and 12
-`blocked`) and skips the
-other configuration's 68. `qualify` then qualifies 112 of the 136 and lists the 24 blocked cells,
+On the demo-up lane with an x86_64 host and provider, each configuration records 84 cells (4
+`success`, 64 `rejection` and 16 `blocked`): the 68 above plus the 16 x86_64
+`ops.recover_stranded_activation` cells. It skips the other configuration's 84 and every ppc64le
+remote cell. `qualify` then qualifies 136 of the 168 x86_64 cells and lists the 32 blocked cells,
 so it exits non-zero by design. `demo-down.sh --wipe --yes` clears the stack and the worker's
 libvirt, but it does not reach the provider host. So before each wipe, including the one between
 the configurations, check the provider: `virsh list --all` there must show no `kdive-` domain,
