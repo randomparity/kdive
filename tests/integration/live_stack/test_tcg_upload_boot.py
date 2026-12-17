@@ -12,6 +12,7 @@ import pytest
 
 from kdive.images.rootfs.catalog import load_rootfs_catalog
 from kdive.mcp.dev_harness import LiveStackClient, OidcIssuer
+from kdive.mcp.responses import ToolResponse
 from scripts.coverage_campaign.contract import Cell
 from scripts.coverage_campaign.evidence import Outcome
 from tests.integration.live_stack import tcg_upload_boot
@@ -217,3 +218,38 @@ def test_tcg_body_refuses_a_kvm_domain(tmp_path: Path, monkeypatch: pytest.Monke
     with pytest.raises(AssertionError, match="not TCG"):
         _body(run, tmp_path)
     assert "terminal" not in run.assertions
+
+
+def test_scenario_runs_the_guest_image_with_the_tcg_provision(
+    tmp_path: Path, verified: pytest.MonkeyPatch
+) -> None:
+    seen: dict[str, object] = {}
+
+    async def frame(_run: CellRun, *_args: object, **kwargs: object) -> None:
+        seen.update(kwargs)
+
+    ok = subprocess.CompletedProcess(["strip"], 0, b"", b"")
+    verified.setattr(tcg_upload_boot.subprocess, "run", lambda *_a, **_k: ok)
+    verified.setattr(tcg_upload_boot, "on_catalog_system", frame)
+    issuer = cast(OidcIssuer, object())
+    run = _run(tmp_path)
+    asyncio.run(tcg_upload_boot.scenario(run, "http://stack", issuer, "db", tmp=tmp_path))
+    assert seen["image"] == "fedora-kdive-ready-44"
+    assert seen["provision"] is tcg_upload_boot.provision_tcg
+
+
+def test_provision_tcg_waits_within_the_tcg_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    waits: list[tuple[str, float]] = []
+
+    class _Op:
+        async def call_tool(self, name: str, **_args: object) -> ToolResponse:
+            assert name == "systems.provision", f"unexpected call {name}"
+            return ToolResponse.success("job", "queued", data={"system_id": "sys"})
+
+    async def wait(_op: object, _phase: str, system_id: str, target: str, *, deadline_s: float):
+        waits.append((f"{system_id}:{target}", deadline_s))
+
+    monkeypatch.setattr(tcg_upload_boot, "await_system_state", wait)
+    op = cast(LiveStackClient, _Op())
+    assert asyncio.run(tcg_upload_boot.provision_tcg(op, "alloc", {})) == "sys"
+    assert waits == [("sys:ready", TCG_PHASE_DEADLINE_S)]
