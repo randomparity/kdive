@@ -39,16 +39,14 @@ The runbook force-unplug section gives both configurations.
 3. Accepted: a blocked cell fails pytest (harness rule); torn-down rows stay in the project
    (the harness's lane target has the same rows). Each cell provisions its own Systems:
    fault-inject needs no guest, so the cost is seconds.
-4. Covered elsewhere: tool behaviour (ADR-0828); native results (#3848); host worker
-   allowlist (no owner).
+4. Covered elsewhere: tool behaviour (ADR-0828); native results (#3848); worker allowlist.
 
 ## Success
 
 - `build_contract()` returns 6,999 cells, each with a `node_id`; 20 name the new node.
 - On a Compose stack with fault-inject, each configuration runs 10 cells and they pass; the
   other configuration's 10 skip.
-- Without fault-inject, the 6 provider cells of the configuration record `blocked`; the other
-  4 pass.
+- Without fault-inject, the configuration's 6 provider cells record `blocked`; 4 pass.
 
 ## Validation
 
