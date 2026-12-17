@@ -479,8 +479,23 @@ uv run python -m tests.integration.live_stack.evidence assemble \
 uv run python -m scripts.coverage_campaign qualify --inputs inputs.json --results results.json
 ```
 
+The same node also carries the 48 remote-libvirt rejection cells (12 scenario ids) of
+`faultinject.inspect`, `faultinject.reset` and `faultinject.set` per guest architecture (#3846). They aim at the same
+target and answer as the local ones. The 12 remote functional cells per guest architecture of
+those tools are the contract's provider refusal: each provisions the representative in a fresh
+project, calls the tool on the `ready` System, and requires `configuration_error` with
+`data.reason` `capability_unsupported` and the project unchanged. The
+break-glass node carries the remote cells of `ops.recover_stranded_activation`: its rejection
+cells, and a functional cell that stops `blocked`, because a remote settle refuses
+`stranded_observation_unsupported` (ADR-0816; #3859). Both nodes skip a remote cell whose guest
+architecture differs from the provider host's. With no ppc64le remote image in the lane, every
+other ppc64le remote cell on a ppc64le provider stops `blocked` with `no remote lane image for
+ppc64le` (#3860).
+
 `bindings --remote` observes the provider host first and exits 2 naming the blocker when it
-cannot. Each pytest run records the 60 cells of its configuration and skips the other 60. A
+cannot. On an x86_64 provider, each pytest run records the 90 cells of its configuration (60
+lifecycle, 24 faultinject rejection and 6 faultinject refusal cells) and skips the other
+configuration's 90 and every ppc64le cell. A
 blocked remote prerequisite (§7's list) blocks the cell. A cell blocked before the provider host
 is observed records the control-plane host, so `qualify` adds context-mismatch reasons beside
 `missing-prerequisite`. After the run, `demo-down.sh --wipe --yes` clears the stack. Then check

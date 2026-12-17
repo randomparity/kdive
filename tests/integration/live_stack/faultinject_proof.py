@@ -19,12 +19,13 @@ from __future__ import annotations
 import asyncio
 import os
 import time
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any, cast
 
 from kdive.mcp.responses import ToolResponse
 from kdive.providers.ports.fault_injection import FAULT_KNOB_PARAMETERS
+from kdive.serialization import JsonValue
 from scripts.coverage_campaign.evidence import Outcome
 from tests.integration.live_stack.deep_lifecycle import FIXTURE_ROOT_ENV, deep_body, load_fixture
 from tests.integration.live_stack.image_smoke import Endpoint, ssh
@@ -32,6 +33,7 @@ from tests.integration.live_stack.scenario import CellRun, ScenarioStop, ssh_end
 from tests.integration.live_stack.tool_cells import Guest, HttpCaller
 from tests.mcp.json_data import data_mapping
 
+TOOLS = frozenset({"faultinject.inspect", "faultinject.reset", "faultinject.set"})
 BASELINE = "longterm"
 DEBUGFS = "/sys/kernel/debug"
 KNOBS = ("failslab", "fail_page_alloc")
@@ -42,6 +44,41 @@ ARM = {"knob": "failslab", "probability": 100, "times": 1, "verbose": 1}
 INERT = {"knob": "failslab", "probability": 100, "times": 1, "interval": 1_000_000}
 _FIRE_DEADLINE_S = 60.0
 _POLL_S = 2.0
+
+
+# The tool's answer for a ready System whose binding serves no fault injection (ADR-0825/0826).
+REMOTE_REFUSAL: dict[str, JsonValue] = {
+    "reason": "capability_unsupported",
+    "capability": "fault_injection",
+    "provider": "remote-libvirt",
+    "supported": ["local-libvirt"],
+}
+
+
+async def refused(
+    caller: HttpCaller,
+    token: str,
+    tool: str,
+    snapshot: Callable[[], Awaitable[object]],
+    guest: Guest,
+) -> dict[str, object]:
+    """Prove ``tool`` refuses the ready remote ``guest`` and leaves its project unchanged."""
+    args: dict[str, object] = {"system_id": guest.system_id}
+    if tool == "faultinject.set":
+        args.update(INERT)
+    before = await snapshot()
+    env = await caller.call(tool, args, token)
+    assert not isinstance(env, list), "expected one envelope"
+    data = env.data or {}
+    observed = {
+        "error_category": env.error_category,
+        "retryable": env.retryable,
+        "data": {key: data.get(key) for key in REMOTE_REFUSAL},
+    }
+    expected = {"error_category": "configuration_error", "retryable": False, "data": REMOTE_REFUSAL}
+    assert observed == expected, f"{tool} on a remote System answered {observed}"
+    assert await snapshot() == before, f"the refused {tool} changed the System's project"
+    return {"tool": tool, "refusal": REMOTE_REFUSAL["reason"], "project": "unchanged"}
 
 
 def fixture(arch: str) -> tuple[Path, dict[str, Any]]:
