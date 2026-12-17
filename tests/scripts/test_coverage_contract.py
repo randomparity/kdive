@@ -681,6 +681,25 @@ def boundary_of(cell: Cell) -> str:
     return cell.scenario_id.rsplit("/", 1)[1]
 
 
+def test_remote_faultinject_functional_cells_are_provider_refusals(inventory: Inventory) -> None:
+    # The tool resolves a ready System before it refuses the remote binding (#3846), so each
+    # functional cell observes a guest of its provider lane, unlike ADR-0759's admission refusal.
+    cells = build_contract(inventory=inventory).cells
+    tools = ("faultinject.inspect", "faultinject.reset", "faultinject.set")
+    remote = [c for c in cells if c.operation in tools and c.provider == "remote-libvirt"]
+    refused = [c for c in remote if c.kind == "unsupported"]
+    assert not [c for c in remote if c.kind == "functional"]
+    assert len(refused) == 3 * 2 * 2 * len(SUPPORTED_ARCHES)
+    for cell in refused:
+        assert cell.scenario_id == f"tool/remote-libvirt/{cell.operation}/default/functional"
+        assert cell.guest_arch == cell.host_arch and cell.accelerator != "none"
+        assert cell.roles == ("server", "worker", "reconciler")
+        assert cell.inputs == ()
+        assert cell.unsupported_reason and "capability_unsupported" in cell.unsupported_reason
+        assert "capability_unsupported" in cell.observation
+        assert "not_implemented" not in cell.observation
+
+
 def test_remote_publish_functional_cells_are_server_only_admission_refusals(
     inventory: Inventory,
 ) -> None:
