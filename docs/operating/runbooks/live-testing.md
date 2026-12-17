@@ -1194,14 +1194,15 @@ uv run python -m scripts.coverage_campaign qualify --inputs inputs.json --result
 The test host needs these items. Each missing one records `blocked` (`missing-prerequisite`):
 
 - `KDIVE_FIXTURE_ROOT` and a fixture tree that `verify` accepts;
-- the guest's qemu system emulator on `PATH` (`qemu-system-x86_64` or `qemu-system-ppc64`), and
-  a libvirt that advertises the guest architecture under TCG;
+- the guest's qemu system emulator on `PATH` (`qemu-system-x86_64` or `qemu-system-ppc64`);
 - a host `strip` that reads the foreign ELF, which the `strip` check above tests. The upload strips
   every module with the host `strip`, so a single-target binutils fails. Install a multi-target
   binutils, such as `binutils-multiarch` on Debian and Ubuntu;
 - `KDIVE_PPC64LE_BUNDLE` unset: it replaces the fixture upload with a prebuilt bundle.
 
-An unregistered image is also `blocked`. On an x86_64 test host the bindings and the upload also
+An unregistered image is also `blocked`. The host libvirt must also advertise the guest
+architecture under TCG; without it the provision fails and the cell records `failure`. On an x86_64
+test host the bindings and the upload also
 run `strip -s` on the ppc64le `vmlinux`; a `strip` that cannot read it makes `bindings` exit with
 the tool's error and the cell fail.
 
