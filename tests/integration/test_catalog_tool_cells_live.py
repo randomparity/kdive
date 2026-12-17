@@ -22,7 +22,6 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from functools import partial
 from pathlib import Path
 from typing import Any, LiteralString, cast
-from uuid import uuid4
 
 import httpx
 import pytest
@@ -51,6 +50,7 @@ from tests.integration.live_stack.catalog import (
     _staged_image,
     _uploading,
     _visible_resources,
+    image_delete_rejection,
 )
 from tests.integration.live_stack.scenario import CellRun, ScenarioStop
 from tests.integration.live_stack.tool_cells import (
@@ -519,14 +519,8 @@ def _rejection(tool: str, boundary: Boundary, project: str) -> Rejection:
     """The call ``boundary`` must reject, with the answer each tool gives for it."""
     args = (_invalid if boundary == "validation" else _valid)(tool, project)
     grants = _rejection_grants(tool, boundary, project)
-    if (tool, boundary) == ("images.delete", "project-isolation"):
-        # A foreign private image is concealed: its answer must equal an unknown image's.
-        return Rejection(
-            args,
-            grants,
-            frozenset({ErrorCategory.CONFIGURATION_ERROR.value}),
-            absent_twin={"image_id": str(uuid4())},
-        )
+    if tool == "images.delete":
+        return image_delete_rejection(boundary, args, grants)
     return Rejection(args, grants)
 
 
