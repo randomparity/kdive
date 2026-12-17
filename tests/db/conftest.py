@@ -41,6 +41,7 @@ from tests.support import xdist_backend
 _POSTGRES_IMAGE = (
     "postgres:17@sha256:0d938e975177bef9f1f61f3f9dbcf2e0aa0a139568f66d3415ed8892eb97f6ac"  # noqa: E501  # 17
 )
+_POSTGRES_DATA_DIR = "/var/lib/postgresql/data"
 
 
 def _start_postgres(labels: Mapping[str, str]) -> tuple[str, str]:
@@ -57,6 +58,9 @@ def _start_postgres(labels: Mapping[str, str]) -> tuple[str, str]:
     container = (
         PostgresContainer(_POSTGRES_IMAGE)
         .with_command(f"postgres -c max_connections={xdist_backend.postgres_max_connections()}")
+        # The data has no value after the run, so it lives in memory: on a slow disk every
+        # commit otherwise waits for it and starves the cluster-global role lock (#3854).
+        .with_tmpfs_mount(_POSTGRES_DATA_DIR, "rw")
         .with_kwargs(labels=dict(labels))
     )
     container.start()
@@ -68,10 +72,11 @@ def _stop_postgres(container_id: str) -> None:
     from testcontainers.core.docker_client import DockerClient
 
     with suppress(docker.errors.NotFound):  # already reaped — nothing to stop
-        # `v=True` is load-bearing: postgres:17 declares VOLUME /var/lib/postgresql/data,
-        # so every container gets an anonymous volume. Removing the container without it
-        # leaves that volume dangling — one per run, and on a many-core host each holds
-        # the whole run's per-worker databases (measured up to 2.4 GB).
+        # `v=True` is load-bearing for any container without the tmpfs mount over the data
+        # directory: postgres:17 declares VOLUME /var/lib/postgresql/data, so such a container
+        # gets an anonymous volume, and removing it without `v` leaves that volume dangling —
+        # one per run, holding the whole run's per-worker databases (measured up to 2.4 GB).
+        # The fixture's own container mounts tmpfs there and creates no volume.
         DockerClient().client.containers.get(container_id).remove(force=True, v=True)
 
 
