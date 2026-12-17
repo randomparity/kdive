@@ -136,8 +136,10 @@ port (ADR-0825, ADR-0826). The correction:
 2. Invariants and assets: evidence identity (a record names the cell of the architecture that
    ran); no failed or blocked run becomes a skip or a success; the lane's daemons end as they
    began; existing x86_64 cells keep their assertions and outcomes, except the 12 x86_64 remote
-   faultinject functional cells (*Contract correction*); the x86_64 stranded and remote
-   faultinject cells become mapped through the shared scenario ids.
+   faultinject functional cells (*Contract correction*) and the foreign-architecture skip of
+   Scope 5, under which a remote cell on a provider of another architecture writes no record;
+   the x86_64 stranded and remote faultinject cells become mapped through the shared scenario
+   ids.
 3. Accepted failure classes:
    - A strand cell that fails before `settled` leaves a stranded System on the lane. The frame's
      cleanup then fails, either because its job drain times out on a `running` exhausted boot
