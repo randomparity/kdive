@@ -347,46 +347,12 @@ def test_pending_cells_have_owned_assertions_but_no_invented_nodes(inventory: In
     # 3 tools x 2 kinds x 2 configurations x 2 exposures x 5 kinds x 2 providers x 2 arches; the
     # arch-free scenario ids bind the ppc64le cells to the same node (#2818 proves them).
     assert len(hotplug) == 480 and {c.node_id for c in hotplug} == {_HOTPLUG_NODE}
-    bound = {
-        "faultinject.inspect",
-        "faultinject.reset",
-        "faultinject.set",
-        "image-smoke",
-        "deep-lifecycle",
-        "tcg-upload-boot",
-        "host-install",
-        "remote-quiescence",
-        "kernel-corpus",
-        *_CORE_TOOLS,
-        *_SPLIT[3095],
-        *_SPLIT[3096],
-        *_OPERATOR_TOOLS,
-        *_OPERATOR_SPLIT[3111],
-        *_OPERATOR_SPLIT[3110],
-        *_SYSTEM_TOOLS,
-        *_RUN_TOOLS,
-        *_OPERATOR_SPLIT[3112],
-        "ops.recover_stranded_activation",
-        *_POWER_SNAPSHOT_TOOLS,
-        *_CAPTURE_TOOLS,
-        *(c.operation for c in contract.cells if c.operation.startswith("debug.")),
-        *_LOCAL_CONTROL_TOOLS,
-        *_RUN_SYSTEM_JOB_TOOLS,
-        *_SPLIT[3098],
-        *_HOTPLUG_TOOLS,
-    }
-    failures = [c for c in contract.cells if c.operation == "failure-resource"]
-    faults = [c for c in failures if c.id.rsplit("/", 1)[1] in _ORCHESTRATION]
-    limits = [c for c in failures if c not in faults]
-    local_limits = [c for c in limits if c.provider == "local-libvirt"]
-    assert len(local_limits) == 6 and {c.node_id for c in local_limits} == {_LIMITS_NODE}
-    assert len(limits) == 12 and {(c.provider, c.node_id) for c in limits} == set(
-        _LIMIT_NODES.items()
-    )
-    assert len(faults) == 12
-    assert {(c.provider, c.node_id) for c in faults} == set(_FAULT_NODES.items())
-    unbound = [c for c in contract.cells if c.operation not in bound and c not in failures]
-    assert all(c.node_id is None for c in unbound)
+    force = [c for c in contract.cells if c.operation == _FORCE_UNPLUG_TOOL]
+    # 2 configurations x 2 exposures x 5 kinds on the service lane: no host arch to skip on.
+    assert len(force) == 20 and {c.node_id for c in force} == {_FORCE_UNPLUG_NODE}
+    assert {(c.provider, c.host_arch, c.guest_arch) for c in force} == {("service", None, None)}
+    unbound = [c.id for c in contract.cells if c.node_id is None]
+    assert unbound == [], f"{len(unbound)} required cells name no test, e.g. {unbound[:3]}"
     assert len({c.id for c in contract.cells}) == len(contract.cells)
     recovery = [c for c in contract.cells if c.operation == "ops.recover_build_use"]
     assert recovery and {c.configuration for c in recovery} == {"recovery"}
@@ -759,6 +725,10 @@ def test_remote_publish_functional_cells_are_server_only_admission_refusals(
 
 _HOTPLUG_TOOLS = ("systems.list_devices", "systems.plug_device", "systems.unplug_device")
 _HOTPLUG_NODE = "tests/integration/test_hotplug_tool_cells_live.py::test_hotplug_tool_cell"
+_FORCE_UNPLUG_TOOL = "systems.force_unplug_device"
+_FORCE_UNPLUG_NODE = (
+    "tests/integration/test_force_unplug_tool_cells_live.py::test_force_unplug_tool_cell"
+)
 _SNAPSHOT_TOOLS = {
     "systems.delete_snapshot",
     "systems.list_snapshots",
