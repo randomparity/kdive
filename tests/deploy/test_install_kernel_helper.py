@@ -888,6 +888,35 @@ def test_kdump_install_keeps_its_requested_crashkernel(tmp_path: Path) -> None:
     assert "enable kdump.service" in _state(tmp_path, "systemctl.log")
 
 
+@pytest.mark.parametrize(
+    ("char", "cmdline"),
+    [("&", "console=hvc0 systemd.setenv=LABEL=A&B"), ("\\", r"root=LABEL=Fedora\x20Root")],
+)
+def test_install_refuses_text_grubby_and_grub_change_before_any_write(
+    tmp_path: Path, char: str, cmdline: str
+) -> None:
+    """grubby's sed and Fedora GRUB's BLS parser change these characters (#3803).
+
+    The bundle URL names no file, so a fetch would exit tempfail: the deterministic exit
+    shows the refusal ran first.
+    """
+    path, env = _stub_guest(tmp_path)
+    entries = tmp_path / "boot/loader/entries"
+    before = {entry.name: entry.read_text() for entry in entries.iterdir()}
+    url = f"file://{tmp_path / 'missing.tar.gz'}"
+    args = ["install", "--url", url, "--cmdline", cmdline, "--method", "kdump"]
+    proc = _run(*args, path=path, env=env)
+    assert proc.returncode == 1, proc.stderr
+    assert f"contains '{char}'" in proc.stderr
+    assert f"remove '{char}' from the requested boot arguments" in proc.stderr
+    assert {entry.name: entry.read_text() for entry in entries.iterdir()} == before
+    assert not list((tmp_path / "boot").glob("vmlinuz-*"))
+    assert not list((tmp_path / "modules").iterdir())
+    assert not list((tmp_path / "scratch").iterdir())
+    assert not _state(tmp_path, "grubby.log")
+    assert not _state(tmp_path, "systemctl.log")
+
+
 @requires_curl
 def test_failed_crashkernel_removal_exits_deterministic(tmp_path: Path) -> None:
     """A grubby that cannot edit the slot is an image defect like every other grubby step."""
