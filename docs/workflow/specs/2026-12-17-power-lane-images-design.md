@@ -2,59 +2,59 @@
 
 ## Problem
 
-The lane tables hold x86_64 images only: ppc64le cells stop `blocked` or go uncollected.
+Lane tables hold x86_64 images only, so ppc64le cells stop `blocked` or go uncollected.
 
 ## Scope
 
-- `tool_cells.py`: `LANE_IMAGES["ppc64le"] = fedora-kdive-ready-44-ppc64le`; `PUBLISHED_IMAGES`
-  ppc64le `direct` → `fedora-kdive-ready-43-cloud-ppc64le`, `gateway` → `rocky-kdive-ready-9-ppc64le`;
-  `REMOTE_LANE_FAMILIES["ppc64le"] = "fedora"`. New `remote_lane_image(arch)` returns
-  `remote_representative(REMOTE_LANE_FAMILIES[arch], arch)` or stops `blocked`.
-  `run_tool_cell` calls `skip_foreign_provider` for a remote non-admission cell, so every carrier
-  follows the provider host.
-- `remote_lifecycle.py`: `REMOTE_REPRESENTATIVES` keyed `(family, arch)`, with ppc64le Fedora
-  (`fedora-kdive-remote-base-43-ppc64le`) and Enterprise (`rocky-10-kdive-remote-base`).
-  `remote_representative` reads it. `remote_cells()` returns every remote deep cell;
-  `bindings` binds only the cells of the provider's architecture.
-- Callers move to the helpers: `tool_cells` bindings and `_remote_lane`, `authority_lane`,
-  `test_run_tool_cells_live`, `test_remote_deep_lifecycle_live` (also skips a foreign provider),
-  breakglass `_inventory` (import and one line).
-- `group_vars/all.yml`: Rocky 10 gets `arches: [x86_64, ppc64le]`; new cloud-image entry
-  `fedora-kdive-remote-base-43-ppc64le`, `arches: [ppc64le]`, the pinned Fedora 43 ppc64le cloud
-  image and sha256 of `fixtures/local-libvirt/rootfs_catalog.toml`, fadump false. No role change.
-- Runbooks list the images. Debian and SUSE stay `blocked` on ppc64le (no such cell; no Leap
-  ppc64le image; Debian waits on #3850).
+- `tool_cells.py`: ppc64le `LANE_IMAGES` (`fedora-kdive-ready-44-ppc64le`), `PUBLISHED_IMAGES`
+  (`direct` `fedora-kdive-ready-43-cloud-ppc64le`, `gateway` `rocky-kdive-ready-9-ppc64le`),
+  `REMOTE_LANE_FAMILIES` (`fedora`). `remote_lane_image(arch)` returns the lane family's
+  representative or stops `blocked`. On a remote non-admission cell, `run_tool_cell` calls
+  `skip_foreign_provider`, then `require_kernel_controller`. `bindings` binds remote kernel
+  inputs for the provider arch: null when the controller holds no fixture of that arch.
+- `remote_lifecycle.py`: `REMOTE_REPRESENTATIVES` keyed `(family, arch)` with ppc64le Fedora
+  (`fedora-kdive-remote-base-43-ppc64le`) and Enterprise (`rocky-10-kdive-remote-base`), read by
+  `remote_representative`. `require_kernel_controller(cell)` stops `blocked` naming the needed
+  controller arch when a cell with kernel inputs has another guest arch than the controller.
+  The provider arch probe is cached per destination. `remote_cells()` returns every remote deep
+  cell; `bindings` binds the provider arch's cells.
+- Readers move to the helpers: `tool_cells`, `authority_lane`, `guest_boot_kernel`,
+  `test_run_tool_cells_live`, `test_authority_lane`, breakglass `_inventory` (two lines).
+  `test_remote_deep_lifecycle_live` skips a foreign provider, guards before the fixture load,
+  and its ids gain the arch (`x86_64-fedora-longterm`; nothing names the old ids).
+- `group_vars/all.yml`: Rocky 10 `arches: [x86_64, ppc64le]`; new cloud-image entry
+  `fedora-kdive-remote-base-43-ppc64le`, `arches: [ppc64le]`, URL and sha256 of the pin in
+  `fixtures/local-libvirt/rootfs_catalog.toml`, fadump false; no role change. Runbooks list them.
+  Debian and SUSE stay `blocked` on ppc64le (no such cell exists).
 
 ### Failure model
 
 1. Actors: an operator running live tests and `bindings` on a controller of any architecture.
-2. Invariant: a cell never boots or binds an image of another architecture; x86_64 selections
-   and x86_64 bindings stay byte-identical.
-3. Accepted: the ppc64le remote images are defined, not built or booted; the 5 GiB Fedora cloud
-   disk is not grown (`storage.py:188` copies the base size). The native build owns both.
-4. Covered elsewhere: release enforcement (#2819); live runs (#3848, #3849); Debian AppArmor (#3850).
+2. Invariant: no cell boots, binds or uploads an image or kernel of another arch; x86_64 values
+   and x86_64 bindings stay identical.
+3. Accepted: remote images are defined, not built or booted; the 5 GiB Fedora disk is not grown
+   (`storage.py:188` copies the base size); on a cross-arch controller the 208 kernel-input
+   cells stop `blocked`; without a provider, ppc64le remote cells record `blocked` as x86_64 do.
+4. Covered elsewhere: release (#2819); live runs (#3848, #3849); Debian AppArmor (#3850).
 
 ## Success
 
-1. On ppc64le, local, publish and remote cells select ppc64le images.
-2. Every remote selection in `tests/integration` yields an image of the cell's guest arch.
-3. `bindings --remote` accepts a ppc64le provider; x86_64 outputs do not change; a remote cell
-   of another architecture than the provider host skips with no record.
+1. On ppc64le, local, publish and remote cells select ppc64le images; every remote selection
+   in `tests/integration` yields an image of the cell's guest arch.
+2. `bindings --remote` accepts a ppc64le provider; x86_64 outputs do not change.
+3. A foreign-provider remote cell skips with no record; a cross-arch kernel cell stops first.
 
 ## Validation
 
-- Lane tables — focused-test `test_tool_cells.py`: x86_64 values equal the old literals; each
-  ppc64le name is a ppc64le catalog entry. Red: drop an entry.
-- Representative arch — focused-test `test_remote_lifecycle.py`: every key's arch equals its
-  image arch; `remote_lane_image(a).arch == a` for each lane arch. Red: map ppc64le to x86 image.
-- Every caller — focused-test: an AST scan of `tests/integration` finds `REMOTE_REPRESENTATIVES`
-  only in `remote_lifecycle.py` and its unit test. Red: restore a direct lookup.
-- Tool bindings — focused-test: a ppc64le remote host binds ppc64le guest contexts; x86_64 output
-  equals a recorded baseline. Red: revert the lookup.
-- Deep bindings — focused-test: a ppc64le host binds the four ppc64le cells; x86_64 the eight
-  old ones. Red: drop the arch filter.
-- Provider skip — focused-test: `run_tool_cell` skips a foreign remote cell. Red: remove the call.
-- `bindings --remote` CLI — focused-test: exit 0 for a ppc64le host. Red: restore the exit.
-- Catalog entries — focused-test `tests/deploy/test_guest_base_image_helpers.py`: arches, URL
-  and checksum match the rootfs catalog pin. Red: alter the checksum.
+- Tables — focused-test `test_tool_cells.py`: x86_64 values equal the old literals; ppc64le names
+  are ppc64le catalog entries.
+- Representatives — focused-test `test_remote_lifecycle.py`: key arch equals image arch,
+  `remote_lane_image(a).arch == a`. Each entry's red: break the named behavior.
+- Every reader — focused-test: an AST scan finds `REMOTE_REPRESENTATIVES` only in
+  `remote_lifecycle.py` and its unit test.
+- Bindings — focused-test: ppc64le host binds ppc64le contexts (CLI exits 0); cross-arch kernel
+  is null; x86_64 output and deep cell set unchanged.
+- Skips and guard — focused-test: tool and deep paths skip a foreign provider; guard blocks both
+  directions before `scenario`, passes same-arch and kernel-free cells.
+- Catalog — focused-test `tests/deploy/`: arches, URL and checksum match the pin.
 - Runbooks — task-test-not-applicable: prose, no executable consumer.
