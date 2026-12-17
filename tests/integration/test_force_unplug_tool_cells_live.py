@@ -8,10 +8,11 @@ evidence and skips the configuration the stack does not serve.
 The functional, authorization and project-isolation cells need a System on a provider that can
 force an un-plug: each one registers its own ``fault-inject`` Resource in a fresh ``cov-<hex>``
 project, provisions a System whose profile opts in to ``force_unplug_device`` (the functional
-cell adds one that does not), and tears all of it down. A stack that does not compose the
-fault-inject provider records those cells ``blocked``. The authentication and validation cells
-need no System and run on any stack. The tool under test is called in the cell's exposure; the
-setup calls go direct. Provider behaviour is flipped through the Resource row's
+cell adds one that does not), and tears it down. The project keeps its budget and quota, and
+a Resource that held an Allocation is cordoned rather than deleted. A stack that does not
+compose the fault-inject provider records those cells ``blocked``. The authentication and
+validation cells need no System and run on any stack. The tool under test is called in the
+cell's exposure; the setup calls go direct. Provider behaviour is flipped through the Resource row's
 ``hotplug_behaviour`` capability, which the next operation's binding reads.
 
 The functional cell proves, in order: (a) the denial without the profile opt-in names
@@ -251,6 +252,7 @@ class _Fixture:
             "systems": "torn_down",
             "allocations": "released",
             "resource": disposition,
+            "budget_quota": "retained",
         }
 
 

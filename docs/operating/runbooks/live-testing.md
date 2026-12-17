@@ -2014,8 +2014,9 @@ the same procedure runs on an x86_64 and a ppc64le Linux host.
 
 The functional, authorization and project-isolation cells each register their own `fault-inject`
 Resource in a throwaway project, provision a System whose profile lists `force_unplug_device`,
-and tear everything down; the cell's `cleanup` proves each System `torn_down`, each Allocation
-`released` and the Resource deregistered. The functional cell adds a System without the opt-in
+and tear it down; the cell's `cleanup` proves each System `torn_down`, each Allocation
+`released` and the Resource deregistered. The project keeps its budget and quota, and a Resource
+that held an Allocation stays `cordoned` rather than deleted. The functional cell adds a System without the opt-in
 and checks, over HTTP in the cell's exposure, that: an admin without the opt-in is denied with
 `missing_checks: [profile_opt_in]`; a contributor is denied with `[admin_role]`, even for a
 device id that does not exist; under `hotplug_behaviour: hang` a graceful un-plug times out and
