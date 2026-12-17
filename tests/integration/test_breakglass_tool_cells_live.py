@@ -1,8 +1,10 @@
-"""Prove the x86_64 break-glass provider tool cells over HTTP on both providers (#3112).
+"""Prove the break-glass provider tool cells over HTTP on both providers (#3112, #3846).
 
-``live_stack``-marked (ADR-0722). One parameter per native local-libvirt contract cell and per
-x86_64 remote-libvirt contract cell of ``ops.force_release``, ``ops.force_teardown``,
-``ops.resolve_recovery_orphan`` and ``systems.resolve_external_boot_conflict``, framed by
+``live_stack``-marked (ADR-0722). One parameter per local-libvirt contract cell of this host's
+architecture and per x86_64 remote-libvirt contract cell of ``ops.force_release``,
+``ops.force_teardown``, ``ops.resolve_recovery_orphan`` and
+``systems.resolve_external_boot_conflict``, and per local cell of this host's architecture and
+remote cell of every native architecture of ``ops.recover_stranded_activation``, framed by
 :func:`~tests.integration.live_stack.tool_cells.run_tool_cell`. A functional ``force_teardown``
 cell provisions its provider's lane image in a fresh ``cov-<hex>`` project through
 :func:`~tests.integration.live_stack.tool_cells.on_lane_system`, tears it down as a platform admin
@@ -11,7 +13,11 @@ domains and the lane's staged base stay. The other functional cells run on the i
 authority lanes through :func:`~tests.integration.live_stack.authority_cells.run_authority_cell`
 (#3186): ``force_release`` and ``resolve_recovery_orphan`` run their #3185 fault arm, called by an
 outside platform admin through the cell's exposure; ``resolve_external_boot_conflict`` runs its
-conflict arm on the frame's own client. A rejection cell aims at the stack's
+conflict arm on the frame's own client. ``recover_stranded_activation`` runs
+:func:`~tests.integration.live_stack.stranded_activation.recovered` on an authority frame that
+leaves its System on the worker (ADR-0816); its remote functional cell stops ``blocked``, as the
+recovery is local-libvirt only. A remote cell whose architecture is not the provider host's is
+skipped. A rejection cell aims at the stack's
 :func:`~tests.integration.live_stack.tool_cells.lane_target` for its provider.
 ``docs/operating/runbooks/live-testing.md`` covers both lanes.
 """
@@ -36,7 +42,7 @@ from kdive.mcp.dev_harness import OidcIssuer
 from kdive.mcp.responses import ToolResponse
 from kdive.providers.shared.runtime_paths import domain_name_for
 from scripts.coverage_campaign.contract import Cell
-from tests.integration.live_stack import authority_faults
+from tests.integration.live_stack import authority_faults, stranded_activation
 from tests.integration.live_stack.authority_cells import (
     exposed,
     platform_admin_grants,
@@ -50,6 +56,7 @@ from tests.integration.live_stack.remote_lifecycle import (
     observer,
     remote_host,
     remote_kdive_domains,
+    skip_foreign_provider,
     staged_base_volume,
 )
 from tests.integration.live_stack.scenario import CellRun
@@ -81,10 +88,12 @@ TOOLS = (
     "ops.force_teardown",
     "ops.resolve_recovery_orphan",
     "systems.resolve_external_boot_conflict",
+    "ops.recover_stranded_activation",
 )
 _RELEASE = "ops.force_release"
 _TEARDOWN = "ops.force_teardown"
 _CONFLICT = "systems.resolve_external_boot_conflict"
+_STRANDED = stranded_activation.TOOL
 _REMOTE = "remote-libvirt"
 _REASON = "coverage #3112"
 
@@ -100,6 +109,7 @@ _ARMS: dict[str, Callable[..., Awaitable[dict[str, object]]]] = {
     _RELEASE: authority_faults.held_teardown_release,
     "ops.resolve_recovery_orphan": authority_faults.quarantined_orphan,
     _CONFLICT: _conflict_arm,
+    _STRANDED: stranded_activation.recovered,
 }
 
 
@@ -229,7 +239,11 @@ async def _authority(
         return await arm(system, db_url, call, kernel_tree=tree)
 
     project = f"cov-{secrets.token_hex(4)}"
-    await run_authority_cell(run, base_url, issuer, db_url, body, project=project)
+    # The stranded shape is a System the fixed worker keeps (ADR-0816).
+    relocate = tool != _STRANDED
+    await run_authority_cell(
+        run, base_url, issuer, db_url, body, project=project, relocate=relocate
+    )
 
 
 def _args(tool: str, system_id: str, allocation_id: str) -> dict[str, object]:
@@ -237,6 +251,8 @@ def _args(tool: str, system_id: str, allocation_id: str) -> dict[str, object]:
         return {"allocation_id": allocation_id, "reason": _REASON}
     if tool == _TEARDOWN:
         return {"system_id": system_id, "reason": _REASON}
+    if tool == _STRANDED:
+        return stranded_activation.rejection_args(system_id)
     if tool == "ops.resolve_recovery_orphan":
         return {
             "system_id": system_id,
@@ -252,7 +268,7 @@ def _args(tool: str, system_id: str, allocation_id: str) -> dict[str, object]:
 
 def _rejection(tool: str, boundary: Boundary, target: LaneTarget) -> Rejection:
     args = _args(tool, target.system_id, target.allocation_id)
-    key = "allocation_id" if tool == _RELEASE else "system_id"
+    key = {_RELEASE: "allocation_id", _STRANDED: stranded_activation.ID_KEY}.get(tool, "system_id")
     if tool != _CONFLICT:
         # The ops tools gate on platform_admin before resolving the object; platform_operator is
         # the platform role below it, and its issued-token call writes only its denial audit row.
@@ -276,6 +292,8 @@ async def _scenario(run: CellRun, base_url: str, issuer: OidcIssuer, db_url: str
     caller = HttpCaller(cast(Exposure, run.cell.exposure), base_url, issuer)
     tool = run.cell.operation
     if run.cell.kind == "functional":
+        if tool == _STRANDED:
+            stranded_activation.require_local(run.cell)
         if tool != _TEARDOWN:
             await _authority(run, caller, base_url, issuer, db_url)
             return
@@ -295,11 +313,16 @@ def _cells() -> list[Cell]:
         c
         for c in tool_cells(TOOLS)
         if (c.provider == "local-libvirt" and c.guest_arch == host)
-        or (c.provider == _REMOTE and c.guest_arch in REMOTE_LANE_FAMILIES)
+        or (
+            c.provider == _REMOTE
+            and (c.operation == _STRANDED or c.guest_arch in REMOTE_LANE_FAMILIES)
+        )
     ]
 
 
 @pytest.mark.parametrize("cell", _cells(), ids=lambda cell: cell.id)
 def test_breakglass_tool_cell(cell: Cell) -> None:
     """Prove one configuration × exposure × kind cell of a break-glass provider tool."""
+    if cell.provider == _REMOTE:
+        skip_foreign_provider(cell)
     run_tool_cell(cell, _scenario)

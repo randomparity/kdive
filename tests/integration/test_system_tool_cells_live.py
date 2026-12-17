@@ -1,14 +1,17 @@
-"""Prove the x86_64 System lifecycle tool cells over HTTP on both providers (#3062, #3080).
+"""Prove the System lifecycle tool cells over HTTP on both providers (#3062, #3080, #3846).
 
-``live_stack``-marked (ADR-0722). One parameter per native local-libvirt contract cell and per
-x86_64 remote-libvirt contract cell of the six ``systems.*`` lifecycle tools, framed by
+``live_stack``-marked (ADR-0722). One parameter per local-libvirt contract cell of this host's
+architecture and per x86_64 remote-libvirt contract cell of the six ``systems.*`` lifecycle
+tools, per local cell of the three ``faultinject.*`` tools, and per remote ``faultinject.*``
+rejection cell of every native architecture, framed by
 :func:`~tests.integration.live_stack.tool_cells.run_tool_cell`. A functional cell provisions its
 provider's lane image in a fresh ``cov-<hex>`` project through
 :func:`~tests.integration.live_stack.tool_cells.on_lane_system`, calls the tool in the cell's
 exposure, proves its effect against the provider's libvirt domain, the guest over SSH and its
 disks, and proves owned cleanup. A rejection cell aims at the stack's
 :func:`~tests.integration.live_stack.tool_cells.lane_target` for its provider, a torn-down System
-and its released Allocation. ``docs/operating/runbooks/live-testing.md`` covers the local run,
+and its released Allocation. A remote cell whose architecture is not the provider host's is
+skipped. ``docs/operating/runbooks/live-testing.md`` covers the local run,
 ``docs/operating/runbooks/remote-live-stack.md`` the remote one.
 """
 
@@ -40,6 +43,7 @@ from scripts.coverage_campaign.contract import Cell
 from tests.integration.live_stack import faultinject_proof
 from tests.integration.live_stack.cleanup import domain_disks
 from tests.integration.live_stack.image_smoke import Endpoint, os_matches, ssh
+from tests.integration.live_stack.remote_lifecycle import skip_foreign_provider
 from tests.integration.live_stack.scenario import (
     CellRun,
     Provision,
@@ -206,9 +210,7 @@ async def _ssh_info(caller: HttpCaller, token: str, guest: Guest) -> dict[str, o
     return {"user": coords.get("user"), "port_matches_domain": True, "guest_is_domain": True}
 
 
-# Local-libvirt only (ADR-0825): the remote cells stay unbound and the contract classes them as a
-# capability_unsupported refusal.
-_LOCAL_ONLY = frozenset({"faultinject.inspect", "faultinject.reset", "faultinject.set"})
+_FAULTS = faultinject_proof.TOOLS
 _ARM = faultinject_proof.ARM
 
 
@@ -360,7 +362,7 @@ async def _functional(
     token = caller.token(_grants(project, _GATES[tool]))
     provision = _provisioner(caller, token) if tool == "systems.provision" else provision_catalog
     body = partial(_FUNCTIONAL[tool], caller, token)
-    if tool in _LOCAL_ONLY:  # the lane's stock kernel has no fault injection: boot the fixture
+    if tool in _FAULTS:  # the lane's stock kernel has no fault injection: boot the fixture
         body = partial(_on_fixture_kernel, run, body, *faultinject_proof.fixture(_arch(run)))
     await on_lane_system(
         run, base_url, issuer, db_url, project=project, body=body, provision=provision
@@ -439,8 +441,11 @@ def _cells() -> list[Cell]:
         if (c.provider == "local-libvirt" and c.guest_arch == host)
         or (
             c.provider == "remote-libvirt"
-            and c.guest_arch in REMOTE_LANE_FAMILIES
-            and c.operation not in _LOCAL_ONLY
+            and (
+                faultinject_proof.remote_bound(c)
+                if c.operation in _FAULTS
+                else c.guest_arch in REMOTE_LANE_FAMILIES
+            )
         )
     ]
 
@@ -448,4 +453,6 @@ def _cells() -> list[Cell]:
 @pytest.mark.parametrize("cell", _cells(), ids=lambda cell: cell.id)
 def test_system_tool_cell(cell: Cell) -> None:
     """Prove one configuration × exposure × kind cell of a System lifecycle tool."""
+    if cell.provider == "remote-libvirt":
+        skip_foreign_provider(cell)
     run_tool_cell(cell, _scenario)

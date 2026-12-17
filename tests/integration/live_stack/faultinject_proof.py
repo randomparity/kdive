@@ -25,6 +25,7 @@ from typing import Any, cast
 
 from kdive.mcp.responses import ToolResponse
 from kdive.providers.ports.fault_injection import FAULT_KNOB_PARAMETERS
+from scripts.coverage_campaign.contract import Cell
 from scripts.coverage_campaign.evidence import Outcome
 from tests.integration.live_stack.deep_lifecycle import FIXTURE_ROOT_ENV, deep_body, load_fixture
 from tests.integration.live_stack.image_smoke import Endpoint, ssh
@@ -32,6 +33,7 @@ from tests.integration.live_stack.scenario import CellRun, ScenarioStop, ssh_end
 from tests.integration.live_stack.tool_cells import Guest, HttpCaller
 from tests.mcp.json_data import data_mapping
 
+TOOLS = frozenset({"faultinject.inspect", "faultinject.reset", "faultinject.set"})
 BASELINE = "longterm"
 DEBUGFS = "/sys/kernel/debug"
 KNOBS = ("failslab", "fail_page_alloc")
@@ -42,6 +44,15 @@ ARM = {"knob": "failslab", "probability": 100, "times": 1, "verbose": 1}
 INERT = {"knob": "failslab", "probability": 100, "times": 1, "interval": 1_000_000}
 _FIRE_DEADLINE_S = 60.0
 _POLL_S = 2.0
+
+
+def remote_bound(cell: Cell) -> bool:
+    """Whether a remote fault-injection ``cell`` runs: its rejection cells do (#3846).
+
+    The remote functional cells are the contract's capability_unsupported refusal (ADR-0825) and
+    stay unbound.
+    """
+    return cell.provider == "remote-libvirt" and cell.kind == "rejection"
 
 
 def fixture(arch: str) -> tuple[Path, dict[str, Any]]:
