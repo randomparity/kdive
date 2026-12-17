@@ -12,7 +12,7 @@ Lane tables hold x86_64 images only, so ppc64le cells stop `blocked` or go uncol
   representative or stops `blocked`. Seven carriers collect remote cells by that table, so
   `run_tool_cell` calls `skip_foreign_provider`, then `require_kernel_controller`, on a remote
   non-admission cell. `bindings` binds remote kernel inputs for the provider arch (null when
-  the controller has no such fixture).
+  the controller arch differs from the provider arch).
 - `remote_lifecycle.py`: `REMOTE_REPRESENTATIVES` keyed `(family, arch)` with ppc64le Fedora
   (`fedora-kdive-remote-base-43-ppc64le`) and Enterprise (`rocky-10-kdive-remote-base`), read by
   `remote_representative`. `require_kernel_controller(cell)` stops `blocked` naming the needed

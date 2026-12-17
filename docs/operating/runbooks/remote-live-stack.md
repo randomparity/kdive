@@ -355,10 +355,11 @@ Operator notes:
 ## 7. Remote deep lifecycle (#2810)
 
 `tests/integration/test_remote_deep_lifecycle_live.py::test_remote_deep_lifecycle` has one
-parameter for each `deep-lifecycle/remote-libvirt/x86_64` contract cell: four families times the
-two pinned baselines in `fixtures/kernel/baselines.toml`. Fedora runs on
-`fedora-kdive-remote-base-43` and Enterprise Linux on `rocky-10-kdive-remote-base`
-(`REMOTE_REPRESENTATIVES` in `tests/integration/live_stack/remote_lifecycle.py`). Debian uses
+parameter for each `deep-lifecycle/remote-libvirt/<arch>` contract cell, with the parameter ID
+`<arch>-<family>-<baseline>`: on x86_64, four families times the two pinned baselines in
+`fixtures/kernel/baselines.toml`. Fedora runs on `fedora-kdive-remote-base-43` and Enterprise
+Linux on `rocky-10-kdive-remote-base` (`REMOTE_REPRESENTATIVES` in
+`tests/integration/live_stack/remote_lifecycle.py`, keyed by family and architecture). Debian uses
 `ubuntu-2404-kdive-remote-base`, rebuilt with its native install helper (ADR-0766).
 SUSE uses `opensuse-leap-15.6-kdive-remote-base` with its native helper and Wicked
 policy (ADRs0767/0768). Each family still requires deployed networking and actual
@@ -369,17 +370,29 @@ the digest of the guest's `/boot/kdive/vmlinuz-<release>` for Debian/SUSE or
 `/boot/vmlinuz-<release>` for other families, loads the `loop` module and compares its
 bytes with the uploaded copy, then releases and proves on the provider host that the domain is
 undefined, its volumes are gone and no new `kdive-*` domain remains, with kdive's capacity back to
-its starting value. The ppc64le remote cells share the node and stay `missing-result` for #2818.
+its starting value. The node skips, without a record, a cell whose architecture is not the
+provider host's. The ppc64le cells (Fedora and Enterprise Linux) run on a ppc64le provider with
+`fedora-kdive-remote-base-43-ppc64le` and the ppc64le build of `rocky-10-kdive-remote-base`. Both
+images are defined, but nobody has built or booted them on POWER yet (#3860). A cell uploads a
+kernel of its own architecture, so it records `blocked` before it provisions when the controller
+that runs pytest has another architecture; run the ppc64le cells from a ppc64le controller. Then
+`bindings` leaves the kernel fields null and prints a note. A 5 GiB cloud image keeps its size:
+the provider does not grow the overlay
+(`src/kdive/providers/remote_libvirt/lifecycle/storage.py:188`), so a kernel install that needs
+more root space can fail in the guest. Only a native build and install can settle this risk.
 
 Topology and prerequisites, in addition to steps 1–4:
 
 - The control plane runs the stack at the candidate SHA, and pytest runs there: the evidence reads
-  the deployed role revisions from that host. The provider is a separate x86_64 host, used by
+  the deployed role revisions from that host. The provider is a separate x86_64 or ppc64le host, used by
   this lane alone while it runs (another allocation there fails the domain-set check).
 - Prepare the provider with the `libvirt_tls` and `libvirt_pool_net` roles and
   `deploy/ansible/playbooks/image.yml` with
   `host_images: [fedora-kdive-remote-base-43, rocky-10-kdive-remote-base]`, and stage both as
-  `[[image]]` entries. Images built before #3094 fail the `enterprise` cells at boot (the
+  `[[image]]` entries. A ppc64le provider uses
+  `host_images: [fedora-kdive-remote-base-43-ppc64le, rocky-10-kdive-remote-base]` in its
+  `host_vars`: the default list holds x86_64-only images, and the role refuses an image that
+  does not declare the host architecture. Images built before #3094 fail the `enterprise` cells at boot (the
   [host setup's image section](remote-libvirt-host-setup.md#2-prepare-guest-images) says why):
   rebuild them with `force_image_rebuild=true`. Declare exactly one `[[remote_libvirt]]`
   instance, with `ssh_addr` and `ssh_range` (§2.1). Allow `ssh_addr:ssh_range` from the control
@@ -458,8 +471,9 @@ cleanup proof.
 
 Prerequisites, in addition to §7's topology, observer access and SSH-forward rule:
 
-- `fedora-kdive-remote-base-43` is staged on the provider and declared as an `[[image]]`. The
-  Rocky representative is not needed.
+- `fedora-kdive-remote-base-43` (`fedora-kdive-remote-base-43-ppc64le` on a ppc64le provider)
+  is staged on the provider and declared as an `[[image]]`. The Rocky representative is not
+  needed.
 - The control-plane stack runs the tool-cell lanes of the live-testing runbook: the sourced
   `env.sh`, `KDIVE_DATABASE_URL="$KDIVE_HARNESS_DATABASE_URL"`, an exported
   `KDIVE_SYSTEMS_TOML` that declares the `[[remote_libvirt]]` instance, and the `default` and
@@ -489,8 +503,10 @@ break-glass node carries the remote cells of `ops.recover_stranded_activation`: 
 cells, and a functional cell that stops `blocked`, because a remote settle refuses
 `stranded_observation_unsupported` (ADR-0816; #3859). Both nodes skip a remote cell whose guest
 architecture differs from the provider host's. With no ppc64le remote image in the lane, every
-other ppc64le remote cell on a ppc64le provider stops `blocked` with `no remote lane image for
-ppc64le` (#3860).
+other ppc64le remote cell boots `fedora-kdive-remote-base-43-ppc64le` on a ppc64le provider (#3860).
+A remote cell with kernel inputs records `blocked` when the controller architecture differs from
+its guest architecture, and `bindings --remote` then leaves its kernel fields null and prints a
+note.
 
 `bindings --remote` observes the provider host first and exits 2 naming the blocker when it
 cannot. On an x86_64 provider, each pytest run records the 90 cells of its configuration (60
@@ -650,9 +666,9 @@ System, overlay and allocation are checked for cleanup. The listener has a
 installed external authority is part of this proof.
 
 The cells are `remote-quiescence/remote-libvirt/{x86_64,ppc64le}`. The carrier has one parameter
-per cell and skips, without a record, the cell whose architecture is not the provider host's. No
-ppc64le remote base image exists yet, so a ppc64le provider records those cells `blocked`, and its
-bindings command exits 2. The original fault and resource-limit cells remain required under #3117
+per cell and skips, without a record, the cell whose architecture is not the provider host's. A ppc64le
+provider binds the ppc64le build of `rocky-10-kdive-remote-base`, defined but not yet built or
+booted on POWER (#3860). The original fault and resource-limit cells remain required under #3117
 and #3118; POWER evidence remains under #2818. This finite ordering observation does not establish
 those separate obligations or durable capture finalization.
 
@@ -661,8 +677,8 @@ those separate obligations or durable capture finalization.
 `tests/integration/test_resource_limits_live.py::test_remote_resource_boundary` has one parameter
 per `failure-resource/remote-libvirt/<arch>/*` resource cell, with the parameter ID
 `<arch>/<failure>`. Each node collects the cells of both native architectures and skips, without a
-record, the cell whose architecture is not the provider host's. No ppc64le remote base image exists
-yet, so a ppc64le provider records those cells `blocked`, and its bindings command exits 2. They
+record, the cell whose architecture is not the provider host's. A ppc64le provider binds the
+ppc64le build of the same base, defined but not yet built or booted on POWER (#3860). They
 use the enterprise remote base (`rocky-10-kdive-remote-base`) and the longterm fixture kernel, with
 the observer access of section 7 (`REMOTE_PROVIDER_SSH`). Each proves its resource outcome, no
 duplicate owned System, domain or volume, a held Allocation and charged capacity throughout, and
@@ -701,9 +717,8 @@ overlay-create refusal and the job failed `provisioning_failure` with no partial
 `tests/integration/test_orchestration_faults_live.py::test_remote_orchestration_fault` has one
 parameter for each `failure-resource/remote-libvirt/<arch>/*` orchestration cell, with the
 parameter ID `<arch>/<failure>`. Each node collects the cells of both native architectures and
-skips, without a record, the cell whose architecture is not the provider host's. No ppc64le remote
-base image exists yet, so a ppc64le provider records those cells `blocked`, and its bindings
-command exits 2. The cells run the same faults as the [local
+skips, without a record, the cell whose architecture is not the provider host's. A ppc64le provider binds
+the ppc64le build of the enterprise base, defined but not yet built or booted on POWER (#3860). The cells run the same faults as the [local
 cells](live-testing.md#local-orchestration-fault-cells-3117) against the enterprise remote base,
 with the observer access of section 7 (`REMOTE_PROVIDER_SSH`):
 

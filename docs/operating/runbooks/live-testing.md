@@ -1780,7 +1780,7 @@ failures under their `profile` parameter, so a mistyped id still reaches `tools.
 binding failure with `field_errors`, the evidence the
 [ADR-0722](../../adr/0722-tool-cell-exposure-configuration-and-rejection-evidence.md) amendment
 requires. The ppc64le local cells share the node but are owner #2818's, and are never collected
-on an x86_64 host.
+on an x86_64 host. On a ppc64le host they boot `fedora-kdive-ready-44-ppc64le` (#3860).
 
 A lane takes about eight minutes on a KVM host: twelve functional cells each provision a System.
 What the cells leave
@@ -1850,7 +1850,9 @@ assemble and qualify as in the System section.
   absent Run.
 
 The ppc64le local cells share the node but are owner #2818's and are never collected on an
-x86_64 host. The carrier also holds the remote-libvirt cells of the
+x86_64 host. On a ppc64le host they boot `fedora-kdive-ready-44-ppc64le`, and `images.publish`
+publishes `fedora-kdive-ready-43-cloud-ppc64le` (`direct`) or `rocky-kdive-ready-9-ppc64le`
+(`gateway`) (#3860). The carrier also holds the remote-libvirt cells of the
 [remote run and image section](remote-live-stack.md#9-remote-run-and-image-tool-cells-3120);
 `-k local-libvirt` leaves them out.
 
