@@ -45,7 +45,7 @@ MODULES_DIR=/lib/modules
 KDIVE_TITLE="kdive"
 # The boot filesystem layout, loaded once when a fallback entry names a boot file.
 BOOT_REAL="" BOOT_PREFIX="" BOOT_FS_ROOT=""
-GUEST="" RESOLVED_GRUB="" RESOLVED_GUEST=""
+GUEST="" RESOLVED_GRUB="" RESOLVED_GUEST="" RESCUE_ENTRY=""
 readonly EX_DETERMINISTIC=1
 readonly EX_TEMPFAIL=75
 
@@ -98,6 +98,22 @@ check_fallback_release() {
   for entry in "${fallback[@]}"; do
     check_fallback_entry "$release" "$entry"
   done
+  # A Type #2 rescue kernel loads modules from its original release, which its
+  # entry does not name. Only a tree the KDIVE slot already owns is known to be free.
+  if [[ -n "$RESCUE_ENTRY" && (-e "$MODULES_DIR/$release" || -L "$MODULES_DIR/$release") ]] &&
+    ! kdive_slot_owns "$release" "$entries/$kdive_id.conf"; then
+    refuse_unproven "$release" "rescue entry $RESCUE_ENTRY may use $MODULES_DIR/$release"
+  fi
+}
+
+kdive_slot_owns() {
+  [[ -f "$2" ]] && awk -v release="$1" '
+    $1 == "version" && "v" $2 == "v" release { found = 1 }
+    $1 == "linux" {
+      count = split($2, parts, "/")
+      if (parts[count] == "vmlinuz-" release) found = 1
+    }
+    END { exit !found }' "$2"
 }
 
 refuse_release() {
@@ -142,6 +158,7 @@ check_fallback_entry() {
   fi
   for token in "$version" "$kernel_release"; do
     [[ -z "$token" ]] || check_fallback_modules "$release" "$token" "$entry"
+    [[ "$token" != 0-rescue-* ]] || RESCUE_ENTRY=$entry
   done
 }
 

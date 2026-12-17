@@ -637,6 +637,46 @@ def test_fallback_grub_variable_is_refused_as_unresolvable(tmp_path: Path, line:
     assert kernel.read_bytes() == b"stock kernel"
 
 
+_RESCUE_ENTRY = (
+    "title rescue\nversion 0-rescue-0123\nlinux /vmlinuz-0-rescue-0123\n"
+    "initrd /initramfs-0-rescue-0123.img\n"
+)
+
+
+@requires_curl
+def test_rescue_entry_protects_an_unowned_module_tree(tmp_path: Path) -> None:
+    path, env = _stub_guest(tmp_path)
+    boot = tmp_path / "boot"
+    (boot / "loader/entries/emergency.conf").write_text(_RESCUE_ENTRY)
+    modules = tmp_path / "modules" / _KVER
+    modules.mkdir()
+    stock_module = modules / "stock.ko"
+    stock_module.write_bytes(b"stock module")
+
+    proc = _run(*_install_args(_bundle(tmp_path)), path=path, env=env)
+
+    assert proc.returncode == 1, proc.stderr
+    assert "rescue entry" in proc.stderr
+    assert "repair or remove that boot entry" in proc.stderr
+    assert list(modules.iterdir()) == [stock_module]
+    assert not (boot / f"vmlinuz-{_KVER}").exists()
+
+
+@requires_curl
+def test_rescue_entry_allows_first_install_and_kdive_reinstall(tmp_path: Path) -> None:
+    path, env = _stub_guest(tmp_path, previous=False)
+    (tmp_path / "boot/loader/entries/emergency.conf").write_text(_RESCUE_ENTRY)
+    args = _install_args(_bundle(tmp_path))
+
+    first = _run(*args, path=path, env=env)
+    repeat = _run(*args, path=path, env=env)
+
+    assert first.returncode == 0, first.stderr
+    assert repeat.returncode == 0, repeat.stderr
+    modules = tmp_path / "modules" / _KVER
+    assert [module.name for module in modules.iterdir()] == ["uploaded.ko"]
+
+
 @requires_curl
 def test_grubby_scratch_does_not_share_archive_member_paths(tmp_path: Path) -> None:
     path, env = _stub_guest(tmp_path)
