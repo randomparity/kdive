@@ -334,10 +334,17 @@ def test_pending_cells_have_owned_assertions_but_no_invented_nodes(inventory: In
     accounting = [c for c in contract.cells if c.operation in _SPLIT[3098]]
     assert len(accounting) == 348 and {c.node_id for c in accounting} == {_ACCOUNTING_NODE}
     inspect = [c for c in contract.cells if c.operation.startswith("faultinject.")]
-    # Local cells (ppc64le included, as for power) share the System node; the remote ones stay
-    # unbound until #3080's lane covers the capability_unsupported refusal (ADR-0825).
+    # Local cells (ppc64le included, as for power) share the System node. The remote rejection
+    # cells of both arches share the provider-qualified ids (#3846); the remote functional cells
+    # are the contract's capability_unsupported refusal and stay unbound (ADR-0825).
     assert {c.node_id for c in inspect if c.provider == "local-libvirt"} == {_SYSTEM_NODE}
-    assert {c.node_id for c in inspect if c.provider == "remote-libvirt"} == {None}
+    remote_inspect = [c for c in inspect if c.provider == "remote-libvirt"]
+    assert len(remote_inspect) == 120
+    assert {c.node_id for c in remote_inspect if c.kind == "rejection"} == {_SYSTEM_NODE}
+    assert {c.node_id for c in remote_inspect if c.kind != "rejection"} == {None}
+    stranded = [c for c in contract.cells if c.operation == "ops.recover_stranded_activation"]
+    # Both providers and arches (#3846); the remote functional cells stop blocked (ADR-0816).
+    assert len(stranded) == 64 and {c.node_id for c in stranded} == {_BREAKGLASS_NODE}
     hotplug = [c for c in contract.cells if c.operation in _HOTPLUG_TOOLS]
     # 3 tools x 2 kinds x 2 configurations x 2 exposures x 5 kinds x 2 providers x 2 arches; the
     # arch-free scenario ids bind the ppc64le cells to the same node (#2818 proves them).
@@ -361,6 +368,7 @@ def test_pending_cells_have_owned_assertions_but_no_invented_nodes(inventory: In
         *_SYSTEM_TOOLS,
         *_RUN_TOOLS,
         *_OPERATOR_SPLIT[3112],
+        "ops.recover_stranded_activation",
         *_POWER_SNAPSHOT_TOOLS,
         *_CAPTURE_TOOLS,
         *(c.operation for c in contract.cells if c.operation.startswith("debug.")),
