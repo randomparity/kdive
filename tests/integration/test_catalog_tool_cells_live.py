@@ -22,6 +22,7 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from functools import partial
 from pathlib import Path
 from typing import Any, LiteralString, cast
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -514,6 +515,21 @@ def _rejection_grants(tool: str, boundary: Boundary, project: str) -> Grants:
     return _viewer(project)
 
 
+def _rejection(tool: str, boundary: Boundary, project: str) -> Rejection:
+    """The call ``boundary`` must reject, with the answer each tool gives for it."""
+    args = (_invalid if boundary == "validation" else _valid)(tool, project)
+    grants = _rejection_grants(tool, boundary, project)
+    if (tool, boundary) == ("images.delete", "project-isolation"):
+        # A foreign private image is concealed: its answer must equal an unknown image's.
+        return Rejection(
+            args,
+            grants,
+            frozenset({ErrorCategory.CONFIGURATION_ERROR.value}),
+            absent_twin={"image_id": str(uuid4())},
+        )
+    return Rejection(args, grants)
+
+
 def _image_setup(
     base_url: str, issuer: OidcIssuer, db_url: str, project: str
 ) -> AbstractAsyncContextManager[Mapping[str, object]]:
@@ -570,10 +586,7 @@ async def _scenario(run: CellRun, base_url: str, issuer: OidcIssuer, db_url: str
         await prove_functional(run, caller, grants, body, snapshot)
         return
     boundary = boundary_of(cell)
-    args = _invalid if boundary == "validation" else _valid
-    rejection = Rejection(
-        args(cell.operation, project), _rejection_grants(cell.operation, boundary, project)
-    )
+    rejection = _rejection(cell.operation, boundary, project)
     factory = _SETUPS.get((cell.operation, boundary))
     setup = partial(factory, base_url, issuer, db_url, project) if factory else None
     await prove_rejection(run, caller, boundary, rejection, snapshot, setup=setup)
