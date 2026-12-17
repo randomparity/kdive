@@ -122,10 +122,14 @@ class _Fixture:
         return ok(await self.call(self.operator, tool, **args), tool)
 
     async def force(self, role: str, system_id: str, device_id: str) -> ToolResponse:
-        """The tool under test, in the cell's exposure."""
+        """The tool under test, in the cell's exposure.
+
+        Only an admin finds it with ``tools.search``: the catalog hides an admin-gated tool from
+        a contributor, whose call must still reach the gate and be denied there.
+        """
         args = {"system_id": system_id, "device_id": device_id}
         token = self.caller.token(_grants(self.project, role))
-        result = await self.caller.call(TOOL, args, token, discover=True)
+        result = await self.caller.call(TOOL, args, token, discover=role == "admin")
         assert isinstance(result, ToolResponse), f"{TOOL} answered a list"
         return result
 
