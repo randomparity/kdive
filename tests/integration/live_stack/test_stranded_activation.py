@@ -22,6 +22,7 @@ from tests.live_vm.installed_local_authority_support import ActivationJob, Resou
 
 _SYSTEM = "11111111-2222-4333-8444-555555555555"
 _ACTIVATION = "99999999-2222-4333-8444-555555555555"
+_OTHER = "aaaaaaaa-2222-4333-8444-555555555555"
 _DOMAIN = "kdive-" + _SYSTEM
 _DISK = "/worker/overlay.qcow2"
 _PREFIX = "kdive-2151-aaaaaaaaaaaa-0123abcd"
@@ -48,9 +49,10 @@ class _Lab:
         default_factory=lambda: _env("error", reason="external_boot_restricted")
     )
     worker: dict[bool, list[str]] = field(default_factory=lambda: {False: [_DOMAIN], True: []})
-    authority: bool = False
+    authority: dict[bool, bool] = field(default_factory=lambda: {False: False, True: False})
     disk_left: bool = False
     torn_down: bool = False
+    settled_system: str = _SYSTEM
 
     async def call(self, tool: str, args: dict[str, object]) -> ToolResponse:
         self.calls.append(f"{tool}:{args.get('step', '')}")
@@ -61,7 +63,7 @@ class _Lab:
             return self.observe
         settled = self.settles.pop(0)
         if settled.status == "settled":
-            settled.data["system_id"] = _SYSTEM
+            settled.data["system_id"] = self.settled_system
         return settled
 
 
@@ -104,7 +106,6 @@ def _install(monkeypatch: pytest.MonkeyPatch, lab: _Lab) -> None:
         return record
 
     entry = type("Entry", (), {"arch": "ppc64le"})()
-    inventory = AuthorityInventory([], {}, cast(Any, object()) if lab.authority else None)
     patches: dict[str, Any] = {
         "_one": one,
         "start_external_boot_activation": start,
@@ -117,7 +118,9 @@ def _install(monkeypatch: pytest.MonkeyPatch, lab: _Lab) -> None:
         "domain_disks": lambda _xml: [_DISK],
         "disk_absent": lambda _path: not lab.disk_left,
         "worker_domains": lambda: lab.worker[lab.torn_down],
-        "authority_inventory": lambda _id: inventory,
+        "authority_inventory": lambda _id: AuthorityInventory(
+            [], {}, cast(Any, object()) if lab.authority[lab.torn_down] else None
+        ),
     }
     for name, value in patches.items():
         monkeypatch.setattr(stranded_activation, name, value)
@@ -170,7 +173,7 @@ def test_job_live_observes_again(monkeypatch: pytest.MonkeyPatch) -> None:
     ("lab", "message"),
     [
         (_Lab(states=["active"]), "did not strand"),
-        (_Lab(authority=True), "stranded domain held by"),
+        (_Lab(authority={False: True, True: True}), "stranded domain held by"),
         (_Lab(worker={False: [], True: []}), "stranded domain held by"),
         (_Lab(release=_env("released")), "release of the stranded allocation"),
         (_Lab(observe=_env("error", reason="not_preparing")), "observe answered not_preparing"),
@@ -178,8 +181,10 @@ def test_job_live_observes_again(monkeypatch: pytest.MonkeyPatch) -> None:
             _Lab(settles=[_env("error", reason="worker_domain_absent")]),
             "refused the stranded activation: worker_domain_absent",
         ),
+        (_Lab(settled_system=_OTHER), "settled another System"),
         (_Lab(states=["preparing", "preparing"]), "the settled activation is preparing"),
         (_Lab(worker={False: [_DOMAIN], True: [_DOMAIN]}), "domain left after teardown"),
+        (_Lab(authority={False: False, True: True}), "domain left after teardown"),
         (_Lab(disk_left=True), "survived the worker teardown"),
     ],
     ids=[
@@ -189,8 +194,10 @@ def test_job_live_observes_again(monkeypatch: pytest.MonkeyPatch) -> None:
         "release-not-fenced",
         "observe-refused",
         "settle-refused",
+        "settled-another-system",
         "not-abandoned",
         "worker-domain-left",
+        "authority-domain-left",
         "disk-left",
     ],
 )
