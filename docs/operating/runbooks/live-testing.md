@@ -2214,7 +2214,10 @@ ppc64le `longterm` fixture. They compare the ppc64le facts:
 
 - `control.force_crash` accepts the crash kernel's `Linux version <release>` banner only with a
   `Kernel command line:` record that carries `elfcorehdr=`. A ppc64le kernel does not print the
-  x86_64 `Command line:` record.
+  x86_64 `Command line:` record. A console part is sealed only from 64 KiB of output, and a
+  ppc64le fixture boot can print less before the crash. When the newest sealed generation does
+  not carry the fixture's boot banner, the cell starts at part 0 of the next generation. A
+  later generation or a gap still fails the cell.
 - `introspect.from_vmcore` requires `sysinfo.machine` to be `ppc64le`.
 - Each core is identified by its VMCOREINFO block, as on x86_64. The pseries machine has no
   vmcoreinfo device, and the product reads `BUILD-ID` from VMCOREINFO before it stores a core.

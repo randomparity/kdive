@@ -152,6 +152,9 @@ _CMDLINE_RECORD = {"x86_64": "Command line:", "ppc64le": "Kernel command line:"}
 _CRASH_KERNEL_ARGUMENT = re.compile(r"(?:.*\s)?elfcorehdr=\S")
 # VMCOREINFO sits right after a core's headers: QEMU's ELF note, makedumpfile's sub-header block.
 _CORE_PREFIX = 16 << 20
+# The most sealed parts read to find the fixture's boot banner, which a boot prints in its first
+# part; a banner past them leaves the baseline unchanged, and the cell fails closed.
+_BANNER_PARTS = 4
 _ARM_BUDGET_S = 600.0
 _CONSOLE_DEADLINE_S = 600.0
 _DOWNLOAD_TIMEOUT_S = 600.0
@@ -339,6 +342,38 @@ def panic_seen(text: str, release: str) -> bool:
     return bool(found) and any(record.search(line) for line in after.splitlines()[:_PANIC_LINES])
 
 
+def boot_banner(release: str) -> re.Pattern[str]:
+    """The first console record of a boot of the ``release`` kernel."""
+    return re.compile(rf"\[\s*0\.000000\] Linux version {re.escape(release)}(?![\w.-])")
+
+
+async def current_boot_baseline(
+    observation: ConsoleObservation, client: LiveStackClient, release: str
+) -> None:
+    """Move ``observation``'s baseline to the running boot when that boot has no sealed part.
+
+    A console generation starts at each worker start of the domain, and rotation seals a part
+    only from 64 KiB of output (ADR-0273). The fixture boot of the cell's Run can print less
+    before the crash, so the newest sealed generation is then the previous boot's, and the
+    crash output seals part 0 of the running boot's generation. When the newest generation's
+    first parts do not carry the ``release`` boot banner, the baseline becomes the position
+    before that part 0: the poll accepts it, and still refuses a later generation and a gap.
+    """
+    newest = max(observation.baseline)[0]
+    positions = sorted(p for p in observation.baseline if p[0] == newest)
+    banner = boot_banner(release)
+    text = ""
+    try:
+        for position in positions[:_BANNER_PARTS]:
+            text += await observation.text(client, observation.baseline[position])
+            if banner.search(text):
+                return
+    except SpinePhaseError as exc:
+        exc.add_note(f"reading console generation {newest} for the crash baseline failed")
+        raise
+    observation.baseline[(newest + 1, -1)] = observation.baseline[positions[-1]]
+
+
 def crash_evidence(text: str, release: str, *, arch: str = "x86_64") -> str | None:
     """Which accepted form of a force crash ``text`` shows, or ``None`` (#3254).
 
@@ -352,8 +387,7 @@ def crash_evidence(text: str, release: str, *, arch: str = "x86_64") -> str | No
     if panic_seen(text, release):
         return "console_panic"
     marker = _CMDLINE_RECORD[arch]
-    banner = re.compile(rf"\[\s*0\.000000\] Linux version {re.escape(release)}(?![\w.-])")
-    for found in banner.finditer(text):
+    for found in boot_banner(release).finditer(text):
         record = text.find(marker, found.end())
         later_banner = text.find("Linux version", found.end())
         if record < 0 or 0 <= later_banner < record:
@@ -614,6 +648,7 @@ async def force_crash_body(s: Session) -> dict[str, object]:
     failure: BaseException | None = None
     try:
         before = await observation.snapshot(s.guest.op, s.guest.system_id)
+        await current_boot_baseline(observation, s.guest.op, s.manifest["release"])
         await s.crash(exposed=True)
         part, text = await poll_for_new_console_part(
             s.guest.op,

@@ -29,6 +29,7 @@ from tests.integration.live_stack.capture_cells import (
     Session,
     crash_evidence,
     crash_profile,
+    current_boot_baseline,
     fadump_armed,
     kdump_armed,
     lane_keys,
@@ -47,7 +48,11 @@ from tests.integration.live_stack.capture_cells import (
 )
 from tests.integration.live_stack.image_smoke import Endpoint
 from tests.integration.live_stack.scenario import CellRun, ScenarioStop, catalog_profile
-from tests.integration.live_stack.spine import SpinePhaseError
+from tests.integration.live_stack.spine import (
+    ConsoleObservation,
+    SpinePhaseError,
+    poll_for_new_console_part,
+)
 from tests.integration.live_stack.tool_cells import Grants, Guest, HttpCaller, boundary_of
 
 _MANIFEST = {"build_id": "ab" * 20, "release": "6.18.54-kdive"}
@@ -478,6 +483,17 @@ def test_vmcore_fetch_rejection_names_the_cell_method() -> None:
     assert "method" not in rejection("postmortem.crash", "authorization", _TARGET).args
 
 
+def _sealed_boot(item: ToolResponse, release: str) -> ToolResponse:
+    """The read of a baseline part that carries the running boot's banner (a sealed boot)."""
+    text = f"[    0.000000] Linux version {release} (builder)\n"
+    return ToolResponse.success(
+        item.object_id,
+        "ready",
+        data={"content": text, "content_truncated": False, "size_bytes": len(text.encode())},
+        refs={"object": item.refs["object"]},
+    )
+
+
 def test_force_crash_accepts_the_crash_kernel_part(tmp_path: Path) -> None:
     # The observer feeds the combined predicate, and the result names the form that matched.
     from unittest.mock import AsyncMock
@@ -500,6 +516,7 @@ def test_force_crash_accepts_the_crash_kernel_part(tmp_path: Path) -> None:
     )
     responses = [
         ToolResponse.collection("system-1", "ready", [old]),
+        _sealed_boot(old, _FIXTURE_RELEASE),
         ToolResponse.collection("system-1", "ready", [old, new]),
         read,
     ]
@@ -522,6 +539,51 @@ def test_force_crash_accepts_the_crash_kernel_part(tmp_path: Path) -> None:
 
     assert result["crash_evidence"] == "crash_kernel"
     assert result["console_part_sha256"] == hashlib.sha256(b"new").hexdigest()
+
+
+def test_force_crash_accepts_the_first_part_of_an_unsealed_boot(tmp_path: Path) -> None:
+    # Native run 1 (#3882): the Run's fixture boot sealed no part before the crash, so the
+    # baseline is the previous boot's (0, 1) and the crash seals (1, 0) of the running boot.
+    from unittest.mock import AsyncMock
+
+    from tests.integration.live_stack.evidence import EvidenceWriter
+
+    text = _POWER_BANNER + _POWER_CRASH
+    old = ToolResponse.success(
+        "old", "ready", refs={"object": "local/systems/system-1/console-part-0-000001"}
+    )
+    new = ToolResponse.success(
+        "new", "ready", refs={"object": "local/systems/system-1/console-part-1-000000"}
+    )
+    read = ToolResponse.success(
+        "new",
+        "ready",
+        data={"content": text, "content_truncated": False, "size_bytes": len(text.encode())},
+        refs={"object": new.refs["object"]},
+    )
+    responses = [
+        ToolResponse.collection("system-1", "ready", [old]),
+        _sealed_boot(old, "6.17.1-300.fc44.ppc64le"),
+        ToolResponse.collection("system-1", "ready", [old, new]),
+        read,
+    ]
+    session = SimpleNamespace(
+        armed=AsyncMock(),
+        crash=AsyncMock(),
+        guest=SimpleNamespace(
+            op=SimpleNamespace(call_tool=AsyncMock(side_effect=responses)), system_id="system-1"
+        ),
+        run=SimpleNamespace(
+            writer=EvidenceWriter(tmp_path),
+            artifacts=[],
+            cell=SimpleNamespace(id="force-crash", guest_arch="ppc64le"),
+        ),
+        manifest={**_MANIFEST, "release": _FIXTURE_RELEASE},
+    )
+
+    result = asyncio.run(capture_cells.force_crash_body(cast(Session, session)))
+
+    assert result["crash_evidence"] == "crash_kernel"
 
 
 def test_panic_seen_needs_the_release_on_the_panic_record() -> None:
@@ -636,6 +698,7 @@ def test_force_crash_body_reads_the_record_of_the_cell_architecture(tmp_path: Pa
     )
     responses = [
         ToolResponse.collection("system-1", "ready", [old]),
+        _sealed_boot(old, _FIXTURE_RELEASE),
         ToolResponse.collection("system-1", "ready", [old, new]),
         read,
     ]
@@ -741,6 +804,130 @@ def test_kdump_armed_reads_the_crash_kernel_and_the_service() -> None:
     assert not kdump_armed({"loaded": "0", "kdump": "activating"})
 
 
+# --- the crash baseline of a boot with no sealed console part ---------------------------------
+
+_FIXTURE_BOOT = f"[    0.000000] Linux version {_MANIFEST['release']} (builder)\n"
+_DISTRO_BOOT = "[    0.000000] Linux version 6.17.1-300.fc44.ppc64le (builder)\n"
+
+
+def _part(position: tuple[int, int]) -> ToolResponse:
+    return ToolResponse.success(f"part-{position[0]}-{position[1]}", "ok")
+
+
+def _observed(texts: dict[tuple[int, int], str]) -> tuple[ConsoleObservation, list[str]]:
+    """An observation whose baseline holds ``texts``' parts; returns it and the parts it reads."""
+    observation = ConsoleObservation(baseline={p: _part(p) for p in texts})
+    by_id = {_part(p).object_id: text for p, text in texts.items()}
+    reads: list[str] = []
+
+    async def text(client: object, item: ToolResponse) -> str:
+        del client
+        reads.append(item.object_id)
+        return by_id[item.object_id]
+
+    observation.text = text
+    return observation, reads
+
+
+def _baseline(texts: dict[tuple[int, int], str]) -> tuple[tuple[int, int], list[str]]:
+    observation, reads = _observed(texts)
+    asyncio.run(current_boot_baseline(observation, cast(Any, None), _MANIFEST["release"]))
+    return max(observation.baseline), reads
+
+
+def test_crash_baseline_stays_on_a_sealed_fixture_boot() -> None:
+    position, reads = _baseline({(0, 0): _DISTRO_BOOT, (1, 0): "x\n" + _FIXTURE_BOOT, (1, 1): ""})
+    assert position == (1, 1)
+    assert reads == ["part-1-0"], "only the newest generation is read, up to the banner"
+
+
+def test_crash_baseline_moves_past_a_previous_boot() -> None:
+    # The fixture boot of the cell's Run printed less than one part: gen 1 is not sealed yet.
+    position, _ = _baseline({(0, 0): _DISTRO_BOOT, (0, 1): "boot\n"})
+    assert position == (1, -1)
+
+
+def test_crash_baseline_reads_a_bounded_number_of_parts() -> None:
+    texts = {(0, i): "noise\n" for i in range(9)}
+    position, reads = _baseline(texts)
+    assert position == (1, -1) and len(reads) == capture_cells._BANNER_PARTS
+
+
+def test_crash_baseline_names_a_failed_read() -> None:
+    observation, _ = _observed({(0, 0): _DISTRO_BOOT})
+
+    async def failed(client: object, item: ToolResponse) -> str:
+        del client, item
+        observation.fail("unavailable_content")
+
+    observation.text = failed
+    with pytest.raises(SpinePhaseError, match="unavailable_content") as raised:
+        asyncio.run(current_boot_baseline(observation, cast(Any, None), _MANIFEST["release"]))
+    assert "for the crash baseline failed" in "\n".join(raised.value.__notes__)
+    assert max(observation.baseline) == (0, 0), "a failed read must not move the baseline"
+
+
+def _poll_after_crash(
+    sealed: dict[tuple[int, int], str], new: dict[tuple[int, int], str]
+) -> tuple[str, str]:
+    """Set the crash baseline over ``sealed``, then poll a listing that adds ``new``."""
+    observation, _ = _observed({**sealed, **new})
+    listing = {p: _part(p) for p in (*sealed, *new)}
+    observation.baseline = {p: _part(p) for p in sealed}
+
+    async def parts(client: object, system_id: str) -> dict[tuple[int, int], ToolResponse]:
+        del client, system_id
+        return listing
+
+    observation.parts = parts
+    initial = {item.object_id for item in observation.baseline.values()}
+
+    async def poll() -> tuple[str, str]:
+        await current_boot_baseline(observation, cast(Any, None), _MANIFEST["release"])
+        return await poll_for_new_console_part(
+            cast(Any, None),
+            _SYS,
+            initial,
+            PANIC,
+            deadline_s=60,
+            interval_s=0,
+            predicate=lambda text: "elfcorehdr" in text,
+            observation=observation,
+        )
+
+    return asyncio.run(poll())
+
+
+_PREVIOUS_BOOT = {(0, 0): _DISTRO_BOOT, (0, 1): "login\n"}
+_CRASH = _FIXTURE_BOOT + "panic\nKernel command line: elfcorehdr=0x1\n"
+
+
+def test_crash_poll_accepts_part_zero_of_the_running_boot() -> None:
+    part, stream = _poll_after_crash(_PREVIOUS_BOOT, {(1, 0): _CRASH})
+    assert part == "part-1-0" and stream == _CRASH
+
+
+@pytest.mark.parametrize(
+    ("new", "reason"),
+    [
+        ({(2, 0): _CRASH}, "generation_change"),
+        ({(1, 0): "boot\n", (2, 0): _CRASH}, "generation_change"),
+        ({(1, 1): _CRASH}, "part_gap"),
+    ],
+)
+def test_crash_poll_still_refuses_a_later_boot_and_a_gap(
+    new: dict[tuple[int, int], str], reason: str
+) -> None:
+    with pytest.raises(SpinePhaseError, match=reason):
+        _poll_after_crash(_PREVIOUS_BOOT, new)
+
+
+def test_crash_poll_refuses_a_new_generation_after_a_sealed_fixture_boot() -> None:
+    sealed = {(0, 0): _DISTRO_BOOT, (1, 0): _FIXTURE_BOOT}
+    with pytest.raises(SpinePhaseError, match="generation_change"):
+        _poll_after_crash(sealed, {(2, 0): _CRASH})
+
+
 def test_fadump_armed_reads_the_registration() -> None:
     assert fadump_armed({"registered": "1"})
     assert not fadump_armed({"registered": "0"})
@@ -833,7 +1020,10 @@ def test_force_crash_preserves_evidence_and_original_failure(
         "new", "ready", refs={"object": "local/systems/system-1/console-part-1-000009"}
     )
     text = PANIC + "\nCPU: 0 PID: 1 6.18.54-kdive #1\n"
-    responses: list[object] = [ToolResponse.collection("system-1", "ready", [part])]
+    responses: list[object] = [
+        ToolResponse.collection("system-1", "ready", [part]),
+        _sealed_boot(part, _MANIFEST["release"]),
+    ]
     if failure_stage != "crash":
         responses += [ToolResponse.collection("system-1", "ready", [new])]
         responses += [
