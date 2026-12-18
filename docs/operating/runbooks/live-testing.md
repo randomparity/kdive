@@ -2005,39 +2005,54 @@ remote provider was a Rocky Linux 10.2 host with nested KVM and a Fedora 43 gues
 120 passed and each run skipped the default configuration's 60. After `demo-down.sh --wipe --yes`
 neither libvirt defined a domain.
 
-#### Forced device un-plug cell (#3762)
+#### Forced device un-plug cells (#3879)
 
-`tests/integration/test_force_unplug_tool_cell_live.py::test_force_unplug_device_on_fault_inject`
-proves `systems.force_unplug_device`
-([ADR-0828](../../adr/0828-forced-device-unplug-behind-the-destructive-operation-gate.md)) on the
-fault-inject provider, which needs no hypervisor and no guest. It is not one of the coverage
-campaign's contract cells; it registers its own `fault-inject` Resource, funds a throwaway
-project and removes everything it created. One run provisions two Systems (one whose profile
-lists `force_unplug_device`, one that does not) and checks, over HTTP, that: an admin without the
-opt-in is denied with `missing_checks: [profile_opt_in]`; a contributor is denied with
-`[admin_role]`, even for a device id that does not exist; under `hotplug_behaviour: hang` a
-graceful un-plug times out and leaves a `failed` row that the forced un-plug then removes; under
-`no_force` the forced job fails `control_failure` (`unplug_refused`) and the row returns to
-`attached`; and the audit log holds both denials and both enqueues with the documented arguments.
-The cell flips `hotplug_behaviour` on its own Resource row, so it needs the harness database
-login as for the cells above.
+`tests/integration/test_force_unplug_tool_cells_live.py::test_force_unplug_tool_cell` carries
+the 20 contract cells of `systems.force_unplug_device`
+([ADR-0828](../../adr/0828-forced-device-unplug-behind-the-destructive-operation-gate.md)): two
+configurations x two exposures x `functional`, `authentication`, `authorization`, `validation`
+and `project-isolation`, on the `service` lane. A stack serves one configuration, so one run
+proves 10 cells and skips the other configuration's 10. No cell reads the host architecture:
+the same procedure runs on an x86_64 and a ppc64le Linux host.
 
-The stack needs `KDIVE_FAULT_INJECT=1` on the server, worker and reconciler. The container tier
-([Compose guide](../../../deploy/compose/README.md)) serves it with two adjustments: the compose
-server validates the issuer `http://oidc:8080/default`, which a host-minted token does not carry, so
-the override sets the server's `KDIVE_OIDC_ISSUER` to the published issuer and leaves the JWKS
-address in-network. Build the image from the checkout under test and give the stack its own tag
-and Compose project name: an older `kdive:dev` image or an existing `kdive_*` volume would
-otherwise be reused, and its migrations would not match the checkout.
+The functional, authorization and project-isolation cells each register their own `fault-inject`
+Resource in a throwaway project, provision a System whose profile lists `force_unplug_device`,
+and tear it down; the cell's `cleanup` proves each System `torn_down`, each Allocation
+`released` and the Resource deregistered. The project keeps its budget and quota, and a Resource
+that held an Allocation stays `cordoned` rather than deleted. The functional cell adds a System without the opt-in
+and checks, over HTTP in the cell's exposure, that: an admin without the opt-in is denied with
+`missing_checks: [profile_opt_in]`; a contributor is denied with `[admin_role]`, even for a
+device id that does not exist; under `hotplug_behaviour: hang` a graceful un-plug times out and
+leaves a `failed` row that the forced un-plug then removes; under `no_force` the forced job fails
+`control_failure` (`unplug_refused`) and the row returns to `attached`; and the audit log holds
+both denials and both enqueues with the documented arguments. The authorization cell sends a
+contributor and the project-isolation cell an admin of another project against the opted-in
+System. The authentication (forged token) and validation (`system_id: 7`) cells need no System.
+A stack without `KDIVE_FAULT_INJECT=1` records the three provider cells of each exposure
+`blocked`, naming that setting; the other four pass.
+
+The container tier ([Compose guide](../../../deploy/compose/README.md)) serves both
+configurations. Its server sets `KDIVE_WORKER_DEATH_VERIFIER=docker`, which lists the build-use
+recovery tools: that is the `recovery` configuration. `disabled` gives `default`. The override
+below also sets `KDIVE_FAULT_INJECT=1` on the server, worker and reconciler; sets the server's
+`KDIVE_OIDC_ISSUER` to the published issuer, which a host-minted token carries; and publishes the
+server's aux listener on `127.0.0.1:9464`, where the harness reads the deployed revision.
+Build the image from the clean checkout under test with `KDIVE_COMMIT`, and give the stack its
+own tag and Compose project name: an older `kdive:dev` image or an existing `kdive_*` volume
+would otherwise be reused, and its migrations would not match the checkout.
 
 ```bash
-override=$(mktemp --suffix=.yml)
+override_dir=$(mktemp -d)
+override="$override_dir/force-unplug.yml"
 cat > "$override" <<'YAML'
 services:
   server:
     environment:
       KDIVE_FAULT_INJECT: "1"
       KDIVE_OIDC_ISSUER: http://localhost:8090/default
+      KDIVE_WORKER_DEATH_VERIFIER: ${FORCE_UNPLUG_VERIFIER:-docker}
+    ports:
+      - "127.0.0.1:9464:9464"
   worker:
     environment:
       KDIVE_FAULT_INJECT: "1"
@@ -2045,22 +2060,31 @@ services:
     environment:
       KDIVE_FAULT_INJECT: "1"
 YAML
-docker build -t kdive:force-unplug .
+docker build --build-arg "KDIVE_COMMIT=$(git rev-parse HEAD)" -t kdive:force-unplug .
 export COMPOSE_PROJECT_NAME=kdive-force-unplug KDIVE_IMAGE=kdive:force-unplug
 export COMPOSE_FILE="docker-compose.yml:$override"
-just compose-up
-export KDIVE_OIDC_ISSUER=http://localhost:8090/default KDIVE_STACK_BASE_URL=http://127.0.0.1:8000/mcp
-export KDIVE_DATABASE_URL=postgresql://kdive:kdive@localhost:5432/kdive  # pragma: allowlist secret
-KDIVE_STACK_SKEW_POLICY=off uv run python -m pytest -m live_stack \
-  tests/integration/test_force_unplug_tool_cell_live.py
+export KDIVE_OIDC_ISSUER=http://localhost:8090/default
+export KDIVE_STACK_BASE_URL=http://127.0.0.1:8000/mcp
+harness=kdive-harness:kdive-harness-local  # pragma: allowlist secret - local dev only
+export KDIVE_DATABASE_URL="postgresql://$harness@localhost:5432/kdive"
+for verifier in docker disabled; do  # recovery, then default
+  FORCE_UNPLUG_VERIFIER=$verifier just compose-up
+  uv run python -m pytest -m live_stack tests/integration/test_force_unplug_tool_cells_live.py
+done
 just compose-down
-rm -f "$override"
+rm -r "$override_dir"
 ```
 
-`KDIVE_STACK_SKEW_POLICY=off` is needed because the compose tier does not publish the aux
-`/readyz` the skew probe reads; confirm the image was built from the commit under test instead.
-If `8090` is taken, set `KDIVE_OIDC_PORT` to a free `ADDR:PORT` and use that port in the override
-and in `KDIVE_OIDC_ISSUER`.
+Each pass proves 10 cells and skips the 10 of the configuration the stack does not serve.
+Records go under `coverage-evidence/` in the report artifact directory. If `8090` is taken, set
+`KDIVE_OIDC_PORT` to a free `ADDR:PORT` and use that port in the override and in
+`KDIVE_OIDC_ISSUER`. On a macOS host the harness cannot run: it records the controller's Linux
+identity. Run the pytest step in a Linux container on the stack's network instead (for example
+the `just test-linux` image on `${COMPOSE_PROJECT_NAME}_default`), from a clean clone of the
+candidate, with `KDIVE_STACK_BASE_URL=http://server:8000/mcp`,
+`KDIVE_OIDC_ISSUER=http://oidc:8080/default` and the harness DSN at `postgres:5432`. For this
+path, remove the server's `KDIVE_OIDC_ISSUER` line from the override, so that the server keeps
+the Compose issuer that in-network tokens carry. The aux listener then needs no published port.
 
 #### Ordinary teardown replay after a provider fault (#3775)
 

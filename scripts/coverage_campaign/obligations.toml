@@ -317,7 +317,7 @@ kernel = true
 "systems.unplug_device" = "hotplug_devices"
 
 [[groups]]
-owner = 3762
+owner = 3879
 execution = "service"
 [groups.tools]
 "systems.force_unplug_device" = "On the fault-inject provider, verify a gated forced removal clears a device the guest would hold and the denials are audited."
@@ -478,6 +478,11 @@ execution = "service"
 "tool/remote-libvirt/systems.unplug_device/nic/validation" = "tests/integration/test_hotplug_tool_cells_live.py::test_hotplug_tool_cell"
 "tool/session.whoami/default/authentication" = "tests/integration/test_core_tool_cells_live.py::test_core_tool_cell"
 "tool/session.whoami/default/functional" = "tests/integration/test_core_tool_cells_live.py::test_core_tool_cell"
+"tool/systems.force_unplug_device/default/authentication" = "tests/integration/test_force_unplug_tool_cells_live.py::test_force_unplug_tool_cell"
+"tool/systems.force_unplug_device/default/authorization" = "tests/integration/test_force_unplug_tool_cells_live.py::test_force_unplug_tool_cell"
+"tool/systems.force_unplug_device/default/functional" = "tests/integration/test_force_unplug_tool_cells_live.py::test_force_unplug_tool_cell"
+"tool/systems.force_unplug_device/default/project-isolation" = "tests/integration/test_force_unplug_tool_cells_live.py::test_force_unplug_tool_cell"
+"tool/systems.force_unplug_device/default/validation" = "tests/integration/test_force_unplug_tool_cells_live.py::test_force_unplug_tool_cell"
 "tool/systems.list_devices/disk/authentication" = "tests/integration/test_hotplug_tool_cells_live.py::test_hotplug_tool_cell"
 "tool/systems.list_devices/disk/authorization" = "tests/integration/test_hotplug_tool_cells_live.py::test_hotplug_tool_cell"
 "tool/systems.list_devices/disk/functional" = "tests/integration/test_hotplug_tool_cells_live.py::test_hotplug_tool_cell"
