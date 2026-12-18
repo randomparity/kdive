@@ -1215,30 +1215,44 @@ A host of another architecture collects no parameter.
 Last run: none yet. The POWER-host direction needs the live stack on native POWER, and the
 x86_64-host direction needs an x86_64 host; until a run, both cells report `missing-result`.
 
-#### Broken/fixed kernel corpus (#2817)
+#### Broken/fixed kernel corpus (#2817, #3875)
 
 `tests/integration/test_kernel_corpus_live.py::test_kernel_corpus` has one parameter for each
-`kernel-corpus` cell whose guest architecture is the host's: two cases times the `broken` and
-`fixed` revision. `fixtures/kernel/corpus.toml` pins the revisions; each `broken` commit is the
-first parent of its `fixed` commit, so both build from the same configuration fragment. The case
-notes in `docs/development/kernel-test-cases/` chose the cases and stay human-only.
+`kernel-corpus` cell whose guest architecture is the host's (`x86_64` or `ppc64le`): two cases
+times the `broken` and `fixed` revision. `fixtures/kernel/corpus.toml` pins the revisions; each
+`broken` commit is the first parent of its `fixed` commit, so both build from the same
+configuration fragment. The case notes in `docs/development/kernel-test-cases/` chose the cases
+and stay human-only.
 
 | Case | Note | Reproducer (same on both revisions) | `broken` | `fixed` |
 |---|---|---|---|---|
-| `case-1` | 05, dcache | install with `dhash_entries=1`; the Run declares the console crash `RIP: 0010:__d_lookup` | boot ends `expected_crash_observed`; console shows one hash bucket and the page-fault oops | ready boot, parameter in `/proc/cmdline`, two buckets, no crash signature |
+| `case-1` on x86_64 | 05, dcache | install with `dhash_entries=1`; the Run declares the console crash `RIP: 0010:__d_lookup` | boot ends `expected_crash_observed`; console shows one hash bucket and the page-fault oops | ready boot, parameter in `/proc/cmdline`, two buckets, no crash signature |
+| `case-1` on ppc64le | 05, dcache | install with `dhash_entries=1`; the Run declares no expected boot failure | ready boot, parameter in `/proc/cmdline`, one bucket, no crash signature | ready boot, parameter in `/proc/cmdline`, two buckets, no crash signature |
 | `case-2` | 16, procfs | read the link, subdirectory and file counts of every directory under `/proc/bus/pci` | each link count is at least `2 + subdirectories + files` | each link count is `2 + subdirectories` |
 
+The two architectures differ on `case-1/broken` because of the dentry hash shift. `d_hash()` uses
+`runtime_const_shift_right_32`. With one bucket the shift count is 32. x86_64 has its own
+`runtime-const.h`, whose 32-bit shift instruction masks the count to 0 and keeps the whole hash,
+so the lookup reads past the table and oopses. powerpc has no own `runtime-const.h` in these
+revisions and uses the generic `(u32)(val) >> (sym)` from `include/asm-generic/runtime-const.h`.
+The powerpc 32-bit shift gives 0 for a count of 32, so the kernel stays in the one valid bucket
+and boots ready. There the bucket count alone (1 or 2, line `Dentry cache hash table entries:
+<n> `) tells the revisions apart.
+
 Every parameter verifies both fixtures of its case and requires the same `input.config` and
-`.config` digests (`same-reproducer-config`). It provisions `fedora-kdive-ready-44`, uploads its
-revision with `vmlinux`, installs and boots it, and checks that the domain boots the uploaded
-`bzImage`. `debug-or-crash-evidence` is the identity-bound artifact of the outcome:
-for `case-1/broken`, every reliable call-trace frame `symbol+0xOFF/0xSIZE` of the oops resolves
-in the fixture's `System.map` with that size (which rejects another kernel version, not the case's
-sibling revision) and the console banner names the fixture release, whose `-g<commit>` suffix
-identifies the revision; for the
-other cells, the running release and GNU build ID with the case's observation. Any other
-observation, including a timeout or a crash on a `fixed` revision, fails the cell. The frame then
-releases and proves cleanup, which also covers the halted guest of `case-1/broken`.
+`.config` digests (`same-reproducer-config`). It provisions the Fedora 44 image of the cell's
+architecture (`fedora-kdive-ready-44` or `fedora-kdive-ready-44-ppc64le`), uploads its revision
+with `vmlinux`, installs and boots it, and checks that the domain boots the uploaded kernel: the
+`bzImage` on x86_64, a stripped copy of `vmlinux` on ppc64le (the ppc64le fixture build installs
+no `bzImage`). `debug-or-crash-evidence` is the identity-bound artifact of the outcome:
+for x86_64 `case-1/broken`, every reliable call-trace frame `symbol+0xOFF/0xSIZE` of the oops
+resolves in the fixture's `System.map` with that size (which rejects another kernel version, not
+the case's sibling revision) and the console banner names the fixture release, whose
+`-g<commit>` suffix identifies the revision; for the other cells, the running release and GNU
+build ID with the case's observation, and for a ready `case-1` boot also the bucket count and the
+console banner release. Any other observation, including a timeout or a crash on a `fixed`
+revision, fails the cell. The frame then releases and proves cleanup, which also covers the
+halted guest of x86_64 `case-1/broken`.
 
 ```bash
 sha=$(git rev-parse HEAD)
@@ -1247,7 +1261,7 @@ for c in case-1-broken case-1-fixed case-2-broken case-2-fixed; do
   python3 scripts/kernel_fixtures.py build --baseline "$c" --arch "$(uname -m)" \
     --source "$KDIVE_FIXTURE_ROOT/src-$c" --output "$KDIVE_FIXTURE_ROOT/$c" --jobs "$(nproc)"
 done
-examples/local-libvirt/build-image.sh fedora-kdive-ready-44
+examples/local-libvirt/build-image.sh <fedora-kdive-ready-44 or fedora-kdive-ready-44-ppc64le>
 uv run python -m tests.integration.live_stack.kernel_corpus bindings --candidate "$sha" --out inputs.json
 export KDIVE_ARTIFACT_DIR=$(mktemp -d)
 uv run python -m pytest -m live_stack tests/integration/test_kernel_corpus_live.py
@@ -1257,10 +1271,10 @@ uv run python -m scripts.coverage_campaign qualify --inputs inputs.json --result
 ```
 
 A missing `KDIVE_FIXTURE_ROOT`, or either revision of the case missing or rejected by `verify`, is
-`blocked` (`missing-prerequisite`). The four ppc64le cells share the node. Without a ppc64le run
-they report `missing-result`; a run on a ppc64le host today records them `blocked`, because the
-case table and representative image are x86_64 only until #2818 supplies POWER fixtures and
-cases.
+`blocked` (`missing-prerequisite`). The four ppc64le cells share the node; run them on a PowerNV
+host with `kvm_hv` loaded (accelerator `kvm-hv`). Without a ppc64le run they report
+`missing-result`. `case-2` on ppc64le needs files under `/proc/bus/pci` in the guest; an empty
+inventory gives no outcome and fails the cell.
 
 Last run (2026-10-15): candidate `3b35b4c82` (server, worker and reconciler at that SHA), a
 Fedora 44 x86_64 KVM lab host, the four revisions built on that host. All four x86_64 cells
@@ -1490,6 +1504,8 @@ whole shapes catalog to the per-project one:
 - `images.upload`, `images.delete` and `images.list` upload the staged qcow2 to
   `uploads/q/<project>/` with the metadata the upload reassembly writes, register it, delete the
   image and purge every version of the quarantine key and the published object;
+- the `images.delete` project-isolation cell accepts `configuration_error` only when the answer for
+  a foreign private image equals the answer for an unknown image ID, called in the same cell;
 - `shapes.set` and `shapes.delete` create and remove a `cov-<hex>` shape;
 - `shapes.set` takes one allocation in `KDIVE_PROJECT` and releases it.
 - `resources.availability` requires an idle fleet with one available local host of capacity

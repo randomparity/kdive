@@ -205,7 +205,9 @@ def register(app: FastMCP, pool: AsyncConnectionPool) -> None:
                 description=(
                     "A completed systems.toml to persist verbatim instead of the live "
                     "serialization; required for a fleet with remote_libvirt hosts whose export "
-                    "is a skeleton. Requires persist=true."
+                    "is a skeleton, and to keep a local_libvirt guest_egress, authority_instance "
+                    "or relocated_authority_instance, which the export omits. Requires "
+                    "persist=true."
                 )
             ),
         ] = None,

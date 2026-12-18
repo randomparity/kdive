@@ -1,8 +1,9 @@
 """Serialize the live DB inventory back into a deterministic ``systems.toml`` (ADR-0199, #640).
 
 This is the full-inventory generalization of ADR-0115 §6's cost-class-only export. It reads the
-live config-owned rows (``image_catalog`` / ``resources`` / ``cost_class_coefficients``), honors
-the override ledger (``removed`` identities omitted,
+live config-owned rows (``image_catalog`` / ``resources`` / ``cost_class_coefficients``) and the
+discovery-owned local-libvirt rows that a ``[[local_libvirt]]`` declaration overlaid, honors the
+override ledger for the config-owned rows (``removed`` identities omitted,
 ``detached`` identities emitted with their live runtime values), and renders one deterministic
 ``systems.toml`` document so an operator can capture runtime state back into the version-controlled
 file and reproduce the fleet on a fresh start.
@@ -18,6 +19,10 @@ The connection/debug fields the remote-libvirt provider reads straight from the 
 ``resources`` (the field-persistence audit; see the spec), so a ``[[remote_libvirt]]`` block is a
 **skeleton**: those fields are emitted as ``REPLACE_ME_*`` placeholders an operator must complete
 before a fresh start. An unedited ``remote_libvirt`` skeleton does not parse.
+
+A ``[[local_libvirt]]`` block cannot recover the file-only ``guest_egress``,
+``authority_instance`` and ``relocated_authority_instance``; a comment before each block names
+them, so the export never drops a declared value without a message.
 """
 
 from __future__ import annotations
@@ -42,6 +47,7 @@ from kdive.inventory.overrides import (
     InventorySourceKind,
     lookup_many,
 )
+from kdive.inventory.reconcile.resources import discovered_host_name
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -60,6 +66,7 @@ __all__ = [
 ]
 
 _CONFIG_MANAGED_BY = "config"
+_DISCOVERY_MANAGED_BY = "discovery"
 
 # The shared marker every export placeholder starts with. The writeback skeleton guard (#641)
 # imports this so it and the serializer cannot drift: a document containing this marker is an
@@ -88,6 +95,9 @@ _HEADER = (
     "#     they are emitted as REPLACE_ME_* placeholders. Replace every REPLACE_ME_* value\n"
     "#     before a fresh start (set base_image to one of the [[image]] names below). An\n"
     "#     unedited skeleton does not parse.\n"
+    "#   * Each [[local_libvirt]] block omits guest_egress, authority_instance, and\n"
+    "#     relocated_authority_instance. They are read from this file and are not stored in\n"
+    "#     the DB. Add each one that the source file declared.\n"
     "#   * A [[image]] in the 'defined' state (no built object yet) is emitted with a\n"
     "#     REPLACE_ME_object_key placeholder; its original build base/components are not\n"
     "#     stored in the DB.\n"
@@ -119,7 +129,7 @@ class ImageRow:
 
 @dataclass(frozen=True)
 class ResourceRow:
-    """A config-owned ``resources`` row (remote-libvirt / local-libvirt / fault-inject).
+    """A declared ``resources`` row (remote-libvirt / local-libvirt / fault-inject).
 
     ``seed`` is fault-inject only (file-only, defaulted); ``None`` for the other kinds.
     """
@@ -284,6 +294,7 @@ def _emit_remote(host: ResourceRow) -> str:
 
 def _emit_local(host: ResourceRow) -> str:
     lines = [
+        "# Not exported: guest_egress, authority_instance, relocated_authority_instance.",
         "[[local_libvirt]]",
         f"name = {_toml_str(host.name)}",
         f"cost_class = {_toml_str(host.cost_class)}",
@@ -346,7 +357,8 @@ async def read_inventory_snapshot(conn: AsyncConnection) -> InventorySnapshot:
     Honors the override ledger (ADR-0199): an identity carrying a ``removed`` entry is omitted (a
     cordoned-live ``removed`` row keeps ``managed_by='config'`` until GC, so it must be filtered
     out here); a ``detached`` identity passes through with its live runtime values (which is
-    exactly the modify the export captures). Read-only; takes no lock.
+    exactly the modify the export captures). Discovery-owned local-libvirt rows stay outside the
+    ledger, as in the reconcile overlay. Read-only; takes no lock.
 
     Args:
         conn: A live connection.
@@ -358,7 +370,7 @@ async def read_inventory_snapshot(conn: AsyncConnection) -> InventorySnapshot:
     return InventorySnapshot(
         images=await _read_images(conn),
         remote_libvirt=await _read_resources(conn, ResourceKind.REMOTE_LIBVIRT, resource_overrides),
-        local_libvirt=await _read_resources(conn, ResourceKind.LOCAL_LIBVIRT, resource_overrides),
+        local_libvirt=await _read_declared_local(conn),
         fault_inject=await _read_resources(conn, ResourceKind.FAULT_INJECT, resource_overrides),
         cost_classes=await _read_cost_classes(conn),
         byo_host=await _read_byo_resources(conn, resource_overrides),
@@ -421,31 +433,48 @@ async def _read_resources(
     kind: ResourceKind,
     overrides: Mapping[tuple[str, str], InventoryOverride],
 ) -> tuple[ResourceRow, ...]:
-    rows: list[ResourceRow] = []
+    rows = await _read_named_resources(conn, kind, _CONFIG_MANAGED_BY)
+    return tuple(row for row in rows if not _is_removed(overrides, kind.value, row.name))
+
+
+async def _read_declared_local(conn: AsyncConnection) -> tuple[ResourceRow, ...]:
+    """Read the local-libvirt rows that a ``[[local_libvirt]]`` declaration overlaid.
+
+    Discovery owns every local-libvirt row (ADR-0199). The reconcile overlay gives a declared
+    host its config ``name``; it gives an undeclared one :func:`discovered_host_name`, which
+    marks a row with no declaration to export.
+    """
+    rows = await _read_named_resources(conn, ResourceKind.LOCAL_LIBVIRT, _DISCOVERY_MANAGED_BY)
+    return tuple(row for row in rows if row.name != discovered_host_name(row.host_uri))
+
+
+async def _read_named_resources(
+    conn: AsyncConnection, kind: ResourceKind, managed_by: str
+) -> list[ResourceRow]:
     async with conn.cursor() as cur:
         await cur.execute(
             "SELECT name, cost_class, pool, host_uri, capabilities "
             "FROM resources WHERE kind = %s AND managed_by = %s AND name IS NOT NULL",
-            (kind.value, _CONFIG_MANAGED_BY),
+            (kind.value, managed_by),
         )
         fetched = await cur.fetchall()
-    for name, cost_class, pool, host_uri, capabilities in fetched:
-        if _is_removed(overrides, kind.value, str(name)):
-            continue
-        caps = capabilities if isinstance(capabilities, dict) else {}
-        rows.append(
-            ResourceRow(
-                name=str(name),
-                cost_class=str(cost_class),
-                pool=str(pool),
-                host_uri=str(host_uri),
-                vcpus=_opt_cap_int(caps, VCPUS_KEY),
-                memory_mb=_opt_cap_int(caps, MEMORY_MB_KEY),
-                concurrent_allocation_cap=_cap_int(caps, CONCURRENT_ALLOCATION_CAP_KEY, name=name),
-                seed=_opt_cap_int(caps, "seed"),
-            )
-        )
-    return tuple(rows)
+    return [_resource_row(*raw) for raw in fetched]
+
+
+def _resource_row(
+    name: object, cost_class: object, pool: object, host_uri: object, capabilities: object
+) -> ResourceRow:
+    caps = capabilities if isinstance(capabilities, dict) else {}
+    return ResourceRow(
+        name=str(name),
+        cost_class=str(cost_class),
+        pool=str(pool),
+        host_uri=str(host_uri),
+        vcpus=_opt_cap_int(caps, VCPUS_KEY),
+        memory_mb=_opt_cap_int(caps, MEMORY_MB_KEY),
+        concurrent_allocation_cap=_cap_int(caps, CONCURRENT_ALLOCATION_CAP_KEY, name=name),
+        seed=_opt_cap_int(caps, "seed"),
+    )
 
 
 async def _read_byo_resources(
