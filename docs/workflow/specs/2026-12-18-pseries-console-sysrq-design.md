@@ -101,13 +101,18 @@ adds one sentence for the local-libvirt ppc64le path.
 ## Threat model
 
 1. **Boundaries.** Added: worker to guest console input (two bytes). Added: guest console
-   output to worker memory (marker scan). Widened: none.
+   output to worker memory (marker scan). Added: the domain XML read that selects the
+   injection path. Added: the start of the process-wide libvirt event loop. Widened: none.
 2. **Actors.** The contributor controls only the `command` enum value. The guest controls
    the console output. The operator is trusted on the host.
 3. **Controls.** The trigger must be a key of the provider trigger table before the first
    libvirt call, and the stream bytes are built from that table. Each read is at most 4096
    bytes, the wait has the 5 second bound, the kept tail is shorter than one marker, and no
    read byte leaves the method. The console opens without `VIR_DOMAIN_CONSOLE_FORCE`.
+   The domain XML comes from the host libvirt daemon, the provider parses it with
+   defusedxml, and the architecture resolves through the closed trait table (an unknown
+   value fails). The event-loop registration is idempotent, adds no credential and no
+   listener, and starts only for an allowlisted pseries SysRq.
 4. **Out of scope.** A host operator who writes to the guest console directly (trusted
    actor). Remote-libvirt injection (unchanged).
 

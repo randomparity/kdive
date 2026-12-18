@@ -65,6 +65,9 @@ decision:
   again (ADR-0285 accepts the extra dump).
 - A kernel whose header text differs from the provider table is not acknowledged, and the
   job fails after the dump occurred.
+- The 5 second bound comes from a native KVM guest (acknowledgement in 0.26 s to 1.03 s).
+  No TCG measurement exists, and the bound does not use the TCG deadline multiplier. A TCG
+  guest that answers later fails the job after the dump occurred.
 - A `virsh console` session of an operator, or a second SysRq job for the same System at the
   same time, makes one injection fail with `control_failure`. A retry after the session
   ends succeeds.
