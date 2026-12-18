@@ -79,6 +79,10 @@ These are the points where the two families genuinely diverge, not just in packa
   `qemu-system-ppc`). The RedHat family answers by *nativeness* instead: `qemu-kvm` is the
   metapackage that pulls this host's own emulator, and Enterprise Linux ships no `qemu-system-*`
   package at all ([ADR-0641](../../adr/0641-redhat-qemu-emulator-package-by-nativeness.md)).
+  On ppc64le the default Enterprise Linux repositories supply no `qemu-kvm` package. Host
+  preparation refuses that host, and the qualification contract has no host-install cell for
+  it ([ADR-0877](../../adr/0877-remove-ppc64le-enterprise-host-install-cell.md)). Use Fedora or
+  a Debian-family distribution on a ppc64le host.
 - **CodeReady Builder and source repositories.** Enterprise Linux keeps `libvirt-devel` and
   `libguestfs-devel` in CRB/CodeReady Builder. Enable it before `install-host.sh`; on Rocky or
   AlmaLinux use `sudo dnf config-manager --set-enabled crb` after installing
