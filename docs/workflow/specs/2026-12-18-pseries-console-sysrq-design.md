@@ -20,7 +20,7 @@ keeps its signature and its allowlist check, which runs before the first libvirt
 the lookup it reads `os/type@arch` from `domain.XMLDesc(0)` and resolves the trait.
 
 - `keyboard`: the existing `sendKey` call on the same connection, unchanged.
-- `hvc-console`, after the first connection closes:
+- `hvc-console`, after the `close` call on the first connection:
   1. Call the injected `ensure_event_loop` (default `ensure_libvirt_event_loop`), then open
      a dedicated connection and look the domain up again. The connection closes when the
      method ends.
@@ -45,7 +45,8 @@ port, the remote-libvirt provider and the capability flag do not change.
 | --- | --- |
 | `XMLDesc` fails or does not parse | `control_failure`, `libvirt error reading XML for domain` |
 | `openConsole` fails | `control_failure`, `libvirt error opening the console of domain`; for `VIR_ERR_OPERATION_FAILED` (active console session) a `remediation` tells the operator to close the other session and try again |
-| The event-loop start, a stream call or the second lookup fails, or `send` does not take both bytes | `control_failure`, `libvirt error sending SysRq to domain`; the provider calls `abort` |
+| The second connect or the second lookup fails | `control_failure` with the existing `connecting to libvirt` or `looking up` message |
+| The event-loop start or a stream call fails, or `send` does not take both bytes | `control_failure`, `libvirt error sending SysRq to domain`; after a successful `openConsole` the provider calls `abort` |
 | No marker inside the bound, or the stream ends | `configuration_error`, `the guest did not acknowledge the SysRq on its console`, `reason=no_console_output`, pseries `remediation` |
 
 The pseries `remediation` names `CONFIG_MAGIC_SYSRQ=y`, `hvc0` as a kernel console

@@ -71,8 +71,12 @@ decision:
 - A pseries injection adds about 1 second (the QEMU poll) before the capture poll starts.
 - After the first pseries SysRq in a worker process, libvirt connections that the process
   opens later have their incoming data read by the event-loop thread. Synchronous calls on
-  those connections do not change, KDIVE enables no keepalive, and the remote-libvirt
-  console hosting runs in this mode now (ADR-0182).
+  those connections do not change. KDIVE sets no client keepalive; the daemon can send
+  keepalive requests on those connections, and the event-loop thread answers them. The
+  remote-libvirt console hosting runs in this mode now (ADR-0182).
+- libvirt counts references on a connection. It releases each connection of the call when
+  the last domain or stream object of that connection is freed, which is at the end of the
+  call and not at the `close` call.
 - Remote-libvirt keeps `sendKey`, so the tool still fails on a remote-libvirt ppc64le guest.
   Its console collector holds the console session, so this decision does not transfer to
   it without a new decision.
