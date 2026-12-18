@@ -1,10 +1,11 @@
 """Explicit host-tool resolution shared by local-libvirt provider call sites.
 
-``virsh``, ``qemu-img``, and ``virt-customize`` are invoked from under the same PATH-less
-worker gate that motivated ``guest_kernel_writer._resolve_depmod`` (#2300): the gate execs the
-worker from an environment allowlist that omits ``PATH``, so a bare ``shutil.which`` call
-silently falls back to ``os.defpath`` (``:/bin:/usr/bin``) instead of failing loudly when a host
-lays tools out differently. Resolution here never consults ``PATH``.
+``virsh``, ``qemu-img``, and ``virt-customize`` are invoked from under the same worker gate
+that motivated ``guest_kernel_writer._resolve_depmod`` (#2300): until #3889 the gate exec'd the
+worker from an environment allowlist that omitted ``PATH``, so a bare ``shutil.which`` call
+silently fell back to ``os.defpath`` (``:/bin:/usr/bin``) instead of failing loudly when a host
+laid tools out differently. The gate now sets a fixed ``PATH``; resolution here still never
+consults ``PATH``.
 
 Unlike ``depmod`` (an sbin tool needing the four-directory
 ``module_staging_tools.DEPMOD_SEARCH_DIRS``), virsh,
