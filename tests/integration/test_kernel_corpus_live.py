@@ -23,11 +23,11 @@ from scripts.coverage_campaign.contract import Cell
 from scripts.coverage_campaign.evidence import Outcome
 from tests.integration.live_stack.deep_lifecycle import FIXTURE_ROOT_ENV, load_fixture
 from tests.integration.live_stack.kernel_corpus import (
-    CASES,
-    IMAGE,
     case_of,
     corpus_body,
+    image_for,
     native_cells,
+    reproducer,
     revision,
     same_config,
     selection,
@@ -59,17 +59,18 @@ async def _corpus(
         raise ScenarioStop(
             Outcome.BLOCKED, f"{FIXTURE_ROOT_ENV} unset; build the kernel corpus fixtures"
         )
-    case, rev = case_of(run.cell), revision(run.cell)
-    fixtures = _fixtures(Path(root), case, str(run.cell.guest_arch))
+    case, rev, arch = case_of(run.cell), revision(run.cell), str(run.cell.guest_arch)
+    fixtures = _fixtures(Path(root), case, arch)
+    spec, image = reproducer(case, arch), image_for(arch)
     shared = same_config({name: manifest for name, (_, manifest) in fixtures.items()})
     run.prove(
         "same-reproducer-config",
         {
             "case": case,
             "reproducer": {
-                "cmdline": CASES[case].cmdline,
-                "expected_boot_failure": CASES[case].expected_boot_failure,
-                "probe": CASES[case].probe,
+                "cmdline": spec.cmdline,
+                "expected_boot_failure": spec.expected_boot_failure,
+                "probe": spec.probe,
             },
             "config_sha256": shared,
             "revisions": {name: m["source"]["commit"] for name, (_, m) in fixtures.items()},
@@ -84,14 +85,14 @@ async def _corpus(
             system_id,
             owned,
             project=_PROJECT,
-            entry=load_rootfs_catalog()[IMAGE],
+            entry=load_rootfs_catalog()[image],
             tree=tree,
             manifest=manifest,
             tmp=tmp,
             installed_kernel=domain_kernel,
         )
 
-    await on_catalog_system(run, base_url, issuer, db_url, project=_PROJECT, image=IMAGE, body=body)
+    await on_catalog_system(run, base_url, issuer, db_url, project=_PROJECT, image=image, body=body)
     assert load_fixture(Path(root), selection(case, rev), manifest["arch"])[1] == manifest, (
         "the fixture changed during the run"
     )

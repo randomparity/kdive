@@ -16,14 +16,16 @@ from scripts.kernel_fixtures import ROOT, selections
 from tests.integration.live_stack import kernel_corpus
 from tests.integration.live_stack.kernel_corpus import (
     CASES,
-    IMAGE,
     bindings,
     case_of,
     clean_console,
+    console_evidence,
     crash_evidence,
+    image_for,
     native_cells,
     nlink_outcome,
     pci_inventory,
+    reproducer,
     resolve_frames,
     revision,
     same_config,
@@ -53,15 +55,27 @@ _OOPS = """\
 [    0.200000]  </TASK>
 [    0.200000] Kernel panic - not syncing: Attempted to kill init! exitcode=0x00000009
 """
+# A native ppc64le boot of case-1 with `dhash_entries=1`: the early lines have no printk prefix.
+_POWER_RELEASE = "6.19.0-g970296997869"
+_POWER_BOOT = f"""\
+Preparing to boot Linux version {_POWER_RELEASE} (builder@kernel-fixture) #1 SMP
+command line: root=/dev/vda1 dhash_entries=1
+[    0.000000][    T0] Linux version {_POWER_RELEASE} (builder@kernel-fixture) #1 SMP
+[    0.000000][    T0] Dentry cache hash table entries: 1 (order: 0, 8 bytes, linear)
+[    0.000000][    T0] Inode-cache hash table entries: 2 (order: 0, 16 bytes, linear)
+"""
+_ARCH_IMAGES = [("x86_64", "fedora-kdive-ready-44"), ("ppc64le", "fedora-kdive-ready-44-ppc64le")]
 
 
-def test_native_cells_are_the_four_cases_on_the_representative() -> None:
-    cells = native_cells("x86_64")
+@pytest.mark.parametrize(("arch", "image"), _ARCH_IMAGES)
+def test_native_cells_are_the_four_cases_on_the_representative(arch: str, image: str) -> None:
+    cells = native_cells(arch)
     assert sorted((case_of(c), revision(c)) for c in cells) == [
         (case, rev) for case in sorted(CASES) for rev in ("broken", "fixed")
     ]
-    entry = load_rootfs_catalog()[IMAGE]
-    assert (entry.distro, entry.arch) == ("fedora", "x86_64")
+    assert image_for(arch) == image
+    entry = load_rootfs_catalog()[image]
+    assert (entry.distro, entry.version, entry.arch) == ("fedora", "44", arch)
     assert {selection(case_of(c), revision(c)) for c in cells} <= set(selections())
 
 
@@ -132,13 +146,57 @@ def test_too_few_resolved_frames_fail() -> None:
 
 def test_clean_console_needs_two_buckets_and_no_crash() -> None:
     clean = "Linux version 6.19.0 (b@h)\nDentry cache hash table entries: 2 (order: 0)\n"
-    assert clean_console(clean, "6.19.0")["dentry_hash_entries"] == 2
-    with pytest.raises(AssertionError, match="two buckets"):
-        clean_console(clean.replace("entries: 2", "entries: 1"), "6.19.0")
+    assert clean_console(clean, "6.19.0", 2)["dentry_hash_entries"] == 2
+    with pytest.raises(AssertionError, match="2 dentry hash bucket"):
+        clean_console(clean.replace("entries: 2", "entries: 1"), "6.19.0", 2)
     with pytest.raises(AssertionError, match="Oops:"):
-        clean_console(clean + "Oops: 0000 [#1] SMP\n", "6.19.0")
+        clean_console(clean + "Oops: 0000 [#1] SMP\n", "6.19.0", 2)
     with pytest.raises(AssertionError, match="another kernel"):
-        clean_console(clean, "6.19.1")
+        clean_console(clean, "6.19.1", 2)
+
+
+def test_clean_console_reads_the_dentry_line_of_a_ppc64le_boot() -> None:
+    evidence = clean_console(_POWER_BOOT, _POWER_RELEASE, 1)
+    assert evidence == {
+        "release": _POWER_RELEASE,
+        "dentry_hash_entries": 1,
+        "crash_signature": None,
+    }
+    # The inode cache line also reads `entries: 2 `; only the dentry line counts.
+    with pytest.raises(AssertionError, match="2 dentry hash bucket"):
+        clean_console(_POWER_BOOT, _POWER_RELEASE, 2)
+    with pytest.raises(AssertionError, match="another kernel"):
+        clean_console(_POWER_BOOT, "6.19.0-gf08fe8891c3e", 1)
+
+
+def test_reproducer_keeps_x86_64_and_drops_the_crash_on_ppc64le() -> None:
+    for name, case in CASES.items():
+        assert reproducer(name, "x86_64") is case
+    power = reproducer("case-1", "ppc64le")
+    assert power.expected_boot_failure is None
+    assert (power.cmdline, power.probe, power.note) == (
+        CASES["case-1"].cmdline,
+        CASES["case-1"].probe,
+        CASES["case-1"].note,
+    )
+    assert power.dhash_buckets == {"broken": 1, "fixed": 2}
+    assert reproducer("case-2", "ppc64le") == CASES["case-2"]
+
+
+@pytest.mark.parametrize(("rev", "buckets"), [("broken", 1), ("fixed", 2)])
+def test_console_evidence_judges_ppc64le_case_1_by_buckets(rev: str, buckets: int) -> None:
+    case = reproducer("case-1", "ppc64le")
+    console = _POWER_BOOT.replace("entries: 1 (order: 0, 8", f"entries: {buckets} (order: 0, 8")
+    assert console_evidence(case, rev, console, _POWER_RELEASE)["dentry_hash_entries"] == buckets
+    other = "fixed" if rev == "broken" else "broken"
+    with pytest.raises(AssertionError, match="dentry hash bucket"):
+        console_evidence(case, other, console, _POWER_RELEASE)
+    with pytest.raises(AssertionError, match="Oops:"):
+        console_evidence(case, rev, console + "Oops: 0000 [#1] SMP\n", _POWER_RELEASE)
+
+
+def test_console_evidence_is_empty_without_buckets() -> None:
+    assert console_evidence(CASES["case-2"], "broken", "", "6.19.0") == {}
 
 
 @pytest.mark.parametrize(
@@ -198,6 +256,32 @@ def test_bindings_bind_each_cell_to_its_own_revision(tmp_path: Path) -> None:
             assert context.kernel_sha256 is None and context.kernel_build_id is None
         else:
             assert context.kernel_sha256 == hashlib.sha256(name.encode()).hexdigest()
+
+
+@pytest.mark.parametrize(("arch", "image"), _ARCH_IMAGES)
+def test_bindings_select_the_guest_architecture_image(arch: str, image: str) -> None:
+    staged: list[str] = []
+
+    def unbuilt(_root: Path, _name: str, _arch: str) -> tuple[Path, dict[str, Any]]:
+        raise ValueError("unbuilt")
+
+    def stage(name: str) -> None:
+        staged.append(name)
+
+    inputs = bindings(
+        "a" * 40,
+        root=None,
+        host_os="fedora:44",
+        host_arch=arch,
+        matrix="b" * 64,
+        staged=stage,
+        fixture=unbuilt,
+    )
+    assert set(inputs.cells) == {c.id for c in native_cells(arch)}
+    assert staged == [image]
+    for context in inputs.cells.values():
+        assert (context.guest_os, context.guest_arch) == ("fedora:44", arch)
+        assert context.image_sha256 is None and context.kernel_sha256 is None
 
 
 @pytest.mark.parametrize("cmdline", ["dhash_entries=1", None])

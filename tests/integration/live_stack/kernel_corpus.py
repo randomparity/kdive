@@ -20,7 +20,7 @@ import os
 import platform
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +34,7 @@ from scripts.kernel_fixtures import identity
 from tests.integration.live_stack.deep_lifecycle import (
     FIXTURE_ROOT_ENV,
     KERNEL_PROBE,
+    REPRESENTATIVES,
     Fixture,
     InstalledKernel,
     boot_kernel_sha256,
@@ -66,8 +67,10 @@ from tests.integration.live_stack.spine import (
 )
 from tests.mcp.json_data import data_mapping
 
-# The Fedora representative; both revisions of every case boot on it.
-IMAGE = "fedora-kdive-ready-44"
+
+def image_for(arch: str) -> str:
+    """The Fedora representative of ``arch``; both revisions of every case boot on it."""
+    return REPRESENTATIVES[("fedora", arch)]
 
 
 @dataclass(frozen=True)
@@ -78,6 +81,8 @@ class Case:
     cmdline: str | None = None
     expected_boot_failure: Mapping[str, str] | None = None
     probe: str = KERNEL_PROBE
+    # Dentry hash buckets each revision's console must show on a ready boot.
+    dhash_buckets: Mapping[str, int] | None = None
 
 
 # Every directory under /proc/bus/pci as `path:nlink:subdirectories:other entries;`.
@@ -93,11 +98,26 @@ CASES = {
         cmdline="dhash_entries=1",
         expected_boot_failure={"kind": "console_crash", "pattern": "RIP: 0010:__d_lookup"},
         probe=KERNEL_PROBE + '; printf "cmdline=%s\\n" "$(cat /proc/cmdline)"',
+        dhash_buckets={"broken": 1, "fixed": 2},
     ),
     "case-2": Case(note="16-proc-parent-nlink-leak.md", probe=_PCI_INVENTORY),
 }
 # `sym+0xOFF/0xSIZE`; a `? ` prefix marks an unreliable stack guess, which is not resolved.
 _FRAME = re.compile(r"(\? )?(?<![\w.])([A-Za-z_][\w.]*)\+0x([0-9a-f]+)/0x([0-9a-f]+)")
+
+
+def reproducer(name: str, arch: str) -> Case:
+    """Case ``name`` as it runs on ``arch``.
+
+    On ppc64le case-1 declares no crash. ``d_hash()`` shifts by ``runtime_const_shift_right_32``,
+    which powerpc takes from ``include/asm-generic/runtime-const.h`` in these revisions. The
+    powerpc 32-bit shift by 32 gives 0, so the broken kernel stays in its one valid bucket and
+    boots ready; the bucket count alone tells the revisions apart there.
+    """
+    case = CASES[name]
+    if arch == "ppc64le":
+        return replace(case, expected_boot_failure=None)
+    return case
 
 
 def native_cells(arch: str | None = None) -> list[Cell]:
@@ -195,13 +215,22 @@ def crash_evidence(console: str, system_map: str, release: str) -> dict[str, obj
     return {"release": release, "banner": banner.strip(), "frames": resolved}
 
 
-def clean_console(console: str, release: str) -> dict[str, object]:
-    """Case-1 fixed: the fixed build booted with two hash buckets and no crash signature."""
+def clean_console(console: str, release: str, buckets: int) -> dict[str, object]:
+    """A ready case-1 boot: this build, ``buckets`` dentry hash buckets and no crash signature."""
     assert f"Linux version {release} " in console, "the console names another kernel"
-    assert "Dentry cache hash table entries: 2 " in console, "the fix did not set two buckets"
+    assert f"Dentry cache hash table entries: {buckets} " in console, (
+        f"the console does not show {buckets} dentry hash bucket(s)"
+    )
     signature = first_crash_signature(console)
-    assert signature is None, f"the fixed console shows {signature[0]!r}"
-    return {"release": release, "dentry_hash_entries": 2, "crash_signature": None}
+    assert signature is None, f"the ready console shows {signature[0]!r}"
+    return {"release": release, "dentry_hash_entries": buckets, "crash_signature": None}
+
+
+def console_evidence(case: Case, rev: str, console: str, release: str) -> dict[str, object]:
+    """The console verdict of a ready boot: the revision's bucket count, if the case has one."""
+    if case.dhash_buckets is None:
+        return {}
+    return clean_console(console, release, case.dhash_buckets[rev])
 
 
 def pci_inventory(value: str) -> list[tuple[str, int, int, int]]:
@@ -238,7 +267,7 @@ async def corpus_body(
     installed_kernel: InstalledKernel,
 ) -> None:
     """Upload, install and boot the cell's revision with its case's reproducer, then judge it."""
-    case, rev = CASES[case_of(run.cell)], revision(run.cell)
+    case, rev = reproducer(case_of(run.cell), entry.arch), revision(run.cell)
     endpoint, key = await asyncio.wait_for(
         authorize_ssh(op, system_id, tmp, "kernel-corpus"), timeout=900
     )
@@ -288,8 +317,7 @@ async def corpus_body(
             outcome, evidence = await _observe(
                 run, endpoint, key, before["boot_id"], case, manifest, got
             )
-            if case.expected_boot_failure is not None:
-                evidence |= clean_console(console, manifest["release"])
+            evidence |= console_evidence(case, rev, console, manifest["release"])
         run.prove(rev, outcome)
         run.prove(
             "debug-or-crash-evidence", {"run_id": run_id, "kernel_sha256": digest, **evidence}
@@ -363,7 +391,7 @@ async def _observe(
     """A ready boot of the fixture's build, judged by the case's probe: (outcome, evidence)."""
     outcome = data_mapping(got, "boot_outcome")
     assert outcome.get("outcome") == "ready", outcome
-    assert "expected_boot_failure_matched_line" not in got.data, "the fixed boot crashed"
+    assert "expected_boot_failure_matched_line" not in got.data, "the ready boot crashed"
     after = await asyncio.to_thread(probe_new_boot, endpoint, key, boot_id, case.probe)
     build_id = gnu_build_id(base64.b64decode(after.get("notes", "")))
     assert after.get("release") == manifest["release"], f"running release {after.get('release')}"
@@ -393,8 +421,9 @@ def bindings(
     fixture: Fixture = load_fixture,
 ) -> InputBindings:
     """The expected ``Context`` of every native corpus cell; null where unstaged or unbuilt."""
-    entry = load_rootfs_catalog()[IMAGE]
-    image = staged(IMAGE)
+    name = image_for(host_arch)
+    entry = load_rootfs_catalog()[name]
+    image = staged(name)
     cells = {
         cell.id: Context.model_validate(
             {
