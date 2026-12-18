@@ -327,7 +327,7 @@ if [[ -x "${LIFECYCLE_PY}" ]]; then
     else
       note_fail \
         "worker cannot find ${c} on its search path (${WORKER_PATH}); the fixed worker does not use the PATH of this shell, and its rootfs build (images.publish) runs ${c}" \
-        "install the package that provides ${c} so that it is in one of those directories (see scripts/check-setup-deps.sh hints)"
+        "install the package that provides ${c} so that it is in one of those directories (e2fsprogs provides tune2fs; see scripts/check-setup-deps.sh hints for the other tools)"
     fi
   done
 fi
