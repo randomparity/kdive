@@ -14,6 +14,14 @@ _POLL_SECONDS = 0.05
 _MAX_CREDENTIAL_BYTES = 4096
 _MAX_MARKER_BYTES = 256
 _INVOCATION = re.compile(r"[0-9a-f]{32}")
+# The fixed worker's whole search path. The gate passes no caller PATH, and a process without
+# PATH searches only /bin:/usr/bin. On a host with a separate /usr/sbin, such as Debian and
+# Ubuntu, that does not hold the system administration tools of the rootfs build (tune2fs is
+# /usr/sbin/tune2fs there). A host that merges /usr/sbin into /usr/bin, such as current Fedora,
+# does not show the defect. These are the four root-owned directories of ADR-0631; /usr/local
+# stays out for the reason given there. scripts/operations/check-local-libvirt.sh probes with
+# the same value.
+_WORKER_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 _RELEASE_MARKER = re.compile(rb"(?P<generation>[0-9a-f]{32})\n(?P<invocation>[0-9a-f]{32})\n")
 _WORKER_ENV_NAMES = frozenset(
     {
@@ -152,6 +160,8 @@ def _worker_environment(incarnation, credentials):
     # how a slot worker must run, not an operator knob. deploy/ansible/playbooks/image.yml
     # pins the same value for the same reason.
     worker["LIBGUESTFS_BACKEND"] = "direct"
+    # Set, not passed through, for the same reason: see _WORKER_PATH.
+    worker["PATH"] = _WORKER_PATH
     worker["KDIVE_WORKER_INCARNATION_KIND"] = "local"
     worker["KDIVE_WORKER_INCARNATION_ID"] = incarnation
     worker["CREDENTIALS_DIRECTORY"] = str(credentials)
