@@ -14,16 +14,15 @@ One unit: `tests/integration/live_stack/capture_cells.py` and its producer
 - `options()` has no architecture refusal. A functional `vmcore.fetch/fadump` cell gets new
   `fadump` options: `force_crash`, the default `crashkernel`, `debug.fadump`. The x86_64
   `unsupported` fadump cell keeps `live`.
-- The fadump cell frames its System through `on_catalog_system` with 4096 MiB, the fadump
-  floor. An admission refusal with reason `pseries_fadump_unsupported` is `blocked`.
-- The fadump body requires `systems.get` to advertise `fadump`, `kdump` and `host_dump`, waits
-  for `/sys/kernel/fadump/registered` to read `1` (`blocked` when that file is absent or
-  `kdump.service` failed), then crashes, captures with `fadump` and identifies the core.
+- `capture_cells` selects the frame: the fadump cell uses `on_catalog_system` with 4096 MiB,
+  the fadump floor. An admission refusal with reason `pseries_fadump_unsupported` is `blocked`.
+- The fadump body requires `systems.get` to advertise `fadump`, `kdump`, `host_dump`; waits
+  for `/sys/kernel/fadump/registered` = `1` (`blocked` when absent); crashes and captures.
 - `crash_evidence()` reads `Command line:` on x86_64, `Kernel command line:` on ppc64le.
 - `from_vmcore_body` compares `sysinfo.machine` with the cell's guest architecture.
 - A ppc64le `host_dump` core has no VMCOREINFO note (pseries has no vmcoreinfo device). Its
-  identity is the kernel's in-memory record `OSRELEASE=<release>\nBUILD-ID=<id>\n`, required
-  in the first read. Each other core keeps the VMCOREINFO block.
+  identity is the kernel's in-memory record `OSRELEASE=<release>\nBUILD-ID=<id>\n`, found by
+  a scan of the whole first read across chunk boundaries. Each other core keeps VMCOREINFO.
 - `unsupported()` and `capability()` assert an x86_64 cell; the contract has no ppc64le one.
   The runbook section states the ppc64le prerequisites and cell counts.
 
@@ -46,14 +45,15 @@ One unit: `tests/integration/live_stack/capture_cells.py` and its producer
 1. No ppc64le cell of the six capture tools stops in `options()`.
 2. Each body compares its cell's architecture facts; the fadump cell proves a real capture.
 3. Hermetic tests cover each architecture choice; the x86_64 expectations stay.
-4. The runbook lists the ppc64le prerequisites.
+4. The runbook lists: KVM-HV host, QEMU >= 10.2 rediscovered, 4 GiB capacity, ppc64le fixture.
 
 ## Validation
 
 Focused tests: `tests/integration/live_stack/test_capture_cells.py`; run that file.
 - ppc64le options (1). Mode: focused-test — `test_options_follow_each_ppc64le_cell`.
-- `fadump` profile, blocked admission, arming (2). Mode: focused-test —
-  `test_crash_profile_*`, `test_provision_blocks_*`, `test_fadump_armed_*`.
+- `fadump` profile valid for `ProvisioningProfile` at the frame size, frame choice, blocked
+  admission, arming (2). Mode: focused-test — `test_fadump_profile_*`, `test_frame_*`,
+  `test_provision_blocks_*`, `test_fadump_armed_*`.
 - Console record, core identity, machine, methods (2, 3). Mode: focused-test —
   `test_crash_evidence_*`, `test_core_identity_*`, `test_from_vmcore_*`, `test_fadump_body_*`.
 - x86_64-only bodies (3). Mode: focused-test — `test_unsupported_refuses_ppc64le`.
