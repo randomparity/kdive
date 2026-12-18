@@ -333,12 +333,13 @@ Workers receive no new access. When the same play runs on a host that is not Deb
 has AppArmor disabled, it removes the helper, the sudoers rule, the shim, its links, the hook and
 the marked block. It keeps the profiles in `/etc/apparmor.d/libvirt/`, as libvirt does.
 
-A session daemon that was already running before this change has the wrong `PATH` and its
-guests fail to start with a message from `kdive-guest-apparmor`. Drain its Systems and start it
-again: on a runner, `systemctl restart kdive-libvirtd-live.service` (provisioning refuses to
-continue until then); on a local host, stop it as the operator with
-`kill "$(cat /run/kdive/live-libvirt/libvirt/libvirtd.pid)"` and run
-`examples/local-libvirt/demo-up.sh` again, which starts it with the new `PATH`. A guest operation that makes QEMU open a new file outside its profile, such as disk
+A session daemon that was already running before this change has the wrong `PATH` and does not
+run the hook, so its guests would start unconfined. Provisioning, the local installer and
+`demo-up.sh` each refuse to continue with such a daemon and name the remedy. Drain its Systems and
+start it again: on a runner, `systemctl restart kdive-libvirtd-live.service`; on a local host,
+stop it as the operator with `kill "$(cat /run/kdive/live-libvirt/libvirt/libvirtd.pid)"` and run
+`examples/local-libvirt/demo-up.sh` again, which starts it with the new `PATH`. A guest operation
+that makes QEMU open a new file outside its profile, such as disk
 hotplug, fails with an AppArmor denial (`journalctl -k | grep 'apparmor="DENIED"'`). Guests of
 the provider-authority session daemon (`kdive-libvirtd-external-boot-authority.service`) are
 not covered and keep the ADR-0741 posture.

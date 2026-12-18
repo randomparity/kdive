@@ -3290,6 +3290,7 @@ def _ensure_session_libvirtd(
     *,
     positional: bool = True,
     confine: Path | None = None,
+    proc: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Source the real lib.sh and run ensure_session_libvirtd against staged paths.
 
@@ -3316,6 +3317,8 @@ def _ensure_session_libvirtd(
         args = f'"" "" "{tmp_path / "run/kdive/live-libvirt"}"'
     if confine is not None:
         args += f' "{confine}"'
+    if proc is not None:
+        args += f' "{proc}"'
     socket_name = "virtqemud-sock" if daemon == "virtqemud" else "libvirt-sock"
     result = subprocess.run(
         [
@@ -3419,9 +3422,42 @@ def test_ensure_session_libvirtd_is_idempotent_on_a_live_pid(tmp_path: Path) -> 
         pid_dir = tmp_path / "run/kdive/live-libvirt/libvirt"
         pid_dir.mkdir()
         (pid_dir / "libvirtd.pid").write_text(f"{os.getpid()}\n", encoding="utf-8")
-        result = _ensure_session_libvirtd(tmp_path)
+        result = _ensure_session_libvirtd(tmp_path, confine=tmp_path / "no-confine")
         assert result.returncode == 0, result.stderr
         assert not calls.exists(), "a live daemon must not be started a second time"
+
+
+@pytest.mark.parametrize(
+    ("environ", "adopted"),
+    (
+        ("XDG_RUNTIME_DIR=/run\0PATH={confine}:/usr/bin\0", True),
+        ("PATH=/usr/bin:{confine}\0", False),
+        ("LD_LIBRARY_PATH={confine}:/x\0PATH=/usr/bin\0", False),
+        (None, False),
+    ),
+)
+def test_ensure_session_libvirtd_refuses_a_live_daemon_without_the_shim_path(
+    tmp_path: Path, environ: str | None, adopted: bool
+) -> None:
+    """ADR-0879: a live libvirtd started before the shim directory existed runs QEMU unconfined,
+    so the short-circuit must refuse it rather than silently reuse it."""
+    confine = tmp_path / "qemu-confine"
+    confine.mkdir()
+    proc = tmp_path / "proc"
+    pid = os.getpid()
+    (proc / str(pid)).mkdir(parents=True)
+    if environ is not None:
+        (proc / str(pid) / "environ").write_text(environ.format(confine=confine), encoding="utf-8")
+    with _session_daemon_stage(tmp_path) as calls:
+        pid_dir = tmp_path / "run/kdive/live-libvirt/libvirt"
+        pid_dir.mkdir()
+        (pid_dir / "libvirtd.pid").write_text(f"{pid}\n", encoding="utf-8")
+        result = _ensure_session_libvirtd(tmp_path, confine=confine, proc=proc)
+        assert (result.returncode == 0) is adopted, result.stderr
+        assert not calls.exists(), "a live daemon must not be started a second time"
+        if not adopted:
+            assert f"session libvirtd {pid} does not have {confine} first" in result.stderr
+            assert "run demo-up.sh again" in result.stderr
 
 
 def test_ensure_session_libvirtd_recovers_from_a_stale_pid_file(tmp_path: Path) -> None:

@@ -4402,6 +4402,62 @@ def test_guest_apparmor_hook_gets_the_operator_uid() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("daemon", "confine_exists", "environ", "adopted"),
+    (
+        ("libvirtd", True, "XDG_RUNTIME_DIR=/run\0PATH={confine}:/usr/bin\0", True),
+        ("libvirtd", True, "PATH=/usr/bin:{confine}\0", False),
+        ("libvirtd", True, "LD_LIBRARY_PATH={confine}:/x\0PATH=/usr/bin\0", False),
+        ("libvirtd", True, "HOME=/home/op\0", False),
+        ("libvirtd", True, "PATH=/usr/bin\0PATH={confine}:/usr/bin\0", False),
+        ("libvirtd", True, None, False),
+        ("libvirtd", False, "PATH=/usr/bin\0", True),
+        ("virtqemud", True, "PATH=/usr/bin\0", True),
+    ),
+)
+def test_installer_refuses_an_adopted_libvirtd_without_the_shim_path(
+    tmp_path: Path, daemon: str, confine_exists: bool, environ: str | None, adopted: bool
+) -> None:
+    """ADR-0879: an adopted daemon that predates the shim directory runs QEMU unconfined, and
+    nothing downstream can tell, so the installer must refuse to adopt it."""
+    confine = tmp_path / "qemu-confine"
+    if confine_exists:
+        confine.mkdir()
+    proc = tmp_path / "proc"
+    (proc / "4242").mkdir(parents=True)
+    if environ is not None:
+        (proc / "4242" / "environ").write_text(environ.format(confine=confine), encoding="utf-8")
+    result = subprocess.run(
+        [
+            "/bin/bash",
+            "-c",
+            'source "$1"; _require_confined_libvirt_daemon 4242 "$2" "$3" "$4"',
+            "bash",
+            str(INSTALLER),
+            daemon,
+            str(confine),
+            str(proc),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert (result.returncode == 0) is adopted, result.stderr
+    if not adopted:
+        assert "session libvirtd 4242" in result.stderr
+        assert ("drain Systems" in result.stderr) is (environ is not None)
+
+
+def test_installer_checks_the_path_of_every_adopted_daemon() -> None:
+    text = _text(INSTALLER)
+    main = text[text.index('libvirt_tuple_action="$_libvirt_tuple_action"') :]
+    main = main[: main.index("\nfi\n")]
+    assert 'libvirt_tuple_pid="$_libvirt_tuple_pid"' in main
+    adopt = main[main.index("\nelse\n") :]
+    assert '_require_confined_libvirt_daemon "$libvirt_tuple_pid" "$_libvirt_daemon"' in adopt
+    assert "/usr/lib/kdive/qemu-confine" in adopt
+
+
 def test_installer_starts_debian_libvirtd_with_the_confinement_path() -> None:
     text = _text(INSTALLER)
     start = text[text.index("_start_libvirt_daemon() {") :]

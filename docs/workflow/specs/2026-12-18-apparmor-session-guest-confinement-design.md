@@ -115,11 +115,12 @@ directories or a KDIVE per-System directory. Any other path is a design change.
   a running daemon whose `/proc/<pid>/environ` `PATH` does not start with the link directory,
   with the existing drain-then-`systemctl restart kdive-libvirtd-live.service` remedy. On a
   local host the daemon has no unit: the installer's `_start_libvirt_daemon` (during
-  `just prepare-local-libvirt-host`) or `ensure_session_libvirtd` (from `demo-up.sh`) starts it,
-  and each keeps a daemon that is already running without checking its `PATH`. Prepare does not
-  detect a daemon from before the change; the helper then refuses each guest with its restart
-  message, and the install doc names the stop-and-`demo-up.sh` remedy. libvirt reads hook scripts only at daemon start, so
-  the same restart activates the hook.
+  `just prepare-local-libvirt-host`) or `ensure_session_libvirtd` (from `demo-up.sh`) starts it.
+  When either finds a `libvirtd` already running and the link directory exists, it reads that
+  daemon's `/proc/<pid>/environ` and refuses to adopt it unless `PATH` starts with the link
+  directory, naming the drain, stop and rerun remedy. A daemon from before the change does not
+  run the hook, so the helper cannot refuse its guests; these checks are the only guard. libvirt
+  reads hook scripts only at daemon start, so the same restart activates the hook.
 
 ## Success
 
@@ -154,7 +155,10 @@ directories or a KDIVE per-System directory. Any other path is a design change.
    - A worker can choose a UUID so that its own start fails ("profile exists"): self-denial only.
    - Domains of operator-UID session daemons outside KDIVE that do not use the shim are
      refused: KDIVE hosts are dedicated (ADR-0741 operator).
-   - A daemon started by hand without the `PATH` entry: its domains are refused by the helper.
+   - A daemon started by hand without the `PATH` entry after the hook is installed: its domains
+     are refused by the helper. One started by hand before the hook exists, and not later adopted
+     by prepare, `demo-up.sh` or the runner's verify, runs its guests unconfined (ADR-0741
+     posture) until it restarts.
    - If the QEMU module directory premise below fails, libvirt keeps stale capabilities after a
      QEMU upgrade until the operator removes the operator's
      `~/.cache/libvirt/qemu/capabilities` and restarts the daemon.
