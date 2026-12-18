@@ -156,7 +156,14 @@ def test_prepare_creates_the_profile_then_appends_domain_paths(tmp_path: Path) -
     assert run.calls == [
         [VAH, "-c", "-u", PROFILE],
         [VAH, "-r", "-u", PROFILE, "-F", f"{home}/.config/libvirt/qemu/lib/domain-7-*/*"],
-        [VAH, "-r", "-u", PROFILE, "-F", f"/run/kdive/live-libvirt/libvirt/qemu/run/kdive-{SYSTEM}.pid"],
+        [
+            VAH,
+            "-r",
+            "-u",
+            PROFILE,
+            "-F",
+            f"/run/kdive/live-libvirt/libvirt/qemu/run/kdive-{SYSTEM}.pid",
+        ],
         [VAH, "-r", "-u", PROFILE, "-F", f"/var/lib/kdive/pcap/{SYSTEM}/*.pcap"],
     ]
     assert (tmp_path / "markers" / UUID).exists()
@@ -406,7 +413,9 @@ def render_paths(domain_id: str, name: str, home: str) -> list[str]:
             if system is None:
                 continue
             template = template.replace("{system_id}", system.group(1))
-        paths.append(template.replace("{home}", home).replace("{id}", domain_id).replace("{name}", name))
+        paths.append(
+            template.replace("{home}", home).replace("{id}", domain_id).replace("{name}", name)
+        )
     return paths
 
 
@@ -824,7 +833,9 @@ def test_guest_apparmor_links_every_emulator_name() -> None:
 
 
 def test_guest_apparmor_sudoers_and_daemon_rule() -> None:
-    sudoers = _guest_apparmor_task("Allow the operator to run exactly the profile helper operations")
+    sudoers = _guest_apparmor_task(
+        "Allow the operator to run exactly the profile helper operations"
+    )
     copy = cast(dict[str, str], sudoers["ansible.builtin.copy"])
     assert copy["validate"] == "visudo -cf %s"
     assert copy["mode"] == "0440"
@@ -833,7 +844,9 @@ def test_guest_apparmor_sudoers_and_daemon_rule() -> None:
         "/usr/lib/kdive/kdive-guest-apparmor prepare, /usr/lib/kdive/kdive-guest-apparmor release"
         in copy["content"]
     )
-    rule = _guest_apparmor_task("Let the libvirtd profile exec sudo for the hook and the confinement shim")
+    rule = _guest_apparmor_task(
+        "Let the libvirtd profile exec sudo for the hook and the confinement shim"
+    )
     block = cast(dict[str, str], rule["ansible.builtin.blockinfile"])
     assert block["path"] == "/etc/apparmor.d/local/usr.sbin.libvirtd"
     assert block["block"].splitlines() == [
