@@ -153,8 +153,10 @@ directories or a KDIVE per-System directory. Any other path is a design change.
 4. Covered elsewhere
    - SELinux session confinement: ADR-0640.
    - Remote-libvirt hosts: #3849.
-   - Provider-authority session daemon (authority account): follow-up candidate; the
-     host-install cell runs no authority (`tests/integration/test_host_install_live.py`).
+   - Provider-authority session daemon (authority account): its guests keep the ADR-0741
+     posture, and the docs say so. The campaign lead owns the follow-up (operator design
+     decision, 2026-12-18). The host-install cell runs no authority
+     (`tests/integration/test_host_install_live.py`).
 
 ## Threat model
 

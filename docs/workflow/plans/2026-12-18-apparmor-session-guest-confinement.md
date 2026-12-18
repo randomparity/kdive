@@ -1287,7 +1287,9 @@ A daemon that was running before this change must be restarted once after its Sy
 drained (`systemctl restart kdive-libvirtd-live.service`); provisioning refuses to continue
 until then. A guest operation that makes QEMU open a new file outside its profile, such as disk
 hotplug, fails with an AppArmor denial (`journalctl -k | grep 'apparmor="DENIED"'`). Rerunning
-the play on a host without AppArmor removes these files.
+the play on a host without AppArmor removes these files. Guests of the provider-authority
+session daemon (`kdive-libvirtd-external-boot-authority.service`) are not covered and keep the
+ADR-0741 posture.
 ```
 
 Step 2. In `docs/operating/providers/local-libvirt.md`, replace the Ubuntu bullet with
