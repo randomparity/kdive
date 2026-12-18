@@ -42,6 +42,7 @@ def _ctx(tmp_path: Path, distro: str = "opensuse-tumbleweed") -> CustomizeContex
         distro=distro,
         version="15.6",
         fadump_capture=False,
+        rtas_hotplug=False,
     )
 
 
