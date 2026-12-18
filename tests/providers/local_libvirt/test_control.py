@@ -319,7 +319,7 @@ class _Pseries:
         xml: str = _PSERIES_XML,
         domain_raise_on: dict[str, int] | None = None,
         stream: FakeConsoleStream | None = None,
-        ensure_error: int | None = None,
+        ensure_error: Exception | None = None,
     ) -> None:
         self.domain = FakeDomain(
             domain_name="kdive-p", system_id="p", xml_desc=xml, raise_on=domain_raise_on or {}
@@ -344,7 +344,7 @@ class _Pseries:
     def _ensure(self) -> None:
         self.events.append("ensure")
         if self._ensure_error is not None:
-            raise libvirt_error(self._ensure_error)
+            raise self._ensure_error
 
     def inject(self, trigger: str = "m") -> None:
         self.control.diagnostic_sysrq("kdive-p", trigger)
@@ -383,6 +383,14 @@ def test_diagnostic_sysrq_pseries_waits_for_marker_split_across_reads() -> None:
     pseries.inject()
     assert pseries.clock.now == pytest.approx(0.05)  # one would-block poll, then two data reads
     assert pseries.stream.closed == ["finish"]
+
+
+def test_diagnostic_sysrq_pseries_keeps_a_full_marker_tail_between_reads() -> None:
+    # The longest marker split one byte before its end needs all but one of its bytes kept.
+    pseries = _Pseries([b"sysrq: Show backtrace of all active cpu", b"s\n"])
+    pseries.inject("l")
+    assert pseries.stream.closed == ["finish"]
+    assert set(pseries.stream.recv_sizes) == {4096}
 
 
 def test_diagnostic_sysrq_pseries_other_trigger_header_is_not_an_ack() -> None:
@@ -485,9 +493,16 @@ def test_diagnostic_sysrq_pseries_finish_error_does_not_fail_an_acknowledged_cal
     assert stream.closed == ["abort"]
 
 
-def test_diagnostic_sysrq_pseries_event_loop_error_is_control_failure() -> None:
-    pseries = _Pseries(ensure_error=libvirt.VIR_ERR_INTERNAL_ERROR)
+@pytest.mark.parametrize(
+    "ensure_error",
+    [libvirt_error(libvirt.VIR_ERR_INTERNAL_ERROR), RuntimeError("can't start new thread")],
+)
+def test_diagnostic_sysrq_pseries_event_loop_error_is_control_failure(
+    ensure_error: Exception,
+) -> None:
+    pseries = _Pseries(ensure_error=ensure_error)
     error = pseries.inject_error()
+    assert str(error) == "libvirt error sending SysRq to domain"
     assert error.category is ErrorCategory.CONTROL_FAILURE
     assert pseries.events == ["connect", "ensure"]
     assert pseries.domain.console_opens == []

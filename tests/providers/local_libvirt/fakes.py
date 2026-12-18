@@ -29,6 +29,7 @@ class FakeConsoleStream:
     send_result: int | None = None  # override: bytes ``send`` reports as taken
     sent: list[bytes] = field(default_factory=list)
     closed: list[str] = field(default_factory=list)  # "finish" / "abort", in call order
+    recv_sizes: list[int] = field(default_factory=list)  # ``recv`` byte limits in call order
     raise_on: dict[str, int] = field(default_factory=dict)  # op -> libvirt error code to raise
 
     def _maybe_raise(self, op: str) -> None:
@@ -43,6 +44,7 @@ class FakeConsoleStream:
 
     def recv(self, nbytes: int) -> bytes | int:
         self._maybe_raise("recv")
+        self.recv_sizes.append(nbytes)
         return self.recv_script.pop(0) if self.recv_script else -2
 
     def finish(self) -> int:

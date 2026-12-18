@@ -267,7 +267,7 @@ class LocalLibvirtControl:
         # opened after the registration (ADR-0182), so this path owns its connection.
         try:
             self._ensure_event_loop()
-        except libvirt.libvirtError as exc:
+        except (libvirt.libvirtError, RuntimeError) as exc:  # RuntimeError: no thread start
             raise self._control_failure("sending SysRq to", domain_name) from exc
         conn = self._open()
         try:
