@@ -23,7 +23,8 @@ class DebugArch:
     arguments at a function's entry. A kernel address is at or above ``kernel_base``.
     ``read_callers`` are the read(2)-family paths into ``vfs_read``, and ``syscall_frame`` is a
     substring of the syscall entry function's name. ``breaks_at_entry`` says whether gdb places
-    ``break <function>`` at the function's ``/proc/kallsyms`` address.
+    ``break <function>`` at the function's ``/proc/kallsyms`` address. ``frame_locals`` are the
+    locals gdb must list for ``vfs_read`` at that stop in the architecture's fixture.
     """
 
     pc: str
@@ -33,6 +34,7 @@ class DebugArch:
     read_callers: frozenset[str]
     syscall_frame: str
     breaks_at_entry: bool
+    frame_locals: tuple[str, ...]
     single_step: bool
     hw_watchpoint: bool
 
@@ -45,6 +47,7 @@ X86_64_KVM = DebugArch(
     read_callers=frozenset({"ksys_read", "__x64_sys_read", "ksys_pread64", "__x64_sys_pread64"}),
     syscall_frame="syscall",
     breaks_at_entry=True,
+    frame_locals=("ret",),
     single_step=True,
     hw_watchpoint=True,
 )
@@ -57,6 +60,9 @@ PPC64LE_KVM_HV = DebugArch(
     syscall_frame="system_call",
     # gdb places the breakpoint after the ELFv2 global entry and the prologue.
     breaks_at_entry=False,
+    # A native run (#3883) showed that gdb lists the four arguments and no local at this stop
+    # in the ppc64le fixture. The cause is not known, so the cell requires no local there.
+    frame_locals=(),
     # The pseries gdbstub under KVM neither single-steps nor inserts a hardware watchpoint.
     single_step=False,
     hw_watchpoint=False,

@@ -44,6 +44,7 @@ class DebugArch:
     read_callers: frozenset[str]
     syscall_frame: str
     breaks_at_entry: bool
+    frame_locals: tuple[str, ...]
     single_step: bool
     hw_watchpoint: bool
 

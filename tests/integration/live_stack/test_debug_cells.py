@@ -698,7 +698,7 @@ def test_read_frame_needs_entry_values_at_the_registers(monkeypatch: pytest.Monk
             ),
             "buf is not a user pointer",
         ),
-        (_read_frame(local="tmp"), r"no ret local: the locals are \['tmp'\]"),
+        (_read_frame(local="tmp"), r"no \['ret'\] local: the locals are \['tmp'\]"),
         (_read_frame(rip=_RIP), "entry"),
     ],
     ids=["order", "optimized-out", "count", "kernel-buf", "no-ret", "past-entry"],
@@ -758,9 +758,10 @@ def test_read_registers_uses_the_ppc64le_row(monkeypatch: pytest.MonkeyPatch) ->
 
 
 def _ppc_read_frame(registers: Mapping[str, str] = _PPC_REGISTERS) -> _Debugger:
+    """The frame of the native ppc64le run: the four arguments and no local."""
     args = dict(zip(("file", "buf", "count", "pos"), _PPC_REGISTERS.values(), strict=True))
     rows = [{"name": n, "type": "t", "value": v} for n, v in args.items()]
-    frame = {"func": BREAK_AT, "addr": _PPC_PC, "args": rows, "locals": [{"name": "ret"}]}
+    frame = {"func": BREAK_AT, "addr": _PPC_PC, "args": rows, "locals": []}
     return _ppc_stop(
         **{
             "debug.read_registers": _ok("read", pc=_PPC_PC, **registers),

@@ -1040,11 +1040,12 @@ def _variables(frame: Mapping[str, object], key: str) -> list[dict[str, Any]]:
 
 
 async def read_frame_body(s: Session) -> dict[str, object]:
-    """Frame 0 is ``vfs_read`` at its stop, its arguments the ABI registers and ``ret`` a local.
+    """Frame 0 is ``vfs_read`` at its stop, with the ABI registers as arguments and its locals.
 
     The stop is at ``vfs_read``'s entry where gdb places the breakpoint there. gdb adds a
     ``<name>@entry`` row for a parameter whose entry value DWARF recovers; at the stop it must
-    equal the same register as the parameter itself.
+    equal the same register as the parameter itself. The locals gdb must list are the
+    architecture's ``frame_locals``.
     """
     arch = s.arch
     session_id = await s.start()
@@ -1071,9 +1072,8 @@ async def read_frame_body(s: Session) -> dict[str, object]:
         )
     assert 0 < registers[1] < arch.kernel_base, f"buf is not a user pointer: {registers[1]:#x}"
     local_names = [v.get("name") for v in _variables(frame, "locals")]
-    assert "ret" in local_names, (
-        f"no ret local: the locals are {local_names}, the args {list(rows)}"
-    )
+    absent = [name for name in arch.frame_locals if name not in local_names]
+    assert not absent, f"no {absent} local: the locals are {local_names}, the args {list(rows)}"
     entry_values = len(rows) - len(declared)
     return {
         "frame0": BREAK_AT,
