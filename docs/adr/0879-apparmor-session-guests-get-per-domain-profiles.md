@@ -65,8 +65,14 @@ when the host is no longer an AppArmor host:
 4. **Hook.** `/etc/libvirt/hooks/qemu.d/50-kdive-guest-apparmor`, a Python program. It ends
    with no action unless it runs as the operator UID. For the operator's daemons it runs the
    helper through `sudo -n` on `prepare begin` and `release end`. It runs no other command.
-5. **Daemon profile rule.** `/etc/apparmor.d/local/usr.sbin.libvirtd` lets the daemon profile
-   exec the resolved `sudo` binary with `PUx`.
+5. **Daemon profile rules.** `/etc/apparmor.d/local/usr.sbin.libvirtd` lets the daemon profile
+   exec the resolved `sudo` binary and `/usr/bin/kdive-qemu-confine` with `PUx`. AppArmor
+   matches the exec on the symlink target, so every shim name resolves to that one path. No
+   profile attaches to the shim, so it runs unconfined, and an unconfined task may request
+   any loaded profile for its next exec. The daemon profile therefore needs no
+   `change_profile` rule and no write to its own `attr` files. The explicit shim rule keeps
+   this independent of the daemon profile's broader `/usr/bin/* PUx` glob, because an exact
+   rule takes precedence over a glob.
 
 The sudoers rule gives the profile-load privilege to the operator account only for profiles
 named `libvirt-<uuid>`. Workers get no new group, socket, sudo or libvirt endpoint.
@@ -79,7 +85,8 @@ named `libvirt-<uuid>`. Workers get no new group, socket, sudo or libvirt endpoi
   that the system daemon already exposes to its clients. It is held by input bounds, the
   ownership marker, the live-process check and `virt-aa-helper`'s own path checks and
   AppArmor profile.
-- The daemon profile gains one exec target, `sudo`, beside its existing `/usr/bin/* PUx`.
+- The daemon profile gains two exec targets, `sudo` and the shim, with the mode of its existing
+  `/usr/bin/* PUx`.
 - QEMU opens some paths after start, and these are not in the profile. Examples are a new
   disk from hotplug and a pcap from a later traffic capture outside the per-System directory.
   These operations fail with an AppArmor denial instead of running unconfined.

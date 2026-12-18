@@ -833,10 +833,13 @@ def test_guest_apparmor_sudoers_and_daemon_rule() -> None:
         "/usr/lib/kdive/kdive-guest-apparmor prepare, /usr/lib/kdive/kdive-guest-apparmor release"
         in copy["content"]
     )
-    rule = _guest_apparmor_task("Let the libvirtd profile exec sudo for the hook")
+    rule = _guest_apparmor_task("Let the libvirtd profile exec sudo for the hook and the confinement shim")
     block = cast(dict[str, str], rule["ansible.builtin.blockinfile"])
     assert block["path"] == "/etc/apparmor.d/local/usr.sbin.libvirtd"
-    assert block["block"] == "{{ live_vm_host_sudo_binary.stdout }} PUx,"
+    assert block["block"].splitlines() == [
+        "{{ live_vm_host_sudo_binary.stdout }} PUx,",
+        "/usr/bin/kdive-qemu-confine PUx,",
+    ]
 
 
 def test_guest_apparmor_removal_branch_covers_every_installed_path() -> None:
@@ -1025,13 +1028,15 @@ Step 4. Create `deploy/ansible/roles/live_vm_host/tasks/guest_apparmor.yml`:
 
     # The hook runs inside the libvirtd profile, which execs only listed paths. Ubuntu's
     # default sudo can resolve outside /usr/bin (sudo-rs), and AppArmor matches the resolved path.
+    # The shim rule does not depend on the profile's /usr/bin/* glob: the shim runs unconfined
+    # and requests libvirt-<uuid> itself, so the daemon profile needs no change_profile rule.
     - name: Resolve the sudo binary the hook execs
       ansible.builtin.command:
         argv: [readlink, -f, /usr/bin/sudo]
       register: live_vm_host_sudo_binary
       changed_when: false
 
-    - name: Let the libvirtd profile exec sudo for the hook
+    - name: Let the libvirtd profile exec sudo for the hook and the confinement shim
       ansible.builtin.blockinfile:
         path: /etc/apparmor.d/local/usr.sbin.libvirtd
         create: true
@@ -1039,7 +1044,9 @@ Step 4. Create `deploy/ansible/roles/live_vm_host/tasks/guest_apparmor.yml`:
         group: root
         mode: "0644"
         marker: "# {mark} KDIVE ADR-0879 session guest AppArmor hook"
-        block: "{{ live_vm_host_sudo_binary.stdout }} PUx,"
+        block: |
+          {{ live_vm_host_sudo_binary.stdout }} PUx,
+          /usr/bin/kdive-qemu-confine PUx,
       register: live_vm_host_libvirtd_local_rule
 
     - name: Reload the libvirtd profile with the hook's sudo rule

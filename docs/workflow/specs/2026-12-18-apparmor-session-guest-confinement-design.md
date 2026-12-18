@@ -34,7 +34,7 @@ URI, the provider-authority session daemon (a different account; see Failure mod
 | Ownership markers | `/var/lib/kdive/guest-apparmor/<uuid>`, dir root 0700 | helper |
 | Hook (Python 3, stdlib only) | `/etc/libvirt/hooks/qemu.d/50-kdive-guest-apparmor`, root 0755 | `deploy/apparmor/50-kdive-guest-apparmor` (operator UID substituted by the role) |
 | sudoers drop-in | `/etc/sudoers.d/kdive-guest-apparmor`, root 0440 | role, `visudo -cf` validated |
-| Daemon profile local rule | `/etc/apparmor.d/local/usr.sbin.libvirtd`: `<resolved sudo path> PUx,` | role, then `apparmor_parser -r` of the daemon profile |
+| Daemon profile local rules | `/etc/apparmor.d/local/usr.sbin.libvirtd`: `<resolved sudo path> PUx,` and `/usr/bin/kdive-qemu-confine PUx,` (the shim runs unconfined, so its `exec` request needs no `change_profile` rule) | role, then `apparmor_parser -r` of the daemon profile |
 
 The gate is the fact `live_vm_host_guest_apparmor`: `ansible_facts.os_family == 'Debian'` and
 `ansible_facts.apparmor.status == 'enabled'`. When it is true the role installs every part; when
@@ -177,7 +177,7 @@ Controls:
   per-domain profile grants no exec of sudo, and the live-process check refuses changes to a
   profile in use.
 - B3: exactly one `-uuid`, canonical form; no transition requested without one; failure exits.
-- B4: one exec target added to a daemon profile that already allows `/usr/bin/* PUx`.
+- B4: two exec targets added to a daemon profile that already allows `/usr/bin/* PUx`.
 
 Out of scope: a compromised operator account (it already controls the daemon and every guest);
 kernel or `apparmor_parser` defects; AppArmor rules inside `abstractions/libvirt-qemu`, which
@@ -198,6 +198,8 @@ Live (campaign lead, native hosts):
      adds the resolved `sudo` path to the daemon profile.
    - `sudo grep -nE 'hooks|local/usr.sbin.libvirtd' /etc/apparmor.d/usr.sbin.libvirtd`: the
      hook rule and the `local` include are present.
+   - `grep NoNewPrivs /proc/<session libvirtd pid>/status`: `0`, so the unconfined shim may
+     move to a confined profile on exec.
    - `ls -l /usr/lib/libvirt/virt-aa-helper /etc/apparmor.d/libvirt/TEMPLATE.qemu`: both exist.
    - `ls -ld /usr/lib/*/qemu`: a QEMU module directory exists (libvirt invalidates its
      capabilities cache on its mtime).
