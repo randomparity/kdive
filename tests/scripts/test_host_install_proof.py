@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from scripts import host_install_proof
 from scripts.coverage_campaign.contract import Cell, Contract, build_contract, digest
 from scripts.coverage_campaign.evidence import Context, Evidence, InputBindings, Outcome
 from scripts.coverage_campaign.results import qualify
@@ -520,6 +521,35 @@ def test_merge_combines_runs_and_refuses_collisions(tmp_path: Path) -> None:
     merge([first, unidentified], tmp_path / "out4")
     skipped = InputBindings.model_validate_json((tmp_path / "out4" / "inputs.json").read_text())
     assert set(skipped.cells) == {CELL_ID}
+
+
+@pytest.mark.parametrize(("family", "refused"), [("enterprise", True), ("fedora", False)])
+def test_run_refuses_an_unsupported_host_pair(
+    family: str,
+    refused: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    started: list[list[str]] = []
+
+    def record(argv: list[str], **_: object) -> None:
+        started.append(argv)
+        raise OSError("stop after the first process")
+
+    monkeypatch.setattr(host_install_proof, "_checked_candidate", lambda candidate: candidate)
+    monkeypatch.setattr(
+        host_install_proof, "bundle_inputs", lambda _: ({"arch": "ppc64le"}, DIGEST)
+    )
+    monkeypatch.setattr(host_install_proof.subprocess, "run", record)
+    output = tmp_path / "run"
+    argv = ["run", "--target", "operator@host.example", "--known-hosts", str(tmp_path / "known")]
+    argv += ["--family", family, "--candidate", SHA, "--bundle", str(tmp_path)]
+    argv += ["--guest-image", "fedora-kdive-ready-44-ppc64le", "--output", str(output)]
+    assert main(argv) == 2
+    error = capsys.readouterr().err
+    assert (started == [] and not output.exists()) is refused
+    assert ("enterprise on ppc64le" in error and "ADR-0877" in error) is refused
 
 
 def test_cli_names_its_subcommands(capsys: pytest.CaptureFixture[str]) -> None:

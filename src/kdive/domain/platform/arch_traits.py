@@ -38,6 +38,11 @@ class ArchTraits:
     #: carry its own capture unit (#2381, proved in #2312). False on x86_64, where the kdump
     #: capture kernel runs entirely inside its dracut initramfs and never mounts that unit.
     fadump_capture: bool
+    #: Whether the guest receives PCI hot-plug as an RTAS event that a userspace daemon must
+    #: handle. True on ppc64le (pseries): ``rtas_errd`` handles the event and runs ``drmgr`` to
+    #: configure the slot, so an image without both never shows a hot-plugged device (#3888).
+    #: False on x86_64, where the kernel handles hot-plug with no guest daemon.
+    rtas_hotplug: bool
 
 
 _TRAITS: dict[str, ArchTraits] = {
@@ -50,6 +55,7 @@ _TRAITS: dict[str, ArchTraits] = {
         emit_acpi_features=True,
         default_crashkernel="256M",
         fadump_capture=False,
+        rtas_hotplug=False,
     ),
     "ppc64le": ArchTraits(
         machine="pseries",
@@ -60,6 +66,7 @@ _TRAITS: dict[str, ArchTraits] = {
         emit_acpi_features=False,
         default_crashkernel="512M",
         fadump_capture=True,
+        rtas_hotplug=True,
     ),
 }
 

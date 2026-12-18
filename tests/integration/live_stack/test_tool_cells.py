@@ -6,6 +6,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import subprocess  # noqa: S404 - runs a fixed probe line under bash
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
@@ -27,7 +28,7 @@ from kdive.serialization import JsonValue
 from scripts.coverage_campaign.contract import Cell, build_contract, load_mapping, read_inventory
 from scripts.coverage_campaign.evidence import Context, Evidence, Outcome
 from scripts.coverage_campaign.results import _context_errors, qualify
-from tests.integration.live_stack import remote_lifecycle, scenario, tool_cells
+from tests.integration.live_stack import image_smoke, remote_lifecycle, scenario, tool_cells
 from tests.integration.live_stack.allocation_accounting_cells import _SYSTEM_BODIES
 from tests.integration.live_stack.evidence import EvidenceWriter, RunIdentity
 from tests.integration.live_stack.remote_lifecycle import RemoteHost, guest_boot_kernel
@@ -1768,3 +1769,71 @@ def test_run_kdivectl_drives_the_entry_point() -> None:
 )
 def test_cli_usage_refusal_records_its_class(stderr: str, kind: str) -> None:
     assert tool_cells._refusal_kind(tool_cells.CliRun(2, "", stderr)) == kind
+
+
+_DOMAIN_UUID = "6d3f2a10-9c1e-4b7a-8f55-0a1b2c3d4e5f"
+_DOMAIN_XML = f"<domain type='kvm'><name>kdive-s</name><uuid>{_DOMAIN_UUID}</uuid></domain>"
+
+
+@pytest.mark.parametrize(
+    ("arch", "source", "other"),
+    [
+        ("x86_64", "/sys/class/dmi/id/product_uuid", "/proc/device-tree/vm,uuid"),
+        ("ppc64le", "/proc/device-tree/vm,uuid", "/sys/class/dmi/id/product_uuid"),
+    ],
+)
+def test_identity_probe_reads_the_uuid_source_of_the_guest_architecture(
+    arch: str, source: str, other: str
+) -> None:
+    probe = tool_cells.identity_probe(arch)
+    assert probe.startswith(image_smoke.PROBE + "; ")
+    assert source in probe
+    assert other not in probe
+
+
+def test_identity_probe_refuses_an_architecture_with_no_known_uuid_source() -> None:
+    with pytest.raises(AssertionError, match="no domain UUID source.*'s390x'"):
+        tool_cells.identity_probe("s390x")
+
+
+@pytest.mark.parametrize(
+    "content",
+    [f"{_DOMAIN_UUID}\n".encode(), f"{_DOMAIN_UUID}\0".encode()],
+    ids=["dmi-text-line", "device-tree-nul-terminated"],
+)
+def test_domain_uuid_line_prints_the_uuid_of_either_source_format(
+    tmp_path: Path, content: bytes
+) -> None:
+    source = tmp_path / "vm,uuid"
+    source.write_bytes(content)
+    # bash is the guest's login shell; a current bash warns on stderr about a NUL it drops.
+    done = subprocess.run(  # noqa: S603,S607 - a fixed probe line on a temporary file
+        ["bash", "-c", tool_cells._domain_uuid_line(str(source))],
+        capture_output=True,
+        check=True,
+    )
+    assert done.stdout == f"domain_uuid={_DOMAIN_UUID}\n".encode()
+    assert done.stderr == b""
+
+
+def test_guest_that_reports_the_domain_uuid_is_the_domain() -> None:
+    tool_cells.assert_guest_is_domain({"domain_uuid": _DOMAIN_UUID.upper()}, _DOMAIN_XML)
+
+
+@pytest.mark.parametrize(
+    "probe",
+    [
+        {"domain_uuid": "00000000-0000-4000-8000-000000000001"},
+        {"domain_uuid": ""},
+        {},
+    ],
+    ids=["another-domain", "source-absent", "no-uuid-line"],
+)
+def test_guest_that_does_not_report_the_domain_uuid_is_refused(probe: dict[str, str]) -> None:
+    with pytest.raises(AssertionError, match="guest is not this domain"):
+        tool_cells.assert_guest_is_domain(probe, _DOMAIN_XML)
+
+
+def test_domain_xml_without_a_uuid_proves_no_identity() -> None:
+    with pytest.raises(AssertionError, match="domain XML carries no UUID"):
+        tool_cells.assert_guest_is_domain({"domain_uuid": ""}, "<domain><name>n</name></domain>")
