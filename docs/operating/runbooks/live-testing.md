@@ -2145,8 +2145,8 @@ inspect the dedicated project's containers, networks and volumes using Docker's
 
 #### Capture and introspection tool cells (#2814)
 
-`tests/integration/test_capture_tool_cells_live.py::test_capture_tool_cell` carries the 164
-x86_64 local-libvirt cells of `control.force_crash`, `vmcore.fetch`, `introspect.from_vmcore`,
+`tests/integration/test_capture_tool_cells_live.py::test_capture_tool_cell` carries, on an
+x86_64 host, the 164 x86_64 local-libvirt cells of `control.force_crash`, `vmcore.fetch`, `introspect.from_vmcore`,
 `introspect.run`, `introspect.script` and `postmortem.crash`: 28 `functional`, four
 `unsupported` and 132 rejection cells, four of them `capability`. `vmcore.fetch` is proven for
 `kdump` and `host_dump`; x86_64 refuses `fadump`
@@ -2202,7 +2202,45 @@ uv run python -m pytest -m live_stack tests/integration/test_capture_tool_cells_
   8 GiB of `host_dump` cores per configuration (2 GiB guests) and a few hundred MiB of kdump
   cores in the object store. `demo-down.sh --wipe --yes` removes them with the store.
 
-The ppc64le local cells share the node but are owner #2818's; the remote cells are #3114's.
+The remote cells are #3114's, in section 14 of the [remote runbook](remote-live-stack.md).
+
+##### ppc64le cells (#2818, #3882)
+
+On a ppc64le host the same node carries the 160 ppc64le local-libvirt cells: 32 `functional`
+and 128 rejection cells, 80 per configuration. ppc64le has no `unsupported` and no `capability`
+cell, because a ppc64le System advertises `fadump`: its `vmcore.fetch` `fadump` cell is
+`functional`. The commands are the same. The cells boot `fedora-kdive-ready-44-ppc64le` and the
+ppc64le `longterm` fixture. They compare the ppc64le facts:
+
+- `control.force_crash` accepts the crash kernel's `Linux version <release>` banner only with a
+  `Kernel command line:` record that carries `elfcorehdr=`. A ppc64le kernel does not print the
+  x86_64 `Command line:` record.
+- `introspect.from_vmcore` requires `sysinfo.machine` to be `ppc64le`.
+- A `host_dump` core has no VMCOREINFO note, because the pseries machine has no vmcoreinfo
+  device. The cell scans the whole first download for the fixture kernel's in-memory record
+  `OSRELEASE=<release>` followed by `BUILD-ID=<id>`. A `kdump` or `fadump` core keeps the
+  VMCOREINFO block.
+- The `fadump` cell provisions a 4 GiB System with `crashkernel` and `debug.fadump`. It
+  requires `systems.get` to advertise `fadump`, `kdump` and `host_dump`, and waits until
+  `/sys/kernel/fadump/registered` reads `1`. Then it crashes the System, captures with
+  `fadump` and identifies the core. The record carries `armed: fadump_registered`.
+
+Prerequisites, in addition to the list above:
+
+- A native ppc64le host with `/dev/kvm` and `kvm_hv` (accelerator `kvm-hv`). TCG is not an
+  accepted substitute.
+- QEMU 10.2 or later for the `fadump` cells, and a resource discovery after a QEMU upgrade.
+  Without it admission refuses the profile (`pseries_fadump_unsupported`) and the four `fadump`
+  cells record `blocked`.
+- Capacity for a 4 GiB Allocation: the `fadump` cells request 4 GiB, each other cell 2 GiB.
+- A `longterm` fixture kernel built for ppc64le with `CONFIG_FA_DUMP=y`. A kernel without
+  `/sys/kernel/fadump/registered` records the `fadump` cells `blocked`.
+- The 144 rejection, 28 `functional` and 8 `unsupported` ppc64le remote-libvirt cells need a
+  ppc64le provider host and a ppc64le controller, as the remote runbook states. They have no
+  `fadump` cell.
+
+Last run on ppc64le: none yet with these bodies. #3848 (local) and #3849 (remote) own the
+native results.
 
 Last run: candidate `f9a74e45c` (server, worker and reconciler at that SHA in both
 configurations), a disposable Fedora 44 x86_64 KVM lab guest with SELinux enforcing, the

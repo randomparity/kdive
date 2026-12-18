@@ -1,12 +1,13 @@
-"""Prove the x86_64 crash capture and introspection tool cells over HTTP on both providers.
+"""Prove the crash capture and introspection tool cells over HTTP on both providers.
 
 ``live_stack``-marked (ADR-0722). One parameter per native local-libvirt contract cell (#2814)
-and per x86_64 remote-libvirt contract cell (#3114) of ``control.force_crash``, ``vmcore.fetch``,
+and per remote-libvirt lane contract cell (#3114) of ``control.force_crash``, ``vmcore.fetch``,
 ``introspect.from_vmcore``, ``introspect.run``, ``introspect.script`` and ``postmortem.crash``,
 framed by :func:`~tests.integration.live_stack.tool_cells.run_tool_cell`; the scenarios are in
 :mod:`tests.integration.live_stack.capture_cells`. A remote cell runs on the provider host of
 ``docs/operating/runbooks/remote-live-stack.md``; its handler-refused ``vmcore.fetch`` variants
-prove the refusal (ADR-0722, 2026-10-20). The ppc64le cells are #2818's.
+prove the refusal (ADR-0722, 2026-10-20). The ppc64le cells (#2818, #3882) run on a ppc64le
+host and compare the ppc64le facts; their local ``fadump`` cell captures with fadump.
 ``docs/operating/runbooks/live-testing.md`` covers the local run.
 """
 
@@ -29,8 +30,7 @@ from tests.integration.live_stack.capture_cells import (
     capability,
     capture_target,
     functional,
-    options,
-    provision_with,
+    on_cell_system,
     refused_method,
     rejection,
     snapshot_of,
@@ -45,7 +45,6 @@ from tests.integration.live_stack.tool_cells import (
     HttpCaller,
     LaneBody,
     boundary_of,
-    on_lane_system,
     prove_rejection,
     run_tool_cell,
     tool_cells,
@@ -85,7 +84,6 @@ async def _scenario(run: CellRun, base_url: str, issuer: OidcIssuer, db_url: str
         call = rejection(cell.operation, boundary, target, method=variant_of(cell))
         await prove_rejection(run, caller, boundary, call, snapshot_of(db_url, target))
         return
-    crash = options(cell)
     tree, manifest = fixture()
     project = f"cov-{secrets.token_hex(4)}"
     body: LaneBody
@@ -95,15 +93,7 @@ async def _scenario(run: CellRun, base_url: str, issuer: OidcIssuer, db_url: str
         body = partial(unsupported, run, caller, tree, manifest)
     else:
         body = partial(functional, run, caller, tree, manifest)
-    await on_lane_system(
-        run,
-        base_url,
-        issuer,
-        db_url,
-        project=project,
-        body=body,
-        provision=provision_with(crash),
-    )
+    await on_cell_system(run, base_url, issuer, db_url, project=project, body=body)
 
 
 def _cells() -> list[Cell]:
