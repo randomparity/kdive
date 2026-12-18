@@ -399,6 +399,26 @@ def test_diagnostic_sysrq_pseries_other_trigger_header_is_not_an_ack() -> None:
     assert pseries.conn.closes == 2
 
 
+def test_diagnostic_sysrq_pseries_continuous_output_ends_at_the_bound() -> None:
+    # A guest that prints without a pause gives no would-block result, so no sleep moves the
+    # clock: the deadline check after a data read is the only thing that ends the wait.
+    class _FloodStream(FakeConsoleStream):
+        clock: _Clock
+
+        def recv(self, nbytes: int) -> bytes | int:
+            self.clock.now += 0.01
+            assert self.clock.now < 6.0, "the wait did not end at the bound"
+            return b"systemd[1]: Started a unit.\n"
+
+    stream = _FloodStream()
+    pseries = _Pseries(stream=stream)
+    stream.clock = pseries.clock
+    error = pseries.inject_error()
+    assert error.details["reason"] == "no_console_output"
+    assert 5.0 <= pseries.clock.now < 5.1
+    assert stream.closed == ["finish"]
+
+
 @pytest.mark.parametrize(
     "line",
     [
