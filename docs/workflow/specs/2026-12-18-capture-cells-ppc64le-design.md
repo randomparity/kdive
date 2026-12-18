@@ -8,8 +8,7 @@
 
 ## Scope
 
-One unit: `tests/integration/live_stack/capture_cells.py` and its producer
-`tests/integration/test_capture_tool_cells_live.py`. No product code.
+One unit: `capture_cells.py` and its producer `test_capture_tool_cells_live.py`; no product code.
 
 - `options()` has no architecture refusal. A functional `vmcore.fetch/fadump` cell gets new
   `fadump` options: `force_crash`, the default `crashkernel`, `debug.fadump`. The x86_64
