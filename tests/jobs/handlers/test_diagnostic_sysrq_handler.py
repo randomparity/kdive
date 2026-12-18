@@ -410,8 +410,8 @@ def test_no_console_output_fails_configuration_error(
         "build the guest kernel with CONFIG_MAGIC_SYSRQ=y (see "
         "resource://kdive/contracts/external-build) and the SysRq input path of "
         "its architecture (a PS/2 keyboard driver, i8042/atkbd, on x86_64; hvc0 "
-        "as a kernel console on ppc64le), and enable kernel.sysrq in the guest "
-        "for this command"
+        "as a kernel console on local-libvirt ppc64le), and enable kernel.sysrq in "
+        "the guest for this command"
     )
 
 

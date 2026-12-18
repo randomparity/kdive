@@ -56,22 +56,19 @@ table raises the existing `configuration_error` of `arch_traits`.
 
 **Handler** (`src/kdive/jobs/handlers/control/diagnostic_sysrq.py`). The
 `no_console_output` remedy names the input path of each architecture (a PS/2 keyboard
-driver on x86_64, `hvc0` as a kernel console on ppc64le); the handler logic does not change.
+driver on x86_64, `hvc0` as a kernel console on local-libvirt ppc64le); the handler logic does not change.
 
 **Agent text** (`src/kdive/kernel_config/requirements.py`). The SysRq feature description
-adds one sentence for the ppc64le path.
+adds one sentence for the local-libvirt ppc64le path.
 
 **Named conditions.**
 
-- `hvc0` is not a kernel console: the bytes are console input for the process on `hvc0`.
-  No marker returns; the job fails with `no_console_output`.
+- `hvc0` is not a kernel console, and the event-loop effect on later connections: see
+  ADR-0876, Consequences.
 - A console session is active: `openConsole` fails; the job fails with `control_failure`.
 - Console that libvirt also logs to a file (each KDIVE domain, `xml.py`): QEMU writes the
   log through a separate descriptor (`chardev/char.c`), so the pty behaves as in the probe.
   The two native functional cells are the proof on a KDIVE-made domain.
-- Event loop: connections that the worker opened before the registration are not changed.
-  Later connections have incoming data read by the event-loop thread; synchronous calls do
-  not change and no keepalive is enabled (ADR-0182 runs this mode for remote-libvirt).
 
 ## Failure model
 
@@ -82,7 +79,7 @@ adds one sentence for the ppc64le path.
    - A local operator with `virsh` access.
 2. **Invariants and assets at stake**
    - Only `^O` and one ADR-0285 trigger character reach the guest console.
-   - The x86_64 injection stays the `sendKey` chord, with no event loop.
+   - The x86_64 injection stays the `sendKey` chord and does not start the event loop.
    - The pseries call returns only after an acknowledgement.
    - No console byte that the provider reads is stored or logged.
 3. **Accepted failure classes**

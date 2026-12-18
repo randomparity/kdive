@@ -8,7 +8,7 @@ Spec: `docs/workflow/specs/2026-12-18-pseries-console-sysrq-design.md`. Decision
 Tech stack: Python 3.14, `uv`, `libvirt-python`, `pytest`, `ruff`, `ty`. The campaign lead
 runs the two native functional cells after the task.
 
-Expected implementation size: 450–550 changed lines (M) — one task: about 200 source lines and 290 test lines from the file map below; corrected after the build (498 measured), because the first estimate of 220–320 did not count docstrings, comments, the fake stream and the parametrized error-row tests.
+Expected implementation size: 450–550 changed lines (triaged M) — measured on the build commit (205 source, 293 test); the first estimate of 220–320 did not count docstrings, comments, the fake stream and the parametrized error-row tests.
 
 ## Global Constraints
 
@@ -31,7 +31,7 @@ Expected implementation size: 450–550 changed lines (M) — one task: about 20
 | `src/kdive/kernel_config/requirements.py` | names the x86 path | names both paths |
 | `src/kdive/jobs/handlers/control/diagnostic_sysrq.py` | PS/2 remedy text | remedy names both paths |
 | `tests/providers/local_libvirt/fakes.py` | fake domain and connection | adds `FakeConsoleStream`, `openConsole`, `newStream` |
-| `tests/domain/platform/test_arch_traits.py`, `tests/providers/local_libvirt/test_control.py` | — | new cases |
+| `tests/domain/platform/test_arch_traits.py`, `tests/providers/local_libvirt/test_control.py`, `tests/jobs/handlers/test_diagnostic_sysrq_handler.py` | — | new cases; new remedy string |
 
 No caller moves and no path becomes obsolete: this is a clean extension.
 
@@ -125,98 +125,13 @@ Steps:
    libvirt stubs type the stream as the concrete `virStream`. Add the keyword parameter
    `ensure_event_loop` to `__init__` and store it as `self._ensure_event_loop`.
 
-4. Replace the body of `diagnostic_sysrq` after the allowlist check, and add the helpers:
-
-   ```python
-           conn = self._open()
-           try:
-               domain = self._lookup(conn, domain_name)
-               injection = arch_traits(self._domain_arch(domain, domain_name)).sysrq_injection
-               if injection == "keyboard":
-                   self._inject_keyboard_sysrq(domain, domain_name, keycode)
-           finally:
-               _close(conn)
-           if injection == "hvc-console":
-               self._inject_console_sysrq(domain_name, trigger)
-
-       def _domain_arch(self, domain: _LibvirtDomain, domain_name: str) -> str:
-           try:
-               os_type = fromstring(domain.XMLDesc(0)).find("os/type")
-           except (libvirt.libvirtError, DefusedXmlException, ParseError) as exc:
-               raise self._control_failure("reading XML for", domain_name) from exc
-           return "" if os_type is None else os_type.get("arch", "")
-
-       def _inject_console_sysrq(self, domain_name: str, trigger: str) -> None:
-           # A non-blocking stream is read by the libvirt event loop, and only on a connection
-           # opened after the registration (ADR-0182), so this path owns its connection.
-           try:
-               self._ensure_event_loop()
-           except libvirt.libvirtError as exc:
-               raise self._control_failure("sending SysRq to", domain_name) from exc
-           conn = self._open()
-           try:
-               stream = self._open_console(conn, self._lookup(conn, domain_name), domain_name)
-               payload = _HVC_SYSRQ_PREFIX + trigger.encode("ascii")
-               try:
-                   sent = stream.send(payload) == len(payload)
-                   acknowledged = sent and self._await_sysrq_ack(stream, trigger)
-               except libvirt.libvirtError as exc:
-                   _abort_stream(stream)
-                   raise self._control_failure("sending SysRq to", domain_name) from exc
-               if not sent:
-                   _abort_stream(stream)
-                   raise self._control_failure("sending SysRq to", domain_name)
-               _finish_stream(stream)
-           finally:
-               _close(conn)
-           if not acknowledged:
-               raise CategorizedError(
-                   "the guest did not acknowledge the SysRq on its console",
-                   category=ErrorCategory.CONFIGURATION_ERROR,
-                   details={
-                       "domain": domain_name,
-                       "reason": "no_console_output",
-                       "remediation": _HVC_NO_ACK_REMEDIATION,
-                   },
-               )
-
-       def _open_console(
-           self, conn: _LibvirtConn, domain: _LibvirtDomain, domain_name: str
-       ) -> _ConsoleStream:
-           try:
-               stream: _ConsoleStream = conn.newStream(libvirt.VIR_STREAM_NONBLOCK)
-               domain.openConsole(None, stream, 0)
-           except libvirt.libvirtError as exc:
-               details = {"domain": domain_name}
-               if exc.get_error_code() == libvirt.VIR_ERR_OPERATION_FAILED:
-                   details["remediation"] = _CONSOLE_BUSY_REMEDIATION
-               raise CategorizedError(
-                   "libvirt error opening the console of domain",
-                   category=ErrorCategory.CONTROL_FAILURE,
-                   details=details,
-               ) from exc
-           return stream
-
-       def _await_sysrq_ack(self, stream: _ConsoleStream, trigger: str) -> bool:
-           markers = (_SYSRQ_ACK_TEXT[trigger], *_SYSRQ_COMMON_ACKS)
-           keep = max(len(marker) for marker in markers) - 1
-           deadline = self._clock() + _CONSOLE_ACK_BOUND_S
-           tail = b""
-           while True:
-               chunk = stream.recv(_CONSOLE_READ_BYTES)
-               if isinstance(chunk, bytes):
-                   if not chunk:
-                       return False
-                   window = tail + chunk.lower()
-                   if any(marker in window for marker in markers):
-                       return True
-                   tail = window[-keep:]
-               if self._clock() >= deadline:
-                   return False
-               if not isinstance(chunk, bytes):
-                   self._sleep(_CONSOLE_POLL_S)
-   ```
-
+4. In `diagnostic_sysrq`, after the allowlist check: look the domain up, read the trait from
+   `_domain_arch` (`os/type@arch` of `XMLDesc(0)`), call `_inject_keyboard_sysrq` on that
+   connection for `keyboard`, close the connection, then call
+   `_inject_console_sysrq(domain_name, trigger)` for `hvc-console`. That method calls
+   `self._ensure_event_loop()`, opens its own connection, uses `_open_console` (non-blocking
+   stream, `openConsole(None, stream, 0)`), sends the two bytes in one `send`, calls
+   `_await_sysrq_ack(stream, trigger) -> bool`, and raises the rows of the spec error table.
    `_inject_keyboard_sysrq(self, domain, domain_name, keycode)` holds the existing `sendKey`
    block with no change. Module functions beside `_close`: `_abort_stream` calls `stream.abort()`;
    `_finish_stream` calls `stream.finish()` and on `libvirt.libvirtError` calls
@@ -233,11 +148,11 @@ Steps:
    `raise_on`, and add
    `FakeLibvirtConn.stream`, `stream_flags` and `closes` with `newStream` and a counted
    `close`. In `requirements.py`, after the sentence that names the PS/2 keyboard driver,
-   add that a ppc64le (pseries) guest gets the SysRq on its `hvc0` console and needs `hvc0`
+   add that a local-libvirt ppc64le (pseries) guest gets the SysRq on its `hvc0` console and needs `hvc0`
    as a kernel console. In the handler, change the `no_output` remediation to: "build the
    guest kernel with CONFIG_MAGIC_SYSRQ=y (see resource://kdive/contracts/external-build)
    and the SysRq input path of its architecture (a PS/2 keyboard driver, i8042/atkbd, on
-   x86_64; hvc0 as a kernel console on ppc64le), and enable kernel.sysrq in the guest for
+   x86_64; hvc0 as a kernel console on local-libvirt ppc64le), and enable kernel.sysrq in the guest for
    this command", and name both paths in the handler docstring.
 
 6. Tests in `test_control.py`. A helper builds a pseries `FakeDomain`

@@ -73,8 +73,9 @@ decision:
   opens later have their incoming data read by the event-loop thread. Synchronous calls on
   those connections do not change, KDIVE enables no keepalive, and the remote-libvirt
   console hosting runs in this mode now (ADR-0182).
-- Remote-libvirt keeps `sendKey` for every architecture. Its console collector holds the
-  console session, so this decision does not transfer to it without a new decision.
+- Remote-libvirt keeps `sendKey`, so the tool still fails on a remote-libvirt ppc64le guest.
+  Its console collector holds the console session, so this decision does not transfer to
+  it without a new decision.
 
 ## Considered & rejected
 
