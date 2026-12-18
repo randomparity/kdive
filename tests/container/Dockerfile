@@ -1,9 +1,9 @@
 # syntax=docker/dockerfile:1
 # Test image for `just test-linux` (ADR-0717). It builds at the engine's native architecture,
 # so it has no --platform. The bases reuse the root Dockerfile's pins; dependabot keeps both.
-FROM ghcr.io/astral-sh/uv:0.13.7@sha256:96f40d3904aad8d0bd010539001d36c8e2188b981e1334471a90c4a1d93bb490 AS uv
+FROM ghcr.io/astral-sh/uv:0.13.17@sha256:8378047194bd6f361220fb1a9af9cebb3f348ae967f2c7d5997d47fc3dd64fe9 AS uv
 
-FROM python:3.14.6-slim-bookworm@sha256:86f975aca15cf04a40b399eebede9aea7c82eae084d1f1a0a6ef6bcaae871a30
+FROM python:3.15.3-slim-bookworm@sha256:703fe652e2a2e47adbeaad9e7513221004a80f013c7c2e01a5ddccf2854c43cc
 COPY --from=uv /uv /uvx /usr/local/bin/
 # libvirt-dev and the build tools compile libvirt-python. The slim base lacks tools that CI's
 # runner has and tests call: `ss` (iproute2), `ps`/`pgrep` (procps), `ssh-keygen`
