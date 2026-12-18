@@ -422,7 +422,8 @@ nodedev_ok() {
 # process short-circuits; otherwise start it exactly as the provisioning role does (same binary,
 # config, pid file, and XDG_RUNTIME_DIR). Missing prerequisites fail loud naming each exact path;
 # callers must die rather than fall back to a system daemon on this path. Positional overrides
-# (binary, config, runtime root) exist only so tests can stage the contract.
+# (binary, config, runtime root, confinement shim directory) exist only so tests can stage the
+# contract.
 ensure_session_libvirtd() {
   # The lifecycle installer picks the daemon by distro family and installs only that family's
   # config: libvirtd + libvirtd-live.conf on the Debian family, virtqemud + virtqemud-live.conf on
@@ -438,6 +439,7 @@ ensure_session_libvirtd() {
   local bin="${1:-/usr/sbin/${daemon}}"
   local conf="${2:-/etc/kdive/${daemon}-live.conf}"
   local runtime="${3:-/run/kdive/live-libvirt}"
+  local confine="${4:-/usr/lib/kdive/qemu-confine}"
   local pidfile="$runtime/libvirt/${daemon}.pid" pid=""
   if [[ -r "$pidfile" ]]; then
     pid="$(tr -d '[:space:]' <"$pidfile" 2>/dev/null || true)"
@@ -452,7 +454,13 @@ ensure_session_libvirtd() {
     echo "  runtime root:  $runtime (must exist)" >&2
     return 1
   fi
-  XDG_RUNTIME_DIR="$runtime" "$bin" --daemon --config "$conf" --pid-file "$pidfile"
+  # ADR-0879: on an AppArmor host the shim directory exists and must precede the real QEMU, or
+  # the profile helper refuses this daemon's guests.
+  local daemon_path="$PATH"
+  if [[ $daemon == libvirtd && -d $confine ]]; then
+    daemon_path="$confine:$PATH"
+  fi
+  PATH="$daemon_path" XDG_RUNTIME_DIR="$runtime" "$bin" --daemon --config "$conf" --pid-file "$pidfile"
 }
 
 # The host prerequisites a local-libvirt provision actually needs. Returns 0 iff all are

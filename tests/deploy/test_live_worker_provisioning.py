@@ -4400,3 +4400,11 @@ def test_guest_apparmor_hook_gets_the_operator_uid() -> None:
         "/etc/libvirt/hooks/qemu.d/50-kdive-guest-apparmor",
         "0755",
     )
+
+
+def test_installer_starts_debian_libvirtd_with_the_confinement_path() -> None:
+    text = _text(INSTALLER)
+    start = text[text.index("_start_libvirt_daemon() {") :]
+    start = start[: start.index("\n}\n")]
+    assert 'env PATH="$daemon_path" XDG_RUNTIME_DIR="$runtime_root"' in start
+    assert "$_libvirt_daemon == libvirtd && -d /usr/lib/kdive/qemu-confine" in start

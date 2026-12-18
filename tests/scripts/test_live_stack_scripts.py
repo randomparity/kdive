@@ -3285,7 +3285,11 @@ def test_role_bootstrap_runs_with_the_container_internal_migration_dsn() -> None
 
 
 def _ensure_session_libvirtd(
-    tmp_path: Path, daemon: str = "libvirtd", *, positional: bool = True
+    tmp_path: Path,
+    daemon: str = "libvirtd",
+    *,
+    positional: bool = True,
+    confine: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Source the real lib.sh and run ensure_session_libvirtd against staged paths.
 
@@ -3310,6 +3314,8 @@ def _ensure_session_libvirtd(
         )
     else:
         args = f'"" "" "{tmp_path / "run/kdive/live-libvirt"}"'
+    if confine is not None:
+        args += f' "{confine}"'
     socket_name = "virtqemud-sock" if daemon == "virtqemud" else "libvirt-sock"
     result = subprocess.run(
         [
@@ -3346,7 +3352,8 @@ def _session_daemon_stage(tmp_path: Path, daemon: str = "libvirtd") -> Generator
     stub.write_text(
         "#!/usr/bin/env bash\n"
         f'printf \'%s\\n\' "$*" >>"$(dirname "$0")/{daemon}.calls"\n'
-        f'env | grep \'^XDG_RUNTIME_DIR=\' >>"$(dirname "$0")/{daemon}.calls"\n',
+        f'env | grep \'^XDG_RUNTIME_DIR=\' >>"$(dirname "$0")/{daemon}.calls"\n'
+        f'env | grep \'^PATH=\' >>"$(dirname "$0")/{daemon}.calls"\n',
         encoding="utf-8",
     )
     stub.chmod(0o755)
@@ -3381,12 +3388,29 @@ def test_ensure_session_libvirtd_starts_the_operator_owned_daemon(tmp_path: Path
     with _session_daemon_stage(tmp_path) as calls:
         result = _ensure_session_libvirtd(tmp_path)
         assert result.returncode == 0, result.stderr
-        recorded = calls.read_text(encoding="utf-8").splitlines()
+        lines = calls.read_text(encoding="utf-8").splitlines()
+        recorded = [line for line in lines if not line.startswith("PATH=")]
         expected_pid = str(tmp_path / "run/kdive/live-libvirt/libvirt/libvirtd.pid")
         assert recorded == [
             f"--daemon --config {tmp_path / 'libvirtd-live.conf'} --pid-file {expected_pid}",
             f"XDG_RUNTIME_DIR={tmp_path / 'run/kdive/live-libvirt'}",
         ]
+
+
+@pytest.mark.parametrize("present", (True, False))
+def test_ensure_session_libvirtd_puts_the_confinement_shim_first(
+    tmp_path: Path, present: bool
+) -> None:
+    """ADR-0879: the fallback daemon must find the confinement shim before the real QEMU."""
+    confine = tmp_path / "qemu-confine"
+    if present:
+        confine.mkdir()
+    with _session_daemon_stage(tmp_path) as calls:
+        result = _ensure_session_libvirtd(tmp_path, confine=confine)
+        assert result.returncode == 0, result.stderr
+        lines = calls.read_text(encoding="utf-8").splitlines()
+        path = next(line for line in lines if line.startswith("PATH="))
+        assert path.startswith(f"PATH={confine}:") is present
 
 
 def test_ensure_session_libvirtd_is_idempotent_on_a_live_pid(tmp_path: Path) -> None:
