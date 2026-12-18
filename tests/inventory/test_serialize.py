@@ -4,7 +4,8 @@ Three layers, each tested at its own boundary:
 
 * TOML emitter primitives — injection-safe, deterministic escaping (no DB).
 * ``serialize_inventory`` — pure ``InventorySnapshot`` → deterministic ``systems.toml`` text.
-* ``read_inventory_snapshot`` — live config-owned rows → snapshot, honoring the override ledger.
+* ``read_inventory_snapshot`` — live config-owned rows and declared local-libvirt rows →
+  snapshot, honoring the override ledger for the config-owned rows.
 """
 
 from __future__ import annotations
@@ -18,11 +19,15 @@ import psycopg
 import pytest
 from psycopg.types.json import Jsonb
 
+from kdive.domain.catalog.discovery import ResourceRecord
 from kdive.domain.catalog.images import Capability
+from kdive.domain.catalog.resources import ResourceKind, ResourceStatus
 from kdive.inventory import serialize
 from kdive.inventory.model import InventoryDoc, StagedPathSource
 from kdive.inventory.overrides import InventorySourceKind
+from kdive.inventory.reconcile.resources import discovered_host_name, reconcile_resources
 from kdive.inventory.serialize import _cap_int, _opt_cap_int
+from kdive.providers.core.resource_registration import register_discovered_resource
 
 # ---- TOML emitter primitives ----------------------------------------------------------
 
@@ -258,8 +263,9 @@ def test_read_snapshot_reads_config_rows_and_excludes_non_config(migrated_url: s
         async with await psycopg.AsyncConnection.connect(migrated_url, autocommit=True) as conn:
             await _seed_config_image(conn, name="base", volume="vol-x")
             await _seed_remote(conn, name="host-a", vcpus=8, memory_mb=16384, cap=2)
-            await _seed_discovery_resource(conn, name="probed")  # excluded (managed_by=discovery)
+            await _seed_discovery_resource(conn)  # excluded: no config overlay names it
             snap = await serialize.read_inventory_snapshot(conn)
+        assert snap.local_libvirt == ()
         image_names = {i.name for i in snap.images}
         assert image_names == {"base"}
         remote_names = {r.name for r in snap.remote_libvirt}
@@ -312,6 +318,88 @@ def test_read_then_serialize_round_trips_through_the_model(migrated_url: str) ->
     asyncio.run(_run())
 
 
+_FILE_ONLY_LOCAL_FIELDS = ("guest_egress", "authority_instance", "relocated_authority_instance")
+_DECLARED_LOCAL: dict[str, object] = {
+    "name": "workstation",
+    "host_uri": "qemu:///system",
+    "cost_class": "local",
+    "pool": "lab",
+    "concurrent_allocation_cap": 3,
+}
+
+
+async def _discover_local(conn: psycopg.AsyncConnection, host_uri: str) -> None:
+    record = ResourceRecord(
+        resource_id=host_uri,
+        kind=ResourceKind.LOCAL_LIBVIRT,
+        capabilities={"vcpus": 16, "memory_mb": 65536, "concurrent_allocation_cap": 1},
+        status=ResourceStatus.AVAILABLE,
+    )
+    await register_discovered_resource(conn, record, pool="local-libvirt", cost_class="local")
+
+
+def _local_doc(*instances: dict[str, object]) -> InventoryDoc:
+    return InventoryDoc.parse({"schema_version": 2, "local_libvirt": list(instances)})
+
+
+def test_export_round_trips_a_discovered_local_host_with_a_config_overlay(
+    migrated_url: str,
+) -> None:
+    declared = _local_doc(_DECLARED_LOCAL)
+
+    async def _run() -> str:
+        async with await psycopg.AsyncConnection.connect(migrated_url, autocommit=True) as conn:
+            await _discover_local(conn, "qemu:///system")
+            await reconcile_resources(conn, declared)
+            return serialize.serialize_inventory(await serialize.read_inventory_snapshot(conn))
+
+    text = asyncio.run(_run())
+    assert InventoryDoc.parse(tomllib.loads(text)).local_libvirt == declared.local_libvirt
+    lines = text.splitlines()
+    comment = lines[lines.index("[[local_libvirt]]") - 1]
+    assert comment.startswith("# ")
+    for field in _FILE_ONLY_LOCAL_FIELDS:
+        assert field in comment
+        assert field in serialize._HEADER
+
+
+def test_export_omits_discovered_local_hosts_without_a_declaration(migrated_url: str) -> None:
+    # The reconcile gives an undeclared discovered host its auto name; a host discovered after
+    # the reconcile has no name yet. Neither is a declared host, so neither is exported.
+    async def _run() -> serialize.InventorySnapshot:
+        async with await psycopg.AsyncConnection.connect(migrated_url, autocommit=True) as conn:
+            await _discover_local(conn, "qemu:///system")
+            await reconcile_resources(conn, _local_doc())
+            await _discover_local(conn, "qemu+ssh://late/system")
+            names = await conn.execute(
+                "SELECT host_uri, name FROM resources WHERE kind = 'local-libvirt'"
+            )
+            assert dict(await names.fetchall()) == {
+                "qemu:///system": discovered_host_name("qemu:///system"),
+                "qemu+ssh://late/system": None,
+            }
+            return await serialize.read_inventory_snapshot(conn)
+
+    assert asyncio.run(_run()).local_libvirt == ()
+
+
+def test_export_keeps_a_declared_local_host_with_a_removed_ledger_entry(
+    migrated_url: str,
+) -> None:
+    # ADR-0199 keeps discovery-owned local rows outside the ledger, and the reconcile overlay
+    # ignores it, so a stray `removed` entry must not hide a live declared host from the export.
+    async def _run() -> serialize.InventorySnapshot:
+        async with await psycopg.AsyncConnection.connect(migrated_url, autocommit=True) as conn:
+            await _discover_local(conn, "qemu:///system")
+            await reconcile_resources(conn, _local_doc(_DECLARED_LOCAL))
+            await _set_override(
+                conn, InventorySourceKind.RESOURCE, "local-libvirt", "workstation", "removed"
+            )
+            return await serialize.read_inventory_snapshot(conn)
+
+    assert [r.name for r in asyncio.run(_run()).local_libvirt] == ["workstation"]
+
+
 def _complete_remote_skeleton(text: str, *, base_image: str) -> str:
     """Fill the export's REPLACE_ME_* placeholders so the remote block parses.
 
@@ -359,14 +447,14 @@ async def _seed_remote(
     )
 
 
-async def _seed_discovery_resource(conn: psycopg.AsyncConnection, *, name: str) -> None:
+async def _seed_discovery_resource(conn: psycopg.AsyncConnection) -> None:
     caps = Jsonb({"vcpus": 16, "memory_mb": 65536, "concurrent_allocation_cap": 1})
     await conn.execute(
-        "INSERT INTO resources (kind, name, capabilities, pool, cost_class, status, host_uri, "
+        "INSERT INTO resources (kind, capabilities, pool, cost_class, status, host_uri, "
         " managed_by) "
-        "VALUES ('local-libvirt', %s, %s, 'local-libvirt', 'local', 'available', "
+        "VALUES ('local-libvirt', %s, 'local-libvirt', 'local', 'available', "
         " 'qemu:///system', 'discovery')",
-        (name, caps),
+        (caps,),
     )
 
 
@@ -451,7 +539,7 @@ async def _seed_config_image_full(
     )
 
 
-async def _seed_config_resource(
+async def _seed_declared_resource(
     conn: psycopg.AsyncConnection,
     *,
     kind: str,
@@ -461,11 +549,13 @@ async def _seed_config_resource(
     cost_class: str,
     pool: str,
 ) -> None:
+    # Discovery owns every local-libvirt row (ADR-0199); the other kinds are config-owned.
+    managed_by = "discovery" if kind == ResourceKind.LOCAL_LIBVIRT.value else "config"
     await conn.execute(
         "INSERT INTO resources "
         "(kind, name, capabilities, pool, cost_class, status, host_uri, managed_by) "
-        "VALUES (%s, %s, %s, %s, %s, 'available', %s, 'config')",
-        (kind, name, Jsonb(caps), pool, cost_class, host_uri),
+        "VALUES (%s, %s, %s, %s, %s, 'available', %s, %s)",
+        (kind, name, Jsonb(caps), pool, cost_class, host_uri, managed_by),
     )
 
 
@@ -526,7 +616,7 @@ def test_read_snapshot_maps_resource_fields_across_every_kind(migrated_url: str)
     # capability field lands on the right ResourceRow attribute (seed included, fault-inject).
     async def _run() -> None:
         async with await psycopg.AsyncConnection.connect(migrated_url, autocommit=True) as conn:
-            await _seed_config_resource(
+            await _seed_declared_resource(
                 conn,
                 kind="local-libvirt",
                 name="loc-1",
@@ -535,7 +625,7 @@ def test_read_snapshot_maps_resource_fields_across_every_kind(migrated_url: str)
                 pool="pool-loc",
                 caps={"vcpus": 4, "memory_mb": 2048, "concurrent_allocation_cap": 3},
             )
-            await _seed_config_resource(
+            await _seed_declared_resource(
                 conn,
                 kind="fault-inject",
                 name="fi-1",
@@ -570,7 +660,7 @@ def test_read_snapshot_missing_cap_raises_naming_the_resource(migrated_url: str)
     # ValueError that names the offending resource (the required-cap guard, name threaded in).
     async def _run() -> None:
         async with await psycopg.AsyncConnection.connect(migrated_url, autocommit=True) as conn:
-            await _seed_config_resource(
+            await _seed_declared_resource(
                 conn,
                 kind="local-libvirt",
                 name="nocap-host",

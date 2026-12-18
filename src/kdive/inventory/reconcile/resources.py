@@ -576,7 +576,7 @@ async def _name_unconfigured_discovered(
             row = _discovered_row(raw_row)
             if row.host_uri in configured:
                 continue  # the local-libvirt overlay names this one
-            name = _deterministic_name(row.host_uri)
+            name = discovered_host_name(row.host_uri)
             await cur.execute("UPDATE resources SET name = %s WHERE id = %s", (name, row.id))
 
 
@@ -646,7 +646,7 @@ def _declared_config_identities(doc: InventoryDoc) -> set[tuple[str, str]]:
     return identities
 
 
-def _deterministic_name(host_uri: str) -> str:
+def discovered_host_name(host_uri: str) -> str:
     """A stable, readable name for an unconfigured discovered host derived from its host_uri."""
     cleaned = "".join(ch if ch.isalnum() else "-" for ch in host_uri).strip("-")
     return f"discovered-{cleaned}" if cleaned else "discovered-host"
@@ -713,4 +713,4 @@ def _record(kind: ResourceKind, name: str, detail: str = "") -> ReconcileRecord:
     return ReconcileRecord(name=name, entry=f"resource[{kind.value}/{name}]", detail=detail)
 
 
-__all__ = ["reconcile_resources"]
+__all__ = ["discovered_host_name", "reconcile_resources"]
