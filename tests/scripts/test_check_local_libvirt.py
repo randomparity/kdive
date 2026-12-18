@@ -7,6 +7,8 @@ so the script's pass/fail paths run without a real libvirt host.
 
 from __future__ import annotations
 
+import re
+import runpy
 import shutil
 import stat
 import subprocess
@@ -164,9 +166,102 @@ def test_unwritable_install_staging_fails_with_hint(tmp_path: Path) -> None:
     assert "$HOME" in result.stderr  # the hint must name the qemu-traversability trap
 
 
+_WORKER_BUILD_TOOLS = (
+    "virt-builder",
+    "virt-tar-out",
+    "virt-make-fs",
+    "tune2fs",
+    "qemu-img",
+    "guestfish",
+)
+
+
+def _worker_path(tmp_path: Path, *, without: str | None = None) -> Path:
+    """Stub the fixed worker's search path: every rootfs build tool except ``without``."""
+    directory = tmp_path / "worker-path"
+    directory.mkdir()
+    for tool in _WORKER_BUILD_TOOLS:
+        if tool != without:
+            _stub(directory, tool, "exit 0")
+    return directory
+
+
 def _healthy_lifecycle_env(tmp_path: Path) -> dict[str, str]:
     bindir, py = _healthy_bin(tmp_path)
-    return _healthy_env(tmp_path, bindir, py, _readable_boot(tmp_path))
+    env = _healthy_env(tmp_path, bindir, py, _readable_boot(tmp_path))
+    env["CHECK_WORKER_PATH"] = str(_worker_path(tmp_path))
+    return env
+
+
+def _installed_worker_env(tmp_path: Path, worker_path: Path) -> dict[str, str]:
+    bindir, py = _healthy_bin(tmp_path)
+    env = _healthy_env(tmp_path, bindir, py, _readable_boot(tmp_path))
+    lifecycle = _stub_python(bindir, "lifecycle-python", imports_ok=True)
+    return env | {"KDIVE_LIFECYCLE_PYTHON": str(lifecycle), "CHECK_WORKER_PATH": str(worker_path)}
+
+
+def test_tool_off_the_worker_search_path_fails_even_when_the_invoker_finds_it(
+    tmp_path: Path,
+) -> None:
+    """The fixed worker does not use the PATH of the shell that runs the preflight (#3889)."""
+    worker_path = _worker_path(tmp_path, without="tune2fs")
+    env = _installed_worker_env(tmp_path, worker_path)
+    _stub(tmp_path / "bin", "tune2fs", "exit 0")  # the invoker finds it; the worker cannot
+
+    result = _run(env)
+
+    assert result.returncode == 1, result.stderr
+    fail_lines = [
+        line
+        for line in result.stderr.splitlines()
+        if line.startswith("FAIL") and "search path" in line
+    ]
+    assert len(fail_lines) == 1, result.stderr
+    assert "tune2fs" in fail_lines[0]
+    assert str(worker_path) in fail_lines[0]
+
+
+def test_every_rootfs_build_tool_on_the_worker_search_path_passes(tmp_path: Path) -> None:
+    env = _installed_worker_env(tmp_path, _worker_path(tmp_path))
+
+    result = _run(env)
+
+    assert result.returncode == 0, result.stderr
+    for tool in _WORKER_BUILD_TOOLS:
+        assert f" OK   worker finds {tool} on its search path" in result.stderr
+
+
+def test_absent_lifecycle_venv_skips_the_worker_search_path_probe(tmp_path: Path) -> None:
+    """No installed fixed worker means no worker search path to check."""
+    bindir, py = _healthy_bin(tmp_path)
+    env = _healthy_env(tmp_path, bindir, py, _readable_boot(tmp_path))
+    env["CHECK_WORKER_PATH"] = str(tmp_path / "absent-worker-path")
+
+    result = _run(env)
+
+    assert result.returncode == 0, result.stderr
+    assert "search path" not in result.stderr
+
+
+def test_worker_search_path_default_is_the_value_the_gate_sets() -> None:
+    """The preflight must probe with the search path that the gate gives the worker."""
+    gate = SCRIPT.parents[2] / "deploy" / "systemd" / "bin" / "kdive-live-worker-gate"
+    gate_path = runpy.run_path(str(gate), run_name="kdive_gate_search_path")["_WORKER_PATH"]
+    default = re.search(r"\$\{CHECK_WORKER_PATH:-([^}]*)\}", SCRIPT.read_text())
+
+    assert default is not None
+    assert default.group(1) == gate_path
+    assert {"/usr/sbin", "/sbin"} <= set(gate_path.split(":"))
+
+
+def test_worker_search_path_probe_covers_every_tool_of_the_rootfs_build() -> None:
+    """A tool added to the rootfs build must also be added to the preflight probe."""
+    build = SCRIPT.parents[2] / "src" / "kdive" / "providers" / "local_libvirt" / "rootfs_build.py"
+    build_tools = set(re.findall(r'\[\s*"([a-z][a-z0-9-]+)",', build.read_text()))
+    probed = re.search(r"WORKER_BUILD_TOOLS=\(([^)]*)\)", SCRIPT.read_text())
+
+    assert probed is not None
+    assert set(probed.group(1).split()) == build_tools == set(_WORKER_BUILD_TOOLS)
 
 
 @pytest.mark.parametrize("kdump_preflight", ["required", "optional"])

@@ -37,6 +37,13 @@ unset _repo_venv_py
 # The installed lifecycle worker's own venv, which provisions: baseline-kernel extraction imports
 # guestfs there (ADR-0272), so this probe is required whenever that venv exists.
 readonly LIFECYCLE_PY="${KDIVE_LIFECYCLE_PYTHON:-/opt/kdive-live-worker-lifecycle/.venv/bin/python}"
+# The fixed worker's search path. kdive-live-worker-gate sets exactly this value (_WORKER_PATH) and
+# passes no caller PATH, so a tool that this shell finds can still be missing for the worker: Debian
+# and Ubuntu keep tune2fs in /usr/sbin (#3889). A test compares the two values. CHECK_WORKER_PATH is
+# a test seam, not an operator knob.
+readonly WORKER_PATH="${CHECK_WORKER_PATH:-/usr/sbin:/usr/bin:/sbin:/bin}"
+# Every tool that the worker's rootfs build runs (providers/local_libvirt/rootfs_build.py).
+readonly WORKER_BUILD_TOOLS=(virt-builder virt-tar-out virt-make-fs tune2fs qemu-img guestfish)
 # runs.install stages the kernel/initrd here before booting the System; must be writable
 # by the worker user and live under a path the qemu user can traverse (see the boot check).
 readonly INSTALL_STAGING="${KDIVE_INSTALL_STAGING:-/var/lib/kdive/install}"
@@ -153,6 +160,9 @@ _default_net_active() {
   out="$(virsh -c "${LIBVIRT_URI}" net-info default 2>/dev/null || true)"
   [[ "$out" == *"Active:"*[Yy]es* ]]
 }
+# `type -P` searches only the given PATH (no builtin, function or hash lookup); the subshell keeps
+# the worker's search path out of this script's own lookups.
+_worker_finds() { (PATH="${WORKER_PATH}" && type -P "$1") >/dev/null 2>&1; }
 _venv_imports_kdump_deps() { "${PY}" -c "import guestfs, drgn" >/dev/null 2>&1; }
 _lifecycle_venv_imports_guestfs() { "${LIFECYCLE_PY}" -c "import guestfs" >/dev/null 2>&1; }
 _host_kernels_readable() {
@@ -308,6 +318,18 @@ else
   note_fail \
     "lifecycle worker venv (${LIFECYCLE_PY}) cannot 'import guestfs'; the worker needs it to provision (baseline-kernel extraction), build-fs, stage built kernels, external boot and local kdump capture" \
     "run just prepare-local-libvirt-host to install the matching guestfs binding (on EL10, first enable CRB and source repositories so the host role can build its Python 3.14 binding); see docs/operating/install.md"
+fi
+
+if [[ -x "${LIFECYCLE_PY}" ]]; then
+  for c in "${WORKER_BUILD_TOOLS[@]}"; do
+    if _worker_finds "$c"; then
+      note_ok "worker finds ${c} on its search path"
+    else
+      note_fail \
+        "worker cannot find ${c} on its search path (${WORKER_PATH}); the fixed worker does not use the PATH of this shell, and its rootfs build (images.publish) runs ${c}" \
+        "install the package that provides ${c} so that it is in one of those directories (see scripts/check-setup-deps.sh hints)"
+    fi
+  done
 fi
 
 if _host_kernels_readable; then

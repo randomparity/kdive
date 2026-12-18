@@ -137,6 +137,14 @@ These are the points where the two families genuinely diverge, not just in packa
   directory, so on a RedHat-family host the unpinned default fails the first provision with
   `Cannot create user runtime directory '/nonexistent/.cache/libvirt': Permission denied`,
   reported as an `infrastructure_failure`.
+- **Worker search path.** The gate of the fixed worker
+  (`deploy/systemd/bin/kdive-live-worker-gate`) sets `PATH=/usr/sbin:/usr/bin:/sbin:/bin` for the
+  worker. The value is fixed: the worker does not inherit `PATH` from the unit, the slot
+  environment file or a caller. Debian and Ubuntu keep `tune2fs` in `/usr/sbin`, so the rootfs
+  build of `images.publish` needs the system administration directories. A tool in another
+  directory, such as `/usr/local/bin`, is not found. When the lifecycle worker venv is installed,
+  `just check-local-libvirt` looks for each rootfs build tool with this search path and fails for
+  a tool that the worker cannot find.
 - **Core-file limit.** The lifecycle installer raises `RLIMIT_CORE` before launching the session
   libvirt daemon. Classic sudo zeroes it, so every RedHat-family host would otherwise reach the
   launch with a zero hard limit and fail every domain start with `cannot limit core file size of
