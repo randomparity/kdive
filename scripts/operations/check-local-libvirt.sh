@@ -37,14 +37,15 @@ unset _repo_venv_py
 # The installed lifecycle worker's own venv, which provisions: baseline-kernel extraction imports
 # guestfs there (ADR-0272), so this probe is required whenever that venv exists.
 readonly LIFECYCLE_PY="${KDIVE_LIFECYCLE_PYTHON:-/opt/kdive-live-worker-lifecycle/.venv/bin/python}"
-# The fixed worker's search path. kdive-live-worker-gate sets exactly this value (_WORKER_PATH) and
-# passes no caller PATH, so a tool that this shell finds can still be missing for the worker: a host
-# with a separate /usr/sbin, such as Debian and Ubuntu, holds tune2fs only there (#3889). A test compares the two values. CHECK_WORKER_PATH is
-# a test seam, not an operator knob.
+# The fixed worker's search path. kdive-live-worker-gate sets exactly this value (_WORKER_PATH)
+# and passes no caller PATH, so a tool that this shell finds can still be missing for the worker:
+# a host with a separate /usr/sbin, such as Debian and Ubuntu, holds tune2fs only there (#3889).
+# A test compares the two values. CHECK_WORKER_PATH is a test seam, not an operator knob.
 readonly WORKER_PATH="${CHECK_WORKER_PATH:-/usr/sbin:/usr/bin:/sbin:/bin}"
-# The tools that the worker's rootfs build runs by bare name: providers/local_libvirt/rootfs_build.py
-# and the provenance probes it calls (images/planes/provenance_probes.py). A test compares this
-# list with the argv lists of those two modules.
+# The tools that the worker's rootfs build runs by bare name, in
+# providers/local_libvirt/rootfs_build.py and the provenance probes it calls
+# (images/planes/provenance_probes.py). A test compares this list with the argv lists of those
+# two modules.
 readonly WORKER_BUILD_TOOLS=(
   virt-builder virt-tar-out virt-make-fs tune2fs qemu-img guestfish virt-inspector
 )

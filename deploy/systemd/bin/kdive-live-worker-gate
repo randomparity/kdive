@@ -18,9 +18,9 @@ _INVOCATION = re.compile(r"[0-9a-f]{32}")
 # PATH searches only /bin:/usr/bin. On a host with a separate /usr/sbin, such as Debian and
 # Ubuntu, that does not hold the system administration tools of the rootfs build (tune2fs is
 # /usr/sbin/tune2fs there). A host that merges /usr/sbin into /usr/bin, such as current Fedora,
-# does not show the defect. These are the four root-owned
-# directories of ADR-0631; /usr/local stays out for the reason given there. scripts/operations/
-# check-local-libvirt.sh probes with the same value.
+# does not show the defect. These are the four root-owned directories of ADR-0631; /usr/local
+# stays out for the reason given there. scripts/operations/check-local-libvirt.sh probes with
+# the same value.
 _WORKER_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 _RELEASE_MARKER = re.compile(rb"(?P<generation>[0-9a-f]{32})\n(?P<invocation>[0-9a-f]{32})\n")
 _WORKER_ENV_NAMES = frozenset(
