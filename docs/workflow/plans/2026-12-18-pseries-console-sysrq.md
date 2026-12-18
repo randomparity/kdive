@@ -17,8 +17,10 @@ Expected implementation size: 450–550 changed lines (triaged M) — measured o
 - Bound: 5 seconds from the `send`. Poll sleep: 50 ms. Read size: 4096 bytes.
 - `ensure_event_loop` runs before the dedicated connection opens, and only in the
   `hvc-console` path. The dedicated connection closes on each exit path.
-- The `Controller` port, `remote_libvirt`, the job handler logic and
-  `supports_diagnostic_sysrq` do not change. Do not edit `src/kdive/providers/infra/libvirt_event_loop.py`.
+- The `Controller` port signature, `remote_libvirt`, the job handler logic and
+  `supports_diagnostic_sysrq` do not change. In `src/kdive/providers/ports/lifecycle.py` and
+  `src/kdive/providers/infra/libvirt_event_loop.py`, edit only the docstrings that this
+  change makes stale.
 - Absolute imports. Lines of 100 characters at most. `just lint` and `just type` must pass.
 - A test module must not import another `test_*` module; shared fakes go in `fakes.py`.
 
