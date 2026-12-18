@@ -1,32 +1,26 @@
-"""Unit tests of the debug cell architecture table and its capability seam (no stack needed)."""
+"""Unit tests of the debug cell architecture table and the refusal routing (no stack needed)."""
 
 from __future__ import annotations
 
-from collections import Counter
 from types import SimpleNamespace
 from typing import cast
 
 import pytest
 
+from kdive.domain.errors import ErrorCategory
+from kdive.mcp.responses import ToolResponse
 from scripts.coverage_campaign.contract import Cell, build_contract
 from scripts.coverage_campaign.evidence import Outcome
 from tests.integration.live_stack.debug_arch import (
     PPC64LE_KVM_HV,
     X86_64_KVM,
     DebugArch,
-    capability_gap,
     debug_arch,
-    runnable,
 )
-from tests.integration.live_stack.debug_cells import TOOLS
+from tests.integration.live_stack.debug_cells import REFUSALS, TOOLS, require_refusal
 from tests.integration.live_stack.scenario import ScenarioStop
 
-_GAP_TOOLS = {
-    "debug.advance": "single_step",
-    "debug.clear_watchpoint": "hw_watchpoint",
-    "debug.list_watchpoints": "hw_watchpoint",
-    "debug.set_watchpoint": "hw_watchpoint",
-}
+_CODE = "watchpoint_unsupported"
 
 
 def _debug_cells() -> list[Cell]:
@@ -54,8 +48,6 @@ def _cell(guest_arch: str, accelerator: str) -> Cell:
                 syscall_frame="syscall",
                 breaks_at_entry=True,
                 frame_locals=("ret",),
-                single_step=True,
-                hw_watchpoint=True,
             ),
         ),
         (
@@ -69,8 +61,6 @@ def _cell(guest_arch: str, accelerator: str) -> Cell:
                 syscall_frame="system_call",
                 breaks_at_entry=False,
                 frame_locals=(),
-                single_step=False,
-                hw_watchpoint=False,
             ),
         ),
     ],
@@ -93,20 +83,27 @@ def test_an_unbound_pair_blocks(guest_arch: str, accelerator: str) -> None:
     assert stop.value.outcome is Outcome.BLOCKED
 
 
-def test_capability_gap_names_the_four_tools() -> None:
-    assert {tool: capability_gap(tool, X86_64_KVM) for tool in TOOLS} == dict.fromkeys(TOOLS)
-    gaps = {tool: capability_gap(tool, PPC64LE_KVM_HV) for tool in TOOLS}
-    assert {tool: gap for tool, gap in gaps.items() if gap} == _GAP_TOOLS
+def test_refusals_cover_the_unsupported_debug_cells() -> None:
+    unsupported = [c for c in _debug_cells() if c.kind == "unsupported"]
+    assert len(unsupported) == 32
+    assert {c.operation for c in unsupported} == set(REFUSALS)
 
 
-def test_runnable_holds_only_the_gap_cells() -> None:
-    held: list[Cell] = []
-    for cell in _debug_cells():
-        try:
-            assert runnable(cell) is debug_arch(cell)
-        except ScenarioStop as stop:
-            assert stop.outcome is Outcome.BLOCKED
-            assert "ADR-0712" in str(stop) and "#3894" in str(stop)
-            held.append(cell)
-    assert {(c.guest_arch, c.kind) for c in held} == {("ppc64le", "functional")}
-    assert Counter(c.operation for c in held) == dict.fromkeys(_GAP_TOOLS, 8)
+def test_require_refusal_accepts_the_capability_refusal() -> None:
+    env = ToolResponse.failure("s", ErrorCategory.NOT_IMPLEMENTED, data={"code": _CODE})
+    assert require_refusal(env, _CODE) == {"error_category": "not_implemented", "code": _CODE}
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        ToolResponse.success("s", "watching", data={"number": "2"}),
+        ToolResponse.failure("s", ErrorCategory.DEBUG_ATTACH_FAILURE, data={"code": _CODE}),
+        ToolResponse.failure("s", ErrorCategory.NOT_IMPLEMENTED, data={"code": "other"}),
+        ToolResponse.failure("s", ErrorCategory.NOT_IMPLEMENTED),
+    ],
+    ids=["success", "category", "code", "no-code"],
+)
+def test_require_refusal_rejects_any_other_answer(env: ToolResponse) -> None:
+    with pytest.raises(AssertionError):
+        require_refusal(env, _CODE)
