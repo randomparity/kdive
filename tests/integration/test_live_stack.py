@@ -1479,6 +1479,7 @@ def test_suse_current_kernel_reports_incomplete_kdump_core(family: str) -> None:
                     await build_and_upload_kernel(
                         op,
                         run_id=run_id,
+                        arch="x86_64",
                         phase_name=f"{family}:upload-build",
                         require_kdump=True,
                         root_fs="ext4",
