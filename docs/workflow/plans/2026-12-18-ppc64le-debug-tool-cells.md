@@ -171,5 +171,6 @@ Steps: edit; `just docs-links`; `just docs-paths`; `prek run` on the staged file
 
 ## Deferred
 
-- The record of the 32 capability-gap cells on kvm-hv — owner: the operator decision on issue
-  #3883 (campaign lead answer, 2026-12-18). The change point is `debug_arch.runnable`.
+- The record of the 32 capability-gap cells on kvm-hv — owner: epic #2818, after the operator
+  decision (campaign lead answer, 2026-12-18). The change point is `debug_arch.runnable`. The
+  PR binds #3883 with `Refs`, not `Closes` (`verification:ppc64le`).

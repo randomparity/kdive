@@ -99,8 +99,9 @@ held `blocked`.
 4. Covered elsewhere
    - Product defects the cells find: a new issue per defect.
    - Native ppc64le results: #3848 (local), #3849 (remote).
-   - The record of the four capability-gap tools on kvm-hv: the operator decision recorded on
-     issue #3883.
+   - The record of the four capability-gap tools on kvm-hv: epic #2818, which owns the 960
+     cells, after the operator decision.
+   - The repair of a ppc64le fact that the native run disproves: a new issue under #2818.
 
 No threat model: the change adds no entry point, secret, parser of untrusted input or
 permission.
