@@ -126,13 +126,6 @@ async def _row(db: str, query: LiteralString, key: str) -> dict[str, Any]:
     return rows[0]
 
 
-async def _system_arch(db: str, system_id: str) -> str:
-    """The System's provisioned arch, read from its durable provisioning profile."""
-    arch = (await _row(db, _SYSTEM_ARCH, system_id))["arch"]
-    assert isinstance(arch, str) and arch, "the System's provisioning profile names no arch"
-    return arch
-
-
 async def _call(c: HttpCaller, grants: Grants, tool: str, **args: object) -> ToolResponse:
     result = one(await c.call(tool, args, c.token(grants), discover=True))
     assert result.error_category is None, f"{tool} failed: {result.error_category}"
@@ -521,6 +514,30 @@ async def _cancel_state(db: str, system: Any, run_id: str) -> dict[str, object]:
     }
 
 
+async def _built_fixture_run(db: str, system: Any, inv: _Investigation) -> str:
+    """A succeeded Run on ``system`` built from the kernel fixture for the System's arch."""
+    tree, manifest = _fixture()
+    arch = (await _row(db, _SYSTEM_ARCH, system.system_id))["arch"]
+    assert isinstance(arch, str) and arch, "the System's provisioning profile names no arch"
+    assert manifest["arch"] == arch, (
+        f"the {manifest['arch']} kernel fixture cannot boot the {arch} System"
+    )
+    # runs.complete_build validates the upload against the Run's build-profile arch (#3904).
+    run_id = await _create(
+        inv,
+        inv.caller,
+        _contributor(system.project),
+        system.system_id,
+        profile=build_profile(arch),
+    )
+    await build_and_upload_kernel(
+        system.op, run_id=run_id, arch=arch, kernel_tree=tree, with_vmlinux=True
+    )
+    assert (await _row(db, _RUN, run_id))["state"] == "succeeded"
+    inv.runs.remove(run_id)
+    return run_id
+
+
 async def _queued_install(
     c: HttpCaller,
     g: Grants,
@@ -535,24 +552,7 @@ async def _queued_install(
             Outcome.BLOCKED,
             "queued-install proof needs separate operator approval of the exclusive idle queue",
         )
-    tree, manifest = _fixture()
-    # runs.complete_build validates the upload against the Run's build-profile arch (#3904).
-    arch = await _system_arch(db, system.system_id)
-    assert manifest["arch"] == arch, (
-        f"the {manifest['arch']} kernel fixture cannot boot the {arch} System"
-    )
-    run_id = await _create(
-        inv,
-        inv.caller,
-        _contributor(system.project),
-        system.system_id,
-        profile=build_profile(arch),
-    )
-    await build_and_upload_kernel(
-        system.op, run_id=run_id, arch=arch, kernel_tree=tree, with_vmlinux=True
-    )
-    assert (await _row(db, _RUN, run_id))["state"] == "succeeded"
-    inv.runs.remove(run_id)
+    run_id = await _built_fixture_run(db, system, inv)
     queue = await _rows(db, "SELECT queue_paused FROM ops_control")
     assert queue == [{"queue_paused": False}], "queue is already paused; refusing ownership"
     active = await _rows(db, "SELECT id FROM jobs WHERE state IN ('queued', 'running')")
