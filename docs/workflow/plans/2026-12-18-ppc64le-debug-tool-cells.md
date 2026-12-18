@@ -6,8 +6,10 @@ Architecture: a new support module `debug_arch.py` owns the `DebugArch` rows, th
 and the capability seam; `debug_cells.py` reads its facts from the row on `Session`; the live
 test calls `runnable(cell)` in place of the architecture refusal. Stack: Python 3.14, uv, pytest.
 
-Expected implementation size: 380–500 changed lines (L) — the file map below: about 100 new
-module lines, 100 changed body lines, 170 hermetic test lines and 40 runbook lines.
+Expected implementation size: 480–560 changed lines (L) — the file map below: about 105 new
+module lines, 160 changed body lines, 250 hermetic test lines and 30 runbook lines. (Corrected
+after the build, which measured 537: the cut of the call-site facts saved fewer lines than the
+first correction assumed. The reviewed estimate was 420–560.)
 
 Global Constraints: no change under `src/` or `scripts/coverage_campaign/`; no ADR or
 migration; no edit of `tests/integration/live_stack/tool_cells.py`, `capture_cells.py` or
