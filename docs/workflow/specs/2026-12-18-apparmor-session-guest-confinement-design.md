@@ -13,10 +13,13 @@ asserts `libvirt-<uuid> (enforce)` and fails on x86_64 and ppc64le. Native evide
 
 ## Scope
 
-In: the `live_vm_host` role, the two direct-start paths (`ensure_session_libvirtd` in
-`scripts/live-stack/lib.sh`, `_start_libvirt_daemon` in
-`deploy/systemd/install-live-worker-lifecycle.sh`), three new deploy assets under
-`deploy/apparmor/`, the install, provider and live-testing docs, and focused tests.
+In: a new `local_worker_host` task file `guest_apparmor.yml`, which both host plays run
+(`local-libvirt-host.yml`, the host-install cell's `just prepare-local-libvirt-host`, through
+the role's `main.yml`; `runner.yml` through `live_vm_host`'s `import_role`); the `live_vm_host`
+session unit and its running-daemon check; the two direct-start paths
+(`ensure_session_libvirtd` in `scripts/live-stack/lib.sh`, `_start_libvirt_daemon` in
+`deploy/systemd/install-live-worker-lifecycle.sh`); three role files under
+`deploy/ansible/roles/local_worker_host/files/`; the install, provider and live-testing docs; and focused tests.
 
 Out (approved exclusions): SELinux hosts; remote-libvirt hosts (#3849); a per-guest profile
 through the system endpoint. Not changed: `label_confined()`, worker groups, worker libvirt
@@ -28,15 +31,15 @@ URI, the provider-authority session daemon (a different account; see Failure mod
 
 | Part | Installed at | Owner in repo |
 |---|---|---|
-| Confinement shim (POSIX sh) | `/usr/bin/kdive-qemu-confine`, root 0755 | `deploy/apparmor/kdive-qemu-confine` |
+| Confinement shim (POSIX sh) | `/usr/bin/kdive-qemu-confine`, root 0755 | `deploy/ansible/roles/local_worker_host/files/kdive-qemu-confine` |
 | Emulator links | `/usr/lib/kdive/qemu-confine/<name>` → the shim, one per `/usr/bin/qemu-system-*` name, regular file or symlink | role |
-| Profile helper (Python 3, stdlib only) | `/usr/lib/kdive/kdive-guest-apparmor`, root 0755 | `deploy/apparmor/kdive_guest_apparmor.py` |
+| Profile helper (Python 3, stdlib only) | `/usr/lib/kdive/kdive-guest-apparmor`, root 0755 | `deploy/ansible/roles/local_worker_host/files/kdive_guest_apparmor.py` |
 | Ownership markers | `/var/lib/kdive/guest-apparmor/<uuid>`, dir root 0700 | helper |
-| Hook (Python 3, stdlib only) | `/etc/libvirt/hooks/qemu.d/50-kdive-guest-apparmor`, root 0755 | `deploy/apparmor/50-kdive-guest-apparmor` (operator UID substituted by the role) |
+| Hook (Python 3, stdlib only) | `/etc/libvirt/hooks/qemu.d/50-kdive-guest-apparmor`, root 0755 | `deploy/ansible/roles/local_worker_host/files/kdive_guest_apparmor_hook.py` (operator UID substituted by the role) |
 | sudoers drop-in | `/etc/sudoers.d/kdive-guest-apparmor`, root 0440 | role, `visudo -cf` validated |
 | Daemon profile local rules | `/etc/apparmor.d/local/usr.sbin.libvirtd`: `<resolved sudo path> PUx,` and `/usr/bin/kdive-qemu-confine PUx,` (the shim runs unconfined, so its `exec` request needs no `change_profile` rule) | role, then `apparmor_parser -r` of the daemon profile |
 
-The gate is the fact `live_vm_host_guest_apparmor`: `ansible_facts.os_family == 'Debian'` and
+The gate is the fact `local_worker_host_guest_apparmor`, set in `guest_apparmor.yml`: `ansible_facts.os_family == 'Debian'` and
 `ansible_facts.apparmor.status == 'enabled'`. When it is true the role installs every part; when
 it is false the role removes every part. The direct-start paths key on the link directory, which
 exists exactly when the role installed the parts.
@@ -108,10 +111,13 @@ directories or a KDIVE per-System directory. Any other path is a design change.
 - `ensure_session_libvirtd` and the standalone installer's `_start_libvirt_daemon` prepend
   `/usr/lib/kdive/qemu-confine` to `PATH` for the `libvirtd` (Debian) daemon when that
   directory exists.
-- The role never restarts a running daemon. `verify.yml` refuses a running daemon whose
-  `/proc/<pid>/environ` `PATH` does not start with the link directory, with the existing
-  drain-then-`systemctl restart kdive-libvirtd-live.service` remedy. libvirt reads hook scripts
-  only at daemon start, so the same restart activates the hook.
+- Neither role restarts a running daemon. On the runner, `live_vm_host`'s `verify.yml` refuses
+  a running daemon whose `/proc/<pid>/environ` `PATH` does not start with the link directory,
+  with the existing drain-then-`systemctl restart kdive-libvirtd-live.service` remedy. On a
+  local host the daemon started by `ensure_session_libvirtd` has no unit; a daemon from before
+  the change makes the helper refuse each guest with its restart message, and the install doc
+  names the stop-and-`demo-up.sh` remedy. libvirt reads hook scripts only at daemon start, so
+  the same restart activates the hook.
 
 ## Success
 

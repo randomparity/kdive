@@ -5,7 +5,7 @@ Goal: on a Debian-family AppArmor host, each guest of the KDIVE session libvirtd
 `docs/workflow/specs/2026-12-18-apparmor-session-guest-confinement-design.md`, ADR-0879).
 
 Architecture: three root-owned deploy assets (a POSIX sh confinement shim, a stdlib Python
-profile helper, a stdlib Python libvirt qemu hook), installed by `live_vm_host` with a sudoers
+profile helper, a stdlib Python libvirt qemu hook), installed by the shared `local_worker_host` role (run by both host plays) with a sudoers
 rule, a one-line daemon-profile rule and a `PATH` entry on all three session-daemon start
 paths. No `src/` change.
 
@@ -18,7 +18,7 @@ Global Constraints:
 
 - No change to `scripts/host_install_proof.py`, worker groups, worker libvirt URI, the
   provider-authority role, or SELinux tasks.
-- The gate is the fact `live_vm_host_guest_apparmor`
+- The gate is the fact `local_worker_host_guest_apparmor`
   (`ansible_facts.os_family == 'Debian'` and `ansible_facts.apparmor.status == 'enabled'`).
   Install tasks run when it is true; removal tasks run when it is false.
 - The helper and hook use only the Python standard library and run on the host's
@@ -32,15 +32,16 @@ Global Constraints:
 
 | File | Change | Owner after change |
 |---|---|---|
-| `deploy/apparmor/kdive_guest_apparmor.py` | new | profile helper (Task 1) |
-| `deploy/apparmor/kdive-qemu-confine` | new | confinement shim (Task 2) |
-| `deploy/apparmor/kdive_guest_apparmor_hook.py` | new | libvirt hook (Task 2) |
+| `deploy/ansible/roles/local_worker_host/files/kdive_guest_apparmor.py` | new | profile helper (Task 1) |
+| `deploy/ansible/roles/local_worker_host/files/kdive-qemu-confine` | new | confinement shim (Task 2) |
+| `deploy/ansible/roles/local_worker_host/files/kdive_guest_apparmor_hook.py` | new | libvirt hook (Task 2) |
 | `tests/deploy/test_kdive_guest_apparmor.py` | new | helper tests |
 | `tests/deploy/test_qemu_confine_shim.py` | new | shim and hook tests |
-| `deploy/ansible/roles/live_vm_host/tasks/guest_apparmor.yml` | new | install and removal (Task 3) |
-| `deploy/ansible/roles/live_vm_host/tasks/main.yml` | fact, import, unit `PATH`, comment | Task 3 |
+| `deploy/ansible/roles/local_worker_host/tasks/guest_apparmor.yml` | new | gate, install and removal (Task 3) |
+| `deploy/ansible/roles/local_worker_host/tasks/main.yml` | import | Task 3 |
+| `deploy/ansible/roles/local_worker_host/defaults/main.yml` | one path default | Task 3 |
+| `deploy/ansible/roles/live_vm_host/tasks/main.yml` | `import_role`, unit `PATH`, comment | Task 3 |
 | `deploy/ansible/roles/live_vm_host/tasks/verify.yml` | running-daemon `PATH` check, comment | Task 3 |
-| `deploy/ansible/roles/live_vm_host/defaults/main.yml` | one path default | Task 3 |
 | `tests/deploy/test_live_worker_provisioning.py` | role and installer tests | Tasks 3–4 |
 | `scripts/live-stack/lib.sh` | `ensure_session_libvirtd` `PATH` | Task 4 |
 | `deploy/systemd/install-live-worker-lifecycle.sh` | `_start_libvirt_daemon` `PATH` | Task 4 |
@@ -62,7 +63,7 @@ Interfaces (later tasks rely on): installed as `/usr/lib/kdive/kdive-guest-appar
 Step 1. Write `tests/deploy/test_kdive_guest_apparmor.py`:
 
 ```python
-"""Tests for the root profile helper deploy/apparmor/kdive_guest_apparmor.py (ADR-0879)."""
+"""Tests for the root profile helper kdive_guest_apparmor.py (ADR-0879)."""
 
 from __future__ import annotations
 
@@ -75,7 +76,15 @@ from types import ModuleType
 
 import pytest
 
-HELPER = Path(__file__).resolve().parents[2] / "deploy" / "apparmor" / "kdive_guest_apparmor.py"
+FILES = (
+    Path(__file__).resolve().parents[2]
+    / "deploy"
+    / "ansible"
+    / "roles"
+    / "local_worker_host"
+    / "files"
+)
+HELPER = FILES / "kdive_guest_apparmor.py"
 UUID = "0b6c1d2e-3f40-4a5b-8c6d-7e8f9a0b1c2d"
 SYSTEM = "11111111-2222-4333-8444-555555555555"
 SHIM = "/usr/lib/kdive/qemu-confine"
@@ -283,7 +292,7 @@ def test_usage_errors_exit_2(argv: list[str]) -> None:
 Step 2. Run `uv run python -m pytest tests/deploy/test_kdive_guest_apparmor.py -q`. Expect:
 collection error, `FileNotFoundError` for `kdive_guest_apparmor.py`.
 
-Step 3. Write `deploy/apparmor/kdive_guest_apparmor.py`:
+Step 3. Write `deploy/ansible/roles/local_worker_host/files/kdive_guest_apparmor.py`:
 
 ```python
 #!/usr/bin/python3
@@ -432,8 +441,9 @@ def _require_prepare_inputs(domain: Domain) -> tuple[str, str]:
     ):
         raise Refused(
             f"domain {domain.name} uses emulator {domain.emulator!r}, not one in {SHIM_DIR}; "
-            "drain Systems, run systemctl restart kdive-libvirtd-live.service so its PATH "
-            "starts with that directory, and define the domain again"
+            "drain Systems, restart the session daemon so its PATH starts with that directory "
+            "(systemctl restart kdive-libvirtd-live.service on a runner; on a local host, stop "
+            "it and run examples/local-libvirt/demo-up.sh), and define the domain again"
         )
     return domain.domain_id, domain.name
 
@@ -547,7 +557,14 @@ from pathlib import Path
 
 import pytest
 
-ASSETS = Path(__file__).resolve().parents[2] / "deploy" / "apparmor"
+ASSETS = (
+    Path(__file__).resolve().parents[2]
+    / "deploy"
+    / "ansible"
+    / "roles"
+    / "local_worker_host"
+    / "files"
+)
 UUID = "0b6c1d2e-3f40-4a5b-8c6d-7e8f9a0b1c2d"
 
 
@@ -679,9 +696,9 @@ def test_hook_ignores_other_daemon_users(tmp_path: Path) -> None:
 ```
 
 Step 2. Run `uv run python -m pytest tests/deploy/test_qemu_confine_shim.py -q`. Expect
-failures with `FileNotFoundError` for `deploy/apparmor/kdive-qemu-confine`.
+failures with `FileNotFoundError` for `deploy/ansible/roles/local_worker_host/files/kdive-qemu-confine`.
 
-Step 3. Write `deploy/apparmor/kdive-qemu-confine` (mode 0755 in git):
+Step 3. Write `deploy/ansible/roles/local_worker_host/files/kdive-qemu-confine` (mode 0755 in git):
 
 ```sh
 #!/bin/sh
@@ -741,7 +758,7 @@ fi
 exec "$real_dir/$name" "$@"
 ```
 
-Step 4. Write `deploy/apparmor/kdive_guest_apparmor_hook.py` (mode 0755 in git):
+Step 4. Write `deploy/ansible/roles/local_worker_host/files/kdive_guest_apparmor_hook.py` (mode 0755 in git):
 
 ```python
 #!/usr/bin/python3
@@ -777,17 +794,23 @@ if __name__ == "__main__":
 
 Step 5. `chmod 0755` the shim and the hook, then run
 `uv run python -m pytest tests/deploy/test_qemu_confine_shim.py -q`. Expect all pass. Run
-`shellcheck deploy/apparmor/kdive-qemu-confine` and
-`shfmt -i 2 -d deploy/apparmor/kdive-qemu-confine`. Expect no output. Run `just lint` and
+`shellcheck deploy/ansible/roles/local_worker_host/files/kdive-qemu-confine` and
+`shfmt -i 2 -d deploy/ansible/roles/local_worker_host/files/kdive-qemu-confine`. Expect no output. Run `just lint` and
 `just type`. Expect both clean.
 
 Step 6. Commit `feat(deploy): add the QEMU confinement shim and libvirt hook`.
 
-## Task 3: role installation, removal and running-daemon check
+## Task 3: shared role installation, removal and running-daemon check
+
+`local_worker_host` owns the parts, because both host plays run it: `local-libvirt-host.yml`
+(`just prepare-local-libvirt-host`, the host-install cell's path) through the role's `main.yml`,
+and `runner.yml` through `live_vm_host`'s `import_role` of the same task file. This follows
+`selinux_image_labels.yml` (ADR-0640). The systemd unit and its running-daemon check stay in
+`live_vm_host`, the only role with that unit.
 
 Verification:
-- The gate, the import order, the link discovery of files and symlinks, the sudoers
-  validation, the daemon-profile rule and the removal branch. Mode: focused-test.
+- The gate, both imports, the link discovery of files and symlinks, the sudoers validation,
+  the daemon-profile rules and the removal branch. Mode: focused-test.
   `tests/deploy/test_live_worker_provisioning.py::test_guest_apparmor_*`. Red: the task file is
   absent. Green: `uv run python -m pytest tests/deploy/test_live_worker_provisioning.py -q -k guest_apparmor`.
 - The unit sets the shim `PATH` only when the gate is true. Mode: focused-test,
@@ -798,48 +821,78 @@ Verification:
   with plain Jinja against current and stale environments. Red: task absent. Green:
   `... -q -k running_daemon_path`.
 
-Interfaces: consumes the asset paths of Tasks 1–2; sets fact `live_vm_host_guest_apparmor`
-(bool); default `live_vm_host_guest_apparmor_shim_dir: /usr/lib/kdive/qemu-confine`.
+Interfaces: consumes the role files of Tasks 1–2
+(`deploy/ansible/roles/local_worker_host/files/{kdive-qemu-confine,kdive_guest_apparmor.py,kdive_guest_apparmor_hook.py}`);
+sets fact `local_worker_host_guest_apparmor` (bool); default
+`local_worker_host_guest_apparmor_shim_dir: /usr/lib/kdive/qemu-confine`; reads
+`local_worker_host_operator_user`, which `local-libvirt-host.yml` already sets and which
+`live_vm_host` maps from `live_vm_host_operator_user`.
 
 Step 1. Add to `tests/deploy/test_live_worker_provisioning.py` (it already imports `re`,
 `yaml`, `pytest`, `cast`, `Any`, `Environment`, `StrictUndefined`, and defines `ROLE`,
-`MAIN_TASKS`, `VERIFY_TASKS`, `_text` and `_task(tasks, name)`):
+`LOCAL_WORKER`, `MAIN_TASKS`, `VERIFY_TASKS`, `_text` and `_task(tasks, name)`):
 
 ```python
-GUEST_APPARMOR_TASKS = ROLE / "tasks" / "guest_apparmor.yml"
+GUEST_APPARMOR_TASKS = LOCAL_WORKER / "tasks" / "guest_apparmor.yml"
+
+
+def _guest_apparmor_tasks() -> list[dict[str, Any]]:
+    return yaml.safe_load(GUEST_APPARMOR_TASKS.read_text(encoding="utf-8"))
 
 
 def _guest_apparmor_task(name: str) -> dict[str, Any]:
-    for block in yaml.safe_load(GUEST_APPARMOR_TASKS.read_text(encoding="utf-8")):
-        for task in block["block"]:
+    for block in _guest_apparmor_tasks():
+        for task in block.get("block", []):
             if task["name"] == name:
                 return {**task, "when": block["when"]}
     raise AssertionError(f"no task named {name!r}")
 
 
-def test_guest_apparmor_gate_and_import_precede_the_session_unit() -> None:
-    main = yaml.safe_load(MAIN_TASKS.read_text(encoding="utf-8"))
-    fact = _task(main, "Decide whether session guests get per-domain AppArmor profiles")
+def test_guest_apparmor_gate_is_debian_with_apparmor_enabled() -> None:
+    fact = _task(
+        _guest_apparmor_tasks(), "Decide whether session guests get per-domain AppArmor profiles"
+    )
     expression = cast(dict[str, str], fact["ansible.builtin.set_fact"])[
-        "live_vm_host_guest_apparmor"
+        "local_worker_host_guest_apparmor"
     ]
-    assert "ansible_facts.os_family == 'Debian'" in expression
-    assert "ansible_facts.apparmor.status" in expression
-    imported = _task(main, "Import the session guest AppArmor tasks")
-    assert imported["ansible.builtin.import_tasks"] == "guest_apparmor.yml"
-    names = [t["name"] for t in main]
-    assert names.index("Import the session guest AppArmor tasks") < names.index(
+    env = Environment(undefined=StrictUndefined)
+    for family, status, expected in [
+        ("Debian", "enabled", "True"),
+        ("Debian", "disabled", "False"),
+        ("RedHat", "enabled", "False"),
+    ]:
+        facts = {"os_family": family, "apparmor": {"status": status}}
+        assert env.from_string(expression).render(ansible_facts=facts).strip() == expected
+    no_fact = env.from_string(expression).render(ansible_facts={"os_family": "Debian"})
+    assert no_fact.strip() == "False"
+
+
+def test_guest_apparmor_runs_on_both_host_plays() -> None:
+    local = yaml.safe_load((LOCAL_WORKER / "tasks" / "main.yml").read_text(encoding="utf-8"))
+    local_import = _task(local, "Confine session guests with per-domain AppArmor profiles")
+    assert local_import["ansible.builtin.import_tasks"] == "guest_apparmor.yml"
+    runner = yaml.safe_load(MAIN_TASKS.read_text(encoding="utf-8"))
+    runner_import = _task(runner, "Import reusable session guest AppArmor confinement")
+    assert runner_import["ansible.builtin.import_role"] == {
+        "name": "local_worker_host",
+        "tasks_from": "guest_apparmor.yml",
+    }
+    assert runner_import["vars"] == {
+        "local_worker_host_operator_user": "{{ live_vm_host_operator_user }}"
+    }
+    names = [t["name"] for t in runner]
+    assert names.index("Import reusable session guest AppArmor confinement") < names.index(
         "Install the boot-persistent session libvirtd system unit"
     )
 
 
 def test_guest_apparmor_links_every_emulator_name() -> None:
     find = _guest_apparmor_task("Find the host's QEMU system emulator names")
-    assert find["when"] == "live_vm_host_guest_apparmor"
+    assert find["when"] == "local_worker_host_guest_apparmor"
     assert cast(dict[str, str], find["ansible.builtin.find"])["file_type"] == "any"
 
 
-def test_guest_apparmor_sudoers_and_daemon_rule() -> None:
+def test_guest_apparmor_sudoers_and_daemon_rules() -> None:
     sudoers = _guest_apparmor_task(
         "Allow the operator to run exactly the profile helper operations"
     )
@@ -857,21 +910,23 @@ def test_guest_apparmor_sudoers_and_daemon_rule() -> None:
     block = cast(dict[str, str], rule["ansible.builtin.blockinfile"])
     assert block["path"] == "/etc/apparmor.d/local/usr.sbin.libvirtd"
     assert block["block"].splitlines() == [
-        "{{ live_vm_host_sudo_binary.stdout }} PUx,",
+        "{{ local_worker_host_sudo_binary.stdout }} PUx,",
         "/usr/bin/kdive-qemu-confine PUx,",
     ]
 
 
 def test_guest_apparmor_removal_branch_covers_every_installed_path() -> None:
     removal = _guest_apparmor_task("Remove the session guest AppArmor files")
-    assert removal["when"] == "not live_vm_host_guest_apparmor"
+    assert removal["when"] == "not local_worker_host_guest_apparmor"
     assert set(removal["loop"]) == {
         "/etc/libvirt/hooks/qemu.d/50-kdive-guest-apparmor",
         "/etc/sudoers.d/kdive-guest-apparmor",
-        "{{ live_vm_host_guest_apparmor_shim_dir }}",
+        "{{ local_worker_host_guest_apparmor_shim_dir }}",
         "/usr/bin/kdive-qemu-confine",
         "/usr/lib/kdive/kdive-guest-apparmor",
     }
+    rule = _guest_apparmor_task("Remove the hook's sudo and shim rules from the libvirtd profile")
+    assert rule["ansible.builtin.blockinfile"]["state"] == "absent"
 
 
 def _session_unit_content(gated: bool) -> str:
@@ -882,8 +937,8 @@ def _session_unit_content(gated: bool) -> str:
     return env.from_string(content).render(
         live_vm_host_operator_user="op",
         live_vm_host_worker_libvirt_group="kdive-live-libvirt",
-        live_vm_host_guest_apparmor=gated,
-        live_vm_host_guest_apparmor_shim_dir="/usr/lib/kdive/qemu-confine",
+        local_worker_host_guest_apparmor=gated,
+        local_worker_host_guest_apparmor_shim_dir="/usr/lib/kdive/qemu-confine",
     )
 
 
@@ -907,13 +962,13 @@ def test_session_libvirtd_unit_puts_the_shim_first_when_gated() -> None:
 def test_verify_requires_the_shim_on_the_running_daemon_path(environ: str, passes: bool) -> None:
     tasks = yaml.safe_load(_text(VERIFY_TASKS))
     check = _task(tasks, "Require the confinement shim first on the session libvirtd PATH")
-    assert check["when"] == "live_vm_host_guest_apparmor"
+    assert check["when"] == "local_worker_host_guest_apparmor"
     that = cast(dict[str, list[str]], check["ansible.builtin.assert"])["that"]
     env = Environment(undefined=StrictUndefined)
     env.filters["b64decode"] = lambda value: value
     rendered = env.from_string("{{ " + that[0] + " }}").render(
         live_vm_host_system_libvirt_environ={"content": environ},
-        live_vm_host_guest_apparmor_shim_dir="/usr/lib/kdive/qemu-confine",
+        local_worker_host_guest_apparmor_shim_dir="/usr/lib/kdive/qemu-confine",
     )
     assert rendered == str(passes)
 ```
@@ -922,22 +977,33 @@ Step 2. Run `uv run python -m pytest tests/deploy/test_live_worker_provisioning.
 Expect failures: `FileNotFoundError` for `guest_apparmor.yml` and `StopIteration` for the
 missing tasks.
 
-Step 3. Add to `deploy/ansible/roles/live_vm_host/defaults/main.yml`:
+Step 3. Add to `deploy/ansible/roles/local_worker_host/defaults/main.yml`:
 
 ```yaml
 # Per-domain AppArmor confinement of session guests on AppArmor hosts (ADR-0879).
-live_vm_host_guest_apparmor_shim_dir: /usr/lib/kdive/qemu-confine
+local_worker_host_guest_apparmor_shim_dir: /usr/lib/kdive/qemu-confine
 ```
 
-Step 4. Create `deploy/ansible/roles/live_vm_host/tasks/guest_apparmor.yml`:
+Step 4. Create `deploy/ansible/roles/local_worker_host/tasks/guest_apparmor.yml`:
 
 ```yaml
 ---
-# Per-domain AppArmor profiles for the session daemon's guests (ADR-0879). main.yml imports
-# this before the daemon's unit is written: libvirt reads hook scripts only at daemon start.
+# Per-domain AppArmor profiles for the session daemon's guests (ADR-0879). Both host plays run
+# this before a session daemon starts: libvirt reads hook scripts only at daemon start.
+- name: Decide whether session guests get per-domain AppArmor profiles
+  ansible.builtin.set_fact:
+    local_worker_host_guest_apparmor: >-
+      {{ ansible_facts.os_family == 'Debian'
+         and (ansible_facts.apparmor | default({})).status | default('') == 'enabled' }}
+
 - name: Install session guest AppArmor confinement
-  when: live_vm_host_guest_apparmor
+  when: local_worker_host_guest_apparmor
   block:
+    - name: Look up the operator account for the hook
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ local_worker_host_operator_user }}"
+
     - name: Inspect libvirt's AppArmor profile tools
       ansible.builtin.stat:
         path: "{{ item }}"
@@ -945,11 +1011,11 @@ Step 4. Create `deploy/ansible/roles/live_vm_host/tasks/guest_apparmor.yml`:
         - /usr/lib/libvirt/virt-aa-helper
         - /etc/apparmor.d/libvirt/TEMPLATE.qemu
         - /etc/apparmor.d/usr.sbin.libvirtd
-      register: live_vm_host_guest_apparmor_tools
+      register: local_worker_host_guest_apparmor_tools
 
     - name: Require libvirt's AppArmor profile tools
       ansible.builtin.assert:
-        that: live_vm_host_guest_apparmor_tools.results | rejectattr('stat.exists') | list | length == 0
+        that: local_worker_host_guest_apparmor_tools.results | rejectattr('stat.exists') | list | length == 0
         fail_msg: >-
           /usr/lib/libvirt/virt-aa-helper, /etc/apparmor.d/libvirt/TEMPLATE.qemu or
           /etc/apparmor.d/usr.sbin.libvirtd is missing. Install the distro libvirt daemon
@@ -961,26 +1027,25 @@ Step 4. Create `deploy/ansible/roles/live_vm_host/tasks/guest_apparmor.yml`:
         paths: /usr/bin
         patterns: "qemu-system-*"
         file_type: any
-      register: live_vm_host_qemu_emulators
+      register: local_worker_host_qemu_emulators
 
     - name: Require a QEMU system emulator
       ansible.builtin.assert:
-        that: live_vm_host_qemu_emulators.files | length > 0
+        that: local_worker_host_qemu_emulators.files | length > 0
         fail_msg: No /usr/bin/qemu-system-* emulator exists; install the distro QEMU package and rerun.
         quiet: true
 
     - name: Install the QEMU confinement shim
       ansible.builtin.copy:
-        src: "{{ live_vm_venv }}/deploy/apparmor/kdive-qemu-confine"
+        src: kdive-qemu-confine
         dest: /usr/bin/kdive-qemu-confine
-        remote_src: true
         owner: root
         group: root
         mode: "0755"
 
     - name: Create the confined emulator directory
       ansible.builtin.file:
-        path: "{{ live_vm_host_guest_apparmor_shim_dir }}"
+        path: "{{ local_worker_host_guest_apparmor_shim_dir }}"
         state: directory
         owner: root
         group: root
@@ -989,40 +1054,47 @@ Step 4. Create `deploy/ansible/roles/live_vm_host/tasks/guest_apparmor.yml`:
     - name: Link each emulator name to the confinement shim
       ansible.builtin.file:
         src: /usr/bin/kdive-qemu-confine
-        dest: "{{ live_vm_host_guest_apparmor_shim_dir }}/{{ item.path | basename }}"
+        dest: "{{ local_worker_host_guest_apparmor_shim_dir }}/{{ item.path | basename }}"
         state: link
         force: true
         owner: root
         group: root
-      loop: "{{ live_vm_host_qemu_emulators.files }}"
+      loop: "{{ local_worker_host_qemu_emulators.files }}"
       loop_control:
         label: "{{ item.path | basename }}"
 
     - name: Find confined emulator links
       ansible.builtin.find:
-        paths: "{{ live_vm_host_guest_apparmor_shim_dir }}"
+        paths: "{{ local_worker_host_guest_apparmor_shim_dir }}"
         file_type: link
-      register: live_vm_host_qemu_confine_links
+      register: local_worker_host_qemu_confine_links
 
     - name: Remove links for emulator names the host no longer has
       ansible.builtin.file:
         path: "{{ item.path }}"
         state: absent
       loop: >-
-        {{ live_vm_host_qemu_confine_links.files
-           | rejectattr('path', 'in', live_vm_host_qemu_emulators.files | map(attribute='path')
-                        | map('basename')
-                        | map('regex_replace', '^', live_vm_host_guest_apparmor_shim_dir ~ '/')
+        {{ local_worker_host_qemu_confine_links.files
+           | rejectattr('path', 'in', local_worker_host_qemu_emulators.files
+                        | map(attribute='path') | map('basename')
+                        | map('regex_replace', '^', local_worker_host_guest_apparmor_shim_dir ~ '/')
                         | list)
            | list }}
       loop_control:
         label: "{{ item.path | basename }}"
 
+    - name: Create the KDIVE library directory
+      ansible.builtin.file:
+        path: /usr/lib/kdive
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
     - name: Install the AppArmor profile helper
       ansible.builtin.copy:
-        src: "{{ live_vm_venv }}/deploy/apparmor/kdive_guest_apparmor.py"
+        src: kdive_guest_apparmor.py
         dest: /usr/lib/kdive/kdive-guest-apparmor
-        remote_src: true
         owner: root
         group: root
         mode: "0755"
@@ -1040,7 +1112,7 @@ Step 4. Create `deploy/ansible/roles/live_vm_host/tasks/guest_apparmor.yml`:
         dest: /etc/sudoers.d/kdive-guest-apparmor
         content: |
           # ADR-0879: the KDIVE session libvirtd hook loads and unloads per-domain guest profiles.
-          {{ live_vm_host_operator_user }} ALL=(root) NOPASSWD: /usr/lib/kdive/kdive-guest-apparmor prepare, /usr/lib/kdive/kdive-guest-apparmor release
+          {{ local_worker_host_operator_user }} ALL=(root) NOPASSWD: /usr/lib/kdive/kdive-guest-apparmor prepare, /usr/lib/kdive/kdive-guest-apparmor release
         owner: root
         group: root
         mode: "0440"
@@ -1048,12 +1120,12 @@ Step 4. Create `deploy/ansible/roles/live_vm_host/tasks/guest_apparmor.yml`:
 
     # The hook runs inside the libvirtd profile, which execs only listed paths. Ubuntu's
     # default sudo can resolve outside /usr/bin (sudo-rs), and AppArmor matches the resolved path.
-    # The shim rule does not depend on the profile's /usr/bin/* glob: the shim runs unconfined
-    # and requests libvirt-<uuid> itself, so the daemon profile needs no change_profile rule.
+    # The shim runs unconfined and requests libvirt-<uuid> itself, so the daemon profile needs no
+    # change_profile rule; its explicit rule does not depend on the profile's /usr/bin/* glob.
     - name: Resolve the sudo binary the hook execs
       ansible.builtin.command:
         argv: [readlink, -f, /usr/bin/sudo]
-      register: live_vm_host_sudo_binary
+      register: local_worker_host_sudo_binary
       changed_when: false
 
     - name: Let the libvirtd profile exec sudo for the hook and the confinement shim
@@ -1065,14 +1137,14 @@ Step 4. Create `deploy/ansible/roles/live_vm_host/tasks/guest_apparmor.yml`:
         mode: "0644"
         marker: "# {mark} KDIVE ADR-0879 session guest AppArmor hook"
         block: |
-          {{ live_vm_host_sudo_binary.stdout }} PUx,
+          {{ local_worker_host_sudo_binary.stdout }} PUx,
           /usr/bin/kdive-qemu-confine PUx,
-      register: live_vm_host_libvirtd_local_rule
+      register: local_worker_host_libvirtd_local_rule
 
-    - name: Reload the libvirtd profile with the hook's sudo rule
+    - name: Reload the libvirtd profile with the hook's rules
       ansible.builtin.command:
         argv: [apparmor_parser, -r, /etc/apparmor.d/usr.sbin.libvirtd]
-      when: live_vm_host_libvirtd_local_rule.changed
+      when: local_worker_host_libvirtd_local_rule.changed
       changed_when: true
 
     - name: Create the libvirt qemu hook directory
@@ -1083,23 +1155,18 @@ Step 4. Create `deploy/ansible/roles/live_vm_host/tasks/guest_apparmor.yml`:
         group: root
         mode: "0755"
 
-    - name: Read the KDIVE libvirt qemu hook source
-      ansible.builtin.slurp:
-        src: "{{ live_vm_venv }}/deploy/apparmor/kdive_guest_apparmor_hook.py"
-      register: live_vm_host_guest_apparmor_hook_source
-
     - name: Install the KDIVE libvirt qemu hook
       ansible.builtin.copy:
         dest: /etc/libvirt/hooks/qemu.d/50-kdive-guest-apparmor
         content: >-
-          {{ live_vm_host_guest_apparmor_hook_source.content | b64decode
-             | replace('@OPERATOR_UID@', ansible_facts.getent_passwd[live_vm_host_operator_user][1]) }}
+          {{ lookup('ansible.builtin.file', 'kdive_guest_apparmor_hook.py')
+             | replace('@OPERATOR_UID@', ansible_facts.getent_passwd[local_worker_host_operator_user][1]) }}
         owner: root
         group: root
         mode: "0755"
 
 - name: Remove session guest AppArmor confinement
-  when: not live_vm_host_guest_apparmor
+  when: not local_worker_host_guest_apparmor
   block:
     - name: Remove the session guest AppArmor files
       ansible.builtin.file:
@@ -1108,49 +1175,51 @@ Step 4. Create `deploy/ansible/roles/live_vm_host/tasks/guest_apparmor.yml`:
       loop:
         - /etc/libvirt/hooks/qemu.d/50-kdive-guest-apparmor
         - /etc/sudoers.d/kdive-guest-apparmor
-        - "{{ live_vm_host_guest_apparmor_shim_dir }}"
+        - "{{ local_worker_host_guest_apparmor_shim_dir }}"
         - /usr/bin/kdive-qemu-confine
         - /usr/lib/kdive/kdive-guest-apparmor
 
     - name: Inspect the libvirtd local AppArmor rules
       ansible.builtin.stat:
         path: /etc/apparmor.d/local/usr.sbin.libvirtd
-      register: live_vm_host_libvirtd_local_rules
+      register: local_worker_host_libvirtd_local_rules
 
-    - name: Remove the hook's sudo rule from the libvirtd profile
+    - name: Remove the hook's sudo and shim rules from the libvirtd profile
       ansible.builtin.blockinfile:
         path: /etc/apparmor.d/local/usr.sbin.libvirtd
         marker: "# {mark} KDIVE ADR-0879 session guest AppArmor hook"
         state: absent
-      when: live_vm_host_libvirtd_local_rules.stat.exists
+      when: local_worker_host_libvirtd_local_rules.stat.exists
 ```
 
-The gate's `getent_passwd` fact for the operator is already gathered earlier in `main.yml`
-(`ansible_facts.getent_passwd[live_vm_host_operator_user][4]` is used before the session
-unit). Confirm with `rg -n 'getent_passwd\[live_vm_host_operator_user\]' deploy/ansible/roles/live_vm_host/tasks/main.yml`
-that a use precedes the import point; if none does, add
-`ansible.builtin.getent: {database: passwd, key: "{{ live_vm_host_operator_user }}"}` as the
-first task of the install block.
+`lookup('ansible.builtin.file')` drops the file's final newline; the installed hook is still
+valid Python.
 
-Step 5. In `deploy/ansible/roles/live_vm_host/tasks/main.yml`, immediately before
+Step 5. In `deploy/ansible/roles/local_worker_host/tasks/main.yml`, after the import of
+`selinux_image_labels.yml`, add:
+
+```yaml
+- name: Confine session guests with per-domain AppArmor profiles
+  ansible.builtin.import_tasks: guest_apparmor.yml
+```
+
+Step 6. In `deploy/ansible/roles/live_vm_host/tasks/main.yml`, immediately before
 `- name: Install the session libvirt runtime tmpfiles policy`, insert:
 
 ```yaml
-- name: Decide whether session guests get per-domain AppArmor profiles
-  ansible.builtin.set_fact:
-    live_vm_host_guest_apparmor: >-
-      {{ ansible_facts.os_family == 'Debian'
-         and ansible_facts.apparmor.status | default('') == 'enabled' }}
-
-- name: Import the session guest AppArmor tasks
-  ansible.builtin.import_tasks: guest_apparmor.yml
+- name: Import reusable session guest AppArmor confinement
+  ansible.builtin.import_role:
+    name: local_worker_host
+    tasks_from: guest_apparmor.yml
+  vars:
+    local_worker_host_operator_user: "{{ live_vm_host_operator_user }}"
 ```
 
 In the unit content, after `Environment=XDG_RUNTIME_DIR=/run/kdive/live-libvirt`, insert:
 
 ```text
-      {% if live_vm_host_guest_apparmor %}
-      Environment=PATH={{ live_vm_host_guest_apparmor_shim_dir }}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      {% if local_worker_host_guest_apparmor %}
+      Environment=PATH={{ local_worker_host_guest_apparmor_shim_dir }}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
       {% endif %}
 ```
 
@@ -1159,11 +1228,11 @@ confinement (ADR-0741)` with:
 
 ```yaml
 # On AppArmor hosts each session guest runs under its own libvirt-<uuid> profile
-# (guest_apparmor.yml, ADR-0879). On SELinux hosts, local_worker_host applies svirt_image_t
-# to the image directories for session mode (ADR-0640), not this runner role.
+# (local_worker_host guest_apparmor.yml, ADR-0879). On SELinux hosts, local_worker_host applies
+# svirt_image_t to the image directories for session mode (ADR-0640), not this runner role.
 ```
 
-Step 6. In `deploy/ansible/roles/live_vm_host/tasks/verify.yml`, after the task `Require an
+Step 7. In `deploy/ansible/roles/live_vm_host/tasks/verify.yml`, after the task `Require an
 unlimited selected session libvirtd memlock limit`, insert:
 
 ```yaml
@@ -1171,7 +1240,7 @@ unlimited selected session libvirtd memlock limit`, insert:
   ansible.builtin.slurp:
     src: "/proc/{{ live_vm_host_system_libvirt_main_pid.stdout }}/environ"
   register: live_vm_host_system_libvirt_environ
-  when: live_vm_host_guest_apparmor
+  when: local_worker_host_guest_apparmor
 
 # A daemon started before the unit carried this PATH also predates the hook. Restarting ends
 # every guest it runs, so the converge never does it.
@@ -1179,16 +1248,16 @@ unlimited selected session libvirtd memlock limit`, insert:
   ansible.builtin.assert:
     that:
       - >-
-        ('\0PATH=' ~ live_vm_host_guest_apparmor_shim_dir ~ ':')
+        ('\0PATH=' ~ local_worker_host_guest_apparmor_shim_dir ~ ':')
         in ('\0' ~ (live_vm_host_system_libvirt_environ.content | b64decode))
     fail_msg: >-
-      kdive-libvirtd-live.service must start with {{ live_vm_host_guest_apparmor_shim_dir }}
+      kdive-libvirtd-live.service must start with {{ local_worker_host_guest_apparmor_shim_dir }}
       first on its PATH, or its guests cannot start under their per-domain AppArmor profiles
       (ADR-0879). Drain Systems on the selected endpoint, then run
       systemctl restart kdive-libvirtd-live.service, which stops every guest the daemon runs,
       and rerun provisioning.
     quiet: true
-  when: live_vm_host_guest_apparmor
+  when: local_worker_host_guest_apparmor
 ```
 
 Replace the verify.yml comment that ends `session guests lack per-domain AppArmor confinement
@@ -1197,11 +1266,11 @@ Replace the verify.yml comment that ends `session guests lack per-domain AppArmo
 static disk label to assert; guest confinement comes from per-domain AppArmor profiles
 (ADR-0879). Group/runtime checks below do not prove it.`
 
-Step 7. Run `uv run python -m pytest tests/deploy/test_live_worker_provisioning.py -q`. Expect
-all pass, including the existing tests that read main.yml and verify.yml. Run
-`just lint-ansible`. Expect clean.
+Step 8. Run `uv run python -m pytest tests/deploy/test_live_worker_provisioning.py -q` and the
+local-worker role tests (`uv run python -m pytest tests/deploy -q -k "local_worker or local_libvirt_host"`).
+Expect all pass. Run `just lint-ansible`. Expect clean.
 
-Step 8. Commit `feat(deploy): install per-domain AppArmor confinement for session guests`.
+Step 9. Commit `feat(deploy): install per-domain AppArmor confinement for session guests`.
 
 ## Task 4: direct-start paths
 
@@ -1298,18 +1367,33 @@ Step 1. In `docs/operating/install.md`, replace the paragraph that starts `On th
 Ubuntu AppArmor session deployment` with:
 
 ```markdown
-On Debian-family hosts with AppArmor enabled, `just prepare-local-libvirt-host` confines each
-guest of the KDIVE session daemon with its own `libvirt-<uuid>` profile in enforce mode
-([ADR-0879](../adr/0879-apparmor-session-guests-get-per-domain-profiles.md)). It installs a
-QEMU shim, a root profile helper that the operator may run through one sudoers rule, a libvirt
-hook, and one rule that lets the `libvirtd` profile run `sudo`. Workers receive no new access.
-A daemon that was running before this change must be restarted once after its Systems are
-drained (`systemctl restart kdive-libvirtd-live.service`); provisioning refuses to continue
-until then. A guest operation that makes QEMU open a new file outside its profile, such as disk
-hotplug, fails with an AppArmor denial (`journalctl -k | grep 'apparmor="DENIED"'`). Rerunning
-the play on a host without AppArmor removes these files. Guests of the provider-authority
-session daemon (`kdive-libvirtd-external-boot-authority.service`) are not covered and keep the
-ADR-0741 posture.
+On Debian-family hosts with AppArmor enabled, each guest of the KDIVE session daemon runs under
+its own `libvirt-<uuid>` profile in enforce mode
+([ADR-0879](../adr/0879-apparmor-session-guests-get-per-domain-profiles.md)).
+`just prepare-local-libvirt-host` (and the runner play) installs these root-owned files on such
+a host:
+
+- the profile helper `/usr/lib/kdive/kdive-guest-apparmor`;
+- the sudoers rule `/etc/sudoers.d/kdive-guest-apparmor`, which lets the operator account run
+  only `kdive-guest-apparmor prepare` and `kdive-guest-apparmor release` as root;
+- the QEMU shim `/usr/bin/kdive-qemu-confine` and its links in `/usr/lib/kdive/qemu-confine/`;
+- the libvirt hook `/etc/libvirt/hooks/qemu.d/50-kdive-guest-apparmor`;
+- a marked block in `/etc/apparmor.d/local/usr.sbin.libvirtd` that lets the `libvirtd` profile
+  run `sudo` and the shim.
+
+Workers receive no new access. When the same play runs on a host that is not Debian-family or
+has AppArmor disabled, it removes the helper, the sudoers rule, the shim, its links, the hook and
+the marked block. It keeps the profiles in `/etc/apparmor.d/libvirt/`, as libvirt does.
+
+A session daemon that was already running before this change has the wrong `PATH` and its
+guests fail to start with a message from `kdive-guest-apparmor`. Drain its Systems and start it
+again: on a runner, `systemctl restart kdive-libvirtd-live.service` (provisioning refuses to
+continue until then); on a local host, stop it as the operator with
+`kill "$(cat /run/kdive/live-libvirt/libvirt/libvirtd.pid)"` and run
+`examples/local-libvirt/demo-up.sh` again, which starts it with the new `PATH`. A guest operation that makes QEMU open a new file outside its profile, such as disk
+hotplug, fails with an AppArmor denial (`journalctl -k | grep 'apparmor="DENIED"'`). Guests of
+the provider-authority session daemon (`kdive-libvirtd-external-boot-authority.service`) are
+not covered and keep the ADR-0741 posture.
 ```
 
 Step 2. In `docs/operating/providers/local-libvirt.md`, replace the Ubuntu bullet with

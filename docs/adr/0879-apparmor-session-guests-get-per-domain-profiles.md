@@ -41,8 +41,10 @@ libvirt 12.0.0 facts that the design uses:
 ## Decision
 
 Keep the operator-owned session daemon, its socket, the worker groups and the worker libvirt
-authority. On AppArmor hosts, `live_vm_host` installs these root-owned parts, and removes them
-when the host is no longer an AppArmor host:
+authority. On AppArmor hosts, the `local_worker_host` role installs these root-owned parts, and
+removes them when the host is no longer an AppArmor host. Both host plays run that task file:
+`local-libvirt-host.yml` (`just prepare-local-libvirt-host`) through the role, and the runner
+play through `live_vm_host`, as with the SELinux image labels of ADR-0640:
 
 1. **Confinement shim.** `/usr/bin/kdive-qemu-confine`. Each `/usr/bin/qemu-system-*` name
    gets a symlink to the shim in `/usr/lib/kdive/qemu-confine/`. The three KDIVE start paths
