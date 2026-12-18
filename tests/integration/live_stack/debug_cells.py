@@ -1035,7 +1035,7 @@ def _number(value: object, name: str) -> int:
 
 def _variables(frame: Mapping[str, object], key: str) -> list[dict[str, Any]]:
     listed = frame.get(key)
-    assert isinstance(listed, list), f"the frame has no {key}"
+    assert isinstance(listed, list), f"the frame has no {key}: it has {sorted(frame)}"
     return [cast(dict[str, Any], v) for v in listed]
 
 
@@ -1056,7 +1056,9 @@ async def read_frame_body(s: Session) -> dict[str, object]:
     await s.end(session_id)
     frame = env.data.get("frame")
     assert isinstance(frame, dict), "no frame returned"
-    assert (frame.get("func"), hex_value(frame.get("addr"))) == (BREAK_AT, pc), "frame differs"
+    assert (frame.get("func"), hex_value(frame.get("addr"))) == (BREAK_AT, pc), (
+        f"frame differs: {frame.get('func')!r} at {frame.get('addr')!r}, stop at {pc:#x}"
+    )
     rows = {str(v.get("name")): v.get("value") for v in _variables(frame, "args")}
     declared = tuple(name for name in rows if not name.endswith("@entry"))
     assert declared == _VFS_READ_ARGS, f"vfs_read's arguments are {declared}"
@@ -1065,10 +1067,13 @@ async def read_frame_body(s: Session) -> dict[str, object]:
         assert parameter in _VFS_READ_ARGS, f"{name} is not a vfs_read parameter"
         index = _VFS_READ_ARGS.index(parameter)
         assert _number(value, name) == registers[index], (
-            f"{name} is not {arch.arg_registers[index]}"
+            f"{name} is not {arch.arg_registers[index]}: {value!r}, not {registers[index]:#x}"
         )
-    assert 0 < registers[1] < arch.kernel_base, "buf is not a user pointer"
-    assert "ret" in [v.get("name") for v in _variables(frame, "locals")], "no ret local"
+    assert 0 < registers[1] < arch.kernel_base, f"buf is not a user pointer: {registers[1]:#x}"
+    local_names = [v.get("name") for v in _variables(frame, "locals")]
+    assert "ret" in local_names, (
+        f"no ret local: the locals are {local_names}, the args {list(rows)}"
+    )
     entry_values = len(rows) - len(declared)
     return {
         "frame0": BREAK_AT,

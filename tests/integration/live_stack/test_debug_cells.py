@@ -698,7 +698,7 @@ def test_read_frame_needs_entry_values_at_the_registers(monkeypatch: pytest.Monk
             ),
             "buf is not a user pointer",
         ),
-        (_read_frame(local="tmp"), "no ret local"),
+        (_read_frame(local="tmp"), r"no ret local: the locals are \['tmp'\]"),
         (_read_frame(rip=_RIP), "entry"),
     ],
     ids=["order", "optimized-out", "count", "kernel-buf", "no-ret", "past-entry"],
