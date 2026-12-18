@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed (2026-12-18)
+Proposed
 
 - Issue: #3906
 - Refines [ADR-0741](0741-apparmor-session-confinement-posture.md): its documented-unconfined
@@ -26,41 +26,47 @@ XML on stdin. The second is a profile transition of the QEMU process at exec. Up
 libvirt 12.0.0 facts that the design uses:
 
 - The daemon runs the scripts in `/etc/libvirt/hooks/qemu.d/` for privileged and session
-  daemons. `virhook.c` has no privilege check. The `prepare begin` hook gets the live domain
-  XML on stdin before the master key is written and before QEMU starts (`qemu_process.c`). A
+  daemons. `virhook.c` has no privilege check, and it scans for scripts once, at daemon start.
+- The `prepare begin` hook gets the domain XML on stdin after the domain id is allocated and
+  before `qemuProcessPrepareDomain`, the master key and QEMU start (`qemu_process.c`). A
   non-zero exit stops the start.
-- The daemon finds a domain's default emulator by searching `PATH`
-  (`virQEMUCapsFindBinary`, `qemu_capabilities.c`).
-- The daemon profile allows `/usr/bin/* PUx` and `/etc/libvirt/hooks/** rmix`. It has no exec
-  rule for `/usr/local`.
-- `virt-aa-helper -c` refuses when the profile file exists ("profile exists").
+- The daemon finds a domain's default emulator by searching `PATH` for
+  `qemu-system-<guest arch>` first (`virQEMUCapsGetDefaultEmulator`, `qemu_capabilities.c`).
+- The daemon profile allows `/usr/bin/* PUx`, `/etc/libvirt/hooks/** rmix` and
+  `include if exists <local/usr.sbin.libvirtd>`. It has no exec rule for `/usr/local` or
+  `/usr/lib/cargo`.
+- `virt-aa-helper -c` refuses when the profile file exists ("profile exists"). `-D` unloads the
+  profile and deletes only its `.files` include. `-r` reloads an existing profile file.
 
 ## Decision
 
 Keep the operator-owned session daemon, its socket, the worker groups and the worker libvirt
-authority. On AppArmor hosts, `live_vm_host` installs four root-owned parts:
+authority. On AppArmor hosts, `live_vm_host` installs these root-owned parts, and removes them
+when the host is no longer an AppArmor host:
 
-1. **Confinement shim.** `/usr/bin/kdive-qemu-confine`, with a symlink to it named
-   `qemu-system-<arch>` in `/usr/lib/kdive/qemu-confine/` for each `/usr/bin/qemu-system-*`.
-   The three KDIVE start paths put that directory first on the daemon's `PATH`. These are the
-   system unit, the `ensure_session_libvirtd` direct-start fallback and the standalone
-   installer's daemon start. Then libvirt's default emulator is the shim. The shim requests the
-   `libvirt-<uuid>` profile for the next exec, which is the same `change_onexec` that libvirt's own driver does. Then the shim execs the
-   real `/usr/bin/qemu-system-<arch>`. If the arguments have one `-uuid`, a failed request
-   stops the start. If they have no `-uuid` (capability probes), the shim execs the real
-   binary with no change. Two or more `-uuid` values stop the start.
+1. **Confinement shim.** `/usr/bin/kdive-qemu-confine`. Each `/usr/bin/qemu-system-*` name
+   gets a symlink to the shim in `/usr/lib/kdive/qemu-confine/`. The three KDIVE start paths
+   put that directory first on the daemon's `PATH`. These are the system unit, the
+   `ensure_session_libvirtd` direct-start fallback and the standalone installer's daemon start.
+   Then libvirt's default emulator is the shim. The shim requests the `libvirt-<uuid>` profile
+   for the next exec, which is the same `change_onexec` that libvirt's own driver does. Then the
+   shim execs `/usr/bin/<its invoked name>`. If the arguments have one `-uuid`, a failed request
+   stops the start. If they have no `-uuid` (capability probes), the shim execs the real binary
+   with no change. Two or more `-uuid` values stop the start.
 2. **Profile helper.** `/usr/lib/kdive/kdive-guest-apparmor prepare|release`, a Python program
    that uses only the standard library and reads the domain XML on stdin. It validates the
    XML. It refuses a profile that KDIVE did not create, and it refuses while any process runs
-   under that profile. It loads the profile through the distro's `virt-aa-helper`, and it adds
-   the session-daemon paths that are scoped to that domain. It records KDIVE ownership of the
-   profile in `/var/lib/kdive/guest-apparmor/`.
+   under that profile. It drives the distro's `virt-aa-helper` as libvirt's own driver does:
+   `-c` or `-r` on prepare, then `-F` for each session-daemon path scoped to that domain, and
+   `-D` on release. It records KDIVE ownership of each profile file in
+   `/var/lib/kdive/guest-apparmor/`.
 3. **sudoers rule.** The rule lets only the operator run exactly those two helper commands as
    root without a password.
-4. **Hook.** `/etc/libvirt/hooks/qemu.d/50-kdive-guest-apparmor`. It ends with no action
-   unless it runs as the operator UID. For the operator's daemons it runs the helper on
-   `prepare begin` and `release end`. The helper refuses a domain whose emulator is not in the
-   shim directory, so that domain does not start.
+4. **Hook.** `/etc/libvirt/hooks/qemu.d/50-kdive-guest-apparmor`, a Python program. It ends
+   with no action unless it runs as the operator UID. For the operator's daemons it runs the
+   helper through `sudo -n` on `prepare begin` and `release end`. It runs no other command.
+5. **Daemon profile rule.** `/etc/apparmor.d/local/usr.sbin.libvirtd` lets the daemon profile
+   exec the resolved `sudo` binary with `PUx`.
 
 The sudoers rule gives the profile-load privilege to the operator account only for profiles
 named `libvirt-<uuid>`. Workers get no new group, socket, sudo or libvirt endpoint.
@@ -73,16 +79,16 @@ named `libvirt-<uuid>`. Workers get no new group, socket, sudo or libvirt endpoi
   that the system daemon already exposes to its clients. It is held by input bounds, the
   ownership marker, the live-process check and `virt-aa-helper`'s own path checks and
   AppArmor profile.
+- The daemon profile gains one exec target, `sudo`, beside its existing `/usr/bin/* PUx`.
 - QEMU opens some paths after start, and these are not in the profile. Examples are a new
   disk from hotplug and a pcap from a later traffic capture outside the per-System directory.
   These operations fail with an AppArmor denial instead of running unconfined.
 - A domain from an operator-UID daemon that names an emulator outside the shim directory
   does not start. This includes a persistent definition from before the upgrade, until the
   install path defines it again, and the operator's own non-KDIVE session domains on that host.
-- After a QEMU package upgrade, libvirt can keep stale capabilities, because it checks the
-  shim's timestamps. The shim records each real emulator's modification time in its content, so a later
-  `just prepare-local-libvirt-host` changes it.
-- If the session daemon dies, profiles can stay loaded until the next `prepare` of that UUID.
+- Unloaded profile files stay in `/etc/apparmor.d/libvirt`, as libvirt's own driver leaves
+  them. If the session daemon dies, a profile stays loaded until the next prepare or release of
+  that UUID.
 
 ## Considered & rejected
 
@@ -95,8 +101,8 @@ named `libvirt-<uuid>`. Workers get no new group, socket, sudo or libvirt endpoi
   install, power, customization boot) needs the call, and a missed site runs unconfined. The
   hook covers every start.
 - **A socket-activated root service instead of sudo.** judgment: it adds more units and a
-  peer-credential protocol to do what one sudoers line restricts. Under QEMU's seccomp
-  `elevateprivileges=deny`, a confined QEMU also cannot use sudo.
+  peer-credential protocol to do what one sudoers line restricts, and the hook's socket
+  connection would still need a live check under the daemon profile.
 - **Set `<emulator>` in KDIVE's domain XML.** judgment: it needs changes to the renderer and to
   the emulator comparison in the authority manifest, and it does not cover domains that KDIVE
   does not render. `PATH` covers every default emulator.
