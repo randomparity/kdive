@@ -123,9 +123,23 @@ publishing separately.
 
 `scripts/host_install_proof.py` produces the `host-install/local-libvirt/<arch>/<family>` results
 ([ADR-0716](../adr/0716-host-install-evidence-producer.md)). The `host-install` scenario binds
-every family and architecture to one on-host node,
+each cell to one on-host node,
 `tests/integration/test_host_install_live.py::test_installed_host_boots_pinned_kernel`. That node
 skips unless the runner supplies its phase inputs.
+
+The contract has five host-install cells:
+
+| Family | x86_64 | ppc64le |
+|---|---|---|
+| `debian` | required | required |
+| `fedora` | required | required |
+| `enterprise` | required | no cell |
+
+Enterprise Linux on ppc64le is not a supported KDIVE host: its default repositories supply no
+native emulator package, and the `libvirt_stack` role refuses the host
+([ADR-0877](../adr/0877-remove-ppc64le-enterprise-host-install-cell.md)). `UNSUPPORTED_HOSTS` in
+`scripts/coverage_campaign/contract.py` states the pair. `run --family enterprise` with a ppc64le
+bundle exits 2 and names the pair before it creates the run directory or connects to the host.
 
 1. Cut the pinned kernel bundle on the host where the fixture verifies in place, its native build
    host:
@@ -176,7 +190,7 @@ artifact. Publish only sanitized excerpts.
 |---|---|
 | 0 | `success` |
 | 1 | `failure` |
-| 2 | Invalid input or a host that does not match the cell (nothing mutated), or a controller error such as a full disk after the run started (the host may be mutated; reset it). |
+| 2 | Invalid input, an unsupported family and architecture pair, or a host that does not match the cell (nothing mutated), or a controller error such as a full disk after the run started (the host may be mutated; reset it). |
 | 3 | `blocked`, or a host that could not be identified (no result; `merge` skips the directory and the cell stays `not-run`). `summary.json` `reason` says why: `not-clean` or `unidentified` may clear after a reset; `no-sudo` and `no-kvm` will not, so a reset wrapper caps its retries. |
 
 A failed or timed-out install or setup step stops the run. A failed boot phase that wrote its

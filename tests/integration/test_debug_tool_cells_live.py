@@ -1,9 +1,10 @@
-"""Prove the x86_64 GDB debug tool cells over HTTP on both providers (#2813, #3113).
+"""Prove the GDB debug tool cells over HTTP on both providers (#2813, #3113, #3883).
 
-``live_stack``-marked (ADR-0722). One parameter per native local-libvirt contract cell (#2813) and
-per x86_64 remote-libvirt contract cell (#3113) of the 21 ``debug.*`` tools, framed by
+``live_stack``-marked (ADR-0722). One parameter per native local-libvirt contract cell and per
+remote-libvirt contract cell of the 23 ``debug.*`` tools, x86_64 and ppc64le, framed by
 :func:`~tests.integration.live_stack.tool_cells.run_tool_cell`; the scenarios are in
-:mod:`tests.integration.live_stack.debug_cells`. The ppc64le cells are #2818's.
+:mod:`tests.integration.live_stack.debug_cells` and the architecture facts in
+:mod:`tests.integration.live_stack.debug_arch`.
 ``docs/operating/runbooks/live-testing.md`` covers the local run,
 ``docs/operating/runbooks/remote-live-stack.md`` the remote one.
 """
@@ -22,6 +23,7 @@ import pytest
 from kdive.mcp.dev_harness import OidcIssuer
 from scripts.coverage_campaign.contract import Cell
 from scripts.coverage_campaign.evidence import Outcome
+from tests.integration.live_stack.debug_arch import runnable
 from tests.integration.live_stack.debug_cells import (
     TOOLS,
     debug_target,
@@ -67,8 +69,7 @@ def _fixture(arch: str) -> tuple[Path, dict[str, Any]]:
 
 async def _scenario(run: CellRun, base_url: str, issuer: OidcIssuer, db_url: str) -> None:
     cell = run.cell
-    if cell.guest_arch != "x86_64":
-        raise ScenarioStop(Outcome.BLOCKED, f"{cell.id} is the POWER lane's (#2818)")
+    arch = runnable(cell)
     fixture = partial(_fixture, str(cell.guest_arch))
     caller = HttpCaller(cast(Exposure, cell.exposure), base_url, issuer)
     variant = variant_of(cell)
@@ -79,7 +80,7 @@ async def _scenario(run: CellRun, base_url: str, issuer: OidcIssuer, db_url: str
             run,
             caller,
             boundary,
-            rejection(cell.operation, boundary, target, variant),
+            rejection(cell.operation, boundary, target, variant, arch),
             snapshot_of(db_url, target, lane_for(cell).connect),
         )
         return
