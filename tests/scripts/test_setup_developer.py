@@ -25,6 +25,7 @@ def _run(
     arch: str = "x86_64",
     distro: str = "debian",
     shellcheck_rpm: str = "",
+    shellcheck_deb: str = "(none)",
     missing_tool: str = "",
     uv_bin: str = "",
     path_entry: str = "",
@@ -51,6 +52,13 @@ printf 'uv %s\\n' "$*" >> "$TEST_LOG"
 else
   printf '%s' "${TEST_SHELLCHECK_RPM//$'\n'/}"
 fi
+""",
+    )
+    # An unknown package prints nothing; a known one without a candidate prints "(none)".
+    _stub(
+        bindir / "apt-cache",
+        r"""[[ "$*" == 'policy shellcheck' && -n "$TEST_SHELLCHECK_DEB" ]] || exit 0
+printf 'shellcheck:\n  Installed: (none)\n  Candidate: %s\n' "$TEST_SHELLCHECK_DEB"
 """,
     )
     _stub(
@@ -88,7 +96,7 @@ arch_needs_rust() {{ [[ "$1" == ppc64le ]]; }}
 probe_all() {{ :; }}
 dev_install_packages() {{
   printf 'packages %s\\n' "$*" >> "$TEST_LOG"
-  if [[ "$*" == ShellCheck-0.11.0-4.fc44.ppc64le ]]; then
+  if [[ "$*" == ShellCheck-0.11.0-4.fc44.ppc64le || "$*" == shellcheck=*0.11.0* ]]; then
     printf '#!/bin/sh\\necho version: 0.11.0\\n' > "$TEST_BIN/shellcheck"
   fi
   [[ "$TEST_FAILURE" != packages ]]
@@ -123,6 +131,7 @@ echo complete
             "TEST_ARCH": arch,
             "TEST_DISTRO": distro,
             "TEST_SHELLCHECK_RPM": shellcheck_rpm,
+            "TEST_SHELLCHECK_DEB": shellcheck_deb,
             "TEST_MISSING_TOOL": missing_tool,
         },
         text=True,
@@ -218,11 +227,83 @@ def test_fedora_power_uses_only_the_pinned_shellcheck_rpm(
     assert ("cabal install ShellCheck-0.11.0" in log) == (package_version != "0.11.0")
 
 
-@pytest.mark.parametrize("missing_tool", ["c++", ""])
-def test_fedora_power_installs_cxx_when_needed(tmp_path: Path, missing_tool: str) -> None:
-    result, log = _run(tmp_path, arch="ppc64le", distro="fedora", missing_tool=missing_tool)
+@pytest.mark.parametrize(
+    ("candidate", "matched"),
+    [
+        ("0.11.0-2", True),
+        ("1:0.11.0-2", True),
+        ("0.11.0", True),
+        ("0.11.0-2ubuntu1~bpo1", True),
+        ("0.11.01-2", False),
+        ("0.11.0.1-1", False),
+        ("0.11.0+dfsg-1", False),
+        ("0.11.0-1-2", False),
+        ("0.10.0-0.11.0", False),
+        ("0.10.0-1", False),
+        ("(none)", False),
+        ("", False),
+    ],
+)
+def test_debian_power_uses_only_the_pinned_shellcheck_package(
+    tmp_path: Path, candidate: str, matched: bool
+) -> None:
+    result, log = _run(
+        tmp_path, arch="ppc64le", shellcheck_deb=candidate, missing_tool="shellcheck"
+    )
     assert result.returncode == 0, result.stderr
-    assert ("gcc-c++" in log) == (missing_tool == "c++")
+    assert (f"packages shellcheck={candidate}" in log.splitlines()) == matched
+    assert ("cabal install ShellCheck-0.11.0" in log) == (not matched)
+    assert "archive shellcheck" not in log
+
+
+def test_debian_power_keeps_the_source_build_when_another_shellcheck_exists(
+    tmp_path: Path,
+) -> None:
+    result, log = _run(tmp_path, arch="ppc64le", shellcheck_deb="0.11.0-2")
+    assert result.returncode == 0, result.stderr
+    assert "packages shellcheck=" not in log
+    assert "cabal install ShellCheck-0.11.0" in log
+
+
+@pytest.mark.parametrize("arch", ["x86_64", "aarch64"])
+def test_debian_upstream_binary_hosts_ignore_the_shellcheck_package(
+    tmp_path: Path, arch: str
+) -> None:
+    result, log = _run(tmp_path, arch=arch, shellcheck_deb="0.11.0-2", missing_tool="shellcheck")
+    assert result.returncode == 0, result.stderr
+    assert "archive shellcheck " in log
+    assert "packages shellcheck=" not in log
+
+
+def _first_package_set(log: str) -> list[str]:
+    return log.splitlines()[0].removeprefix("packages ").split()
+
+
+@pytest.mark.parametrize(
+    ("distro", "package"),
+    [
+        ("debian", "g++"),
+        ("fedora", "gcc-c++"),
+        ("el", "gcc-c++"),
+        ("opensuse", "gcc-c++"),
+        ("arch", "gcc"),
+    ],
+)
+@pytest.mark.parametrize("missing_tool", ["c++", ""])
+def test_power_installs_the_family_cxx_compiler_when_needed(
+    tmp_path: Path, distro: str, package: str, missing_tool: str
+) -> None:
+    result, log = _run(tmp_path, arch="ppc64le", distro=distro, missing_tool=missing_tool)
+    assert result.returncode == 0, result.stderr
+    assert log.startswith("packages ")
+    assert (package in _first_package_set(log)) == (missing_tool == "c++")
+
+
+@pytest.mark.parametrize("arch", ["x86_64", "aarch64"])
+def test_other_architectures_install_no_cxx_compiler(tmp_path: Path, arch: str) -> None:
+    result, log = _run(tmp_path, arch=arch, missing_tool="c++")
+    assert result.returncode == 0, result.stderr
+    assert not {"g++", "gcc-c++"} & set(_first_package_set(log))
 
 
 @pytest.mark.parametrize("arch, flags", [("ppc64le", "1 1"), ("x86_64", "unset unset")])
