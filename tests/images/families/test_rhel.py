@@ -38,6 +38,7 @@ def _ctx(
     distro: str = "fedora",
     version: str = "44",
     fadump_capture: bool = False,
+    rtas_hotplug: bool = False,
 ) -> CustomizeContext:
     fam = RhelFamily()
     return CustomizeContext(
@@ -48,6 +49,7 @@ def _ctx(
         distro=distro,
         version=version,
         fadump_capture=fadump_capture,
+        rtas_hotplug=rtas_hotplug,
     )
 
 
@@ -125,6 +127,52 @@ def test_build_steps_omit_fadump_capture_service(tmp_path: Path) -> None:
     # outside the kexec-tools guard it would show up here.
     steps = _steps(_build_ctx(_ctx(tmp_path, is_cloud_image=True, fadump_capture=True)))
     assert "fadump-capture.service" not in rendered(steps)
+
+
+@pytest.mark.parametrize("kind", ["debug", "build"])
+def test_rtas_hotplug_arch_steps_install_and_enable_the_event_daemon(
+    tmp_path: Path, kind: str
+) -> None:
+    # A pseries guest receives PCI hot-plug as an RTAS event: rtas_errd (ppc64-diag) handles it
+    # and runs drmgr (powerpc-utils). Without both the guest never shows a hot-plugged device
+    # (#3888). Any image kind can be a System, so the steps do not depend on the kind.
+    ctx = _ctx(tmp_path, is_cloud_image=True, rtas_hotplug=True)
+    steps = _steps(ctx if kind == "debug" else _build_ctx(ctx))
+    pkgs = installed(steps)
+    assert "powerpc-utils" in pkgs and "ppc64-diag" in pkgs
+    cmds = commands(steps)
+    assert "systemctl enable rtas_errd.service" in cmds
+    # The enable runs in the guest after its package exists.
+    install_index = next(
+        index
+        for index, step in enumerate(steps)
+        if isinstance(step, InstallPackages) and "ppc64-diag" in step.names
+    )
+    enable_index = next(
+        index
+        for index, step in enumerate(steps)
+        if isinstance(step, RunCommand) and step.sh == "systemctl enable rtas_errd.service"
+    )
+    assert install_index < enable_index
+
+
+def test_rtas_hotplug_steps_survive_a_package_override(tmp_path: Path) -> None:
+    # `images publish --packages` replaces the family package set; the hot-plug daemon is a
+    # platform need, not part of that set, so an override cannot drop it.
+    ctx = replace(_ctx(tmp_path, is_cloud_image=True, rtas_hotplug=True), packages=("crash",))
+    steps = _steps(ctx)
+    assert {"crash", "powerpc-utils", "ppc64-diag"} <= set(installed(steps))
+    assert "systemctl enable rtas_errd.service" in commands(steps)
+
+
+@pytest.mark.parametrize("kind", ["debug", "build"])
+def test_non_rtas_arch_steps_omit_the_event_daemon(tmp_path: Path, kind: str) -> None:
+    # x86_64 hot-plug needs no userspace daemon, and the packages do not exist there.
+    ctx = _ctx(tmp_path, is_cloud_image=True, rtas_hotplug=False)
+    steps = _steps(ctx if kind == "debug" else _build_ctx(ctx))
+    text = rendered(steps)
+    assert "powerpc-utils" not in text and "ppc64-diag" not in text
+    assert "rtas_errd" not in text
 
 
 def test_fadump_capture_unit_supersedes_kdump_only_with_a_vmcore(tmp_path: Path) -> None:
