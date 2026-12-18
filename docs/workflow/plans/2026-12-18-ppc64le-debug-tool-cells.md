@@ -6,8 +6,8 @@ Architecture: a new support module `debug_arch.py` owns the `DebugArch` rows, th
 and the capability seam; `debug_cells.py` reads its facts from the row on `Session`; the live
 test calls `runnable(cell)` in place of the architecture refusal. Stack: Python 3.14, uv, pytest.
 
-Expected implementation size: 420–560 changed lines (L) — the file map below: about 110 new
-module lines, 120 changed body lines, 200 hermetic test lines and 40 runbook lines.
+Expected implementation size: 380–500 changed lines (L) — the file map below: about 100 new
+module lines, 100 changed body lines, 170 hermetic test lines and 40 runbook lines.
 
 Global Constraints: no change under `src/` or `scripts/coverage_campaign/`; no ADR or
 migration; no edit of `tests/integration/live_stack/tool_cells.py`, `capture_cells.py` or
@@ -20,7 +20,7 @@ Conventional Commits; the x86_64 row holds exactly the present constant values.
 |---|---|
 | `tests/integration/live_stack/debug_arch.py` | new: `DebugArch`, the two rows, `debug_arch`, `capability_gap`, `runnable` |
 | `tests/integration/live_stack/test_debug_arch.py` | new: hermetic tests of the table and the seam |
-| `tests/integration/live_stack/debug_cells.py` | drop the x86_64 constants; `Session.arch`; bodies, `return_sites`, `rejection`, `_prepare_target` and `fixture_code` read the row |
+| `tests/integration/live_stack/debug_cells.py` | drop the x86_64 constants; `Session.arch`; bodies, `return_sites`, `rejection` and `_prepare_target` read the row |
 | `tests/integration/live_stack/test_debug_cells.py` | architecture on the `_session` cell; the row to `rejection`; add ppc64le cases |
 | `tests/integration/test_debug_tool_cells_live.py` | `runnable(cell)` replaces the refusal; pass the row on |
 | `docs/operating/runbooks/live-testing.md` | ppc64le prerequisites and facts in the debug section |
@@ -41,8 +41,6 @@ class DebugArch:
     kernel_base: int
     read_callers: frozenset[str]
     syscall_frame: str
-    call_mnemonics: frozenset[str]
-    call_entry_offsets: tuple[int, ...]
     breaks_at_entry: bool
     single_step: bool
     hw_watchpoint: bool
@@ -97,9 +95,8 @@ Changes in `debug_cells.py`:
    for that tool and `_EXTRA.get(tool, {})` otherwise.
 2. `Session` gains the property `arch`, which returns `debug_arch(self.run.cell)`.
    `Session.register(session_id, name=None)` reads `name or self.arch.pc`.
-3. `return_sites(vmlinux, truth, callee, arch)`: callers are `arch.read_callers & symbols`; a
-   site follows an instruction whose `mnemonic in arch.call_mnemonics` and whose `target` is
-   `truth.at(callee) + offset` for an offset in `arch.call_entry_offsets`.
+3. `return_sites(vmlinux, truth, callee, arch)`: callers are `arch.read_callers & symbols`; the
+   `call` match does not change.
 4. Bodies: `continue_body` returns `{f"{arch.pc}_in": BREAK_AT}`; `interrupt_body`,
    `read_registers_body`, `select_thread_body` use `arch.pc`, `arch.sp`, `arch.kernel_base`
    (`read_registers_body` returns `{f"{arch.pc}_in": ..., f"{arch.sp}_kernel": True}`);
@@ -109,11 +106,7 @@ Changes in `debug_cells.py`:
 5. `functional` and `debug_target` keep their signatures.
 6. `rejection(tool, boundary, target, variant, arch)` and `_args(tool, target, variant, ident,
    arch)` use `_extra`. `_prepare_target` reads `debug_arch(run.cell).pc`.
-7. `fixture_code`: when `objdump` exits nonzero and its stderr contains
-   `can't disassemble for architecture`, raise `ScenarioStop(Outcome.BLOCKED, "objdump on the
-   test host cannot decode the fixture's architecture")`; any other nonzero exit keeps the
-   assertion.
-8. Module docstring: name #3883 and the table module.
+7. Module docstring: name #3883 and the table module.
 
 Changes in `test_debug_tool_cells_live.py`: `_scenario` starts with `arch = runnable(cell)` (no
 architecture comparison remains), and passes `arch` to `rejection`. The docstring names both architectures.
@@ -134,17 +127,10 @@ Verification:
 - ppc64le backtrace. Mode: focused-test. `::test_backtrace_uses_the_ppc64le_callers` (frames
   `vfs_read`, `ksys_read`, `system_call_exception` pass; a `do_syscall_64` walk fails). Red:
   use the x86_64 `syscall_frame`.
-- Call sites. Mode: focused-test. `::test_return_sites_accept_the_local_entry_call`
-  (`bl <vfs_read+0x8>` gives the next address on ppc64le; the x86_64 row rejects it; `blr` is
-  no call). Red: `call_entry_offsets=(0,)` on ppc64le.
 - Rejection arguments. Mode: focused-test.
   `::test_rejection_reads_the_architecture_pc` (`debug.read_registers` names `pc` on ppc64le
   and `rip` on x86_64) and the existing every-boundary test run for both architectures (384
   cells each per provider). Red: hard-code `rip` in `_extra`.
-- A foreign `objdump` blocks. Mode: focused-test.
-  `::test_fixture_code_blocks_on_a_foreign_objdump` (a stubbed `subprocess.run` returns exit 1
-  with the message; `ScenarioStop` `BLOCKED`; another stderr keeps the `AssertionError`). Red:
-  remove the branch.
 - The live scenario wiring. Mode: task-test-not-applicable. Surface: `_scenario` in
   `test_debug_tool_cells_live.py`. Reason: it is a test module that another test must not
   import, and its body only passes `runnable(cell)`'s row on; `runnable` has its focused tests
@@ -154,7 +140,9 @@ Verification:
   plus `uv run python -m pytest tests/integration/test_debug_tool_cells_live.py --collect-only
   -q` (collection succeeds).
 
-Steps: give the `_session` cell a `guest_arch` and an `accelerator` (default x86_64 `kvm`) and
+Steps: give every test cell that reaches a row lookup (the `_session` cell and the
+`_prepare_target` cell of `test_remote_target_records_transport`) a `guest_arch` and an
+`accelerator` (default x86_64 `kvm`) and
 pass the row to the `rejection` calls in the tests; add the
 ppc64le tests; see them fail; change `debug_cells.py`; change the live test; run green; do each
 red; `just lint`; `just type`; commit `test(coverage): run the debug tool cells on ppc64le (#3883)`.
@@ -165,9 +153,10 @@ File: `docs/operating/runbooks/live-testing.md`, section "GDB debug tool cells" 
 
 Replace the sentence "The ppc64le local cells share the node but are owner #2818's; the remote
 cells are #3113's." with a short ppc64le paragraph and list: the node carries the 960 ppc64le
-cells; prerequisites (`gdb` for ppc64le on the MCP server, `objdump` for ppc64le on the test
-host, the ppc64le `longterm` fixture under `KDIVE_FIXTURE_ROOT`, the lane image
-`fedora-kdive-ready-44-ppc64le`); the facts the bodies use (`pc`, `r1`, `r3`..`r6`, kernel
+cells; prerequisites (`gdb` for ppc64le on the MCP server, `objdump` on the test
+host, the ppc64le `longterm` fixture under `KDIVE_FIXTURE_ROOT`, the local lane image
+`fedora-kdive-ready-44-ppc64le`, and a link to `remote-live-stack.md` for the remote image and
+controller rule); the facts the bodies use (`pc`, `r1`, `r3`..`r6`, kernel
 addresses from `0xC000000000000000`, `sys_read`/`system_call` frames, stop after the ELFv2
 entry); the 32 functional cells held `blocked` (ADR-0712, #3883). Adjust the x86_64-only wording
 of the section's first sentence and of the `read_frame` bullet so that they name the table.

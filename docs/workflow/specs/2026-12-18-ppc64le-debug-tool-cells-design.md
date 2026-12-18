@@ -35,8 +35,6 @@ branches inside each body (the facts would have no single place for a hermetic t
 | `kernel_base` | `0xFFFF800000000000` | `0xC000000000000000` | Book3S-64 `PAGE_OFFSET` |
 | `read_callers` | `ksys_read __x64_sys_read ksys_pread64 __x64_sys_pread64` | `ksys_read sys_read ksys_pread64 sys_pread64` | powerpc syscall wrapper |
 | `syscall_frame` (substring) | `syscall` | `system_call` | `system_call_exception` |
-| `call_mnemonics` | `call callq` | `bl` | objdump |
-| `call_entry_offsets` | `0` | `0 8` | ELFv2 local entry point |
 | `breaks_at_entry` | yes | no | gdb skips the ELFv2 global entry and the prologue |
 | `single_step` | yes | no | ADR-0712 |
 | `hw_watchpoint` | yes | no | ADR-0712 |
@@ -50,13 +48,10 @@ branches inside each body (the facts would have no single place for a hermetic t
 - `read_frame_body` compares the arguments with `arch.arg_registers`. It requires the stop at
   the `/proc/kallsyms` address of `vfs_read` only where `arch.breaks_at_entry`; elsewhere the
   stop must lie inside `vfs_read` (already required by `stop_in_vfs_read`).
-- `return_sites` accepts a call whose mnemonic is in `arch.call_mnemonics` and whose target is
-  the callee address plus one of `arch.call_entry_offsets`.
+- `return_sites` reads its callers from `arch.read_callers`.
 - Evidence keys that name a register are built from the row (`f"{arch.pc}_in"`,
   `f"{arch.sp}_kernel"`): the x86_64 records keep `rip_in` and `rsp_kernel`.
 - Rejection calls and the rejection target read `arch.pc` in place of `rip`.
-- `fixture_code` records `blocked` when the test host's `objdump` cannot decode the fixture's
-  architecture ("can't disassemble for architecture"), as it does when `objdump` is absent.
 
 ### The capability seam
 
@@ -68,15 +63,18 @@ open operator decision (charter, ambiguities). Until it arrives, one function,
 `debug_arch.runnable(cell)`, which the live scenario calls first, stops those functional cells
 `blocked` with the ADR-0712 reason before any stack mutation. `debug_arch.py` is
 the only place that knows the gap: the decision later replaces this one stop. Their rejection
-cells run. The count is 32 of the 192 ppc64le functional cells.
+cells run. The count is 32 of the 192 ppc64le functional cells. The step and return oracles of
+`advance_body` (`next_pcs`, `Instruction.transfers`, the `call` match in `return_sites`) stay
+x86_64 forms: no ppc64le cell reaches them until the decision opens `debug.advance`.
 
 ### Runbook
 
 The debug section of `docs/operating/runbooks/live-testing.md` states the ppc64le
 prerequisites: a `gdb` on the MCP server that debugs ppc64le (native, or multiarch on another
-host), an `objdump` on the test host that decodes ppc64le, the ppc64le `longterm` fixture under
-`KDIVE_FIXTURE_ROOT`, and the lane image `fedora-kdive-ready-44-ppc64le`. It lists the table
-facts and the 32 cells held `blocked`.
+host), `objdump` on the test host, the ppc64le `longterm` fixture under `KDIVE_FIXTURE_ROOT`,
+and the local lane image `fedora-kdive-ready-44-ppc64le`; the remote cells take their image and
+controller rule from `remote-live-stack.md` (a link). It lists the table facts and the 32 cells
+held `blocked`.
 
 ## Failure model
 
@@ -90,9 +88,9 @@ facts and the 32 cells held `blocked`.
    - A cell records `success` only after its comparisons with guest ground truth.
    - A cell that cannot run on its target stops `blocked` before it provisions a System.
 3. Accepted failure classes
-   - A ppc64le table fact that is wrong on real hardware (for example a caller name, or an
-     argument register already changed at the breakpoint stop): the cell records `failure` in
-     the native run, never a false `success`; the fix is one table value.
+   - A ppc64le fact that is wrong on real hardware (for example a caller name, or an argument
+     register already changed at the breakpoint stop): the native run of a cell that reads the
+     fact finds it (#3848, #3849), and the repair is in the table or the body.
    - ppc64le under TCG, and any other architecture: no row, so the cells stop `blocked`. The
      contract binds no such debug cell.
    - A stop on a breakpoint that is still inserted cannot be resumed on kvm-hv, because gdb
@@ -105,7 +103,7 @@ facts and the 32 cells held `blocked`.
      issue #3883.
 
 No threat model: the change adds no entry point, secret, parser of untrusted input or
-permission; the new `objdump` stderr check reads the output of a fixed argv.
+permission.
 
 ## Verification and completion
 
@@ -114,6 +112,6 @@ permission; the new `objdump` stderr check reads the output of a fixed argv.
   debug cells (no x86_64 cell stops; exactly the 32 gap cells stop on ppc64le).
 - Hermetic `tests/integration/live_stack/test_debug_cells.py` keeps its x86_64 tests with the
   x86_64 row, and adds ppc64le cases for the bodies whose facts differ (`read_registers`,
-  `read_frame`, `backtrace`, `return_sites`) and the rejection arguments.
+  `read_frame`, `backtrace`) and the rejection arguments.
 - `just lint`, `just type`, the focused tests and `tests/test_test_module_dependencies.py`.
 - The native ppc64le run is the campaign lead's; its results belong to #3848 and #3849.
