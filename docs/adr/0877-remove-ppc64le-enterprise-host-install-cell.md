@@ -45,9 +45,9 @@ role refusal, and qualify the cell.
 
 - The contract has 5 host-install cells. The matrix hash changes, so results recorded for the
   earlier matrix do not qualify.
-- Enterprise Linux on ppc64le is a documented unsupported host, not an unproven one. It stays a
-  supported guest: the catalog keeps its ppc64le Rocky images, and the image-smoke and
-  deep-lifecycle cells of the `enterprise` family on ppc64le stay required.
+- Enterprise Linux on ppc64le is a documented unsupported host, not an unproven one. The
+  image-smoke and deep-lifecycle cells of the `enterprise` family on ppc64le guests stay
+  required.
 - The rule and the role refusal state the same fact in two places. A change to one needs the
   same change to the other.
 
