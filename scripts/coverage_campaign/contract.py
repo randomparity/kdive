@@ -410,6 +410,12 @@ def _admission_refusal(cell: Cell, rule: str) -> Cell:
     )
 
 
+# (family, host architecture) pairs that the product does not support as a KDIVE host. The
+# contract binds no host-install cell for a pair in this set (ADR-0877). The `libvirt_stack`
+# role refuses the same hosts (#2405).
+UNSUPPORTED_HOSTS: frozenset[tuple[str, str]] = frozenset({("enterprise", "ppc64le")})
+
+
 def image_family(image: RootfsCatalogEntry) -> str:
     return (
         "fedora"
@@ -521,6 +527,8 @@ def _matrix_cells(inventory: Inventory) -> list[Cell]:
                 )
             )
         for family in ("debian", "fedora", "enterprise"):
+            if (family, guest) in UNSUPPORTED_HOSTS:
+                continue
             cell = _native_cell(
                 "host-install",
                 2807 if guest == "x86_64" else 2818,

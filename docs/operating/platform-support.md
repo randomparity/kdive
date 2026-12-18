@@ -28,8 +28,8 @@ In the host column, **yes** identifies a release with a documented matching-bind
 | Fedora | Yes for 44: matching system Python 3.14 binding; other releases need an import check | 43 and 44: x86_64, ppc64le |
 | Ubuntu | Yes for 26.04: matching system Python 3.14 binding; other releases need an import check | 24.04 and 26.04: x86_64 |
 | Debian | Conditional: role admits it, but no matching-binding host result is recorded | 12 and 13: x86_64 |
-| Rocky Linux | Conditional for 10: host prep builds a Python 3.14 binding from the matching signed libguestfs source RPM. The focused Rocky 10.2 proof below passed; the complete host play and KDIVE provisioning stack have not run. Other releases need an import check. | 8: x86_64; 9 and 10: x86_64, ppc64le |
-| RHEL / AlmaLinux | Conditional for 10: same source-build path, with CRB/CodeReady Builder and a distro source repository; no live host result is recorded. Other releases need an import check. | No bundled entry |
+| Rocky Linux | Conditional for 10 on x86_64; no on ppc64le ([ADR-0877](../adr/0877-remove-ppc64le-enterprise-host-install-cell.md)): host prep builds a Python 3.14 binding from the matching signed libguestfs source RPM. The focused Rocky 10.2 proof below passed; the complete host play and KDIVE provisioning stack have not run. Other releases need an import check. | 8: x86_64; 9 and 10: x86_64, ppc64le |
+| RHEL / AlmaLinux | Conditional for 10 on x86_64; no on ppc64le: same source-build path, with CRB/CodeReady Builder and a distro source repository; no live host result is recorded. Other releases need an import check. | No bundled entry |
 | CentOS Stream | No: worker role rejects it | 9 and 10: x86_64, ppc64le |
 | openSUSE Tumbleweed | Conditional: role admits it, but no matching-binding host result is recorded | Snapshot 20260919: x86_64 |
 | SLES | Conditional: role admits it, but no matching-binding host result is recorded | No bundled entry |
@@ -47,8 +47,9 @@ detailed below.
 
 ### Remote-libvirt provider hosts
 
-The [Ansible provider-host play](../../deploy/ansible/README.md) targets Ubuntu 26.04, Fedora 44
-and RHEL/Rocky 10 (x86_64 or ppc64le) and openSUSE Leap 16 (x86_64). A provider host needs no
+The [Ansible provider-host play](../../deploy/ansible/README.md) targets Ubuntu 26.04 and Fedora 44
+(x86_64 or ppc64le), and RHEL/Rocky 10 and openSUSE Leap 16 (x86_64). The play uses
+`libvirt_stack`, which refuses Enterprise Linux on ppc64le. A provider host needs no
 guestfs binding for a worker, so the worker-host column above does not apply to it: openSUSE
 Leap is rejected as a worker host but admitted as a provider host. On Leap 16 the play serves
 libvirt TLS through the modular `virtproxyd`, keeps the QEMU emulator and `qemu-img` at the
@@ -124,8 +125,10 @@ foreign-arch emulator can be installed there and `just test-live-tcg` cannot run
 On x86_64, its own emulator comes from `qemu-kvm` at `/usr/libexec/qemu-kvm`, off `PATH`; the
 three diagnostics below resolve that location as well as `PATH`. Default EL ppc64le repositories
 provide no native `qemu-kvm` package, so `libvirt_stack` refuses that host before DNF rather than
-requesting an unavailable package. This bounded contract does not claim a result for subscribed
-RHEL channels. Fedora is unaffected: `qemu-kvm` there is a metapackage that pulls
+requesting an unavailable package. Enterprise Linux on ppc64le is therefore not a supported KDIVE
+host, and the qualification contract has no host-install cell for it
+([ADR-0877](../adr/0877-remove-ppc64le-enterprise-host-install-cell.md)). Subscribed RHEL channels
+were not checked; the role refuses the host whatever repository is enabled. Fedora is unaffected: `qemu-kvm` there is a metapackage that pulls
 `qemu-system-x86` (or `qemu-system-ppc` on ppc64le), and foreign emulators install normally.
 
 For a local-libvirt worker, three diagnostics report the per-arch accelerator:

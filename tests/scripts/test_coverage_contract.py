@@ -274,7 +274,7 @@ def test_pending_cells_have_owned_assertions_but_no_invented_nodes(inventory: In
     tcg = [c for c in contract.cells if c.operation == "tcg-upload-boot"]
     assert len(tcg) == 2 and {c.node_id for c in tcg} == {_TCG_NODE}
     host_install = [c for c in contract.cells if c.scenario_id == "host-install"]
-    assert len(host_install) == 6
+    assert len(host_install) == 5
     assert {c.node_id for c in host_install} == {
         "tests/integration/test_host_install_live.py::test_installed_host_boots_pinned_kernel"
     }
@@ -356,6 +356,23 @@ def test_pending_cells_have_owned_assertions_but_no_invented_nodes(inventory: In
     recovery = [c for c in contract.cells if c.operation == "ops.recover_build_use"]
     assert recovery and {c.configuration for c in recovery} == {"recovery"}
     assert {c.exposure for c in recovery} == {"gateway", "direct"}
+
+
+def test_unsupported_host_pair_removes_one_cell(
+    inventory: Inventory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    excluded = "host-install/local-libvirt/ppc64le/enterprise"
+    assert frozenset({("enterprise", "ppc64le")}) == contract.UNSUPPORTED_HOSTS
+    ruled = {cell.id: cell for cell in build_contract(inventory=inventory).cells}
+    assert {i for i, cell in ruled.items() if cell.operation == "host-install"} == {
+        f"host-install/local-libvirt/{arch}/{family}"
+        for arch in ("x86_64", "ppc64le")
+        for family in ("debian", "fedora", "enterprise")
+    } - {excluded}
+    monkeypatch.setattr(contract, "UNSUPPORTED_HOSTS", frozenset())
+    unruled = {cell.id: cell for cell in build_contract(inventory=inventory).cells}
+    assert set(unruled) - set(ruled) == {excluded}
+    assert ruled == {i: cell for i, cell in unruled.items() if i != excluded}
 
 
 def test_matrix_digest_covers_mapping_catalog_capabilities_and_configurations(
