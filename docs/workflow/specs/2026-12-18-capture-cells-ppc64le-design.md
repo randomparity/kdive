@@ -1,0 +1,60 @@
+# Capture tool cells on ppc64le (#3882)
+
+## Problem
+
+`capture_cells.options()` records each non-x86_64 functional and `unsupported` capture cell as
+`blocked`: 68 ppc64le contract cells prove nothing. The bodies also state x86_64 facts: the
+`Command line:` record, the `x86_64` machine name, a core identity from QEMU's VMCOREINFO note.
+
+## Scope
+
+One unit: `tests/integration/live_stack/capture_cells.py` and its producer
+`tests/integration/test_capture_tool_cells_live.py`. No product code.
+
+- `options()` has no architecture refusal. A functional `vmcore.fetch/fadump` cell gets new
+  `fadump` options: `force_crash`, the default `crashkernel`, `debug.fadump`. The x86_64
+  `unsupported` fadump cell keeps `live`.
+- The fadump cell frames its System through `on_catalog_system` with 4096 MiB, the fadump
+  floor. An admission refusal with reason `pseries_fadump_unsupported` is `blocked`.
+- The fadump body requires `systems.get` to advertise `fadump`, `kdump` and `host_dump`, waits
+  for `/sys/kernel/fadump/registered` to read `1` (`blocked` when that file is absent or
+  `kdump.service` failed), then crashes, captures with `fadump` and identifies the core.
+- `crash_evidence()` reads `Command line:` on x86_64, `Kernel command line:` on ppc64le.
+- `from_vmcore_body` compares `sysinfo.machine` with the cell's guest architecture.
+- A ppc64le `host_dump` core has no VMCOREINFO note (pseries has no vmcoreinfo device). Its
+  identity is the kernel's in-memory record `OSRELEASE=<release>\nBUILD-ID=<id>\n`, required
+  in the first read. Each other core keeps the VMCOREINFO block.
+- `unsupported()` and `capability()` assert an x86_64 cell; the contract has no ppc64le one.
+  The runbook section states the ppc64le prerequisites and cell counts.
+
+### Failure model
+
+1. Actors and deployments
+   - An operator's live suite on a native x86_64 or ppc64le KVM host; CI's hermetic tests.
+2. Invariants and assets at stake
+   - The x86_64 cells compare the same facts as before.
+   - A ppc64le cell must not pass on x86_64 evidence or on a silent kdump fallback.
+3. Accepted failure classes
+   - The ppc64le console record and in-memory identity come from kernel and QEMU source, not
+     a native run. A wrong one fails its cell and cannot pass it. Accepted until that run.
+   - A command line that printk truncates before `elfcorehdr=`: the x86_64 exposure today.
+4. Covered elsewhere
+   - Product defects the cells find: a new issue each. Native results: #3848, #3849.
+
+## Success
+
+1. No ppc64le cell of the six capture tools stops in `options()`.
+2. Each body compares its cell's architecture facts; the fadump cell proves a real capture.
+3. Hermetic tests cover each architecture choice; the x86_64 expectations stay.
+4. The runbook lists the ppc64le prerequisites.
+
+## Validation
+
+Focused tests: `tests/integration/live_stack/test_capture_cells.py`; run that file.
+- ppc64le options (1). Mode: focused-test — `test_options_follow_each_ppc64le_cell`.
+- `fadump` profile, blocked admission, arming (2). Mode: focused-test —
+  `test_crash_profile_*`, `test_provision_blocks_*`, `test_fadump_armed_*`.
+- Console record, core identity, machine, methods (2, 3). Mode: focused-test —
+  `test_crash_evidence_*`, `test_core_identity_*`, `test_from_vmcore_*`, `test_fadump_body_*`.
+- x86_64-only bodies (3). Mode: focused-test — `test_unsupported_refuses_ppc64le`.
+- Runbook text (4). Mode: task-test-not-applicable — prose that no executable reads.
