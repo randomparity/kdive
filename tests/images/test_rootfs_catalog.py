@@ -9,8 +9,10 @@ import pytest
 
 from kdive.domain.catalog.images import Capability
 from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.domain.platform.arch_traits import arch_traits
 from kdive.images.drgn_support import live_drgn_capability
 from kdive.images.families import family_for
+from kdive.images.families.base import CustomizeContext
 from kdive.images.kdump_support import DEFAULT_KERNEL_BASIS, kdump_capability
 from kdive.images.rootfs.catalog import (
     DEFAULT_CATALOG_PATH,
@@ -20,6 +22,7 @@ from kdive.images.rootfs.catalog import (
     resolve_rootfs_entry,
 )
 from kdive.images.rootfs.kinds import RootfsImageKind
+from tests.support.customize_steps import commands, installed, rendered
 
 _CLOUD_URL = "https://example.test/Fedora-Cloud-Base-Generic-44-1.7.x86_64.qcow2"
 
@@ -626,3 +629,37 @@ def test_retained_kernel_rejects_unsupported_contract(tmp_path: Path, change: st
     with pytest.raises(CategorizedError) as error:
         load_rootfs_catalog(_write_catalog(tmp_path, text))
     assert error.value.category is ErrorCategory.CONFIGURATION_ERROR
+
+
+_RTAS_HOTPLUG_PACKAGES = {"powerpc-utils", "ppc64-diag"}
+
+
+@pytest.mark.parametrize("name", sorted(load_rootfs_catalog()))
+def test_each_row_carries_the_hotplug_daemon_exactly_on_a_pseries_arch(
+    name: str, tmp_path: Path
+) -> None:
+    # The package choice by architecture and family (#3888): each ppc64le row installs the RTAS
+    # hot-plug daemon and its tool and enables the service; each other row names neither. A
+    # ppc64le row of a family that emits no hot-plug steps fails here.
+    entry = load_rootfs_catalog()[name]
+    family = family_for(entry.family)
+    traits = arch_traits(entry.arch)
+    steps = family.customize_steps(
+        CustomizeContext(
+            kind=entry.kind,
+            packages=family.packages(entry.kind, entry.distro, entry.version),
+            readiness_unit_path=tmp_path / "kdive-ready.service",
+            is_cloud_image=isinstance(entry.source, CloudImageSource),
+            distro=entry.distro,
+            version=entry.version,
+            fadump_capture=traits.fadump_capture,
+            rtas_hotplug=traits.rtas_hotplug,
+        )
+    )
+    if entry.arch == "ppc64le":
+        assert set(installed(steps)) >= _RTAS_HOTPLUG_PACKAGES
+        assert "systemctl enable rtas_errd.service" in commands(steps)
+    else:
+        text = rendered(steps)
+        assert not any(package in text for package in _RTAS_HOTPLUG_PACKAGES)
+        assert "rtas_errd" not in text
