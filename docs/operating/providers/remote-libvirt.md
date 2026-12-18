@@ -32,6 +32,11 @@ host-setup runbook owns inventory examples and secret mounting instructions.
   installation, capture, and artifact transfer. The [host setup procedure](../runbooks/remote-libvirt-host-setup.md)
   covers their packages and guest policy. Kernel compilation happens outside KDIVE;
   follow the [external-build upload guide](../external-build-upload.md).
+- **ppc64le guest image:** also install `powerpc-utils` and `ppc64-diag` and enable
+  `rtas_errd.service`. A pseries guest configures a hot-plugged NIC or disk only through that
+  service, and the kernel under test needs the `rpaphp` driver. `deploy/ansible/playbooks/image.yml`
+  does this on a ppc64le build host. A base volume staged before this change does not have the
+  service: rebuild it with `-e force_image_rebuild=true`.
 - **Object store:** the guest must reach the endpoint used in presigned kernel-download and
   vmcore-upload URLs. Worker-only reachability is insufficient.
 
