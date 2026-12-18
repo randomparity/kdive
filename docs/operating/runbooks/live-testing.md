@@ -2180,7 +2180,13 @@ uv run python -m pytest -m live_stack tests/integration/test_capture_tool_cells_
   `/sys/kernel/kexec_crash_loaded`; `host_dump` cells set `debug.preserve_on_crash` instead, so
   the crashed domain stays up for the memory dump.
 - `control.force_crash` (admin) drains to `succeeded`, reaches `crashed`, and shows the crash in
-  new console parts of the same generation. Those parts hold either the fixture kernel's panic
+  new console parts of the boot that crashed. A console part is sealed only from 64 KiB of
+  output, and a fixture boot can print less before the crash. Before the crash the cell reads
+  up to the first four parts of the newest sealed generation and stops at the fixture's boot
+  banner. When it finds no banner, the cell starts at part 0 of the next generation and its
+  console observation records the move. A later generation or a gap fails the cell. A banner
+  past the fourth part also moves the start, so the cell fails on its console deadline, with
+  the move in the record. The new parts hold either the fixture kernel's panic
   with its release on the `CPU:` record (`crash_evidence: console_panic`), or the kdump crash
   kernel's `Linux version <release>` banner whose `Command line:` carries `elfcorehdr=`
   (`crash_evidence: crash_kernel`). A kdump-armed guest normally shows only the second form,
@@ -2225,14 +2231,6 @@ ppc64le `longterm` fixture. They compare the ppc64le facts:
   `/sys/kernel/fadump/registered` reads `1`. Then it crashes the System, captures with
   `fadump` and identifies the core. The record carries `armed: fadump_registered` and the
   `kexec_crash_loaded` value that the guest showed, which the cell records and does not judge.
-
-On each architecture, `control.force_crash` reads the console from the boot that crashes. A
-console part is sealed only from 64 KiB of output, and a fixture boot can print less before the
-crash. Before the crash the cell reads the first four parts of the
-newest sealed generation. When they do not carry the fixture's boot banner, the cell starts at
-part 0 of the next generation and its console observation records the move. A later
-generation or a gap still fails the cell. A banner past the fourth part also moves the start,
-so the cell fails on its console deadline, with the move in the record.
 
 Prerequisites, in addition to the list above:
 

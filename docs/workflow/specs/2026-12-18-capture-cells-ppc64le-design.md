@@ -18,13 +18,13 @@ One unit: `tests/integration/live_stack/capture_cells.py` and its producer
   the fadump floor. An admission refusal with reason `pseries_fadump_unsupported` is `blocked`.
 - The fadump body requires `systems.get` to advertise `fadump`, `kdump`, `host_dump`; waits
   for `/sys/kernel/fadump/registered` = `1` (`blocked` when absent); crashes and captures.
-- `crash_evidence()` reads `Command line:` on x86_64, `Kernel command line:` on ppc64le.
+- `crash_evidence()` reads `Command line:` on x86_64, `Kernel command line:` on ppc64le. On
+  each arch, a fixture boot without a sealed part moves the crash baseline to the next part 0.
 - `from_vmcore_body` compares `sysinfo.machine` with the cell's guest architecture.
 - Each core keeps its VMCOREINFO identity. pseries has no vmcoreinfo device and the product
   reads BUILD-ID from VMCOREINFO before it stores a core, so a ppc64le `host_dump` capture
   can fail there: a product defect for a new issue. The harness has no bypass.
-- `unsupported()` and `capability()` assert an x86_64 cell; the contract has no ppc64le one.
-  The runbook section states the ppc64le prerequisites and cell counts.
+- `unsupported()` and `capability()` assert an x86_64 cell; the runbook states the prerequisites.
 
 ### Failure model
 
@@ -53,8 +53,9 @@ Focused tests: `tests/integration/live_stack/test_capture_cells.py`; run that fi
 - ppc64le options (1). Mode: focused-test — `test_options_follow_each_ppc64le_cell`.
 - `fadump` profile valid for `ProvisioningProfile` at the frame size, frame choice, blocked
   admission, arming (2). Mode: focused-test — `test_fadump_profile_*`, `test_frame_*`,
-  `test_provision_blocks_*`, `test_fadump_armed_*`.
-- Console record, machine, methods (2, 3). Mode: focused-test —
-  `test_crash_evidence_*`, `test_from_vmcore_*`, `test_fadump_body_*`.
+  `test_provision_blocks_*`, `test_fadump_armed_*`, `test_fadump_arming_*`.
+- Console record, crash baseline, machine, methods (2, 3). Mode: focused-test —
+  `test_crash_evidence_*`, `test_crash_baseline_*`, `test_crash_poll_*`, `test_from_vmcore_*`,
+  `test_fadump_body_*`.
 - x86_64-only bodies (3). Mode: focused-test — `test_unsupported_refuses_ppc64le`.
 - Runbook text (4). Mode: task-test-not-applicable — prose that no executable reads.
