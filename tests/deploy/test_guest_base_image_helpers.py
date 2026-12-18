@@ -195,6 +195,23 @@ def test_ppc64le_build_host_adds_the_pseries_hotplug_packages() -> None:
             assert _effective_packages(row, "x86_64") == base
 
 
+def test_each_ppc64le_remote_base_takes_the_rhel_family_hotplug_names() -> None:
+    # The role adds the RHEL-family package and unit names by build host architecture alone,
+    # and build_scratch.yml does not install guest_base_image_packages. An entry of another
+    # family, or a scratch entry, that admits ppc64le needs its own names first.
+    group_vars = yaml.safe_load((BUILD_ONE.parents[3] / "inventory/group_vars/all.yml").read_text())
+    defaults = group_vars["kdive_image_defaults"]
+    admitted = [
+        row
+        for row in group_vars["kdive_image_catalog"]
+        if "ppc64le" in row.get("arches", defaults["arches"])
+    ]
+    assert admitted
+    for row in admitted:
+        assert row["distro"] in {"fedora", "rocky", "centos-stream"}, row["name"]
+        assert row["source"] != "scratch", row["name"]
+
+
 def test_pseries_hotplug_service_is_enabled_only_on_a_ppc64le_build_host() -> None:
     tasks = yaml.safe_load(BUILD_ONE.read_text())
     enable = next(t for t in tasks if "pseries PCI hot-plug event service" in t["name"])

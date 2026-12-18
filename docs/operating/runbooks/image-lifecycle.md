@@ -304,7 +304,8 @@ contract and registers it project-private with a required `expires_at` (clamped 
   device. The kernel under test also needs the `rpaphp` driver. The catalog builds
   (`images publish`, `build-fs`) add the packages and the service for each ppc64le row. A
   ppc64le catalog image that was built before this requirement does not have the service:
-  build and publish it again.
+  build and publish it again. Image provenance does not record the two packages; to check an
+  image, run `systemctl is-enabled rtas_errd.service` in a guest that booted it.
 
 ## Reconciliation (automatic)
 
