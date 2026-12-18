@@ -185,7 +185,8 @@ install_developer_dependencies() {
       dev_install_packages "${shellcheck_rpm}"
     elif [[ "${distro}:${host_arch}" == debian:ppc64le ]] && ! command_exists shellcheck &&
       # Compare the upstream part only: drop an epoch and the last-hyphen Debian revision.
-      shellcheck_deb="$(apt-cache policy shellcheck |
+      # apt translates the "Candidate:" label, so read it in the C locale.
+      shellcheck_deb="$(LC_ALL=C apt-cache policy shellcheck |
         awk '$1 == "Candidate:" {upstream = $2; sub(/^[0-9]+:/, "", upstream)
           sub(/-[^-]*$/, "", upstream); if (upstream == "0.11.0") print $2}')" &&
       [[ -n "${shellcheck_deb}" ]]; then

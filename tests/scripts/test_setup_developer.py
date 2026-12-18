@@ -55,10 +55,13 @@ fi
 """,
     )
     # An unknown package prints nothing; a known one without a candidate prints "(none)".
+    # apt translates its labels outside the C locale.
     _stub(
         bindir / "apt-cache",
         r"""[[ "$*" == 'policy shellcheck' && -n "$TEST_SHELLCHECK_DEB" ]] || exit 0
-printf 'shellcheck:\n  Installed: (none)\n  Candidate: %s\n' "$TEST_SHELLCHECK_DEB"
+label=Installationskandidat:
+[[ "${LC_ALL-}" != C ]] || label=Candidate:
+printf 'shellcheck:\n  Installed: (none)\n  %s %s\n' "$label" "$TEST_SHELLCHECK_DEB"
 """,
     )
     _stub(
@@ -122,7 +125,7 @@ echo complete
     result = subprocess.run(
         ["bash", str(script)],
         env={
-            **os.environ,
+            **{name: value for name, value in os.environ.items() if name != "LC_ALL"},
             "PATH": f"{path_entry or bindir}:{os.environ['PATH']}",
             "TEST_BIN": str(bindir),
             "TEST_UV_BIN": uv_bin,
