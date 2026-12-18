@@ -2349,9 +2349,9 @@ their architecture facts from one table,
 `tests/integration/live_stack/debug_arch.py`, and a guest architecture and accelerator without a
 row stop `blocked` before any provisioning. A ppc64le run needs:
 
-- a `gdb` on the MCP server's PATH that debugs ppc64le: the native one on a ppc64le host, or
-  `gdb-multiarch` (or a multiarch `gdb`) where the MCP server is another architecture. Only the
-  remote rejection cells can run there; a functional cell needs a ppc64le controller;
+- a `gdb` on the MCP server's PATH that debugs ppc64le: the native one on a ppc64le host. Run
+  the ppc64le cells from a ppc64le controller. On a controller of another architecture the
+  product asks for `gdb-multiarch`, and no run has proved the cells there;
 - `objdump` on the test host, as for x86_64;
 - the ppc64le `longterm` fixture under `KDIVE_FIXTURE_ROOT`, written into the bindings with
   `--kernel-baseline longterm`;
