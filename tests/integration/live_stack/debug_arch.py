@@ -91,8 +91,8 @@ def capability_gap(tool: str, arch: DebugArch) -> str | None:
 def runnable(cell: Cell) -> DebugArch:
     """``cell``'s row; ``blocked`` when its functional body needs a capability the row lacks.
 
-    What such a cell records is the operator's decision on #3883; until then it stops here,
-    before any stack mutation.
+    #3894 owns what such a cell records (an ``unsupported`` cell through a contract change);
+    until then it stops here, before any stack mutation.
     """
     arch = debug_arch(cell)
     gap = capability_gap(cell.operation, arch) if cell.kind == "functional" else None
@@ -100,6 +100,6 @@ def runnable(cell: Cell) -> DebugArch:
         raise ScenarioStop(
             Outcome.BLOCKED,
             f"{cell.id}: the gdbstub on {cell.guest_arch} {cell.accelerator} has no {gap} "
-            "(ADR-0712); the record of this cell waits for the operator decision on #3883",
+            "(ADR-0712); #3894 owns the record of this cell",
         )
     return arch

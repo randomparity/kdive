@@ -103,7 +103,8 @@ def test_runnable_holds_only_the_gap_cells() -> None:
         try:
             assert runnable(cell) is debug_arch(cell)
         except ScenarioStop as stop:
-            assert stop.outcome is Outcome.BLOCKED and "ADR-0712" in str(stop)
+            assert stop.outcome is Outcome.BLOCKED
+            assert "ADR-0712" in str(stop) and "#3894" in str(stop)
             held.append(cell)
     assert {(c.guest_arch, c.kind) for c in held} == {("ppc64le", "functional")}
     assert Counter(c.operation for c in held) == dict.fromkeys(_GAP_TOOLS, 8)

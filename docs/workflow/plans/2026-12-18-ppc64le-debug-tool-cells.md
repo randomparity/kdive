@@ -64,8 +64,8 @@ rows are keyed `("x86_64", "kvm")` and `("ppc64le", "kvm-hv")`. `capability_gap`
 `debug.advance` to `single_step` and the three watchpoint tools to `hw_watchpoint`, and returns
 the name only when the row lacks it. `runnable` returns `debug_arch(cell)` unless
 `cell.kind == "functional"` and a gap exists; then it raises `ScenarioStop(Outcome.BLOCKED,
-f"{cell.id}: the gdbstub on {guest_arch} {accelerator} has no {gap} (ADR-0712); the record of
-this cell waits for the operator decision on #3883")`.
+f"{cell.id}: the gdbstub on {guest_arch} {accelerator} has no {gap} (ADR-0712); #3894 owns
+the record of this cell")`.
 
 Verification:
 - Row values. Mode: focused-test. `test_debug_arch.py::test_rows_hold_the_architecture_facts`
@@ -176,6 +176,7 @@ Steps: edit; `just docs-links`; `just docs-paths`; `prek run` on the staged file
 
 ## Deferred
 
-- The record of the 32 capability-gap cells on kvm-hv — owner: epic #2818, after the operator
-  decision (campaign lead answer, 2026-12-18). The change point is `debug_arch.runnable`. The
+- The record of the 32 capability-gap cells on kvm-hv — owner: #3894 (operator decision,
+  2026-12-18: `unsupported` cells through a contract change). The change point is
+  `debug_arch.runnable`. The
   PR binds #3883 with `Refs`, not `Closes` (`verification:ppc64le`).

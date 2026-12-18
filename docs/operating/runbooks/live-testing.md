@@ -2369,7 +2369,7 @@ The pseries gdbstub under KVM cannot single-step or insert a hardware watchpoint
 ([ADR-0712](../../adr/0712-debug-capability-table-refuses-single-step-and-watchpoints.md)). The
 32 ppc64le functional cells of `debug.advance`, `debug.set_watchpoint`,
 `debug.list_watchpoints` and `debug.clear_watchpoint` therefore record `blocked` with that
-reason before any provisioning, until the operator decides what they record (#3883). Their
+reason before any provisioning, until #3894 binds them as `unsupported` cells. Their
 rejection cells run.
 
 Last run (the 21-tool set, 440 cells, before #3690): candidate `e5215fc6d` (server, worker and

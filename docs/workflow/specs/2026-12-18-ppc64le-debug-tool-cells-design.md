@@ -57,8 +57,9 @@ branches inside each body (the facts would have no single place for a hermetic t
 
 Four tools need a capability the pseries gdbstub under KVM does not have (ADR-0712):
 `debug.advance` (`single_step`), and `debug.set_watchpoint`, `debug.list_watchpoints`,
-`debug.clear_watchpoint` (`hw_watchpoint`). What their functional cells record there is an
-open operator decision (charter, ambiguities). Until it arrives, one function,
+`debug.clear_watchpoint` (`hw_watchpoint`). What their functional cells record there is
+#3894's (operator decision, 2026-12-18: `unsupported` cells through a contract change). Until
+#3894 lands, one function,
 `debug_arch.capability_gap(tool, arch)`, names the missing capability, and
 `debug_arch.runnable(cell)`, which the live scenario calls first, stops those functional cells
 `blocked` with the ADR-0712 reason before any stack mutation. `debug_arch.py` is
@@ -99,8 +100,7 @@ held `blocked`.
 4. Covered elsewhere
    - Product defects the cells find: a new issue per defect.
    - Native ppc64le results: #3848 (local), #3849 (remote).
-   - The record of the four capability-gap tools on kvm-hv: epic #2818, which owns the 960
-     cells, after the operator decision.
+   - The record of the four capability-gap tools on kvm-hv (32 functional cells): #3894.
    - The repair of a ppc64le fact that the native run disproves: a new issue under #2818.
 
 No threat model: the change adds no entry point, secret, parser of untrusted input or
