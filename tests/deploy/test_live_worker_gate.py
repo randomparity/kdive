@@ -236,6 +236,8 @@ def test_gate_execs_exact_worker_with_allowlisted_environment(
     _write_fake_python(python, capture)
     env, slot = _gate_env(tmp_path, python)
     (slot / "release").write_text(f"{_GENERATION}\n{_INVOCATION}\n", encoding="ascii")
+    # What the unit or a caller supplies must not reach the worker: the gate owns the value.
+    env["PATH"] = "/caller/bin"
     captured: dict[str, object] = {}
 
     class ExecCalled(Exception):
@@ -260,6 +262,9 @@ def test_gate_execs_exact_worker_with_allowlisted_environment(
         # Set by the gate, never passed through: a slot account has no home for libguestfs's
         # libvirt backend to cache in, and that backend is the Fedora/RHEL default.
         "LIBGUESTFS_BACKEND": "direct",
+        # Set by the gate, never passed through. Debian and Ubuntu keep tune2fs in /usr/sbin,
+        # which the search path of a process without PATH does not hold (#3889).
+        "PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
         "AWS_ACCESS_KEY_ID": env["AWS_ACCESS_KEY_ID"],
         "AWS_SECRET_ACCESS_KEY": env["AWS_SECRET_ACCESS_KEY"],
         "CREDENTIALS_DIRECTORY": env["CREDENTIALS_DIRECTORY"],
