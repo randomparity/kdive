@@ -99,7 +99,9 @@ error rather than replacing it.
 - **Session System** (for `artifacts.list` and `artifacts.get`). This is one per pytest session,
   created on first use:
   1. Request a 1-vCPU, 1 GiB allocation in the bring-up's funded `KDIVE_PROJECT`, as its operator.
-  2. Provision the staged `fedora-kdive-ready-44` with the catalog profile, to `ready`.
+  2. Provision the staged lane image of the host architecture (`LANE_IMAGES[platform.machine()]`:
+     `fedora-kdive-ready-44` on x86_64, `fedora-kdive-ready-44-ppc64le` on ppc64le) with the
+     catalog profile, to `ready`. A host architecture with no lane image stops the cell `blocked`.
   3. Wait until the System holds at least one redacted console part and the set has not changed
      for one minute. Probed on the lab host, a ready guest seals its first part within about a
      minute and then stays quiet.

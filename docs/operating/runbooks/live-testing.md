@@ -1529,7 +1529,8 @@ lanes, bindings and assembly; run all three carriers in each lane's pytest comma
 [design](../../workflow/specs/2026-10-02-investigation-tool-cells-design.md) lists what each
 functional cell compares and with which independent source. Its environment is the catalog
 carrier's (the sourced `env.sh`, `KDIVE_DATABASE_URL`, `KDIVE_SYSTEMS_TOML`), and it needs the
-same staged `fedora-kdive-ready-44` image plus KVM on the host.
+same staged lane image (`fedora-kdive-ready-44` on an x86_64 host,
+`fedora-kdive-ready-44-ppc64le` on a ppc64le host) plus KVM on the host.
 
 Investigations cannot be deleted, so each cell works in a fresh `cov-<hex>` project and proves its
 cleanup by closing what it opened: its investigations end `closed` and its Runs `canceled` (or
