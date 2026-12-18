@@ -114,9 +114,11 @@ directories or a KDIVE per-System directory. Any other path is a design change.
 - Neither role restarts a running daemon. On the runner, `live_vm_host`'s `verify.yml` refuses
   a running daemon whose `/proc/<pid>/environ` `PATH` does not start with the link directory,
   with the existing drain-then-`systemctl restart kdive-libvirtd-live.service` remedy. On a
-  local host the daemon started by `ensure_session_libvirtd` has no unit; a daemon from before
-  the change makes the helper refuse each guest with its restart message, and the install doc
-  names the stop-and-`demo-up.sh` remedy. libvirt reads hook scripts only at daemon start, so
+  local host the daemon has no unit: the installer's `_start_libvirt_daemon` (during
+  `just prepare-local-libvirt-host`) or `ensure_session_libvirtd` (from `demo-up.sh`) starts it,
+  and each keeps a daemon that is already running without checking its `PATH`. Prepare does not
+  detect a daemon from before the change; the helper then refuses each guest with its restart
+  message, and the install doc names the stop-and-`demo-up.sh` remedy. libvirt reads hook scripts only at daemon start, so
   the same restart activates the hook.
 
 ## Success

@@ -41,6 +41,7 @@ Global Constraints:
 | `deploy/ansible/roles/local_worker_host/tasks/main.yml` | import | Task 3 |
 | `deploy/ansible/roles/local_worker_host/defaults/main.yml` | one path default | Task 3 |
 | `deploy/ansible/roles/live_vm_host/tasks/main.yml` | `import_role`, unit `PATH`, comment | Task 3 |
+| `deploy/ansible/tests/fixtures/runner-tasks-2391.txt`, `deploy/ansible/tests/run-local-worker-host.py` | runner task baseline and count | Task 3 |
 | `deploy/ansible/roles/live_vm_host/tasks/verify.yml` | running-daemon `PATH` check, comment | Task 3 |
 | `tests/deploy/test_live_worker_provisioning.py` | role and installer tests | Tasks 3–4 |
 | `scripts/live-stack/lib.sh` | `ensure_session_libvirtd` `PATH` | Task 4 |
@@ -804,8 +805,8 @@ Step 6. Commit `feat(deploy): add the QEMU confinement shim and libvirt hook`.
 
 `local_worker_host` owns the parts, because both host plays run it: `local-libvirt-host.yml`
 (`just prepare-local-libvirt-host`, the host-install cell's path) through the role's `main.yml`,
-and `runner.yml` through `live_vm_host`'s `import_role` of the same task file. This follows
-`selinux_image_labels.yml` (ADR-0640). The systemd unit and its running-daemon check stay in
+and `runner.yml` through `live_vm_host`'s `import_role` of the same task file, as it already
+imports `worker_groups.yml` and `worker_install_dirs.yml`. The systemd unit and its running-daemon check stay in
 `live_vm_host`, the only role with that unit.
 
 Verification:
@@ -828,7 +829,23 @@ sets fact `local_worker_host_guest_apparmor` (bool); default
 `local_worker_host_operator_user`, which `local-libvirt-host.yml` already sets and which
 `live_vm_host` maps from `live_vm_host_operator_user`.
 
-Step 1. Add to `tests/deploy/test_live_worker_provisioning.py` (it already imports `re`,
+Step 0. Tasks 1–2 first committed their files under `deploy/apparmor/`. Move them to the
+role, keeping their modes, and point the two test path constants at the new place:
+
+```bash
+mkdir -p deploy/ansible/roles/local_worker_host/files
+git mv deploy/apparmor/kdive-qemu-confine deploy/apparmor/kdive_guest_apparmor.py \
+  deploy/apparmor/kdive_guest_apparmor_hook.py deploy/ansible/roles/local_worker_host/files/
+```
+
+In `tests/deploy/test_kdive_guest_apparmor.py` set
+`HELPER = Path(__file__).resolve().parents[2] / "deploy/ansible/roles/local_worker_host/files" / "kdive_guest_apparmor.py"`, and in
+`tests/deploy/test_qemu_confine_shim.py` set
+`ASSETS = Path(__file__).resolve().parents[2] / "deploy/ansible/roles/local_worker_host/files"`. Run both test files; expect all pass.
+`deploy/apparmor/` is then empty and gone.
+
+Step 1. Add to `tests/deploy/test_live_worker_provisioning.py`, replacing any earlier
+`guest_apparmor` tests in that file (it already imports `re`,
 `yaml`, `pytest`, `cast`, `Any`, `Environment`, `StrictUndefined`, and defines `ROLE`,
 `LOCAL_WORKER`, `MAIN_TASKS`, `VERIFY_TASKS`, `_text` and `_task(tasks, name)`):
 
@@ -884,6 +901,15 @@ def test_guest_apparmor_runs_on_both_host_plays() -> None:
     assert names.index("Import reusable session guest AppArmor confinement") < names.index(
         "Install the boot-persistent session libvirtd system unit"
     )
+
+
+def test_guest_apparmor_role_files_exist() -> None:
+    for task_name in ("Install the QEMU confinement shim", "Install the AppArmor profile helper"):
+        source = _guest_apparmor_task(task_name)["ansible.builtin.copy"]["src"]
+        assert (LOCAL_WORKER / "files" / source).is_file()
+    hook = _guest_apparmor_task("Install the KDIVE libvirt qemu hook")
+    assert "'kdive_guest_apparmor_hook.py'" in hook["ansible.builtin.copy"]["content"]
+    assert (LOCAL_WORKER / "files" / "kdive_guest_apparmor_hook.py").is_file()
 
 
 def test_guest_apparmor_links_every_emulator_name() -> None:
@@ -1266,11 +1292,20 @@ Replace the verify.yml comment that ends `session guests lack per-domain AppArmo
 static disk label to assert; guest confinement comes from per-domain AppArmor profiles
 (ADR-0879). Group/runtime checks below do not prove it.`
 
-Step 8. Run `uv run python -m pytest tests/deploy/test_live_worker_provisioning.py -q` and the
+Step 8. The runner play gains the imported tasks, so the ordered baseline in
+`deploy/ansible/tests/fixtures/runner-tasks-2391.txt` and the count `397` in
+`deploy/ansible/tests/run-local-worker-host.py` change. Regenerate the fixture from
+`ansible-playbook deploy/ansible/playbooks/runner.yml --list-tasks` in the same format the
+script compares (task name, tab, tags; the Python probe line removed), insert the new
+`local_worker_host : …` lines at the import point only, and set the count to the new length.
+Run `uv run --with 'ansible-core==2.21.1' python3 deploy/ansible/tests/run-local-worker-host.py`;
+expect `ok runner: <n> ordered task names and tags match the updated baseline`.
+
+Step 9. Run `uv run python -m pytest tests/deploy/test_live_worker_provisioning.py -q` and the
 local-worker role tests (`uv run python -m pytest tests/deploy -q -k "local_worker or local_libvirt_host"`).
 Expect all pass. Run `just lint-ansible`. Expect clean.
 
-Step 9. Commit `feat(deploy): install per-domain AppArmor confinement for session guests`.
+Step 10. Commit `feat(deploy): install per-domain AppArmor confinement for session guests`.
 
 ## Task 4: direct-start paths
 

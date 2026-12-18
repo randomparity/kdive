@@ -44,7 +44,8 @@ Keep the operator-owned session daemon, its socket, the worker groups and the wo
 authority. On AppArmor hosts, the `local_worker_host` role installs these root-owned parts, and
 removes them when the host is no longer an AppArmor host. Both host plays run that task file:
 `local-libvirt-host.yml` (`just prepare-local-libvirt-host`) through the role, and the runner
-play through `live_vm_host`, as with the SELinux image labels of ADR-0640:
+play through `live_vm_host`'s `import_role`, as it already imports the shared worker groups
+and installation paths:
 
 1. **Confinement shim.** `/usr/bin/kdive-qemu-confine`. Each `/usr/bin/qemu-system-*` name
    gets a symlink to the shim in `/usr/lib/kdive/qemu-confine/`. The three KDIVE start paths
