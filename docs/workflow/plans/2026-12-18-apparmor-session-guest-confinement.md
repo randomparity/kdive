@@ -11,8 +11,10 @@ paths. No `src/` change.
 
 Stack: POSIX sh, Python 3 standard library (host `/usr/bin/python3`), Ansible, pytest.
 
-Expected implementation size: 650–850 changed lines (L) — about 180 helper, 50 shim, 25 hook,
-170 role YAML, 20 start-path shell, 300–380 tests, 40 docs.
+Expected implementation size: 1150–1300 changed lines (L) — about 220 helper, 55 shim, 30 hook,
+250 role YAML and runner baseline, 20 start-path shell, 550–600 tests, 60 docs. Revised after the
+build: the first estimate (650–850) counted neither the runner task baseline nor the refusal-path
+and mutation-driven test cases the operator's design decision required.
 
 Global Constraints:
 
