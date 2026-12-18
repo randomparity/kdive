@@ -2922,7 +2922,7 @@ GENERATED_VERBS: tuple[GeneratedVerb, ...] = (
                 name="--document",
                 dest="document",
                 required=False,
-                help="A completed systems.toml to persist verbatim instead of the live serialization; required for a fleet with remote_libvirt hosts whose export is a skeleton. Requires persist=true.",
+                help="A completed systems.toml to persist verbatim instead of the live serialization; required for a fleet with remote_libvirt hosts whose export is a skeleton, and to keep a local_libvirt guest_egress, authority_instance or relocated_authority_instance, which the export omits. Requires persist=true.",
                 arg_type="str",
                 action=None,
                 choices=(),
