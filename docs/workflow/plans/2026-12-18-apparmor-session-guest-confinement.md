@@ -595,7 +595,14 @@ def test_shim_passes_capability_probes_through_unchanged(tmp_path: Path) -> None
 
 @pytest.mark.parametrize(
     "args",
-    [("-uuid", UUID, "-uuid", UUID), ("-uuid", UUID.upper()), ("-uuid", "x"), ("-uuid",)],
+    [
+        ("-uuid", UUID, "-uuid", UUID),
+        ("-uuid", UUID.upper()),
+        ("-uuid", "x"),
+        ("-uuid", f"../{UUID}"),
+        ("-uuid", f"{UUID}0"),
+        ("-uuid",),
+    ],
 )
 def test_shim_refuses_ambiguous_or_malformed_uuids(tmp_path: Path, args: tuple[str, ...]) -> None:
     link, argv, _ = _stage_shim(tmp_path)
@@ -717,8 +724,8 @@ if [ "$count" -ne 1 ]; then
   exit 1
 fi
 hex='[0-9a-f]'
-case $uuid in
 # shellcheck disable=SC2254 # the unquoted expansion is the glob that validates the UUID
+case $uuid in
 $hex$hex$hex$hex$hex$hex$hex$hex-$hex$hex$hex$hex-$hex$hex$hex$hex-$hex$hex$hex$hex-$hex$hex$hex$hex$hex$hex$hex$hex$hex$hex$hex$hex) ;;
 *)
   echo "kdive-qemu-confine: -uuid $uuid is not a canonical lowercase UUID" >&2

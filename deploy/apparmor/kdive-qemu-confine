@@ -1,0 +1,55 @@
+#!/bin/sh
+# Run a KDIVE session guest's QEMU under its per-domain AppArmor profile (ADR-0879).
+# libvirt execs this through /usr/lib/kdive/qemu-confine/qemu-system-<name>; the profile
+# helper loaded libvirt-<uuid> in the prepare hook. Without -uuid (capability probes) the
+# real emulator runs unchanged.
+set -u
+real_dir=/usr/bin
+attr_dir=/proc/self/attr
+name=${0##*/}
+case $name in
+qemu-system-*) ;;
+*)
+  echo "kdive-qemu-confine: invoked as $name, expected qemu-system-<name>" >&2
+  exit 1
+  ;;
+esac
+count=0
+uuid=
+expect_uuid=false
+for arg in "$@"; do
+  if [ "$expect_uuid" = true ]; then
+    uuid=$arg
+    count=$((count + 1))
+    expect_uuid=false
+  elif [ "$arg" = -uuid ]; then
+    expect_uuid=true
+  fi
+done
+if [ "$expect_uuid" = true ]; then
+  echo "kdive-qemu-confine: -uuid has no value" >&2
+  exit 1
+fi
+if [ "$count" -eq 0 ]; then
+  exec "$real_dir/$name" "$@"
+fi
+if [ "$count" -ne 1 ]; then
+  echo "kdive-qemu-confine: expected one -uuid, got $count" >&2
+  exit 1
+fi
+hex='[0-9a-f]'
+# shellcheck disable=SC2254 # the unquoted expansion is the glob that validates the UUID
+case $uuid in
+$hex$hex$hex$hex$hex$hex$hex$hex-$hex$hex$hex$hex-$hex$hex$hex$hex-$hex$hex$hex$hex-$hex$hex$hex$hex$hex$hex$hex$hex$hex$hex$hex$hex) ;;
+*)
+  echo "kdive-qemu-confine: -uuid $uuid is not a canonical lowercase UUID" >&2
+  exit 1
+  ;;
+esac
+attr=$attr_dir/apparmor/exec
+[ -e "$attr_dir/apparmor" ] || attr=$attr_dir/exec
+if ! { printf 'exec libvirt-%s' "$uuid" >"$attr"; } 2>/dev/null; then
+  echo "kdive-qemu-confine: profile libvirt-$uuid is not loaded" >&2
+  exit 1
+fi
+exec "$real_dir/$name" "$@"
