@@ -212,14 +212,15 @@ def crash_profile(profile: Mapping[str, object], crash: str) -> dict[str, object
 def provision_with(crash: str) -> Provision:
     """The lane provision, with ``crash`` options added to its profile.
 
-    ``blocked`` when admission refuses the profile because the host's QEMU has no pseries fadump.
+    ``blocked`` when admission refuses a fadump profile because the host's QEMU has no pseries
+    fadump.
     """
 
     async def provision(op: LiveStackClient, allocation: str, profile: dict[str, object]) -> str:
         try:
             return await provision_catalog(op, allocation, crash_profile(profile, crash))
         except SpinePhaseError as exc:
-            if exc.data.get("reason") != _FADUMP_UNSUPPORTED:
+            if crash != "fadump" or exc.data.get("reason") != _FADUMP_UNSUPPORTED:
                 raise
             raise ScenarioStop(
                 Outcome.BLOCKED,
@@ -498,7 +499,9 @@ _ARM_PROBE = (
     '"$(systemctl is-active kdump || true)"'
 )
 FADUMP_PROBE = (
-    'printf "registered=%s\\n" "$(cat /sys/kernel/fadump/registered 2>/dev/null || echo absent)"'
+    'printf "registered=%s\\nloaded=%s\\n" '
+    '"$(cat /sys/kernel/fadump/registered 2>/dev/null || echo absent)" '
+    '"$(cat /sys/kernel/kexec_crash_loaded)"'
 )
 _FACTS = 'printf "release=%s\\nnodename=%s\\n" "$(uname -r)" "$(uname -n)"'
 
@@ -543,14 +546,18 @@ class Session:
 
     async def armed(
         self, probe: str = _ARM_PROBE, ready: Callable[[Mapping[str, str]], bool] = kdump_armed
-    ) -> None:
-        """Wait until ``ready`` accepts ``probe``: by default, a loaded kdump crash kernel."""
+    ) -> dict[str, str]:
+        """Wait until ``ready`` accepts ``probe``'s answer, by default a loaded kdump crash kernel.
+
+        Returns the accepted answer.
+        """
         deadline = time.monotonic() + _ARM_BUDGET_S
-        while not ready(await self.shell(probe)):
+        while not ready(answer := await self.shell(probe)):
             assert time.monotonic() < deadline, (
                 f"crash capture not armed within {_ARM_BUDGET_S:.0f} s"
             )
             await asyncio.sleep(5.0)
+        return answer
 
     async def crash(self, *, exposed: bool = False) -> None:
         """Crash the System and wait for the job's success and the durable ``crashed`` state."""
@@ -664,8 +671,13 @@ async def _fadump_armed(s: Session) -> dict[str, object]:
     """The System advertises fadump, and its kernel registered it: no silent kdump fallback."""
     methods = await advertised_methods(s.caller, s.guest)
     assert {"fadump", "kdump", "host_dump"} <= set(methods), f"the System advertises only {methods}"
-    await s.armed(FADUMP_PROBE, fadump_armed)
-    return {"advertised": methods, "armed": "fadump_registered"}
+    probe = await s.armed(FADUMP_PROBE, fadump_armed)
+    # A loaded kexec crash kernel beside a registered fadump is recorded, not judged (#1151).
+    return {
+        "advertised": methods,
+        "armed": "fadump_registered",
+        "kexec_crash_loaded": probe.get("loaded"),
+    }
 
 
 async def vmcore_body(s: Session) -> dict[str, object]:

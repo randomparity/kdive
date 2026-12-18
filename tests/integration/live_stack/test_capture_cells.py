@@ -181,9 +181,12 @@ def test_fadump_profile_has_no_remote_form() -> None:
         crash_profile(remote, "fadump")
 
 
-@pytest.mark.parametrize("crash", ["fadump", "kdump"])
-def test_provision_blocks_without_host_fadump(monkeypatch: pytest.MonkeyPatch, crash: str) -> None:
-    # Admission refuses debug.fadump on a host whose QEMU lacks pseries fadump (ADR-0349).
+@pytest.mark.parametrize(("crash", "stop"), [("fadump", ScenarioStop), ("kdump", SpinePhaseError)])
+def test_provision_blocks_only_a_fadump_cell_without_host_fadump(
+    monkeypatch: pytest.MonkeyPatch, crash: str, stop: type[Exception]
+) -> None:
+    # Admission refuses debug.fadump on a host whose QEMU lacks pseries fadump (ADR-0349). The
+    # same refusal of a profile without fadump is an admission defect, not a prerequisite.
     async def refused(*_a: object) -> str:
         raise SpinePhaseError(
             "provision",
@@ -195,9 +198,10 @@ def test_provision_blocks_without_host_fadump(monkeypatch: pytest.MonkeyPatch, c
     monkeypatch.setattr(capture_cells, "provision_catalog", refused)
     profile: dict[str, object] = {"arch": "ppc64le", "provider": {"local-libvirt": {}}}
     provision = capture_cells.provision_with(crash)
-    with pytest.raises(ScenarioStop) as stop:
+    with pytest.raises(stop) as raised:
         asyncio.run(provision(cast(Any, None), "alloc", profile))
-    assert stop.value.outcome is Outcome.BLOCKED
+    if isinstance(raised.value, ScenarioStop):
+        assert raised.value.outcome is Outcome.BLOCKED
 
 
 def test_provision_keeps_another_refusal_a_failure(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -749,6 +753,56 @@ def test_fadump_armed_blocks_a_kernel_without_fadump() -> None:
     assert stop.value.outcome is Outcome.BLOCKED
 
 
+def _arming_session(monkeypatch: pytest.MonkeyPatch, answers: list[dict[str, str]]) -> list[str]:
+    """Stub the guest shell with ``answers`` in order; returns the probes it receives."""
+    probes: list[str] = []
+
+    async def shell(_self: Session, command: str) -> dict[str, str]:
+        probes.append(command)
+        return answers[len(probes) - 1]
+
+    async def no_sleep(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(Session, "shell", shell)
+    monkeypatch.setattr(capture_cells.asyncio, "sleep", no_sleep)
+    return probes
+
+
+def _bare_session() -> Session:
+    return Session(
+        cast(CellRun, None),
+        cast(Guest, None),
+        cast(HttpCaller, None),
+        Grants("s", ("p",)),
+        _MANIFEST,
+        "run-1",
+        Endpoint("h", 22),
+    )
+
+
+def test_fadump_arming_waits_for_the_registration(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A loaded kexec crash kernel is the kdump signal: it must not arm the fadump cell.
+    waiting = {"registered": "0", "loaded": "1"}
+    probes = _arming_session(monkeypatch, [waiting, {"registered": "1", "loaded": "0"}])
+    answer = asyncio.run(_bare_session().armed(capture_cells.FADUMP_PROBE, fadump_armed))
+    assert probes == [capture_cells.FADUMP_PROBE] * 2
+    assert answer == {"registered": "1", "loaded": "0"}
+
+
+def test_fadump_arming_blocks_a_kernel_without_fadump(monkeypatch: pytest.MonkeyPatch) -> None:
+    probes = _arming_session(monkeypatch, [{"registered": "absent", "loaded": "1"}])
+    with pytest.raises(ScenarioStop) as stop:
+        asyncio.run(_bare_session().armed(capture_cells.FADUMP_PROBE, fadump_armed))
+    assert stop.value.outcome is Outcome.BLOCKED and len(probes) == 1
+
+
+def test_kdump_arming_keeps_its_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    probes = _arming_session(monkeypatch, [{"loaded": "1", "kdump": "active"}])
+    asyncio.run(_bare_session().armed())
+    assert len(probes) == 1 and "kexec_crash_loaded" in probes[0] and "fadump" not in probes[0]
+
+
 def test_kdump_service_failure_blocks_instead_of_waiting() -> None:
     # A guest kernel missing a kdump prerequisite fails kdump.service; waiting cannot help.
     with pytest.raises(ScenarioStop) as stop:
@@ -1039,8 +1093,9 @@ def _fadump_session(monkeypatch: pytest.MonkeyPatch, methods: list[str]) -> tupl
     async def crash(_self: Session, **_k: object) -> None:
         events.append("crash")
 
-    async def armed(_self: Session, *probe: object) -> None:
+    async def armed(_self: Session, *probe: object) -> dict[str, str]:
         events.append(("armed", *probe))
+        return {"registered": "1", "loaded": "1"}
 
     async def capture(_self: Session, method: str, **_k: object) -> list[str]:
         events.append(("capture", method))
@@ -1082,12 +1137,14 @@ def test_fadump_body_proves_a_registered_fadump_capture(monkeypatch: pytest.Monk
     ]
     assert observed["method"] == "fadump" and observed["armed"] == "fadump_registered"
     assert observed["advertised"] == ["fadump", "host_dump", "kdump"]
+    assert observed["kexec_crash_loaded"] == "1", "the guest's value is recorded as read"
 
 
-def test_fadump_body_needs_the_system_to_advertise_fadump(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("methods", [["kdump", "host_dump"], ["fadump"]])
+def test_fadump_body_needs_the_system_to_advertise_each_ppc64le_method(
+    monkeypatch: pytest.MonkeyPatch, methods: list[str]
 ) -> None:
-    s, events = _fadump_session(monkeypatch, ["kdump", "host_dump"])
+    s, events = _fadump_session(monkeypatch, methods)
     with pytest.raises(AssertionError, match="advertises only"):
         asyncio.run(vmcore_body(s))
     assert events == [], "the System was crashed without an advertised fadump"

@@ -2223,7 +2223,8 @@ ppc64le `longterm` fixture. They compare the ppc64le facts:
 - The `fadump` cell provisions a 4 GiB System with `crashkernel` and `debug.fadump`. It
   requires `systems.get` to advertise `fadump`, `kdump` and `host_dump`, and waits until
   `/sys/kernel/fadump/registered` reads `1`. Then it crashes the System, captures with
-  `fadump` and identifies the core. The record carries `armed: fadump_registered`.
+  `fadump` and identifies the core. The record carries `armed: fadump_registered` and the
+  `kexec_crash_loaded` value that the guest showed, which the cell records and does not judge.
 
 Prerequisites, in addition to the list above:
 
@@ -2231,7 +2232,7 @@ Prerequisites, in addition to the list above:
   accepted substitute.
 - QEMU 10.2 or later for the `fadump` cells, and a resource discovery after a QEMU upgrade.
   Without it admission refuses the profile (`pseries_fadump_unsupported`) and the four `fadump`
-  cells record `blocked`.
+  cells record `blocked`. The same refusal of a profile without `debug.fadump` is a failure.
 - Capacity for a 4 GiB Allocation: the `fadump` cells request 4 GiB, each other cell 2 GiB.
 - A `longterm` fixture kernel built for ppc64le with `CONFIG_FA_DUMP=y`. A kernel without
   `/sys/kernel/fadump/registered` records the `fadump` cells `blocked`.
