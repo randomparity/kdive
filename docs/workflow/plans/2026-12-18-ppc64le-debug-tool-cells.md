@@ -45,11 +45,14 @@ class DebugArch:
     single_step: bool
     hw_watchpoint: bool
 
+
 X86_64_KVM: DebugArch
 PPC64LE_KVM_HV: DebugArch
-def debug_arch(cell: Cell) -> DebugArch: ...      # ScenarioStop(BLOCKED) when no row
+
+
+def debug_arch(cell: Cell) -> DebugArch: ...  # ScenarioStop(BLOCKED) when no row
 def capability_gap(tool: str, arch: DebugArch) -> str | None: ...  # "single_step" | "hw_watchpoint"
-def runnable(cell: Cell) -> DebugArch: ...        # the row, or ScenarioStop(BLOCKED)
+def runnable(cell: Cell) -> DebugArch: ...  # the row, or ScenarioStop(BLOCKED)
 ```
 
 `Cell` is `scripts.coverage_campaign.contract.Cell` (fields `guest_arch`, `accelerator`,
