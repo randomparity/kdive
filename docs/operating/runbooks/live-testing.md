@@ -2214,10 +2214,7 @@ ppc64le `longterm` fixture. They compare the ppc64le facts:
 
 - `control.force_crash` accepts the crash kernel's `Linux version <release>` banner only with a
   `Kernel command line:` record that carries `elfcorehdr=`. A ppc64le kernel does not print the
-  x86_64 `Command line:` record. A console part is sealed only from 64 KiB of output, and a
-  ppc64le fixture boot can print less before the crash. When the newest sealed generation does
-  not carry the fixture's boot banner, the cell starts at part 0 of the next generation. A
-  later generation or a gap still fails the cell.
+  x86_64 `Command line:` record.
 - `introspect.from_vmcore` requires `sysinfo.machine` to be `ppc64le`.
 - Each core is identified by its VMCOREINFO block, as on x86_64. The pseries machine has no
   vmcoreinfo device, and the product reads `BUILD-ID` from VMCOREINFO before it stores a core.
@@ -2228,6 +2225,14 @@ ppc64le `longterm` fixture. They compare the ppc64le facts:
   `/sys/kernel/fadump/registered` reads `1`. Then it crashes the System, captures with
   `fadump` and identifies the core. The record carries `armed: fadump_registered` and the
   `kexec_crash_loaded` value that the guest showed, which the cell records and does not judge.
+
+On each architecture, `control.force_crash` reads the console from the boot that crashes. A
+console part is sealed only from 64 KiB of output, and a fixture boot can print less before the
+crash. Before the crash the cell reads the first four parts of the
+newest sealed generation. When they do not carry the fixture's boot banner, the cell starts at
+part 0 of the next generation and its console observation records the move. A later
+generation or a gap still fails the cell. A banner past the fourth part also moves the start,
+so the cell fails on its console deadline, with the move in the record.
 
 Prerequisites, in addition to the list above:
 
