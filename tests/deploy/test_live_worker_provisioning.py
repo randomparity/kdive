@@ -4225,3 +4225,178 @@ def test_authority_proof_tears_down_only_after_its_prerequisites_installed_acl()
     )
     assert guard in cleanup
     assert cleanup.index(guard) < cleanup.index("ansible-playbook -i inventory")
+
+
+GUEST_APPARMOR_TASKS = LOCAL_WORKER / "tasks" / "guest_apparmor.yml"
+
+
+def _guest_apparmor_tasks() -> list[dict[str, Any]]:
+    return yaml.safe_load(GUEST_APPARMOR_TASKS.read_text(encoding="utf-8"))
+
+
+def _guest_apparmor_task(name: str) -> dict[str, Any]:
+    for block in _guest_apparmor_tasks():
+        for task in block.get("block", []):
+            if task["name"] == name:
+                return {**task, "when": block["when"]}
+    raise AssertionError(f"no task named {name!r}")
+
+
+def test_guest_apparmor_gate_is_debian_with_apparmor_enabled() -> None:
+    fact = _task(
+        _guest_apparmor_tasks(), "Decide whether session guests get per-domain AppArmor profiles"
+    )
+    expression = cast(dict[str, str], fact["ansible.builtin.set_fact"])[
+        "local_worker_host_guest_apparmor"
+    ]
+    env = Environment(undefined=StrictUndefined)
+    for family, status, expected in [
+        ("Debian", "enabled", "True"),
+        ("Debian", "disabled", "False"),
+        ("RedHat", "enabled", "False"),
+    ]:
+        facts = {"os_family": family, "apparmor": {"status": status}}
+        assert env.from_string(expression).render(ansible_facts=facts).strip() == expected
+    no_fact = env.from_string(expression).render(ansible_facts={"os_family": "Debian"})
+    assert no_fact.strip() == "False"
+
+
+def test_guest_apparmor_runs_on_both_host_plays() -> None:
+    local = yaml.safe_load((LOCAL_WORKER / "tasks" / "main.yml").read_text(encoding="utf-8"))
+    local_import = _task(local, "Confine session guests with per-domain AppArmor profiles")
+    assert local_import["ansible.builtin.import_tasks"] == "guest_apparmor.yml"
+    runner = yaml.safe_load(MAIN_TASKS.read_text(encoding="utf-8"))
+    runner_import = _task(runner, "Import reusable session guest AppArmor confinement")
+    assert runner_import["ansible.builtin.import_role"] == {
+        "name": "local_worker_host",
+        "tasks_from": "guest_apparmor.yml",
+    }
+    assert runner_import["vars"] == {
+        "local_worker_host_operator_user": "{{ live_vm_host_operator_user }}"
+    }
+    names = [t["name"] for t in runner]
+    assert names.index("Import reusable session guest AppArmor confinement") < names.index(
+        "Install the boot-persistent session libvirtd system unit"
+    )
+
+
+def test_guest_apparmor_role_files_exist() -> None:
+    for task_name in ("Install the QEMU confinement shim", "Install the AppArmor profile helper"):
+        source = _guest_apparmor_task(task_name)["ansible.builtin.copy"]["src"]
+        assert (LOCAL_WORKER / "files" / source).is_file()
+    hook = _guest_apparmor_task("Install the KDIVE libvirt qemu hook")
+    assert "'kdive_guest_apparmor_hook.py'" in hook["ansible.builtin.copy"]["content"]
+    assert (LOCAL_WORKER / "files" / "kdive_guest_apparmor_hook.py").is_file()
+
+
+def test_guest_apparmor_links_every_emulator_name() -> None:
+    find = _guest_apparmor_task("Find the host's QEMU system emulator names")
+    assert find["when"] == "local_worker_host_guest_apparmor"
+    assert cast(dict[str, str], find["ansible.builtin.find"])["file_type"] == "any"
+
+
+def test_guest_apparmor_sudoers_and_daemon_rules() -> None:
+    sudoers = _guest_apparmor_task(
+        "Allow the operator to run exactly the profile helper operations"
+    )
+    copy = cast(dict[str, str], sudoers["ansible.builtin.copy"])
+    assert copy["validate"] == "visudo -cf %s"
+    assert copy["mode"] == "0440"
+    assert copy["content"].count("NOPASSWD:") == 1
+    assert (
+        "/usr/lib/kdive/kdive-guest-apparmor prepare, /usr/lib/kdive/kdive-guest-apparmor release"
+        in copy["content"]
+    )
+    rule = _guest_apparmor_task(
+        "Let the libvirtd profile exec sudo for the hook and the confinement shim"
+    )
+    block = cast(dict[str, str], rule["ansible.builtin.blockinfile"])
+    assert block["path"] == "/etc/apparmor.d/local/usr.sbin.libvirtd"
+    assert block["block"].splitlines() == [
+        "{{ local_worker_host_sudo_binary.stdout }} PUx,",
+        "/usr/bin/kdive-qemu-confine PUx,",
+    ]
+
+
+def test_guest_apparmor_removal_branch_covers_every_installed_path() -> None:
+    removal = _guest_apparmor_task("Remove the session guest AppArmor files")
+    assert removal["when"] == "not local_worker_host_guest_apparmor"
+    assert set(removal["loop"]) == {
+        "/etc/libvirt/hooks/qemu.d/50-kdive-guest-apparmor",
+        "/etc/sudoers.d/kdive-guest-apparmor",
+        "{{ local_worker_host_guest_apparmor_shim_dir }}",
+        "/usr/bin/kdive-qemu-confine",
+        "/usr/lib/kdive/kdive-guest-apparmor",
+    }
+    rule = _guest_apparmor_task("Remove the hook's sudo and shim rules from the libvirtd profile")
+    assert rule["ansible.builtin.blockinfile"]["state"] == "absent"
+
+
+def _session_unit_content(gated: bool) -> str:
+    tasks = yaml.safe_load(_text(MAIN_TASKS))
+    install = _task(tasks, "Install the boot-persistent session libvirtd system unit")
+    content = cast(dict[str, str], install["ansible.builtin.copy"])["content"]
+    env = Environment(undefined=StrictUndefined, trim_blocks=True)
+    return env.from_string(content).render(
+        live_vm_host_operator_user="op",
+        live_vm_host_worker_libvirt_group="kdive-live-libvirt",
+        local_worker_host_guest_apparmor=gated,
+        local_worker_host_guest_apparmor_shim_dir="/usr/lib/kdive/qemu-confine",
+    )
+
+
+def test_session_libvirtd_unit_puts_the_shim_first_when_gated() -> None:
+    assert (
+        "Environment=PATH=/usr/lib/kdive/qemu-confine:/usr/local/sbin:/usr/local/bin:"
+        "/usr/sbin:/usr/bin:/sbin:/bin\n"
+    ) in _session_unit_content(True)
+    assert "Environment=PATH=" not in _session_unit_content(False)
+
+
+@pytest.mark.parametrize(
+    ("environ", "passes"),
+    [
+        ("XDG_RUNTIME_DIR=/run\0PATH=/usr/lib/kdive/qemu-confine:/usr/bin\0", True),
+        ("PATH=/usr/lib/kdive/qemu-confine:/usr/bin\0", True),
+        ("PATH=/usr/local/sbin:/usr/bin\0", False),
+        ("LD_LIBRARY_PATH=/usr/lib/kdive/qemu-confine:\0", False),
+    ],
+)
+def test_verify_requires_the_shim_on_the_running_daemon_path(environ: str, passes: bool) -> None:
+    tasks = yaml.safe_load(_text(VERIFY_TASKS))
+    check = _task(tasks, "Require the confinement shim first on the session libvirtd PATH")
+    assert check["when"] == "local_worker_host_guest_apparmor"
+    that = cast(dict[str, list[str]], check["ansible.builtin.assert"])["that"]
+    env = Environment(undefined=StrictUndefined)
+    env.filters["b64decode"] = lambda value: value
+    rendered = env.from_string("{{ " + that[0] + " }}").render(
+        live_vm_host_system_libvirt_environ={"content": environ},
+        local_worker_host_guest_apparmor_shim_dir="/usr/lib/kdive/qemu-confine",
+    )
+    assert rendered == str(passes)
+
+
+def test_guest_apparmor_hook_gets_the_operator_uid() -> None:
+    hook = _guest_apparmor_task("Install the KDIVE libvirt qemu hook")
+    copy = cast(dict[str, str], hook["ansible.builtin.copy"])
+
+    def role_file(_kind: str, name: str) -> str:
+        return (LOCAL_WORKER / "files" / name).read_text(encoding="utf-8")
+
+    rendered = (
+        Environment(undefined=StrictUndefined)
+        .from_string(copy["content"])
+        .render(
+            lookup=role_file,
+            local_worker_host_operator_user="op",
+            ansible_facts={
+                "getent_passwd": {"op": ["x", "1234", "1234", "", "/home/op", "/bin/sh"]}
+            },
+        )
+    )
+    assert 'OPERATOR_UID = "1234"' in rendered
+    assert "@OPERATOR_UID@" not in rendered
+    assert (copy["dest"], copy["mode"]) == (
+        "/etc/libvirt/hooks/qemu.d/50-kdive-guest-apparmor",
+        "0755",
+    )

@@ -34,8 +34,8 @@
   changed_when: false
 
 # Part 2: the delta check-local-libvirt.sh does not cover. On the Ubuntu target there is no
-# static disk label to assert; session guests lack per-domain AppArmor confinement
-# (ADR-0741). Group/runtime checks below do not prove guest confinement.
+# static disk label to assert; guest confinement comes from per-domain AppArmor profiles
+# (ADR-0879). Group/runtime checks below do not prove it.
 - name: Assert the service account is in kvm and libvirt
   ansible.builtin.command: "id -nG {{ live_vm_host_operator_user }}"
   register: live_vm_host_groups
@@ -436,6 +436,29 @@
       systemctl restart kdive-libvirtd-live.service, which stops every guest the daemon runs,
       and rerun provisioning.
     quiet: true
+
+- name: Read the selected session libvirtd environment
+  ansible.builtin.slurp:
+    src: "/proc/{{ live_vm_host_system_libvirt_main_pid.stdout }}/environ"
+  register: live_vm_host_system_libvirt_environ
+  when: local_worker_host_guest_apparmor
+
+# A daemon started before the unit carried this PATH also predates the hook. Restarting ends
+# every guest it runs, so the converge never does it.
+- name: Require the confinement shim first on the session libvirtd PATH
+  ansible.builtin.assert:
+    that:
+      - >-
+        ('\0PATH=' ~ local_worker_host_guest_apparmor_shim_dir ~ ':')
+        in ('\0' ~ (live_vm_host_system_libvirt_environ.content | b64decode))
+    fail_msg: >-
+      kdive-libvirtd-live.service must start with {{ local_worker_host_guest_apparmor_shim_dir }}
+      first on its PATH, or its guests cannot start under their per-domain AppArmor profiles
+      (ADR-0879). Drain Systems on the selected endpoint, then run
+      systemctl restart kdive-libvirtd-live.service, which stops every guest the daemon runs,
+      and rerun provisioning.
+    quiet: true
+  when: local_worker_host_guest_apparmor
 
 - name: Inspect the selected session libvirt socket
   ansible.builtin.stat:

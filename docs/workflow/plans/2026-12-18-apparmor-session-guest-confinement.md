@@ -955,6 +955,32 @@ def test_guest_apparmor_removal_branch_covers_every_installed_path() -> None:
     assert rule["ansible.builtin.blockinfile"]["state"] == "absent"
 
 
+def test_guest_apparmor_hook_gets_the_operator_uid() -> None:
+    hook = _guest_apparmor_task("Install the KDIVE libvirt qemu hook")
+    copy = cast(dict[str, str], hook["ansible.builtin.copy"])
+
+    def role_file(_kind: str, name: str) -> str:
+        return (LOCAL_WORKER / "files" / name).read_text(encoding="utf-8")
+
+    rendered = (
+        Environment(undefined=StrictUndefined)
+        .from_string(copy["content"])
+        .render(
+            lookup=role_file,
+            local_worker_host_operator_user="op",
+            ansible_facts={
+                "getent_passwd": {"op": ["x", "1234", "1234", "", "/home/op", "/bin/sh"]}
+            },
+        )
+    )
+    assert 'OPERATOR_UID = "1234"' in rendered
+    assert "@OPERATOR_UID@" not in rendered
+    assert (copy["dest"], copy["mode"]) == (
+        "/etc/libvirt/hooks/qemu.d/50-kdive-guest-apparmor",
+        "0755",
+    )
+
+
 def _session_unit_content(gated: bool) -> str:
     tasks = yaml.safe_load(_text(MAIN_TASKS))
     install = _task(tasks, "Install the boot-persistent session libvirtd system unit")
@@ -1167,10 +1193,12 @@ Step 4. Create `deploy/ansible/roles/local_worker_host/tasks/guest_apparmor.yml`
           /usr/bin/kdive-qemu-confine PUx,
       register: local_worker_host_libvirtd_local_rule
 
+    # Not a handler: the rules must be loaded before this play starts a session daemon, which
+    # happens before any handler flush.
     - name: Reload the libvirtd profile with the hook's rules
       ansible.builtin.command:
         argv: [apparmor_parser, -r, /etc/apparmor.d/usr.sbin.libvirtd]
-      when: local_worker_host_libvirtd_local_rule.changed
+      when: local_worker_host_libvirtd_local_rule.changed  # noqa: no-handler
       changed_when: true
 
     - name: Create the libvirt qemu hook directory
