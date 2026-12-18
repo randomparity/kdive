@@ -1,4 +1,4 @@
-"""Tests for the root profile helper deploy/apparmor/kdive_guest_apparmor.py (ADR-0879)."""
+"""Tests for the root profile helper kdive_guest_apparmor.py (ADR-0879)."""
 
 from __future__ import annotations
 
@@ -13,7 +13,8 @@ from types import ModuleType
 
 import pytest
 
-HELPER = Path(__file__).resolve().parents[2] / "deploy" / "apparmor" / "kdive_guest_apparmor.py"
+FILES = Path(__file__).resolve().parents[2] / "deploy/ansible/roles/local_worker_host/files"
+HELPER = FILES / "kdive_guest_apparmor.py"
 UUID = "0b6c1d2e-3f40-4a5b-8c6d-7e8f9a0b1c2d"
 SYSTEM = "11111111-2222-4333-8444-555555555555"
 SHIM = "/usr/lib/kdive/qemu-confine"

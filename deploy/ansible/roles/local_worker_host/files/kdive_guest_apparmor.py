@@ -145,8 +145,9 @@ def _require_prepare_inputs(domain: Domain) -> tuple[str, str]:
     ):
         raise Refused(
             f"domain {domain.name} uses emulator {domain.emulator!r}, not one in {SHIM_DIR}; "
-            "drain Systems, run systemctl restart kdive-libvirtd-live.service so its PATH "
-            "starts with that directory, and define the domain again"
+            "drain Systems, restart the session daemon so its PATH starts with that directory "
+            "(systemctl restart kdive-libvirtd-live.service on a runner; on a local host, stop "
+            "it and run examples/local-libvirt/demo-up.sh), and define the domain again"
         )
     return domain.domain_id, domain.name
 
