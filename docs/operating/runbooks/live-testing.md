@@ -2363,8 +2363,11 @@ the stack pointer `r1`; kernel addresses start at `0xC000000000000000`; `vfs_rea
 are in `r3` to `r6` (ELFv2); its caller is one of `ksys_read`, `sys_read`, `ksys_pread64` and
 `sys_pread64`, and the walk must reach a `system_call` frame. gdb places `break vfs_read` after
 the ELFv2 global entry and the prologue, so the `debug.read_frame` cell requires the stop inside
-`vfs_read`, not at its `/proc/kallsyms` address. gdb lists no local of `vfs_read` at that stop
-in the ppc64le fixture, so the cell requires the `ret` local only on x86_64.
+`vfs_read`, not at its `/proc/kallsyms` address. The ppc64le build of the fixture gives the
+`ret` local of `vfs_read` no location, and gdb leaves an optimized-out local out of its answer,
+so the cell requires `ret` only on x86_64. A fixture from another compiler or kernel version can
+differ; `gdb -batch -ex "info scope vfs_read" vmlinux` then ends with `Symbol ret is optimized
+out.` or gives its location.
 
 The pseries gdbstub under KVM cannot single-step or insert a hardware watchpoint
 ([ADR-0712](../../adr/0712-debug-capability-table-refuses-single-step-and-watchpoints.md)). The

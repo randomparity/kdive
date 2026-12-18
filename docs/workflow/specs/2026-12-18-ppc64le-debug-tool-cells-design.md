@@ -36,7 +36,7 @@ branches inside each body (the facts would have no single place for a hermetic t
 | `read_callers` | `ksys_read __x64_sys_read ksys_pread64 __x64_sys_pread64` | `ksys_read sys_read ksys_pread64 sys_pread64` | powerpc syscall wrapper |
 | `syscall_frame` (substring) | `syscall` | `system_call` | `system_call_exception` |
 | `breaks_at_entry` | yes | no | gdb skips the ELFv2 global entry and the prologue |
-| `frame_locals` | `ret` | none | the native run listed no local at the ppc64le stop |
+| `frame_locals` | `ret` | none | `ret` is optimized out in the ppc64le fixture build; check with `gdb -batch -ex "info scope vfs_read" vmlinux` |
 | `single_step` | yes | no | ADR-0712 |
 | `hw_watchpoint` | yes | no | ADR-0712 |
 

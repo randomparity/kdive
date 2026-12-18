@@ -60,8 +60,9 @@ PPC64LE_KVM_HV = DebugArch(
     syscall_frame="system_call",
     # gdb places the breakpoint after the ELFv2 global entry and the prologue.
     breaks_at_entry=False,
-    # A native run (#3883) showed that gdb lists the four arguments and no local at this stop
-    # in the ppc64le fixture. The cause is not known, so the cell requires no local there.
+    # The ppc64le build of the fixture gives ``ret`` no location, and gdb leaves an
+    # optimized-out local out of its answer. A fixture from another compiler or kernel version
+    # can differ: ``gdb -batch -ex "info scope vfs_read" vmlinux`` shows it.
     frame_locals=(),
     # The pseries gdbstub under KVM neither single-steps nor inserts a hardware watchpoint.
     single_step=False,
