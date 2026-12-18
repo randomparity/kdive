@@ -50,6 +50,7 @@ from tests.integration.live_stack.catalog import (
     _staged_image,
     _uploading,
     _visible_resources,
+    image_delete_rejection,
 )
 from tests.integration.live_stack.scenario import CellRun, ScenarioStop
 from tests.integration.live_stack.tool_cells import (
@@ -514,6 +515,15 @@ def _rejection_grants(tool: str, boundary: Boundary, project: str) -> Grants:
     return _viewer(project)
 
 
+def _rejection(tool: str, boundary: Boundary, project: str) -> Rejection:
+    """The call ``boundary`` must reject, with the answer each tool gives for it."""
+    args = (_invalid if boundary == "validation" else _valid)(tool, project)
+    grants = _rejection_grants(tool, boundary, project)
+    if tool == "images.delete":
+        return image_delete_rejection(boundary, args, grants)
+    return Rejection(args, grants)
+
+
 def _image_setup(
     base_url: str, issuer: OidcIssuer, db_url: str, project: str
 ) -> AbstractAsyncContextManager[Mapping[str, object]]:
@@ -570,10 +580,7 @@ async def _scenario(run: CellRun, base_url: str, issuer: OidcIssuer, db_url: str
         await prove_functional(run, caller, grants, body, snapshot)
         return
     boundary = boundary_of(cell)
-    args = _invalid if boundary == "validation" else _valid
-    rejection = Rejection(
-        args(cell.operation, project), _rejection_grants(cell.operation, boundary, project)
-    )
+    rejection = _rejection(cell.operation, boundary, project)
     factory = _SETUPS.get((cell.operation, boundary))
     setup = partial(factory, base_url, issuer, db_url, project) if factory else None
     await prove_rejection(run, caller, boundary, rejection, snapshot, setup=setup)

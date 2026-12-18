@@ -1504,6 +1504,8 @@ whole shapes catalog to the per-project one:
 - `images.upload`, `images.delete` and `images.list` upload the staged qcow2 to
   `uploads/q/<project>/` with the metadata the upload reassembly writes, register it, delete the
   image and purge every version of the quarantine key and the published object;
+- the `images.delete` project-isolation cell accepts `configuration_error` only when the answer for
+  a foreign private image equals the answer for an unknown image ID, called in the same cell;
 - `shapes.set` and `shapes.delete` create and remove a `cov-<hex>` shape;
 - `shapes.set` takes one allocation in `KDIVE_PROJECT` and releases it.
 - `resources.availability` requires an idle fleet with one available local host of capacity
