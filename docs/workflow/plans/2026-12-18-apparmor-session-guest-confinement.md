@@ -205,6 +205,12 @@ def test_system_id_paths_are_skipped_for_other_domain_names(tmp_path: Path) -> N
     [
         (b"x" * (1024 * 1024 + 1), "exceeds"),
         (b"<!DOCTYPE d [<!ENTITY e 'x'>]><domain/>", "DOCTYPE"),
+        ("<!DOCTYPE d [<!ENTITY e 'x'>]><domain/>".encode("utf-16"), "NUL byte"),
+        (
+            '<?xml version="1.0" encoding="UTF-16LE"?><domain/>'.encode("utf-16-le"),
+            "NUL byte",
+        ),
+        (b"<domain>\xe9</domain>", "not UTF-8"),
         (b"<domain", "does not parse"),
         (b"<network/>", "not <domain>"),
         (_xml(uuid="0B6C1D2E-3F40-4A5B-8C6D-7E8F9A0B1C2D"), "canonical"),
@@ -368,6 +374,14 @@ def read_xml(stream: BinaryIO) -> bytes:
     data = stream.read(MAX_XML_BYTES + 1)
     if len(data) > MAX_XML_BYTES:
         raise Refused(f"domain XML exceeds {MAX_XML_BYTES} bytes")
+    # The byte search below only sees declarations in an ASCII-compatible encoding. UTF-16 and
+    # UTF-32 put NUL bytes in every ASCII character, and expat reads them on their own.
+    if b"\0" in data:
+        raise Refused("domain XML carries a NUL byte; libvirt sends UTF-8")
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise Refused(f"domain XML is not UTF-8: {exc.reason}") from exc
     if b"<!DOCTYPE" in data or b"<!ENTITY" in data:
         raise Refused("domain XML carries a DOCTYPE or ENTITY declaration")
     return data

@@ -69,6 +69,14 @@ def read_xml(stream: BinaryIO) -> bytes:
     data = stream.read(MAX_XML_BYTES + 1)
     if len(data) > MAX_XML_BYTES:
         raise Refused(f"domain XML exceeds {MAX_XML_BYTES} bytes")
+    # The byte search below only sees declarations in an ASCII-compatible encoding. UTF-16 and
+    # UTF-32 put NUL bytes in every ASCII character, and expat reads them on their own.
+    if b"\0" in data:
+        raise Refused("domain XML carries a NUL byte; libvirt sends UTF-8")
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise Refused(f"domain XML is not UTF-8: {exc.reason}") from exc
     if b"<!DOCTYPE" in data or b"<!ENTITY" in data:
         raise Refused("domain XML carries a DOCTYPE or ENTITY declaration")
     return data

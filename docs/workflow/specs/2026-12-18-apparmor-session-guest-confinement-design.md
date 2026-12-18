@@ -73,7 +73,8 @@ Input: argv `prepare` or `release`; stdin at most 1 MiB; `SUDO_UID` names the op
 home directory the domain paths use. Refusals (exit 1, one-line stderr naming the check and the
 remedy):
 
-- input over the bound, or containing `<!DOCTYPE` or `<!ENTITY`; no `SUDO_UID` account;
+- input over the bound, not UTF-8, with a NUL byte, or containing `<!DOCTYPE` or `<!ENTITY`;
+  no `SUDO_UID` account;
 - not a `<domain>` root; `<uuid>` not canonical lowercase; `id` not decimal or `name` outside
   `[A-Za-z0-9._+-]+` (prepare only);
 - prepare: emulator not `/usr/lib/kdive/qemu-confine/qemu-system-<name>`;
@@ -183,7 +184,7 @@ daemon, not for host root).
 
 Controls:
 
-- B1: size bound, DOCTYPE/ENTITY refusal, canonical UUID, validated id and name, fixed profile
+- B1: size bound, UTF-8 without NUL, DOCTYPE/ENTITY refusal, canonical UUID, validated id and name, fixed profile
   name, marker ownership, `virt-aa-helper` path validation under its own AppArmor profile.
   Leaks only the refusal reason.
 - B2: sudoers allows exactly `prepare` and `release`; `sudo -n` never prompts. A confined QEMU

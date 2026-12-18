@@ -134,6 +134,12 @@ def test_system_id_paths_are_skipped_for_other_domain_names(tmp_path: Path) -> N
     [
         (b"x" * (1024 * 1024 + 1), "exceeds"),
         (b"<!DOCTYPE d [<!ENTITY e 'x'>]><domain/>", "DOCTYPE"),
+        ("<!DOCTYPE d [<!ENTITY e 'x'>]><domain/>".encode("utf-16"), "NUL byte"),
+        (
+            '<?xml version="1.0" encoding="UTF-16LE"?><domain/>'.encode("utf-16-le"),
+            "NUL byte",
+        ),
+        (b"<domain>\xe9</domain>", "not UTF-8"),
         (b"<domain", "does not parse"),
         (b"<network/>", "not <domain>"),
         (_xml(uuid="0B6C1D2E-3F40-4A5B-8C6D-7E8F9A0B1C2D"), "canonical"),
