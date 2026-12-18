@@ -23,6 +23,8 @@ from kdive.images.families._fedora_customize import (
     KDUMP_SYSCTL_CONTENT,
     KDUMP_SYSCTL_PATH,
     READINESS_MARKER,
+    RTAS_HOTPLUG_PACKAGES,
+    RTAS_HOTPLUG_SERVICE,
     cloud_init_first_boot_steps,
     debug_image_steps,
     drgn_version_marker_steps,
@@ -116,6 +118,11 @@ class RhelFamily:
         if _el_major(ctx.distro, ctx.version) is not None and "drgn" in ctx.packages:
             steps.append(RunCommand(_ENABLE_EPEL_CMD))
         steps.append(InstallPackages(ctx.packages))
+        # The pseries hot-plug daemon is a platform need, not part of the family package set, so
+        # it applies to every image kind and survives a ``--packages`` override (#3888).
+        if ctx.rtas_hotplug:
+            steps.append(InstallPackages(RTAS_HOTPLUG_PACKAGES))
+            steps.append(RunCommand(f"systemctl enable {RTAS_HOTPLUG_SERVICE}"))
         # Enable sshd exactly when this image declares the SSH capability, which ``capabilities()``
         # ties to ``kind`` (every debug image, never a build-host image). Gating on ``kind`` (not
         # package membership) keeps the declaration and the enable from diverging: a debug image

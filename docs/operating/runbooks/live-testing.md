@@ -2275,7 +2275,7 @@ worker's libvirt defined no `kdive-` domain and `KDIVE_INSTALL_STAGING` was empt
 #### GDB debug tool cells (#2813)
 
 `tests/integration/test_debug_tool_cells_live.py::test_debug_tool_cell` carries the 480 x86_64
-local-libvirt cells of the 23 `debug.*` tools: 96 `functional` (`debug.start_session` as both
+local-libvirt cells of the 23 `debug.*` tools (the ppc64le cells are below): 96 `functional` (`debug.start_session` as both
 `gdbstub` and `drgn-live`) and 384 rejection cells. Local-libvirt supports both transports, so
 no `capability` cell exists. The `debug.list_sessions` `authorization` and `project-isolation`
 cells prove denied visibility against a viewer who sees the target session
@@ -2343,7 +2343,38 @@ uv run python -m pytest -m live_stack tests/integration/test_debug_tool_cells_li
   gdbstub session. They compare the project rows (including its debug sessions), the jobs naming
   the System or Run, and whether its domain is defined.
 
-The ppc64le local cells share the node but are owner #2818's; the remote cells are #3113's.
+The node also carries the 960 ppc64le cells, 480 for each lane (#3883); the remote lane is in
+the [remote runbook](remote-live-stack.md#13-remote-gdb-debug-tool-cells-3113). The bodies read
+their architecture facts from one table,
+`tests/integration/live_stack/debug_arch.py`, and a guest architecture and accelerator without a
+row stop `blocked` before any provisioning. A ppc64le run needs:
+
+- a `gdb` on the MCP server's PATH that debugs ppc64le: the native one on a ppc64le host. Run
+  the ppc64le cells from a ppc64le controller. On a controller of another architecture the
+  product asks for `gdb-multiarch`, and no run has proved the cells there;
+- `objdump` on the test host, as for x86_64;
+- the ppc64le `longterm` fixture under `KDIVE_FIXTURE_ROOT`, written into the bindings with
+  `--kernel-baseline longterm`;
+- the local lane image `fedora-kdive-ready-44-ppc64le`; the remote cells take their image and
+  the controller rule from the remote runbook.
+
+On ppc64le under `kvm-hv` the cells compare with these facts: the program counter is `pc` and
+the stack pointer `r1`; kernel addresses start at `0xC000000000000000`; `vfs_read`'s arguments
+are in `r3` to `r6` (ELFv2); its caller is one of `ksys_read`, `sys_read`, `ksys_pread64` and
+`sys_pread64`, and the walk must reach a `system_call` frame. gdb places `break vfs_read` after
+the ELFv2 global entry and the prologue, so the `debug.read_frame` cell requires the stop inside
+`vfs_read`, not at its `/proc/kallsyms` address. The ppc64le build of the fixture gives the
+`ret` local of `vfs_read` no location, and gdb leaves an optimized-out local out of its answer,
+so the cell requires `ret` only on x86_64. A fixture from another compiler or kernel version can
+differ; `gdb -batch -ex "info scope vfs_read" vmlinux` then ends with `Symbol ret is optimized
+out.` or gives its location.
+
+The pseries gdbstub under KVM cannot single-step or insert a hardware watchpoint
+([ADR-0712](../../adr/0712-debug-capability-table-refuses-single-step-and-watchpoints.md)). The
+32 ppc64le functional cells of `debug.advance`, `debug.set_watchpoint`,
+`debug.list_watchpoints` and `debug.clear_watchpoint` therefore record `blocked` with that
+reason before any provisioning, until #3894 binds them as `unsupported` cells. Their
+rejection cells run.
 
 Last run (the 21-tool set, 440 cells, before #3690): candidate `e5215fc6d` (server, worker and
 reconciler at that SHA in both configurations), a disposable Fedora 44 x86_64 KVM lab guest with

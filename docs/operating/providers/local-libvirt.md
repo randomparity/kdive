@@ -79,6 +79,10 @@ These are the points where the two families genuinely diverge, not just in packa
   `qemu-system-ppc`). The RedHat family answers by *nativeness* instead: `qemu-kvm` is the
   metapackage that pulls this host's own emulator, and Enterprise Linux ships no `qemu-system-*`
   package at all ([ADR-0641](../../adr/0641-redhat-qemu-emulator-package-by-nativeness.md)).
+  On ppc64le the default Enterprise Linux repositories supply no `qemu-kvm` package. Host
+  preparation refuses that host, and the qualification contract has no host-install cell for
+  it ([ADR-0877](../../adr/0877-remove-ppc64le-enterprise-host-install-cell.md)). Use Fedora or
+  a Debian-family distribution on a ppc64le host.
 - **CodeReady Builder and source repositories.** Enterprise Linux keeps `libvirt-devel` and
   `libguestfs-devel` in CRB/CodeReady Builder. Enable it before `install-host.sh`; on Rocky or
   AlmaLinux use `sudo dnf config-manager --set-enabled crb` after installing
@@ -137,6 +141,19 @@ These are the points where the two families genuinely diverge, not just in packa
   directory, so on a RedHat-family host the unpinned default fails the first provision with
   `Cannot create user runtime directory '/nonexistent/.cache/libvirt': Permission denied`,
   reported as an `infrastructure_failure`.
+- **Worker search path.** The gate of the fixed worker
+  (`deploy/systemd/bin/kdive-live-worker-gate`) sets `PATH=/usr/sbin:/usr/bin:/sbin:/bin` for the
+  worker. The value is fixed: the worker does not inherit `PATH` from the unit, the slot
+  environment file or a caller. A host that keeps `/usr/sbin` separate from `/usr/bin`, such as
+  Debian and Ubuntu, holds `tune2fs` only in `/usr/sbin`, so the rootfs build of `images.publish`
+  needs the system administration directories. A tool in another directory, such as
+  `/usr/local/bin`, is not found. When the lifecycle worker venv is installed,
+  `just check-local-libvirt` looks for each rootfs build tool with this search path and fails for
+  a tool that the worker cannot find. The preflight uses the value of the gate in the checkout.
+  The units run the installed copy, `/usr/local/libexec/kdive-live-worker-gate`, so a host with
+  an earlier worker install gets the search path only after
+  `deploy/systemd/install-live-worker-lifecycle.sh` (or the `live_vm_host` role, which installs
+  the same file) runs again and the workers start again.
 - **Core-file limit.** The lifecycle installer raises `RLIMIT_CORE` before launching the session
   libvirt daemon. Classic sudo zeroes it, so every RedHat-family host would otherwise reach the
   launch with a zero hard limit and fail every domain start with `cannot limit core file size of

@@ -42,6 +42,10 @@ class CustomizeContext:
             fadump), False where the capture kernel stays in its dracut initramfs (x86_64 kdump).
             Resolved by the caller from ``kdive.domain.platform.arch_traits``, keeping the family
             free of ``if arch == …`` branches the way ``console_device`` already is.
+        rtas_hotplug: The arch's resolved ``rtas_hotplug`` trait — True where the guest needs a
+            userspace daemon to show a hot-plugged PCI device (ppc64le pseries), False where
+            the kernel handles hot-plug alone (x86_64). Resolved by the caller, like
+            ``fadump_capture``.
     """
 
     kind: RootfsImageKind
@@ -51,6 +55,7 @@ class CustomizeContext:
     distro: str
     version: str
     fadump_capture: bool
+    rtas_hotplug: bool
 
 
 class FamilyCustomizer(Protocol):

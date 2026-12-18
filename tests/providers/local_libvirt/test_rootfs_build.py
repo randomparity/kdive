@@ -403,6 +403,17 @@ def test_customize_context_threads_fadump_capture_from_the_arch_traits(tmp_path:
     assert rec2.customize_ctxs[0].fadump_capture is False
 
 
+def test_customize_context_threads_rtas_hotplug_from_the_arch_traits(tmp_path: Path) -> None:
+    # Same wiring guard as fadump_capture: the plane resolves the arch, the family reads the trait.
+    rec = _Recorder()
+    _plane(tmp_path, rec).build(_spec(name="fedora-kdive-ready-44-ppc64le", arch="ppc64le"))
+    assert rec.customize_ctxs[0].rtas_hotplug is True
+
+    rec2 = _Recorder()
+    _plane(tmp_path, rec2).build(_spec(name="fedora-kdive-ready-44", arch="x86_64"))
+    assert rec2.customize_ctxs[0].rtas_hotplug is False
+
+
 def test_readiness_unit_is_rendered_with_the_family_kdump_unit(tmp_path: Path) -> None:
     # The plane (not the family) renders the kdive-ready unit; it must order After= the family's
     # kdump_unit so a non-rhel family closes the arm-vs-ready race (ADR-0251 point 6 / #824). This
@@ -811,6 +822,7 @@ def _rhel_steps(
         distro=distro,
         version=version,
         fadump_capture=False,
+        rtas_hotplug=False,
     )
     return RhelFamily().customize_steps(ctx)
 

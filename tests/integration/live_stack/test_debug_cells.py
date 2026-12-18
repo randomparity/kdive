@@ -19,6 +19,7 @@ from kdive.providers.shared.debug_common.gdbmi.core.engine import GdbMiEngine
 from scripts.coverage_campaign.contract import FILTERED_LIST_BOUNDARIES, Cell, build_contract
 from scripts.coverage_campaign.evidence import Outcome
 from tests.integration.live_stack import debug_cells
+from tests.integration.live_stack.debug_arch import PPC64LE_KVM_HV, X86_64_KVM, DebugArch
 from tests.integration.live_stack.debug_cells import (
     BODIES,
     BREAK_AT,
@@ -119,23 +120,27 @@ def test_a_missing_debugger_or_dependency_blocks(cross: bool) -> None:
         checked(ToolResponse.failure("s", ErrorCategory.DEBUG_ATTACH_FAILURE, detail="x"), "a")
 
 
-def _cells(provider: str = "local-libvirt") -> list[Cell]:
+def _cells(provider: str = "local-libvirt", guest_arch: str = "x86_64") -> list[Cell]:
     return [
         c
         for c in build_contract().cells
-        if c.operation in TOOLS and c.provider == provider and c.guest_arch == "x86_64"
+        if c.operation in TOOLS and c.provider == provider and c.guest_arch == guest_arch
     ]
 
 
+_ARCHES = {"x86_64": X86_64_KVM, "ppc64le": PPC64LE_KVM_HV}
+
+
+@pytest.mark.parametrize("guest_arch", sorted(_ARCHES))
 @pytest.mark.parametrize("provider", ["local-libvirt", REMOTE])
-def test_rejection_covers_every_boundary_of_every_tool(provider: str) -> None:
-    cells = [c for c in _cells(provider) if c.kind == "rejection"]
+def test_rejection_covers_every_boundary_of_every_tool(provider: str, guest_arch: str) -> None:
+    cells = [c for c in _cells(provider, guest_arch) if c.kind == "rejection"]
     assert len(cells) == 384
     assert not [c for c in cells if c.id.endswith("/capability")]
     pairs = {(c.operation, boundary_of(c), variant_of(c)) for c in cells}
     assert {tool for tool, _, _ in pairs} == set(TOOLS)
     for tool, boundary, variant in pairs:
-        call = rejection(tool, boundary, _TARGET, variant)
+        call = rejection(tool, boundary, _TARGET, variant, _ARCHES[guest_arch])
         if tool == "debug.list_sessions":
             ident = cast(Mapping[str, object], call.args["request"])["run_id"]
         else:
@@ -164,9 +169,19 @@ def test_rejection_covers_every_boundary_of_every_tool(provider: str) -> None:
             assert call.categories == {expected}
 
 
+@pytest.mark.parametrize(("arch", "pc"), [(X86_64_KVM, "rip"), (PPC64LE_KVM_HV, "pc")])
+def test_rejection_reads_the_architecture_pc(arch: DebugArch, pc: str) -> None:
+    call = rejection("debug.read_registers", "authentication", _TARGET, "gdbstub", arch)
+    assert call.args == {"session_id": "ses-1", "registers": [pc]}
+    other = rejection("debug.read_memory", "authentication", _TARGET, "gdbstub", arch)
+    assert other.args == {"session_id": "ses-1", "address": 4096, "byte_count": 8}
+
+
 def test_list_sessions_control_is_a_viewer_who_knows_the_target_session() -> None:
     for boundary in ("authorization", "project-isolation"):
-        control = rejection("debug.list_sessions", boundary, _TARGET, "gdbstub").filtered
+        control = rejection(
+            "debug.list_sessions", boundary, _TARGET, "gdbstub", X86_64_KVM
+        ).filtered
         assert control is not None and control.grants.roles == {"cov-t": "viewer"}
         assert asyncio.run(control.expected_item()) == "ses-1"
 
@@ -224,9 +239,18 @@ def _session(
     scenario_id: str | None = None,
     provider: str = "local-libvirt",
     lane: object = None,
+    platform: tuple[str, str] = ("x86_64", "kvm"),
+    truth: Truth | None = None,
 ) -> Session:
     scenario_id = scenario_id or f"tool/{tool}/gdbstub/functional"
-    cell = SimpleNamespace(operation=tool, scenario_id=scenario_id, provider=provider)
+    cell = SimpleNamespace(
+        id="c",
+        operation=tool,
+        scenario_id=scenario_id,
+        provider=provider,
+        guest_arch=platform[0],
+        accelerator=platform[1],
+    )
     run = cast(CellRun, SimpleNamespace(cell=cell))
     guest = cast(
         Guest,
@@ -240,7 +264,7 @@ def _session(
         {"release": "6.18.54-kdive"},
         "run-1",
         Endpoint("127.0.0.1", 1),
-        _truth(),
+        truth or _truth(),
         "postgresql://unused",
         Path("/fixture"),
     )
@@ -271,12 +295,21 @@ def _stop_answers(**extra: _Answer) -> dict[str, _Answer]:
     }
 
 
-def _run(tool: str, debugger: _Debugger, monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
+_PPC64LE = ("ppc64le", "kvm-hv")
+
+
+def _run(
+    tool: str,
+    debugger: _Debugger,
+    monkeypatch: pytest.MonkeyPatch,
+    platform: tuple[str, str] = ("x86_64", "kvm"),
+    truth: Truth | None = None,
+) -> dict[str, object]:
     async def resumed(_self: Session, call: Any) -> ToolResponse:
         return cast(ToolResponse, await call)
 
     monkeypatch.setattr(Session, "resumed", resumed)
-    session = _session(tool, debugger)
+    session = _session(tool, debugger, platform=platform, truth=truth)
 
     async def body() -> dict[str, object]:
         try:
@@ -665,7 +698,7 @@ def test_read_frame_needs_entry_values_at_the_registers(monkeypatch: pytest.Monk
             ),
             "buf is not a user pointer",
         ),
-        (_read_frame(local="tmp"), "no ret local"),
+        (_read_frame(local="tmp"), r"no \['ret'\] local: the locals are \['tmp'\]"),
         (_read_frame(rip=_RIP), "entry"),
     ],
     ids=["order", "optimized-out", "count", "kernel-buf", "no-ret", "past-entry"],
@@ -676,6 +709,89 @@ def test_read_frame_needs_the_entry_arguments(
     with pytest.raises(AssertionError, match=message):
         _run("debug.read_frame", debugger, monkeypatch)
     assert debugger.calls[-1][0] == "debug.end_session"
+
+
+# A ppc64le guest: kallsyms above the Book3S-64 kernel base, the stop past the ELFv2 entry.
+_PPC_KALLSYMS = """\
+c000000000010000 T _stext
+c000000000600000 T vfs_read
+c000000000600400 T vfs_write
+c000000000700000 T ksys_read
+c000000002000000 D linux_banner
+"""
+_PPC_PC = "0xc000000000600010"
+_PPC_REGISTERS = {
+    "r3": "0xc000000004c1e300",
+    "r4": "0x7fffc0de1000",
+    "r5": "0x4000",
+    "r6": "0x0",
+}
+
+
+def _ppc_run(tool: str, debugger: _Debugger, monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
+    core, module, text = parse_kallsyms(_PPC_KALLSYMS)
+    truth = Truth(b"Linux version 6.18.54-kdive (b@h) #1\n", core, module, text, 0)
+    return _run(tool, debugger, monkeypatch, _PPC64LE, truth)
+
+
+def _ppc_stop(**extra: _Answer) -> _Debugger:
+    frames = _frames(
+        (BREAK_AT, _PPC_PC),
+        ("ksys_read", "0xc000000000700020"),
+        ("system_call_exception", "0xc000000000030000"),
+    )
+    registers = _ok("read", pc=_PPC_PC, r1="0xc000000012345e00", **_PPC_REGISTERS)
+    answers = {"debug.backtrace": frames, "debug.read_registers": registers, **extra}
+    return _Debugger(_stop_answers(**answers))
+
+
+def test_read_registers_uses_the_ppc64le_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    debugger = _ppc_stop()
+    observed = _ppc_run("debug.read_registers", debugger, monkeypatch)
+    assert observed == {"pc_in": BREAK_AT, "r1_kernel": True}
+    assert ("debug.read_registers", {"session_id": "ses-1", "registers": ["pc", "r1"]}) in (
+        debugger.calls
+    )
+    user_stack = _ppc_stop(**{"debug.read_registers": _ok("read", pc=_PPC_PC, r1="0x7fffc0de1000")})
+    with pytest.raises(AssertionError, match="r1 is not a kernel address"):
+        _ppc_run("debug.read_registers", user_stack, monkeypatch)
+
+
+def _ppc_read_frame(registers: Mapping[str, str] = _PPC_REGISTERS) -> _Debugger:
+    """The frame of the native ppc64le run: the four arguments and no local."""
+    args = dict(zip(("file", "buf", "count", "pos"), _PPC_REGISTERS.values(), strict=True))
+    rows = [{"name": n, "type": "t", "value": v} for n, v in args.items()]
+    frame = {"func": BREAK_AT, "addr": _PPC_PC, "args": rows, "locals": []}
+    return _ppc_stop(
+        **{
+            "debug.read_registers": _ok("read", pc=_PPC_PC, **registers),
+            "debug.read_frame": _ok("read", level=0, frame=frame, truncated=False),
+        }
+    )
+
+
+def test_read_frame_uses_the_elfv2_registers(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The stop is at vfs_read+0x10: gdb places the breakpoint past the ELFv2 entry.
+    observed = _ppc_run("debug.read_frame", _ppc_read_frame(), monkeypatch)
+    assert observed["registers_match"] is True
+    changed = _ppc_read_frame(_PPC_REGISTERS | {"r4": "0x7fffc0de2000"})
+    with pytest.raises(AssertionError, match="buf is not r4"):
+        _ppc_run("debug.read_frame", changed, monkeypatch)
+
+
+def test_backtrace_uses_the_ppc64le_callers(monkeypatch: pytest.MonkeyPatch) -> None:
+    observed = _ppc_run("debug.backtrace", _ppc_stop(), monkeypatch)
+    assert observed == {"frames": 3, "frame0": BREAK_AT, "caller": "ksys_read"}
+    x86_walk = _frames(
+        (BREAK_AT, _PPC_PC), ("ksys_read", "0xc000000000700020"), ("do_syscall_64", "0xc0")
+    )
+    with pytest.raises(AssertionError, match="syscall entry"):
+        _ppc_run("debug.backtrace", _ppc_stop(**{"debug.backtrace": x86_walk}), monkeypatch)
+    x86_caller = _frames(
+        (BREAK_AT, _PPC_PC), ("__x64_sys_read", "0xc0"), ("system_call_exception", "0xc0")
+    )
+    with pytest.raises(AssertionError, match="caller is '__x64_sys_read'"):
+        _ppc_run("debug.backtrace", _ppc_stop(**{"debug.backtrace": x86_caller}), monkeypatch)
 
 
 def test_load_module_symbols_resolves_a_loop_function(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1106,7 +1222,7 @@ def test_remote_target_records_transport(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(debug_cells, "on_lane_system", frame)
     monkeypatch.setattr(debug_cells, "settled", settled)
     writer = _Writer()
-    cell = SimpleNamespace(provider=REMOTE, id="c")
+    cell = SimpleNamespace(provider=REMOTE, id="c", guest_arch="x86_64", accelerator="kvm")
     run = cast(CellRun, SimpleNamespace(cell=cell, writer=writer))
     scratch = CellRun(cast(Cell, cell), cast(Any, writer))
     issuer = cast(OidcIssuer, None)
