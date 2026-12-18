@@ -220,6 +220,8 @@ def test_tool_off_the_worker_search_path_fails_even_when_the_invoker_finds_it(
     assert len(fail_lines) == 1, result.stderr
     assert "tune2fs" in fail_lines[0]
     assert str(worker_path) in fail_lines[0]
+    assert "libvirt_stack/defaults/main.yml" in result.stderr
+    assert (SCRIPT.parents[2] / "deploy/ansible/roles/libvirt_stack/defaults/main.yml").is_file()
 
 
 def test_every_rootfs_build_tool_on_the_worker_search_path_passes(tmp_path: Path) -> None:
@@ -241,7 +243,9 @@ def test_absent_lifecycle_venv_skips_the_worker_search_path_probe(tmp_path: Path
     result = _run(env)
 
     assert result.returncode == 0, result.stderr
-    assert "search path" not in result.stderr
+    assert "worker finds" not in result.stderr
+    assert "worker cannot find" not in result.stderr
+    assert "the worker search path probe are skipped" in result.stderr
 
 
 def test_worker_search_path_default_is_the_value_the_gate_sets() -> None:

@@ -315,7 +315,7 @@ else
 fi
 
 if [[ ! -x "${LIFECYCLE_PY}" ]]; then
-  note_info "lifecycle worker venv (${LIFECYCLE_PY}) is not installed; its guestfs probe is skipped"
+  note_info "lifecycle worker venv (${LIFECYCLE_PY}) is not installed; its guestfs probe and the worker search path probe are skipped (run this preflight again after the worker install)"
 elif _lifecycle_venv_imports_guestfs; then
   note_ok "lifecycle worker venv (${LIFECYCLE_PY}) imports guestfs"
 else
@@ -331,7 +331,7 @@ if [[ -x "${LIFECYCLE_PY}" ]]; then
     else
       note_fail \
         "worker cannot find ${c} on its search path (${WORKER_PATH}); the fixed worker does not use the PATH of this shell, and its rootfs build (images.publish) runs ${c}" \
-        "install the package that provides ${c} so that it is in one of those directories (e2fsprogs provides tune2fs; see scripts/check-setup-deps.sh hints for the other tools)"
+        "install the package that provides ${c} so that it is in one of those directories (deploy/ansible/roles/libvirt_stack/defaults/main.yml lists the packages for each distribution family)"
     fi
   done
 fi
