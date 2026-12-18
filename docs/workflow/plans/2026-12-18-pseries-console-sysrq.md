@@ -8,7 +8,7 @@ Spec: `docs/workflow/specs/2026-12-18-pseries-console-sysrq-design.md`. Decision
 Tech stack: Python 3.14, `uv`, `libvirt-python`, `pytest`, `ruff`, `ty`. The campaign lead
 runs the two native functional cells after the task.
 
-Expected implementation size: 220–320 changed lines (M) — one task: about 110 source lines and 170 test lines from the file map below.
+Expected implementation size: 450–550 changed lines (M) — one task: about 200 source lines and 290 test lines from the file map below; corrected after the build (498 measured), because the first estimate of 220–320 did not count docstrings, comments, the fake stream and the parametrized error-row tests.
 
 ## Global Constraints
 
