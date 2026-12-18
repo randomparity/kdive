@@ -16,6 +16,7 @@ from dataclasses import replace
 from functools import partial
 from typing import Any, LiteralString, cast
 
+from kdive.domain.capture import CaptureMethod, capture_methods_for_arch
 from kdive.domain.errors import ErrorCategory
 from kdive.mcp.dev_harness import OidcIssuer
 from kdive.mcp.responses import ToolResponse
@@ -421,6 +422,18 @@ def _selected(tool: str, rows: list[dict[str, Any]], request: Mapping[str, objec
     return [str(row["id"]) for row in rows if matches(row)]
 
 
+# The local-libvirt provider set; `_system_body` asserts that resource kind.
+_LOCAL_CAPTURE_METHODS = frozenset(
+    {CaptureMethod.FADUMP, CaptureMethod.HOST_DUMP, CaptureMethod.KDUMP}
+)
+
+
+def _expected_capture_methods(system_row: Mapping[str, Any]) -> list[str]:
+    """The provider set narrowed by the System's profile (guest) architecture (ADR-0757)."""
+    arch = str(system_row["provisioning_profile"]["arch"])
+    return sorted(m.value for m in capture_methods_for_arch(_LOCAL_CAPTURE_METHODS, arch))
+
+
 async def _system_body(c: HttpCaller, g: Grants, *, db: str, system: Any) -> dict[str, object]:
     async with _owned(c, system.project, db) as inv:
         run_id = await _create(inv, inv.caller, _contributor(system.project), system.system_id)
@@ -441,7 +454,7 @@ async def _system_body(c: HttpCaller, g: Grants, *, db: str, system: Any) -> dic
         assert (
             env.data["supports_snapshots"] is True and env.data["supports_traffic_capture"] is True
         )
-        assert env.data["supported_capture_methods"] == ["host_dump", "kdump"]
+        assert env.data["supported_capture_methods"] == _expected_capture_methods(row)
         return {"relationships": True, "capabilities": True, "owned": [inv.id, run_id]}
 
 
