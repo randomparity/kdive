@@ -173,6 +173,7 @@ _WORKER_BUILD_TOOLS = (
     "tune2fs",
     "qemu-img",
     "guestfish",
+    "virt-inspector",
 )
 
 
@@ -254,10 +255,18 @@ def test_worker_search_path_default_is_the_value_the_gate_sets() -> None:
     assert {"/usr/sbin", "/sbin"} <= set(gate_path.split(":"))
 
 
-def test_worker_search_path_probe_covers_every_tool_of_the_rootfs_build() -> None:
-    """A tool added to the rootfs build must also be added to the preflight probe."""
-    build = SCRIPT.parents[2] / "src" / "kdive" / "providers" / "local_libvirt" / "rootfs_build.py"
-    build_tools = set(re.findall(r'\[\s*"([a-z][a-z0-9-]+)",', build.read_text()))
+def test_worker_search_path_probe_covers_the_tools_of_the_rootfs_build_modules() -> None:
+    """A tool added to rootfs_build.py or its provenance probes must also be probed."""
+    package = SCRIPT.parents[2] / "src" / "kdive"
+    modules = (
+        package / "providers" / "local_libvirt" / "rootfs_build.py",
+        package / "images" / "planes" / "provenance_probes.py",
+    )
+    build_tools = {
+        tool
+        for module in modules
+        for tool in re.findall(r'\[\s*"([a-z][a-z0-9-]+)",', module.read_text())
+    }
     probed = re.search(r"WORKER_BUILD_TOOLS=\(([^)]*)\)", SCRIPT.read_text())
 
     assert probed is not None

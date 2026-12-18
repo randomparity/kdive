@@ -15,9 +15,10 @@ _MAX_CREDENTIAL_BYTES = 4096
 _MAX_MARKER_BYTES = 256
 _INVOCATION = re.compile(r"[0-9a-f]{32}")
 # The fixed worker's whole search path. The gate passes no caller PATH, and a process without
-# PATH searches only /bin:/usr/bin, which on Debian and Ubuntu does not hold the system
-# administration tools of the rootfs build (tune2fs is /usr/sbin/tune2fs there). Fedora merges
-# /usr/sbin into /usr/bin, so the defect did not show there. These are the four root-owned
+# PATH searches only /bin:/usr/bin. On a host with a separate /usr/sbin, such as Debian and
+# Ubuntu, that does not hold the system administration tools of the rootfs build (tune2fs is
+# /usr/sbin/tune2fs there). A host that merges /usr/sbin into /usr/bin, such as current Fedora,
+# does not show the defect. These are the four root-owned
 # directories of ADR-0631; /usr/local stays out for the reason given there. scripts/operations/
 # check-local-libvirt.sh probes with the same value.
 _WORKER_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"

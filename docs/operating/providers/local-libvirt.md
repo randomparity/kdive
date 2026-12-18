@@ -140,8 +140,9 @@ These are the points where the two families genuinely diverge, not just in packa
 - **Worker search path.** The gate of the fixed worker
   (`deploy/systemd/bin/kdive-live-worker-gate`) sets `PATH=/usr/sbin:/usr/bin:/sbin:/bin` for the
   worker. The value is fixed: the worker does not inherit `PATH` from the unit, the slot
-  environment file or a caller. Debian and Ubuntu keep `tune2fs` in `/usr/sbin`, so the rootfs
-  build of `images.publish` needs the system administration directories. A tool in another
+  environment file or a caller. A host that keeps `/usr/sbin` separate from `/usr/bin`, such as
+  Debian and Ubuntu, holds `tune2fs` only in `/usr/sbin`, so the rootfs build of `images.publish`
+  needs the system administration directories. A tool in another
   directory, such as `/usr/local/bin`, is not found. When the lifecycle worker venv is installed,
   `just check-local-libvirt` looks for each rootfs build tool with this search path and fails for
   a tool that the worker cannot find.
