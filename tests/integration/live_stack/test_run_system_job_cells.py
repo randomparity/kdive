@@ -574,7 +574,7 @@ def test_ppc64le_queued_install_creates_and_uploads_for_the_system_arch(
     from typing import Any, cast
 
     monkeypatch.setenv("KDIVE_3097_EXCLUSIVE_QUEUE", "approved")
-    monkeypatch.setattr(carrier, "_fixture", lambda: (tmp_path, {}))
+    monkeypatch.setattr(carrier, "_fixture", lambda: (tmp_path, {"arch": "ppc64le"}))
     created: list[dict[str, object]] = []
     uploaded: list[dict[str, object]] = []
 
@@ -617,3 +617,31 @@ def test_ppc64le_queued_install_creates_and_uploads_for_the_system_arch(
             "with_vmlinux": True,
         }
     ]
+
+
+def test_queued_install_refuses_a_fixture_built_for_another_arch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from types import SimpleNamespace
+    from typing import Any, cast
+
+    monkeypatch.setenv("KDIVE_3097_EXCLUSIVE_QUEUE", "approved")
+    monkeypatch.setattr(carrier, "_fixture", lambda: (tmp_path, {"arch": "x86_64"}))
+
+    async def rows(_db: str, _query: str, _params: object = ()) -> list[dict[str, object]]:
+        return [{"arch": "ppc64le"}]
+
+    async def call(*_args: object, **_kwargs: object) -> ToolResponse:
+        raise AssertionError("runs.create reached")
+
+    monkeypatch.setattr(carrier, "_rows", rows)
+    monkeypatch.setattr(carrier, "_call", call)
+    system = SimpleNamespace(op="op", project="project", system_id="system")
+    inv = carrier._Investigation("investigation", cast(Any, None), "token")
+    with pytest.raises(AssertionError, match="x86_64 kernel fixture cannot boot the ppc64le"):
+        asyncio.run(
+            carrier._queued_install(
+                cast(Any, None), carrier._contributor("project"), "db", system, inv
+            )
+        )
+    assert inv.runs == []

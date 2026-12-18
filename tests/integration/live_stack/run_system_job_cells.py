@@ -535,9 +535,12 @@ async def _queued_install(
             Outcome.BLOCKED,
             "queued-install proof needs separate operator approval of the exclusive idle queue",
         )
-    tree, _manifest = _fixture()
+    tree, manifest = _fixture()
     # runs.complete_build validates the upload against the Run's build-profile arch (#3904).
     arch = await _system_arch(db, system.system_id)
+    assert manifest["arch"] == arch, (
+        f"the {manifest['arch']} kernel fixture cannot boot the {arch} System"
+    )
     run_id = await _create(
         inv,
         inv.caller,
