@@ -55,7 +55,6 @@ from tests.integration.live_stack.scenario import (
 )
 from tests.integration.live_stack.spine import await_system_state, drain_job, ok, scalar
 from tests.integration.live_stack.tool_cells import (
-    IDENTITY_PROBE,
     REMOTE_LANE_FAMILIES,
     Boundary,
     Exposure,
@@ -64,7 +63,9 @@ from tests.integration.live_stack.tool_cells import (
     HttpCaller,
     LaneTarget,
     Rejection,
+    assert_guest_is_domain,
     boundary_of,
+    identity_probe,
     lane_target,
     on_lane_system,
     one,
@@ -206,9 +207,9 @@ async def _ssh_info(caller: HttpCaller, token: str, guest: Guest) -> dict[str, o
     recorded = (forwarded.group(1), int(forwarded.group(2)))
     assert (coords.get("host"), coords.get("port")) == recorded, f"ssh_info {coords}"
     endpoint = Endpoint(str(coords["host"]), int(cast(int, coords["port"])))
-    probe = await asyncio.to_thread(ssh_probe, endpoint, guest.key, IDENTITY_PROBE)
-    uuid = ET.fromstring(xml).findtext("uuid") or ""  # noqa: S314  # nosec B314
-    assert probe.get("product_uuid", "").lower() == uuid.lower(), "guest is not this domain"
+    command = identity_probe(guest.lane.entry.arch)
+    probe = await asyncio.to_thread(ssh_probe, endpoint, guest.key, command)
+    assert_guest_is_domain(probe, xml)
     return {"user": coords.get("user"), "port_matches_domain": True, "guest_is_domain": True}
 
 
