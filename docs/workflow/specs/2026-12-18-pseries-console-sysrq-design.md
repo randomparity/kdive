@@ -37,7 +37,7 @@ the lookup it reads `os/type@arch` from `domain.XMLDesc(0)` and resolves the tra
      does today (the ADR-0292 disabled marker included). With no marker it raises.
 
 The clock and the sleep are the seams that `LocalLibvirtControl` has now. The `Controller`
-port, the remote-libvirt provider, the handler and the capability flag do not change.
+port, the remote-libvirt provider and the capability flag do not change.
 
 **Errors** (`details` holds the domain name):
 
@@ -53,6 +53,10 @@ The pseries `remediation` names `CONFIG_MAGIC_SYSRQ=y`, `hvc0` as a kernel conso
 guest that answers inside 5 seconds, and says that an injection the guest did not read can
 run at a later console open. A domain architecture outside the trait
 table raises the existing `configuration_error` of `arch_traits`.
+
+**Handler** (`src/kdive/jobs/handlers/control/diagnostic_sysrq.py`). The
+`no_console_output` remedy names the input path of each architecture (a PS/2 keyboard
+driver on x86_64, `hvc0` as a kernel console on ppc64le); the handler logic does not change.
 
 **Agent text** (`src/kdive/kernel_config/requirements.py`). The SysRq feature description
 adds one sentence for the ppc64le path.
@@ -92,8 +96,6 @@ adds one sentence for the ppc64le path.
    - A kernel with other header text fails the job after the dump.
    - Two SysRq jobs for one System at the same time: one fails with `control_failure`.
    - A guest that floods the console keeps one worker thread busy for at most 5 seconds.
-   - The handler `no_console_output` text stays the PS/2 text. On a local ppc64le System
-     that branch needs an acknowledgement with no console log growth (a host log fault).
 4. **Covered elsewhere**
    - Native run results: #3848.
    - Capture, redaction, artifact format and the `kernel.sysrq` marker: ADR-0285, ADR-0292.
@@ -124,6 +126,7 @@ adds one sentence for the ppc64le path.
 
 ## Validation
 
-Unit tests in `tests/providers/local_libvirt/test_control.py` and
-`tests/domain/platform/test_arch_traits.py` cover the trait, both paths, the acknowledgement
+Unit tests in `tests/providers/local_libvirt/test_control.py`,
+`tests/domain/platform/test_arch_traits.py` and
+`tests/jobs/handlers/test_diagnostic_sysrq_handler.py` cover the trait, both paths, the acknowledgement
 wait, the event-loop order and each error row. The plan lists each contract.

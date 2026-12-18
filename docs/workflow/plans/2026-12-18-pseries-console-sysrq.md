@@ -17,8 +17,8 @@ Expected implementation size: 220–320 changed lines (M) — one task: about 11
 - Bound: 5 seconds from the `send`. Poll sleep: 50 ms. Read size: 4096 bytes.
 - `ensure_event_loop` runs before the dedicated connection opens, and only in the
   `hvc-console` path. The dedicated connection closes on each exit path.
-- The `Controller` port, `remote_libvirt`, the job handler and `supports_diagnostic_sysrq`
-  do not change. Do not edit `src/kdive/providers/infra/libvirt_event_loop.py`.
+- The `Controller` port, `remote_libvirt`, the job handler logic and
+  `supports_diagnostic_sysrq` do not change. Do not edit `src/kdive/providers/infra/libvirt_event_loop.py`.
 - Absolute imports. Lines of 100 characters at most. `just lint` and `just type` must pass.
 - A test module must not import another `test_*` module; shared fakes go in `fakes.py`.
 
@@ -29,6 +29,7 @@ Expected implementation size: 220–320 changed lines (M) — one task: about 11
 | `src/kdive/domain/platform/arch_traits.py` | trait table | adds `sysrq_injection` |
 | `src/kdive/providers/local_libvirt/lifecycle/control.py` | `sendKey` for each domain | path by trait; console injection with acknowledgement |
 | `src/kdive/kernel_config/requirements.py` | names the x86 path | names both paths |
+| `src/kdive/jobs/handlers/control/diagnostic_sysrq.py` | PS/2 remedy text | remedy names both paths |
 | `tests/providers/local_libvirt/fakes.py` | fake domain and connection | adds `FakeConsoleStream`, `openConsole`, `newStream` |
 | `tests/domain/platform/test_arch_traits.py`, `tests/providers/local_libvirt/test_control.py` | — | new cases |
 
@@ -56,6 +57,10 @@ Verification:
   `test_diagnostic_sysrq_sends_alt_sysrq_keycombo`. Red: `TypeError` for the unknown
   `ensure_event_loop` keyword. Green:
   `uv run python -m pytest tests/providers/local_libvirt/test_control.py -q`.
+- Contract: handler `no_console_output` remedy text. Mode: focused-test. Test: the existing
+  remedy assertion in `tests/jobs/handlers/test_diagnostic_sysrq_handler.py`, updated to the
+  new string. Red: string mismatch. Green: that file, run in the Linux test container
+  (database-backed).
 - Contract: SysRq feature description. Mode: task-test-not-applicable. Surface: one prose
   sentence in `requirements.py`. Reason: the text is agent-facing prose with no parser; a
   test would only search for wording. Run `just docs-check` and regenerate on drift.
@@ -229,7 +234,11 @@ Steps:
    `FakeLibvirtConn.stream`, `stream_flags` and `closes` with `newStream` and a counted
    `close`. In `requirements.py`, after the sentence that names the PS/2 keyboard driver,
    add that a ppc64le (pseries) guest gets the SysRq on its `hvc0` console and needs `hvc0`
-   as a kernel console.
+   as a kernel console. In the handler, change the `no_output` remediation to: "build the
+   guest kernel with CONFIG_MAGIC_SYSRQ=y (see resource://kdive/contracts/external-build)
+   and the SysRq input path of its architecture (a PS/2 keyboard driver, i8042/atkbd, on
+   x86_64; hvc0 as a kernel console on ppc64le), and enable kernel.sysrq in the guest for
+   this command", and name both paths in the handler docstring.
 
 6. Tests in `test_control.py`. A helper builds a pseries `FakeDomain`
    (`xml_desc='<domain><os><type arch="ppc64le" machine="pseries">hvm</type></os></domain>'`),
