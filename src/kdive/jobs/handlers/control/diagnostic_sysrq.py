@@ -362,8 +362,9 @@ async def diagnostic_sysrq_handler(
     Outcomes are observable via the worker's per-kind job telemetry: a captured dump completes
     the job (result_ref = artifact id); ``no_console_output``, ``sysrq_disabled``, and
     ``control_failure`` fail it as ``configuration_error``, so a rising failure rate for
-    ``kind=diagnostic_sysrq`` surfaces a silently-broken mechanism (guest lacks the keyboard
-    driver, or ``kernel.sysrq`` restricts the requested operation, ADR-0292).
+    ``kind=diagnostic_sysrq`` surfaces a silently-broken mechanism (guest lacks the SysRq
+    input path of its architecture — a PS/2 keyboard driver on x86_64, hvc0 as a kernel console
+    on ppc64le, ADR-0876 — or ``kernel.sysrq`` restricts the requested operation, ADR-0292).
     """
     payload = load_payload(job, SysRqPayload)
     system_id = UUID(payload.system_id)
@@ -392,8 +393,10 @@ async def diagnostic_sysrq_handler(
                 "reason": "no_console_output",
                 "remediation": (
                     "build the guest kernel with CONFIG_MAGIC_SYSRQ=y (see "
-                    "resource://kdive/contracts/external-build) and a PS/2 keyboard driver "
-                    "(i8042/atkbd), and enable kernel.sysrq in the guest for this command"
+                    "resource://kdive/contracts/external-build) and the SysRq input path of "
+                    "its architecture (a PS/2 keyboard driver, i8042/atkbd, on x86_64; hvc0 "
+                    "as a kernel console on ppc64le), and enable kernel.sysrq in the guest "
+                    "for this command"
                 ),
             },
         )

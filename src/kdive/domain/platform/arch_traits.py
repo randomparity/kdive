@@ -10,8 +10,11 @@ reads the field it needs; adding a new architecture is one row, not four edits.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Literal
 
 from kdive.domain.errors import CategorizedError, ErrorCategory
+
+type SysRqInjection = Literal["keyboard", "hvc-console"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,6 +41,9 @@ class ArchTraits:
     #: carry its own capture unit (#2381, proved in #2312). False on x86_64, where the kdump
     #: capture kernel runs entirely inside its dracut initramfs and never mounts that unit.
     fadump_capture: bool
+    #: How the provider injects a magic SysRq: an Alt+SysRq key chord (ADR-0285), or ``^O`` and
+    #: the trigger on the hvc kernel console where the machine has no keyboard (ADR-0876).
+    sysrq_injection: SysRqInjection
 
 
 _TRAITS: dict[str, ArchTraits] = {
@@ -50,6 +56,7 @@ _TRAITS: dict[str, ArchTraits] = {
         emit_acpi_features=True,
         default_crashkernel="256M",
         fadump_capture=False,
+        sysrq_injection="keyboard",
     ),
     "ppc64le": ArchTraits(
         machine="pseries",
@@ -60,6 +67,7 @@ _TRAITS: dict[str, ArchTraits] = {
         emit_acpi_features=False,
         default_crashkernel="512M",
         fadump_capture=True,
+        sysrq_injection="hvc-console",
     ),
 }
 

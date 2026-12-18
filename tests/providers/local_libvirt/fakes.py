@@ -22,6 +22,40 @@ def libvirt_error(code: int) -> libvirt.libvirtError:
 
 
 @dataclass
+class FakeConsoleStream:
+    """A scripted console stream: ``recv`` replays ``recv_script``, then would-block (``-2``)."""
+
+    recv_script: list[bytes | int] = field(default_factory=list)
+    send_result: int | None = None  # override: bytes ``send`` reports as taken
+    sent: list[bytes] = field(default_factory=list)
+    closed: list[str] = field(default_factory=list)  # "finish" / "abort", in call order
+    raise_on: dict[str, int] = field(default_factory=dict)  # op -> libvirt error code to raise
+
+    def _maybe_raise(self, op: str) -> None:
+        code = self.raise_on.get(op)
+        if code is not None:
+            raise libvirt_error(code)
+
+    def send(self, data: bytes) -> int:
+        self._maybe_raise("send")
+        self.sent.append(data)
+        return len(data) if self.send_result is None else self.send_result
+
+    def recv(self, nbytes: int) -> bytes | int:
+        self._maybe_raise("recv")
+        return self.recv_script.pop(0) if self.recv_script else -2
+
+    def finish(self) -> int:
+        self._maybe_raise("finish")
+        self.closed.append("finish")
+        return 0
+
+    def abort(self) -> int:
+        self.closed.append("abort")
+        return 0
+
+
+@dataclass
 class FakeDomain:
     domain_name: str
     system_id: str | None  # None → no kdive metadata (raises VIR_ERR_NO_DOMAIN_METADATA)
@@ -33,11 +67,13 @@ class FakeDomain:
     xml_desc: str | None = None  # XMLDesc() result; install reads it to add a direct-kernel <os>
     run_state: int = libvirt.VIR_DOMAIN_RUNNING  # state() while active (ADR-0679 power-off)
     honours_shutdown: bool = True  # shutdown() takes the domain off at once
+    console_opens: list[tuple[object, int]] = field(default_factory=list)  # (dev_name, flags)
 
     def name(self) -> str:
         return self.domain_name
 
     def XMLDesc(self, flags: int = 0) -> str:  # noqa: N802 - mirrors the libvirt binding name
+        self._maybe_raise("XMLDesc")
         return (
             self.xml_desc
             if self.xml_desc is not None
@@ -126,6 +162,13 @@ class FakeDomain:
         self._maybe_raise("sendKey")
         return 0
 
+    def openConsole(  # noqa: N802 - mirrors the libvirt binding name
+        self, dev_name: object, st: object, flags: int
+    ) -> int:
+        self._maybe_raise("openConsole")
+        self.console_opens.append((dev_name, flags))
+        return 0
+
 
 @dataclass
 class FakeNodeDevice:
@@ -184,6 +227,9 @@ class FakeLibvirtConn:
         default_factory=dict
     )  # arch -> getDomainCapabilities XML
     domcaps_error_arches: set[str] = field(default_factory=set)  # arches whose domcaps read raises
+    stream: FakeConsoleStream = field(default_factory=FakeConsoleStream)  # newStream() result
+    stream_flags: list[int] = field(default_factory=list)  # newStream() flags in call order
+    closes: int = 0  # close() call count
 
     def getInfo(self) -> list[object]:
         return self.info
@@ -225,7 +271,12 @@ class FakeLibvirtConn:
             _name_from_domain_xml(xml), FakeDomain(domain_name="defined", system_id=None)
         )
 
+    def newStream(self, flags: int = 0) -> FakeConsoleStream:  # noqa: N802 - binding name
+        self.stream_flags.append(flags)
+        return self.stream
+
     def close(self) -> int:
+        self.closes += 1
         return 0
 
 

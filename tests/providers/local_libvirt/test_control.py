@@ -9,9 +9,15 @@ import pytest
 
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import PowerAction
+from kdive.providers.local_libvirt.lifecycle import control as control_module
 from kdive.providers.local_libvirt.lifecycle.control import LocalLibvirtControl
 from kdive.providers.local_libvirt.settings import LIBVIRT_TCG_DEADLINE_MULTIPLIER
-from tests.providers.local_libvirt.fakes import FakeDomain, FakeLibvirtConn, libvirt_error
+from tests.providers.local_libvirt.fakes import (
+    FakeConsoleStream,
+    FakeDomain,
+    FakeLibvirtConn,
+    libvirt_error,
+)
 
 
 class _Clock:
@@ -38,7 +44,13 @@ def _control(
             target.calls.append("prepare")
 
     seams: dict[str, Any] = {"sleep": clock.sleep, "clock": clock} if clock is not None else {}
-    return LocalLibvirtControl(connect=lambda: conn, prepare_console=_prepare, **seams), domain
+    control = LocalLibvirtControl(
+        connect=lambda: conn,
+        prepare_console=_prepare,
+        ensure_event_loop=lambda: target.calls.append("ensure") if target is not None else None,
+        **seams,
+    )
+    return control, domain
 
 
 @pytest.mark.parametrize(
@@ -249,6 +261,9 @@ def test_diagnostic_sysrq_sends_alt_sysrq_keycombo(trigger: str, keycode: int) -
     control.diagnostic_sysrq("kdive-x", trigger)
     assert domain is not None
     assert domain.sent_keys == [(libvirt.VIR_KEYCODE_SET_LINUX, [_ALT, _SYSRQ, keycode])]
+    # The keyboard path opens no console and never starts the libvirt event loop (ADR-0876).
+    assert domain.console_opens == []
+    assert domain.calls == ["sendKey"]
 
 
 def test_diagnostic_sysrq_absent_domain_is_control_failure() -> None:
@@ -280,6 +295,216 @@ def test_diagnostic_sysrq_unknown_trigger_is_configuration_error() -> None:
     with pytest.raises(CategorizedError) as exc:
         control.diagnostic_sysrq("kdive-x", "z")
     assert exc.value.category is ErrorCategory.CONFIGURATION_ERROR
+
+
+_PSERIES_XML = '<domain><os><type arch="ppc64le" machine="pseries">hvm</type></os></domain>'
+_SYSRQ_HEADERS = {
+    "t": b"sysrq: Show State\n",
+    "w": b"sysrq: Show Blocked State\n",
+    "m": b"sysrq: Show Memory\n",
+    "d": b"sysrq: Show Locks Held\n",
+    "p": b"sysrq: Show Regs\n",
+    "l": b"sysrq: Show backtrace of all active CPUs\n",
+    "q": b"sysrq: Show clockevent devices & pending hrtimers (no others)\n",
+}
+
+
+class _Pseries:
+    """A pseries domain behind a control whose connect/event-loop seams log their call order."""
+
+    def __init__(
+        self,
+        recv_script: list[bytes | int] | None = None,
+        *,
+        xml: str = _PSERIES_XML,
+        domain_raise_on: dict[str, int] | None = None,
+        stream: FakeConsoleStream | None = None,
+        ensure_error: int | None = None,
+    ) -> None:
+        self.domain = FakeDomain(
+            domain_name="kdive-p", system_id="p", xml_desc=xml, raise_on=domain_raise_on or {}
+        )
+        self.stream = stream or FakeConsoleStream(recv_script=list(recv_script or []))
+        self.conn = FakeLibvirtConn(lookup={"kdive-p": self.domain}, stream=self.stream)
+        self.clock = _Clock()
+        self.events: list[str] = []
+        self._ensure_error = ensure_error
+        self.control = LocalLibvirtControl(
+            connect=self._connect,
+            prepare_console=lambda name: None,
+            ensure_event_loop=self._ensure,
+            sleep=self.clock.sleep,
+            clock=self.clock,
+        )
+
+    def _connect(self) -> FakeLibvirtConn:
+        self.events.append("connect")
+        return self.conn
+
+    def _ensure(self) -> None:
+        self.events.append("ensure")
+        if self._ensure_error is not None:
+            raise libvirt_error(self._ensure_error)
+
+    def inject(self, trigger: str = "m") -> None:
+        self.control.diagnostic_sysrq("kdive-p", trigger)
+
+    def inject_error(self, trigger: str = "m") -> CategorizedError:
+        with pytest.raises(CategorizedError) as exc:
+            self.inject(trigger)
+        return exc.value
+
+
+@pytest.mark.parametrize("trigger", sorted(_SYSRQ_HEADERS))
+def test_diagnostic_sysrq_pseries_writes_ctrl_o_and_trigger(trigger: str) -> None:
+    # ADR-0876: a pseries domain has no keyboard, so the SysRq is ^O + trigger on the hvc
+    # console, and the call returns once the guest printed the header of that trigger.
+    pseries = _Pseries([_SYSRQ_HEADERS[trigger]])
+    pseries.inject(trigger)
+    assert pseries.stream.sent == [b"\x0f" + trigger.encode()]
+    assert pseries.domain.sent_keys == []
+    # Flag 0: never VIR_DOMAIN_CONSOLE_FORCE, so an operator's console session is not cut.
+    assert pseries.domain.console_opens == [(None, 0)]
+    assert pseries.conn.stream_flags == [libvirt.VIR_STREAM_NONBLOCK]
+    assert pseries.stream.closed == ["finish"]
+
+
+def test_diagnostic_sysrq_pseries_registers_event_loop_before_stream_connection() -> None:
+    # libvirt reads a non-blocking stream only on a connection opened after the event-loop
+    # registration (ADR-0182), so the console stream owns a second connection.
+    pseries = _Pseries([_SYSRQ_HEADERS["m"]])
+    pseries.inject()
+    assert pseries.events == ["connect", "ensure", "connect"]
+    assert pseries.conn.closes == 2
+
+
+def test_diagnostic_sysrq_pseries_waits_for_marker_split_across_reads() -> None:
+    pseries = _Pseries([-2, b"[ 12.5] sysrq: Show Mem", b"ory\nMem-Info:\n"])
+    pseries.inject()
+    assert pseries.clock.now == pytest.approx(0.05)  # one would-block poll, then two data reads
+    assert pseries.stream.closed == ["finish"]
+
+
+def test_diagnostic_sysrq_pseries_other_trigger_header_is_not_an_ack() -> None:
+    # A queued injection of another trigger must not acknowledge this call.
+    pseries = _Pseries([b"sysrq: Show State\n"])
+    error = pseries.inject_error("m")
+    assert error.category is ErrorCategory.CONFIGURATION_ERROR
+    assert str(error) == "the guest did not acknowledge the SysRq on its console"
+    assert error.details["domain"] == "kdive-p"
+    assert error.details["reason"] == "no_console_output"
+    assert "console=hvc0" in str(error.details["remediation"])
+    assert 5.0 <= pseries.clock.now < 5.1
+    assert pseries.stream.closed == ["finish"]
+    assert pseries.conn.closes == 2
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        b"sysrq: This sysrq operation is disabled.\n",  # ADR-0292: the handler reports it
+        b"sysrq: HELP : loglevel(0-9) reboot(b) crash(c)\n",  # a key with no handler
+    ],
+)
+def test_diagnostic_sysrq_pseries_refusal_and_help_lines_are_acks(line: bytes) -> None:
+    pseries = _Pseries([line])
+    pseries.inject("d")
+    assert pseries.stream.closed == ["finish"]
+
+
+def test_diagnostic_sysrq_pseries_stream_end_is_not_an_ack() -> None:
+    pseries = _Pseries([b""])
+    error = pseries.inject_error()
+    assert error.category is ErrorCategory.CONFIGURATION_ERROR
+    assert error.details["reason"] == "no_console_output"
+    assert pseries.clock.now == 0.0
+
+
+def test_diagnostic_sysrq_pseries_short_send_is_control_failure() -> None:
+    pseries = _Pseries(stream=FakeConsoleStream(send_result=1))
+    error = pseries.inject_error()
+    assert error.category is ErrorCategory.CONTROL_FAILURE
+    assert str(error) == "libvirt error sending SysRq to domain"
+    assert pseries.stream.closed == ["abort"]
+    assert pseries.conn.closes == 2
+
+
+@pytest.mark.parametrize(
+    ("code", "has_remediation"),
+    [(libvirt.VIR_ERR_OPERATION_FAILED, True), (libvirt.VIR_ERR_INTERNAL_ERROR, False)],
+)
+def test_diagnostic_sysrq_pseries_console_open_error_is_control_failure(
+    code: int, has_remediation: bool
+) -> None:
+    # VIR_ERR_OPERATION_FAILED is libvirt's "Active console session exists for this domain".
+    pseries = _Pseries(domain_raise_on={"openConsole": code})
+    error = pseries.inject_error()
+    assert error.category is ErrorCategory.CONTROL_FAILURE
+    assert str(error) == "libvirt error opening the console of domain"
+    assert ("remediation" in error.details) is has_remediation
+    assert error.details["domain"] == "kdive-p"
+    assert pseries.stream.sent == []
+    assert pseries.conn.closes == 2
+
+
+@pytest.mark.parametrize("op", ["send", "recv"])
+def test_diagnostic_sysrq_pseries_stream_error_aborts(op: str) -> None:
+    stream = FakeConsoleStream(raise_on={op: libvirt.VIR_ERR_INTERNAL_ERROR})
+    pseries = _Pseries(stream=stream)
+    error = pseries.inject_error()
+    assert error.category is ErrorCategory.CONTROL_FAILURE
+    assert str(error) == "libvirt error sending SysRq to domain"
+    assert stream.closed == ["abort"]
+
+
+def test_diagnostic_sysrq_pseries_finish_error_does_not_fail_an_acknowledged_call() -> None:
+    stream = FakeConsoleStream(
+        recv_script=[_SYSRQ_HEADERS["m"]], raise_on={"finish": libvirt.VIR_ERR_INTERNAL_ERROR}
+    )
+    _Pseries(stream=stream).inject()
+    assert stream.closed == ["abort"]
+
+
+def test_diagnostic_sysrq_pseries_event_loop_error_is_control_failure() -> None:
+    pseries = _Pseries(ensure_error=libvirt.VIR_ERR_INTERNAL_ERROR)
+    error = pseries.inject_error()
+    assert error.category is ErrorCategory.CONTROL_FAILURE
+    assert pseries.events == ["connect", "ensure"]
+    assert pseries.domain.console_opens == []
+
+
+@pytest.mark.parametrize(
+    "domain_kwargs",
+    [{"xml": "<domain"}, {"domain_raise_on": {"XMLDesc": libvirt.VIR_ERR_INTERNAL_ERROR}}],
+)
+def test_diagnostic_sysrq_unreadable_xml_is_control_failure(domain_kwargs: dict[str, Any]) -> None:
+    pseries = _Pseries(**domain_kwargs)
+    error = pseries.inject_error()
+    assert error.category is ErrorCategory.CONTROL_FAILURE
+    assert str(error) == "libvirt error reading XML for domain"
+    assert pseries.events == ["connect"]
+    assert pseries.conn.closes == 1
+
+
+def test_diagnostic_sysrq_domain_without_arch_is_configuration_error() -> None:
+    pseries = _Pseries(xml="<domain><os><type>hvm</type></os></domain>")
+    error = pseries.inject_error()
+    assert error.category is ErrorCategory.CONFIGURATION_ERROR
+    assert pseries.domain.sent_keys == []
+    assert pseries.domain.console_opens == []
+
+
+def test_diagnostic_sysrq_pseries_unknown_trigger_opens_nothing() -> None:
+    pseries = _Pseries()
+    error = pseries.inject_error("c")  # crash is not in the ADR-0285 allowlist
+    assert error.category is ErrorCategory.CONFIGURATION_ERROR
+    assert pseries.events == []
+
+
+def test_sysrq_tables_have_the_same_triggers() -> None:
+    # A trigger in one table only would send bytes with no acknowledgement text to wait for.
+    assert set(control_module._SYSRQ_ACK_TEXT) == set(control_module._SYSRQ_KEYCODES)
+    assert set(control_module._SYSRQ_ACK_TEXT) == set(_SYSRQ_HEADERS)
 
 
 def test_from_env_connect_opens_configured_uri(monkeypatch: pytest.MonkeyPatch) -> None:
