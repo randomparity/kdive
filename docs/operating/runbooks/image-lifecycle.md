@@ -302,7 +302,9 @@ contract and registers it project-private with a required `expires_at` (clamped 
   handles the event and runs `drmgr` to configure the slot. Upload validation does **not** check
   this: without the service `systems.plug_device` still succeeds, and the guest never shows the
   device. The kernel under test also needs the `rpaphp` driver. The catalog builds
-  (`images publish`, `build-fs`) add the packages and the service for each ppc64le row.
+  (`images publish`, `build-fs`) add the packages and the service for each ppc64le row. A
+  ppc64le catalog image that was built before this requirement does not have the service:
+  build and publish it again.
 
 ## Reconciliation (automatic)
 

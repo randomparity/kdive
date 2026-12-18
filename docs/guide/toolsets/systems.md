@@ -79,8 +79,9 @@ require contributor, a forced un-plug requires admin; listing requires viewer.
 On a ppc64le System, an `attached` row does not prove that the guest shows the device. The
 guest configures a hot-plugged device only when its image runs `rtas_errd.service` (package
 `ppc64-diag`) with `drmgr` (package `powerpc-utils`), and the kernel under test has the `rpaphp`
-PCI hot-plug driver. The bundled ppc64le images carry both packages with the service enabled;
-a project-private ppc64le image must carry them too.
+PCI hot-plug driver. A current build of a bundled ppc64le image carries both packages with the
+service enabled; an earlier build and a project-private ppc64le image do not unless their
+builder added them.
 
 ## Reach and customize the guest
 
