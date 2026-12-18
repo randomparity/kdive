@@ -30,7 +30,7 @@ import secrets
 from collections.abc import Awaitable, Callable, Mapping
 from functools import partial
 from pathlib import Path
-from typing import cast
+from typing import Protocol, cast
 from uuid import UUID, uuid4
 
 import libvirt
@@ -98,14 +98,30 @@ _REMOTE = "remote-libvirt"
 _REASON = "coverage #3112"
 
 
+class _Arm(Protocol):
+    """A #3185 fault arm: it constructs one tool's state for the cell's guest architecture."""
+
+    def __call__(
+        self,
+        system: AuthoritySystem,
+        db_url: str,
+        call: ToolCall,
+        /,
+        *,
+        kernel_tree: Path,
+        guest_arch: str,
+    ) -> Awaitable[dict[str, object]]: ...
+
+
 async def _conflict_arm(
-    system: AuthoritySystem, db_url: str, _call: ToolCall, *, kernel_tree: Path
+    system: AuthoritySystem, db_url: str, _call: ToolCall, *, kernel_tree: Path, guest_arch: str
 ) -> dict[str, object]:
-    return await authority_faults.recorded_conflict(system, db_url, kernel_tree=kernel_tree)
+    return await authority_faults.recorded_conflict(
+        system, db_url, kernel_tree=kernel_tree, guest_arch=guest_arch
+    )
 
 
-# The #3185 fault arm that constructs each tool's state.
-_ARMS: dict[str, Callable[..., Awaitable[dict[str, object]]]] = {
+_ARMS: dict[str, _Arm] = {
     _RELEASE: authority_faults.held_teardown_release,
     "ops.resolve_recovery_orphan": authority_faults.quarantined_orphan,
     _CONFLICT: _conflict_arm,
@@ -236,7 +252,9 @@ async def _authority(
     async def body(system: AuthoritySystem, tree: Path, _manifest: object) -> dict[str, object]:
         arm = _ARMS.get(tool)
         assert arm is not None, f"no fault arm constructs {tool}'s state"
-        return await arm(system, db_url, call, kernel_tree=tree)
+        return await arm(
+            system, db_url, call, kernel_tree=tree, guest_arch=str(run.cell.guest_arch)
+        )
 
     project = f"cov-{secrets.token_hex(4)}"
     # The stranded shape is a System the fixed worker keeps (ADR-0816).

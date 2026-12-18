@@ -196,7 +196,9 @@ async def released_external_boot(
     with tempfile.TemporaryDirectory() as scratch:
         upload = Path(scratch) / "upload"
         try:
-            activation = await activate(system, kernel_tree=tree, evidence_dir=upload)
+            activation = await activate(
+                system, kernel_tree=tree, evidence_dir=upload, guest_arch=str(run.cell.guest_arch)
+            )
             job = await _admit_release(call, system, activation.run_id)
             await drain_job(system.op, "release", job)
         except BaseException as primary:
