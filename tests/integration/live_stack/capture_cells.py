@@ -153,7 +153,8 @@ _CRASH_KERNEL_ARGUMENT = re.compile(r"(?:.*\s)?elfcorehdr=\S")
 # VMCOREINFO sits right after a core's headers: QEMU's ELF note, makedumpfile's sub-header block.
 _CORE_PREFIX = 16 << 20
 # The most sealed parts read to find the fixture's boot banner, which a boot prints in its first
-# part; a banner past them leaves the baseline unchanged, and the cell fails closed.
+# part. A banner past them moves the baseline past the running boot: the poll skips its crash
+# parts and fails closed on its deadline, and the observation record names the moved baseline.
 _BANNER_PARTS = 4
 _ARM_BUDGET_S = 600.0
 _CONSOLE_DEADLINE_S = 600.0
@@ -372,6 +373,9 @@ async def current_boot_baseline(
         exc.add_note(f"reading console generation {newest} for the crash baseline failed")
         raise
     observation.baseline[(newest + 1, -1)] = observation.baseline[positions[-1]]
+    observation.records.append(
+        {"baseline": [newest + 1, -1], "reason": f"generation {newest} has no {release} banner"}
+    )
 
 
 def crash_evidence(text: str, release: str, *, arch: str = "x86_64") -> str | None:

@@ -832,7 +832,10 @@ def _observed(texts: dict[tuple[int, int], str]) -> tuple[ConsoleObservation, li
 def _baseline(texts: dict[tuple[int, int], str]) -> tuple[tuple[int, int], list[str]]:
     observation, reads = _observed(texts)
     asyncio.run(current_boot_baseline(observation, cast(Any, None), _MANIFEST["release"]))
-    return max(observation.baseline), reads
+    position = max(observation.baseline)
+    moved = [r["baseline"] for r in observation.records if "baseline" in r]
+    assert moved == ([[position[0], -1]] if position[1] < 0 else []), "the record names a move"
+    return position, reads
 
 
 def test_crash_baseline_stays_on_a_sealed_fixture_boot() -> None:
