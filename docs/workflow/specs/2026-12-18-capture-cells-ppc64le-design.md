@@ -20,9 +20,9 @@ One unit: `tests/integration/live_stack/capture_cells.py` and its producer
   for `/sys/kernel/fadump/registered` = `1` (`blocked` when absent); crashes and captures.
 - `crash_evidence()` reads `Command line:` on x86_64, `Kernel command line:` on ppc64le.
 - `from_vmcore_body` compares `sysinfo.machine` with the cell's guest architecture.
-- A ppc64le `host_dump` core has no VMCOREINFO note (pseries has no vmcoreinfo device). Its
-  identity is the kernel's in-memory record `OSRELEASE=<release>\nBUILD-ID=<id>\n`, found by
-  a scan of the whole first read across chunk boundaries. Each other core keeps VMCOREINFO.
+- Each core keeps its VMCOREINFO identity. pseries has no vmcoreinfo device and the product
+  reads BUILD-ID from VMCOREINFO before it stores a core, so a ppc64le `host_dump` capture
+  can fail there: a product defect for a new issue. The harness has no bypass.
 - `unsupported()` and `capability()` assert an x86_64 cell; the contract has no ppc64le one.
   The runbook section states the ppc64le prerequisites and cell counts.
 
@@ -34,8 +34,8 @@ One unit: `tests/integration/live_stack/capture_cells.py` and its producer
    - The x86_64 cells compare the same facts as before.
    - A ppc64le cell must not pass on x86_64 evidence or on a silent kdump fallback.
 3. Accepted failure classes
-   - The ppc64le console record and in-memory identity come from kernel and QEMU source, not
-     a native run. A wrong one fails its cell and cannot pass it. Accepted until that run.
+   - The ppc64le console record and fadump sysfs path come from kernel source, not a native
+     run. A wrong one fails its cell and cannot pass it. Accepted until that run.
    - A command line that printk truncates before `elfcorehdr=`: the x86_64 exposure today.
 4. Covered elsewhere
    - Product defects the cells find: a new issue each. Native results: #3848, #3849.
@@ -54,7 +54,7 @@ Focused tests: `tests/integration/live_stack/test_capture_cells.py`; run that fi
 - `fadump` profile valid for `ProvisioningProfile` at the frame size, frame choice, blocked
   admission, arming (2). Mode: focused-test — `test_fadump_profile_*`, `test_frame_*`,
   `test_provision_blocks_*`, `test_fadump_armed_*`.
-- Console record, core identity, machine, methods (2, 3). Mode: focused-test —
-  `test_crash_evidence_*`, `test_core_identity_*`, `test_from_vmcore_*`, `test_fadump_body_*`.
+- Console record, machine, methods (2, 3). Mode: focused-test —
+  `test_crash_evidence_*`, `test_from_vmcore_*`, `test_fadump_body_*`.
 - x86_64-only bodies (3). Mode: focused-test — `test_unsupported_refuses_ppc64le`.
 - Runbook text (4). Mode: task-test-not-applicable — prose that no executable reads.

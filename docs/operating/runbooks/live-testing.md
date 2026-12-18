@@ -2216,10 +2216,10 @@ ppc64le `longterm` fixture. They compare the ppc64le facts:
   `Kernel command line:` record that carries `elfcorehdr=`. A ppc64le kernel does not print the
   x86_64 `Command line:` record.
 - `introspect.from_vmcore` requires `sysinfo.machine` to be `ppc64le`.
-- A `host_dump` core has no VMCOREINFO note, because the pseries machine has no vmcoreinfo
-  device. The cell scans the whole first download for the fixture kernel's in-memory record
-  `OSRELEASE=<release>` followed by `BUILD-ID=<id>`. A `kdump` or `fadump` core keeps the
-  VMCOREINFO block.
+- Each core is identified by its VMCOREINFO block, as on x86_64. The pseries machine has no
+  vmcoreinfo device, and the product reads `BUILD-ID` from VMCOREINFO before it stores a core.
+  A `host_dump` capture job that fails on that read is a product defect for a new issue: the
+  cells have no bypass for it.
 - The `fadump` cell provisions a 4 GiB System with `crashkernel` and `debug.fadump`. It
   requires `systems.get` to advertise `fadump`, `kdump` and `host_dump`, and waits until
   `/sys/kernel/fadump/registered` reads `1`. Then it crashes the System, captures with

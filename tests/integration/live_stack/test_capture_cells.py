@@ -387,25 +387,52 @@ def test_frame_gives_only_the_fadump_cell_the_fadump_size(
     monkeypatch: pytest.MonkeyPatch, arch: str, variant: str, frame: str
 ) -> None:
     calls: list[tuple[str, object]] = []
+    profiles: list[dict[str, object]] = []
 
-    async def lane(*_a: object, **kwargs: object) -> None:
-        calls.append(("lane", kwargs.get("sizing")))
+    async def provisioned(_op: object, _allocation: str, profile: dict[str, object]) -> str:
+        profiles.append(profile)
+        return "sys-1"
 
-    async def catalog(*_a: object, **kwargs: object) -> None:
-        calls.append(("catalog", kwargs.get("sizing")))
+    async def framed(name: str, kwargs: dict[str, Any]) -> None:
+        calls.append((name, kwargs.get("sizing")))
+        lane_profile: dict[str, object] = {"arch": arch, "provider": {"local-libvirt": {}}}
+        await kwargs["provision"](None, "alloc", lane_profile)
 
+    async def lane(*_a: object, **kwargs: Any) -> None:
+        await framed("lane", kwargs)
+
+    async def catalog(*_a: object, **kwargs: Any) -> None:
+        await framed("catalog", kwargs)
+        # The catalog frame hands its body the System; the cell's body sees it as a Guest.
+        await kwargs["body"]("op", "sys-1", ["owned"])
+
+    async def observed(*_a: object) -> tuple[Endpoint, Path, dict[str, str]]:
+        return Endpoint("h", 22), Path("key"), {"uid": "0"}
+
+    async def body(guest: Guest) -> dict[str, object]:
+        return {"system": guest.system_id, "owned": guest.owned, "project": guest.project}
+
+    monkeypatch.setattr(capture_cells, "provision_catalog", provisioned)
     monkeypatch.setattr(capture_cells, "on_lane_system", lane)
     monkeypatch.setattr(capture_cells, "on_catalog_system", catalog)
+    monkeypatch.setattr(capture_cells, "observe_guest", observed)
     monkeypatch.setattr(capture_cells, "lane_image", lambda: ("img", SimpleNamespace()))
-    monkeypatch.setattr(capture_cells, "lane_for", lambda _cell: SimpleNamespace())
-    run = cast(CellRun, SimpleNamespace(cell=_vmcore_cell(arch, variant)))
+    monkeypatch.setattr(capture_cells, "lane_for", lambda _cell: SimpleNamespace(entry=None))
+    proved: dict[str, object] = {}
+    cell = _vmcore_cell(arch, variant)
+    run = SimpleNamespace(cell=cell, observed={}, prove=proved.__setitem__)
     asyncio.run(
         capture_cells.on_cell_system(
-            run, "http://s", cast(Any, None), "db", project="p", body=cast(Any, None)
+            cast(CellRun, run), "http://s", cast(Any, None), "db", project="p", body=body
         )
     )
     sizing = capture_cells.FADUMP_SIZING if frame == "catalog" else None
     assert calls == [(frame, sizing)]
+    section = cast(dict[str, Any], profiles[0]["provider"])["local-libvirt"]
+    assert (section.get("debug") == {"fadump": True}) is (frame == "catalog")
+    if frame == "catalog":
+        effect = {"exposure": cell.exposure, "system": "sys-1", "owned": ["owned"], "project": "p"}
+        assert proved == {"effect": effect}
 
 
 def test_rejection_covers_every_boundary_of_every_tool() -> None:
@@ -841,21 +868,20 @@ def _dump_session(
             raise AssertionError("capture job failed")
         return ["artifact-1"]
 
-    async def core(*_a: object, **_k: object) -> str:
-        return "0" * 64
+    async def core(*_a: object) -> tuple[str, bytes]:
+        return "0" * 64, b""
 
     monkeypatch.setattr(Session, "crash", nothing)
     monkeypatch.setattr(Session, "armed", nothing)
     monkeypatch.setattr(Session, "capture", capture)
     monkeypatch.setattr(capture_cells, "raw_core", core)
+    monkeypatch.setattr(capture_cells, "require_core", lambda *_a: None)
     lane = SimpleNamespace(
         pool_volume=(lambda name: f"/srv/pool/{name}") if remote else None,
         absent=lambda _path: not present,
     )
     guest = SimpleNamespace(system_id=_SYS, lane=lane, owned=[], op=None)
-    cell = SimpleNamespace(
-        scenario_id="tool/remote-libvirt/vmcore.fetch/host_dump/functional", guest_arch="x86_64"
-    )
+    cell = SimpleNamespace(scenario_id="tool/remote-libvirt/vmcore.fetch/host_dump/functional")
     run = cast(CellRun, SimpleNamespace(cell=cell))
     caller = cast(HttpCaller, None)
     return Session(
@@ -1004,104 +1030,7 @@ def test_refused_method_records_the_handler_refusal(monkeypatch: pytest.MonkeyPa
     assert observed["reason"] == REFUSED_REASON and observed["jobs_unchanged"] is True
 
 
-# --- architecture facts of the core, the machine and the advertisement ----------------------
-
-_RECORD = f"OSRELEASE={_MANIFEST['release']}\nBUILD-ID={_MANIFEST['build_id']}\n".encode()
-
-
-class _Stream:
-    """One ``artifacts.fetch_raw`` download, served in the 1 MiB chunks the cell reads."""
-
-    def __init__(self, body: bytes) -> None:
-        self.body = body
-
-    async def __aenter__(self) -> _Stream:
-        return self
-
-    async def __aexit__(self, *_exc: object) -> None:
-        return None
-
-    def stream(self, _method: str, _url: str) -> _Stream:
-        return self
-
-    def raise_for_status(self) -> None:
-        return None
-
-    async def aiter_bytes(self, size: int) -> Any:
-        for at in range(0, len(self.body), size):
-            yield self.body[at : at + size]
-
-
-def _served(monkeypatch: pytest.MonkeyPatch, body: bytes) -> None:
-    async def fetch(*_a: object, **_k: object) -> ToolResponse:
-        return ToolResponse.success(
-            "run-1", "ok", data={"size_bytes": len(body)}, refs={"download_uri": "http://s/core"}
-        )
-
-    monkeypatch.setattr(capture_cells, "scalar", fetch)
-    monkeypatch.setattr(capture_cells.httpx, "AsyncClient", lambda **_k: _Stream(body))
-
-
-def _note_free_core(record: bytes, at: int) -> bytes:
-    """A QEMU core with no VMCOREINFO note whose guest memory holds ``record`` at ``at``."""
-    core = bytearray(_elf(_note(b"CORE", b"\0" * 16), load=b"\0" * (18 << 20)))
-    core[at : at + len(record)] = record
-    return bytes(core)
-
-
-@pytest.mark.parametrize(
-    "at",
-    [(17 << 20) + 5, (17 << 20) - 9],
-    ids=["past-the-prefix", "across-a-chunk-boundary"],
-)
-def test_core_identity_scans_the_whole_first_read(monkeypatch: pytest.MonkeyPatch, at: int) -> None:
-    body = _note_free_core(_RECORD, at)
-    _served(monkeypatch, body)
-    sha = asyncio.run(capture_cells.raw_core(cast(Any, None), "run-1", _MANIFEST, in_memory=True))
-    assert sha == hashlib.sha256(body).hexdigest()
-
-
-@pytest.mark.parametrize(
-    "record",
-    [_RECORD.replace(b"ab" * 20, b"cd" * 20), _RECORD.replace(b"6.18.54", b"6.17.0"), b""],
-    ids=["build-id", "release", "absent"],
-)
-def test_core_identity_rejects_another_kernel_in_memory(
-    monkeypatch: pytest.MonkeyPatch, record: bytes
-) -> None:
-    _served(monkeypatch, _note_free_core(record, 17 << 20))
-    with pytest.raises(AssertionError, match="vmcoreinfo record"):
-        asyncio.run(capture_cells.raw_core(cast(Any, None), "run-1", _MANIFEST, in_memory=True))
-
-
-def test_core_identity_keeps_the_vmcoreinfo_block_by_default(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # A core that holds the record only in memory is not identified where a block is required.
-    _served(monkeypatch, _note_free_core(_RECORD, 1 << 20))
-    with pytest.raises(AssertionError, match="no VMCOREINFO block"):
-        asyncio.run(capture_cells.raw_core(cast(Any, None), "run-1", _MANIFEST))
-    body = _elf(_note(b"VMCOREINFO", _INFO))
-    _served(monkeypatch, body)
-    sha = asyncio.run(capture_cells.raw_core(cast(Any, None), "run-1", _MANIFEST))
-    assert sha == hashlib.sha256(body).hexdigest()
-
-
-@pytest.mark.parametrize(
-    ("arch", "variant", "provider", "in_memory"),
-    [
-        ("ppc64le", "host_dump", "local-libvirt", True),
-        ("ppc64le", "host_dump", "remote-libvirt", True),
-        ("ppc64le", "kdump", "local-libvirt", False),
-        ("ppc64le", "fadump", "local-libvirt", False),
-        ("x86_64", "host_dump", "local-libvirt", False),
-        ("x86_64", "host_dump", "remote-libvirt", False),
-    ],
-)
-def test_core_identity_is_in_memory_only_for_a_ppc64le_host_dump(
-    arch: str, variant: str, provider: str, in_memory: bool
-) -> None:
-    assert capture_cells.note_free(_vmcore_cell(arch, variant, provider)) is in_memory
+# --- architecture facts of the fadump capture, the machine and the advertisement ------------
 
 
 def _fadump_session(monkeypatch: pytest.MonkeyPatch, methods: list[str]) -> tuple[Session, list]:
@@ -1117,9 +1046,9 @@ def _fadump_session(monkeypatch: pytest.MonkeyPatch, methods: list[str]) -> tupl
         events.append(("capture", method))
         return ["artifact-1"]
 
-    async def core(*_a: object, **kwargs: object) -> str:
-        events.append(("core", kwargs["in_memory"]))
-        return "0" * 64
+    async def core(*_a: object) -> tuple[str, bytes]:
+        events.append("core")
+        return "0" * 64, _INFO
 
     monkeypatch.setattr(Session, "crash", crash)
     monkeypatch.setattr(Session, "armed", armed)
@@ -1149,7 +1078,7 @@ def test_fadump_body_proves_a_registered_fadump_capture(monkeypatch: pytest.Monk
         ("armed", capture_cells.FADUMP_PROBE, fadump_armed),
         "crash",
         ("capture", "fadump"),
-        ("core", False),
+        "core",
     ]
     assert observed["method"] == "fadump" and observed["armed"] == "fadump_registered"
     assert observed["advertised"] == ["fadump", "host_dump", "kdump"]

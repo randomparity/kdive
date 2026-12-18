@@ -7,8 +7,7 @@ sentinel process whose command name is a known workload fact. It then crashes an
 opens a drgn-live session, as its tool needs. Only the tool under test goes through the cell's
 exposure; the supporting calls use the frame's operator client, or an admin client of the same
 project for ``control.force_crash``. A captured core is read back through ``artifacts.fetch_raw``
-and identified by its VMCOREINFO block alone, or by the kernel's in-memory copy of that record
-where QEMU writes no note (:func:`note_free`).
+and identified by its VMCOREINFO block alone.
 
 Each body compares the facts of its cell's guest architecture (#3882): the console record that
 carries the kernel command line, the machine name, and on ppc64le a ``fadump`` capture from a
@@ -140,8 +139,6 @@ _CRASH_OPTIONS = frozenset({"kdump", "fadump", "host_dump", "target", "live"})
 FADUMP_SIZING = Sizing(memory_mb=FADUMP_MIN_MEMORY_MB)
 # Admission's refusal of debug.fadump on a host whose QEMU lacks pseries fadump (ADR-0349).
 _FADUMP_UNSUPPORTED = "pseries_fadump_unsupported"
-# QEMU's pseries machine has no vmcoreinfo device, so a ppc64le host_dump core has no note.
-_NOTE_FREE_ARCHES = frozenset({"ppc64le"})
 _LANE_KEYS = ("guest_os", "guest_arch", "accelerator", "image_sha256")
 _HOST_KEYS = ("host_os", "host_arch")
 # vmcore.fetch's refusal of a method outside its core-producing set (handlers.py).
@@ -458,28 +455,12 @@ def require_core(info: bytes, manifest: Mapping[str, Any]) -> None:
     assert releases == [manifest["release"]], "the core's release is not the fixture's"
 
 
-def note_free(cell: Cell) -> bool:
-    """Whether ``cell`` captures a QEMU core that carries no VMCOREINFO note."""
-    return variant_of(cell) == "host_dump" and cell.guest_arch in _NOTE_FREE_ARCHES
-
-
-def memory_record(manifest: Mapping[str, Any]) -> bytes:
-    """The start of the fixture kernel's own vmcoreinfo data, as it lies in guest memory."""
-    return f"OSRELEASE={manifest['release']}\nBUILD-ID={manifest['build_id']}\n".encode()
-
-
-async def _download(
-    op: LiveStackClient, run_id: str, record: bytes = b""
-) -> tuple[str, bytes, bool]:
-    """One fresh ``artifacts.fetch_raw`` read of the core.
-
-    Its SHA-256, its first bytes, and whether the whole read holds a non-empty ``record``.
-    """
+async def _download(op: LiveStackClient, run_id: str) -> tuple[str, bytes]:
+    """One fresh ``artifacts.fetch_raw`` read of the core: its SHA-256 and its first bytes."""
     env = ok(await scalar(op, "artifacts.fetch_raw", run_id=run_id, asset="vmcore"), "raw")
     url = env.refs.get("download_uri")
     assert url, "artifacts.fetch_raw returned no download URI"
     digest, size, prefix = hashlib.sha256(), 0, bytearray()
-    found, tail = False, b""
     async with (
         httpx.AsyncClient(timeout=_DOWNLOAD_TIMEOUT_S) as http,
         http.stream("GET", url) as response,
@@ -490,34 +471,20 @@ async def _download(
             size += len(chunk)
             if len(prefix) < _CORE_PREFIX:
                 prefix += chunk[: _CORE_PREFIX - len(prefix)]
-            if record and not found:
-                # The carried tail finds a record that lies across two chunks.
-                window = tail + chunk
-                found = record in window
-                tail = window[-(len(record) - 1) :]
     assert size == env.data.get("size_bytes"), "the core's size is not the advertised size"
-    return digest.hexdigest(), bytes(prefix), found
+    return digest.hexdigest(), bytes(prefix)
 
 
-async def raw_core(
-    op: LiveStackClient, run_id: str, manifest: Mapping[str, Any], *, in_memory: bool = False
-) -> str:
-    """The SHA-256 of the raw core: two independent reads with equal bytes, naming the fixture.
+async def raw_core(op: LiveStackClient, run_id: str) -> tuple[str, bytes]:
+    """Two independent reads of the raw core with equal bytes, and its VMCOREINFO.
 
-    Nothing is written to disk: the reads are hashed as they stream. The core's VMCOREINFO
-    block, read from the first read's leading bytes, must name the fixture. ``in_memory`` is
-    for a core without that block (:func:`note_free`): the whole first read must then hold
-    the fixture kernel's :func:`memory_record`.
+    Nothing is written to disk: the reads are hashed as they stream, and VMCOREINFO is read
+    from the first read's leading bytes.
     """
-    record = memory_record(manifest) if in_memory else b""
-    first, prefix, found = await _download(op, run_id, record)
-    second, _, _ = await _download(op, run_id)
+    first, prefix = await _download(op, run_id)
+    second, _ = await _download(op, run_id)
     assert first == second, "two reads of the stored core returned different bytes"
-    if in_memory:
-        assert found, "the core's memory does not hold the fixture kernel's vmcoreinfo record"
-    else:
-        require_core(vmcoreinfo(io.BytesIO(prefix)), manifest)
-    return first
+    return first, vmcoreinfo(io.BytesIO(prefix))
 
 
 # --- functional cells -----------------------------------------------------------------------
@@ -723,7 +690,8 @@ async def vmcore_body(s: Session) -> dict[str, object]:
             "the host_dump volume outlived its capture"
         )
         dump = {"dump_volume": "absent"}
-    sha = await raw_core(s.guest.op, s.run_id, s.manifest, in_memory=note_free(s.run.cell))
+    sha, info = await raw_core(s.guest.op, s.run_id)
+    require_core(info, s.manifest)
     return {
         **dump,
         **armed,
