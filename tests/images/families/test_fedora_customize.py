@@ -144,6 +144,7 @@ def _ci_ctx(tmp_path: Path, *, is_cloud_image: bool) -> CustomizeContext:
         distro="fedora",
         version="44",
         fadump_capture=False,
+        rtas_hotplug=False,
     )
 
 

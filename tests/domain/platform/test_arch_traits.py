@@ -61,6 +61,13 @@ def test_per_arch_crashkernel_defaults() -> None:
     assert arch_traits("ppc64le").default_crashkernel == "512M"
 
 
+def test_only_pseries_needs_the_rtas_hotplug_daemon() -> None:
+    # pseries delivers PCI hot-plug as an RTAS event that a guest daemon must handle (#3888);
+    # x86_64 hot-plug is handled in the kernel.
+    assert arch_traits("ppc64le").rtas_hotplug is True
+    assert arch_traits("x86_64").rtas_hotplug is False
+
+
 def test_default_crashkernel_summary_names_every_arch_default() -> None:
     # The agent-facing runs.install Field text is rendered from this single source, so it cannot
     # drift from the trait table (#1148). Adding an arch updates the agent text automatically.
