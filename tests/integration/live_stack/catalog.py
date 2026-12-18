@@ -8,18 +8,20 @@ import hashlib
 import json
 import os
 import secrets
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import Any, LiteralString, cast
+from uuid import uuid4
 
 import boto3
 import psycopg
 from psycopg.rows import dict_row
 
 from kdive.domain.catalog.images import ImageVisibility
+from kdive.domain.errors import ErrorCategory
 from kdive.images.rootfs.staged_provenance import config_sibling_path, sidecar_path
 from kdive.inventory.loader import load_inventory_optional
 from kdive.inventory.model import ImageEntry, StagedPathSource
@@ -28,7 +30,13 @@ from kdive.mcp.dev_harness import OidcIssuer
 from kdive.mcp.responses import ToolResponse
 from scripts.coverage_campaign.evidence import Outcome
 from tests.integration.live_stack.scenario import ScenarioStop
-from tests.integration.live_stack.tool_cells import Grants, HttpCaller, one
+from tests.integration.live_stack.tool_cells import (
+    Boundary,
+    Grants,
+    HttpCaller,
+    Rejection,
+    one,
+)
 
 Rows = list[dict[str, Any]]
 
@@ -512,3 +520,22 @@ async def _register(
     expected = {"name": upload.name, "visibility": "private", "owner": upload.project}
     assert {k: env.data.get(k) for k in expected} == expected, f"upload answered {env.data}"
     return env.object_id
+
+
+def image_delete_rejection(
+    boundary: Boundary, args: Mapping[str, object], grants: Grants
+) -> Rejection:
+    """The ``images.delete`` call ``boundary`` must reject, with the answer it must give.
+
+    A foreign private image is concealed: ``project-isolation`` accepts ``configuration_error``
+    only when the answer equals the answer for an unknown image ID. Every other boundary keeps
+    the default ``authorization_denied`` and no twin.
+    """
+    if boundary != "project-isolation":
+        return Rejection(args, grants)
+    return Rejection(
+        args,
+        grants,
+        frozenset({ErrorCategory.CONFIGURATION_ERROR.value}),
+        absent_twin={"image_id": str(uuid4())},
+    )

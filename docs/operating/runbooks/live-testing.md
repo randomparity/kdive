@@ -1504,6 +1504,8 @@ whole shapes catalog to the per-project one:
 - `images.upload`, `images.delete` and `images.list` upload the staged qcow2 to
   `uploads/q/<project>/` with the metadata the upload reassembly writes, register it, delete the
   image and purge every version of the quarantine key and the published object;
+- the `images.delete` project-isolation cell accepts `configuration_error` only when the answer for
+  a foreign private image equals the answer for an unknown image ID, called in the same cell;
 - `shapes.set` and `shapes.delete` create and remove a `cov-<hex>` shape;
 - `shapes.set` takes one allocation in `KDIVE_PROJECT` and releases it.
 - `resources.availability` requires an idle fleet with one available local host of capacity
@@ -1527,7 +1529,8 @@ lanes, bindings and assembly; run all three carriers in each lane's pytest comma
 [design](../../workflow/specs/2026-10-02-investigation-tool-cells-design.md) lists what each
 functional cell compares and with which independent source. Its environment is the catalog
 carrier's (the sourced `env.sh`, `KDIVE_DATABASE_URL`, `KDIVE_SYSTEMS_TOML`), and it needs the
-same staged `fedora-kdive-ready-44` image plus KVM on the host.
+same staged lane image (`fedora-kdive-ready-44` on an x86_64 host,
+`fedora-kdive-ready-44-ppc64le` on a ppc64le host) plus KVM on the host.
 
 Investigations cannot be deleted, so each cell works in a fresh `cov-<hex>` project and proves its
 cleanup by closing what it opened: its investigations end `closed` and its Runs `canceled` (or

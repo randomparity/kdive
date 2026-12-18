@@ -224,8 +224,13 @@ parallel after A.
   `providers/remote_libvirt/{transport,config}.py`. The export cannot recover them and emits them
   as operator-supplied placeholders (see the lossy-field policy). The audit must confirm, per
   field, which path applies before C is implemented.
-- Honors the ledger: a `removed` identity is omitted; a `detached` identity is emitted with its
-  live (runtime) values.
+- Discovery owns each `local-libvirt` row, and the reconcile overlays the declared name, cost
+  class, pool and cap (#3877). The export emits each overlaid row; it skips a row with no name or
+  with the reconcile's `discovered-*` auto name. `guest_egress`, `authority_instance` and
+  `relocated_authority_instance` are file-only: the export cannot recover them, and a comment
+  before each `[[local_libvirt]]` block names them.
+- Honors the ledger for config-owned rows: a `removed` identity is omitted; a `detached` identity
+  is emitted with its live (runtime) values. Discovery-owned local rows stay outside the ledger.
 - **Acceptance:** the export faithfully round-trips images, build_hosts, cost_classes, and the
   identity/economic/sizing fields of resources (export → parse → equal DB state for those fields);
   it is byte-deterministic for a given DB state. A `remote_libvirt` block is emitted as a
