@@ -153,12 +153,12 @@
       register: local_worker_host_libvirtd_local_rule
 
     # Not a handler: the rules must be loaded before this play starts a session daemon, which
-    # happens before any handler flush.
+    # happens before any handler flush. It runs on every converge, so a reload that failed after
+    # the block changed is retried by the next run instead of skipped as unchanged.
     - name: Reload the libvirtd profile with the hook's rules
       ansible.builtin.command:
         argv: [apparmor_parser, -r, /etc/apparmor.d/usr.sbin.libvirtd]
-      when: local_worker_host_libvirtd_local_rule.changed  # noqa: no-handler
-      changed_when: true
+      changed_when: local_worker_host_libvirtd_local_rule.changed
 
     - name: Create the libvirt qemu hook directory
       ansible.builtin.file:

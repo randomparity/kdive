@@ -4318,6 +4318,23 @@ def test_guest_apparmor_sudoers_and_daemon_rules() -> None:
     ]
 
 
+def test_guest_apparmor_reloads_the_libvirtd_profile_on_every_converge() -> None:
+    """A reload gated on the block changing is never retried after it fails once."""
+    install = next(block for block in _guest_apparmor_tasks() if "block" in block)
+    reload = next(
+        task
+        for task in install["block"]
+        if task["name"] == "Reload the libvirtd profile with the hook's rules"
+    )
+    assert "when" not in reload
+    assert reload["ansible.builtin.command"]["argv"] == [
+        "apparmor_parser",
+        "-r",
+        "/etc/apparmor.d/usr.sbin.libvirtd",
+    ]
+    assert reload["changed_when"] == "local_worker_host_libvirtd_local_rule.changed"
+
+
 def test_guest_apparmor_removal_branch_covers_every_installed_path() -> None:
     removal = _guest_apparmor_task("Remove the session guest AppArmor files")
     assert removal["when"] == "not local_worker_host_guest_apparmor"
