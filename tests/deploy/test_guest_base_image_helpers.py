@@ -163,6 +163,56 @@ def test_ppc64le_remote_bases_reuse_the_local_fedora_pin_and_keep_x86_64() -> No
     assert defaults["arches"] == ["x86_64"]
 
 
+def _effective_packages(image: dict[str, Any], architecture: str) -> list[str]:
+    group_vars = yaml.safe_load((BUILD_ONE.parents[3] / "inventory/group_vars/all.yml").read_text())
+    tasks = yaml.safe_load(BUILD_ONE.read_text())
+    resolve = next(t for t in tasks if t["name"].startswith("Resolve effective image fields"))
+    environment = Environment(autoescape=False)
+    environment.filters["bool"] = bool
+    expression = resolve["ansible.builtin.set_fact"]["guest_base_image_packages"]
+    rendered = environment.from_string(expression).render(
+        image=image,
+        kdive_image_defaults=group_vars["kdive_image_defaults"],
+        ansible_architecture=architecture,
+    )
+    return yaml.safe_load(rendered)
+
+
+def test_ppc64le_build_host_adds_the_pseries_hotplug_packages() -> None:
+    # #3888: a pseries guest shows a hot-plugged device only when rtas_errd (ppc64-diag) runs
+    # drmgr (powerpc-utils). The role adds both by build host architecture.
+    group_vars = yaml.safe_load((BUILD_ONE.parents[3] / "inventory/group_vars/all.yml").read_text())
+    defaults = group_vars["kdive_image_defaults"]
+    rows = {row["name"]: row for row in group_vars["kdive_image_catalog"]}
+    assert defaults["pseries_hotplug_packages"] == ["powerpc-utils", "ppc64-diag"]
+    assert defaults["pseries_hotplug_service"] == "rtas_errd.service"
+    for name in ("fedora-kdive-remote-base-43-ppc64le", "rocky-10-kdive-remote-base"):
+        base = rows[name].get("packages", defaults["packages"])
+        assert _effective_packages(rows[name], "ppc64le") == [*base, "powerpc-utils", "ppc64-diag"]
+    for row in rows.values():
+        if row["source"] != "scratch":
+            base = row.get("packages", defaults["packages"])
+            assert _effective_packages(row, "x86_64") == base
+
+
+def test_pseries_hotplug_service_is_enabled_only_on_a_ppc64le_build_host() -> None:
+    tasks = yaml.safe_load(BUILD_ONE.read_text())
+    enable = next(t for t in tasks if "pseries PCI hot-plug event service" in t["name"])
+    argv = enable["ansible.builtin.command"]["argv"]
+    assert argv[-2:] == [
+        "--run-command",
+        "systemctl enable {{ kdive_image_defaults.pseries_hotplug_service }}",
+    ]
+    assert "ansible_architecture == 'ppc64le'" in enable["when"]
+    # The enable follows each install path, so the unit exists when it runs.
+    installs = [
+        index
+        for index, task in enumerate(tasks)
+        if "--install" in task.get("ansible.builtin.command", {}).get("argv", [])
+    ]
+    assert installs and max(installs) < tasks.index(enable)
+
+
 @pytest.fixture
 def growth(tmp_path: Path):
     import hashlib

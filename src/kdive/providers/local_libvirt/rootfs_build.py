@@ -883,6 +883,7 @@ class LocalLibvirtRootfsBuildPlane:
         entry: RootfsCatalogEntry,
     ) -> CustomizeContext:
         """Build the :class:`CustomizeContext` the customization boot feeds the family."""
+        traits = arch_traits(spec.arch)
         return CustomizeContext(
             kind=entry.kind,
             packages=spec.packages,
@@ -890,7 +891,8 @@ class LocalLibvirtRootfsBuildPlane:
             is_cloud_image=isinstance(entry.source, CloudImageSource),
             distro=entry.distro,
             version=entry.version,
-            fadump_capture=arch_traits(spec.arch).fadump_capture,
+            fadump_capture=traits.fadump_capture,
+            rtas_hotplug=traits.rtas_hotplug,
         )
 
 
