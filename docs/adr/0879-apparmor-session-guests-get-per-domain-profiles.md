@@ -2,9 +2,11 @@
 
 ## Status
 
-Proposed
+Accepted (2026-12-18)
 
 - Issue: #3906
+- Operator decisions: design approved 2026-12-18 (Q-3906-DESIGN); install placement in the
+  shared `local_worker_host` role 2026-12-18 (Q-3906-OWNER).
 - Refines [ADR-0741](0741-apparmor-session-confinement-posture.md): its documented-unconfined
   posture is replaced on hosts where this deployment is installed. Its daemon ownership,
   worker groups and rejected alternatives stay in force.

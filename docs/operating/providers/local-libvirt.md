@@ -25,8 +25,9 @@ The clean-host installation proof for #2807 ran this path from a fresh baseline 
 guest, repeated setup, and booted again.
 
 - **Fedora 44:** every install, boot, confinement and cleanup check held.
-- **Ubuntu 26.04:** installed and booted, but its session-mode guests run unconfined under
-  AppArmor (#3067).
+- **Ubuntu 26.04:** installed and booted; its session-mode guests ran unconfined under
+  AppArmor (#3067). Session guests now run under per-domain AppArmor profiles (ADR-0879,
+  #3906); the cell is to be requalified on x86_64 and ppc64le.
 - **Rocky Linux 10:** the original proof stopped at source repository selection (#3068).
   The corrected binding builder has passed build/import checks with Docker's repository
   definition and with podman-docker. This focused proof does not establish a passing

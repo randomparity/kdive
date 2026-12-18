@@ -128,14 +128,16 @@ into `boot_throwaway_domain(mode=…)`.
   session guests run as `svirt_t` with per-domain MCS categories, but the
   unprivileged daemon performs no image relabel
   ([ADR-0640](../../adr/0640-static-svirt-image-label-for-session-mode-domains.md)).
-  On the supported Ubuntu AppArmor session deployment, the daemon's enforcing
-  profile does **not** confine its QEMU guests: capabilities report `none` and
-  guests run `unconfined`. The system endpoint advertises AppArmor capability;
-  that observation is not a system-mode guest proof or permission to switch
-  endpoints. [ADR-0741](../../adr/0741-apparmor-session-confinement-posture.md)
-  accepts this documented session limitation without changing daemon ownership.
-  The required host-install confinement assertion still fails for unconfined
-  guests; this posture does not qualify the Debian cell or release 0.5.0.
+  On Debian-family AppArmor hosts, the session daemon's own AppArmor driver stays
+  off (capabilities report `none`), and each guest still runs as
+  `libvirt-<uuid> (enforce)`: a root profile helper loads the profile from a
+  libvirt hook and a QEMU shim requests it
+  ([ADR-0879](../../adr/0879-apparmor-session-guests-get-per-domain-profiles.md)).
+  A session daemon started before that change must be restarted once after its
+  Systems are drained (`systemctl restart kdive-libvirtd-live.service` on a
+  runner); until then its guests fail to start with a `kdive-guest-apparmor`
+  message. Guests of the provider-authority session daemon keep the
+  [ADR-0741](../../adr/0741-apparmor-session-confinement-posture.md) posture.
 - **Guest image and matching debuginfo** are staged at a known location and kept
   warm between runs on the self-hosted host.
 
@@ -647,9 +649,9 @@ uv run --with 'ansible-core==2.21.1' ansible-playbook \
 
 The role installs the candidate, authority, fixed worker lifecycle and client route. Its existing
 one-shot readiness probe, installed revision check and worker/reconciler path/socket denial
-checks must pass. They prove authority artifact isolation. Ubuntu session guests lack
-per-domain AppArmor confinement (ADR-0741); an enforcing daemon profile does not prove guest
-sandboxing. Retain this limitation in the lane report.
+checks must pass. They prove authority artifact isolation. Ubuntu session guests of the
+operator daemon run under per-domain AppArmor profiles (ADR-0879); guests of the authority
+daemon do not (ADR-0741). Retain that limitation in the lane report.
 
 #### Dedicated remote composition
 
@@ -3345,7 +3347,7 @@ experiment's workers and logs, not the current slot identity contract.
   supply the binding.
 - **Staged images need the right label on an SELinux host** — `virt_image_t` under
   system mode, `svirt_image_t` under session mode (ADR-0640). Ubuntu session guests
-  have no per-domain AppArmor confinement (ADR-0741). The rootfs's parent dir must
+  get per-domain AppArmor profiles instead (ADR-0879). The rootfs's parent dir must
   be writable, because the boot stages an overlay beside it.
 - **`pytest -m live_vm` selects all four families.** If you run a nightly for
   only one, declare which families you intend to run and let the fail-loud gate
