@@ -356,7 +356,7 @@ async def current_boot_baseline(
 ) -> None:
     """Move ``observation``'s baseline to the running boot when that boot has no sealed part.
 
-    A console generation starts at each worker start of the domain, and rotation seals a part
+    Local libvirt starts a console generation at each domain start, and rotation seals a part
     only from 64 KiB of output (ADR-0273). The fixture boot of the cell's Run can print less
     before the crash, so the newest sealed generation is then the previous boot's, and the
     crash output seals part 0 of the running boot's generation. When the newest generation's
@@ -564,9 +564,11 @@ _ARM_PROBE = (
     '"$(systemctl is-active kdump || true)"'
 )
 FADUMP_PROBE = (
-    'printf "registered=%s\\nloaded=%s\\n" '
-    '"$(cat /sys/kernel/fadump/registered 2>/dev/null || echo absent)" '
-    '"$(cat /sys/kernel/kexec_crash_loaded)"'
+    "registered=absent; "
+    "if [ -e /sys/kernel/fadump/registered ]; then "
+    "registered=$(cat /sys/kernel/fadump/registered) || exit 1; fi; "
+    "loaded=$(cat /sys/kernel/kexec_crash_loaded) || exit 1; "
+    'printf "registered=%s\\nloaded=%s\\n" "$registered" "$loaded"'
 )
 _FACTS = 'printf "release=%s\\nnodename=%s\\n" "$(uname -r)" "$(uname -n)"'
 
@@ -679,7 +681,9 @@ async def force_crash_body(s: Session) -> dict[str, object]:
     failure: BaseException | None = None
     try:
         before = await observation.snapshot(s.guest.op, s.guest.system_id)
-        await current_boot_baseline(observation, s.guest.op, s.manifest["release"])
+        # The remote collector appends across boots in generation zero (ADR-0273).
+        if s.run.cell.provider == "local-libvirt":
+            await current_boot_baseline(observation, s.guest.op, s.manifest["release"])
         await s.crash(exposed=True)
         part, text = await poll_for_new_console_part(
             s.guest.op,

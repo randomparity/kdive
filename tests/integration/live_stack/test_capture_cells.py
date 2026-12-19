@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import struct
+import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
@@ -523,7 +524,7 @@ def test_force_crash_accepts_the_crash_kernel_part(tmp_path: Path) -> None:
     run = SimpleNamespace(
         writer=EvidenceWriter(tmp_path),
         artifacts=[],
-        cell=SimpleNamespace(id="force-crash", guest_arch="x86_64"),
+        cell=SimpleNamespace(id="force-crash", guest_arch="x86_64", provider="local-libvirt"),
     )
     session = SimpleNamespace(
         armed=AsyncMock(),
@@ -541,9 +542,15 @@ def test_force_crash_accepts_the_crash_kernel_part(tmp_path: Path) -> None:
     assert result["console_part_sha256"] == hashlib.sha256(b"new").hexdigest()
 
 
-def test_force_crash_accepts_the_first_part_of_an_unsealed_boot(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("provider", "prefix", "position"),
+    [("local-libvirt", "local", "1-000000"), ("remote-libvirt", "remote-libvirt", "0-000002")],
+)
+def test_force_crash_accepts_the_first_part_of_an_unsealed_boot(
+    tmp_path: Path, provider: str, prefix: str, position: str
+) -> None:
     # Native run 1 (#3882): the Run's fixture boot sealed no part before the crash, so the
-    # baseline is the previous boot's (0, 1) and the crash seals (1, 0) of the running boot.
+    # local baseline moves to generation 1. The remote collector keeps appending to generation 0.
     from unittest.mock import AsyncMock
 
     from tests.integration.live_stack.evidence import EvidenceWriter
@@ -552,10 +559,10 @@ def test_force_crash_accepts_the_first_part_of_an_unsealed_boot(tmp_path: Path) 
     text += _RESERVATION + "[    0.000000][    T0] radix-mmu: Mapped\r\n" * 13 + _TAGGED_BANNER
     text += "[    0.000000][    T0] partial"
     old = ToolResponse.success(
-        "old", "ready", refs={"object": "local/systems/system-1/console-part-0-000001"}
+        "old", "ready", refs={"object": f"{prefix}/systems/system-1/console-part-0-000001"}
     )
     new = ToolResponse.success(
-        "new", "ready", refs={"object": "local/systems/system-1/console-part-1-000000"}
+        "new", "ready", refs={"object": f"{prefix}/systems/system-1/console-part-{position}"}
     )
     read = ToolResponse.success(
         "new",
@@ -563,9 +570,10 @@ def test_force_crash_accepts_the_first_part_of_an_unsealed_boot(tmp_path: Path) 
         data={"content": text, "content_truncated": False, "size_bytes": len(text.encode())},
         refs={"object": new.refs["object"]},
     )
-    responses = [
-        ToolResponse.collection("system-1", "ready", [old]),
-        _sealed_boot(old, "6.17.1-300.fc44.ppc64le"),
+    responses = [ToolResponse.collection("system-1", "ready", [old])]
+    if provider == "local-libvirt":
+        responses.append(_sealed_boot(old, "6.17.1-300.fc44.ppc64le"))
+    responses += [
         ToolResponse.collection("system-1", "ready", [old, new]),
         read,
     ]
@@ -578,7 +586,7 @@ def test_force_crash_accepts_the_first_part_of_an_unsealed_boot(tmp_path: Path) 
         run=SimpleNamespace(
             writer=EvidenceWriter(tmp_path),
             artifacts=[],
-            cell=SimpleNamespace(id="force-crash", guest_arch="ppc64le"),
+            cell=SimpleNamespace(id="force-crash", guest_arch="ppc64le", provider=provider),
         ),
         manifest={**_MANIFEST, "release": _FIXTURE_RELEASE},
     )
@@ -742,7 +750,7 @@ def test_force_crash_body_reads_the_record_of_the_cell_architecture(tmp_path: Pa
         run=SimpleNamespace(
             writer=EvidenceWriter(tmp_path),
             artifacts=[],
-            cell=SimpleNamespace(id="force-crash", guest_arch="ppc64le"),
+            cell=SimpleNamespace(id="force-crash", guest_arch="ppc64le", provider="local-libvirt"),
         ),
         manifest={**_MANIFEST, "release": _FIXTURE_RELEASE},
     )
@@ -968,6 +976,33 @@ def test_crash_poll_refuses_a_new_generation_after_a_sealed_fixture_boot() -> No
         _poll_after_crash(sealed, {(2, 0): _CRASH})
 
 
+@pytest.mark.parametrize(
+    ("registration", "loaded", "expected"),
+    [
+        ("error", "0", None),
+        ("1", "error", None),
+        (None, "0", "registered=absent\nloaded=0\n"),
+        ("1", "1", "registered=1\nloaded=1\n"),
+    ],
+)
+def test_fadump_probe_distinguishes_absence_from_failed_reads(
+    tmp_path: Path, registration: str | None, loaded: str, expected: str | None
+) -> None:
+    # Use directories where cat must fail, including under root.
+    (tmp_path / "fadump").mkdir()
+    for name, value in [("fadump/registered", registration), ("kexec_crash_loaded", loaded)]:
+        if value == "error":
+            (tmp_path / name).mkdir()
+        elif value is not None:
+            (tmp_path / name).write_text(value + "\n")
+    command = capture_cells.FADUMP_PROBE.replace("/sys/kernel/", "./")
+    result = subprocess.run(["sh", "-c", command], cwd=tmp_path, capture_output=True, text=True)
+    if expected is None:
+        assert result.returncode != 0
+    else:
+        assert result.returncode == 0 and result.stdout == expected
+
+
 def test_fadump_armed_reads_the_registration() -> None:
     assert fadump_armed({"registered": "1"})
     assert not fadump_armed({"registered": "0"})
@@ -1094,7 +1129,9 @@ def test_force_crash_preserves_evidence_and_original_failure(
 
     monkeypatch.setattr(writer, "artifact", artifact)
     run = SimpleNamespace(
-        writer=writer, artifacts=[], cell=SimpleNamespace(id="force-crash", guest_arch="x86_64")
+        writer=writer,
+        artifacts=[],
+        cell=SimpleNamespace(id="force-crash", guest_arch="x86_64", provider="local-libvirt"),
     )
     session = SimpleNamespace(
         armed=AsyncMock(),

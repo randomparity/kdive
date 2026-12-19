@@ -2181,15 +2181,16 @@ uv run python -m pytest -m live_stack tests/integration/test_capture_tool_cells_
   the crashed domain stays up for the memory dump.
 - `control.force_crash` (admin) drains to `succeeded`, reaches `crashed`, and shows the crash in
   new console parts of the boot that crashed. A console part is sealed only from 64 KiB of
-  output, and a fixture boot can print less before the crash. Before the crash the cell reads
+  output, and a fixture boot can print less before the crash. On local libvirt the cell reads
   up to the first four parts of the newest sealed generation and stops at the fixture's boot
   banner. When it finds no banner, the cell starts at part 0 of the next generation and its
   console observation records the move. A later generation or a gap fails the cell. A banner
   past the fourth part also moves the start, so the cell fails on its console deadline, with
-  the move in the record. The new parts hold either the fixture kernel's panic
-  with its release on the `CPU:` record (`crash_evidence: console_panic`), or the kdump crash
-  kernel's `Linux version <release>` banner whose `Command line:` carries `elfcorehdr=`
-  (`crash_evidence: crash_kernel`). A kdump-armed guest normally shows only the second form,
+  the move in the record. The remote collector appends across boots in generation zero, so
+  the remote cell starts after its last sealed part. The new parts hold either the fixture
+  kernel's panic with its release on the `CPU:` record (`crash_evidence: console_panic`), or
+  the kdump crash kernel's `Linux version <release>` banner whose `Command line:` carries
+  `elfcorehdr=` (`crash_evidence: crash_kernel`). A kdump-armed guest normally shows this form,
   because the crashing kernel enters the crash kernel before its panic reaches the serial
   console (#3254). The panic text is then only in the dump. That applies outside the harness
   too: console panic matching cannot see a crash on a kdump-armed guest. Check the System's
@@ -2243,13 +2244,13 @@ Prerequisites, in addition to the list above:
   cells record `blocked`. The same refusal of a profile without `debug.fadump` is a failure.
 - Capacity for a 4 GiB Allocation: the `fadump` cells request 4 GiB, each other cell 2 GiB.
 - A `longterm` fixture kernel built for ppc64le with `CONFIG_FA_DUMP=y`. A kernel without
-  `/sys/kernel/fadump/registered` records the `fadump` cells `blocked`.
+  `/sys/kernel/fadump/registered` records the `fadump` cells `blocked`. An error reading
+  a present registration file or `/sys/kernel/kexec_crash_loaded` fails the cell.
 - The 144 rejection, 28 `functional` and 8 `unsupported` ppc64le remote-libvirt cells need a
   ppc64le provider host and a ppc64le controller, as the remote runbook states. They have no
   `fadump` cell.
 
-Last run on ppc64le: none yet with these bodies. #3848 (local) and #3849 (remote) own the
-native results.
+See #3848 (local) and #3849 (remote) for the native ppc64le results.
 
 Last run: candidate `f9a74e45c` (server, worker and reconciler at that SHA in both
 configurations), a disposable Fedora 44 x86_64 KVM lab guest with SELinux enforcing, the

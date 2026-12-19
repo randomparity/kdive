@@ -18,7 +18,7 @@ One unit: `capture_cells.py` and its producer `test_capture_tool_cells_live.py`;
 - The fadump body requires `systems.get` to advertise `fadump`, `kdump`, `host_dump`; waits
   for `/sys/kernel/fadump/registered` = `1` (`blocked` when absent); crashes and captures.
 - `crash_evidence()` reads `Command line:` on x86_64, `Kernel command line:` on ppc64le. On
-  each arch, a fixture boot without a sealed part moves the crash baseline to the next part 0.
+  each arch, an unsealed local boot moves to the next generation. Remote stays in generation 0.
 - `from_vmcore_body` compares `sysinfo.machine` with the cell's guest architecture.
 - Each core keeps its VMCOREINFO identity. pseries has no vmcoreinfo device and the product
   reads BUILD-ID from VMCOREINFO before it stores a core, so a ppc64le `host_dump` capture
@@ -55,6 +55,6 @@ Focused tests: `tests/integration/live_stack/test_capture_cells.py`; run that fi
   `test_provision_blocks_*`, `test_fadump_armed_*`, `test_fadump_arming_*`.
 - Console record, crash baseline, machine, methods (2, 3). Mode: focused-test —
   `test_crash_evidence_*`, `test_crash_baseline_*`, `test_crash_poll_*`, `test_from_vmcore_*`,
-  `test_fadump_body_*`.
+  `test_fadump_body_*`, `test_force_crash_*`, `test_fadump_probe_*`.
 - x86_64-only bodies (3). Mode: focused-test — `test_unsupported_refuses_ppc64le`.
 - Runbook text (4). Mode: task-test-not-applicable — prose that no executable reads.
