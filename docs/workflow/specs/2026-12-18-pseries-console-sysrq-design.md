@@ -1,6 +1,6 @@
 # Diagnostic SysRq on pseries guests (#3881)
 
-Decision record: [ADR-0876](../../adr/0876-pseries-console-sysrq-injection.md).
+Decision record: [ADR-0880](../../adr/0880-pseries-console-sysrq-injection.md).
 
 ## Problem
 
@@ -29,10 +29,11 @@ the lookup it reads `os/type@arch` from `domain.XMLDesc(0)` and resolves the tra
   3. Send `b"\x0f"` + the trigger character in one `send` call. A result other than 2 is a
      failure.
   4. Read the stream (4096 bytes for each read, a 50 ms sleep after a would-block result)
-     until an acknowledgement marker shows, the stream ends, or 5 seconds pass. Markers, in
-     lower case: the header text of the trigger from a provider table (`m` → `show memory`),
-     `this sysrq operation is disabled` and `help : loglevel`. The provider keeps only a
-     tail one byte shorter than the longest marker between reads.
+     until an acknowledgement marker shows, the stream ends, or 5 seconds pass. Match
+     `sysrq: ` and the selected action through its line ending (CR or LF), ignoring case.
+     The ADR-0292 refusal text acknowledges any trigger. Only `d` and `l` can lack a
+     handler, so only those accept `sysrq: HELP : loglevel(0-9)`. Keep a tail one byte
+     shorter than the longest marker between reads.
   5. Call `finish`. With a marker the method returns and the handler capture works as it
      does today (the ADR-0292 disabled marker included). With no marker it raises.
 
@@ -46,8 +47,10 @@ port, the remote-libvirt provider and the capability flag do not change.
 | `XMLDesc` fails or does not parse | `control_failure`, `libvirt error reading XML for domain` |
 | `openConsole` fails | `control_failure`, `libvirt error opening the console of domain`; for `VIR_ERR_OPERATION_FAILED` (active console session) a `remediation` tells the operator to close the other session and try again |
 | The second connect or the second lookup fails | `control_failure` with the existing `connecting to libvirt` or `looking up` message |
-| The event-loop start or a stream call fails, or `send` does not take both bytes | `control_failure`, `libvirt error sending SysRq to domain`; after a successful `openConsole` the provider calls `abort` |
+| The event-loop start, send or receive fails, or `send` does not take both bytes | `control_failure`, `libvirt error sending SysRq to domain`; after a successful `openConsole` the provider calls `abort` |
 | No marker inside the bound, or the stream ends | `configuration_error`, `the guest did not acknowledge the SysRq on its console`, `reason=no_console_output`, pseries `remediation` |
+
+A cleanup error in `finish`, `abort` or `close` leaves the result unchanged.
 
 The pseries `remediation` names `CONFIG_MAGIC_SYSRQ=y`, `hvc0` as a kernel console
 (`console=hvc0`) with a process that has it open, a `kernel.sysrq` value other than 0 and a
@@ -65,7 +68,7 @@ adds one sentence for the local-libvirt ppc64le path.
 **Named conditions.**
 
 - `hvc0` is not a kernel console, and the event-loop effect on later connections: see
-  ADR-0876, Consequences.
+  ADR-0880, Consequences.
 - A console session is active: `openConsole` fails; the job fails with `control_failure`.
 - Console that libvirt also logs to a file (each KDIVE domain, `xml.py`): QEMU writes the
   log through a separate descriptor (`chardev/char.c`), so the pty behaves as in the probe.
@@ -84,10 +87,10 @@ adds one sentence for the local-libvirt ppc64le path.
    - The pseries call returns only after an acknowledgement.
    - No console byte that the provider reads is stored or logged.
 3. **Accepted failure classes**
-   - Bytes that QEMU did not read before the stream ended run later (ADR-0876). The
+   - Bytes that QEMU did not read before the stream ended run later (ADR-0880). The
      allowlist bounds the effect to one non-destructive dump.
-   - A queued pair of the same trigger, or guest text equal to a marker, acknowledges a
-     call early. QEMU reads its input in order, so the pair of the call follows.
+   - The console carries no request ID. A queued matching response or identical guest
+     text can acknowledge a call early and leave its input pending.
    - `send` takes only `^O` (not seen for 2 bytes): the next console byte is a SysRq key,
      and the `^O` of a later KDIVE injection cancels it, so that injection fails with
      `no_console_output`. The console is reachable by the host operator only.
@@ -120,7 +123,7 @@ adds one sentence for the local-libvirt ppc64le path.
 
 - On a pseries local-libvirt domain, `diagnostic_sysrq` sends exactly `^O` + trigger for
   each of the 7 allowlisted triggers, does not call `sendKey`, and returns only after an
-  acknowledgement marker (the header of that trigger, the disabled text or the HELP line).
+  acknowledgement marker (the action, the refusal or HELP for an optional handler).
 - With no marker it raises `configuration_error` with `reason=no_console_output`.
 - On an x86_64 domain it sends the same `sendKey` chord as before, opens no console and does
   not start the event loop.

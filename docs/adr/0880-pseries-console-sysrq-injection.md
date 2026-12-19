@@ -1,4 +1,4 @@
-# 0876 — Inject the diagnostic SysRq through the hvc console on pseries guests
+# 0880 — Inject the diagnostic SysRq through the hvc console on pseries guests
 
 ## Status
 
@@ -38,9 +38,11 @@ decision:
 - Delivery is observed. QEMU reads pty input only after its connect poll (a 1000 ms timer in
   `chardev/char-pty.c`) finds the stream open, so the provider keeps the stream open and
   reads it until the guest prints the acknowledgement, for at most 5 seconds. The
-  acknowledgement is the kernel header text of this trigger (for example `Show Memory`), the
-  ADR-0292 text `This sysrq operation is disabled`, or the SysRq `HELP` line, compared in
-  lower case. With no acknowledgement the call fails with `configuration_error`
+  provider matches the complete action header (for example `sysrq: Show Memory`) through
+  the line ending, or the ADR-0292 refusal text. It accepts the SysRq HELP header only
+  for `d` and `l`, whose handlers depend on LOCKDEP and SMP respectively (Linux v6.19,
+  `drivers/tty/sysrq.c`). HELP acknowledges input but provides no dump.
+  With no acknowledgement the call fails with `configuration_error`
   (`reason=no_console_output`) and a remedy for the pseries path; it does not report success.
 - The provider reads console bytes only to find that text, keeps a tail shorter than the
   longest marker, and stores or logs none of them. Capture, redaction and the artifact stay
@@ -60,9 +62,10 @@ decision:
 - If the stream ends before QEMU reads the bytes (a worker that stops, or a QEMU that does
   not poll inside the bound), the two bytes stay in the pty and the guest runs that
   allowlisted SysRq at a later console open. The acknowledgement names the trigger, so the
-  header of a different queued trigger does not acknowledge a later call. A stream fault
-  after the send is a retryable `control_failure`, so the next attempt of the job injects
-  again (ADR-0285 accepts the extra dump).
+  action header of another trigger does not match. Identical queued or guest-written
+  headers and shared refusal or HELP text cannot establish which input the guest consumed.
+  A failed send or receive gives a retryable `control_failure` (ADR-0285 accepts an extra
+  dump). Cleanup errors preserve the observed outcome.
 - A kernel whose header text differs from the provider table is not acknowledged, and the
   job fails after the dump occurred.
 - The 5 second bound comes from a native KVM guest (acknowledgement in 0.26 s to 1.03 s).

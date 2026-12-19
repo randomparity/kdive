@@ -4,11 +4,13 @@ Goal: `control.diagnostic_sysrq` works on a ppc64le local-libvirt guest.
 Architecture: one `ArchTraits` field selects the injection path. `LocalLibvirtControl` sends
 `^O` + trigger through `openConsole` for `hvc-console`, waits for the guest acknowledgement
 on that stream, and keeps `sendKey` for `keyboard`.
-Spec: `docs/workflow/specs/2026-12-18-pseries-console-sysrq-design.md`. Decision: ADR-0876.
+Spec: `docs/workflow/specs/2026-12-18-pseries-console-sysrq-design.md`. Decision: ADR-0880.
 Tech stack: Python 3.14, `uv`, `libvirt-python`, `pytest`, `ruff`, `ty`. The campaign lead
 runs the two native functional cells after the task.
 
-Expected implementation size: 450–550 changed lines (triaged M) — measured on the build commit (205 source, 293 test); the first estimate of 220–320 did not count docstrings, comments, the fake stream and the parametrized error-row tests.
+Expected implementation size: 550–680 changed lines (triaged M). The retained branch has
+235 source and 330 test lines after review. The remaining edits tighten acknowledgement
+matching and exercise the connection and cleanup error paths.
 
 ## Global Constraints
 
@@ -69,14 +71,15 @@ Verification:
 
 Steps:
 
-1. Add the fakes of step 5 and the tests of step 6, run the two green commands, see the
-   red results.
+1. The initial trait and injection tests already ran red before the retained build.
+   Add cases for ordinary prose, extra action text and HELP for `m` to step 6. Observe
+   the false acknowledgements before tightening the match in step 4.
 2. In `arch_traits.py` add `Literal` to the `typing` import, add the `SysRqInjection` alias,
-   add the field after `fadump_capture` with this comment, and set it in both rows:
+   add the field after `rtas_hotplug` with this comment, and set it in both rows:
 
    ```python
    #: How the provider injects a magic SysRq: an Alt+SysRq key chord (ADR-0285), or ``^O`` and
-   #: the trigger on the hvc kernel console where the machine has no keyboard (ADR-0876).
+   #: the trigger on the hvc kernel console where the machine has no keyboard (ADR-0880).
    sysrq_injection: SysRqInjection
    ```
 
@@ -84,7 +87,7 @@ Steps:
    `ensure_libvirt_event_loop` (`kdive.providers.infra.libvirt_event_loop`), and add:
 
    ```python
-   # hvc console SysRq (ADR-0876): ``^O`` then the trigger on the kernel console.
+   # hvc console SysRq (ADR-0880): ``^O`` then the trigger on the kernel console.
    _HVC_SYSRQ_PREFIX = b"\x0f"
    # Lower-case header text the kernel prints for each trigger (drivers/tty/sysrq.c action_msg).
    _SYSRQ_ACK_TEXT: dict[str, bytes] = {
@@ -94,10 +97,10 @@ Steps:
        "d": b"show locks held",
        "p": b"show regs",
        "l": b"show backtrace of all active cpus",
-       "q": b"show clockevent devices",
+       "q": b"show clockevent devices & pending hrtimers (no others)",
    }
-   # The kernel.sysrq refusal (ADR-0292) and the help line for a key with no handler.
-   _SYSRQ_COMMON_ACKS = (b"this sysrq operation is disabled", b"help : loglevel")
+   _SYSRQ_DISABLED = b"this sysrq operation is disabled."
+   _SYSRQ_HELP = b"sysrq: help : loglevel(0-9)"
    _CONSOLE_ACK_BOUND_S = 5.0
    _CONSOLE_POLL_S = 0.05
    _CONSOLE_READ_BYTES = 4096
@@ -134,12 +137,14 @@ Steps:
    `self._ensure_event_loop()`, opens its own connection, uses `_open_console` (non-blocking
    stream, `openConsole(None, stream, 0)`), sends the two bytes in one `send`, calls
    `_await_sysrq_ack(stream, trigger) -> bool`, and raises the rows of the spec error table.
+   Match `sysrq: ` plus the action and line ending, or the disabled marker. Include HELP
+   only for `d` and `l`. Test headers split across reads, including CRLF.
    `_inject_keyboard_sysrq(self, domain, domain_name, keycode)` holds the existing `sendKey`
    block with no change. Module functions beside `_close`: `_abort_stream` calls `stream.abort()`;
    `_finish_stream` calls `stream.finish()` and on `libvirt.libvirtError` calls
    `_abort_stream`. Each one logs a warning for a `libvirt.libvirtError` and does not raise,
    as `_close` does. Update the method docstring (add the `CONFIGURATION_ERROR` no
-   acknowledgement case) and the module docstring to name ADR-0876.
+   acknowledgement case) and the module docstring to name ADR-0880.
 
 5. In `fakes.py` add a `FakeConsoleStream` dataclass (`recv_script: list[bytes | int]`,
    `send_result: int | None`, `sent: list[bytes]`, `closed: list[str]`,
@@ -165,7 +170,10 @@ Steps:
      in mixed case): `stream.sent == [b"\x0f" + trigger]`, `sent_keys == []`,
      `console_opens == [(None, 0)]`, non-blocking flag, `closed == ["finish"]`.
    - `..._pseries_registers_event_loop_before_stream_connection`: events are
-     `["connect", "ensure", "connect"]` and each connection closes.
+     `["connect", "ensure", "connect"]`. Use distinct domains and connections. Close the
+     first before registration. Only the second creates the stream and opens the console.
+     Check each acquired connection closes once, including failed second connect,
+     second lookup or stream creation. Check cleanup errors preserve the original result.
    - `..._pseries_waits_for_marker_split_across_reads`: script `[-2, b"sysrq: Show Mem",
      b"ory\n"]`; one 50 ms sleep.
    - `..._pseries_other_trigger_header_is_not_an_ack`: trigger `m`, script
@@ -189,5 +197,8 @@ Steps:
 7. Run both green commands, `tests/test_test_module_dependencies.py`, `just lint`,
    `just type`, `just docs-check`. Commit:
    `fix(control): inject SysRq through the hvc console on pseries`.
+
+8. Run `just test-linux HEAD tests/jobs/handlers/test_diagnostic_sysrq_handler.py`
+   on the commit and verify the no-output and disabled cases ran.
 
 Acceptance: the spec Success items 1 to 3. Rollback: revert the commit.
