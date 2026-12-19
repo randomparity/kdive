@@ -387,7 +387,9 @@ def _power_crash_kernel(text: str, release: str) -> bool:
     banner = boot_banner(release)
     marker = _CMDLINE_RECORD["ppc64le"]
     reserved = fixture = False
-    for line in text.split("\n")[:-1]:
+    lines = text.split("\n")
+    tail = lines.pop()
+    for line in lines:
         prefix = _EARLY.match(line)
         if not prefix or line.startswith(_CMDLINE_RECORD["x86_64"], prefix.end()):
             reserved = fixture = False
@@ -403,7 +405,9 @@ def _power_crash_kernel(text: str, release: str) -> bool:
             if fixture and _CRASH_KERNEL_ARGUMENT.match(message, len(marker)):
                 return True
             reserved = fixture = False
-    return False
+    # A sealed part can end in the builder string. Its opening delimiter closes the release.
+    identity = banner.match(tail)
+    return reserved and identity is not None and tail.startswith(" (", identity.end())
 
 
 def crash_evidence(text: str, release: str, *, arch: str = "x86_64") -> str | None:
@@ -414,7 +418,7 @@ def crash_evidence(text: str, release: str, *, arch: str = "x86_64") -> str | No
     require the fixture banner and the same boot's ELF core header argument or, on POWER,
     the early device-tree reservation for that header.
     """
-    if panic_seen(text, release):
+    if panic_seen(text[: text.rfind("\n") + 1], release):
         return "console_panic"
     if arch == "ppc64le":
         return "crash_kernel" if _power_crash_kernel(text, release) else None
@@ -695,6 +699,7 @@ async def force_crash_body(s: Session) -> dict[str, object]:
             interval_s=10,
             predicate=lambda value: evidence(value) is not None,
             observation=observation,
+            include_partial_line=s.run.cell.guest_arch == "ppc64le",
         )
         form = evidence(text)
         assert form is not None, (

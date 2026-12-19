@@ -2221,7 +2221,10 @@ ppc64le `longterm` fixture. They compare the ppc64le facts:
 
 - `control.force_crash` recognizes the pseries crash kernel by its early `OF: fdt: Reserving`
   record for `elfcorehdr` followed by the fixture's `Linux version <release>` banner. The
-  reservation and banner must appear in the same sequence of complete zero-time records.
+  reservation and banner must appear in the same sequence of zero-time records. A sealed part
+  may end inside the banner's build details if the complete reservation precedes the exact
+  fixture release and the following space and opening parenthesis. The panic and command-line
+  checks still require complete lines.
   The fixture banner can also precede a `Kernel command line:` record carrying `elfcorehdr=`
   in that boot. The x86_64 `Command line:` record cannot prove a ppc64le crash.
 - `introspect.from_vmcore` requires `sysinfo.machine` to be `ppc64le`.

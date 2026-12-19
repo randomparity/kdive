@@ -8,7 +8,7 @@
 
 ## Scope
 
-One unit: `capture_cells.py` and its producer `test_capture_tool_cells_live.py`; no product code.
+One unit: capture producer, opt-in console polling and tests. No product code.
 
 - `options()` has no architecture refusal. A functional `vmcore.fetch/fadump` cell gets new
   `fadump` options: `force_crash`, the default `crashkernel`, `debug.fadump`. The x86_64
@@ -33,8 +33,8 @@ One unit: `capture_cells.py` and its producer `test_capture_tool_cells_live.py`;
    - The x86_64 cells compare the same facts as before.
    - A ppc64le cell must not pass on x86_64 evidence or on a silent kdump fallback.
 3. Accepted failure classes
-   - Native ppc64le can reserve the ELF header through the device tree before the banner.
-     Require the next early boot banner to name the fixture. A partial record cannot prove it.
+   - Only POWER accepts a cut banner after a complete device-tree ELF header reservation.
+     The next early banner must show the fixture release followed by ` (`.
    - A command line that printk truncates before `elfcorehdr=`: the x86_64 exposure today.
 4. Covered elsewhere
    - Product defects the cells find: a new issue each. Native results: #3848, #3849.
@@ -55,6 +55,6 @@ Focused tests: `tests/integration/live_stack/test_capture_cells.py`; run that fi
   `test_provision_blocks_*`, `test_fadump_armed_*`, `test_fadump_arming_*`.
 - Console record, crash baseline, machine, methods (2, 3). Mode: focused-test —
   `test_crash_evidence_*`, `test_crash_baseline_*`, `test_crash_poll_*`, `test_from_vmcore_*`,
-  `test_fadump_body_*`, `test_force_crash_*`, `test_fadump_probe_*`.
+  `test_fadump_body_*`, `test_force_crash_*`, `test_fadump_probe_*`, `test_spine.py::test_poll_*`.
 - x86_64-only bodies (3). Mode: focused-test — `test_unsupported_refuses_ppc64le`.
 - Runbook text (4). Mode: task-test-not-applicable — prose that no executable reads.

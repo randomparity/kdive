@@ -556,8 +556,8 @@ def test_force_crash_accepts_the_first_part_of_an_unsealed_boot(
     from tests.integration.live_stack.evidence import EvidenceWriter
 
     text = _POWER_BANNER + _POWER_BOOT + "[   24.106381][ T3396] loop: module loaded\r\n"
-    text += _RESERVATION + "[    0.000000][    T0] radix-mmu: Mapped\r\n" * 13 + _TAGGED_BANNER
-    text += "[    0.000000][    T0] partial"
+    text += _RESERVATION + "[    0.000000][    T0] radix-mmu: Mapped\r\n" * 13
+    text += _VERSION + " (build"
     old = ToolResponse.success(
         "old", "ready", refs={"object": f"{prefix}/systems/system-1/console-part-0-000001"}
     )
@@ -667,6 +667,7 @@ _POWER_BANNER = f"[    0.000000] Linux version {_FIXTURE_RELEASE} (gcc 15.2.1) #
 _POWER_BOOT = "[    0.000000] Kernel command line: root=/dev/vda2 ro console=hvc0\r\n"
 _POWER_CRASH = "[    0.000000] Kernel command line: elfcorehdr=0x9f00000 root=/dev/vda2 ro\r\n"
 _TAGGED_BANNER = _POWER_BANNER.replace("] Linux", "][    T0] Linux")
+_VERSION = _TAGGED_BANNER.partition(" (")[0]
 _RESERVATION = (
     "[    0.000000][    T0] OF: fdt: Reserving 512 KiB of memory at 0x9f00000 for elfcorehdr\r\n"
 )
@@ -678,11 +679,25 @@ def test_crash_evidence_binds_the_power_reservation_to_the_next_early_boot_banne
     assert crash_evidence(part, _FIXTURE_RELEASE) is None
 
 
+@pytest.mark.parametrize("suffix", [" (", " (builder", " (builder) #1 SMP\r"])
+def test_crash_evidence_accepts_a_complete_power_release_in_a_cut_banner(suffix: str) -> None:
+    part = _RESERVATION + _VERSION + suffix
+    assert crash_evidence(part, _FIXTURE_RELEASE, arch="ppc64le") == "crash_kernel"
+    assert crash_evidence(part, _FIXTURE_RELEASE) is None
+
+
 @pytest.mark.parametrize(
     "part",
     [
         _POWER_BANNER + _RESERVATION,
-        _RESERVATION + _TAGGED_BANNER.rstrip(),
+        _RESERVATION + _VERSION,
+        _RESERVATION + _VERSION + " ",
+        _RESERVATION + _VERSION + ".1 (",
+        _RESERVATION + _VERSION + " unexpected",
+        _RESERVATION.rstrip() + _VERSION + " (",
+        _RESERVATION + _POWER_BOOT + _VERSION + " (",
+        _POWER_BANNER + _POWER_CRASH.rstrip(),
+        f"{PANIC}\nCPU: 0 PID: 1 {_FIXTURE_RELEASE} #1",
         _RESERVATION + _TAGGED_BANNER.replace(_FIXTURE_RELEASE, _FIXTURE_RELEASE + ".1"),
         _RESERVATION + _POWER_BANNER.replace(_FIXTURE_RELEASE, "other") + _TAGGED_BANNER,
         _RESERVATION + _POWER_BOOT + _TAGGED_BANNER,
