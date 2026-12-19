@@ -448,12 +448,11 @@ ensure_session_libvirtd() {
     if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
       if [[ $daemon == libvirtd && -d $confine ]]; then
         environ="$({ tr '\0' '\n' <"$proc/$pid/environ"; } 2>/dev/null || true)"
-      fi
-      if [[ $daemon == libvirtd && -d $confine &&
-        $'\n'$environ != *$'\n'"PATH=$confine:"* ]]; then
-        echo "session libvirtd $pid does not have $confine first on its PATH, so its guests" \
-          "would run unconfined; drain Systems, stop it (kill $pid), and run demo-up.sh again" >&2
-        return 1
+        if [[ $'\n'$environ != *$'\n'"PATH=$confine:"* ]]; then
+          echo "session libvirtd $pid does not have $confine first on its PATH, so its guests" \
+            "would run unconfined; drain Systems, stop it (kill $pid), and run demo-up.sh again" >&2
+          return 1
+        fi
       fi
       return 0
     fi
