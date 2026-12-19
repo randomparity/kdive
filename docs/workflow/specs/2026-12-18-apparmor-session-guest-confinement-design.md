@@ -100,10 +100,13 @@ system-mode rules `virt-aa-helper` writes for a QEMU domain:
 - `{home}/.config/libvirt/qemu/lib/domain-{id}-*/*` — the session daemon's per-domain private
   directory, including the master key written after the hook;
 - `/run/kdive/live-libvirt/libvirt/qemu/run/{name}.pid` — QEMU's pid file;
-- `/var/lib/kdive/pcap/{system_id}/*.pcap` — the per-System capture file (ADR-0385).
+- `/var/lib/kdive/pcap/{system_id}/*.pcap` — the per-System capture file (ADR-0385);
+- `/var/lib/kdive/host-dump/capture-*/vmcore` — the host-dump file (ADR-0211). libvirt opens it
+  in the daemon and passes QEMU the descriptor, and its directory name is random, so this entry
+  is not scoped to one domain (operator decision Q-3906-HOSTDUMP, 2026-12-19).
 
-An added entry must be scoped by `{id}`, `{name}` or `{system_id}` under the session daemon's own
-directories or a KDIVE per-System directory. Any other path is a design change.
+Any other added entry must be scoped by `{id}`, `{name}` or `{system_id}` under the session
+daemon's own directories or a KDIVE per-System directory. Any other path is a design change.
 
 ### Daemon start paths
 
@@ -148,8 +151,10 @@ directories or a KDIVE per-System directory. Any other path is a design change.
    - A worker or confined QEMU cannot change a profile it does not own or a profile in use.
    - System-daemon guest profiles are never replaced or removed by KDIVE.
 3. Accepted failure classes
-   - Runtime-added paths (disk hotplug, captures outside the per-System dir) are denied:
-     the operation fails visibly instead of running unconfined.
+   - Runtime-added paths (disk hotplug, captures outside the per-System dir and the domain's
+     private directory) are denied: the operation fails visibly instead of running unconfined.
+   - While a host dump runs, any confined guest of the same daemon may write that capture's
+     `vmcore`, because the host-dump rule is shared (operator decision Q-3906-HOSTDUMP).
    - Unloaded profile files stay in `/etc/apparmor.d/libvirt`, as libvirt's own driver leaves
      them; after a daemon crash a profile stays loaded until the next prepare or release of
      that UUID. Bounded to one small profile per domain.

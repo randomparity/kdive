@@ -95,6 +95,11 @@ named `libvirt-<uuid>`. Workers get no new group, socket, sudo or libvirt endpoi
 - QEMU opens some paths after start, and these are not in the profile. Examples are a new
   disk from hotplug and a pcap from a later traffic capture outside the per-System directory.
   These operations fail with an AppArmor denial instead of running unconfined.
+- Host-dump capture (ADR-0211) keeps working through a fixed rule for
+  `/var/lib/kdive/host-dump/capture-*/vmcore`. The capture directory has a random name, so the
+  rule is not per domain: while a capture runs, one confined guest can write another guest's
+  capture file. A KDIVE worker that controls a guest can then corrupt a concurrent dump of a
+  different System. Operator decision Q-3906-HOSTDUMP (2026-12-19) accepts this.
 - A domain from an operator-UID daemon that names an emulator outside the shim directory
   does not start. This includes a persistent definition from before the upgrade, until the
   install path defines it again, and the operator's own non-KDIVE session domains on that host.

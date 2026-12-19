@@ -24,11 +24,14 @@ from typing import BinaryIO
 VIRT_AA_HELPER = "/usr/lib/libvirt/virt-aa-helper"
 SHIM_DIR = "/usr/lib/kdive/qemu-confine"
 # Paths QEMU opens by name after the hook ran, each scoped to one domain. They mirror the rules
-# virt-aa-helper writes for a system-mode QEMU domain, at the session daemon's locations.
+# virt-aa-helper writes for a system-mode QEMU domain, at the session daemon's locations. The
+# host-dump entry is the one unscoped path: libvirt hands QEMU an open descriptor for the
+# capture file (ADR-0211), whose directory name is random, so every guest may write any capture.
 DOMAIN_PATHS = (
     "{home}/.config/libvirt/qemu/lib/domain-{id}-*/*",
     "/run/kdive/live-libvirt/libvirt/qemu/run/{name}.pid",
     "/var/lib/kdive/pcap/{system_id}/*.pcap",
+    "/var/lib/kdive/host-dump/capture-*/vmcore",
 )
 MAX_XML_BYTES = 1024 * 1024
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"

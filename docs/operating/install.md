@@ -340,9 +340,11 @@ start it again: on a runner, `systemctl restart kdive-libvirtd-live.service`; on
 stop it as the operator with `kill "$(cat /run/kdive/live-libvirt/libvirt/libvirtd.pid)"` and run
 `examples/local-libvirt/demo-up.sh` again, which starts it with the new `PATH`. A guest operation
 that makes QEMU open a new file outside its profile, such as disk
-hotplug, fails with an AppArmor denial (`journalctl -k | grep 'apparmor="DENIED"'`). Guests of
-the provider-authority session daemon (`kdive-libvirtd-external-boot-authority.service`) are
-not covered and keep the ADR-0741 posture.
+hotplug, fails with an AppArmor denial (`journalctl -k | grep 'apparmor="DENIED"'`). Host-dump
+capture keeps working through a rule for `/var/lib/kdive/host-dump/capture-*/vmcore` that all
+guests share, so a guest can write another guest's capture file while it runs (ADR-0879).
+Guests of the provider-authority session daemon
+(`kdive-libvirtd-external-boot-authority.service`) are not covered and keep the ADR-0741 posture.
 
 The play's external-boot recovery capacity gate reserves
 `live_vm_host_external_boot_concurrent_activations` (3 by default here, 96 GiB at 32 GiB each)

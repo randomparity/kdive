@@ -106,6 +106,7 @@ def test_prepare_creates_the_profile_then_appends_domain_paths(tmp_path: Path) -
             f"/run/kdive/live-libvirt/libvirt/qemu/run/kdive-{SYSTEM}.pid",
         ],
         [VAH, "-r", "-u", PROFILE, "-F", f"/var/lib/kdive/pcap/{SYSTEM}/*.pcap"],
+        [VAH, "-r", "-u", PROFILE, "-F", "/var/lib/kdive/host-dump/capture-*/vmcore"],
     ]
     assert (tmp_path / "markers" / UUID).exists()
 
@@ -116,7 +117,7 @@ def test_a_second_start_after_release_reloads_the_kept_profile(tmp_path: Path) -
     assert _main("prepare", _xml(), paths, run) == 0
     assert _main("release", _xml(), paths, run) == 0
     assert _main("prepare", _xml(), paths, run) == 0
-    assert run.modes() == ["-c", "-r", "-r", "-r", "-D", "-r", "-r", "-r", "-r"]
+    assert run.modes() == ["-c", "-r", "-r", "-r", "-r", "-D", "-r", "-r", "-r", "-r", "-r"]
     assert (tmp_path / "markers" / UUID).exists()
 
 
@@ -126,6 +127,7 @@ def test_system_id_paths_are_skipped_for_other_domain_names(tmp_path: Path) -> N
     assert [call[-1] for call in run.calls[1:]] == [
         f"{Path.home()}/.config/libvirt/qemu/lib/domain-7-*/*",
         "/run/kdive/live-libvirt/libvirt/qemu/run/kdive-rootfs-build.pid",
+        "/var/lib/kdive/host-dump/capture-*/vmcore",
     ]
 
 
