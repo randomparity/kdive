@@ -23,8 +23,8 @@ from __future__ import annotations
 import contextlib
 import json
 import multiprocessing
+import os
 import socket
-import tempfile
 import threading
 import time
 import uuid
@@ -53,6 +53,34 @@ def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         probe.bind(("127.0.0.1", 0))
         return probe.getsockname()[1]
+
+
+def _domain_private_dir(uri: str, name: str) -> Path:
+    """The running domain's private libvirt directory.
+
+    On an AppArmor host the per-domain profile lets QEMU write only a few named paths (ADR-0879);
+    this directory is the one that holds test scratch files. Session libvirt keeps it under the
+    daemon's config home: the dedicated daemon's ``~/.config`` or, for a daemon this process
+    autostarted, the redirected ``XDG_CONFIG_HOME``.
+    """
+    import libvirt  # noqa: PLC0415  # operator-provided
+
+    connection = libvirt.open(uri)
+    try:
+        domain_id = connection.lookupByName(name).ID()
+    finally:
+        connection.close()
+    homes = {
+        Path.home() / ".config",
+        Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")),
+    }
+    matches = [
+        match
+        for home in sorted(homes)
+        for match in (home / "libvirt/qemu/lib").glob(f"domain-{domain_id}-*")
+    ]
+    assert len(matches) == 1, f"no single private directory for domain {domain_id}: {matches}"
+    return matches[0]
 
 
 def _submit_blocked_nbd_add(
@@ -105,8 +133,7 @@ def test_live_vm_traffic_capture_filter_dump() -> None:  # pragma: no cover - li
     name = f"kdive-cap-live-{uuid.uuid4().hex[:12]}"
     port = _free_port()
     qom_id = f"kdive-dump-{name}"
-    pcap_dir = Path(tempfile.mkdtemp(prefix="kdive-pcap-live-"))
-    pcap_file = pcap_dir / f"{name}.pcap"
+    pcap_file: Path | None = None
     capturer = LocalLibvirtTrafficCapture(
         connect=lambda: libvirt.open(contract.libvirt_uri), monitor=libvirt_qemu.qemuMonitorCommand
     )
@@ -121,6 +148,7 @@ def test_live_vm_traffic_capture_filter_dump() -> None:  # pragma: no cover - li
             wait_for="active",
             settle_s=2.0,
         ):
+            pcap_file = _domain_private_dir(contract.libvirt_uri, name) / f"{name}.pcap"
             capturer.attach(name, qom_id=qom_id, dest_path=str(pcap_file), snaplen=128)
             # Generate traffic on the SSH-forward netdev: each connect makes SLIRP inject packets
             # toward the guest, which the filter-dump captures regardless of a guest-side listener.
@@ -136,9 +164,8 @@ def test_live_vm_traffic_capture_filter_dump() -> None:  # pragma: no cover - li
             data = pcap_file.read_bytes()
             assert count_pcap_packets(data) > 0, "filter-dump captured no packets"
     finally:
-        pcap_file.unlink(missing_ok=True)
-        with contextlib.suppress(OSError):
-            pcap_dir.rmdir()
+        if pcap_file is not None:
+            pcap_file.unlink(missing_ok=True)
 
 
 @pytest.mark.live_vm
@@ -163,12 +190,8 @@ def test_local_capture_waits_for_accepted_monitor_mutation() -> None:  # pragma:
     name = f"kdive-order-live-{uuid.uuid4().hex[:12]}"
     qom_id = f"kdive-delay-{uuid.uuid4().hex[:12]}"
     resource_id = uuid.uuid4()
-    capture_dir = Path(tempfile.mkdtemp(prefix="kdive-order-live-", dir="/tmp"))
-    socket_path = capture_dir / "nbd.sock"
+    socket_path: Path | None = None
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    listener.bind(str(socket_path))
-    listener.listen(1)
-    listener.settimeout(5)
     process_context = multiprocessing.get_context("spawn")
     submitted = process_context.Event()
     client: _Process | None = None
@@ -184,6 +207,10 @@ def test_local_capture_waits_for_accepted_monitor_mutation() -> None:  # pragma:
             wait_for="active",
             settle_s=2.0,
         ):
+            socket_path = _domain_private_dir(contract.libvirt_uri, name) / "nbd.sock"
+            listener.bind(str(socket_path))
+            listener.listen(1)
+            listener.settimeout(5)
             client = process_context.Process(
                 target=_submit_blocked_nbd_add,
                 args=(
@@ -233,6 +260,5 @@ def test_local_capture_waits_for_accepted_monitor_mutation() -> None:  # pragma:
         if peer is not None:
             peer.close()
         listener.close()
-        socket_path.unlink(missing_ok=True)
-        with contextlib.suppress(OSError):
-            capture_dir.rmdir()
+        if socket_path is not None:
+            socket_path.unlink(missing_ok=True)
