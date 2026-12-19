@@ -32,7 +32,7 @@ def test_ppc64le_traits_are_pseries_hvc0_unpinned() -> None:
 
 def test_sysrq_injection_path_by_architecture() -> None:
     # x86 has an implicit PS/2 keyboard for the Alt+SysRq chord (ADR-0285); pseries has no
-    # keyboard, so the SysRq goes to the hvc kernel console as ^O + trigger (ADR-0876, #3881).
+    # keyboard, so the SysRq goes to the hvc kernel console as ^O + trigger (ADR-0880, #3881).
     assert arch_traits("x86_64").sysrq_injection == "keyboard"
     assert arch_traits("ppc64le").sysrq_injection == "hvc-console"
 

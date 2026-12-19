@@ -308,14 +308,15 @@ class Controller(Protocol):
         validates it before enqueue). The resulting kernel dump is captured from the console
         by the worker handler, not returned here. A keystroke injection is fire-and-forget. A
         provider that injects through the guest console can wait a bounded time for the guest
-        to acknowledge the SysRq there (ADR-0876).
+        to acknowledge the SysRq there (ADR-0880).
 
         Raises:
             CategorizedError: ``CONTROL_FAILURE`` for an absent domain or provider injection
-                fault, ``CONFIGURATION_ERROR`` for an unsupported trigger, an invalid provider
-                connection configuration, or a guest that did not acknowledge a console
-                injection (``reason=no_console_output``), ``INFRASTRUCTURE_FAILURE`` for
-                provider setup faults, or ``TRANSPORT_FAILURE`` when a remote provider's
+                fault, ``CONFIGURATION_ERROR`` for an unsupported trigger or architecture,
+                an invalid provider connection configuration, or a guest that did not
+                acknowledge a console injection (``reason=no_console_output``),
+                ``INFRASTRUCTURE_FAILURE`` for provider setup faults, or
+                ``TRANSPORT_FAILURE`` when a remote provider's
                 control channel cannot connect. A provider that does not support SysRq
                 injection raises ``CONTROL_FAILURE``.
         """

@@ -4,7 +4,7 @@ A libvirt non-blocking stream's incoming buffer is filled by libvirt's event loo
 callers. The remote console collector polls such a stream, so remote-libvirt composition
 registers the default event-loop implementation before it can construct console hosting. The
 local-libvirt hvc console SysRq path reads such a stream for the guest acknowledgement, so it
-registers the loop lazily before it opens its connection (ADR-0876). Registration is idempotent;
+registers the loop lazily before it opens its connection (ADR-0880). Registration is idempotent;
 the run-thread is durable (a transient error is logged and retried, not fatal) and observable.
 """
 

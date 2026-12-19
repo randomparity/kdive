@@ -47,7 +47,7 @@ class ArchTraits:
     #: False on x86_64, where the kernel handles hot-plug with no guest daemon.
     rtas_hotplug: bool
     #: How the provider injects a magic SysRq: an Alt+SysRq key chord (ADR-0285), or ``^O`` and
-    #: the trigger on the hvc kernel console where the machine has no keyboard (ADR-0876).
+    #: the trigger on the hvc kernel console where the machine has no keyboard (ADR-0880).
     sysrq_injection: SysRqInjection
 
 

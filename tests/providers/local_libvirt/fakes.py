@@ -54,6 +54,7 @@ class FakeConsoleStream:
 
     def abort(self) -> int:
         self.closed.append("abort")
+        self._maybe_raise("abort")
         return 0
 
 

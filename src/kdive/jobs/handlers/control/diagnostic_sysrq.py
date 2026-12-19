@@ -364,7 +364,7 @@ async def diagnostic_sysrq_handler(
     ``control_failure`` fail it as ``configuration_error``, so a rising failure rate for
     ``kind=diagnostic_sysrq`` surfaces a silently-broken mechanism (guest lacks the SysRq
     input path of its architecture — a PS/2 keyboard driver on x86_64, hvc0 as a kernel console
-    on local-libvirt ppc64le, ADR-0876 — or ``kernel.sysrq`` restricts the requested operation,
+    on local-libvirt ppc64le, ADR-0880 — or ``kernel.sysrq`` restricts the requested operation,
     ADR-0292).
     """
     payload = load_payload(job, SysRqPayload)

@@ -16,7 +16,7 @@ absent-is-success, because you cannot power or crash a System whose domain is go
 
 `diagnostic_sysrq` picks its injection path from the domain architecture: the Alt+SysRq
 `sendKey` chord where the machine has a keyboard (ADR-0285), or `^O` + trigger written to the
-hvc kernel console of a pseries guest, held open until the guest acknowledges it (ADR-0876).
+hvc kernel console of a pseries guest, held open until the guest acknowledges it (ADR-0880).
 """
 
 from __future__ import annotations
@@ -59,7 +59,7 @@ _SYSRQ_KEYCODES: dict[str, int] = {
 # Hold the Alt+SysRq+key chord briefly so the guest input layer registers the combination.
 _SYSRQ_HOLDTIME_MS = 100
 
-# hvc console SysRq (ADR-0876): ``^O`` then the trigger on the kernel console.
+# hvc console SysRq (ADR-0880): ``^O`` then the trigger on the kernel console.
 _HVC_SYSRQ_PREFIX = b"\x0f"
 # Lower-case header text the kernel prints for each trigger (drivers/tty/sysrq.c action_msg).
 _SYSRQ_ACK_TEXT: dict[str, bytes] = {
@@ -69,10 +69,11 @@ _SYSRQ_ACK_TEXT: dict[str, bytes] = {
     "d": b"show locks held",
     "p": b"show regs",
     "l": b"show backtrace of all active cpus",
-    "q": b"show clockevent devices",
+    "q": b"show clockevent devices & pending hrtimers (no others)",
 }
 # The kernel.sysrq refusal (ADR-0292) and the help line for a key with no handler.
-_SYSRQ_COMMON_ACKS = (b"this sysrq operation is disabled", b"help : loglevel")
+_SYSRQ_DISABLED = b"this sysrq operation is disabled."
+_SYSRQ_HELP = b"sysrq: help : loglevel(0-9)"
 # QEMU reads pty input only after its 1000 ms connect poll finds the stream open, so the
 # acknowledgement normally arrives about one second after the send.
 _CONSOLE_ACK_BOUND_S = 5.0
@@ -165,7 +166,7 @@ class LocalLibvirtControl:
     ) -> None:
         self._connect = connect
         # Started only by the hvc console SysRq path, which reads a non-blocking stream
-        # (ADR-0876); a worker that never injects a pseries SysRq never starts it.
+        # (ADR-0880); a worker that never injects a pseries SysRq never starts it.
         self._ensure_event_loop = ensure_event_loop
         # Identity-checked per-start console truncate (ADR-0576, #1940): a power-on that
         # starts a stopped domain must not append to the prior boot's window.
@@ -219,7 +220,7 @@ class LocalLibvirtControl:
 
         A machine with a keyboard gets the Alt+SysRq+<trigger> chord via ``sendKey``
         (ADR-0285). A pseries guest gets ``^O`` + trigger on its hvc console, and the call
-        returns only after the guest acknowledged it there (ADR-0876).
+        returns only after the guest acknowledged it there (ADR-0880).
 
         Raises:
             CategorizedError: ``CONFIGURATION_ERROR`` if ``trigger`` is not an allowlisted
@@ -302,7 +303,7 @@ class LocalLibvirtControl:
         try:
             stream: _ConsoleStream = conn.newStream(libvirt.VIR_STREAM_NONBLOCK)
             # Flag 0, never VIR_DOMAIN_CONSOLE_FORCE: an active console session is refused
-            # rather than disconnected (ADR-0876).
+            # rather than disconnected (ADR-0880).
             domain.openConsole(None, stream, 0)
         except libvirt.libvirtError as exc:
             details: dict[str, object] = {"domain": domain_name}
@@ -321,7 +322,11 @@ class LocalLibvirtControl:
         The bytes read are scanned for the acknowledgement text only; none is kept past the
         marker-length tail, logged, or returned.
         """
-        markers = (_SYSRQ_ACK_TEXT[trigger], *_SYSRQ_COMMON_ACKS)
+        header = b"sysrq: " + _SYSRQ_ACK_TEXT[trigger]
+        markers = [header + b"\n", header + b"\r", _SYSRQ_DISABLED]
+        # Linux omits these handlers without CONFIG_LOCKDEP and CONFIG_SMP respectively.
+        if trigger in {"d", "l"}:
+            markers.append(_SYSRQ_HELP)
         keep = max(len(marker) for marker in markers) - 1
         deadline = self._clock() + _CONSOLE_ACK_BOUND_S
         tail = b""
