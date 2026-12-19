@@ -1354,7 +1354,16 @@ def test_refused_method_records_the_handler_refusal(monkeypatch: pytest.MonkeyPa
 # --- architecture facts of the fadump capture, the machine and the advertisement ------------
 
 
-def _fadump_session(monkeypatch: pytest.MonkeyPatch, methods: list[str]) -> tuple[Session, list]:
+_FADUMP_KEY = f"local/runs/run-1/vmcore-fadump-{UUID(int=8)}-redacted"
+_FADUMP_URL = f"https://store.invalid/bucket/{_FADUMP_KEY}?expires=1"
+
+
+def _fadump_session(
+    monkeypatch: pytest.MonkeyPatch,
+    methods: list[str],
+    *,
+    artifacts: tuple[str, ...] = (_FADUMP_KEY, _FADUMP_URL),
+) -> tuple[Session, list]:
     events: list[object] = []
 
     async def crash(_self: Session, **_k: object) -> None:
@@ -1366,7 +1375,7 @@ def _fadump_session(monkeypatch: pytest.MonkeyPatch, methods: list[str]) -> tupl
 
     async def capture(_self: Session, method: str, **_k: object) -> list[str]:
         events.append(("capture", method))
-        return ["artifact-1"]
+        return ["artifact-1", *artifacts]
 
     async def core(*_a: object) -> tuple[str, bytes]:
         events.append("core")
@@ -1405,6 +1414,26 @@ def test_fadump_body_proves_a_registered_fadump_capture(monkeypatch: pytest.Monk
     assert observed["method"] == "fadump" and observed["armed"] == "fadump_registered"
     assert observed["advertised"] == ["fadump", "host_dump", "kdump"]
     assert observed["kexec_crash_loaded"] == "1", "the guest's value is recorded as read"
+
+
+@pytest.mark.parametrize(
+    "artifacts",
+    [
+        (),
+        (_FADUMP_URL,),
+        (_FADUMP_KEY.replace("fadump", "kdump"),),
+        (_FADUMP_KEY.replace("run-1", "run-2"),),
+        (_FADUMP_KEY, _FADUMP_URL.replace("fadump", "kdump")),
+    ],
+)
+def test_fadump_body_requires_matching_core_refs(
+    monkeypatch: pytest.MonkeyPatch, artifacts: tuple[str, ...]
+) -> None:
+    methods = ["kdump", "host_dump", "fadump"]
+    s, events = _fadump_session(monkeypatch, methods, artifacts=artifacts)
+    with pytest.raises(AssertionError, match="fadump"):
+        asyncio.run(vmcore_body(s))
+    assert "core" not in events
 
 
 @pytest.mark.parametrize("methods", [["kdump", "host_dump"], ["fadump"]])

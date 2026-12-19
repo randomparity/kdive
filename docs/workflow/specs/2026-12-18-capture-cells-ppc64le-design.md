@@ -16,7 +16,8 @@ One unit: `capture_cells.py` and its producer `test_capture_tool_cells_live.py`;
 - `capture_cells` selects the frame: the fadump cell uses `on_catalog_system` with 4096 MiB,
   the fadump floor. An admission refusal with reason `pseries_fadump_unsupported` is `blocked`.
 - The fadump body requires `systems.get` to advertise `fadump`, `kdump`, `host_dump`; waits
-  for `/sys/kernel/fadump/registered` = `1` (`blocked` when absent); crashes and captures.
+  for `/sys/kernel/fadump/registered` = `1` (`blocked` when absent). After capture, the published
+  key must name that Run and a fadump execution.
 - `crash_evidence()` reads `Command line:` on x86_64, `Kernel command line:` on ppc64le. On
   each arch, an unsealed local boot moves to the next generation. Remote stays in generation 0.
 - `from_vmcore_body` compares `sysinfo.machine` with the cell's guest architecture.
@@ -26,7 +27,6 @@ One unit: `capture_cells.py` and its producer `test_capture_tool_cells_live.py`;
 - `unsupported()` and `capability()` assert an x86_64 cell; the runbook states the prerequisites.
 
 ### Failure model
-
 1. Actors and deployments
    - An operator's live suite on a native x86_64 or ppc64le KVM host; CI's hermetic tests.
 2. Invariants and assets at stake

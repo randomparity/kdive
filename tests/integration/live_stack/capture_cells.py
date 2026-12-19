@@ -41,6 +41,7 @@ from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import Any, BinaryIO, cast
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import httpx
@@ -750,6 +751,21 @@ async def _fadump_armed(s: Session) -> dict[str, object]:
     }
 
 
+def _require_fadump_refs(refs: list[str], run_id: str) -> None:
+    """Require the published redacted key to name this Run and a fadump execution (ADR-0786)."""
+    key = re.compile(
+        rf"local/runs/{re.escape(run_id)}/vmcore-fadump-"
+        r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}-redacted"
+    )
+    # The first ref is the artifact ID. The rest are the object key and optional signed URL.
+    objects = [ref for ref in refs[1:] if key.fullmatch(ref)]
+    assert len(objects) == 1, "expected one redacted fadump object for this Run"
+    for ref in refs[1:]:
+        assert ref == objects[0] or urlsplit(ref).path.endswith("/" + objects[0]), (
+            "capture refs disagree on the fadump object"
+        )
+
+
 async def vmcore_body(s: Session) -> dict[str, object]:
     """Crash, capture through the exposure, then read the stored core back twice."""
     method = variant_of(s.run.cell)
@@ -765,6 +781,8 @@ async def vmcore_body(s: Session) -> dict[str, object]:
         path = s.guest.lane.pool_volume(host_dump_volume_name(UUID(s.guest.system_id)))
         s.guest.owned.append(path)
     refs = await s.capture(method, exposed=True)
+    if method == "fadump":
+        _require_fadump_refs(refs, s.run_id)
     dump: dict[str, object] = {}
     if path is not None:
         # The remote capture reclaims its per-System dump volume in its own finally.

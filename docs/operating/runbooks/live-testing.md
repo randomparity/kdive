@@ -2232,7 +2232,8 @@ ppc64le `longterm` fixture. They compare the ppc64le facts:
 - The `fadump` cell provisions a 4 GiB System with `crashkernel` and `debug.fadump`. It
   requires `systems.get` to advertise `fadump`, `kdump` and `host_dump`, and waits until
   `/sys/kernel/fadump/registered` reads `1`. Then it crashes the System, captures with
-  `fadump` and identifies the core. The record carries `armed: fadump_registered` and the
+  `fadump` and identifies the core. The published redacted object key must name that Run
+  and a fadump execution. The record carries `armed: fadump_registered` and the
   `kexec_crash_loaded` value that the guest showed, which the cell records and does not judge.
 
 Prerequisites, in addition to the list above:
