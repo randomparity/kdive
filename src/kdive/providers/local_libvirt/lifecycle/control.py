@@ -330,19 +330,21 @@ class LocalLibvirtControl:
         keep = max(len(marker) for marker in markers) - 1
         deadline = self._clock() + _CONSOLE_ACK_BOUND_S
         tail = b""
-        while True:
+        while self._clock() < deadline:
             chunk = stream.recv(_CONSOLE_READ_BYTES)
-            if isinstance(chunk, bytes):
-                if not chunk:
-                    return False
-                window = tail + chunk.lower()
-                if any(marker in window for marker in markers):
-                    return True
-                tail = window[-keep:]
-            if self._clock() >= deadline:
+            remaining = deadline - self._clock()
+            if remaining <= 0:
                 return False
             if not isinstance(chunk, bytes):
-                self._sleep(_CONSOLE_POLL_S)
+                self._sleep(min(_CONSOLE_POLL_S, remaining))
+                continue
+            if not chunk:
+                return False
+            window = tail + chunk.lower()
+            if any(marker in window for marker in markers):
+                return True
+            tail = window[-keep:]
+        return False
 
     def _open(self) -> _LibvirtConn:
         try:

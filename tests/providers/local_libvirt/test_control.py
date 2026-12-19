@@ -447,9 +447,23 @@ def test_diagnostic_sysrq_pseries_unrelated_output_is_not_an_ack(line: bytes) ->
     assert error.details["domain"] == "kdive-p"
     assert error.details["reason"] == "no_console_output"
     assert "console=hvc0" in str(error.details["remediation"])
-    assert 5.0 <= pseries.clock.now < 5.1
+    assert pseries.clock.now == 5.0
     assert pseries.stream.closed == ["finish"]
     assert pseries.lookup_conn.closes == pseries.conn.closes == 1
+
+
+def test_diagnostic_sysrq_pseries_rejects_late_ack() -> None:
+    class LateStream(FakeConsoleStream):
+        clock: _Clock
+
+        def recv(self, nbytes: int) -> bytes:
+            self.clock.now += 5.01
+            return _SYSRQ_HEADERS["m"]
+
+    stream = LateStream()
+    pseries = _Pseries(stream=stream)
+    stream.clock = pseries.clock
+    assert pseries.inject_error().details["reason"] == "no_console_output"
 
 
 def test_diagnostic_sysrq_pseries_continuous_output_ends_at_the_bound() -> None:
