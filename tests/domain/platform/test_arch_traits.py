@@ -30,6 +30,13 @@ def test_ppc64le_traits_are_pseries_hvc0_unpinned() -> None:
     assert traits.pin_nic_slot is False
 
 
+def test_sysrq_injection_path_by_architecture() -> None:
+    # x86 has an implicit PS/2 keyboard for the Alt+SysRq chord (ADR-0285); pseries has no
+    # keyboard, so the SysRq goes to the hvc kernel console as ^O + trigger (ADR-0880, #3881).
+    assert arch_traits("x86_64").sysrq_injection == "keyboard"
+    assert arch_traits("ppc64le").sysrq_injection == "hvc-console"
+
+
 def test_x86_64_kvm_cpu_mode_and_acpi_features() -> None:
     # x86 KVM keeps host-passthrough (ADR-0294: qemu64 is x86-64-v1 and EL9 needs v2) and the
     # ACPI/VMCOREINFO features are an x86 firmware assumption (ADR-0340).

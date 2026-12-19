@@ -10,8 +10,11 @@ reads the field it needs; adding a new architecture is one row, not four edits.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Literal
 
 from kdive.domain.errors import CategorizedError, ErrorCategory
+
+type SysRqInjection = Literal["keyboard", "hvc-console"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +46,9 @@ class ArchTraits:
     #: configure the slot, so an image without both never shows a hot-plugged device (#3888).
     #: False on x86_64, where the kernel handles hot-plug with no guest daemon.
     rtas_hotplug: bool
+    #: How the provider injects a magic SysRq: an Alt+SysRq key chord (ADR-0285), or ``^O`` and
+    #: the trigger on the hvc kernel console where the machine has no keyboard (ADR-0880).
+    sysrq_injection: SysRqInjection
 
 
 _TRAITS: dict[str, ArchTraits] = {
@@ -56,6 +62,7 @@ _TRAITS: dict[str, ArchTraits] = {
         default_crashkernel="256M",
         fadump_capture=False,
         rtas_hotplug=False,
+        sysrq_injection="keyboard",
     ),
     "ppc64le": ArchTraits(
         machine="pseries",
@@ -67,6 +74,7 @@ _TRAITS: dict[str, ArchTraits] = {
         default_crashkernel="512M",
         fadump_capture=True,
         rtas_hotplug=True,
+        sysrq_injection="hvc-console",
     ),
 }
 
