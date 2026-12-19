@@ -30,6 +30,7 @@ SHIM_DIR = "/usr/lib/kdive/qemu-confine"
 DOMAIN_PATHS = (
     "{home}/.config/libvirt/qemu/lib/domain-{id}-*/*",
     "/run/kdive/live-libvirt/libvirt/qemu/run/{name}.pid",
+    "/run/kdive/live-libvirt/libvirt/qemu/run/channel/{id}-*/*",
     "/var/lib/kdive/pcap/{system_id}/*.pcap",
     "/var/lib/kdive/host-dump/capture-*/vmcore",
 )
