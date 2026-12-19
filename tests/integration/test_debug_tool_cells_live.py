@@ -23,7 +23,7 @@ import pytest
 from kdive.mcp.dev_harness import OidcIssuer
 from scripts.coverage_campaign.contract import Cell
 from scripts.coverage_campaign.evidence import Outcome
-from tests.integration.live_stack.debug_arch import runnable
+from tests.integration.live_stack.debug_arch import debug_arch
 from tests.integration.live_stack.debug_cells import (
     TOOLS,
     debug_target,
@@ -69,7 +69,7 @@ def _fixture(arch: str) -> tuple[Path, dict[str, Any]]:
 
 async def _scenario(run: CellRun, base_url: str, issuer: OidcIssuer, db_url: str) -> None:
     cell = run.cell
-    arch = runnable(cell)
+    arch = debug_arch(cell)
     fixture = partial(_fixture, str(cell.guest_arch))
     caller = HttpCaller(cast(Exposure, cell.exposure), base_url, issuer)
     variant = variant_of(cell)

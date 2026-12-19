@@ -51,7 +51,7 @@ from kdive.domain.errors import ErrorCategory
 from kdive.mcp.dev_harness import LiveStackClient, OidcIssuer
 from kdive.mcp.responses import ToolResponse
 from kdive.providers.shared.libvirt_xml import QEMU_NS
-from scripts.coverage_campaign.contract import Cell
+from scripts.coverage_campaign.contract import DEBUG_NEEDS, REFUSAL_CODES, Cell
 from scripts.coverage_campaign.evidence import Outcome
 from tests.integration.live_stack.capture_cells import (
     boot,
@@ -509,6 +509,13 @@ class Session:
         result = await self.caller.call(tool, args, token, discover=True)
         return checked(result, tool) if isinstance(result, ToolResponse) else one(result)
 
+    async def through(self, tool: str, /, **args: object) -> ToolResponse:
+        """``tool`` through the cell's exposure and token, whatever it answers."""
+        token = self.caller.token(self.grants)
+        result = await self.caller.call(tool, args, token, discover=True)
+        assert isinstance(result, ToolResponse), f"{tool} answered {len(result)} envelopes"
+        return result
+
     async def raw(self, tool: str, /, **args: object) -> ToolResponse:
         """A supporting call through the frame's operator client, whatever it answers."""
         env = await self.guest.op.call_tool(tool, **args)
@@ -619,6 +626,15 @@ def require_no_stop(env: ToolResponse) -> None:
     assert env.status == "stopped" and env.data.get("timed_out") is True, (
         f"the resume stopped for {env.data.get('reason')!r} before its timeout"
     )
+
+
+def require_refusal(env: ToolResponse, code: str) -> dict[str, object]:
+    """ADR-0712's capability refusal: category ``not_implemented`` with ``data.code`` ``code``."""
+    assert env.error_category == ErrorCategory.NOT_IMPLEMENTED.value, (
+        f"expected the {code} refusal, got {env.error_category or env.status}: {env.detail}"
+    )
+    assert env.data.get("code") == code, f"refused with code {env.data.get('code')!r}"
+    return {"error_category": env.error_category, "code": code}
 
 
 async def start_body(s: Session) -> dict[str, object]:
@@ -1196,6 +1212,58 @@ async def load_module_symbols_body(s: Session) -> dict[str, object]:
     return {"module": MODULE, "symbol": MODULE_SYMBOL, "resolves_to_kallsyms": True}
 
 
+# --- unsupported cells (ADR-0878) -------------------------------------------------------------
+
+
+def _refusal(s: Session) -> tuple[str, str]:
+    """The call that refuses the capability the cell's tool needs, and its code (ADR-0712)."""
+    return REFUSAL_CODES[DEBUG_NEEDS[s.run.cell.operation]]
+
+
+async def advance_refused_body(s: Session) -> dict[str, object]:
+    """Each single-step mode refuses and leaves the pc; ``out`` then still returns."""
+    tool, code = _refusal(s)
+    session_id = await s.start()
+    pc = await s.stop_in_vfs_read(session_id)
+    modes = ("into", "over", "instruction")
+    for mode in modes:
+        env = await s.through(tool, session_id=session_id, mode=mode, timeout_sec=_STOP_WAIT_S)
+        refused = require_refusal(env, code)
+        assert env.data.get("mode") == mode, f"the {mode} refusal names mode {env.data.get('mode')}"
+        assert await s.register(session_id) == pc, f"the refused {mode} step moved the pc"
+    out = await s.op("debug.advance", session_id=session_id, mode="out", timeout_sec=_STOP_WAIT_S)
+    require_stop(out, "function-finished")
+    await s.end(session_id)
+    return {**refused, "modes": list(modes), "pc_unchanged": True, "out": "function-finished"}
+
+
+async def watchpoint_refused_body(s: Session) -> dict[str, object]:
+    """The watchpoint set refuses, none is listed, and the session still reads memory.
+
+    The refused set goes through the cell's exposure; so does the list of a
+    ``debug.list_watchpoints`` cell. A ``debug.clear_watchpoint`` cell has nothing to clear.
+    """
+    tool, code = _refusal(s)
+    session_id = await s.start()
+    refused = require_refusal(
+        await s.through(tool, session_id=session_id, symbol=WATCH, byte_count=8), code
+    )
+    lister = s.through if s.run.cell.operation == "debug.list_watchpoints" else s.raw
+    listed = checked(await lister("debug.list_watchpoints", session_id=session_id), "list")
+    assert listed.data.get("count") == 0, f"{listed.data.get('count')} watchpoints are listed"
+    await s.word(session_id, WATCH)
+    await s.end(session_id)
+    return {**refused, "refused_call": tool, "listed": 0, "memory_read": True}
+
+
+REFUSALS: dict[str, Callable[[Session], Awaitable[dict[str, object]]]] = {
+    "debug.advance": advance_refused_body,
+    "debug.clear_watchpoint": watchpoint_refused_body,
+    "debug.list_watchpoints": watchpoint_refused_body,
+    "debug.set_watchpoint": watchpoint_refused_body,
+}
+
+
 BODIES: dict[str, Callable[[Session], Awaitable[dict[str, object]]]] = {
     "debug.advance": advance_body,
     "debug.backtrace": backtrace_body,
@@ -1233,6 +1301,8 @@ async def functional(
 ) -> dict[str, object]:
     """Boot the fixture, read the guest's truth, then run the tool's sequence as its gate role.
 
+    An ``unsupported`` cell runs its tool's refusal sequence from :data:`REFUSALS` instead.
+
     Every session the body started and still holds is ended, also on failure, before the
     frame's cleanup probes the System. A remote cell then proves the gdbstub transport released
     at both ends.
@@ -1242,7 +1312,8 @@ async def functional(
     role = grants(guest.project, GATES[run.cell.operation])
     session = Session(run, guest, caller, role, manifest, run_id, endpoint, truth, db_url, tree)
     try:
-        observed = await BODIES[run.cell.operation](session)
+        bodies = REFUSALS if run.cell.kind == "unsupported" else BODIES
+        observed = await bodies[run.cell.operation](session)
         if guest.lane.provider == REMOTE:
             await session.end_all()
             transport = await asyncio.to_thread(transport_of, guest)
