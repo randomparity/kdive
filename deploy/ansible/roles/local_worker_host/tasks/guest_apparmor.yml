@@ -191,6 +191,7 @@
         - "{{ local_worker_host_guest_apparmor_shim_dir }}"
         - /usr/bin/kdive-qemu-confine
         - /usr/lib/kdive/kdive-guest-apparmor
+        - /var/lib/kdive/guest-apparmor
 
     - name: Inspect the libvirtd local AppArmor rules
       ansible.builtin.stat:

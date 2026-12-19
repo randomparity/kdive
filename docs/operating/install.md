@@ -330,8 +330,8 @@ a host:
   run `sudo` and the shim.
 
 Workers receive no new access. When the same play runs on a host that is not Debian-family or
-has AppArmor disabled, it removes the helper, the sudoers rule, the shim, its links, the hook and
-the marked block. It keeps the profiles in `/etc/apparmor.d/libvirt/`, as libvirt does.
+has AppArmor disabled, it removes the helper, the sudoers rule, the shim, its links, the hook, the
+helper's ownership markers in `/var/lib/kdive/guest-apparmor` and the marked block. It keeps the profiles in `/etc/apparmor.d/libvirt/`, as libvirt does.
 
 A session daemon that was already running before this change has the wrong `PATH` and does not
 run the hook, so its guests would start unconfined. Provisioning, the local installer and

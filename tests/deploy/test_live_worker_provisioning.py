@@ -4344,6 +4344,7 @@ def test_guest_apparmor_removal_branch_covers_every_installed_path() -> None:
         "{{ local_worker_host_guest_apparmor_shim_dir }}",
         "/usr/bin/kdive-qemu-confine",
         "/usr/lib/kdive/kdive-guest-apparmor",
+        "/var/lib/kdive/guest-apparmor",
     }
     rule = _guest_apparmor_task("Remove the hook's sudo and shim rules from the libvirtd profile")
     assert rule["ansible.builtin.blockinfile"]["state"] == "absent"
