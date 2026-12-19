@@ -103,7 +103,9 @@ def test_force_release_after_quiescent_teardown(
 ) -> None:
     def arm(db_url: str, call: ToolCall) -> AuthorityBody:
         async def body(system: AuthoritySystem) -> dict[str, object]:
-            return await authority_faults.held_teardown_release(system, db_url, call)
+            return await authority_faults.held_teardown_release(
+                system, db_url, call, guest_arch=arch
+            )
 
         return body
 
@@ -118,7 +120,7 @@ def test_recovery_orphan_publication_and_disposition(
 
     def arm(db_url: str, call: ToolCall) -> AuthorityBody:
         async def body(system: AuthoritySystem) -> dict[str, object]:
-            return await authority_faults.quarantined_orphan(system, db_url, call)
+            return await authority_faults.quarantined_orphan(system, db_url, call, guest_arch=arch)
 
         return body
 
@@ -131,7 +133,7 @@ def test_recovery_conflict_is_recorded_and_resolution_admitted(
 ) -> None:
     def arm(db_url: str, _call: ToolCall) -> AuthorityBody:
         async def body(system: AuthoritySystem) -> dict[str, object]:
-            return await authority_faults.recorded_conflict(system, db_url)
+            return await authority_faults.recorded_conflict(system, db_url, guest_arch=arch)
 
         return body
 

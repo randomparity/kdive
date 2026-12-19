@@ -102,7 +102,6 @@ def _install(monkeypatch: pytest.MonkeyPatch, lab: _Lab) -> None:
 
         return record
 
-    entry = type("Entry", (), {"arch": "ppc64le"})()
     patches: dict[str, Any] = {
         "_one": one,
         "start_external_boot_activation": start,
@@ -110,7 +109,6 @@ def _install(monkeypatch: pytest.MonkeyPatch, lab: _Lab) -> None:
         "scalar": scalar,
         "drain_job": recorder("drain_job"),
         "await_system_state": recorder("torn_down"),
-        "lane_image": lambda: ("lane", entry),
         "domain_xml": lambda _id: "<domain/>",
         "domain_disks": lambda _xml: [_DISK],
         "disk_absent": lambda _path: not lab.disk_left,
@@ -126,7 +124,9 @@ def _install(monkeypatch: pytest.MonkeyPatch, lab: _Lab) -> None:
 
 def _recover(lab: _Lab) -> dict[str, object]:
     return asyncio.run(
-        stranded_activation.recovered(_system(), "db", lab.call, kernel_tree=Path("/tree"))
+        stranded_activation.recovered(
+            _system(), "db", lab.call, kernel_tree=Path("/tree"), guest_arch="ppc64le"
+        )
     )
 
 

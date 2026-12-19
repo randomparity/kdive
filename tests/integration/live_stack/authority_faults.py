@@ -497,13 +497,13 @@ async def activate(
     kernel_tree: Path | None = None,
     evidence_dir: Path | None = None,
     with_vmlinux: bool = False,
-    guest_arch: str = "x86_64",
+    guest_arch: str,
 ) -> ActivationJob:
     """Start one external boot; a remote one that fails is a recorded blocker, not a pass.
 
     ``kernel_tree`` defaults to ``KDIVE_KERNEL_SRC``; ``evidence_dir`` retains the upload record;
     ``with_vmlinux`` uploads the tree's ``vmlinux`` with the kernel.
-    ``guest_arch`` carries the frame-selected architecture into its build profile and upload.
+    ``guest_arch`` is the cell's architecture; it selects the Run's build profile and upload.
     """
     remote = isinstance(system.config, RemoteAuthorityProofConfig)
     try:
@@ -544,6 +544,7 @@ async def held_teardown_release(
     force_release: ToolCall,
     *,
     kernel_tree: Path | None = None,
+    guest_arch: str,
 ) -> dict[str, object]:
     """``ops.force_release`` refuses while a teardown effect is held, then releases.
 
@@ -552,7 +553,7 @@ async def held_teardown_release(
     """
     op, system_id = system.op, system.system_id
     await require_evidence_read_access(db_url, FAULT_READ_TABLES)
-    activation = await activate(system, kernel_tree=kernel_tree)
+    activation = await activate(system, kernel_tree=kernel_tree, guest_arch=guest_arch)
     release = await release_external_boot(op, activation.run_id)
     await drain_job(op, "release", release.object_id)
     await assert_root_release_completion(
@@ -694,6 +695,7 @@ async def quarantined_orphan(
     resolve: ToolCall,
     *,
     kernel_tree: Path | None = None,
+    guest_arch: str,
 ) -> dict[str, object]:
     """Publish one real quarantine by an aborted finalize, then resolve exactly that row."""
     op, system_id = system.op, system.system_id
@@ -708,7 +710,7 @@ async def quarantined_orphan(
         "remote-libvirt" if isinstance(config, RemoteAuthorityProofConfig) else ("local-libvirt")
     )
     await require_evidence_read_access(db_url, FAULT_READ_TABLES)
-    activation = await activate(system, kernel_tree=kernel_tree)
+    activation = await activate(system, kernel_tree=kernel_tree, guest_arch=guest_arch)
     activation_id = await activation_of(db_url, activation.run_id)
     before = await quarantine_rows(db_url)
     aborted = False
@@ -774,12 +776,12 @@ async def quarantined_orphan(
 
 
 async def recorded_conflict(
-    system: AuthoritySystem, db_url: str, *, kernel_tree: Path | None = None
+    system: AuthoritySystem, db_url: str, *, kernel_tree: Path | None = None, guest_arch: str
 ) -> dict[str, object]:
     """Record a real ``recovery_conflict`` from a host change, then resolve it by its composite."""
     op, system_id = system.op, system.system_id
     await require_evidence_read_access(db_url, FAULT_READ_TABLES)
-    activation = await activate(system, kernel_tree=kernel_tree)
+    activation = await activate(system, kernel_tree=kernel_tree, guest_arch=guest_arch)
     activation_id = await activation_of(db_url, activation.run_id)
     await asyncio.to_thread(perturb_definition, system)
     release = await release_external_boot(op, activation.run_id)

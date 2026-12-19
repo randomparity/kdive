@@ -30,7 +30,6 @@ from tests.integration.live_stack.authority_lane import (
 from tests.integration.live_stack.cleanup import disk_absent, domain_disks
 from tests.integration.live_stack.scenario import domain_xml
 from tests.integration.live_stack.spine import await_system_state, drain_job, ok, scalar
-from tests.integration.live_stack.tool_cells import lane_image
 from tests.live_vm.installed_local_authority_support import start_external_boot_activation
 
 TOOL = "ops.recover_stranded_activation"
@@ -150,12 +149,11 @@ async def _stranded(system: AuthoritySystem, db_url: str, activation_id: str) ->
 
 
 async def recovered(
-    system: AuthoritySystem, db_url: str, call: ToolCall, *, kernel_tree: Path
+    system: AuthoritySystem, db_url: str, call: ToolCall, *, kernel_tree: Path, guest_arch: str
 ) -> dict[str, object]:
     """Strand one external boot, settle it through ``call`` and prove the worker reclaims it."""
     system_id = system.system_id
     disks = domain_disks(await asyncio.to_thread(domain_xml, system_id))
-    _name, entry = lane_image()
     activation = await start_external_boot_activation(
         system.op,
         system.ledger,
@@ -163,7 +161,7 @@ async def recovered(
         system_id=system_id,
         label=system.config.ownership_prefix,
         require_kdump=True,
-        guest_arch=entry.arch,
+        guest_arch=guest_arch,
         kernel_tree=kernel_tree,
     )
     await await_exhausted(db_url, activation.activate_job_id)
