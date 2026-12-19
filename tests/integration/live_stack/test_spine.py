@@ -1432,6 +1432,31 @@ def test_poll_complete_panic_stream(first: str, second: str) -> None:
     assert panic_seen(text, "6.18.54-kdive")
 
 
+def test_poll_can_offer_the_unfinished_line_to_an_opted_in_predicate() -> None:
+    client = _client(
+        [
+            _artifact_listing(_console_part("9", 9), _console_part("10", 10)),
+            _artifact_content("9", "boot\nLinux ver"),
+            _artifact_content("10", "sion 6.18 ("),
+        ]
+    )
+    observation = spine.ConsoleObservation(baseline={(1, 8): _console_part("old", 8)})
+    result = asyncio.run(
+        spine.poll_for_new_console_part(
+            _live_client(client),
+            "system-1",
+            {"old"},
+            "marker",
+            deadline_s=1,
+            interval_s=0,
+            observation=observation,
+            predicate=lambda text: "Linux version 6.18 (" in text,
+            include_partial_line=True,
+        )
+    )
+    assert result == ("10", "boot\nLinux version 6.18 (")
+
+
 def _strict_poll(client: _FakeClient, observation: spine.ConsoleObservation) -> tuple[str, str]:
     from tests.integration.live_stack.capture_cells import panic_seen
 
