@@ -33,8 +33,8 @@ One unit: `capture_cells.py` and its producer `test_capture_tool_cells_live.py`;
    - The x86_64 cells compare the same facts as before.
    - A ppc64le cell must not pass on x86_64 evidence or on a silent kdump fallback.
 3. Accepted failure classes
-   - The ppc64le console record and fadump sysfs path come from kernel source, not a native
-     run. A wrong one fails its cell and cannot pass it. Accepted until that run.
+   - Native ppc64le can reserve the ELF header through the device tree before the banner.
+     Require the next early boot banner to name the fixture. A partial record cannot prove it.
    - A command line that printk truncates before `elfcorehdr=`: the x86_64 exposure today.
 4. Covered elsewhere
    - Product defects the cells find: a new issue each. Native results: #3848, #3849.

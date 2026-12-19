@@ -548,7 +548,9 @@ def test_force_crash_accepts_the_first_part_of_an_unsealed_boot(tmp_path: Path) 
 
     from tests.integration.live_stack.evidence import EvidenceWriter
 
-    text = _POWER_BANNER + _POWER_CRASH
+    text = _POWER_BANNER + _POWER_BOOT + "[   24.106381][ T3396] loop: module loaded\r\n"
+    text += _RESERVATION + "[    0.000000][    T0] radix-mmu: Mapped\r\n" * 13 + _TAGGED_BANNER
+    text += "[    0.000000][    T0] partial"
     old = ToolResponse.success(
         "old", "ready", refs={"object": "local/systems/system-1/console-part-0-000001"}
     )
@@ -656,6 +658,35 @@ def test_crash_evidence_fails_closed_on_incomplete_or_foreign_records() -> None:
 _POWER_BANNER = f"[    0.000000] Linux version {_FIXTURE_RELEASE} (gcc 15.2.1) #1 SMP\r\n"
 _POWER_BOOT = "[    0.000000] Kernel command line: root=/dev/vda2 ro console=hvc0\r\n"
 _POWER_CRASH = "[    0.000000] Kernel command line: elfcorehdr=0x9f00000 root=/dev/vda2 ro\r\n"
+_TAGGED_BANNER = _POWER_BANNER.replace("] Linux", "][    T0] Linux")
+_RESERVATION = (
+    "[    0.000000][    T0] OF: fdt: Reserving 512 KiB of memory at 0x9f00000 for elfcorehdr\r\n"
+)
+
+
+def test_crash_evidence_binds_the_power_reservation_to_the_next_early_boot_banner() -> None:
+    part = _RESERVATION + _TAGGED_BANNER
+    assert crash_evidence(part, _FIXTURE_RELEASE, arch="ppc64le") == "crash_kernel"
+    assert crash_evidence(part, _FIXTURE_RELEASE) is None
+
+
+@pytest.mark.parametrize(
+    "part",
+    [
+        _POWER_BANNER + _RESERVATION,
+        _RESERVATION + _TAGGED_BANNER.rstrip(),
+        _RESERVATION + _TAGGED_BANNER.replace(_FIXTURE_RELEASE, _FIXTURE_RELEASE + ".1"),
+        _RESERVATION + _POWER_BANNER.replace(_FIXTURE_RELEASE, "other") + _TAGGED_BANNER,
+        _RESERVATION + _POWER_BOOT + _TAGGED_BANNER,
+        _RESERVATION + "[    0.000000] Command line: ro\r\n" + _TAGGED_BANNER,
+        _RESERVATION + "[    1.000000] unrelated boot\r\n" + _TAGGED_BANNER,
+        "echo " + _RESERVATION + _TAGGED_BANNER,
+        _RESERVATION.replace("0x9f00000", "0x") + _TAGGED_BANNER,
+        _POWER_BANNER + _RESERVATION + _POWER_CRASH,
+    ],
+)
+def test_crash_evidence_rejects_unbound_power_reservations(part: str) -> None:
+    assert crash_evidence(part, _FIXTURE_RELEASE, arch="ppc64le") is None
 
 
 def test_crash_evidence_reads_the_ppc64le_command_line_record() -> None:
@@ -842,6 +873,12 @@ def test_crash_baseline_stays_on_a_sealed_fixture_boot() -> None:
     position, reads = _baseline({(0, 0): _DISTRO_BOOT, (1, 0): "x\n" + _FIXTURE_BOOT, (1, 1): ""})
     assert position == (1, 1)
     assert reads == ["part-1-0"], "only the newest generation is read, up to the banner"
+
+
+def test_crash_baseline_recognizes_a_tagged_boot() -> None:
+    tagged = _TAGGED_BANNER.replace(_FIXTURE_RELEASE, _MANIFEST["release"])
+    position, _ = _baseline({(1, 0): tagged})
+    assert position == (1, 0)
 
 
 def test_crash_baseline_moves_past_a_previous_boot() -> None:

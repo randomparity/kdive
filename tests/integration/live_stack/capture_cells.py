@@ -146,8 +146,11 @@ REFUSED_REASON = "method does not produce a vmcore"
 PANIC = "Kernel panic - not syncing"
 # The panic's dump_stack ``CPU:`` record follows it within a few lines.
 _PANIC_LINES = 8
-# kexec hands a crash-dump kernel its ELF core header address on the command line. Only x86's
-# setup_arch prints a `Command line:` record; ppc64le has start_kernel's `Kernel command line:`.
+# The native pseries kernel logs the device-tree reservation before its version banner.
+_EARLY = re.compile(r"\[ *0\.000000\](?:\[ *[TC][0-9]+\])? ")
+_POWER_RESERVATION = re.compile(
+    r"OF: fdt: Reserving [1-9][0-9]* KiB of memory at 0x[0-9a-fA-F]+ for elfcorehdr"
+)
 _CMDLINE_RECORD = {"x86_64": "Command line:", "ppc64le": "Kernel command line:"}
 _CRASH_KERNEL_ARGUMENT = re.compile(r"(?:.*\s)?elfcorehdr=\S")
 # VMCOREINFO sits right after a core's headers: QEMU's ELF note, makedumpfile's sub-header block.
@@ -344,8 +347,8 @@ def panic_seen(text: str, release: str) -> bool:
 
 
 def boot_banner(release: str) -> re.Pattern[str]:
-    """The first console record of a boot of the ``release`` kernel."""
-    return re.compile(rf"\[\s*0\.000000\] Linux version {re.escape(release)}(?![\w.-])")
+    """The version record of a boot of ``release``, with or without printk caller IDs."""
+    return re.compile(rf"{_EARLY.pattern}Linux version {re.escape(release)}(?=\s)")
 
 
 async def current_boot_baseline(
@@ -378,18 +381,42 @@ async def current_boot_baseline(
     )
 
 
+def _power_crash_kernel(text: str, release: str) -> bool:
+    """Bind the reservation before the banner or the command line after it to one early boot."""
+    banner = boot_banner(release)
+    marker = _CMDLINE_RECORD["ppc64le"]
+    reserved = fixture = False
+    for line in text.split("\n")[:-1]:
+        prefix = _EARLY.match(line)
+        if not prefix or line.startswith(_CMDLINE_RECORD["x86_64"], prefix.end()):
+            reserved = fixture = False
+            continue
+        message = line[prefix.end() :].removesuffix("\r")
+        if _POWER_RESERVATION.fullmatch(message):
+            reserved, fixture = True, False
+        elif message.startswith("Linux version "):
+            fixture = banner.match(line) is not None
+            if reserved:
+                return fixture
+        elif message.startswith(marker):
+            if fixture and _CRASH_KERNEL_ARGUMENT.match(message, len(marker)):
+                return True
+            reserved = fixture = False
+    return False
+
+
 def crash_evidence(text: str, release: str, *, arch: str = "x86_64") -> str | None:
     """Which accepted form of a force crash ``text`` shows, or ``None`` (#3254).
 
     ``console_panic`` is :func:`panic_seen`. ``crash_kernel`` covers kdump-armed guests, whose
     crashing kernel enters the crash kernel before flushing its panic to the serial console:
-    a ``Linux version <release>`` boot banner whose first newline-terminated command-line
-    record carries ``elfcorehdr=``, which only kexec into a crash-dump kernel passes. A normal
-    boot of the same kernel lacks it, and a record belonging to a later banner does not count.
-    The record is the one a kernel of ``arch`` prints (:data:`_CMDLINE_RECORD`).
+    require the fixture banner and the same boot's ELF core header argument or, on POWER,
+    the early device-tree reservation for that header.
     """
     if panic_seen(text, release):
         return "console_panic"
+    if arch == "ppc64le":
+        return "crash_kernel" if _power_crash_kernel(text, release) else None
     marker = _CMDLINE_RECORD[arch]
     for found in boot_banner(release).finditer(text):
         record = text.find(marker, found.end())

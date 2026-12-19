@@ -2218,9 +2218,11 @@ cell, because a ppc64le System advertises `fadump`: its `vmcore.fetch` `fadump` 
 `functional`. The commands are the same. The cells boot `fedora-kdive-ready-44-ppc64le` and the
 ppc64le `longterm` fixture. They compare the ppc64le facts:
 
-- `control.force_crash` accepts the crash kernel's `Linux version <release>` banner only with a
-  `Kernel command line:` record that carries `elfcorehdr=`. A ppc64le kernel does not print the
-  x86_64 `Command line:` record.
+- `control.force_crash` recognizes the pseries crash kernel by its early `OF: fdt: Reserving`
+  record for `elfcorehdr` followed by the fixture's `Linux version <release>` banner. The
+  reservation and banner must appear in the same sequence of complete zero-time records.
+  The fixture banner can also precede a `Kernel command line:` record carrying `elfcorehdr=`
+  in that boot. The x86_64 `Command line:` record cannot prove a ppc64le crash.
 - `introspect.from_vmcore` requires `sysinfo.machine` to be `ppc64le`.
 - Each core is identified by its VMCOREINFO block, as on x86_64. The pseries machine has no
   vmcoreinfo device, and the product reads `BUILD-ID` from VMCOREINFO before it stores a core.
