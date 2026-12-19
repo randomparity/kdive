@@ -135,8 +135,10 @@ into `boot_throwaway_domain(mode=…)`.
   ([ADR-0879](../../adr/0879-apparmor-session-guests-get-per-domain-profiles.md)).
   A session daemon started before that change must be restarted once after its
   Systems are drained (`systemctl restart kdive-libvirtd-live.service` on a
-  runner); until then its guests fail to start with a `kdive-guest-apparmor`
-  message. Guests of the provider-authority session daemon keep the
+  runner); until then its guests start unconfined, and provisioning, the installer
+  and `demo-up.sh` refuse to adopt it. A daemon started after the hook exists
+  without the shim on its `PATH` has its guests refused with a
+  `kdive-guest-apparmor` message. Guests of the provider-authority session daemon keep the
   [ADR-0741](../../adr/0741-apparmor-session-confinement-posture.md) posture.
 - **Guest image and matching debuginfo** are staged at a known location and kept
   warm between runs on the self-hosted host.

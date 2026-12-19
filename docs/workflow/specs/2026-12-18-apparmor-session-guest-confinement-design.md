@@ -100,6 +100,8 @@ system-mode rules `virt-aa-helper` writes for a QEMU domain:
 - `{home}/.config/libvirt/qemu/lib/domain-{id}-*/*` — the session daemon's per-domain private
   directory, including the master key written after the hook;
 - `/run/kdive/live-libvirt/libvirt/qemu/run/{name}.pid` — QEMU's pid file;
+- `/run/kdive/live-libvirt/libvirt/qemu/run/channel/{id}-*/*` — the guest-agent channel socket,
+  which libvirt binds after the hook and passes to QEMU;
 - `/var/lib/kdive/pcap/{system_id}/*.pcap` — the per-System capture file (ADR-0385);
 - `/var/lib/kdive/host-dump/capture-*/vmcore` — the host-dump file (ADR-0211). libvirt opens it
   in the daemon and passes QEMU the descriptor, and its directory name is random, so this entry
@@ -158,7 +160,10 @@ daemon's own directories or a KDIVE per-System directory. Any other path is a de
    - Unloaded profile files stay in `/etc/apparmor.d/libvirt`, as libvirt's own driver leaves
      them; after a daemon crash a profile stays loaded until the next prepare or release of
      that UUID. Bounded to one small profile per domain.
-   - A worker can choose a UUID so that its own start fails ("profile exists"): self-denial only.
+   - A worker can choose a UUID so that its own start fails ("profile exists"). With the UUID
+     of a system-daemon domain that never started on this host, it leaves a KDIVE profile file
+     that makes that system guest fail the same way. Bounded: KDIVE hosts are dedicated; remedy:
+     remove the KDIVE-marked `/etc/apparmor.d/libvirt/libvirt-<uuid>` files.
    - Domains of operator-UID session daemons outside KDIVE that do not use the shim are
      refused: KDIVE hosts are dedicated (ADR-0741 operator).
    - A daemon started by hand without the `PATH` entry after the hook is installed: its domains

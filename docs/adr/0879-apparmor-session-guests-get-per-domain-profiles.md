@@ -103,6 +103,9 @@ named `libvirt-<uuid>`. Workers get no new group, socket, sudo or libvirt endpoi
 - A domain from an operator-UID daemon that names an emulator outside the shim directory
   does not start. This includes a persistent definition from before the upgrade, until the
   install path defines it again, and the operator's own non-KDIVE session domains on that host.
+- A worker can define a session domain with the UUID of a system-daemon domain that never
+  started on the host. The kept profile file then makes that system guest fail with "profile
+  exists" until the operator removes the file. KDIVE hosts are dedicated, so this is accepted.
 - Unloaded profile files stay in `/etc/apparmor.d/libvirt`, as libvirt's own driver leaves
   them. If the session daemon dies, a profile stays loaded until the next prepare or release of
   that UUID.
