@@ -912,6 +912,21 @@ async def boot(
     run: CellRun, guest: Guest, tree: Path, manifest: Mapping[str, Any]
 ) -> tuple[str, Endpoint]:
     """Boot the fixture kernel on ``guest``; its proofs become ``run``'s artifacts."""
+
+    async def power_crash_step(name: str, run_id: str) -> ToolResponse:
+        # Systemd status lines can push the crash banner past the last sealed console part.
+        if name == "install":
+            return await scalar(
+                guest.op, "runs.install", run_id=run_id, cmdline="systemd.show_status=false"
+            )
+        return await scalar(guest.op, f"runs.{name}", run_id=run_id)
+
+    local_power_crash = (
+        run.cell.provider == "local-libvirt"
+        and run.cell.guest_arch == "ppc64le"
+        and run.cell.operation == "control.force_crash"
+        and run.cell.kind == "functional"
+    )
     deep = CellRun(run.cell, run.writer, observed=run.observed)
     tmp = guest.scratch / "deep"
     tmp.mkdir()
@@ -926,6 +941,7 @@ async def boot(
         manifest=dict(manifest),
         tmp=tmp,
         installed_kernel=guest.lane.installed_kernel,
+        step=power_crash_step if local_power_crash else None,
     )
     run.artifacts.extend(deep.assertions.values())
     return run_id, await ssh_endpoint(guest.op, guest.system_id)

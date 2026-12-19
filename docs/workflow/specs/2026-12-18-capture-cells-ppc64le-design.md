@@ -20,6 +20,8 @@ One unit: capture producer, opt-in console polling and tests. No product code.
   key must name that Run and a fadump execution.
 - `crash_evidence()` reads `Command line:` on x86_64, `Kernel command line:` on ppc64le. On
   each arch, an unsealed local boot moves to the next generation. Remote stays in generation 0.
+  Only local ppc64le functional `control.force_crash` installs use `systemd.show_status=false`
+  to leave space for crash evidence in the sealed console part.
 - `from_vmcore_body` compares `sysinfo.machine` with the cell's guest architecture.
 - Each core keeps its VMCOREINFO identity. pseries has no vmcoreinfo device and the product
   reads BUILD-ID from VMCOREINFO before it stores a core, so a ppc64le `host_dump` capture

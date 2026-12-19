@@ -375,6 +375,53 @@ def test_options_follow_each_ppc64le_cell() -> None:
         assert seen == expected
 
 
+@pytest.mark.parametrize(
+    ("provider", "arch", "operation", "kind", "exposure", "override"),
+    [
+        ("local-libvirt", "ppc64le", "control.force_crash", "functional", "direct", True),
+        ("local-libvirt", "ppc64le", "control.force_crash", "functional", "gateway", True),
+        ("remote-libvirt", "ppc64le", "control.force_crash", "functional", "direct", False),
+        ("local-libvirt", "x86_64", "control.force_crash", "functional", "direct", False),
+        ("local-libvirt", "ppc64le", "control.force_crash", "rejection", "direct", False),
+        ("local-libvirt", "ppc64le", "vmcore.fetch", "functional", "direct", False),
+    ],
+)
+def test_force_crash_silences_systemd_status_only_on_local_power_install(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    provider: str,
+    arch: str,
+    operation: str,
+    kind: str,
+    exposure: str,
+    override: bool,
+) -> None:
+    from unittest.mock import AsyncMock, MagicMock, call
+
+    cell = SimpleNamespace(
+        provider=provider, guest_arch=arch, operation=operation, kind=kind, exposure=exposure
+    )
+    run = CellRun(cast(Cell, cell), MagicMock())
+    guest = MagicMock(scratch=tmp_path)
+    guest.op.call_tool = AsyncMock(return_value=ToolResponse.success("job", "running"))
+    deep = AsyncMock(return_value="run-1")
+    monkeypatch.setattr(capture_cells, "deep_body", deep)
+    monkeypatch.setattr(capture_cells, "ssh_endpoint", AsyncMock())
+    asyncio.run(capture_cells.boot(run, guest, tmp_path, _MANIFEST))
+    assert deep.await_args is not None
+    step = deep.await_args.kwargs.get("step")
+    if not override:
+        assert step is None
+        return
+    assert step is not None
+    asyncio.run(step("install", "run-1"))
+    asyncio.run(step("boot", "run-1"))
+    assert guest.op.call_tool.await_args_list == [
+        call("runs.install", run_id="run-1", cmdline="systemd.show_status=false"),
+        call("runs.boot", run_id="run-1"),
+    ]
+
+
 def _vmcore_cell(arch: str, variant: str, provider: str = "local-libvirt") -> Cell:
     cells = _cells(arch) if provider == "local-libvirt" else _remote_cells(arch)
     return next(

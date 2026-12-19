@@ -2219,7 +2219,10 @@ cell, because a ppc64le System advertises `fadump`: its `vmcore.fetch` `fadump` 
 `functional`. The commands are the same. The cells boot `fedora-kdive-ready-44-ppc64le` and the
 ppc64le `longterm` fixture. They compare the ppc64le facts:
 
-- `control.force_crash` recognizes the pseries crash kernel by its early `OF: fdt: Reserving`
+- Local `control.force_crash` functional cells install the fixture with
+  `systemd.show_status=false`. This leaves more room in the sealed console part for the
+  crash kernel's early records. An unsealed tail supplies no evidence.
+  `control.force_crash` recognizes the pseries crash kernel by its early `OF: fdt: Reserving`
   record for `elfcorehdr` followed by the fixture's `Linux version <release>` banner. The
   reservation and banner must appear in the same sequence of zero-time records. A sealed part
   may end inside the banner's build details if the complete reservation precedes the exact
