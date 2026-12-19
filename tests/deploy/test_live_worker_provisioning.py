@@ -4480,5 +4480,5 @@ def test_installer_starts_debian_libvirtd_with_the_confinement_path() -> None:
     text = _text(INSTALLER)
     start = text[text.index("_start_libvirt_daemon() {") :]
     start = start[: start.index("\n}\n")]
-    assert 'env PATH="$daemon_path" XDG_RUNTIME_DIR="$runtime_root"' in start
+    assert 'env -u XDG_CONFIG_HOME PATH="$daemon_path" XDG_RUNTIME_DIR="$runtime_root"' in start
     assert "$_libvirt_daemon == libvirtd && -d /usr/lib/kdive/qemu-confine" in start

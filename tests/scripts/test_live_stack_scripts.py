@@ -3333,6 +3333,7 @@ def _ensure_session_libvirtd(
         check=False,
         env=_libvirt_env(
             LIBVIRT_ENV=str(tmp_path / "no-contract.env"),
+            XDG_CONFIG_HOME="/tmp/kdive-inherited-xdg-config",
             KDIVE_LIBVIRT_URI=(
                 f"qemu+unix:///session?socket=/run/kdive/live-libvirt/libvirt/{socket_name}"
             ),
@@ -3356,7 +3357,8 @@ def _session_daemon_stage(tmp_path: Path, daemon: str = "libvirtd") -> Generator
         "#!/usr/bin/env bash\n"
         f'printf \'%s\\n\' "$*" >>"$(dirname "$0")/{daemon}.calls"\n'
         f'env | grep \'^XDG_RUNTIME_DIR=\' >>"$(dirname "$0")/{daemon}.calls"\n'
-        f'env | grep \'^PATH=\' >>"$(dirname "$0")/{daemon}.calls"\n',
+        f'env | grep \'^PATH=\' >>"$(dirname "$0")/{daemon}.calls"\n'
+        f'env | grep \'^XDG_CONFIG_HOME=\' >>"$(dirname "$0")/{daemon}.calls" || :\n',
         encoding="utf-8",
     )
     stub.chmod(0o755)
@@ -3392,6 +3394,9 @@ def test_ensure_session_libvirtd_starts_the_operator_owned_daemon(tmp_path: Path
         result = _ensure_session_libvirtd(tmp_path)
         assert result.returncode == 0, result.stderr
         lines = calls.read_text(encoding="utf-8").splitlines()
+        assert not any(line.startswith("XDG_CONFIG_HOME=") for line in lines), (
+            "ADR-0879: the daemon must not inherit XDG_CONFIG_HOME"
+        )
         recorded = [line for line in lines if not line.startswith("PATH=")]
         expected_pid = str(tmp_path / "run/kdive/live-libvirt/libvirt/libvirtd.pid")
         assert recorded == [

@@ -470,7 +470,10 @@ ensure_session_libvirtd() {
   if [[ $daemon == libvirtd && -d $confine ]]; then
     daemon_path="$confine:$PATH"
   fi
-  PATH="$daemon_path" XDG_RUNTIME_DIR="$runtime" "$bin" --daemon --config "$conf" --pid-file "$pidfile"
+  # The AppArmor helper allows the per-domain directory under the operator's ~/.config, so an
+  # inherited XDG_CONFIG_HOME would move it outside every guest's profile (ADR-0879).
+  env -u XDG_CONFIG_HOME PATH="$daemon_path" XDG_RUNTIME_DIR="$runtime" \
+    "$bin" --daemon --config "$conf" --pid-file "$pidfile"
 }
 
 # The host prerequisites a local-libvirt provision actually needs. Returns 0 iff all are

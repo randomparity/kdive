@@ -598,7 +598,7 @@ _start_libvirt_daemon() {
     daemon_path="/usr/lib/kdive/qemu-confine:$daemon_path"
   fi
   if ! prlimit --memlock=unlimited --core=unlimited -- runuser -u "$operator" -- \
-    env PATH="$daemon_path" XDG_RUNTIME_DIR="$runtime_root" \
+    env -u XDG_CONFIG_HOME PATH="$daemon_path" XDG_RUNTIME_DIR="$runtime_root" \
     "$_libvirt_executable" --daemon --config "/etc/kdive/$_libvirt_config" \
     --pid-file "$libvirt_pid_path"; then
     echo "selected $_libvirt_family $_libvirt_daemon failed to start" >&2
