@@ -777,7 +777,9 @@ def run_installed_local_authority_normal_operations() -> None:
         async with client:
             primary: Exception | None = None
             try:
-                operations = await drive_normal_operations(client, config, ledger)
+                operations = await drive_normal_operations(
+                    client, config, ledger, guest_arch="x86_64"
+                )
                 await assert_root_release_completion(db_url, operations)
             except Exception as exc:  # preserve the native failure while still attempting cleanup
                 primary = exc
@@ -955,6 +957,7 @@ def run_installed_local_authority_restart_recovery() -> None:
                     client,
                     ledger,
                     **_activation_target(config),
+                    guest_arch="x86_64",
                     before_activate=lambda run_id: arm_fault_barrier(
                         config, run_id, "activate", "after-provider"
                     ),
@@ -1040,6 +1043,7 @@ def run_installed_local_authority_unresolved_call_takeover() -> None:
                     client,
                     ledger,
                     **_activation_target(config),
+                    guest_arch="x86_64",
                     before_activate=lambda run_id: arm_fault_barrier(
                         config, run_id, "activate", "before-provider"
                     ),
@@ -1781,6 +1785,7 @@ def run_installed_local_authority_journal_restore_recovery() -> None:
                     client,
                     ledger,
                     **_activation_target(config),
+                    guest_arch="x86_64",
                     before_activate=lambda run_id: arm_fault_barrier(
                         config, run_id, "activate", "after-provider"
                     ),
@@ -2093,7 +2098,7 @@ async def drive_normal_operations(
     config: NativeAuthorityConfig,
     ledger: ResourceLedger,
     *,
-    guest_arch: str = "x86_64",
+    guest_arch: str,
 ) -> NormalOperationJobs:
     """Drive activate then release/cleanup through public tools and real job polling.
 
@@ -2101,8 +2106,7 @@ async def drive_normal_operations(
     public release admission; its one root release job owns the derived recover and cleanup
     phases, whose durable finalizer evidence the native carrier verifies after polling.
 
-    ``guest_arch`` is forwarded to ``start_external_boot_activation``; pass ``"ppc64le"`` for
-    the ppc64le carrier (#2152).
+    ``guest_arch`` is forwarded to ``start_external_boot_activation``.
     """
     activation = await start_external_boot_activation(
         client, ledger, **_activation_target(config), guest_arch=guest_arch
@@ -2143,7 +2147,7 @@ async def start_external_boot_activation(
     system_id: str,
     label: str,
     require_kdump: bool,
-    guest_arch: str = "x86_64",
+    guest_arch: str,
     with_initrd: bool = False,
     before_activate: Callable[[str], None] | None = None,
     kernel_tree: Path | None = None,
@@ -2152,10 +2156,10 @@ async def start_external_boot_activation(
 ) -> ActivationJob:
     """Create, install, and publicly admit one activation without polling its job.
 
-    ``guest_arch`` is the architecture recorded in the Run's build profile; it defaults to
-    ``"x86_64"`` for the native x86_64 carrier and must be ``"ppc64le"`` for the ppc64le
-    carrier (#2152). ``require_kdump`` arms install's crash-config gate, so it is true only for
-    a System minted with a crashkernel. ``kernel_tree`` and ``evidence_dir`` pass through to
+    ``guest_arch`` is the architecture of the Run's build profile and of the kernel upload; it
+    has no default, so each caller names its guest (#2152, #3902). ``require_kdump`` arms
+    install's crash-config gate, so it is true only for a System minted with a crashkernel.
+    ``kernel_tree`` and ``evidence_dir`` pass through to
     :func:`build_and_upload_kernel`. ``with_initrd`` uploads an initrd with the kernel, which
     remote external boot requires (#3323). ``with_vmlinux`` uploads the tree's unstripped
     ``vmlinux`` too.
