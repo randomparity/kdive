@@ -1,9 +1,9 @@
-"""The architecture facts of the GDB debug tool cells, and their capability seam (#3883).
+"""The architecture facts of the GDB debug tool cells (#3883).
 
 One :class:`DebugArch` row for each ``(guest_arch, accelerator)`` pair the contract binds a
 ``debug.*`` cell to. The bodies in :mod:`tests.integration.live_stack.debug_cells` compare the
-debugger's answers with these facts. :func:`runnable` is the one place that knows which
-functional cells need a capability their gdbstub lacks (ADR-0712).
+debugger's answers with these facts. Which cells need a capability their gdbstub lacks is the
+contract's ``unsupported`` kind (ADR-0878), not a fact of this table.
 """
 
 from __future__ import annotations
@@ -35,8 +35,6 @@ class DebugArch:
     syscall_frame: str
     breaks_at_entry: bool
     frame_locals: tuple[str, ...]
-    single_step: bool
-    hw_watchpoint: bool
 
 
 X86_64_KVM = DebugArch(
@@ -48,8 +46,6 @@ X86_64_KVM = DebugArch(
     syscall_frame="syscall",
     breaks_at_entry=True,
     frame_locals=("ret",),
-    single_step=True,
-    hw_watchpoint=True,
 )
 PPC64LE_KVM_HV = DebugArch(
     pc="pc",  # POWER gdb has ``pc``, not ``nip`` (#2739)
@@ -64,18 +60,8 @@ PPC64LE_KVM_HV = DebugArch(
     # optimized-out local out of its answer. A fixture from another compiler or kernel version
     # can differ: ``gdb -batch -ex "info scope vfs_read" vmlinux`` shows it.
     frame_locals=(),
-    # The pseries gdbstub under KVM neither single-steps nor inserts a hardware watchpoint.
-    single_step=False,
-    hw_watchpoint=False,
 )
 _ROWS = {("x86_64", "kvm"): X86_64_KVM, ("ppc64le", "kvm-hv"): PPC64LE_KVM_HV}
-# The capability each tool's functional cell needs from the gdbstub (ADR-0712).
-_NEEDS = {
-    "debug.advance": "single_step",
-    "debug.clear_watchpoint": "hw_watchpoint",
-    "debug.list_watchpoints": "hw_watchpoint",
-    "debug.set_watchpoint": "hw_watchpoint",
-}
 
 
 def debug_arch(cell: Cell) -> DebugArch:
@@ -87,26 +73,3 @@ def debug_arch(cell: Cell) -> DebugArch:
             f"{cell.id}: no debug facts for {cell.guest_arch} {cell.accelerator}",
         )
     return row
-
-
-def capability_gap(tool: str, arch: DebugArch) -> str | None:
-    """The capability ``tool``'s functional cell needs and ``arch`` lacks, if any."""
-    needed = _NEEDS.get(tool)
-    return needed if needed is not None and not getattr(arch, needed) else None
-
-
-def runnable(cell: Cell) -> DebugArch:
-    """``cell``'s row; ``blocked`` when its functional body needs a capability the row lacks.
-
-    #3894 owns what such a cell records (an ``unsupported`` cell through a contract change);
-    until then it stops here, before any stack mutation.
-    """
-    arch = debug_arch(cell)
-    gap = capability_gap(cell.operation, arch) if cell.kind == "functional" else None
-    if gap is not None:
-        raise ScenarioStop(
-            Outcome.BLOCKED,
-            f"{cell.id}: the gdbstub on {cell.guest_arch} {cell.accelerator} has no {gap} "
-            "(ADR-0712); #3894 owns the record of this cell",
-        )
-    return arch

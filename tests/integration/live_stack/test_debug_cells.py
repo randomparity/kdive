@@ -23,6 +23,7 @@ from tests.integration.live_stack.debug_arch import PPC64LE_KVM_HV, X86_64_KVM, 
 from tests.integration.live_stack.debug_cells import (
     BODIES,
     BREAK_AT,
+    REFUSALS,
     REMOTE,
     TOOLS,
     DebugTarget,
@@ -241,10 +242,12 @@ def _session(
     lane: object = None,
     platform: tuple[str, str] = ("x86_64", "kvm"),
     truth: Truth | None = None,
+    kind: str = "functional",
 ) -> Session:
     scenario_id = scenario_id or f"tool/{tool}/gdbstub/functional"
     cell = SimpleNamespace(
         id="c",
+        kind=kind,
         operation=tool,
         scenario_id=scenario_id,
         provider=provider,
@@ -431,6 +434,140 @@ def test_list_watchpoints_compares_the_address_expression(
     assert _run("debug.list_watchpoints", _Debugger(good), monkeypatch)["count"] == 1
     with pytest.raises(AssertionError, match="listed"):
         _run("debug.list_watchpoints", _Debugger(listed("jiffies_64")), monkeypatch)
+
+
+# --- unsupported cells (ADR-0878) -------------------------------------------------------------
+
+
+def _run_refusal(tool: str, debugger: _Debugger, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    async def resumed(_self: Session, call: Any) -> ToolResponse:
+        return cast(ToolResponse, await call)
+
+    monkeypatch.setattr(Session, "resumed", resumed)
+    session = _session(tool, debugger, kind="unsupported")
+
+    async def body() -> dict[str, object]:
+        try:
+            return await REFUSALS[tool](session)
+        finally:
+            await session.end_all()
+
+    return asyncio.run(body())
+
+
+def _refused(code: str, **data: object) -> ToolResponse:
+    return ToolResponse.failure(
+        "ses-1", ErrorCategory.NOT_IMPLEMENTED, data=cast(Any, {"code": code, **data})
+    )
+
+
+def _refusing_advance(*, steps: bool = False, moves: bool = False) -> dict[str, _Answer]:
+    """A ``debug.advance`` that refuses every single-step mode; ``out`` returns."""
+    landed = {"rip": _RIP}
+
+    def registers(_args: Mapping[str, object]) -> ToolResponse:
+        return ToolResponse.success("ses-1", "read", data=cast(Any, dict(landed)))
+
+    def advance(args: Mapping[str, object]) -> ToolResponse:
+        if args["mode"] == "out":
+            return _stopped("function-finished")(args)
+        if moves:
+            landed["rip"] = _RETURN
+        if steps:
+            return _stopped("end-stepping-range")(args)
+        return _refused("single_step_unsupported", mode=args["mode"])
+
+    return _stop_answers(**{"debug.read_registers": registers, "debug.advance": advance})
+
+
+def test_advance_refusal_proves_each_single_step_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    good = _Debugger(_refusing_advance())
+    observed = _run_refusal("debug.advance", good, monkeypatch)
+    assert observed == {
+        "error_category": "not_implemented",
+        "code": "single_step_unsupported",
+        "modes": ["into", "over", "instruction"],
+        "pc_unchanged": True,
+        "out": "function-finished",
+    }
+    modes = [args["mode"] for tool, args in good.calls if tool == "debug.advance"]
+    assert modes == ["into", "over", "instruction", "out"]
+    with pytest.raises(AssertionError, match="moved the pc"):
+        _run_refusal("debug.advance", _Debugger(_refusing_advance(moves=True)), monkeypatch)
+    stepped = _Debugger(_refusing_advance(steps=True))
+    with pytest.raises(AssertionError, match="single_step_unsupported refusal"):
+        _run_refusal("debug.advance", stepped, monkeypatch)
+    assert ("debug.end_session", {"session_id": "ses-1"}) in stepped.calls
+
+
+def _refusing_watch(*, count: int = 0, arms: bool = False) -> dict[str, _Answer]:
+    def watch(_args: Mapping[str, object]) -> ToolResponse:
+        if arms:
+            return ToolResponse.success("ses-1", "watching", data={"number": "2"})
+        return _refused("watchpoint_unsupported")
+
+    return {
+        "debug.set_watchpoint": watch,
+        "debug.list_watchpoints": _ok("listed", count=count, watchpoints=[]),
+        "debug.read_memory": _ok("read", memory_hex=(10).to_bytes(8, "little").hex()),
+    }
+
+
+@pytest.mark.parametrize(
+    "tool", ["debug.set_watchpoint", "debug.list_watchpoints", "debug.clear_watchpoint"]
+)
+def test_watchpoint_refusal_arms_nothing(tool: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    good = _Debugger(_refusing_watch())
+    assert _run_refusal(tool, good, monkeypatch) == {
+        "error_category": "not_implemented",
+        "code": "watchpoint_unsupported",
+        "refused_call": "debug.set_watchpoint",
+        "listed": 0,
+        "memory_read": True,
+    }
+    called = [name for name, _ in good.calls]
+    assert "debug.clear_watchpoint" not in called and "debug.read_memory" in called
+    with pytest.raises(AssertionError, match="1 watchpoints are listed"):
+        _run_refusal(tool, _Debugger(_refusing_watch(count=1)), monkeypatch)
+    with pytest.raises(AssertionError, match="watchpoint_unsupported refusal"):
+        _run_refusal(tool, _Debugger(_refusing_watch(arms=True)), monkeypatch)
+
+
+@pytest.mark.parametrize(("kind", "ran"), [("functional", "body"), ("unsupported", "refusal")])
+def test_functional_routes_an_unsupported_cell_to_its_refusal(
+    kind: str, ran: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    debugger = _Debugger({})
+    lane = SimpleNamespace(provider="local-libvirt")
+    session = _session("debug.set_watchpoint", debugger, lane=lane, kind=kind)
+
+    async def body(_s: Session) -> dict[str, object]:
+        return {"ran": "body"}
+
+    async def refusal(_s: Session) -> dict[str, object]:
+        return {"ran": "refusal"}
+
+    async def boot(*_args: object) -> tuple[str, Endpoint]:
+        return "run-1", Endpoint("127.0.0.1", 1)
+
+    async def truth(*_args: object) -> Truth:
+        return _truth()
+
+    monkeypatch.setitem(BODIES, "debug.set_watchpoint", body)
+    monkeypatch.setitem(REFUSALS, "debug.set_watchpoint", refusal)
+    monkeypatch.setattr(debug_cells, "boot", boot)
+    monkeypatch.setattr(debug_cells, "read_truth", truth)
+    observed = asyncio.run(
+        debug_cells.functional(
+            session.run,
+            cast(HttpCaller, debugger),
+            Path("/fixture"),
+            {"release": "6.18.54-kdive"},
+            "postgresql://unused",
+            session.guest,
+        )
+    )
+    assert observed == {"tool": "debug.set_watchpoint", "ran": ran}
 
 
 def _interrupted(halted_by: str, reason: str | None) -> _Answer:

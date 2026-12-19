@@ -2371,10 +2371,14 @@ out.` or gives its location.
 
 The pseries gdbstub under KVM cannot single-step or insert a hardware watchpoint
 ([ADR-0712](../../adr/0712-debug-capability-table-refuses-single-step-and-watchpoints.md)). The
-32 ppc64le functional cells of `debug.advance`, `debug.set_watchpoint`,
-`debug.list_watchpoints` and `debug.clear_watchpoint` therefore record `blocked` with that
-reason before any provisioning, until #3894 binds them as `unsupported` cells. Their
-rejection cells run.
+contract therefore binds the 32 ppc64le cells of `debug.advance`, `debug.set_watchpoint`,
+`debug.list_watchpoints` and `debug.clear_watchpoint` that would prove those capabilities as
+`unsupported` cells ([ADR-0878](../../adr/0878-ppc64le-kvm-debug-cells-are-unsupported.md)).
+Each one boots the fixture and proves the refusal through the cell's exposure: `not_implemented`
+with `single_step_unsupported` for the `into`, `over` and `instruction` modes of
+`debug.advance`, with the program counter unchanged and `out` still returning, or with
+`watchpoint_unsupported` for `debug.set_watchpoint`, with no watchpoint listed and memory still
+readable. They record `unsupported`. Their rejection cells run.
 
 Last run (the 21-tool set, 440 cells, before #3690): candidate `e5215fc6d` (server, worker and
 reconciler at that SHA in both configurations), a disposable Fedora 44 x86_64 KVM lab guest with
