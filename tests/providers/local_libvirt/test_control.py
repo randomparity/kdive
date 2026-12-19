@@ -434,13 +434,14 @@ def test_diagnostic_sysrq_pseries_keeps_a_full_marker_tail_between_reads() -> No
     [
         b"sysrq: Show State\n",
         b"monitor: show memory usage\n",
+        b"monitor: this sysrq operation is disabled.\n",
         b"sysrq: Show Memory usage\n",
         b"sysrq: HELP : loglevel(0-9) reboot(b) crash(c)\n",
         b"sysrq: Show Memory",
     ],
 )
 def test_diagnostic_sysrq_pseries_unrelated_output_is_not_an_ack(line: bytes) -> None:
-    pseries = _Pseries([line])
+    pseries = _Pseries([line[:12], line[12:]])
     error = pseries.inject_error("m")
     assert error.category is ErrorCategory.CONFIGURATION_ERROR
     assert str(error) == "the guest did not acknowledge the SysRq on its console"
@@ -484,6 +485,12 @@ def test_diagnostic_sysrq_pseries_continuous_output_ends_at_the_bound() -> None:
     assert error.details["reason"] == "no_console_output"
     assert 5.0 <= pseries.clock.now < 5.1
     assert stream.closed == ["finish"]
+
+
+def test_diagnostic_sysrq_pseries_accepts_split_handler_refusal_marker() -> None:
+    pseries = _Pseries([b"This sysrq ", b"operation is disabled.\n"])
+    pseries.inject("m")
+    assert pseries.stream.closed == ["finish"]
 
 
 @pytest.mark.parametrize(

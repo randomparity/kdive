@@ -99,7 +99,7 @@ Steps:
        "l": b"show backtrace of all active cpus",
        "q": b"show clockevent devices & pending hrtimers (no others)",
    }
-   _SYSRQ_DISABLED = b"this sysrq operation is disabled."
+   _SYSRQ_DISABLED = b"This sysrq operation is disabled."
    _SYSRQ_HELP = b"sysrq: help : loglevel(0-9)"
    _CONSOLE_ACK_BOUND_S = 5.0
    _CONSOLE_POLL_S = 0.05

@@ -72,7 +72,7 @@ _SYSRQ_ACK_TEXT: dict[str, bytes] = {
     "q": b"show clockevent devices & pending hrtimers (no others)",
 }
 # The kernel.sysrq refusal (ADR-0292) and the help line for a key with no handler.
-_SYSRQ_DISABLED = b"this sysrq operation is disabled."
+_SYSRQ_DISABLED = b"This sysrq operation is disabled."
 _SYSRQ_HELP = b"sysrq: help : loglevel(0-9)"
 # QEMU reads pty input only after its 1000 ms connect poll finds the stream open, so the
 # acknowledgement normally arrives about one second after the send.
@@ -323,11 +323,11 @@ class LocalLibvirtControl:
         marker-length tail, logged, or returned.
         """
         header = b"sysrq: " + _SYSRQ_ACK_TEXT[trigger]
-        markers = [header + b"\n", header + b"\r", _SYSRQ_DISABLED]
+        markers = [header + b"\n", header + b"\r"]
         # Linux omits these handlers without CONFIG_LOCKDEP and CONFIG_SMP respectively.
         if trigger in {"d", "l"}:
             markers.append(_SYSRQ_HELP)
-        keep = max(len(marker) for marker in markers) - 1
+        keep = max(len(marker) for marker in (*markers, _SYSRQ_DISABLED)) - 1
         deadline = self._clock() + _CONSOLE_ACK_BOUND_S
         tail = b""
         while self._clock() < deadline:
@@ -340,8 +340,9 @@ class LocalLibvirtControl:
                 continue
             if not chunk:
                 return False
-            window = tail + chunk.lower()
-            if any(marker in window for marker in markers):
+            window = tail + chunk
+            folded = window.lower()
+            if _SYSRQ_DISABLED in window or any(marker in folded for marker in markers):
                 return True
             tail = window[-keep:]
         return False
