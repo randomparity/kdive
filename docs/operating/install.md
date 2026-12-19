@@ -329,9 +329,14 @@ a host:
 - a marked block in `/etc/apparmor.d/local/usr.sbin.libvirtd` that lets the `libvirtd` profile
   run `sudo` and the shim.
 
-Workers receive no new access. When the same play runs on a host that is not Debian-family or
-has AppArmor disabled, it removes the helper, the sudoers rule, the shim, its links, the hook, the
-helper's ownership markers in `/var/lib/kdive/guest-apparmor` and the marked block. It keeps the profiles in `/etc/apparmor.d/libvirt/`, as libvirt does.
+Workers receive no new access. When the same play runs on a host that is not Debian-family or has
+AppArmor disabled, it removes the helper, the sudoers rule, the shim, its links, the hook, the
+helper's ownership markers in `/var/lib/kdive/guest-apparmor` and the marked block. It keeps the
+profiles in `/etc/apparmor.d/libvirt/`, as libvirt does. After removal, drain Systems, restart the
+session daemon and define persistent KDIVE domains again: their saved definitions still name the
+removed shim links. The installer and `demo-up.sh` start the session daemon without
+`XDG_CONFIG_HOME`, because the helper allows each guest's private directory only under the
+operator's `~/.config`.
 
 A session daemon that was already running before this change has the wrong `PATH` and does not
 run the hook, so its guests would start unconfined. Provisioning, the local installer and
