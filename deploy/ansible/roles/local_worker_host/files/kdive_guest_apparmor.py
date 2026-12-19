@@ -1,4 +1,4 @@
-#!/usr/bin/python3
+#!/usr/bin/python3 -I
 """Load or unload a KDIVE session guest's per-domain AppArmor profile (ADR-0879).
 
 The libvirt qemu hook runs this as root through sudo, with the domain XML on stdin:

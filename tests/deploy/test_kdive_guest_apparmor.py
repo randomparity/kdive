@@ -89,6 +89,11 @@ def _confine(tmp_path: Path, pid: str) -> None:
     (attr / "current").write_text(f"{PROFILE} (enforce)\n")
 
 
+def test_the_root_helper_runs_python_in_isolated_mode() -> None:
+    """Sudo runs the helper as root: no PYTHON* variable or user site may reach its imports."""
+    assert HELPER.read_text(encoding="utf-8").splitlines()[0] == "#!/usr/bin/python3 -I"
+
+
 def test_prepare_creates_the_profile_then_appends_domain_paths(tmp_path: Path) -> None:
     paths = _paths(tmp_path)
     run = FakeHelper(tmp_path / "profiles")
