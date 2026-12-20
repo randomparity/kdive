@@ -48,7 +48,7 @@ from contextlib import AbstractAsyncContextManager, nullcontext, redirect_stderr
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path, PurePosixPath
-from typing import Literal, Protocol, TypeIs, cast, get_args
+from typing import Any, Literal, Protocol, TypeIs, cast, get_args
 from uuid import UUID
 
 import httpx
@@ -67,6 +67,7 @@ from kdive.cli.commands.verb_spec import GeneratedVerb
 from kdive.cli.reserved_flags import derive_cli_flag
 from kdive.config.cli_settings import CLI_CLIENT_ID
 from kdive.domain.errors import ErrorCategory
+from kdive.domain.operations.jobs import JobKind
 from kdive.images.rootfs.catalog import RootfsCatalogEntry, load_rootfs_catalog
 from kdive.mcp.dev_harness import (
     LiveStackClient,
@@ -79,6 +80,7 @@ from kdive.mcp.exposure import CORE_TOOLS
 from kdive.mcp.responses import ToolResponse
 from kdive.providers.ports.traffic import pcap_volume_name
 from kdive.providers.shared.runtime_paths import pcap_dir
+from kdive.reconciler.repairs.allocations import SYSTEM_RECONCILER_PRINCIPAL
 from scripts.coverage_campaign.contract import FILTERED_LIST_BOUNDARIES, Cell, build_contract
 from scripts.coverage_campaign.evidence import Context, InputBindings, Outcome
 from tests.integration.live_stack.cleanup import disk_absent
@@ -844,6 +846,18 @@ async def _observe(
         assert answered == absent, f"{tool} answered {answered}, an absent owner {absent}"
         observation["absent_owner_twin"] = answered
     return observation
+
+
+def is_lane_rotation(row: Mapping[str, Any], project: str, system_id: str | None) -> bool:
+    """Match the reconciler's independent stream, never a request or a Run job."""
+    return (
+        system_id is not None
+        and row["kind"] == JobKind.CONSOLE_ROTATE.value
+        and row["authorizing"]
+        == {"principal": SYSTEM_RECONCILER_PRINCIPAL, "agent_session": None, "project": project}
+        and row["payload"].get("system_id") == system_id
+        and "run_id" not in row["payload"]
+    )
 
 
 def _digest(state: object) -> str:

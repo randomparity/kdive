@@ -45,7 +45,6 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import httpx
-import psycopg
 
 from kdive.domain.errors import ErrorCategory
 from kdive.domain.platform.arch_traits import arch_traits
@@ -67,6 +66,7 @@ from tests.integration.live_stack.scenario import (
     provision_catalog,
     ssh_endpoint,
 )
+from tests.integration.live_stack.service_cells import _rows
 from tests.integration.live_stack.spine import (
     ConsoleObservation,
     SpinePhaseError,
@@ -89,6 +89,7 @@ from tests.integration.live_stack.tool_cells import (
     LaneBody,
     Rejection,
     Snapshot,
+    is_lane_rotation,
     lane_for,
     lane_image,
     observe_guest,
@@ -996,7 +997,7 @@ async def refused_method(
     run_id, endpoint = await boot(run, guest, tree, manifest)
     role = grants(guest.project, GATES["vmcore.fetch"])
     await Session(run, guest, caller, role, manifest, run_id, endpoint).crash()
-    jobs = partial(named_jobs, db_url, guest.system_id, run_id)
+    jobs = partial(named_jobs, db_url, guest.project, guest.system_id, run_id)
     before = await jobs()
     args = {"run_id": run_id, "method": method}
     answer = await caller.call("vmcore.fetch", args, caller.token(role), discover=True)
@@ -1160,18 +1161,18 @@ def rejection(
     return Rejection(args, _stranger(), frozenset({_ISOLATION[tool].value}), absent_twin=twin)
 
 
-async def named_jobs(db_url: str, *object_ids: str) -> list[object]:
-    """Row count and row-text SHA-256 of the jobs naming a System or Run in their payload."""
-    async with await psycopg.AsyncConnection.connect(db_url) as conn:
-        await conn.set_read_only(True)
-        cursor = await conn.execute(
-            "SELECT count(*), coalesce(string_agg(t::text, ',' ORDER BY t::text), '') FROM jobs t "
-            "WHERE t.payload->>'system_id' = ANY(%s) OR t.payload->>'run_id' = ANY(%s)",
-            (list(object_ids), list(object_ids)),
-        )
-        row = await cursor.fetchone()
-    assert row is not None
-    return [row[0], hashlib.sha256(str(row[1]).encode()).hexdigest()]
+async def named_jobs(db_url: str, project: str, system_id: str, run_id: str) -> list[object]:
+    """Count and hash jobs naming the System or Run, apart from reconciler rotations."""
+    ids = [system_id, run_id]
+    jobs = await _rows(
+        db_url,
+        "SELECT kind, authorizing, payload, t::text AS row_text FROM jobs t "
+        "WHERE t.payload->>'system_id' = ANY(%s) OR t.payload->>'run_id' = ANY(%s) "
+        "ORDER BY row_text",
+        (ids, ids),
+    )
+    rows = [job["row_text"] for job in jobs if not is_lane_rotation(job, project, system_id)]
+    return [len(rows), hashlib.sha256(",".join(rows).encode()).hexdigest()]
 
 
 async def protected_state(
@@ -1183,7 +1184,7 @@ async def protected_state(
     """
     return {
         "project": await project_state(db_url, project),
-        "jobs": await named_jobs(db_url, system_id, run_id),
+        "jobs": await named_jobs(db_url, project, system_id, run_id),
         "domain_defined": await asyncio.to_thread(domain_defined, system_id, connect),
     }
 

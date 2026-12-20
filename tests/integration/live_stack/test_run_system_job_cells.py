@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -249,9 +250,9 @@ def test_protected_snapshot_covers_selected_terminal_owner(
     monkeypatch.setattr(carrier, "_rows", rows)
     monkeypatch.setattr(carrier, "_own_versions", lambda _prefix: [])
     monkeypatch.setattr(carrier, "_live_state", live)
-    before = asyncio.run(carrier._protected("db", "project"))
+    before = asyncio.run(carrier._protected("db", "project", None))
     facts[changed][0]["protected"] = "changed"
-    after = asyncio.run(carrier._protected("db", "project"))
+    after = asyncio.run(carrier._protected("db", "project", None))
     assert after != before
 
 
@@ -373,7 +374,7 @@ def test_list_detects_a_server_ignoring_filter(
 ) -> None:
     from contextlib import asynccontextmanager
     from types import SimpleNamespace
-    from typing import Any, cast
+    from typing import cast
 
     facts = [
         {"id": "current", "project": "p", "state": "ready", "allocation_id": "a", "shape": None},
@@ -453,7 +454,7 @@ def test_frame_evidence_survives_without_changing_service_context(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fails: bool, tool: str
 ) -> None:
     import json
-    from typing import Any, cast
+    from typing import cast
 
     from tests.integration.live_stack.evidence import EvidenceWriter
 
@@ -497,7 +498,7 @@ def test_complete_observation_uses_production_response(
     monkeypatch: pytest.MonkeyPatch, damage: str
 ) -> None:
     from types import SimpleNamespace
-    from typing import Any, cast
+    from typing import cast
     from uuid import UUID
 
     from kdive.mcp.tools.lifecycle.runs.complete_build import _complete_envelope
@@ -728,3 +729,138 @@ def test_queued_install_refuses_a_fixture_built_for_another_arch(
             )
         )
     assert inv.runs == []
+
+
+def _rotation() -> dict[str, Any]:
+    return {
+        "id": "rotation",
+        "kind": "console_rotate",
+        "state": "queued",
+        "authorizing": {"principal": "system:reconciler", "agent_session": None, "project": "p"},
+        "payload": {"system_id": "s"},
+        "inv": None,
+    }
+
+
+@pytest.mark.parametrize("named", [False, True])
+def test_live_snapshots_isolate_only_reconciler_work(
+    monkeypatch: pytest.MonkeyPatch, named: bool
+) -> None:
+    from tests.integration.live_stack import capture_cells
+
+    jobs: list[dict[str, Any]] = []
+
+    async def rows(_db: str, query: str, params: object) -> list[dict[str, Any]]:
+        if "FROM jobs" not in query:
+            return []
+        return [dict(job, row_text=str(job)) for job in jobs]
+
+    async def live(_db: str, _project: str) -> dict[str, object]:
+        return {}
+
+    monkeypatch.setattr(carrier, "_rows", rows)
+    monkeypatch.setattr(carrier, "_live_state", live)
+    if named:
+        monkeypatch.setattr(capture_cells, "_rows", rows)
+
+    def snapshot() -> object:
+        if named:
+            return asyncio.run(capture_cells.named_jobs("db", "p", "s", "r"))
+        return asyncio.run(carrier._protected("db", "p", "s"))
+
+    before = snapshot()
+    jobs.append(_rotation())
+    assert snapshot() == before
+    jobs[0]["state"] = "succeeded"
+    assert snapshot() == before
+    caller = _rotation()
+    caller["id"] = "caller"
+    caller["authorizing"]["principal"] = "tenant"
+    jobs.append(caller)
+    inserted = snapshot()
+    assert inserted != before
+    caller["state"] = "running"
+    assert snapshot() != inserted
+    jobs.pop()
+    assert snapshot() == before
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"kind": "install"},
+        {"payload": {"system_id": "other"}},
+        {"payload": {"system_id": "s", "run_id": "r"}},
+        {"authorizing": {"principal": "system:reconciler", "project": "p"}},
+        {"authorizing": {**_rotation()["authorizing"], "agent_session": "a"}},
+        {"authorizing": {**_rotation()["authorizing"], "project": "other"}},
+    ],
+)
+def test_rotation_requires_exact_origin(change: dict[str, object]) -> None:
+    assert not carrier.is_lane_rotation(_rotation() | change, "p", "s")
+    assert not carrier.is_lane_rotation(_rotation(), "p", None)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "seen",
+        "unseen",
+        "foreign",
+        "late",
+        "order",
+        "duplicate",
+        "missing",
+        "filtered",
+        "deleted",
+        "update",
+        "transition",
+    ],
+)
+def test_job_pages_verify_arrivals(monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    from typing import cast
+
+    before = [
+        dict(_rotation(), id="install", kind="install", state="canceled"),
+        dict(_rotation(), id="existing", state="succeeded"),
+    ]
+    new = _rotation()
+    after = [new, *before] if case != "late" else before.copy()
+    if case == "foreign":
+        new["authorizing"]["principal"] = "caller"
+    if case == "deleted":
+        after.pop()
+    if case == "update":
+        after[1] = dict(before[0], state="failed")
+    if case == "transition":
+        before[1] = dict(before[1], state="queued")
+
+    async def rows(*args: Any):
+        return after
+
+    async def pages(*args: Any):
+        return {
+            "unseen": ["install", "existing"],
+            "order": ["install", "rotation", "existing"],
+            "duplicate": ["rotation", "rotation", "install", "existing"],
+            "missing": ["rotation", "install"],
+            "deleted": ["rotation", "install"],
+            "filtered": ["rotation", "install"],
+        }.get(case, ["rotation", "install", "existing"])
+
+    monkeypatch.setattr(carrier, "_rows", rows)
+    monkeypatch.setattr(carrier, "_pages", pages)
+    request = {"kind": "install"} if case == "filtered" else {"system_id": "s"}
+    check = carrier._job_pages(
+        cast(carrier.HttpCaller, None),
+        carrier._viewer("p"),
+        request,
+        db="db",
+        system_id="s",
+        before=before,
+    )
+    if case in {"seen", "unseen", "transition"}:
+        assert asyncio.run(check) == after
+    else:
+        with pytest.raises(AssertionError):
+            asyncio.run(check)
