@@ -548,28 +548,29 @@ def test_teardown(
 
 
 def test_authority_held_comparison(migrated_url: str) -> None:
-    from tests.db.external_boot_authority_support import _seed_case
-    from tests.mcp.lifecycle.test_allocations_tools import _register, _request_by_id
-
-    with psycopg.connect(migrated_url) as seed:
-        case = _seed_case(seed, purpose="teardown")
-        resource = seed.execute(
-            "SELECT resource_id FROM allocations WHERE id=%s", (case.allocation_id,)
-        ).fetchone()
-        assert resource is not None
-        seed.execute(
-            "UPDATE resources SET capabilities="
-            '\'{"concurrent_allocation_cap":1,"vcpus":64,"memory_mb":65536}\' '
-            "WHERE id=%s",
-            (resource[0],),
-        )
+    from tests.mcp.lifecycle.test_allocations_tools import _request_by_id
+    from tests.services.systems.test_teardown_recycle_policy import _provision_preactivation_system
 
     async def run() -> None:
         trace = Trace()
         async with AsyncConnectionPool(migrated_url, min_size=2, max_size=12) as pool:
-            await _register(pool, cap=1)
-            released = await release_allocation(pool, ctx(), str(case.allocation_id))
-            competing = await _request_by_id(pool, ctx(), str(resource[0]))
+            system = await _provision_preactivation_system(pool)
+            async with pool.connection() as conn:
+                target = await (
+                    await conn.execute(
+                        "SELECT s.allocation_id,a.resource_id FROM systems s "
+                        "JOIN allocations a ON a.id=s.allocation_id WHERE s.id=%s",
+                        (system,),
+                    )
+                ).fetchone()
+                assert target is not None
+                await conn.execute(
+                    "UPDATE resources SET capabilities=jsonb_set(capabilities, "
+                    "'{concurrent_allocation_cap}', '1') WHERE id=%s",
+                    (target[1],),
+                )
+            released = await release_allocation(pool, ctx(), str(target[0]))
+            competing = await _request_by_id(pool, ctx(), str(target[1]))
             trace.add(
                 "authority-held release and same-slot admission",
                 release=released.status,
@@ -578,7 +579,16 @@ def test_authority_held_comparison(migrated_url: str) -> None:
                 category=competing.error_category,
             )
             assert released.status != "released" and competing.status != "granted"
-            await rows(pool, str(case.system_id), case.job_id, trace)
+            async with pool.connection() as conn:
+                owner = await (
+                    await conn.execute(
+                        "SELECT s.state,a.state,o.state FROM systems s "
+                        "JOIN allocations a ON a.id=s.allocation_id "
+                        "JOIN authority_system_ownership o ON o.system_id=s.id WHERE s.id=%s",
+                        (system,),
+                    )
+                ).fetchone()
+                trace.add("independent authority rows", owner=owner)
         trace.show("authority-held-control")
 
     asyncio.run(run())
