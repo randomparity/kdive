@@ -50,6 +50,9 @@ an installation or a code change against real infrastructure.
 5. Use the [worker-handler write baseline](guide/worker-write-baseline.md) when changing a worker
    database write or its grant evidence.
 
+For the 0.6.0 scope review, see the
+[workflow and support recommendation](development/0.6.0-workflows.md).
+
 ## Current guidance and historical records
 
 The guides above describe the checkout you are reading. For a released installation, read
