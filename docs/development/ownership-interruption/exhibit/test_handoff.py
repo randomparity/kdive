@@ -639,7 +639,7 @@ def test_authority_held_comparison(migrated_url: str) -> None:
             )
             assert released.data.get("reason") == "authority_system_preactivation_mutation_fenced"
             assert competing.data.get("reason") == "at_capacity"
-            assert competing.data.get("cap") == 1 and competing.data.get("in_use") == 1
+            assert competing.data.get("cap") == "1" and competing.data.get("in_use") == "1"
             async with pool.connection() as conn:
                 owner = await (
                     await conn.execute(
