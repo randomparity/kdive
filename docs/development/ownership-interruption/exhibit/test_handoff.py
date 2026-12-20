@@ -13,9 +13,11 @@ import psycopg
 import pytest
 from psycopg_pool import AsyncConnectionPool
 
+from kdive.artifacts.catalog.registration import register_artifact_row
 from kdive.artifacts.storage import ConditionalArtifactWriteRequest, StoredArtifact
 from kdive.artifacts.vmcore_retention import capture_metadata, vmcore_keys
 from kdive.db.locks import LockScope, _lock_key
+from kdive.db.repositories import ARTIFACTS
 from kdive.domain.capture import CaptureMethod
 from kdive.domain.catalog.artifacts import Sensitivity
 from kdive.domain.operations.jobs import JobKind
@@ -146,6 +148,7 @@ class Provisioner:
         self.boundary = boundary
         self.barrier = Barrier()
         self.creates: list[str] = []
+        self.overlays: set[str] = set()
         self.live: set[str] = set()
         self.destroys: list[str] = []
 
@@ -153,6 +156,7 @@ class Provisioner:
         name = f"kdive-{system_id}"
         self.creates.append(name)
         self.live.add(name)
+        self.overlays.add(f"{name}.qcow2")
         self.trace.add("provider create", call=len(self.creates), live=sorted(self.live))
         if len(self.creates) == 1:
             self.barrier.hold()
@@ -163,12 +167,14 @@ class Provisioner:
 
     def teardown(self, name: str) -> None:
         self.destroys.append(name)
-        self.trace.add("provider teardown entered", call=len(self.destroys), live=sorted(self.live))
-        if len(self.destroys) == 1 and self.boundary == "before-destroy":
+        call = len(self.destroys)
+        self.trace.add("provider teardown entered", call=call, live=sorted(self.live))
+        if call == 1 and self.boundary == "before-destroy":
             self.barrier.hold()
         self.live.discard(name)
-        self.trace.add("provider destroyed", call=len(self.destroys), live=sorted(self.live))
-        if len(self.destroys) == 1 and self.boundary == "after-destroy":
+        self.overlays.discard(f"{name}.qcow2")
+        self.trace.add("provider destroyed", call=call, live=sorted(self.live))
+        if call == 1 and self.boundary == "after-destroy":
             self.barrier.hold()
 
 
@@ -224,7 +230,13 @@ def test_provision(migrated_url: str, monkeypatch: pytest.MonkeyPatch, interrupt
                 await asyncio.wait_for(task, 15)
                 await rows(pool, system, job.id, trace)
                 assert len(provider.creates) == (2 if interrupt else 1)
-                assert len(provider.live) == 1
+                assert len(provider.live) == 1 and len(provider.overlays) == 1
+                trace.add(
+                    "provider survivor identities",
+                    domains=sorted(provider.live),
+                    overlays=sorted(provider.overlays),
+                    creates=len(provider.creates),
+                )
             finally:
                 provider.barrier.release.set()
                 await asyncio.gather(task, return_exceptions=True)
@@ -443,6 +455,17 @@ def test_teardown(
             system = await seed_crashed_system(pool)
             provider.live.add("kdive-x")
             obligation = await _open_module_attempt(pool, UUID(system))
+            key = f"local/runs/{obligation.run_id}/protected-exhibit"
+            stored = minio_store.create_if_absent(
+                ConditionalArtifactWriteRequest(
+                    key=key,
+                    data=b"protected",
+                    metadata={},
+                    sensitivity=Sensitivity.SENSITIVE,
+                    retention_class="vmcore",
+                )
+            )
+            assert isinstance(stored, StoredArtifact)
             async with pool.connection() as conn:
                 await conn.execute(
                     "UPDATE resources SET capabilities=jsonb_set(capabilities, "
@@ -458,6 +481,10 @@ def test_teardown(
                     TeardownPayload(system_id=system),
                     AUTH,
                     f"{system}:teardown",
+                )
+                await ARTIFACTS.insert(
+                    conn,
+                    register_artifact_row(stored, owner_kind="runs", owner_id=obligation.run_id),
                 )
             # Seed funding/quota using the existing ordinary admission fixture, without
             # inserting another occupying allocation or changing this resource's cap.
@@ -479,7 +506,21 @@ def test_teardown(
                             (obligation.system_id, obligation.run_id, obligation.operation_nonce),
                         )
                     ).fetchone()
-                    trace.add("open obligation before cleanup", protected=protected)
+                    assert protected == (True,)
+                    protected_artifact = await (
+                        await conn.execute(
+                            "SELECT count(*) FROM artifacts WHERE owner_id=%s", (obligation.run_id,)
+                        )
+                    ).fetchone()
+                    assert protected_artifact == (1,)
+                    head = minio_store.head(key)
+                    assert head is not None and head.version_id == stored.version_id
+                    trace.add(
+                        "open obligation before cleanup",
+                        protected=protected,
+                        artifacts=protected_artifact,
+                        version=head.version_id,
+                    )
                 released = await release_allocation(pool, ctx(), str(allocation[0]))
                 competing = await _request(pool, ctx())
                 trace.add(
@@ -502,5 +543,42 @@ def test_teardown(
                 provider.barrier.release.set()
                 await asyncio.gather(first, return_exceptions=True)
         trace.show(f"teardown-{boundary}")
+
+    asyncio.run(run())
+
+
+def test_authority_held_comparison(migrated_url: str) -> None:
+    from tests.db.external_boot_authority_support import _seed_case
+    from tests.mcp.lifecycle.test_allocations_tools import _register, _request_by_id
+
+    with psycopg.connect(migrated_url) as seed:
+        case = _seed_case(seed, purpose="teardown")
+        resource = seed.execute(
+            "SELECT resource_id FROM allocations WHERE id=%s", (case.allocation_id,)
+        ).fetchone()
+        assert resource is not None
+        seed.execute(
+            "UPDATE resources SET capabilities="
+            '\'{"concurrent_allocation_cap":1,"vcpus":64,"memory_mb":65536}\' '
+            "WHERE id=%s",
+            (resource[0],),
+        )
+
+    async def run() -> None:
+        trace = Trace()
+        async with AsyncConnectionPool(migrated_url, min_size=2, max_size=12) as pool:
+            await _register(pool, cap=1)
+            released = await release_allocation(pool, ctx(), str(case.allocation_id))
+            competing = await _request_by_id(pool, ctx(), str(resource[0]))
+            trace.add(
+                "authority-held release and same-slot admission",
+                release=released.status,
+                detail=released.data,
+                competitor=competing.status,
+                category=competing.error_category,
+            )
+            assert released.status != "released" and competing.status != "granted"
+            await rows(pool, str(case.system_id), case.job_id, trace)
+        trace.show("authority-held-control")
 
     asyncio.run(run())
