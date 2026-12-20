@@ -55,6 +55,19 @@ competing workers. The disposable exhibit is the smallest approach that measures
   #3922 deployed proof; #2818 native POWER; #2803 qualification; #2819 publication;
   #3906 startup; #3909 collector; #3912 POWER fix.
 
+## Threat context
+
+- Boundary inventory: fixture-generated worker credential objects enter the existing Worker
+  and heartbeat seam; parameterized queries and synthetic store output reach disposable
+  backends; selected observations become public evidence. No production boundary is added.
+- Actor model: the trusted local operator from the Failure model controls the checkout and
+  disposable fixtures. The exhibit uses no tenant artifacts or operator credentials.
+- Controls: existing worker-registration fixtures supply credentials; the trace selects holder
+  identity and lease facts rather than credential values. Existing Postgres/store fixtures
+  own resource cleanup. Parameter binding preserves SQL values; public evidence is sanitized.
+- Out of scope: deployment and real-provider threats remain with the existing Failure model
+  owners. This experiment does not establish protections in a deployment or qualify native code.
+
 ## Global Constraints
 
 Python 3.14 with uv; existing dependencies only. Repository production targets Linux x86_64

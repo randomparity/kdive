@@ -5,7 +5,12 @@ Architecture: current queue and worker objects dispatch real handlers through pr
 explicit barriers expose effects independently of rows. Existing disposable fixtures isolate
 Postgres and storage; the opt-in exhibit stays outside the permanent suite.
 Tech stack: Python 3.14, uv, pytest, psycopg and existing store fixtures.
-Expected implementation size: 550–850 changed lines (M) — three shared-barrier cases, replay and evidence.
+Expected implementation size: 550–950 changed lines (M) — three shared-barrier cases, replay and evidence.
+
+The original 550–850 estimate omitted independent timeout and live-lease witnesses needed to
+keep worker exception handling and slow observations from invalidating the handoff. Their
+negative controls and explicit admission reasons implement the existing criteria; scope and
+M denominator 250 remain unchanged. The updated full branch review covers this estimate.
 
 ## Global Constraints
 

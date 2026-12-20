@@ -238,6 +238,18 @@ def test_expired_barrier_bites() -> None:
     )
 
 
+def test_missed_live_window_bites(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def run() -> None:
+        loss = RenewalLoss(monkeypatch, Trace())
+        loss.stopped.set()
+        unopened = AsyncConnectionPool("postgresql://localhost/unused", open=False)
+        with pytest.raises(AssertionError, match="missed live renewal window"):
+            await loss.expire(unopened, uuid4())
+        print(json.dumps({"case": "missed-live-window-control", "driver_rejected": True}))
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("interrupt", [False, True])
 def test_provision(migrated_url: str, monkeypatch: pytest.MonkeyPatch, interrupt: bool) -> None:
     async def run() -> None:
