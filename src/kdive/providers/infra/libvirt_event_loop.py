@@ -1,8 +1,10 @@
-"""Process-wide libvirt event loop owned by remote-libvirt composition (ADR-0182).
+"""Process-wide libvirt event loop for the non-blocking libvirt streams (ADR-0182).
 
-A libvirt non-blocking stream's incoming buffer is filled by libvirt's event loop. The remote
-console collector polls such a stream, so remote-libvirt composition registers the default
-event-loop implementation before it can construct console hosting. Registration is idempotent;
+A libvirt non-blocking stream's incoming buffer is filled by libvirt's event loop. It has two
+callers. The remote console collector polls such a stream, so remote-libvirt composition
+registers the default event-loop implementation before it can construct console hosting. The
+local-libvirt hvc console SysRq path reads such a stream for the guest acknowledgement, so it
+registers the loop lazily before it opens its connection (ADR-0880). Registration is idempotent;
 the run-thread is durable (a transient error is logged and retried, not fatal) and observable.
 """
 
