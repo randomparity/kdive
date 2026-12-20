@@ -475,7 +475,7 @@ def _require_prepare_inputs(domain: Domain) -> tuple[str, str]:
             f"domain {domain.name} uses emulator {domain.emulator!r}, not one in {SHIM_DIR}; "
             "drain Systems, restart the session daemon so its PATH starts with that directory "
             "(systemctl restart kdive-libvirtd-live.service on a runner; on a local host, stop "
-            "it and run examples/local-libvirt/demo-up.sh), and define the domain again"
+            "it and run just prepare-local-libvirt-host), and define the domain again"
         )
     return domain.domain_id, domain.name
 
@@ -1484,8 +1484,9 @@ A session daemon that was already running before this change has the wrong `PATH
 run the hook, so its guests would start unconfined. Provisioning, the local installer and
 `demo-up.sh` each refuse to continue with such a daemon and name the remedy. Drain its Systems and
 start it again: on a runner, `systemctl restart kdive-libvirtd-live.service`; on a local host,
-stop it as the operator with `kill "$(cat /run/kdive/live-libvirt/libvirt/libvirtd.pid)"` and run
-`examples/local-libvirt/demo-up.sh` again, which starts it with the new `PATH`. A guest operation
+stop it as the operator with `kill "$(cat /run/kdive/live-libvirt/libvirt/libvirtd.pid)"` and rerun
+`just prepare-local-libvirt-host` to start it with the new `PATH`. Once the endpoint is ready,
+run `examples/local-libvirt/demo-up.sh` again. A guest operation
 that makes QEMU open a new file outside its profile, such as disk
 hotplug, fails with an AppArmor denial (`journalctl -k | grep 'apparmor="DENIED"'`). Guests of
 the provider-authority session daemon (`kdive-libvirtd-external-boot-authority.service`) are

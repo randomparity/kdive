@@ -121,7 +121,9 @@ daemon's own directories or a KDIVE per-System directory. Any other path is a de
   a running daemon whose `/proc/<pid>/environ` `PATH` does not start with the link directory,
   with the existing drain-then-`systemctl restart kdive-libvirtd-live.service` remedy. On a
   local host the daemon has no unit: the installer's `_start_libvirt_daemon` (during
-  `just prepare-local-libvirt-host`) or `ensure_session_libvirtd` (from `demo-up.sh`) starts it.
+  `just prepare-local-libvirt-host`) or `ensure_session_libvirtd` (from a direct invocation of
+  `scripts/live-stack/stack-services.sh`) starts it. The `demo-up.sh` preflight requires a
+  reachable daemon before it invokes the stack script.
   When either finds a `libvirtd` already running and the link directory exists, it reads that
   daemon's `/proc/<pid>/environ` and refuses to adopt it unless `PATH` starts with the link
   directory, naming the drain, stop and rerun remedy. A daemon from before the change does not

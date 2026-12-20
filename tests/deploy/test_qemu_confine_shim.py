@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -14,16 +15,16 @@ UUID = "0b6c1d2e-3f40-4a5b-8c6d-7e8f9a0b1c2d"
 
 
 def _stage_shim(tmp_path: Path, name: str = "qemu-system-x86_64") -> tuple[Path, Path, Path]:
-    real = tmp_path / "real"
+    real = tmp_path / "real emulator"
     real.mkdir()
     emulator = real / name
     emulator.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$(dirname "$0")/argv"\n')
     emulator.chmod(0o755)
-    attr = tmp_path / "attr"
+    attr = tmp_path / "exec attr"
     (attr / "apparmor").mkdir(parents=True)
     text = (ASSETS / "kdive-qemu-confine").read_text()
-    text = text.replace("real_dir=/usr/bin", f"real_dir={real}")
-    text = text.replace("attr_dir=/proc/self/attr", f"attr_dir={attr}")
+    text = text.replace("real_dir=/usr/bin", f"real_dir={shlex.quote(str(real))}")
+    text = text.replace("attr_dir=/proc/self/attr", f"attr_dir={shlex.quote(str(attr))}")
     shim = tmp_path / "kdive-qemu-confine"
     shim.write_text(text)
     shim.chmod(0o755)
@@ -89,12 +90,13 @@ def test_shim_refuses_an_unexpected_invocation_name(tmp_path: Path) -> None:
 
 
 def _stage_hook(tmp_path: Path, uid: int) -> tuple[Path, Path]:
-    record = tmp_path / "sudo-calls"
+    record = tmp_path / "sudo calls"
     sudo = tmp_path / "sudo"
-    sudo.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > {record}\ncat >> {record}\n')
+    destination = shlex.quote(str(record))
+    sudo.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > {destination}\ncat >> {destination}\n')
     sudo.chmod(0o755)
     text = (ASSETS / "kdive_guest_apparmor_hook.py").read_text()
-    text = text.replace("@OPERATOR_UID@", str(uid)).replace('"/usr/bin/sudo"', f'"{sudo}"')
+    text = text.replace("@OPERATOR_UID@", str(uid)).replace('"/usr/bin/sudo"', repr(str(sudo)))
     hook = tmp_path / "hook.py"
     hook.write_text(text)
     return hook, record

@@ -4483,10 +4483,10 @@ def test_installer_checks_the_path_of_every_adopted_daemon() -> None:
 def test_installer_scopes_the_confinement_environment(
     tmp_path: Path, daemon: str, installed: bool, confined: bool
 ) -> None:
-    confine = tmp_path / "shim"
+    confine = tmp_path / "test shim"
     if installed:
         confine.mkdir()
-    script = _text(INSTALLER).replace("/usr/lib/kdive/qemu-confine", str(confine))
+    script = _text(INSTALLER).replace("/usr/lib/kdive/qemu-confine", "${shim_dir}")
     installer = tmp_path / "installer"
     installer.write_text(script)
     result = subprocess.run(
@@ -4494,6 +4494,7 @@ def test_installer_scopes_the_confinement_environment(
             "bash",
             "-c",
             """
+shim_dir="$3"
 source "$1"
 virsh() { return 0; }
 prlimit() { printf '%s\\n' "$@"; exit 0; }
@@ -4504,6 +4505,7 @@ _start_libvirt_daemon /run /run/kdive op 1 2 3
             "bash",
             str(installer),
             daemon,
+            str(confine),
         ],
         check=True,
         text=True,

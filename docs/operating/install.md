@@ -340,9 +340,10 @@ AppArmor disabled, it removes the helper, the sudoers rule, the shim, its links,
 helper's ownership markers in `/var/lib/kdive/guest-apparmor` and the marked block. It keeps the
 profiles in `/etc/apparmor.d/libvirt/`, as libvirt does. After removal, drain Systems, restart the
 session daemon and define persistent KDIVE domains again: their saved definitions still name the
-removed shim links. With the shim installed, the installer and `demo-up.sh` start the session
-daemon without `XDG_CONFIG_HOME`, because the helper allows each guest's private directory
-only under the operator's `~/.config`.
+removed shim links. With the shim installed, the installer and a direct invocation of
+`scripts/live-stack/stack-services.sh` start the session daemon without `XDG_CONFIG_HOME`,
+because the helper allows each guest's private directory only under the operator's `~/.config`.
+The `demo-up.sh` preflight requires an already reachable daemon.
 
 For AppArmor reinstallation with the same domain UUIDs, drain Systems **before removal**.
 Record which profile files have a matching UUID marker. Move only those retired KDIVE profiles
