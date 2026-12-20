@@ -9,15 +9,16 @@ No production behavior changed.
 ## Candidate and execution
 
 Product base: `997b055ae354eef1db768851397ff31db78f6c89` (#3926).
-Exhibit revision: `3309881bd7e03951d452d347b1c656ef421e4729`.
+Exhibit revision: `5f30bf68dbabe1ce59f1775e41664d4e36d3b3f0`.
 Run: 2026-12-20, Python 3.14.6, Linux arm64 Docker container, Postgres and versioned SeaweedFS,
 `PYTHONHASHSEED=0`, serial pytest with two concurrent registered KDIVE Worker objects.
-Final exhibit run: **9 passed in 12.17 s**, no skips. Existing test fixtures own the disposable
+Image tool probe: `Linux aarch64`, Python 3.14.6, uv 0.13.7, just 1.58.0.
+Final exhibit run: **10 passed in 11.50 s**, no skips. Existing test fixtures own the disposable
 containers, database snapshot reset and bucket cleanup. The worker objects share a provider
 double; this does not establish cross-process inventory behavior or native x86/POWER behavior.
 
-[Ordered observations](observations.ndjson) preserve the nine case records from successful
-stdout. Each line is one case, with ordered events, attempt/holder rows, object identities and
+[Ordered observations](observations.ndjson) preserve the ten case records from successful
+stdout. Each line is one case, with ordered events or negative-control assertions, attempt/holder rows, object identities and
 version histories. UUIDs and backend IDs are disposable correlation handles. NDJSON keeps each
 record intact; long evidence lines are intentional. Store metadata is rendered by the store's
 mapping representation. Opaque SeaweedFS version IDs are consistently replaced by
@@ -40,7 +41,7 @@ path; the local exhibit conftest reexports Postgres and store fixtures. No perma
 is needed for the direct invocation:
 
 ```sh
-just test-linux 3309881bd7e03951d452d347b1c656ef421e4729 \
+just test-linux 5f30bf68dbabe1ce59f1775e41664d4e36d3b3f0 \
   docs/development/ownership-interruption/exhibit -p tests.conftest -n 0 -s
 ```
 
@@ -53,6 +54,9 @@ Do not add that copy to a product PR or ordinary CI; permanent regressions belon
 A missed effect barrier or synchronization timeout fails the run. Provider barriers allow
 30 seconds of monotonic thread waiting per effect; observer waits are 10–20 seconds per
 handoff. A timeout means no proof: inspect the failed case and rerun after fixing the cause.
+The driver independently requires each provider barrier to have been released successfully
+after joining A, because a stale worker can swallow a provider exception. An intentionally
+expired barrier is rejected by both the provider and the independent driver.
 The queue lease is one second from Postgres's claim/heartbeat clock, renewed every 50 ms until
 the explicit injection. This is per attempt, not a job runtime cap. The driver stops A's next
 renewal only after observing its effect, waits on the actual database deadline and verifies
@@ -113,7 +117,16 @@ the authority comparison exposed an unsuitable migration-level fixture (12 missi
 validation fields), then a helper returning a job ID where the driver expected a System ID.
 Those runs each had eight passing cases and one setup failure (12.08 s and 13.95 s). Switching
 to application admission and reading System identity from its job payload gave a focused
-1-pass control (3.18 s), followed by the final nine-case pass. No production workaround was made.
+1-pass control (3.18 s), followed by a nine-case pass (12.17 s). Independent review then
+required driver-side timeout propagation, exact admission reasons/counts and a bounded artifact
+claim. The first strengthened admission check caught string-encoded counts compared with integers
+(9 passed, 1 failed in 11.25 s). The corrected ten-case replay passed in 11.50 s. No production
+workaround was made.
+
+An independent pytest probe deliberately expired `Barrier(timeout=0)`, caught the provider's
+exception and then called `require_released()` uncaught. Pytest exited **1**, with one failure
+in 1.27 s at that independent assertion. This portable negative probe ran on macOS; the restored
+exhibit's expired-barrier control passes in Linux and the driver checks run in each handoff.
 
 ## Interpretation limits
 
