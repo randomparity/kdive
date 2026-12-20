@@ -40,6 +40,12 @@ Verification:
   Red: deliberate duplicate violates exact create count; green: restore provider and replay the
   entire exhibit with `just test-linux HEAD tests/ownership_exhibit -n 0 -s` after copying the exhibit
   into that path in a disposable committed checkout (document exact replay command).
+  Also name `exhibit/test_handoff.py::test_expired_barrier_bites`: removing the independent
+  release guard must fail its expected AssertionError check; and
+  `exhibit/test_handoff.py::test_missed_live_window_bites`: removing the live-window rejection
+  must fail its expected AssertionError check. Green replay requires zero skipped cases.
+  The committed files live under `docs/development/ownership-interruption/exhibit/`; follow
+  the [cross-platform prerequisites](../../development/cross-platform.md) before replay.
 - Mode: task-test-not-applicable — human-readable evidence and interpretation have no executable
   consumer; review against captured events and independent database/store/provider observations.
 
@@ -52,7 +58,9 @@ Steps:
 3. Run capture writes/publication/retirement and modeled pause comparisons. Assert event ordering,
    inspect raw/redacted versions separately and disclose disabled/refused cleanup.
 4. Run teardown barriers and one-slot admission plus authority-held comparison. Inspect protected
-   rows and artifacts before and after cleanup evidence. Drive actual allocation release while
+   mutation-obligation rows before and after cleanup evidence. The Run-owned artifact is an
+   unrelated survival control; it does not establish System console/SysRq deletion timing.
+   Leave that unmeasured timing explicit for #3920. Drive actual allocation release while
    destruction is blocked with an open obligation; record release status, durable Allocation
    state and the funded competing request. Repeat after destruction before terminal commit.
    Model the pause lock in the provider double and witness B with `pg_blocking_pids`.

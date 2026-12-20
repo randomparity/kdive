@@ -37,7 +37,9 @@ competing workers. The disposable exhibit is the smallest approach that measures
    while cleanup is outstanding, record its response and Allocation state, then make an otherwise
    funded eligible request on the one-slot host and record grant or denial reason. Observe B
    reclaim or refusal and late A. Compare authority-held cleanup and record evidence for reuse,
-   repeated destruction or unresolved ownership.
+   repeated destruction or unresolved ownership. The protected witness is the open mutation
+   obligation. A Run artifact is an unrelated survival control; System artifact deletion timing
+   remains unmeasured and explicit for #3920.
 5. Record exact source revision, replay, ordered events, owner, provider state/calls, rows,
    storage versions, result and safe action/question per case. Include normal control and
    deliberately failing known-violation check. Distinguish product failure, missing contract
