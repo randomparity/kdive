@@ -344,6 +344,7 @@ def test_remote_spine_over_the_wire() -> None:
                     await build_and_upload_kernel(
                         op,
                         run_id=run_id,
+                        arch="x86_64",
                         phase_name="upload-build",
                         with_vmlinux=True,
                         require_kdump=True,
@@ -631,6 +632,7 @@ def test_remote_four_method_capture_over_the_wire() -> None:
                     await build_and_upload_kernel(
                         op,
                         run_id=run_b,
+                        arch="x86_64",
                         phase_name="upload-build-B",
                         with_vmlinux=True,
                         require_kdump=True,
