@@ -51,7 +51,8 @@ an installation or a code change against real infrastructure.
    database write or its grant evidence.
 
 For the 0.6.0 scope review, see the
-[workflow and support recommendation](development/0.6.0-workflows.md).
+[workflow and support recommendation](development/0.6.0-workflows.md) and the
+[runtime ownership and recovery guide](development/0.6.0-runtime-ownership.md).
 
 ## Current guidance and historical records
 
