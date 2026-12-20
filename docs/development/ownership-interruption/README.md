@@ -136,6 +136,10 @@ An independent pytest probe deliberately expired `Barrier(timeout=0)`, caught th
 exception and then called `require_released()` uncaught. Pytest exited **1**, with one failure
 in 1.27 s at that independent assertion. This portable negative probe ran on macOS; the restored
 exhibit's expired-barrier control passes in Linux and the driver checks run in each handoff.
+Two additional temporary pytest mutations replaced the independent barrier guard and the
+renewal-expiry guard with no-ops. Calling the committed negative-control tests then produced
+**2 failed in 0.69 s**, each because its expected AssertionError was not raised. The mutations
+existed only in the temporary interpreter; the committed implementation was not edited.
 A separate missed-live-window control confirms that an intercepted renewal with no positive
 lease witness is rejected before the driver proceeds to takeover. The six actual interruptions
 in this evidence each record a positive remaining lease and the expected A holder/attempt.
