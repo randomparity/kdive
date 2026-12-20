@@ -75,9 +75,11 @@ abandoned attempt retirement, not age-based retirement of a published open Inves
 | Teardown after destruction | A destroys then blocks before terminal transaction; obligation still open and artifact unchanged. Release and competing grant succeed. B repeats destroy of absent modeled domain, commits terminal state and discharges obligation; late A returns. | Destruction alone is not terminal evidence. Duplicate destroy is tolerated by this double, not proven safe for every provider. Retain protected rows until durable completion. |
 | Authority-held control | Real application admission creates preactivation authority ownership. Release returns `authority_system_preactivation_mutation_fenced`; funded same-resource competitor is denied. Independent rows remain provisioning/active/provisioning. | Authority ownership retains occupancy. Use the authority lifecycle and its cleanup evidence; this control does not prove a completed authority teardown. |
 
-The teardown cases also observe the obligation and protected artifact after B and after late A.
+The teardown cases also observe the obligation and an unrelated run-artifact survival control
+after B and after late A.
 The obligation changes from open to discharged; the run-scoped artifact row and exact data
-version remain. The orphan reconciler reports zero repairs after completion. The experiment
+version remain. This run-owned key is outside System console/SysRq cleanup, so its survival
+does not prove the timing of those System-owned artifact deletions. The orphan reconciler reports zero repairs after completion. The experiment
 asserts observed unsafe admission rather than pretending the current product enforces a desired
 future safety rule.
 

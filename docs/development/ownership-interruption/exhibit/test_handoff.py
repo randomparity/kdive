@@ -56,13 +56,19 @@ class Trace:
 
 
 class Barrier:
-    def __init__(self) -> None:
+    def __init__(self, timeout: float = 30) -> None:
         self.entered = threading.Event()
         self.release = threading.Event()
+        self.timeout = timeout
+        self.released_successfully = False
 
     def hold(self) -> None:
         self.entered.set()
-        assert self.release.wait(30), "effect barrier timed out; no handoff proof"
+        self.released_successfully = self.release.wait(self.timeout)
+        self.require_released()
+
+    def require_released(self) -> None:
+        assert self.released_successfully, "effect barrier timed out; no handoff proof"
 
     async def wait(self) -> None:
         assert await asyncio.to_thread(self.entered.wait, 20), "effect never reached"
@@ -191,6 +197,20 @@ def test_duplicate_counter_bites() -> None:
     trace.show("negative-control")
 
 
+def test_expired_barrier_bites() -> None:
+    barrier = Barrier(timeout=0)
+    with pytest.raises(AssertionError, match="effect barrier timed out"):
+        barrier.hold()
+    # Worker can swallow the provider exception; the independent driver must still fail.
+    with pytest.raises(AssertionError, match="effect barrier timed out"):
+        barrier.require_released()
+    print(
+        json.dumps(
+            {"case": "expired-barrier-control", "provider_rejected": True, "driver_rejected": True}
+        )
+    )
+
+
 @pytest.mark.parametrize("interrupt", [False, True])
 def test_provision(migrated_url: str, monkeypatch: pytest.MonkeyPatch, interrupt: bool) -> None:
     async def run() -> None:
@@ -229,6 +249,7 @@ def test_provision(migrated_url: str, monkeypatch: pytest.MonkeyPatch, interrupt
                     trace.add("B returned", attempt=replacement.attempt)
                 provider.barrier.release.set()
                 await asyncio.wait_for(task, 15)
+                provider.barrier.require_released()
                 await rows(pool, system, job.id, trace)
                 assert len(provider.creates) == (2 if interrupt else 1)
                 assert len(provider.live) == 1 and len(provider.overlays) == 1
@@ -409,6 +430,7 @@ def test_capture(
                 trace.add("B returned")
                 retriever.barrier.release.set()
                 await asyncio.wait_for(first, 15)
+                retriever.barrier.require_released()
                 before = await capture_rows(pool, run_id, minio_store, trace)
                 assert [(r[0], r[1]) for r in before] == [(1, "capturing"), (2, "published")]
                 assert len(retriever.calls) == 2
@@ -469,7 +491,7 @@ async def observe_protected(
         head = store.head(stored.key)
         assert head is not None and head.version_id == stored.version_id
         trace.add(
-            "independent protected evidence",
+            "obligation and unrelated run artifact",
             protected=protected,
             artifacts=protected_artifact,
             version=head.version_id,
@@ -542,6 +564,7 @@ def test_teardown(
                 )
                 released = await release_allocation(pool, ctx(), str(allocation[0]))
                 competing = await _request(pool, ctx())
+                assert released.status == "released" and competing.status == "granted"
                 trace.add(
                     "release and competing admission",
                     release=released.status,
@@ -556,6 +579,7 @@ def test_teardown(
                 )
                 provider.barrier.release.set()
                 await asyncio.wait_for(first, 15)
+                provider.barrier.require_released()
                 await observe_protected(
                     pool, obligation, stored, minio_store, trace, expected_open=False
                 )
@@ -609,8 +633,13 @@ def test_authority_held_comparison(migrated_url: str) -> None:
                 detail=released.data,
                 competitor=competing.status,
                 category=competing.error_category,
+                reason=competing.data.get("reason"),
+                cap=competing.data.get("cap"),
+                in_use=competing.data.get("in_use"),
             )
-            assert released.status != "released" and competing.status != "granted"
+            assert released.data.get("reason") == "authority_system_preactivation_mutation_fenced"
+            assert competing.data.get("reason") == "at_capacity"
+            assert competing.data.get("cap") == 1 and competing.data.get("in_use") == 1
             async with pool.connection() as conn:
                 owner = await (
                     await conn.execute(
