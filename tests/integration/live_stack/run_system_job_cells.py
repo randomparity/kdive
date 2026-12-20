@@ -49,7 +49,7 @@ from tests.integration.live_stack.service_cells import (
     _versions,
     _viewer,
 )
-from tests.integration.live_stack.spine import build_and_upload_kernel, ok, scalar
+from tests.integration.live_stack.spine import build_and_upload_kernel, build_profile, ok, scalar
 from tests.integration.live_stack.tool_cells import (
     Boundary,
     FilteredListControl,
@@ -108,6 +108,11 @@ _RUN: LiteralString = "SELECT * FROM runs WHERE id = %s"
 
 
 _SYSTEM: LiteralString = "SELECT * FROM systems WHERE id = %s"
+
+
+_SYSTEM_ARCH: LiteralString = (
+    "SELECT provisioning_profile->>'arch' AS arch FROM systems WHERE id = %s"
+)
 
 
 _JOB: LiteralString = "SELECT * FROM jobs WHERE id = %s"
@@ -182,10 +187,17 @@ async def _pages(c: HttpCaller, grants: Grants, tool: str, request: dict[str, ob
     raise AssertionError("list exceeded the bounded fixture's 100 pages")
 
 
-async def _create(inv: _Investigation, c: HttpCaller, g: Grants, system: str | None = None) -> str:
+async def _create(
+    inv: _Investigation,
+    c: HttpCaller,
+    g: Grants,
+    system: str | None = None,
+    *,
+    profile: Mapping[str, object] = _BUILD_PROFILE,
+) -> str:
     args: dict[str, object] = {
         "investigation_id": inv.id,
-        "build_profile": _BUILD_PROFILE,
+        "build_profile": profile,
         "label": "cov-run",
     }
     args |= {"system_id": system} if system else {"target_kind": "local-libvirt"}
@@ -515,6 +527,30 @@ async def _cancel_state(db: str, system: Any, run_id: str) -> dict[str, object]:
     }
 
 
+async def _built_fixture_run(db: str, system: Any, inv: _Investigation) -> str:
+    """A succeeded Run on ``system`` built from the kernel fixture for the System's arch."""
+    tree, manifest = _fixture()
+    arch = (await _row(db, _SYSTEM_ARCH, system.system_id))["arch"]
+    assert isinstance(arch, str) and arch, "the System's provisioning profile names no arch"
+    assert manifest["arch"] == arch, (
+        f"the {manifest['arch']} kernel fixture cannot boot the {arch} System"
+    )
+    # runs.complete_build validates the upload against the Run's build-profile arch (#3904).
+    run_id = await _create(
+        inv,
+        inv.caller,
+        _contributor(system.project),
+        system.system_id,
+        profile=build_profile(arch),
+    )
+    await build_and_upload_kernel(
+        system.op, run_id=run_id, arch=arch, kernel_tree=tree, with_vmlinux=True
+    )
+    assert (await _row(db, _RUN, run_id))["state"] == "succeeded"
+    inv.runs.remove(run_id)
+    return run_id
+
+
 async def _queued_install(
     c: HttpCaller,
     g: Grants,
@@ -529,11 +565,7 @@ async def _queued_install(
             Outcome.BLOCKED,
             "queued-install proof needs separate operator approval of the exclusive idle queue",
         )
-    tree, _manifest = _fixture()
-    run_id = await _create(inv, inv.caller, _contributor(system.project), system.system_id)
-    await build_and_upload_kernel(system.op, run_id=run_id, kernel_tree=tree, with_vmlinux=True)
-    assert (await _row(db, _RUN, run_id))["state"] == "succeeded"
-    inv.runs.remove(run_id)
+    run_id = await _built_fixture_run(db, system, inv)
     queue = await _rows(db, "SELECT queue_paused FROM ops_control")
     assert queue == [{"queue_paused": False}], "queue is already paused; refusing ownership"
     active = await _rows(db, "SELECT id FROM jobs WHERE state IN ('queued', 'running')")
