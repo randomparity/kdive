@@ -206,6 +206,62 @@ def test_the_gitleaks_report_withholds_the_matched_value(tmp_path: Path) -> None
     assert FAKE_HF_TOKEN not in result.stdout, "the matched value must never be printed"
 
 
+def _scope_token_id() -> str:
+    """Build a WORK:* `scope-token` id: `q`, an issue number, `-`, eight hex digits.
+
+    Whether the default generic-api-key rule fires on such an id depends on the entropy of
+    its random hex part, so real annotations failed the scan by chance. This seed yields one
+    that fires; the guard test below checks that, so the exemption test is not vacuous.
+    """
+    return "q3882-" + hashlib.sha256(b"kdive-scope-token-fixture-2").hexdigest()[:8]
+
+
+@needs_gitleaks
+def test_the_default_rules_flag_the_scope_token_fixture(tmp_path: Path) -> None:
+    """Without the checker's config, gitleaks flags the fixture id as a generic API key."""
+    assert GITLEAKS is not None
+    body = tmp_path / "body.md"
+    body.write_text(f"scope-token: {_scope_token_id()}\n")
+    result = subprocess.run(
+        [GITLEAKS, "dir", str(body), "--redact", "--no-banner", "--exit-code", "7"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 7, result.stderr
+
+
+@needs_gitleaks
+def test_a_work_annotation_scope_token_passes(tmp_path: Path) -> None:
+    """The WORK:* `scope-token:` id is a work-scope identifier, not a credential."""
+    body = tmp_path / "body.md"
+    body.write_text(
+        "\n<!-- WORK:TRAJECTORY -->\n"
+        "Exact-head checks and the captured base passed.\n"
+        f"scope-token: {_scope_token_id()}\r\n"
+        "review-comment-url: https://github.com/randomparity/kdive/pull/1#issuecomment-1\n"
+    )
+    result = _run(str(body), gitleaks=GITLEAKS)
+    assert result.returncode == 0, result.stderr
+
+
+@needs_gitleaks
+@pytest.mark.parametrize(
+    "line",
+    [
+        pytest.param(f"scope-token: {FAKE_HF_TOKEN}", id="other-value"),
+        pytest.param(f"scope-token: {_scope_token_id()} HF_TOKEN={FAKE_HF_TOKEN}", id="trailing"),
+        pytest.param(f"api_token: {_scope_token_id()}", id="other-key"),
+    ],
+)
+def test_the_scope_token_exception_stays_narrow(tmp_path: Path, line: str) -> None:
+    """Only a whole `scope-token:` line in the exact id shape is exempt."""
+    body = tmp_path / "body.md"
+    body.write_text(f"{line}\n")
+    result = _run(str(body), gitleaks=GITLEAKS)
+    assert result.returncode == 1, result.stderr
+
+
 def test_the_failure_message_names_the_body_file_rule(tmp_path: Path) -> None:
     """A failure must point at the prevention, not only at the detection."""
     body = tmp_path / "body.md"

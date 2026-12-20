@@ -34,6 +34,12 @@ set -euo pipefail
 
 readonly GITLEAKS="${KDIVE_GITLEAKS:-gitleaks}"
 
+# The default gitleaks rules plus one narrow exception for the WORK:* `scope-token:` id; the
+# file explains why. It is passed by path because gitleaks looks for a config only beside the
+# scanned source, and the body file sits in a temporary directory.
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+readonly GITLEAKS_CONFIG="${script_dir}/pr-body-gitleaks.toml"
+
 # Measured over 60 consecutive real pull-request bodies from this repository: every one of them
 # had zero bare KEY=VALUE lines, while the leaked body had 80. Ten keeps a wide margin on both
 # sides. Prose that cites a variable (KDIVE_LOCAL_ROLE_BOOTSTRAP=1) sits mid-sentence, so the
@@ -79,8 +85,8 @@ for file in "$@"; do
 
   # Report gitleaks output only on a hit, so a clean body produces no output at all.
   gitleaks_status=0
-  gitleaks_report=$("${GITLEAKS}" dir "${file}" --redact --no-banner --no-color --verbose \
-    --exit-code "${GITLEAKS_LEAK_EXIT}" 2>&1) || gitleaks_status=$?
+  gitleaks_report=$("${GITLEAKS}" dir "${file}" --config "${GITLEAKS_CONFIG}" --redact \
+    --no-banner --no-color --verbose --exit-code "${GITLEAKS_LEAK_EXIT}" 2>&1) || gitleaks_status=$?
   case "${gitleaks_status}" in
   0) ;;
   "${GITLEAKS_LEAK_EXIT}")
