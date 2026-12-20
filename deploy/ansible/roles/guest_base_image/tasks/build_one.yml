@@ -7,6 +7,8 @@
   ansible.builtin.set_fact:
     guest_base_image_packages: >-
       {{ (image.packages | default(kdive_image_defaults.packages))
+         + (kdive_image_defaults.pseries_hotplug_packages
+            if ansible_architecture == 'ppc64le' else [])
          + (['kernel-debuginfo']
             if (image.include_kernel_debuginfo
                 | default(kdive_image_defaults.include_kernel_debuginfo)) | bool
@@ -280,6 +282,25 @@
         's/--allow-rpcs=/--allow-rpcs=guest-exec,guest-exec-status,/'
         /etc/sysconfig/qemu-ga; fi
   when: (not guest_base_image_staged.stat.exists) or guest_base_image_force | bool
+  changed_when: true
+
+# --- Enable the pseries PCI hot-plug event service on a ppc64le build host. ---
+# A pseries guest receives PCI hot-plug as an RTAS event. rtas_errd (ppc64-diag) handles the
+# event and runs drmgr (powerpc-utils); without the running service the guest never shows a
+# device that libvirt attached (#3888). The packages come from the install step above
+# (pseries_hotplug_packages); this step enables the unit for every build path, once.
+- name: Enable the pseries PCI hot-plug event service for {{ image.name }}
+  ansible.builtin.command:  # noqa: command-instead-of-module
+    # No Ansible module wraps virt-customize; the command module is the only option.
+    argv:
+      - virt-customize
+      - -a
+      - "{{ guest_base_image_qcow2 }}"
+      - --run-command
+      - systemctl enable {{ kdive_image_defaults.pseries_hotplug_service }}
+  when:
+    - ansible_architecture == 'ppc64le'
+    - (not guest_base_image_staged.stat.exists) or guest_base_image_force | bool
   changed_when: true
 
 # --- Install the fadump capture service when the image is fadump-capable. ---

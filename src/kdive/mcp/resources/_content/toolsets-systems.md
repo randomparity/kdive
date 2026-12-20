@@ -76,6 +76,13 @@ live-only: a power OFF or cycle and a snapshot restore turn `attached` rows into
 provider that cannot hot-plug the kind is refused `capability_unsupported`. Plug and un-plug
 require contributor, a forced un-plug requires admin; listing requires viewer.
 
+On a ppc64le System, an `attached` row does not prove that the guest shows the device. The
+guest configures a hot-plugged device only when its image runs `rtas_errd.service` (package
+`ppc64-diag`) with `drmgr` (package `powerpc-utils`), and the kernel under test has the `rpaphp`
+PCI hot-plug driver. A current build of a bundled ppc64le image carries both packages with the
+service enabled; an earlier build and a project-private ppc64le image do not unless their
+builder added them.
+
 ## Reach and customize the guest
 
 1. `systems.ssh_info` returns coordinates for a READY System with a provider SSH forward.

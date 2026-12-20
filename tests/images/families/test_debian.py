@@ -47,6 +47,7 @@ def _ctx(
         distro=distro,
         version=version,
         fadump_capture=False,
+        rtas_hotplug=False,
     )
 
 

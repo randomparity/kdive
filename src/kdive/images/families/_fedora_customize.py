@@ -47,6 +47,14 @@ DEFAULT_BUILD_FS_PACKAGES = (
     "git",
 )
 
+# A pseries guest receives PCI hot-plug as an RTAS event. ``rtas_errd`` (``ppc64-diag``) handles
+# the event and runs ``drmgr`` (``powerpc-utils``) to configure the slot; without both the guest
+# never shows a device that libvirt attached (#3888). Installed only where the arch's
+# ``rtas_hotplug`` trait is set. The Ansible guest_base_image role carries the same names as
+# ``pseries_hotplug_packages`` / ``pseries_hotplug_service`` (AGENTS.md provisioning parity).
+RTAS_HOTPLUG_PACKAGES = ("powerpc-utils", "ppc64-diag")
+RTAS_HOTPLUG_SERVICE = "rtas_errd.service"
+
 READINESS_MARKER = "kdive-ready"
 
 # A valid 32-hex machine-id seeded into cloud-image bases so the first boot does not run

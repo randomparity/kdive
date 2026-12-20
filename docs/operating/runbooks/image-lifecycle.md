@@ -297,6 +297,15 @@ contract and registers it project-private with a required `expires_at` (clamped 
   enforced fail-closed under the project lock; an over-cap upload is **denied and audited**.
 - A registered private image resolves **only within its owning project** and shadows a same-name
   public image there; another project resolves only the public one.
+- A ppc64le image must also install `powerpc-utils` and `ppc64-diag` and enable
+  `rtas_errd.service`. A pseries guest receives PCI hot-plug as an RTAS event; `rtas_errd`
+  handles the event and runs `drmgr` to configure the slot. Upload validation does **not** check
+  this: without the service `systems.plug_device` still succeeds, and the guest never shows the
+  device. The kernel under test also needs the `rpaphp` driver. The catalog builds
+  (`images publish`, `build-fs`) add the packages and the service for each ppc64le row. A
+  ppc64le catalog image that was built before this requirement does not have the service:
+  build and publish it again. Image provenance does not record the two packages; to check an
+  image, run `systemctl is-enabled rtas_errd.service` in a guest that booted it.
 
 ## Reconciliation (automatic)
 
