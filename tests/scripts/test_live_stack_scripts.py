@@ -3333,7 +3333,7 @@ def _ensure_session_libvirtd(
         check=False,
         env=_libvirt_env(
             LIBVIRT_ENV=str(tmp_path / "no-contract.env"),
-            XDG_CONFIG_HOME="/tmp/kdive-inherited-xdg-config",
+            XDG_CONFIG_HOME=str(tmp_path / "config"),
             KDIVE_LIBVIRT_URI=(
                 f"qemu+unix:///session?socket=/run/kdive/live-libvirt/libvirt/{socket_name}"
             ),
@@ -3382,16 +3382,19 @@ def test_ensure_session_libvirtd_follows_the_published_daemon_family(
     # The pid file is never a positional override, so the success path is the only place its
     # derived name is observable.
     with _session_daemon_stage(tmp_path, daemon) as calls:
-        result = _ensure_session_libvirtd(tmp_path, daemon)
+        result = _ensure_session_libvirtd(tmp_path, daemon, confine=tmp_path / "missing")
         assert result.returncode == 0, result.stderr
+        assert f"XDG_CONFIG_HOME={tmp_path / 'config'}" in calls.read_text().splitlines()
         expected_pid = tmp_path / f"run/kdive/live-libvirt/libvirt/{daemon}.pid"
         assert f"--pid-file {expected_pid}" in calls.read_text(encoding="utf-8")
 
 
 def test_ensure_session_libvirtd_starts_the_operator_owned_daemon(tmp_path: Path) -> None:
     """No pid: start exactly what provisioning starts, as the invoking user (#2032)."""
+    confine = tmp_path / "qemu-confine"
+    confine.mkdir()
     with _session_daemon_stage(tmp_path) as calls:
-        result = _ensure_session_libvirtd(tmp_path)
+        result = _ensure_session_libvirtd(tmp_path, confine=confine)
         assert result.returncode == 0, result.stderr
         lines = calls.read_text(encoding="utf-8").splitlines()
         assert not any(line.startswith("XDG_CONFIG_HOME=") for line in lines), (
@@ -3462,7 +3465,7 @@ def test_ensure_session_libvirtd_refuses_a_live_daemon_without_the_shim_path(
         assert not calls.exists(), "a live daemon must not be started a second time"
         if not adopted:
             assert f"session libvirtd {pid} does not have {confine} first" in result.stderr
-            assert "run demo-up.sh again" in result.stderr
+            assert "just prepare-local-libvirt-host" in result.stderr
 
 
 def test_ensure_session_libvirtd_recovers_from_a_stale_pid_file(tmp_path: Path) -> None:
@@ -3487,6 +3490,48 @@ def test_ensure_session_libvirtd_fails_loud_naming_the_exact_paths(tmp_path: Pat
     ):
         assert str(path) in result.stderr
     assert "sudo" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "installed", "check"),
+    [
+        ("libvirt-sock", True, True),
+        ("libvirt-sock", False, False),
+        ("virtqemud-sock", True, False),
+        ("system", True, False),
+    ],
+)
+def test_up_checks_a_reachable_dedicated_libvirtd(
+    tmp_path: Path, endpoint: str, installed: bool, check: bool
+) -> None:
+    """A working socket alone cannot establish that the daemon knows about the hook."""
+    uri = (
+        "qemu:///system"
+        if endpoint == "system"
+        else f"qemu+unix:///session?socket=/run/kdive/live-libvirt/libvirt/{endpoint}"
+    )
+    text = (ROOT / "scripts/live-stack/stack-services.sh").read_text()
+    start = text.index("if ! libvirt_ok")
+    gate = text[start : text.index("# Create the provision dirs", start)]
+    gate = gate.replace("/usr/lib/kdive/qemu-confine", '"$2"')
+    script = """
+set -eu
+KDIVE_LIBVIRT_URI=$1
+libvirt_ok() { return 0; }
+nodedev_ok() { return 0; }
+ensure_session_libvirtd() { echo "refuse old daemon" >&2; return 1; }
+"""
+    shim = tmp_path / "shim"
+    if installed:
+        shim.mkdir()
+    result = subprocess.run(
+        ["bash", "-c", script + gate, "bash", uri, str(shim)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ("refuse old daemon" in result.stderr) is check, result.stderr
+    assert result.returncode == (1 if check else 0), result.stderr
 
 
 def test_up_session_recovery_path_starts_the_daemon_without_sudo() -> None:

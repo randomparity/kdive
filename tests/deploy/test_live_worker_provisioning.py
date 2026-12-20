@@ -4476,9 +4476,40 @@ def test_installer_checks_the_path_of_every_adopted_daemon() -> None:
     assert "/usr/lib/kdive/qemu-confine" in adopt
 
 
-def test_installer_starts_debian_libvirtd_with_the_confinement_path() -> None:
-    text = _text(INSTALLER)
-    start = text[text.index("_start_libvirt_daemon() {") :]
-    start = start[: start.index("\n}\n")]
-    assert 'env -u XDG_CONFIG_HOME PATH="$daemon_path" XDG_RUNTIME_DIR="$runtime_root"' in start
-    assert "$_libvirt_daemon == libvirtd && -d /usr/lib/kdive/qemu-confine" in start
+@pytest.mark.parametrize(
+    ("daemon", "installed", "confined"),
+    [("libvirtd", True, True), ("libvirtd", False, False), ("virtqemud", True, False)],
+)
+def test_installer_scopes_the_confinement_environment(
+    tmp_path: Path, daemon: str, installed: bool, confined: bool
+) -> None:
+    confine = tmp_path / "shim"
+    if installed:
+        confine.mkdir()
+    script = _text(INSTALLER).replace("/usr/lib/kdive/qemu-confine", str(confine))
+    installer = tmp_path / "installer"
+    installer.write_text(script)
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            """
+source "$1"
+virsh() { return 0; }
+prlimit() { printf '%s\\n' "$@"; exit 0; }
+_libvirt_daemon=$2 _libvirt_pid=pid _libvirt_socket=sock
+_libvirt_executable=daemon _libvirt_config=config
+_start_libvirt_daemon /run /run/kdive op 1 2 3
+""",
+            "bash",
+            str(installer),
+            daemon,
+        ],
+        check=True,
+        text=True,
+        capture_output=True,
+    )
+    argv = result.stdout.splitlines()
+    assert ("XDG_CONFIG_HOME" in argv) is confined
+    assert any(arg.startswith(f"PATH={confine}:") for arg in argv) is confined
+    assert "XDG_RUNTIME_DIR=/run/kdive" in argv

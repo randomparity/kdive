@@ -159,7 +159,7 @@ def _require_prepare_inputs(domain: Domain) -> tuple[str, str]:
             f"domain {domain.name} uses emulator {domain.emulator!r}, not one in {SHIM_DIR}; "
             "drain Systems, restart the session daemon so its PATH starts with that directory "
             "(systemctl restart kdive-libvirtd-live.service on a runner; on a local host, stop "
-            "it and run examples/local-libvirt/demo-up.sh), and define the domain again"
+            "it and run just prepare-local-libvirt-host), and define the domain again"
         )
     return domain.domain_id, domain.name
 
@@ -180,7 +180,10 @@ def prepare(paths: Paths, domain: Domain, home: str, run: Runner) -> None:
     marker = paths.marker_dir / domain.uuid
     profile_file = paths.profile_dir / domain.profile
     if profile_file.exists() and not marker.exists():
-        raise Refused(f"{domain.profile} exists and KDIVE did not create it")
+        raise Refused(
+            f"{domain.profile} exists without a KDIVE marker. Before reuse, verify ownership "
+            "and follow the AppArmor reinstallation instructions in docs/operating/install.md"
+        )
     mode = "-r" if profile_file.exists() else "-c"
     marker.touch(mode=0o600)
     try:

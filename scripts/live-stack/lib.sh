@@ -450,7 +450,8 @@ ensure_session_libvirtd() {
         environ="$({ tr '\0' '\n' <"$proc/$pid/environ"; } 2>/dev/null || true)"
         if [[ $'\n'$environ != *$'\n'"PATH=$confine:"* ]]; then
           echo "session libvirtd $pid does not have $confine first on its PATH, so its guests" \
-            "would run unconfined; drain Systems, stop it (kill $pid), and run demo-up.sh again" >&2
+            "would run unconfined. Drain Systems. On a local host, stop it (kill $pid) and run" \
+            "just prepare-local-libvirt-host. On a runner, restart kdive-libvirtd-live.service." >&2
           return 1
         fi
       fi
@@ -466,13 +467,12 @@ ensure_session_libvirtd() {
   fi
   # ADR-0879: on an AppArmor host the shim directory exists and must precede the real QEMU, or
   # the profile helper refuses this daemon's guests.
-  local daemon_path="$PATH"
+  local -a daemon_env=()
   if [[ $daemon == libvirtd && -d $confine ]]; then
-    daemon_path="$confine:$PATH"
+    # The helper allows the per-domain directory only under the operator's ~/.config.
+    daemon_env=(-u XDG_CONFIG_HOME "PATH=$confine:$PATH")
   fi
-  # The AppArmor helper allows the per-domain directory under the operator's ~/.config, so an
-  # inherited XDG_CONFIG_HOME would move it outside every guest's profile (ADR-0879).
-  env -u XDG_CONFIG_HOME PATH="$daemon_path" XDG_RUNTIME_DIR="$runtime" \
+  env "${daemon_env[@]}" XDG_RUNTIME_DIR="$runtime" \
     "$bin" --daemon --config "$conf" --pid-file "$pidfile"
 }
 

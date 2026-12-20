@@ -593,12 +593,13 @@ _start_libvirt_daemon() {
   # The session daemon starts QEMU workloads and needs to pass both limits through. We are root
   # here, so raising their hard limits is permitted before runuser drops privileges.
   # ADR-0879: the shim directory must precede the real QEMU on an AppArmor host.
-  local daemon_path=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+  local -a daemon_env=()
   if [[ $_libvirt_daemon == libvirtd && -d /usr/lib/kdive/qemu-confine ]]; then
-    daemon_path="/usr/lib/kdive/qemu-confine:$daemon_path"
+    local daemon_path=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    daemon_env=(-u XDG_CONFIG_HOME "PATH=/usr/lib/kdive/qemu-confine:$daemon_path")
   fi
   if ! prlimit --memlock=unlimited --core=unlimited -- runuser -u "$operator" -- \
-    env -u XDG_CONFIG_HOME PATH="$daemon_path" XDG_RUNTIME_DIR="$runtime_root" \
+    env "${daemon_env[@]}" XDG_RUNTIME_DIR="$runtime_root" \
     "$_libvirt_executable" --daemon --config "/etc/kdive/$_libvirt_config" \
     --pid-file "$libvirt_pid_path"; then
     echo "selected $_libvirt_family $_libvirt_daemon failed to start" >&2

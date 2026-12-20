@@ -209,6 +209,10 @@ if [[ "$skip_libvirt" != "1" ]]; then
       echo "libvirt or virtnodedevd unreachable; enabling virtqemud.socket + virtnodedevd.socket (sudo) ..."
       sudo systemctl enable --now virtqemud.socket virtnodedevd.socket || true
     fi
+  elif [[ $KDIVE_LIBVIRT_URI == *live-libvirt/libvirt/libvirt-sock &&
+    -d /usr/lib/kdive/qemu-confine ]]; then
+    # The existing daemon can answer both probes even if it predates the hook (ADR-0879).
+    ensure_session_libvirtd || exit 1
   fi
   libvirt_ok || {
     echo "libvirt daemon not reachable at ${KDIVE_LIBVIRT_URI}" >&2

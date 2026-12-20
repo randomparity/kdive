@@ -134,6 +134,23 @@ def test_a_second_start_after_release_reloads_the_kept_profile(tmp_path: Path) -
     assert (tmp_path / "markers" / UUID).exists()
 
 
+def test_reenable_after_removal_requires_retiring_the_old_profile(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    paths = _paths(tmp_path)
+    run = FakeHelper(tmp_path / "profiles")
+    assert _main("prepare", _xml(), paths, run) == 0
+    assert _main("release", _xml(), paths, run) == 0
+    (tmp_path / "markers" / UUID).unlink()
+    calls = len(run.calls)
+    assert _main("prepare", _xml(), paths, run) == 1
+    assert "verify ownership" in capsys.readouterr().err
+    assert len(run.calls) == calls
+    (tmp_path / "profiles" / PROFILE).rename(tmp_path / "archived")
+    assert _main("prepare", _xml(), paths, run) == 0
+    assert run.modes()[calls] == "-c"
+
+
 def test_system_id_paths_are_skipped_for_other_domain_names(tmp_path: Path) -> None:
     run = FakeHelper(tmp_path / "profiles")
     assert _main("prepare", _xml(name="kdive-rootfs-build"), _paths(tmp_path), run) == 0
@@ -161,7 +178,7 @@ def test_system_id_paths_are_skipped_for_other_domain_names(tmp_path: Path) -> N
         (_xml(uuid="0B6C1D2E-3F40-4A5B-8C6D-7E8F9A0B1C2D"), "canonical"),
         (_xml(domain_id="-1"), "not decimal"),
         (_xml(name="a b"), "domain name"),
-        (_xml(emulator="/usr/bin/qemu-system-x86_64"), "not one in"),
+        (_xml(emulator="/usr/bin/qemu-system-x86_64"), "just prepare-local-libvirt-host"),
         (_xml(emulator=f"{SHIM}/../../../bin/qemu-system-x86_64"), "not one in"),
         (_xml(emulator=f"{SHIM}/sh"), "not one in"),
     ],
