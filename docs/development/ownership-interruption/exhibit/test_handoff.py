@@ -80,11 +80,37 @@ class RenewalLoss:
     def __init__(self, patch: pytest.MonkeyPatch, trace: Trace) -> None:
         self.interrupt = asyncio.Event()
         self.stopped = asyncio.Event()
+        self.live_window = False
+        self.holder: str | None = None
         original = queue.heartbeat
 
         async def heartbeat(conn: Any, job_id: UUID, **kwargs: Any) -> bool:
             if kwargs["incarnation_credential"] == self.credential and self.interrupt.is_set():
-                trace.add("A renewal interrupted")
+                snapshot = await (
+                    await conn.execute(
+                        "SELECT state,attempt,worker_id,lease_expires_at,clock_timestamp() "
+                        "FROM jobs WHERE id=%s",
+                        (job_id,),
+                    )
+                ).fetchone()
+                assert snapshot is not None
+                state, attempt, holder, deadline, server_time = snapshot
+                self.live_window = (
+                    state == "running"
+                    and attempt == kwargs["attempt"]
+                    and holder == self.holder
+                    and deadline > server_time
+                )
+                trace.add(
+                    "A renewal interrupted",
+                    state=state,
+                    attempt=attempt,
+                    holder=holder,
+                    lease_deadline=deadline,
+                    server_time=server_time,
+                    remaining_seconds=(deadline - server_time).total_seconds(),
+                    live_window=self.live_window,
+                )
                 self.stopped.set()
                 return False
             return await original(conn, job_id, **kwargs)
@@ -95,6 +121,7 @@ class RenewalLoss:
     async def expire(self, pool: AsyncConnectionPool, job: UUID) -> None:
         self.interrupt.set()
         await asyncio.wait_for(self.stopped.wait(), 10)
+        assert self.live_window, "missed live renewal window; no interruption proof"
         async with pool.connection() as conn:
             await conn.execute(
                 "SELECT pg_sleep(GREATEST(0, EXTRACT(EPOCH FROM "
@@ -111,7 +138,7 @@ class RenewalLoss:
 
 async def workers(
     pool: AsyncConnectionPool, registry: HandlerRegistry
-) -> tuple[Worker, Worker, Any]:
+) -> tuple[Worker, Worker, Any, str]:
     identities = [f"exhibit-{uuid4()}" for _ in range(2)]
     async with pool.connection() as conn:
         credentials = [await register_worker(conn, identity) for identity in identities]
@@ -126,7 +153,7 @@ async def workers(
         )
         for name, credential in zip(identities, credentials, strict=True)
     ]
-    return pair[0], pair[1], credentials[0]
+    return pair[0], pair[1], credentials[0], identities[0]
 
 
 async def rows(pool: AsyncConnectionPool, system: str, job: UUID, trace: Trace) -> None:
@@ -237,7 +264,7 @@ def test_provision(migrated_url: str, monkeypatch: pytest.MonkeyPatch, interrupt
                     f"{system}:provision",
                 )
             loss = RenewalLoss(monkeypatch, trace)
-            a, b, loss.credential = await workers(pool, registry)
+            a, b, loss.credential, loss.holder = await workers(pool, registry)
             task = asyncio.create_task(a.run_once(job.dispatch_lane))
             try:
                 await provider.barrier.wait()
@@ -414,7 +441,7 @@ def test_capture(
                     f"{run_id}:capture",
                 )
             loss = RenewalLoss(monkeypatch, trace)
-            a, b, loss.credential = await workers(pool, registry)
+            a, b, loss.credential, loss.holder = await workers(pool, registry)
             first = asyncio.create_task(a.run_once(job.dispatch_lane))
             second = None
             try:
@@ -554,7 +581,7 @@ def test_teardown(
 
             await _register(pool, cap=1)
             loss = RenewalLoss(monkeypatch, trace)
-            a, b, loss.credential = await workers(pool, registry)
+            a, b, loss.credential, loss.holder = await workers(pool, registry)
             first = asyncio.create_task(a.run_once(job.dispatch_lane))
             try:
                 await provider.barrier.wait()

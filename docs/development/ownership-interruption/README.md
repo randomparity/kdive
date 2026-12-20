@@ -59,7 +59,9 @@ after joining A, because a stale worker can swallow a provider exception. An int
 expired barrier is rejected by both the provider and the independent driver.
 The queue lease is one second from Postgres's claim/heartbeat clock, renewed every 50 ms until
 the explicit injection. This is per attempt, not a job runtime cap. The driver stops A's next
-renewal only after observing its effect, waits on the actual database deadline and verifies
+renewal only after observing its effect. At that interception it records A's exact running
+attempt, holder, absolute lease deadline, database reference clock and positive remaining seconds;
+a missed live window fails independently. It waits on the actual database deadline and verifies
 expiry before B starts. It never seeds an expired job or guesses how long a provider took.
 
 Retention is enabled with 30 days in the disposable capture case, a fresh baseline and an open
@@ -67,6 +69,11 @@ Investigation. Worker and reconciler calls share that configuration. These obser
 abandoned attempt retirement, not age-based retirement of a published open Investigation.
 
 ## Observed outcomes and owners
+
+The ordinary teardown fixture starts with a directly seeded **granted, unbilled Allocation**;
+the authority control uses application admission and an **active Allocation**. The measured
+ordinary capacity-release result is bounded to that seeded state. Both states use the same
+release branch, but a complete active, billed application lifecycle remains #3922's proof.
 
 | Case | Ordered handoff and independent evidence | Result and next action |
 |---|---|---|
