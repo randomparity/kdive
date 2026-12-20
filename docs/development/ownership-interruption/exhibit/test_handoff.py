@@ -182,8 +182,9 @@ def test_duplicate_counter_bites() -> None:
     trace = Trace()
     provider = Provisioner(trace)
     provider.barrier.release.set()
-    provider.provision(uuid4(), None)
-    provider.provision(uuid4(), None)
+    system = uuid4()
+    provider.provision(system, None)
+    provider.provision(system, None)
     with pytest.raises(AssertionError, match="duplicate creation"):
         assert len(provider.creates) == 1, "duplicate creation"
     trace.add("known duplicate rejected", creates=len(provider.creates))
@@ -427,6 +428,10 @@ def test_capture(
                             assert len(minio_store.capture_exact_versions(key, 20).targets) == 1
                         else:
                             assert head.size_bytes > 0
+                            fetched = minio_store.get_artifact(
+                                key, head.etag, version_id=head.version_id
+                            )
+                            assert fetched.data == b"disposable-modeled-vmcore"
                 await rows(pool, system, job.id, trace)
             finally:
                 retriever.barrier.release.set()
@@ -434,6 +439,41 @@ def test_capture(
         trace.show(f"capture-pause={pause}-prepaused={prepaused}")
 
     asyncio.run(run())
+
+
+async def observe_protected(
+    pool: AsyncConnectionPool,
+    obligation: Any,
+    stored: StoredArtifact,
+    store: Any,
+    trace: Trace,
+    *,
+    expected_open: bool,
+) -> None:
+    async with pool.connection() as conn:
+        protected = await (
+            await conn.execute(
+                "SELECT mutation_discharged_at IS NULL "
+                "FROM remote_module_attempt_obligations "
+                "WHERE system_id=%s AND run_id=%s AND operation_nonce=%s",
+                (obligation.system_id, obligation.run_id, obligation.operation_nonce),
+            )
+        ).fetchone()
+        assert protected == (expected_open,)
+        protected_artifact = await (
+            await conn.execute(
+                "SELECT count(*) FROM artifacts WHERE owner_id=%s", (obligation.run_id,)
+            )
+        ).fetchone()
+        assert protected_artifact == (1,)
+        head = store.head(stored.key)
+        assert head is not None and head.version_id == stored.version_id
+        trace.add(
+            "independent protected evidence",
+            protected=protected,
+            artifacts=protected_artifact,
+            version=head.version_id,
+        )
 
 
 @pytest.mark.parametrize("boundary", ["before-destroy", "after-destroy"])
@@ -497,30 +537,9 @@ def test_teardown(
             try:
                 await provider.barrier.wait()
                 await rows(pool, system, job.id, trace)
-                async with pool.connection() as conn:
-                    protected = await (
-                        await conn.execute(
-                            "SELECT mutation_discharged_at IS NULL "
-                            "FROM remote_module_attempt_obligations "
-                            "WHERE system_id=%s AND run_id=%s AND operation_nonce=%s",
-                            (obligation.system_id, obligation.run_id, obligation.operation_nonce),
-                        )
-                    ).fetchone()
-                    assert protected == (True,)
-                    protected_artifact = await (
-                        await conn.execute(
-                            "SELECT count(*) FROM artifacts WHERE owner_id=%s", (obligation.run_id,)
-                        )
-                    ).fetchone()
-                    assert protected_artifact == (1,)
-                    head = minio_store.head(key)
-                    assert head is not None and head.version_id == stored.version_id
-                    trace.add(
-                        "open obligation before cleanup",
-                        protected=protected,
-                        artifacts=protected_artifact,
-                        version=head.version_id,
-                    )
+                await observe_protected(
+                    pool, obligation, stored, minio_store, trace, expected_open=True
+                )
                 released = await release_allocation(pool, ctx(), str(allocation[0]))
                 competing = await _request(pool, ctx())
                 trace.add(
@@ -532,8 +551,14 @@ def test_teardown(
                 await loss.expire(pool, job.id)
                 replacement = await b.run_once(job.dispatch_lane)
                 trace.add("B returned", attempt=replacement.attempt if replacement else None)
+                await observe_protected(
+                    pool, obligation, stored, minio_store, trace, expected_open=False
+                )
                 provider.barrier.release.set()
                 await asyncio.wait_for(first, 15)
+                await observe_protected(
+                    pool, obligation, stored, minio_store, trace, expected_open=False
+                )
                 async with pool.connection() as conn:
                     repaired = await repair_orphaned_systems(conn)
                 trace.add("reconciler orphan repair", count=repaired)
