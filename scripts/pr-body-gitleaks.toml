@@ -1,0 +1,23 @@
+# gitleaks configuration for scripts/check-pr-body.sh.
+#
+# The default rule set stays in force. The one exception is the `scope-token:` line that the
+# WORK:* review and trajectory annotations carry. Its value is a work-scope id — `q`, the issue
+# number, a hyphen and eight hex digits (`q3882-f4e62d19`) — not a credential. The
+# generic-api-key rule reads `token: <value>` as a key/value secret and fires whenever the
+# random hex part pushes the value over its entropy floor, so the same annotation shape passed
+# or failed by chance. Each failure turned the pr-body-scan check red on the default branch,
+# because an issue_comment run reports against it.
+#
+# The exception is narrow on purpose. It applies only to generic-api-key, only to a whole line
+# that holds nothing but that field in exactly that shape (an optional trailing CR covers CRLF
+# bodies). Any other value on a `scope-token:` line, or anything after the id on the same line,
+# is still scanned by every rule.
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "WORK:* annotation scope-token ids are work-scope identifiers, not credentials"
+targetRules = ["generic-api-key"]
+regexTarget = "line"
+regexes = ['''(?m)^scope-token: q[0-9]+-[0-9a-f]{8}\r?$''']
