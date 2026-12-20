@@ -1292,7 +1292,11 @@ def test_snapshot_reads_the_lane_connect(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(debug_cells, "named_jobs", jobs)
     connect = object()
     state = asyncio.run(snapshot_of("db", _TARGET, cast(Connect, connect))())
-    expected = {"project": {"p": ["cov-t"]}, "jobs": ["sys-1", "run-1"], "domain_defined": False}
+    expected = {
+        "project": {"p": ["cov-t"]},
+        "jobs": ["cov-t", "sys-1", "run-1"],
+        "domain_defined": False,
+    }
     assert state == expected
     assert seen == [("sys-1", connect)]
 

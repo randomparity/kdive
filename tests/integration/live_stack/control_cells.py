@@ -482,7 +482,7 @@ def target_state(db_url: str, target: CaptureTarget, connect: Connect) -> Snapsh
     async def state() -> dict[str, object]:
         return {
             "project": await project_state(db_url, target.project),
-            "jobs": await named_jobs(db_url, target.system_id, target.run_id),
+            "jobs": await named_jobs(db_url, target.project, target.system_id, target.run_id),
             "domain_defined": await asyncio.to_thread(domain_defined, target.system_id, connect),
         }
 

@@ -59,6 +59,7 @@ from tests.integration.live_stack.tool_cells import (
     boundary_of,
     caller_for,
     http_caller,
+    is_lane_rotation,
     one,
     prove_functional,
     prove_rejection,
@@ -782,7 +783,7 @@ async def _denied(
     boundary, tool = boundary_of(run.cell), run.cell.operation
     rejection = _rejection(tool, boundary, project)
     snapshot = partial(_live_state, db, project)
-    protected = partial(_protected, db, project)
+    protected = partial(_protected, db, project, system.system_id if system else None)
     if boundary in {"authentication", "validation"}:
         await prove_rejection(run, c, boundary, rejection, protected)
         return
@@ -1069,14 +1070,15 @@ async def _reconcile_uploads(db: str, inv: _Investigation) -> None:
         )
 
 
-async def _protected(db: str, project: str) -> dict[str, object]:
+async def _protected(db: str, project: str, system_id: str | None) -> dict[str, object]:
+    jobs = await _rows(
+        db, "SELECT * FROM jobs WHERE authorizing->>'project' = %s ORDER BY id", (project,)
+    )
     return {
         "project": await _live_state(db, project),
         "objects": await _protected_objects(db, project),
         "runs": await _rows(db, "SELECT * FROM runs WHERE project = %s ORDER BY id", (project,)),
-        "jobs": await _rows(
-            db, "SELECT * FROM jobs WHERE authorizing->>'project' = %s ORDER BY id", (project,)
-        ),
+        "jobs": [job for job in jobs if not is_lane_rotation(job, project, system_id)],
         "steps": await _rows(
             db,
             "SELECT s.* FROM run_steps s JOIN runs r ON r.id = s.run_id WHERE "
