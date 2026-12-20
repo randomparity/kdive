@@ -554,8 +554,15 @@ def test_authority_held_comparison(migrated_url: str) -> None:
     async def run() -> None:
         trace = Trace()
         async with AsyncConnectionPool(migrated_url, min_size=2, max_size=12) as pool:
-            system = await _provision_preactivation_system(pool)
+            job_id = await _provision_preactivation_system(pool)
             async with pool.connection() as conn:
+                payload = await (
+                    await conn.execute(
+                        "SELECT payload->>'system_id' FROM jobs WHERE id=%s", (job_id,)
+                    )
+                ).fetchone()
+                assert payload is not None and payload[0] is not None
+                system = payload[0]
                 target = await (
                     await conn.execute(
                         "SELECT s.allocation_id,a.resource_id FROM systems s "
