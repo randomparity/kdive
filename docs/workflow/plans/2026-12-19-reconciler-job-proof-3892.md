@@ -4,7 +4,10 @@ Keep rejection and list assertions reliable during reconciliation. Share the ori
 predicate across snapshot producers and functional pagination. Keep durable selection
 independent of the HTTP client.
 
-Expected implementation size: 165–245 changed lines (M) — two producers, paging and tests
+Expected implementation size: 260–310 changed lines (M) — two producers, paging and tests
+
+The initial estimate omitted part of the caller migration and the separate durable
+read tests for missing and changed jobs. The scope and risk assessment are unchanged.
 
 ## Global Constraints
 
@@ -20,6 +23,8 @@ for the named-job digest. Pass the project from all named-job callers including
 
 ## 1. Rejection snapshots
 
+### Verification (focused-test)
+
 - Add deterministic before/after tests for both producers. Insert a matching rotation,
   advance it from queued to succeeded and separately insert, update or remove a caller
   job. Vary principal, session, project and System, including no System or an extra run_id.
@@ -32,6 +37,8 @@ for the named-job digest. Pass the project from all named-job callers including
   inspect the diff and commit the rejection fix.
 
 ## 2. Functional pagination
+
+### Verification (focused-test)
 
 - In `test_run_system_job_cells.py` simulate additional returned and unseen rotations,
   unrelated or unverified rows, missed filters, duplicates, omissions and inversions.
