@@ -325,6 +325,49 @@ async def _run_body(
         return {"owned": [inv.id, *ids], "relationships": True, "tool": tool}
 
 
+async def _listed_jobs(db: str, project: str) -> list[dict[str, Any]]:
+    return await _rows(
+        db,
+        "SELECT j.*, r.investigation_id AS inv FROM jobs j LEFT JOIN runs r "
+        "ON r.id::text = j.payload->>'run_id' WHERE j.authorizing->>'project' "
+        "= %s ORDER BY j.created_at DESC, j.id DESC",
+        (project,),
+    )
+
+
+async def _job_pages(
+    c: HttpCaller,
+    g: Grants,
+    request: Mapping[str, object],
+    *,
+    db: str,
+    system_id: str,
+    before: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    actual = await _pages(c, g, "jobs.list", dict(request))
+    # The closing read also fixes the required rows for the next filter. A new rotation
+    # can appear before page one or land behind a cursor we have already passed.
+    project = g.projects[0]
+    after = await _listed_jobs(db, project)
+    required = {row["id"]: row for row in before}
+    expected = []
+    for row in after:
+        original = required.pop(row["id"], None)
+        if original is None:
+            assert is_lane_rotation(row, project, system_id), "unexpected job during pagination"
+            if str(row["id"]) not in actual:
+                continue
+        else:
+            assert original == row or (
+                is_lane_rotation(original, project, system_id)
+                and is_lane_rotation(row, project, system_id)
+            ), "protected job changed during pagination"
+        expected.append(original or row)
+    assert not required, "job disappeared during pagination"
+    _assert_page(actual, _selected("jobs.list", expected, request))
+    return after
+
+
 async def _list_body(
     c: HttpCaller, g: Grants, *, tool: str, db: str, system: Any
 ) -> dict[str, object]:
@@ -388,13 +431,7 @@ async def _list_body(
             await _queued_install(
                 c, _contributor(project), db, system, inv, cancel_caller=inv.caller
             )
-            rows = await _rows(
-                db,
-                "SELECT j.*, r.investigation_id AS inv FROM jobs j LEFT JOIN runs r "
-                "ON r.id::text = j.payload->>'run_id' WHERE j.authorizing->>'project' "
-                "= %s ORDER BY j.created_at DESC, j.id DESC",
-                (project,),
-            )
+            rows = await _listed_jobs(db, project)
             assert len(rows) >= 2 and any(r["kind"] == "install" for r in rows)
             filters = (
                 {},
@@ -412,6 +449,11 @@ async def _list_body(
                 },
             )
         for request in filters:
+            if tool == "jobs.list":
+                rows = await _job_pages(
+                    c, g, request, db=db, system_id=system.system_id, before=rows
+                )
+                continue
             expected = _selected(tool, rows, request)
             _assert_page(await _pages(c, g, tool, dict(request)), expected)
         return {"tool": tool, "filters": len(filters), "records": len(rows), "owned": [inv.id]}

@@ -799,3 +799,68 @@ def test_live_snapshots_isolate_only_reconciler_work(
 def test_rotation_requires_exact_origin(change: dict[str, object]) -> None:
     assert not carrier.is_lane_rotation(_rotation() | change, "p", "s")
     assert not carrier.is_lane_rotation(_rotation(), "p", None)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "seen",
+        "unseen",
+        "foreign",
+        "late",
+        "order",
+        "duplicate",
+        "missing",
+        "filtered",
+        "deleted",
+        "update",
+        "transition",
+    ],
+)
+def test_job_pages_verify_arrivals(monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    from typing import cast
+
+    before = [
+        dict(_rotation(), id="install", kind="install", state="canceled"),
+        dict(_rotation(), id="existing", state="succeeded"),
+    ]
+    new = _rotation()
+    after = [new, *before] if case != "late" else before.copy()
+    if case == "foreign":
+        new["authorizing"]["principal"] = "caller"
+    if case == "deleted":
+        after.pop()
+    if case == "update":
+        after[1] = dict(before[0], state="failed")
+    if case == "transition":
+        before[1] = dict(before[1], state="queued")
+
+    async def rows(*args: Any):
+        return after
+
+    async def pages(*args: Any):
+        return {
+            "unseen": ["install", "existing"],
+            "order": ["install", "rotation", "existing"],
+            "duplicate": ["rotation", "rotation", "install", "existing"],
+            "missing": ["rotation", "install"],
+            "deleted": ["rotation", "install"],
+            "filtered": ["rotation", "install"],
+        }.get(case, ["rotation", "install", "existing"])
+
+    monkeypatch.setattr(carrier, "_rows", rows)
+    monkeypatch.setattr(carrier, "_pages", pages)
+    request = {"kind": "install"} if case == "filtered" else {"system_id": "s"}
+    check = carrier._job_pages(
+        cast(carrier.HttpCaller, None),
+        carrier._viewer("p"),
+        request,
+        db="db",
+        system_id="s",
+        before=before,
+    )
+    if case in {"seen", "unseen", "transition"}:
+        assert asyncio.run(check) == after
+    else:
+        with pytest.raises(AssertionError):
+            asyncio.run(check)
