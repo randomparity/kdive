@@ -16,6 +16,7 @@ from dataclasses import replace
 from functools import partial
 from typing import Any, LiteralString, cast
 
+from kdive.domain.capture import CaptureMethod, capture_methods_for_arch
 from kdive.domain.errors import ErrorCategory
 from kdive.mcp.dev_harness import OidcIssuer
 from kdive.mcp.responses import ToolResponse
@@ -48,7 +49,7 @@ from tests.integration.live_stack.service_cells import (
     _versions,
     _viewer,
 )
-from tests.integration.live_stack.spine import build_and_upload_kernel, ok, scalar
+from tests.integration.live_stack.spine import build_and_upload_kernel, build_profile, ok, scalar
 from tests.integration.live_stack.tool_cells import (
     Boundary,
     FilteredListControl,
@@ -58,6 +59,7 @@ from tests.integration.live_stack.tool_cells import (
     boundary_of,
     caller_for,
     http_caller,
+    is_lane_rotation,
     one,
     prove_functional,
     prove_rejection,
@@ -107,6 +109,11 @@ _RUN: LiteralString = "SELECT * FROM runs WHERE id = %s"
 
 
 _SYSTEM: LiteralString = "SELECT * FROM systems WHERE id = %s"
+
+
+_SYSTEM_ARCH: LiteralString = (
+    "SELECT provisioning_profile->>'arch' AS arch FROM systems WHERE id = %s"
+)
 
 
 _JOB: LiteralString = "SELECT * FROM jobs WHERE id = %s"
@@ -181,10 +188,17 @@ async def _pages(c: HttpCaller, grants: Grants, tool: str, request: dict[str, ob
     raise AssertionError("list exceeded the bounded fixture's 100 pages")
 
 
-async def _create(inv: _Investigation, c: HttpCaller, g: Grants, system: str | None = None) -> str:
+async def _create(
+    inv: _Investigation,
+    c: HttpCaller,
+    g: Grants,
+    system: str | None = None,
+    *,
+    profile: Mapping[str, object] = _BUILD_PROFILE,
+) -> str:
     args: dict[str, object] = {
         "investigation_id": inv.id,
-        "build_profile": _BUILD_PROFILE,
+        "build_profile": profile,
         "label": "cov-run",
     }
     args |= {"system_id": system} if system else {"target_kind": "local-libvirt"}
@@ -311,6 +325,49 @@ async def _run_body(
         return {"owned": [inv.id, *ids], "relationships": True, "tool": tool}
 
 
+async def _listed_jobs(db: str, project: str) -> list[dict[str, Any]]:
+    return await _rows(
+        db,
+        "SELECT j.*, r.investigation_id AS inv FROM jobs j LEFT JOIN runs r "
+        "ON r.id::text = j.payload->>'run_id' WHERE j.authorizing->>'project' "
+        "= %s ORDER BY j.created_at DESC, j.id DESC",
+        (project,),
+    )
+
+
+async def _job_pages(
+    c: HttpCaller,
+    g: Grants,
+    request: Mapping[str, object],
+    *,
+    db: str,
+    system_id: str,
+    before: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    actual = await _pages(c, g, "jobs.list", dict(request))
+    # The closing read also fixes the required rows for the next filter. A new rotation
+    # can appear before page one or land behind a cursor we have already passed.
+    project = g.projects[0]
+    after = await _listed_jobs(db, project)
+    required = {row["id"]: row for row in before}
+    expected = []
+    for row in after:
+        original = required.pop(row["id"], None)
+        if original is None:
+            assert is_lane_rotation(row, project, system_id), "unexpected job during pagination"
+            if str(row["id"]) not in actual:
+                continue
+        else:
+            assert original == row or (
+                is_lane_rotation(original, project, system_id)
+                and is_lane_rotation(row, project, system_id)
+            ), "protected job changed during pagination"
+        expected.append(original or row)
+    assert not required, "job disappeared during pagination"
+    _assert_page(actual, _selected("jobs.list", expected, request))
+    return after
+
+
 async def _list_body(
     c: HttpCaller, g: Grants, *, tool: str, db: str, system: Any
 ) -> dict[str, object]:
@@ -374,13 +431,7 @@ async def _list_body(
             await _queued_install(
                 c, _contributor(project), db, system, inv, cancel_caller=inv.caller
             )
-            rows = await _rows(
-                db,
-                "SELECT j.*, r.investigation_id AS inv FROM jobs j LEFT JOIN runs r "
-                "ON r.id::text = j.payload->>'run_id' WHERE j.authorizing->>'project' "
-                "= %s ORDER BY j.created_at DESC, j.id DESC",
-                (project,),
-            )
+            rows = await _listed_jobs(db, project)
             assert len(rows) >= 2 and any(r["kind"] == "install" for r in rows)
             filters = (
                 {},
@@ -398,6 +449,11 @@ async def _list_body(
                 },
             )
         for request in filters:
+            if tool == "jobs.list":
+                rows = await _job_pages(
+                    c, g, request, db=db, system_id=system.system_id, before=rows
+                )
+                continue
             expected = _selected(tool, rows, request)
             _assert_page(await _pages(c, g, tool, dict(request)), expected)
         return {"tool": tool, "filters": len(filters), "records": len(rows), "owned": [inv.id]}
@@ -421,6 +477,18 @@ def _selected(tool: str, rows: list[dict[str, Any]], request: Mapping[str, objec
     return [str(row["id"]) for row in rows if matches(row)]
 
 
+# The local-libvirt provider set; `_system_body` asserts that resource kind.
+_LOCAL_CAPTURE_METHODS = frozenset(
+    {CaptureMethod.FADUMP, CaptureMethod.HOST_DUMP, CaptureMethod.KDUMP}
+)
+
+
+def _expected_capture_methods(system_row: Mapping[str, Any]) -> list[str]:
+    """The provider set narrowed by the System's profile (guest) architecture (ADR-0757)."""
+    arch = str(system_row["provisioning_profile"]["arch"])
+    return sorted(m.value for m in capture_methods_for_arch(_LOCAL_CAPTURE_METHODS, arch))
+
+
 async def _system_body(c: HttpCaller, g: Grants, *, db: str, system: Any) -> dict[str, object]:
     async with _owned(c, system.project, db) as inv:
         run_id = await _create(inv, inv.caller, _contributor(system.project), system.system_id)
@@ -441,7 +509,7 @@ async def _system_body(c: HttpCaller, g: Grants, *, db: str, system: Any) -> dic
         assert (
             env.data["supports_snapshots"] is True and env.data["supports_traffic_capture"] is True
         )
-        assert env.data["supported_capture_methods"] == ["host_dump", "kdump"]
+        assert env.data["supported_capture_methods"] == _expected_capture_methods(row)
         return {"relationships": True, "capabilities": True, "owned": [inv.id, run_id]}
 
 
@@ -502,6 +570,30 @@ async def _cancel_state(db: str, system: Any, run_id: str) -> dict[str, object]:
     }
 
 
+async def _built_fixture_run(db: str, system: Any, inv: _Investigation) -> str:
+    """A succeeded Run on ``system`` built from the kernel fixture for the System's arch."""
+    tree, manifest = _fixture()
+    arch = (await _row(db, _SYSTEM_ARCH, system.system_id))["arch"]
+    assert isinstance(arch, str) and arch, "the System's provisioning profile names no arch"
+    assert manifest["arch"] == arch, (
+        f"the {manifest['arch']} kernel fixture cannot boot the {arch} System"
+    )
+    # runs.complete_build validates the upload against the Run's build-profile arch (#3904).
+    run_id = await _create(
+        inv,
+        inv.caller,
+        _contributor(system.project),
+        system.system_id,
+        profile=build_profile(arch),
+    )
+    await build_and_upload_kernel(
+        system.op, run_id=run_id, arch=arch, kernel_tree=tree, with_vmlinux=True
+    )
+    assert (await _row(db, _RUN, run_id))["state"] == "succeeded"
+    inv.runs.remove(run_id)
+    return run_id
+
+
 async def _queued_install(
     c: HttpCaller,
     g: Grants,
@@ -516,11 +608,7 @@ async def _queued_install(
             Outcome.BLOCKED,
             "queued-install proof needs separate operator approval of the exclusive idle queue",
         )
-    tree, _manifest = _fixture()
-    run_id = await _create(inv, inv.caller, _contributor(system.project), system.system_id)
-    await build_and_upload_kernel(system.op, run_id=run_id, kernel_tree=tree, with_vmlinux=True)
-    assert (await _row(db, _RUN, run_id))["state"] == "succeeded"
-    inv.runs.remove(run_id)
+    run_id = await _built_fixture_run(db, system, inv)
     queue = await _rows(db, "SELECT queue_paused FROM ops_control")
     assert queue == [{"queue_paused": False}], "queue is already paused; refusing ownership"
     active = await _rows(db, "SELECT id FROM jobs WHERE state IN ('queued', 'running')")
@@ -737,7 +825,7 @@ async def _denied(
     boundary, tool = boundary_of(run.cell), run.cell.operation
     rejection = _rejection(tool, boundary, project)
     snapshot = partial(_live_state, db, project)
-    protected = partial(_protected, db, project)
+    protected = partial(_protected, db, project, system.system_id if system else None)
     if boundary in {"authentication", "validation"}:
         await prove_rejection(run, c, boundary, rejection, protected)
         return
@@ -1024,14 +1112,15 @@ async def _reconcile_uploads(db: str, inv: _Investigation) -> None:
         )
 
 
-async def _protected(db: str, project: str) -> dict[str, object]:
+async def _protected(db: str, project: str, system_id: str | None) -> dict[str, object]:
+    jobs = await _rows(
+        db, "SELECT * FROM jobs WHERE authorizing->>'project' = %s ORDER BY id", (project,)
+    )
     return {
         "project": await _live_state(db, project),
         "objects": await _protected_objects(db, project),
         "runs": await _rows(db, "SELECT * FROM runs WHERE project = %s ORDER BY id", (project,)),
-        "jobs": await _rows(
-            db, "SELECT * FROM jobs WHERE authorizing->>'project' = %s ORDER BY id", (project,)
-        ),
+        "jobs": [job for job in jobs if not is_lane_rotation(job, project, system_id)],
         "steps": await _rows(
             db,
             "SELECT s.* FROM run_steps s JOIN runs r ON r.id = s.run_id WHERE "

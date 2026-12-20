@@ -186,22 +186,36 @@ def test_spine_upload_rejects_config_before_staging_or_upload(
     )
 
     with pytest.raises(SpinePhaseError, match="CONFIG_VIRTIO_PCI=y"):
-        asyncio.run(spine.build_and_upload_kernel(cast(Any, client), run_id="run-1"))
+        asyncio.run(spine.build_and_upload_kernel(cast(Any, client), run_id="run-1", arch="x86_64"))
     (tmp_path / ".config").write_bytes(_BOOT_CONFIG + b"CONFIG_VIRTIO_NET=y\n")
     with pytest.raises(
         SpinePhaseError, match="CONFIG_DEBUG_INFO_DWARF4=y or CONFIG_DEBUG_INFO_DWARF5=y"
     ):
         asyncio.run(
             spine.build_and_upload_kernel(
-                cast(Any, client), run_id="run-1", require_live_debug=True
+                cast(Any, client), run_id="run-1", arch="x86_64", require_live_debug=True
             )
         )
     with pytest.raises(SpinePhaseError, match="CONFIG_KEXEC"):
         asyncio.run(
-            spine.build_and_upload_kernel(cast(Any, client), run_id="run-1", require_kdump=True)
+            spine.build_and_upload_kernel(
+                cast(Any, client), run_id="run-1", arch="x86_64", require_kdump=True
+            )
         )
     stage.assert_not_called()
     client.call_tool.assert_not_called()
+
+
+def test_spine_upload_requires_the_caller_to_name_the_arch() -> None:
+    # #3904: an x86_64 default uploaded a ppc64le fixture tree as x86_64; no caller may omit it.
+    client = SimpleNamespace(read_text_resource=AsyncMock(side_effect=AssertionError("read")))
+    with pytest.raises(TypeError, match="'arch'"):
+        asyncio.run(
+            spine.build_and_upload_kernel(  # ty: ignore[missing-argument] - the arch contract.
+                cast(Any, client), run_id="run-1"
+            )
+        )
+    client.read_text_resource.assert_not_called()
 
 
 def _upload_item(name: str) -> ToolResponse:
@@ -249,6 +263,7 @@ def test_spine_upload_sends_the_tree_config_as_effective_config(
             spine.build_and_upload_kernel(
                 cast(Any, client),
                 run_id="run-1",
+                arch="x86_64",
                 kernel_tree=tmp_path,
                 evidence_dir=tmp_path / "evidence",
                 with_vmlinux=True,
@@ -264,7 +279,7 @@ def test_spine_upload_sends_the_tree_config_as_effective_config(
         }
         assert put["vmlinux"] == b"debug"
     else:
-        asyncio.run(spine.build_and_upload_kernel(cast(Any, client), run_id="run-1"))
+        asyncio.run(spine.build_and_upload_kernel(cast(Any, client), run_id="run-1", arch="x86_64"))
 
     decls = cast(list[dict[str, object]], calls[0][1]["artifacts"])
     by_name = {d["name"]: d for d in decls}
@@ -281,7 +296,7 @@ def test_spine_upload_requires_the_contract_to_accept_effective_config(
     monkeypatch.setattr(spine, "accepted_run_upload_names", lambda _c: ["kernel"])
     client = SimpleNamespace(read_text_resource=AsyncMock(return_value="{}"))
     with pytest.raises(SpinePhaseError, match="effective_config"):
-        asyncio.run(spine.build_and_upload_kernel(cast(Any, client), run_id="run-1"))
+        asyncio.run(spine.build_and_upload_kernel(cast(Any, client), run_id="run-1", arch="x86_64"))
 
 
 def test_spine_initrd_runs_dracut_without_host_etc_config_or_env(
@@ -428,6 +443,7 @@ def test_spine_upload_with_initrd_declares_and_puts_it(
         spine.build_and_upload_kernel(
             cast(Any, client),
             run_id="run-1",
+            arch="x86_64",
             kernel_tree=tree,
             evidence_dir=tmp_path / "evidence",
             with_initrd=True,
@@ -452,7 +468,11 @@ def test_spine_upload_without_initrd_builds_none(
     calls, put, build_initrd = _fake_upload(monkeypatch, tmp_path)
     client = SimpleNamespace(read_text_resource=AsyncMock(return_value="{}"))
 
-    asyncio.run(spine.build_and_upload_kernel(cast(Any, client), run_id="run-1", kernel_tree=tree))
+    asyncio.run(
+        spine.build_and_upload_kernel(
+            cast(Any, client), run_id="run-1", arch="x86_64", kernel_tree=tree
+        )
+    )
 
     build_initrd.assert_not_called()
     decls = cast(list[dict[str, object]], calls[0][1]["artifacts"])
@@ -1384,6 +1404,7 @@ def test_spine_upload_can_leave_the_build_open(
         spine.build_and_upload_kernel(
             cast(Any, client),
             run_id="run-1",
+            arch="x86_64",
             kernel_tree=tmp_path,
             evidence_dir=tmp_path / "evidence",
             complete=False,
@@ -1430,6 +1451,31 @@ def test_poll_complete_panic_stream(first: str, second: str) -> None:
     identifier, text = asyncio.run(observe())
     assert identifier == "10"
     assert panic_seen(text, "6.18.54-kdive")
+
+
+def test_poll_can_offer_the_unfinished_line_to_an_opted_in_predicate() -> None:
+    client = _client(
+        [
+            _artifact_listing(_console_part("9", 9), _console_part("10", 10)),
+            _artifact_content("9", "boot\nLinux ver"),
+            _artifact_content("10", "sion 6.18 ("),
+        ]
+    )
+    observation = spine.ConsoleObservation(baseline={(1, 8): _console_part("old", 8)})
+    result = asyncio.run(
+        spine.poll_for_new_console_part(
+            _live_client(client),
+            "system-1",
+            {"old"},
+            "marker",
+            deadline_s=1,
+            interval_s=0,
+            observation=observation,
+            predicate=lambda text: "Linux version 6.18 (" in text,
+            include_partial_line=True,
+        )
+    )
+    assert result == ("10", "boot\nLinux version 6.18 (")
 
 
 def _strict_poll(client: _FakeClient, observation: spine.ConsoleObservation) -> tuple[str, str]:

@@ -21,6 +21,10 @@ functional cells then prove the gdb transport released at both ends of the domai
 endpoint, on the provider host and at this host's MCP server, which holds the gdb subprocess;
 its rejection target proves the same for its own session (:func:`released`). The drgn-live
 start requires a working session with the uploaded kernel's symbols.
+
+The register names, the kernel address range, the read(2) callers and the breakpoint placement
+are those of the cell's guest architecture, from its
+:class:`~tests.integration.live_stack.debug_arch.DebugArch` row (#3883).
 """
 
 from __future__ import annotations
@@ -47,7 +51,7 @@ from kdive.domain.errors import ErrorCategory
 from kdive.mcp.dev_harness import LiveStackClient, OidcIssuer
 from kdive.mcp.responses import ToolResponse
 from kdive.providers.shared.libvirt_xml import QEMU_NS
-from scripts.coverage_campaign.contract import Cell
+from scripts.coverage_campaign.contract import DEBUG_NEEDS, REFUSAL_CODES, Cell
 from scripts.coverage_campaign.evidence import Outcome
 from tests.integration.live_stack.capture_cells import (
     boot,
@@ -56,6 +60,7 @@ from tests.integration.live_stack.capture_cells import (
     require_tool,
     section,
 )
+from tests.integration.live_stack.debug_arch import DebugArch, debug_arch
 from tests.integration.live_stack.image_smoke import Endpoint, ssh
 from tests.integration.live_stack.power_snapshots import domain_defined, grants
 from tests.integration.live_stack.remote_lifecycle import HOST_SSH_ENV, destination, host_ssh
@@ -111,7 +116,8 @@ GATES = {tool: "contributor" for tool in TOOLS} | {
     "debug.list_sessions": "viewer",
 }
 _BELOW: dict[str, str | None] = {"contributor": "viewer", "viewer": None}
-# The fixed valid arguments beside each tool's id, for the rejection calls.
+# The fixed valid arguments beside each tool's id, for the rejection calls; ``_extra`` adds the
+# architecture's.
 _EXTRA: dict[str, dict[str, object]] = {
     "debug.advance": {"mode": "out"},
     "debug.clear_breakpoint": {"number": "1"},
@@ -121,27 +127,20 @@ _EXTRA: dict[str, dict[str, object]] = {
     "debug.load_module_symbols": {"module": "loop"},
     "debug.read_frame": {"level": 0},
     "debug.read_memory": {"address": 4096, "byte_count": 8},
-    "debug.read_registers": {"registers": ["rip"]},
     "debug.resolve_symbol": {"name": "vfs_read"},
     "debug.select_thread": {"thread_id": 1},
     "debug.set_breakpoint": {"location": "vfs_read"},
     "debug.set_watchpoint": {"symbol": "jiffies_64", "byte_count": 8},
 }
 _LIST = "debug.list_sessions"
-# The lowest x86_64 kernel-half address: a register or stack pointer in the kernel is above it.
-KERNEL_BASE = 0xFFFF800000000000
 BREAK_AT = "vfs_read"
-# vfs_read's parameters in the fixture's v6.18 fs/read_write.c, and the x86_64 SysV registers
-# holding them at its entry, where gdb places ``break vfs_read`` in the fixture (ADR-0781).
+# vfs_read's parameters in the fixture's v6.18 fs/read_write.c; the architecture's argument
+# registers hold them at the ``break vfs_read`` stop (ADR-0781).
 _VFS_READ_ARGS = ("file", "buf", "count", "pos")
-_ARG_REGISTERS = ("rdi", "rsi", "rdx", "rcx")
 WATCH = "jiffies_64"
 BANNER = "linux_banner"
 # A [loop] text function in .text, which load_module_symbols relocates.
 MODULE, MODULE_SYMBOL = "loop", "loop_queue_rq"
-# The read(2) family's paths into vfs_read; any of them may take the breakpoint (spec, failure
-# model): the banner's read, or an ambient read or pread64.
-_READ_CALLERS = frozenset({"ksys_read", "__x64_sys_read", "ksys_pread64", "__x64_sys_pread64"})
 # The engine's missing-debugger details (gdbmi/core/engine.py, native and cross-arch).
 _MISSING_GDB = ("missing required gdb tool", "missing a multiarch-capable gdb")
 _STOP_WAIT_S = 30.0
@@ -312,11 +311,15 @@ def next_pcs(code: list[Instruction], pc: int) -> set[int]:
     return {following, here.target}
 
 
-async def return_sites(vmlinux: Path, truth: Truth, callee: str) -> set[int]:
-    """The addresses after each ``call <callee>`` in the read(2)-family callers of the binary."""
+async def return_sites(vmlinux: Path, truth: Truth, callee: str, arch: DebugArch) -> set[int]:
+    """The addresses after each ``call <callee>`` in the read(2)-family callers of the binary.
+
+    Any of ``arch.read_callers`` may take the breakpoint: the banner's read, or an ambient read
+    or pread64.
+    """
     target = truth.at(callee)
     sites: set[int] = set()
-    for caller in sorted(_READ_CALLERS & set(truth.symbols)):
+    for caller in sorted(arch.read_callers & set(truth.symbols)):
         code = await fixture_code(vmlinux, truth.at(caller), truth.end_of(caller))
         sites |= {
             after.address
@@ -494,6 +497,10 @@ class Session:
     def variant(self) -> str:
         return variant_of(self.run.cell)
 
+    @property
+    def arch(self) -> DebugArch:
+        return debug_arch(self.run.cell)
+
     async def exposed(self, **args: object) -> ToolResponse:
         """The tool under test, through the cell's exposure and token."""
         tool = self.run.cell.operation
@@ -501,6 +508,13 @@ class Session:
         token = self.caller.token(self.grants)
         result = await self.caller.call(tool, args, token, discover=True)
         return checked(result, tool) if isinstance(result, ToolResponse) else one(result)
+
+    async def through(self, tool: str, /, **args: object) -> ToolResponse:
+        """``tool`` through the cell's exposure and token, whatever it answers."""
+        token = self.caller.token(self.grants)
+        result = await self.caller.call(tool, args, token, discover=True)
+        assert isinstance(result, ToolResponse), f"{tool} answered {len(result)} envelopes"
+        return result
 
     async def raw(self, tool: str, /, **args: object) -> ToolResponse:
         """A supporting call through the frame's operator client, whatever it answers."""
@@ -527,7 +541,9 @@ class Session:
         for session_id in list(self.sessions):
             await self.end(session_id)
 
-    async def register(self, session_id: str, name: str = "rip") -> int:
+    async def register(self, session_id: str, name: str | None = None) -> int:
+        """The value of register ``name``; the architecture's program counter by default."""
+        name = name or self.arch.pc
         env = await self.op("debug.read_registers", session_id=session_id, registers=[name])
         return hex_value(env.data.get(name))
 
@@ -588,14 +604,14 @@ class Session:
         )
 
     async def stop_in_vfs_read(self, session_id: str) -> int:
-        """Run to a ``vfs_read`` hit, clear the breakpoint, and return the stopped ``rip``."""
+        """Run to a ``vfs_read`` hit, clear the breakpoint, and return the stopped pc."""
         number = await self.breakpoint(session_id)
         stop = await self.proceed(session_id)
         require_stop(stop, "breakpoint-hit")
         await self.op("debug.clear_breakpoint", session_id=session_id, number=number)
-        rip = await self.register(session_id)
-        assert self.truth.within(BREAK_AT, rip), "the breakpoint stop is not in vfs_read"
-        return rip
+        pc = await self.register(session_id)
+        assert self.truth.within(BREAK_AT, pc), "the breakpoint stop is not in vfs_read"
+        return pc
 
 
 def require_stop(env: ToolResponse, reason: str) -> None:
@@ -610,6 +626,15 @@ def require_no_stop(env: ToolResponse) -> None:
     assert env.status == "stopped" and env.data.get("timed_out") is True, (
         f"the resume stopped for {env.data.get('reason')!r} before its timeout"
     )
+
+
+def require_refusal(env: ToolResponse, code: str) -> dict[str, object]:
+    """ADR-0712's capability refusal: category ``not_implemented`` with ``data.code`` ``code``."""
+    assert env.error_category == ErrorCategory.NOT_IMPLEMENTED.value, (
+        f"expected the {code} refusal, got {env.error_category or env.status}: {env.detail}"
+    )
+    assert env.data.get("code") == code, f"refused with code {env.data.get('code')!r}"
+    return {"error_category": env.error_category, "code": code}
 
 
 async def start_body(s: Session) -> dict[str, object]:
@@ -733,16 +758,16 @@ async def list_body(s: Session) -> dict[str, object]:
 
 
 async def continue_body(s: Session) -> dict[str, object]:
-    """Resuming reaches the ``vfs_read`` breakpoint with ``rip`` in ``vfs_read``."""
+    """Resuming reaches the ``vfs_read`` breakpoint with the pc in ``vfs_read``."""
     session_id = await s.start()
     number = await s.breakpoint(session_id)
     stop = await s.resumed(s.exposed(session_id=session_id, timeout_sec=_STOP_WAIT_S))
     require_stop(stop, "breakpoint-hit")
-    rip = await s.register(session_id)
-    assert s.truth.within(BREAK_AT, rip), "the stop is not in vfs_read"
+    pc = await s.register(session_id)
+    assert s.truth.within(BREAK_AT, pc), "the stop is not in vfs_read"
     await s.op("debug.clear_breakpoint", session_id=session_id, number=number)
     await s.end(session_id)
-    return {"reason": "breakpoint-hit", "rip_in": BREAK_AT}
+    return {"reason": "breakpoint-hit", f"{s.arch.pc}_in": BREAK_AT}
 
 
 async def interrupt_body(s: Session) -> dict[str, object]:
@@ -763,7 +788,7 @@ async def interrupt_body(s: Session) -> dict[str, object]:
         f"the interrupt reported {halted_by!r} for {reason!r}"
     )
     assert not await answers(s.endpoint), "the guest still answers after the interrupt"
-    assert await s.register(session_id) >= KERNEL_BASE, "rip is not a kernel address"
+    assert await s.register(session_id) >= s.arch.kernel_base, "the pc is not a kernel address"
     number = await s.breakpoint(session_id)
     started = await s.op("debug.continue", session_id=session_id, wait=False)
     path = "resume_reply" if started.status == "stopped" else "waiting_continue"
@@ -812,14 +837,14 @@ async def advance_body(s: Session) -> dict[str, object]:
     if entered:
         returns = {a for a in landings if s.truth.within(BREAK_AT, a)}
     else:
-        returns = await return_sites(s.tree / "vmlinux", s.truth, BREAK_AT)
+        returns = await return_sites(s.tree / "vmlinux", s.truth, BREAK_AT, s.arch)
         assert hex_value(frames[1].get("addr")) in returns, "frame 1 is not after a vfs_read call"
     env = await s.exposed(session_id=session_id, mode="out", timeout_sec=_STOP_WAIT_S)
     require_stop(env, "function-finished")
-    rip = await s.register(session_id)
-    assert rip in returns, "advance out did not stop at a return address of the fixture binary"
+    pc = await s.register(session_id)
+    assert pc in returns, "advance out did not stop at a return address of the fixture binary"
     if not entered:
-        assert rip == hex_value(frames[1].get("addr")), "advance out left another frame"
+        assert pc == hex_value(frames[1].get("addr")), "advance out left another frame"
     await s.end(session_id)
     return {
         "modes": ["instruction", "out"],
@@ -951,15 +976,16 @@ async def read_memory_body(s: Session) -> dict[str, object]:
 
 
 async def read_registers_body(s: Session) -> dict[str, object]:
-    """Stopped in ``vfs_read``: ``rip`` lies in it and ``rsp`` is a kernel stack address."""
+    """Stopped in ``vfs_read``: the pc lies in it and the stack pointer is a kernel address."""
+    arch = s.arch
     session_id = await s.start()
     await s.stop_in_vfs_read(session_id)
-    env = await s.exposed(session_id=session_id, registers=["rip", "rsp"])
+    env = await s.exposed(session_id=session_id, registers=[arch.pc, arch.sp])
     await s.end(session_id)
-    rip, rsp = hex_value(env.data.get("rip")), hex_value(env.data.get("rsp"))
-    assert s.truth.within(BREAK_AT, rip), "rip is not in vfs_read"
-    assert rsp >= KERNEL_BASE, "rsp is not a kernel address"
-    return {"rip_in": BREAK_AT, "rsp_kernel": True}
+    pc, sp = hex_value(env.data.get(arch.pc)), hex_value(env.data.get(arch.sp))
+    assert s.truth.within(BREAK_AT, pc), f"{arch.pc} is not in vfs_read"
+    assert sp >= arch.kernel_base, f"{arch.sp} is not a kernel address"
+    return {f"{arch.pc}_in": BREAK_AT, f"{arch.sp}_kernel": True}
 
 
 async def resolve_body(s: Session) -> dict[str, object]:
@@ -1001,17 +1027,19 @@ async def disassemble_body(s: Session) -> dict[str, object]:
 async def backtrace_body(s: Session) -> dict[str, object]:
     """The read workload's stop walks from ``vfs_read`` up through the read syscall."""
     session_id = await s.start()
-    rip = await s.stop_in_vfs_read(session_id)
+    pc = await s.stop_in_vfs_read(session_id)
     env = await s.exposed(session_id=session_id)
     await s.end(session_id)
     listed = env.data.get("frames")
     assert isinstance(listed, list) and listed, "the backtrace has no frames"
     funcs = [cast(dict[str, Any], f).get("func") for f in listed]
     top = cast(dict[str, Any], listed[0])
-    assert funcs[0] == BREAK_AT and hex_value(top.get("addr")) == rip, "frame 0 differs"
+    assert funcs[0] == BREAK_AT and hex_value(top.get("addr")) == pc, "frame 0 differs"
     caller = funcs[1] if len(funcs) > 1 else None
-    assert caller in _READ_CALLERS, f"vfs_read's caller is {caller!r}"
-    assert any(f and "syscall" in f for f in funcs), "the walk does not reach the syscall entry"
+    assert caller in s.arch.read_callers, f"vfs_read's caller is {caller!r}"
+    assert any(f and s.arch.syscall_frame in f for f in funcs), (
+        "the walk does not reach the syscall entry"
+    )
     return {"frames": len(funcs), "frame0": BREAK_AT, "caller": caller}
 
 
@@ -1023,25 +1051,31 @@ def _number(value: object, name: str) -> int:
 
 def _variables(frame: Mapping[str, object], key: str) -> list[dict[str, Any]]:
     listed = frame.get(key)
-    assert isinstance(listed, list), f"the frame has no {key}"
+    assert isinstance(listed, list), f"the frame has no {key}: it has {sorted(frame)}"
     return [cast(dict[str, Any], v) for v in listed]
 
 
 async def read_frame_body(s: Session) -> dict[str, object]:
-    """Frame 0 is ``vfs_read`` at its entry, its arguments the ABI registers and ``ret`` a local.
+    """Frame 0 is ``vfs_read`` at its stop, with the ABI registers as arguments and its locals.
 
-    gdb adds a ``<name>@entry`` row for a parameter whose entry value DWARF recovers; at the entry
-    stop it must equal the same register as the parameter itself.
+    The stop is at ``vfs_read``'s entry where gdb places the breakpoint there. gdb adds a
+    ``<name>@entry`` row for a parameter whose entry value DWARF recovers; at the stop it must
+    equal the same register as the parameter itself. The locals gdb must list are the
+    architecture's ``frame_locals``.
     """
+    arch = s.arch
     session_id = await s.start()
-    rip = await s.stop_in_vfs_read(session_id)
-    assert rip == s.truth.at(BREAK_AT), "the stop is not at vfs_read's entry"
-    registers = [await s.register(session_id, name) for name in _ARG_REGISTERS]
+    pc = await s.stop_in_vfs_read(session_id)
+    if arch.breaks_at_entry:
+        assert pc == s.truth.at(BREAK_AT), "the stop is not at vfs_read's entry"
+    registers = [await s.register(session_id, name) for name in arch.arg_registers]
     env = await s.exposed(session_id=session_id, level=0)
     await s.end(session_id)
     frame = env.data.get("frame")
     assert isinstance(frame, dict), "no frame returned"
-    assert (frame.get("func"), hex_value(frame.get("addr"))) == (BREAK_AT, rip), "frame differs"
+    assert (frame.get("func"), hex_value(frame.get("addr"))) == (BREAK_AT, pc), (
+        f"frame differs: {frame.get('func')!r} at {frame.get('addr')!r}, stop at {pc:#x}"
+    )
     rows = {str(v.get("name")): v.get("value") for v in _variables(frame, "args")}
     declared = tuple(name for name in rows if not name.endswith("@entry"))
     assert declared == _VFS_READ_ARGS, f"vfs_read's arguments are {declared}"
@@ -1049,9 +1083,13 @@ async def read_frame_body(s: Session) -> dict[str, object]:
         parameter = name.removesuffix("@entry")
         assert parameter in _VFS_READ_ARGS, f"{name} is not a vfs_read parameter"
         index = _VFS_READ_ARGS.index(parameter)
-        assert _number(value, name) == registers[index], f"{name} is not {_ARG_REGISTERS[index]}"
-    assert 0 < registers[1] < KERNEL_BASE, "buf is not a user pointer"
-    assert "ret" in [v.get("name") for v in _variables(frame, "locals")], "no ret local"
+        assert _number(value, name) == registers[index], (
+            f"{name} is not {arch.arg_registers[index]}: {value!r}, not {registers[index]:#x}"
+        )
+    assert 0 < registers[1] < arch.kernel_base, f"buf is not a user pointer: {registers[1]:#x}"
+    local_names = [v.get("name") for v in _variables(frame, "locals")]
+    absent = [name for name in arch.frame_locals if name not in local_names]
+    assert not absent, f"no {absent} local: the locals are {local_names}, the args {list(rows)}"
     entry_values = len(rows) - len(declared)
     return {
         "frame0": BREAK_AT,
@@ -1088,20 +1126,20 @@ async def list_threads_body(s: Session) -> dict[str, object]:
 
 async def _echoed_thread(s: Session, session_id: str) -> object:
     """The thread id ``debug.read_registers`` says it read (ADR-0824)."""
-    env = await s.op("debug.read_registers", session_id=session_id, registers=["rip"])
+    env = await s.op("debug.read_registers", session_id=session_id, registers=[s.arch.pc])
     return env.data.get("thread_id")
 
 
 async def select_thread_body(s: Session) -> dict[str, object]:
     """A selection is reported and echoed, a clear undoes it, and an unlisted id is refused."""
     session_id = await s.start()
-    rip = await s.stop_in_vfs_read(session_id)
+    pc = await s.stop_in_vfs_read(session_id)
     listing = await s.op("debug.list_threads", session_id=session_id)
     ids = _thread_ids(listing)
     current = str(listing.data["current_thread_id"])
     env = await s.exposed(session_id=session_id, thread_id=int(current))
     assert env.status == "selected" and env.data.get("thread_id") == current, "not selected"
-    assert await s.register(session_id) == rip, "the current thread's rip changed"
+    assert await s.register(session_id) == pc, "the current thread's pc changed"
     assert await _echoed_thread(s, session_id) == current, "the read did not echo the selection"
     other = next((n for n in ids if n != current), None)
     if other is None:
@@ -1109,7 +1147,9 @@ async def select_thread_body(s: Session) -> dict[str, object]:
             Outcome.BLOCKED, f"the fixture lists {len(ids)} thread; selecting another needs two"
         )
     await s.op("debug.select_thread", session_id=session_id, thread_id=int(other))
-    assert await s.register(session_id, "rsp") >= KERNEL_BASE, "rsp is not a kernel address"
+    assert await s.register(session_id, s.arch.sp) >= s.arch.kernel_base, (
+        f"{s.arch.sp} is not a kernel address"
+    )
     after = await s.op("debug.list_threads", session_id=session_id)
     assert after.data.get("selected_thread_id") == other, "the selection is not reported"
     assert await _echoed_thread(s, session_id) == other, "the read did not echo the other CPU"
@@ -1172,6 +1212,58 @@ async def load_module_symbols_body(s: Session) -> dict[str, object]:
     return {"module": MODULE, "symbol": MODULE_SYMBOL, "resolves_to_kallsyms": True}
 
 
+# --- unsupported cells (ADR-0878) -------------------------------------------------------------
+
+
+def _refusal(s: Session) -> tuple[str, str]:
+    """The call that refuses the capability the cell's tool needs, and its code (ADR-0712)."""
+    return REFUSAL_CODES[DEBUG_NEEDS[s.run.cell.operation]]
+
+
+async def advance_refused_body(s: Session) -> dict[str, object]:
+    """Each single-step mode refuses and leaves the pc; ``out`` then still returns."""
+    tool, code = _refusal(s)
+    session_id = await s.start()
+    pc = await s.stop_in_vfs_read(session_id)
+    modes = ("into", "over", "instruction")
+    for mode in modes:
+        env = await s.through(tool, session_id=session_id, mode=mode, timeout_sec=_STOP_WAIT_S)
+        refused = require_refusal(env, code)
+        assert env.data.get("mode") == mode, f"the {mode} refusal names mode {env.data.get('mode')}"
+        assert await s.register(session_id) == pc, f"the refused {mode} step moved the pc"
+    out = await s.op("debug.advance", session_id=session_id, mode="out", timeout_sec=_STOP_WAIT_S)
+    require_stop(out, "function-finished")
+    await s.end(session_id)
+    return {**refused, "modes": list(modes), "pc_unchanged": True, "out": "function-finished"}
+
+
+async def watchpoint_refused_body(s: Session) -> dict[str, object]:
+    """The watchpoint set refuses, none is listed, and the session still reads memory.
+
+    The refused set goes through the cell's exposure; so does the list of a
+    ``debug.list_watchpoints`` cell. A ``debug.clear_watchpoint`` cell has nothing to clear.
+    """
+    tool, code = _refusal(s)
+    session_id = await s.start()
+    refused = require_refusal(
+        await s.through(tool, session_id=session_id, symbol=WATCH, byte_count=8), code
+    )
+    lister = s.through if s.run.cell.operation == "debug.list_watchpoints" else s.raw
+    listed = checked(await lister("debug.list_watchpoints", session_id=session_id), "list")
+    assert listed.data.get("count") == 0, f"{listed.data.get('count')} watchpoints are listed"
+    await s.word(session_id, WATCH)
+    await s.end(session_id)
+    return {**refused, "refused_call": tool, "listed": 0, "memory_read": True}
+
+
+REFUSALS: dict[str, Callable[[Session], Awaitable[dict[str, object]]]] = {
+    "debug.advance": advance_refused_body,
+    "debug.clear_watchpoint": watchpoint_refused_body,
+    "debug.list_watchpoints": watchpoint_refused_body,
+    "debug.set_watchpoint": watchpoint_refused_body,
+}
+
+
 BODIES: dict[str, Callable[[Session], Awaitable[dict[str, object]]]] = {
     "debug.advance": advance_body,
     "debug.backtrace": backtrace_body,
@@ -1209,6 +1301,8 @@ async def functional(
 ) -> dict[str, object]:
     """Boot the fixture, read the guest's truth, then run the tool's sequence as its gate role.
 
+    An ``unsupported`` cell runs its tool's refusal sequence from :data:`REFUSALS` instead.
+
     Every session the body started and still holds is ended, also on failure, before the
     frame's cleanup probes the System. A remote cell then proves the gdbstub transport released
     at both ends.
@@ -1218,7 +1312,8 @@ async def functional(
     role = grants(guest.project, GATES[run.cell.operation])
     session = Session(run, guest, caller, role, manifest, run_id, endpoint, truth, db_url, tree)
     try:
-        observed = await BODIES[run.cell.operation](session)
+        bodies = REFUSALS if run.cell.kind == "unsupported" else BODIES
+        observed = await bodies[run.cell.operation](session)
         if guest.lane.provider == REMOTE:
             await session.end_all()
             transport = await asyncio.to_thread(transport_of, guest)
@@ -1280,7 +1375,7 @@ async def _prepare_target(
                     guest.op,
                     "debug.read_registers",
                     session_id=started.object_id,
-                    registers=["rip"],
+                    registers=[debug_arch(run.cell).pc],
                 ),
                 "target-attach",
             )
@@ -1363,16 +1458,25 @@ def _stranger() -> Grants:
     return grants(other, "admin")
 
 
-def _args(tool: str, target: DebugTarget, variant: str, ident: object) -> dict[str, object]:
+def _extra(tool: str, arch: DebugArch) -> dict[str, object]:
+    """``tool``'s fixed valid arguments, with the architecture's register name."""
+    if tool == "debug.read_registers":
+        return {"registers": [arch.pc]}
+    return _EXTRA.get(tool, {})
+
+
+def _args(tool: str, variant: str, ident: object, arch: DebugArch) -> dict[str, object]:
     """The tool's call naming ``ident`` as its id, with fixed valid other arguments."""
     if tool == _LIST:
         return {"request": {"run_id": ident}}
     if tool == "debug.start_session":
         return {"run_id": ident, "transport": variant}
-    return {"session_id": ident, **_EXTRA.get(tool, {})}
+    return {"session_id": ident, **_extra(tool, arch)}
 
 
-def rejection(tool: str, boundary: Boundary, target: DebugTarget, variant: str) -> Rejection:
+def rejection(
+    tool: str, boundary: Boundary, target: DebugTarget, variant: str, arch: DebugArch
+) -> Rejection:
     """The call ``boundary`` must reject, aimed at the debug target.
 
     ``variant`` is the cell's transport for ``debug.start_session``. ``debug.list_sessions``
@@ -1380,10 +1484,10 @@ def rejection(tool: str, boundary: Boundary, target: DebugTarget, variant: str) 
     control that must see the target session (ADR-0756).
     """
     own = target.run_id if tool in (_LIST, "debug.start_session") else target.session_id
-    args = _args(tool, target, variant, own)
+    args = _args(tool, variant, own, arch)
     gate = GATES[tool]
     if boundary == "validation":
-        return Rejection(_args(tool, target, variant, 7), grants(target.project, gate))
+        return Rejection(_args(tool, variant, 7, arch), grants(target.project, gate))
     if boundary == "authentication":
         return Rejection(args, grants(target.project, "viewer"))
     control = FilteredListControl(grants(target.project, "viewer"), partial(_known, target))
@@ -1398,7 +1502,7 @@ def rejection(tool: str, boundary: Boundary, target: DebugTarget, variant: str) 
         if tool == "debug.get_session"
         else ErrorCategory.CONFIGURATION_ERROR
     )
-    twin = _args(tool, target, variant, str(uuid4()))
+    twin = _args(tool, variant, str(uuid4()), arch)
     return Rejection(args, _stranger(), frozenset({category.value}), absent_twin=twin)
 
 
@@ -1411,7 +1515,7 @@ async def protected_state(db_url: str, target: DebugTarget, connect: Connect) ->
     """The target project's rows, its System and Run jobs, and whether its provider defines it."""
     return {
         "project": await project_state(db_url, target.project),
-        "jobs": await named_jobs(db_url, target.system_id, target.run_id),
+        "jobs": await named_jobs(db_url, target.project, target.system_id, target.run_id),
         "domain_defined": await asyncio.to_thread(domain_defined, target.system_id, connect),
     }
 

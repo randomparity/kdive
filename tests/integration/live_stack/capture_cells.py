@@ -9,6 +9,10 @@ exposure; the supporting calls use the frame's operator client, or an admin clie
 project for ``control.force_crash``. A captured core is read back through ``artifacts.fetch_raw``
 and identified by its VMCOREINFO block alone.
 
+Each body compares the facts of its cell's guest architecture (#3882): the console record that
+carries the kernel command line, the machine name, and on ppc64le a ``fadump`` capture from a
+System that registered fadump with its firmware.
+
 A rejection cell aims at the stack's :func:`capture_target`: a torn-down fixture System, its Run
 and an ended drgn-live session. A ``capability`` cell (the x86_64 ``fadump`` refusal, ADR-0722
 2026-10-13) crashes its own Run-bound System. Neither records a kernel field, since neither
@@ -37,15 +41,16 @@ from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import Any, BinaryIO, cast
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import httpx
-import psycopg
 
 from kdive.domain.errors import ErrorCategory
 from kdive.domain.platform.arch_traits import arch_traits
 from kdive.mcp.dev_harness import LiveStackClient, OidcIssuer
 from kdive.mcp.responses import ToolResponse
+from kdive.profiles.provisioning import FADUMP_MIN_MEMORY_MB
 from kdive.providers.remote_libvirt.retrieve.host_dump_capture import host_dump_volume_name
 from scripts.coverage_campaign.contract import Cell
 from scripts.coverage_campaign.evidence import Outcome
@@ -56,10 +61,12 @@ from tests.integration.live_stack.scenario import (
     CellRun,
     Provision,
     ScenarioStop,
+    Sizing,
     on_catalog_system,
     provision_catalog,
     ssh_endpoint,
 )
+from tests.integration.live_stack.service_cells import _rows
 from tests.integration.live_stack.spine import (
     ConsoleObservation,
     SpinePhaseError,
@@ -79,8 +86,11 @@ from tests.integration.live_stack.tool_cells import (
     Grants,
     Guest,
     HttpCaller,
+    LaneBody,
     Rejection,
     Snapshot,
+    is_lane_rotation,
+    lane_for,
     lane_image,
     observe_guest,
     on_lane_system,
@@ -122,10 +132,15 @@ _EXTRA: dict[str, dict[str, object]] = {
     "introspect.run": {"helper": "sysinfo"},
     "introspect.script": {"script": "print(1)"},
 }
-# Crash options per functional cell: kdump arms the guest's crash kernel; host_dump preserves the
-# crashed domain for a memory dump (no crash kernel, which would power it off); target lets only
-# the admin role deny force_crash on the rejection target; live adds nothing.
-_CRASH_OPTIONS = frozenset({"kdump", "host_dump", "target", "live"})
+# Crash options per functional cell: kdump arms the guest's crash kernel; fadump adds the
+# firmware-assisted dump of a ppc64le System to that reservation; host_dump preserves the crashed
+# domain for a memory dump (no crash kernel, which would power it off); target lets only the
+# admin role deny force_crash on the rejection target; live adds nothing.
+_CRASH_OPTIONS = frozenset({"kdump", "fadump", "host_dump", "target", "live"})
+# A fadump System needs the fadump memory floor (ADR-0363), above the lane's default size.
+FADUMP_SIZING = Sizing(memory_mb=FADUMP_MIN_MEMORY_MB)
+# Admission's refusal of debug.fadump on a host whose QEMU lacks pseries fadump (ADR-0349).
+_FADUMP_UNSUPPORTED = "pseries_fadump_unsupported"
 _LANE_KEYS = ("guest_os", "guest_arch", "accelerator", "image_sha256")
 _HOST_KEYS = ("host_os", "host_arch")
 # vmcore.fetch's refusal of a method outside its core-producing set (handlers.py).
@@ -133,11 +148,19 @@ REFUSED_REASON = "method does not produce a vmcore"
 PANIC = "Kernel panic - not syncing"
 # The panic's dump_stack ``CPU:`` record follows it within a few lines.
 _PANIC_LINES = 8
-# kexec hands a crash-dump kernel its ELF core header address on the command line. Only x86's
-# setup_arch prints a `Command line:` record; other arches would need `Kernel command line:`.
-_CRASH_KERNEL_CMDLINE = re.compile(r"Command line:(?:.*\s)?elfcorehdr=\S")
+# The native pseries kernel logs the device-tree reservation before its version banner.
+_EARLY = re.compile(r"\[ *0\.000000\](?:\[ *[TC][0-9]+\])? ")
+_POWER_RESERVATION = re.compile(
+    r"OF: fdt: Reserving [1-9][0-9]* KiB of memory at 0x[0-9a-fA-F]+ for elfcorehdr"
+)
+_CMDLINE_RECORD = {"x86_64": "Command line:", "ppc64le": "Kernel command line:"}
+_CRASH_KERNEL_ARGUMENT = re.compile(r"(?:.*\s)?elfcorehdr=\S")
 # VMCOREINFO sits right after a core's headers: QEMU's ELF note, makedumpfile's sub-header block.
 _CORE_PREFIX = 16 << 20
+# The most sealed parts read to find the fixture's boot banner, which a boot prints in its first
+# part. A banner past them moves the baseline past the running boot: the poll skips its crash
+# parts and fails closed on its deadline, and the observation record names the moved baseline.
+_BANNER_PARTS = 4
 _ARM_BUDGET_S = 600.0
 _CONSOLE_DEADLINE_S = 600.0
 _DOWNLOAD_TIMEOUT_S = 600.0
@@ -162,13 +185,13 @@ def variant_of(cell: Cell) -> str:
 
 def options(cell: Cell) -> str:
     """The crash options a functional or unsupported cell provisions with."""
-    if cell.guest_arch != "x86_64":
-        raise ScenarioStop(Outcome.BLOCKED, f"{cell.id} is the POWER lane's (#2818)")
     variant = variant_of(cell)
     if cell.operation == "vmcore.fetch" and variant in ("kdump", "host_dump"):
         return variant
     if cell.operation == "vmcore.fetch" and variant in ("console", "gdbstub"):
         return "host_dump"  # a crashed System the handler refuses to fetch from
+    if variant == "fadump" and cell.kind == "functional":
+        return "fadump"  # ppc64le captures with it; the x86_64 cell only reads the advertisement
     if cell.operation in ("introspect.run", "introspect.script") or variant == "fadump":
         return "live"
     return "kdump"
@@ -183,8 +206,11 @@ def crash_profile(profile: Mapping[str, object], crash: str) -> dict[str, object
     ((provider, section),) = sections.items()
     if crash != "live":
         section["destructive_ops"] = ["force_crash"]
-    if crash == "kdump":
+    if crash in ("kdump", "fadump"):
         section["crashkernel"] = arch_traits(str(edited["arch"])).default_crashkernel
+    if crash == "fadump":
+        assert provider == "local-libvirt", "fadump has no remote form (#1427)"
+        section["debug"] = {"fadump": True}
     if crash == "host_dump" and provider == "remote-libvirt":
         section["host_dump"] = True
     elif crash == "host_dump":
@@ -193,12 +219,74 @@ def crash_profile(profile: Mapping[str, object], crash: str) -> dict[str, object
 
 
 def provision_with(crash: str) -> Provision:
-    """The lane provision, with ``crash`` options added to its profile."""
+    """The lane provision, with ``crash`` options added to its profile.
+
+    ``blocked`` when admission refuses a fadump profile because the host's QEMU has no pseries
+    fadump.
+    """
 
     async def provision(op: LiveStackClient, allocation: str, profile: dict[str, object]) -> str:
-        return await provision_catalog(op, allocation, crash_profile(profile, crash))
+        try:
+            return await provision_catalog(op, allocation, crash_profile(profile, crash))
+        except SpinePhaseError as exc:
+            if crash != "fadump" or exc.data.get("reason") != _FADUMP_UNSUPPORTED:
+                raise
+            raise ScenarioStop(
+                Outcome.BLOCKED,
+                "the host does not advertise pseries fadump: it needs QEMU >= 10.2 and a "
+                "resource discovery after the upgrade",
+            ) from None
 
     return provision
+
+
+async def on_cell_system(
+    run: CellRun,
+    base_url: str,
+    issuer: OidcIssuer,
+    db_url: str,
+    *,
+    project: str,
+    body: LaneBody,
+) -> None:
+    """Provision the System of ``run``'s cell with its crash options, then frame ``body`` on it.
+
+    The fadump cell frames its own System: the lane frame takes no size, and fadump needs
+    :data:`FADUMP_SIZING`.
+    """
+    crash = options(run.cell)
+    provision = provision_with(crash)
+    if crash != "fadump":
+        await on_lane_system(
+            run, base_url, issuer, db_url, project=project, body=body, provision=provision
+        )
+        return
+    lane = lane_for(run.cell)
+    name, _entry = lane_image()
+
+    async def framed(op: LiveStackClient, system_id: str, owned: list[str]) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            endpoint, key, probe = await observe_guest(
+                run, op, system_id, root / "frame", lane.entry
+            )
+            guest = Guest(
+                op, project, system_id, lane, endpoint, key, probe, owned, run.observed, root
+            )
+            observed = await body(guest)
+        run.prove("effect", {"exposure": run.cell.exposure, **observed})
+
+    await on_catalog_system(
+        run,
+        base_url,
+        issuer,
+        db_url,
+        project=project,
+        image=name,
+        body=framed,
+        provision=provision,
+        sizing=FADUMP_SIZING,
+    )
 
 
 def lane_keys(observed: Mapping[str, object], *, remote: bool = False) -> dict[str, object]:
@@ -240,6 +328,19 @@ def kdump_armed(probe: Mapping[str, str]) -> bool:
     return probe.get("loaded") == "1"
 
 
+def fadump_armed(probe: Mapping[str, str]) -> bool:
+    """Whether the guest kernel registered fadump with its firmware.
+
+    ``blocked`` when the kernel exposes no registration: it lacks ``CONFIG_FA_DUMP`` or its
+    firmware has no fadump, a missing prerequisite that no wait resolves.
+    """
+    if probe.get("registered") == "absent":
+        raise ScenarioStop(
+            Outcome.BLOCKED, "the guest kernel exposes no /sys/kernel/fadump/registered"
+        )
+    return probe.get("registered") == "1"
+
+
 def panic_seen(text: str, release: str) -> bool:
     """A console panic whose own ``CPU:`` record, among the next lines, names ``release``."""
     _, found, after = text.partition(PANIC)
@@ -247,25 +348,89 @@ def panic_seen(text: str, release: str) -> bool:
     return bool(found) and any(record.search(line) for line in after.splitlines()[:_PANIC_LINES])
 
 
-def crash_evidence(text: str, release: str) -> str | None:
+def boot_banner(release: str) -> re.Pattern[str]:
+    """The version record of a boot of ``release``, with or without printk caller IDs."""
+    return re.compile(rf"{_EARLY.pattern}Linux version {re.escape(release)}(?=\s)")
+
+
+async def current_boot_baseline(
+    observation: ConsoleObservation, client: LiveStackClient, release: str
+) -> None:
+    """Move ``observation``'s baseline to the running boot when that boot has no sealed part.
+
+    Local libvirt starts a console generation at each domain start, and rotation seals a part
+    only from 64 KiB of output (ADR-0273). The fixture boot of the cell's Run can print less
+    before the crash, so the newest sealed generation is then the previous boot's, and the
+    crash output seals part 0 of the running boot's generation. When the newest generation's
+    first parts do not carry the ``release`` boot banner, the baseline becomes the position
+    before that part 0: the poll accepts it, and still refuses a later generation and a gap.
+    """
+    newest = max(observation.baseline)[0]
+    positions = sorted(p for p in observation.baseline if p[0] == newest)
+    banner = boot_banner(release)
+    text = ""
+    try:
+        for position in positions[:_BANNER_PARTS]:
+            text += await observation.text(client, observation.baseline[position])
+            if banner.search(text):
+                return
+    except SpinePhaseError as exc:
+        exc.add_note(f"reading console generation {newest} for the crash baseline failed")
+        raise
+    observation.baseline[(newest + 1, -1)] = observation.baseline[positions[-1]]
+    observation.records.append(
+        {"baseline": [newest + 1, -1], "reason": f"generation {newest} has no {release} banner"}
+    )
+
+
+def _power_crash_kernel(text: str, release: str) -> bool:
+    """Bind the reservation before the banner or the command line after it to one early boot."""
+    banner = boot_banner(release)
+    marker = _CMDLINE_RECORD["ppc64le"]
+    reserved = fixture = False
+    lines = text.split("\n")
+    tail = lines.pop()
+    for line in lines:
+        prefix = _EARLY.match(line)
+        if not prefix or line.startswith(_CMDLINE_RECORD["x86_64"], prefix.end()):
+            reserved = fixture = False
+            continue
+        message = line[prefix.end() :].removesuffix("\r")
+        if _POWER_RESERVATION.fullmatch(message):
+            reserved, fixture = True, False
+        elif message.startswith("Linux version "):
+            fixture = banner.match(line) is not None
+            if reserved:
+                return fixture
+        elif message.startswith(marker):
+            if fixture and _CRASH_KERNEL_ARGUMENT.match(message, len(marker)):
+                return True
+            reserved = fixture = False
+    # A sealed part can end in the builder string. Its opening delimiter closes the release.
+    identity = banner.match(tail)
+    return reserved and identity is not None and tail.startswith(" (", identity.end())
+
+
+def crash_evidence(text: str, release: str, *, arch: str = "x86_64") -> str | None:
     """Which accepted form of a force crash ``text`` shows, or ``None`` (#3254).
 
     ``console_panic`` is :func:`panic_seen`. ``crash_kernel`` covers kdump-armed guests, whose
     crashing kernel enters the crash kernel before flushing its panic to the serial console:
-    a ``Linux version <release>`` boot banner whose first newline-terminated ``Command line:``
-    record carries ``elfcorehdr=``, which only kexec into a crash-dump kernel passes. A normal
-    boot of the same kernel lacks it, and a record belonging to a later banner does not count.
+    require the fixture banner and the same boot's ELF core header argument or, on POWER,
+    the early device-tree reservation for that header.
     """
-    if panic_seen(text, release):
+    if panic_seen(text[: text.rfind("\n") + 1], release):
         return "console_panic"
-    banner = re.compile(rf"\[\s*0\.000000\] Linux version {re.escape(release)}(?![\w.-])")
-    for found in banner.finditer(text):
-        record = text.find("Command line:", found.end())
+    if arch == "ppc64le":
+        return "crash_kernel" if _power_crash_kernel(text, release) else None
+    marker = _CMDLINE_RECORD[arch]
+    for found in boot_banner(release).finditer(text):
+        record = text.find(marker, found.end())
         later_banner = text.find("Linux version", found.end())
         if record < 0 or 0 <= later_banner < record:
             continue
         end = text.find("\n", record)
-        if end >= 0 and _CRASH_KERNEL_CMDLINE.search(text, record, end):
+        if end >= 0 and _CRASH_KERNEL_ARGUMENT.match(text, record + len(marker), end):
             return "crash_kernel"
     return None
 
@@ -404,6 +569,13 @@ _ARM_PROBE = (
     'printf "loaded=%s\\nkdump=%s\\n" "$(cat /sys/kernel/kexec_crash_loaded)" '
     '"$(systemctl is-active kdump || true)"'
 )
+FADUMP_PROBE = (
+    "registered=absent; "
+    "if [ -e /sys/kernel/fadump/registered ]; then "
+    "registered=$(cat /sys/kernel/fadump/registered) || exit 1; fi; "
+    "loaded=$(cat /sys/kernel/kexec_crash_loaded) || exit 1; "
+    'printf "registered=%s\\nloaded=%s\\n" "$registered" "$loaded"'
+)
 _FACTS = 'printf "release=%s\\nnodename=%s\\n" "$(uname -r)" "$(uname -n)"'
 
 
@@ -445,12 +617,20 @@ class Session:
         assert facts["release"] == self.manifest["release"], "the guest runs another kernel"
         return facts
 
-    async def armed(self) -> None:
-        """Wait until the guest's kdump service has loaded the crash kernel."""
+    async def armed(
+        self, probe: str = _ARM_PROBE, ready: Callable[[Mapping[str, str]], bool] = kdump_armed
+    ) -> dict[str, str]:
+        """Wait until ``ready`` accepts ``probe``'s answer, by default a loaded kdump crash kernel.
+
+        Returns the accepted answer.
+        """
         deadline = time.monotonic() + _ARM_BUDGET_S
-        while not kdump_armed(await self.shell(_ARM_PROBE)):
-            assert time.monotonic() < deadline, f"kdump not armed within {_ARM_BUDGET_S:.0f} s"
+        while not ready(answer := await self.shell(probe)):
+            assert time.monotonic() < deadline, (
+                f"crash capture not armed within {_ARM_BUDGET_S:.0f} s"
+            )
             await asyncio.sleep(5.0)
+        return answer
 
     async def crash(self, *, exposed: bool = False) -> None:
         """Crash the System and wait for the job's success and the durable ``crashed`` state."""
@@ -500,10 +680,16 @@ class Session:
 async def force_crash_body(s: Session) -> dict[str, object]:
     """The exposed crash: job success, durable ``crashed``, and crash evidence on the console."""
     await s.armed()
+    evidence = partial(
+        crash_evidence, release=s.manifest["release"], arch=str(s.run.cell.guest_arch)
+    )
     observation = ConsoleObservation()
     failure: BaseException | None = None
     try:
         before = await observation.snapshot(s.guest.op, s.guest.system_id)
+        # The remote collector appends across boots in generation zero (ADR-0273).
+        if s.run.cell.provider == "local-libvirt":
+            await current_boot_baseline(observation, s.guest.op, s.manifest["release"])
         await s.crash(exposed=True)
         part, text = await poll_for_new_console_part(
             s.guest.op,
@@ -512,10 +698,11 @@ async def force_crash_body(s: Session) -> dict[str, object]:
             PANIC,
             deadline_s=_CONSOLE_DEADLINE_S,
             interval_s=10,
-            predicate=lambda value: crash_evidence(value, s.manifest["release"]) is not None,
+            predicate=lambda value: evidence(value) is not None,
             observation=observation,
+            include_partial_line=s.run.cell.guest_arch == "ppc64le",
         )
-        form = crash_evidence(text, s.manifest["release"])
+        form = evidence(text)
         assert form is not None, (
             "the console shows neither the fixture kernel's panic nor its crash kernel"
         )
@@ -548,11 +735,51 @@ async def force_crash_body(s: Session) -> dict[str, object]:
             )
 
 
+async def advertised_methods(caller: HttpCaller, guest: Guest) -> list[str]:
+    """The capture methods ``systems.get`` reports for the System, read through the exposure."""
+    token = caller.token(grants(guest.project, "viewer"))
+    answer = await caller.call("systems.get", {"system_id": guest.system_id}, token, discover=True)
+    methods = one(answer).data.get("supported_capture_methods")
+    assert isinstance(methods, list), "systems.get does not report supported_capture_methods"
+    return sorted(map(str, methods))
+
+
+async def _fadump_armed(s: Session) -> dict[str, object]:
+    """The System advertises fadump, and its kernel registered it: no silent kdump fallback."""
+    methods = await advertised_methods(s.caller, s.guest)
+    assert {"fadump", "kdump", "host_dump"} <= set(methods), f"the System advertises only {methods}"
+    probe = await s.armed(FADUMP_PROBE, fadump_armed)
+    # A loaded kexec crash kernel beside a registered fadump is recorded, not judged (#1151).
+    return {
+        "advertised": methods,
+        "armed": "fadump_registered",
+        "kexec_crash_loaded": probe.get("loaded"),
+    }
+
+
+def _require_fadump_refs(refs: list[str], run_id: str) -> None:
+    """Require the published redacted key to name this Run and a fadump execution (ADR-0786)."""
+    key = re.compile(
+        rf"local/runs/{re.escape(run_id)}/vmcore-fadump-"
+        r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}-redacted"
+    )
+    # The first ref is the artifact ID. The rest are the object key and optional signed URL.
+    objects = [ref for ref in refs[1:] if key.fullmatch(ref)]
+    assert len(objects) == 1, "expected one redacted fadump object for this Run"
+    for ref in refs[1:]:
+        assert ref == objects[0] or urlsplit(ref).path.endswith("/" + objects[0]), (
+            "capture refs disagree on the fadump object"
+        )
+
+
 async def vmcore_body(s: Session) -> dict[str, object]:
     """Crash, capture through the exposure, then read the stored core back twice."""
     method = variant_of(s.run.cell)
+    armed: dict[str, object] = {}
     if method == "kdump":
         await s.armed()
+    if method == "fadump":
+        armed = await _fadump_armed(s)
     await s.crash()
     path = None
     if method == "host_dump" and s.guest.lane.pool_volume is not None:
@@ -560,6 +787,8 @@ async def vmcore_body(s: Session) -> dict[str, object]:
         path = s.guest.lane.pool_volume(host_dump_volume_name(UUID(s.guest.system_id)))
         s.guest.owned.append(path)
     refs = await s.capture(method, exposed=True)
+    if method == "fadump":
+        _require_fadump_refs(refs, s.run_id)
     dump: dict[str, object] = {}
     if path is not None:
         # The remote capture reclaims its per-System dump volume in its own finally.
@@ -571,6 +800,7 @@ async def vmcore_body(s: Session) -> dict[str, object]:
     require_core(info, s.manifest)
     return {
         **dump,
+        **armed,
         "method": method,
         "job": "succeeded",
         "refs_agree": True,
@@ -600,7 +830,7 @@ async def from_vmcore_body(s: Session) -> dict[str, object]:
     report = (await s.exposed(run_id=s.run_id)).data.get("report")
     sysinfo = section(report, "sysinfo")
     assert sysinfo["release"] == s.manifest["release"], "offline release is not the fixture's"
-    assert sysinfo["machine"] == "x86_64", f"offline machine {sysinfo['machine']!r}"
+    assert sysinfo["machine"] == s.run.cell.guest_arch, f"offline machine {sysinfo['machine']!r}"
     assert sysinfo["nodename"] == facts["nodename"], "offline nodename is not the guest's"
     assert "loop" in module_names(section(report, "modules")), "offline modules omit loop"
     return {"release": sysinfo["release"], "nodename": True, "module": "loop", "build_id": True}
@@ -683,6 +913,21 @@ async def boot(
     run: CellRun, guest: Guest, tree: Path, manifest: Mapping[str, Any]
 ) -> tuple[str, Endpoint]:
     """Boot the fixture kernel on ``guest``; its proofs become ``run``'s artifacts."""
+
+    async def power_crash_step(name: str, run_id: str) -> ToolResponse:
+        # Systemd status lines can push the crash banner past the last sealed console part.
+        if name == "install":
+            return await scalar(
+                guest.op, "runs.install", run_id=run_id, cmdline="systemd.show_status=false"
+            )
+        return await scalar(guest.op, f"runs.{name}", run_id=run_id)
+
+    local_power_crash = (
+        run.cell.provider == "local-libvirt"
+        and run.cell.guest_arch == "ppc64le"
+        and run.cell.operation == "control.force_crash"
+        and run.cell.kind == "functional"
+    )
     deep = CellRun(run.cell, run.writer, observed=run.observed)
     tmp = guest.scratch / "deep"
     tmp.mkdir()
@@ -697,6 +942,7 @@ async def boot(
         manifest=dict(manifest),
         tmp=tmp,
         installed_kernel=guest.lane.installed_kernel,
+        step=power_crash_step if local_power_crash else None,
     )
     run.artifacts.extend(deep.assertions.values())
     return run_id, await ssh_endpoint(guest.op, guest.system_id)
@@ -723,17 +969,14 @@ async def unsupported(
     """The fixture System's advertisement omits fadump and lists the x86_64 methods (ADR-0757).
 
     ``systems.get`` goes through the cell's exposure, so a gateway cell reads it through
-    ``tools.invoke``.
+    ``tools.invoke``. Only x86_64 has this cell: a ppc64le System advertises fadump.
     """
+    assert run.cell.guest_arch == "x86_64", f"{run.cell.id}: only x86_64 omits fadump"
     await boot(run, guest, tree, manifest)
-    token = caller.token(grants(guest.project, "viewer"))
-    answer = await caller.call("systems.get", {"system_id": guest.system_id}, token, discover=True)
-    env = one(answer)
-    methods = env.data.get("supported_capture_methods")
-    assert isinstance(methods, list), "systems.get does not report supported_capture_methods"
+    methods = await advertised_methods(caller, guest)
     assert "fadump" not in methods, "the x86_64 System advertises fadump"
     assert {"kdump", "host_dump"} <= set(methods), f"the System advertises only {methods}"
-    return {"tool": run.cell.operation, "advertised": sorted(map(str, methods))}
+    return {"tool": run.cell.operation, "advertised": methods}
 
 
 async def refused_method(
@@ -754,7 +997,7 @@ async def refused_method(
     run_id, endpoint = await boot(run, guest, tree, manifest)
     role = grants(guest.project, GATES["vmcore.fetch"])
     await Session(run, guest, caller, role, manifest, run_id, endpoint).crash()
-    jobs = partial(named_jobs, db_url, guest.system_id, run_id)
+    jobs = partial(named_jobs, db_url, guest.project, guest.system_id, run_id)
     before = await jobs()
     args = {"run_id": run_id, "method": method}
     answer = await caller.call("vmcore.fetch", args, caller.token(role), discover=True)
@@ -918,18 +1161,18 @@ def rejection(
     return Rejection(args, _stranger(), frozenset({_ISOLATION[tool].value}), absent_twin=twin)
 
 
-async def named_jobs(db_url: str, *object_ids: str) -> list[object]:
-    """Row count and row-text SHA-256 of the jobs naming a System or Run in their payload."""
-    async with await psycopg.AsyncConnection.connect(db_url) as conn:
-        await conn.set_read_only(True)
-        cursor = await conn.execute(
-            "SELECT count(*), coalesce(string_agg(t::text, ',' ORDER BY t::text), '') FROM jobs t "
-            "WHERE t.payload->>'system_id' = ANY(%s) OR t.payload->>'run_id' = ANY(%s)",
-            (list(object_ids), list(object_ids)),
-        )
-        row = await cursor.fetchone()
-    assert row is not None
-    return [row[0], hashlib.sha256(str(row[1]).encode()).hexdigest()]
+async def named_jobs(db_url: str, project: str, system_id: str, run_id: str) -> list[object]:
+    """Count and hash jobs naming the System or Run, apart from reconciler rotations."""
+    ids = [system_id, run_id]
+    jobs = await _rows(
+        db_url,
+        "SELECT kind, authorizing, payload, t::text AS row_text FROM jobs t "
+        "WHERE t.payload->>'system_id' = ANY(%s) OR t.payload->>'run_id' = ANY(%s) "
+        "ORDER BY row_text",
+        (ids, ids),
+    )
+    rows = [job["row_text"] for job in jobs if not is_lane_rotation(job, project, system_id)]
+    return [len(rows), hashlib.sha256(",".join(rows).encode()).hexdigest()]
 
 
 async def protected_state(
@@ -941,7 +1184,7 @@ async def protected_state(
     """
     return {
         "project": await project_state(db_url, project),
-        "jobs": await named_jobs(db_url, system_id, run_id),
+        "jobs": await named_jobs(db_url, project, system_id, run_id),
         "domain_defined": await asyncio.to_thread(domain_defined, system_id, connect),
     }
 
@@ -960,7 +1203,8 @@ def snapshot_of(db_url: str, target: CaptureTarget) -> Snapshot:
 async def capability(
     run: CellRun, caller: HttpCaller, base_url: str, issuer: OidcIssuer, db_url: str
 ) -> None:
-    """A crashed, Run-bound System refuses ``fadump`` as ``capability_unsupported``."""
+    """A crashed, Run-bound x86_64 System refuses ``fadump`` as ``capability_unsupported``."""
+    assert run.cell.guest_arch == "x86_64", f"{run.cell.id}: only x86_64 refuses fadump"
     name, entry = lane_image()
     project = f"cov-{secrets.token_hex(4)}"
 

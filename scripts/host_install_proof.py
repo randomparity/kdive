@@ -29,7 +29,13 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from kdive.images.rootfs.catalog import load_rootfs_catalog
 from scripts import kernel_fixtures
-from scripts.coverage_campaign.contract import Cell, build_contract, digest, image_family
+from scripts.coverage_campaign.contract import (
+    UNSUPPORTED_HOSTS,
+    Cell,
+    build_contract,
+    digest,
+    image_family,
+)
 from scripts.coverage_campaign.evidence import (
     Context,
     Evidence,
@@ -751,6 +757,11 @@ def run(args: argparse.Namespace) -> int:
     bundle_dir: Path = args.bundle.resolve()
     manifest, kernel_sha256 = bundle_inputs(bundle_dir)
     arch = str(manifest["arch"])
+    if (args.family, arch) in UNSUPPORTED_HOSTS:
+        raise ValueError(
+            f"{args.family} on {arch} is not a supported KDIVE host and has no "
+            "host-install cell (ADR-0877); select a supported family for this architecture"
+        )
     row = load_rootfs_catalog().get(image)
     if row is None or row.arch != arch:
         raise ValueError("guest image must be a catalog row of the bundle's architecture")

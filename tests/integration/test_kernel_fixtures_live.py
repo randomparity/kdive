@@ -118,6 +118,7 @@ async def upload_fixture(tree: Path, evidence: Path, row: dict[str, Any]) -> Non
             await build_and_upload_kernel(
                 client,
                 run_id=run.object_id,
+                arch="x86_64",
                 kernel_tree=tree,
                 evidence_dir=evidence / "upload",
                 with_vmlinux=True,

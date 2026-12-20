@@ -399,8 +399,13 @@ async def poll_for_new_console_part(
     interval_s: float,
     predicate: Callable[[str], bool] | None = None,
     observation: ConsoleObservation | None = None,
+    include_partial_line: bool = False,
 ) -> tuple[str, str]:
-    """Read a marker part, or an opt-in complete predicate stream with bounded evidence."""
+    """Read a marker part or match a predicate over a bounded, contiguous stream.
+
+    Predicates normally receive complete lines. Opt in to the unfinished final line only
+    when the predicate can verify its own field boundaries.
+    """
     if observation is None and predicate is None:
         deadline = time.monotonic() + deadline_s
         inspected_ids: set[str] = set()
@@ -452,8 +457,10 @@ async def poll_for_new_console_part(
             text = await observed.text(client, item)
             stream = stream + text if strict else text
             previous = position
-            closed_stream = stream[: stream.rfind("\n") + 1] if strict else stream
-            if predicate(closed_stream) if predicate is not None else marker in closed_stream:
+            candidate = stream
+            if strict and not include_partial_line:
+                candidate = stream[: stream.rfind("\n") + 1]
+            if predicate(candidate) if predicate is not None else marker in candidate:
                 if time.monotonic() >= observed.expires_at:
                     observed.fail("deadline")
                 return item.object_id, stream
@@ -980,8 +987,8 @@ async def build_and_upload_kernel(
     client: LiveStackClient,
     *,
     run_id: str,
+    arch: str,
     phase_name: str = "upload-build",
-    arch: str = "x86_64",
     with_vmlinux: bool = False,
     with_initrd: bool = False,
     require_kdump: bool = False,

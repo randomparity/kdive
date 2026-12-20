@@ -319,7 +319,11 @@ def test_target_state_reads_jobs_and_domain_through_the_lane(
     monkeypatch.setattr(control_cells, "domain_defined", defined)
     state = asyncio.run(control_cells.target_state("db", _TARGET, cast(Any, connect))())
     assert state == {"project": {}, "jobs": [0, ""], "domain_defined": False}
-    assert seen == ["cov-t", (_TARGET.system_id, _TARGET.run_id), (_TARGET.system_id, connect)]
+    assert seen == [
+        "cov-t",
+        (_TARGET.project, _TARGET.system_id, _TARGET.run_id),
+        (_TARGET.system_id, connect),
+    ]
 
 
 @dataclass

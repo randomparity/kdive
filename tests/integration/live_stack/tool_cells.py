@@ -39,6 +39,7 @@ import os
 import platform
 import re
 import secrets
+import shlex
 import sys
 import tempfile
 import xml.etree.ElementTree as ET  # noqa: S405 - libvirt XML of the provider  # nosec B405
@@ -47,7 +48,7 @@ from contextlib import AbstractAsyncContextManager, nullcontext, redirect_stderr
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path, PurePosixPath
-from typing import Literal, Protocol, TypeIs, cast, get_args
+from typing import Any, Literal, Protocol, TypeIs, cast, get_args
 from uuid import UUID
 
 import httpx
@@ -66,6 +67,7 @@ from kdive.cli.commands.verb_spec import GeneratedVerb
 from kdive.cli.reserved_flags import derive_cli_flag
 from kdive.config.cli_settings import CLI_CLIENT_ID
 from kdive.domain.errors import ErrorCategory
+from kdive.domain.operations.jobs import JobKind
 from kdive.images.rootfs.catalog import RootfsCatalogEntry, load_rootfs_catalog
 from kdive.mcp.dev_harness import (
     LiveStackClient,
@@ -78,6 +80,7 @@ from kdive.mcp.exposure import CORE_TOOLS
 from kdive.mcp.responses import ToolResponse
 from kdive.providers.ports.traffic import pcap_volume_name
 from kdive.providers.shared.runtime_paths import pcap_dir
+from kdive.reconciler.repairs.allocations import SYSTEM_RECONCILER_PRINCIPAL
 from scripts.coverage_campaign.contract import FILTERED_LIST_BOUNDARIES, Cell, build_contract
 from scripts.coverage_campaign.evidence import Context, InputBindings, Outcome
 from tests.integration.live_stack.cleanup import disk_absent
@@ -158,10 +161,38 @@ PUBLISHED_IMAGES = {
     ("ppc64le", "direct"): "fedora-kdive-ready-43-cloud-ppc64le",
     ("ppc64le", "gateway"): "rocky-kdive-ready-9-ppc64le",
 }
-# The DMI product UUID a KVM guest reports is its libvirt domain UUID.
-IDENTITY_PROBE = PROBE + '; printf "product_uuid=%s\\n" "$(cat /sys/class/dmi/id/product_uuid)"'
+# The guest file in which a KVM guest of each architecture reports its libvirt domain UUID:
+# firmware gives an x86_64 guest the DMI product UUID; a pseries guest has no DMI, and QEMU
+# gives it a device-tree property.
+_DOMAIN_UUID_FILES = {
+    "x86_64": "/sys/class/dmi/id/product_uuid",
+    "ppc64le": "/proc/device-tree/vm,uuid",
+}
 _SETTLE_S = 15.0
 _SETTLE_ATTEMPTS = 8
+
+
+def _domain_uuid_line(path: str) -> str:
+    """The shell command that prints ``domain_uuid=`` and the UUID that guest file ``path`` holds.
+
+    A device-tree string property ends with a NUL, which the command drops.
+    """
+    return f'printf "domain_uuid=%s\\n" "$(tr -d \'\\0\' < {shlex.quote(path)})"'
+
+
+def identity_probe(arch: str) -> str:
+    """:data:`PROBE` plus the libvirt domain UUID as a guest of architecture ``arch`` reports it."""
+    path = _DOMAIN_UUID_FILES.get(arch)
+    assert path, f"no domain UUID source is known for a guest of architecture {arch!r}"
+    return f"{PROBE}; {_domain_uuid_line(path)}"
+
+
+def assert_guest_is_domain(probe: Mapping[str, str], xml: str) -> None:
+    """Fail unless the guest that answered :func:`identity_probe` is the domain of ``xml``."""
+    domain = (ET.fromstring(xml).findtext("uuid") or "").strip().lower()  # noqa: S314  # nosec B314
+    assert domain, "the domain XML carries no UUID"
+    guest = probe.get("domain_uuid", "").strip().lower()
+    assert guest == domain, f"guest is not this domain: it reports {guest!r}, not {domain!r}"
 
 
 def configuration_of(catalog: Iterable[str]) -> str:
@@ -817,6 +848,18 @@ async def _observe(
     return observation
 
 
+def is_lane_rotation(row: Mapping[str, Any], project: str, system_id: str | None) -> bool:
+    """Match the reconciler's independent stream, never a request or a Run job."""
+    return (
+        system_id is not None
+        and row["kind"] == JobKind.CONSOLE_ROTATE.value
+        and row["authorizing"]
+        == {"principal": SYSTEM_RECONCILER_PRINCIPAL, "agent_session": None, "project": project}
+        and row["payload"].get("system_id") == system_id
+        and "run_id" not in row["payload"]
+    )
+
+
 def _digest(state: object) -> str:
     return hashlib.sha256(json.dumps(state, sort_keys=True, default=str).encode()).hexdigest()
 
@@ -1295,7 +1338,7 @@ async def observe_guest(
     endpoint, key = await asyncio.wait_for(
         authorize_ssh(op, system_id, scratch, "tool-cell"), timeout=900
     )
-    probe = await asyncio.to_thread(ssh_probe, endpoint, key, IDENTITY_PROBE)
+    probe = await asyncio.to_thread(ssh_probe, endpoint, key, identity_probe(entry.arch))
     assert probe.get("uid") == "0", f"ssh as root reported uid {probe.get('uid')!r}"
     assert os_matches(entry, probe), f"guest {probe.get('ID')} is not catalog {entry.distro}"
     run.observed |= {"guest_os": f"{entry.distro}:{entry.version}", "guest_arch": entry.arch}

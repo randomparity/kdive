@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -249,9 +250,9 @@ def test_protected_snapshot_covers_selected_terminal_owner(
     monkeypatch.setattr(carrier, "_rows", rows)
     monkeypatch.setattr(carrier, "_own_versions", lambda _prefix: [])
     monkeypatch.setattr(carrier, "_live_state", live)
-    before = asyncio.run(carrier._protected("db", "project"))
+    before = asyncio.run(carrier._protected("db", "project", None))
     facts[changed][0]["protected"] = "changed"
-    after = asyncio.run(carrier._protected("db", "project"))
+    after = asyncio.run(carrier._protected("db", "project", None))
     assert after != before
 
 
@@ -373,7 +374,7 @@ def test_list_detects_a_server_ignoring_filter(
 ) -> None:
     from contextlib import asynccontextmanager
     from types import SimpleNamespace
-    from typing import Any, cast
+    from typing import cast
 
     facts = [
         {"id": "current", "project": "p", "state": "ready", "allocation_id": "a", "shape": None},
@@ -453,7 +454,7 @@ def test_frame_evidence_survives_without_changing_service_context(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fails: bool, tool: str
 ) -> None:
     import json
-    from typing import Any, cast
+    from typing import cast
 
     from tests.integration.live_stack.evidence import EvidenceWriter
 
@@ -497,7 +498,7 @@ def test_complete_observation_uses_production_response(
     monkeypatch: pytest.MonkeyPatch, damage: str
 ) -> None:
     from types import SimpleNamespace
-    from typing import Any, cast
+    from typing import cast
     from uuid import UUID
 
     from kdive.mcp.tools.lifecycle.runs.complete_build import _complete_envelope
@@ -561,3 +562,305 @@ def test_complete_observation_uses_production_response(
     else:
         with pytest.raises((AssertionError, KeyError)):
             asyncio.run(pending)
+
+
+_X86_METHODS = ["host_dump", "kdump"]
+_PPC64LE_METHODS = ["fadump", "host_dump", "kdump"]
+
+
+@pytest.mark.parametrize(
+    ("arch", "reported", "accepted"),
+    [
+        ("x86_64", _X86_METHODS, True),
+        ("ppc64le", _PPC64LE_METHODS, True),
+        ("ppc64le", _X86_METHODS, False),
+        ("x86_64", _PPC64LE_METHODS, False),
+    ],
+    ids=["x86_64", "ppc64le", "ppc64le-with-x86-list", "x86_64-with-fadump"],
+)
+def test_systems_get_capture_methods_follow_the_lane_system_arch(
+    monkeypatch: pytest.MonkeyPatch, arch: str, reported: list[str], accepted: bool
+) -> None:
+    # #3891 / ADR-0757: the expectation follows the System's profile (guest) architecture.
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from typing import cast
+
+    system_row: dict[str, object] = {
+        "state": "ready",
+        "project": "p",
+        "shape": "small",
+        "label": "lane",
+        "allocation_id": "allocation",
+        "provisioning_profile": {"arch": arch},
+    }
+    allocation_row: dict[str, object] = {
+        "resource_id": "resource",
+        "project": "p",
+        "state": "active",
+    }
+
+    @asynccontextmanager
+    async def owned(_c: object, _project: str, _db: str):
+        yield SimpleNamespace(id="investigation", caller=None)
+
+    async def create(*_args: object) -> str:
+        return "run"
+
+    async def row(_db: str, query: str, _key: str) -> dict[str, object]:
+        return system_row if query == carrier._SYSTEM else allocation_row
+
+    async def call(_c: object, _g: object, tool: str, **_args: object) -> ToolResponse:
+        assert tool == "systems.get"
+        return ToolResponse.success(
+            "system",
+            "ready",
+            data={
+                "project": "p",
+                "shape": "small",
+                "label": "lane",
+                "allocation_id": "allocation",
+                "resource_id": "resource",
+                "resource_kind": "local-libvirt",
+                "active_run": {"id": "run", "state": "created"},
+                "run_investigation_ids": ["investigation"],
+                "supports_snapshots": True,
+                "supports_traffic_capture": True,
+                "supported_capture_methods": list(reported),
+            },
+        )
+
+    monkeypatch.setattr(carrier, "_owned", owned)
+    monkeypatch.setattr(carrier, "_create", create)
+    monkeypatch.setattr(carrier, "_row", row)
+    monkeypatch.setattr(carrier, "_call", call)
+    pending = carrier._system_body(
+        cast(carrier.HttpCaller, None),
+        carrier._viewer("p"),
+        db="db",
+        system=SimpleNamespace(project="p", system_id="system"),
+    )
+    if accepted:
+        assert asyncio.run(pending)["capabilities"] is True
+    else:
+        with pytest.raises(AssertionError):
+            asyncio.run(pending)
+
+
+class _UploadReached(Exception):
+    """Stops the queued-install body at the upload, after the arch has reached it."""
+
+
+def test_ppc64le_queued_install_creates_and_uploads_for_the_system_arch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from types import SimpleNamespace
+    from typing import Any, cast
+
+    monkeypatch.setenv("KDIVE_3097_EXCLUSIVE_QUEUE", "approved")
+    monkeypatch.setattr(carrier, "_fixture", lambda: (tmp_path, {"arch": "ppc64le"}))
+    created: list[dict[str, object]] = []
+    uploaded: list[dict[str, object]] = []
+
+    async def rows(_db: str, query: str, params: object = ()) -> list[dict[str, object]]:
+        assert "provisioning_profile->>'arch'" in query and params == ("system",)
+        return [{"arch": "ppc64le"}]
+
+    async def call(_c: Any, _g: Any, tool: str, **args: object) -> ToolResponse:
+        assert tool == "runs.create"
+        created.append(args)
+        data = {
+            "investigation_id": "investigation",
+            "system_id": "system",
+            "target_kind": "local-libvirt",
+        }
+        return ToolResponse.success("run", "created", data=data)
+
+    async def upload(client: object, **kwargs: object) -> None:
+        uploaded.append({"client": client, **kwargs})
+        raise _UploadReached
+
+    monkeypatch.setattr(carrier, "_rows", rows)
+    monkeypatch.setattr(carrier, "_call", call)
+    monkeypatch.setattr(carrier, "build_and_upload_kernel", upload)
+    system = SimpleNamespace(op="op", project="project", system_id="system")
+    inv = carrier._Investigation("investigation", cast(Any, None), "token")
+    with pytest.raises(_UploadReached):
+        asyncio.run(
+            carrier._queued_install(
+                cast(Any, None), carrier._contributor("project"), "db", system, inv
+            )
+        )
+    assert created[0]["build_profile"] == {"schema_version": 1, "arch": "ppc64le"}
+    assert uploaded == [
+        {
+            "client": "op",
+            "run_id": "run",
+            "arch": "ppc64le",
+            "kernel_tree": tmp_path,
+            "with_vmlinux": True,
+        }
+    ]
+
+
+def test_queued_install_refuses_a_fixture_built_for_another_arch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from types import SimpleNamespace
+    from typing import Any, cast
+
+    monkeypatch.setenv("KDIVE_3097_EXCLUSIVE_QUEUE", "approved")
+    monkeypatch.setattr(carrier, "_fixture", lambda: (tmp_path, {"arch": "x86_64"}))
+
+    async def rows(_db: str, _query: str, _params: object = ()) -> list[dict[str, object]]:
+        return [{"arch": "ppc64le"}]
+
+    async def call(*_args: object, **_kwargs: object) -> ToolResponse:
+        raise AssertionError("runs.create reached")
+
+    monkeypatch.setattr(carrier, "_rows", rows)
+    monkeypatch.setattr(carrier, "_call", call)
+    system = SimpleNamespace(op="op", project="project", system_id="system")
+    inv = carrier._Investigation("investigation", cast(Any, None), "token")
+    with pytest.raises(AssertionError, match="x86_64 kernel fixture cannot boot the ppc64le"):
+        asyncio.run(
+            carrier._queued_install(
+                cast(Any, None), carrier._contributor("project"), "db", system, inv
+            )
+        )
+    assert inv.runs == []
+
+
+def _rotation() -> dict[str, Any]:
+    return {
+        "id": "rotation",
+        "kind": "console_rotate",
+        "state": "queued",
+        "authorizing": {"principal": "system:reconciler", "agent_session": None, "project": "p"},
+        "payload": {"system_id": "s"},
+        "inv": None,
+    }
+
+
+@pytest.mark.parametrize("named", [False, True])
+def test_live_snapshots_isolate_only_reconciler_work(
+    monkeypatch: pytest.MonkeyPatch, named: bool
+) -> None:
+    from tests.integration.live_stack import capture_cells
+
+    jobs: list[dict[str, Any]] = []
+
+    async def rows(_db: str, query: str, params: object) -> list[dict[str, Any]]:
+        if "FROM jobs" not in query:
+            return []
+        return [dict(job, row_text=str(job)) for job in jobs]
+
+    async def live(_db: str, _project: str) -> dict[str, object]:
+        return {}
+
+    monkeypatch.setattr(carrier, "_rows", rows)
+    monkeypatch.setattr(carrier, "_live_state", live)
+    if named:
+        monkeypatch.setattr(capture_cells, "_rows", rows)
+
+    def snapshot() -> object:
+        if named:
+            return asyncio.run(capture_cells.named_jobs("db", "p", "s", "r"))
+        return asyncio.run(carrier._protected("db", "p", "s"))
+
+    before = snapshot()
+    jobs.append(_rotation())
+    assert snapshot() == before
+    jobs[0]["state"] = "succeeded"
+    assert snapshot() == before
+    caller = _rotation()
+    caller["id"] = "caller"
+    caller["authorizing"]["principal"] = "tenant"
+    jobs.append(caller)
+    inserted = snapshot()
+    assert inserted != before
+    caller["state"] = "running"
+    assert snapshot() != inserted
+    jobs.pop()
+    assert snapshot() == before
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"kind": "install"},
+        {"payload": {"system_id": "other"}},
+        {"payload": {"system_id": "s", "run_id": "r"}},
+        {"authorizing": {"principal": "system:reconciler", "project": "p"}},
+        {"authorizing": {**_rotation()["authorizing"], "agent_session": "a"}},
+        {"authorizing": {**_rotation()["authorizing"], "project": "other"}},
+    ],
+)
+def test_rotation_requires_exact_origin(change: dict[str, object]) -> None:
+    assert not carrier.is_lane_rotation(_rotation() | change, "p", "s")
+    assert not carrier.is_lane_rotation(_rotation(), "p", None)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "seen",
+        "unseen",
+        "foreign",
+        "late",
+        "order",
+        "duplicate",
+        "missing",
+        "filtered",
+        "deleted",
+        "update",
+        "transition",
+    ],
+)
+def test_job_pages_verify_arrivals(monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    from typing import cast
+
+    before = [
+        dict(_rotation(), id="install", kind="install", state="canceled"),
+        dict(_rotation(), id="existing", state="succeeded"),
+    ]
+    new = _rotation()
+    after = [new, *before] if case != "late" else before.copy()
+    if case == "foreign":
+        new["authorizing"]["principal"] = "caller"
+    if case == "deleted":
+        after.pop()
+    if case == "update":
+        after[1] = dict(before[0], state="failed")
+    if case == "transition":
+        before[1] = dict(before[1], state="queued")
+
+    async def rows(*args: Any):
+        return after
+
+    async def pages(*args: Any):
+        return {
+            "unseen": ["install", "existing"],
+            "order": ["install", "rotation", "existing"],
+            "duplicate": ["rotation", "rotation", "install", "existing"],
+            "missing": ["rotation", "install"],
+            "deleted": ["rotation", "install"],
+            "filtered": ["rotation", "install"],
+        }.get(case, ["rotation", "install", "existing"])
+
+    monkeypatch.setattr(carrier, "_rows", rows)
+    monkeypatch.setattr(carrier, "_pages", pages)
+    request = {"kind": "install"} if case == "filtered" else {"system_id": "s"}
+    check = carrier._job_pages(
+        cast(carrier.HttpCaller, None),
+        carrier._viewer("p"),
+        request,
+        db="db",
+        system_id="s",
+        before=before,
+    )
+    if case in {"seen", "unseen", "transition"}:
+        assert asyncio.run(check) == after
+    else:
+        with pytest.raises(AssertionError):
+            asyncio.run(check)

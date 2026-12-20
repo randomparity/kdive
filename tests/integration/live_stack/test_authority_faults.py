@@ -26,6 +26,7 @@ from tests.live_vm.installed_remote_authority_support import RemoteAuthorityProo
 _SYSTEM = "11111111-2222-4333-8444-555555555555"
 _ACTIVATION = "22222222-2222-4333-8444-555555555555"
 _PREFIX = "kdive-2151-aaaaaaaaaaaa-0123abcd"
+_ARCH = "x86_64"
 
 
 class _FakeBarrier:
@@ -165,7 +166,7 @@ def test_remote_activation_blocker_names_the_envelope_reason(
 
     monkeypatch.setattr(authority_faults, "start_external_boot_activation", refused)
     with pytest.raises(ScenarioStop) as stop:
-        asyncio.run(authority_faults.activate(_system(remote=True)))
+        asyncio.run(authority_faults.activate(_system(remote=True), guest_arch=_ARCH))
     assert stop.value.outcome is Outcome.BLOCKED
     assert str(stop.value) == (
         "remote external-boot activation failed at boot (error envelope; "
@@ -185,7 +186,7 @@ def test_only_a_remote_activation_uploads_an_initrd(
 
     monkeypatch.setattr(authority_faults, "start_external_boot_activation", start)
     monkeypatch.setattr(authority_faults, "drain_job", _async())
-    asyncio.run(authority_faults.activate(_system(remote=remote)))
+    asyncio.run(authority_faults.activate(_system(remote=remote), guest_arch=_ARCH))
     assert [(kwargs["with_initrd"], kwargs["require_kdump"]) for kwargs in started] == [
         (remote, not remote)
     ]
@@ -259,7 +260,10 @@ def test_force_release_arm_requires_refusal_then_release(monkeypatch: pytest.Mon
     _fake_arm_a(monkeypatch, fake)
     observed = asyncio.run(
         authority_faults.held_teardown_release(
-            _system(), "db", _force_release(_refusal(authority_faults.TEARDOWN_REQUIRED))
+            _system(),
+            "db",
+            _force_release(_refusal(authority_faults.TEARDOWN_REQUIRED)),
+            guest_arch=_ARCH,
         )
     )
     assert observed["refusal"] == authority_faults.TEARDOWN_REQUIRED
@@ -282,7 +286,10 @@ def test_force_release_arm_observes_the_release_outside_the_envelope(
     with pytest.raises(AssertionError, match=message):
         asyncio.run(
             authority_faults.held_teardown_release(
-                _system(), "db", _force_release(_refusal(authority_faults.TEARDOWN_REQUIRED))
+                _system(),
+                "db",
+                _force_release(_refusal(authority_faults.TEARDOWN_REQUIRED)),
+                guest_arch=_ARCH,
             )
         )
 
@@ -296,7 +303,10 @@ def test_force_release_arm_requires_the_allocation_active_before_release(
     with pytest.raises(AssertionError, match="teardown released"):
         asyncio.run(
             authority_faults.held_teardown_release(
-                _system(), "db", _force_release(_refusal(authority_faults.TEARDOWN_REQUIRED))
+                _system(),
+                "db",
+                _force_release(_refusal(authority_faults.TEARDOWN_REQUIRED)),
+                guest_arch=_ARCH,
             )
         )
 
@@ -309,7 +319,10 @@ def test_force_release_arm_rejects_another_refusal_reason(
     with pytest.raises(AssertionError, match="external_boot_restricted"):
         asyncio.run(
             authority_faults.held_teardown_release(
-                _system(), "db", _force_release(_refusal("external_boot_restricted"))
+                _system(),
+                "db",
+                _force_release(_refusal("external_boot_restricted")),
+                guest_arch=_ARCH,
             )
         )
     assert fake.state == "idle"
@@ -412,7 +425,7 @@ def test_orphan_arm_publishes_and_resolves_exactly_its_row(
     fake = _FakeBarrier()
     resolved = _fake_arm_b(monkeypatch, fake, _async())
     observed = asyncio.run(
-        authority_faults.quarantined_orphan(_system(), "db", _resolver(resolved))
+        authority_faults.quarantined_orphan(_system(), "db", _resolver(resolved), guest_arch=_ARCH)
     )
     assert resolved == [
         {"system_id": _SYSTEM, "object_identities": ["sha256:a"], "disposition": "delete"}
@@ -433,7 +446,11 @@ def test_orphan_failure_after_publication_resolves_its_rows(
     fake = _FakeBarrier()
     resolved = _fake_arm_b(monkeypatch, fake, drain)
     with pytest.raises(AssertionError, match="release did not finish"):
-        asyncio.run(authority_faults.quarantined_orphan(_system(), "db", _resolver(resolved)))
+        asyncio.run(
+            authority_faults.quarantined_orphan(
+                _system(), "db", _resolver(resolved), guest_arch=_ARCH
+            )
+        )
     assert [args["object_identities"] for args in resolved] == [["sha256:a"]]
 
 
@@ -450,7 +467,11 @@ def test_orphan_failure_before_the_row_is_seen_resolves_it(
 
     monkeypatch.setattr(authority_faults, "_published_row", interrupted)
     with pytest.raises(KeyboardInterrupt):
-        asyncio.run(authority_faults.quarantined_orphan(_system(), "db", _resolver(resolved)))
+        asyncio.run(
+            authority_faults.quarantined_orphan(
+                _system(), "db", _resolver(resolved), guest_arch=_ARCH
+            )
+        )
     assert [args["object_identities"] for args in resolved] == [["sha256:a"]]
 
 
@@ -486,7 +507,9 @@ def test_remote_orphan_arm_observes_the_remote_receipt_and_row(
         ],
     )
     observed = asyncio.run(
-        authority_faults.quarantined_orphan(_system(remote=True), "db", _resolver(resolved))
+        authority_faults.quarantined_orphan(
+            _system(remote=True), "db", _resolver(resolved), guest_arch=_ARCH
+        )
     )
     assert seen == [(_SYSTEM, _ACTIVATION)] * 2
     assert observed["resolved"] == "deleted"
@@ -552,7 +575,7 @@ def test_conflict_arm_records_then_resolves_by_restoring_the_source(
             ("terminal", "resolve-conflict", "source", "source", _COMPOSITE),
         ],
     )
-    observed = asyncio.run(authority_faults.recorded_conflict(_system(), "db"))
+    observed = asyncio.run(authority_faults.recorded_conflict(_system(), "db", guest_arch=_ARCH))
     assert calls == [
         "perturb",
         "drain:release",
@@ -566,13 +589,13 @@ def test_conflict_arm_records_then_resolves_by_restoring_the_source(
 def test_conflict_arm_refuses_a_release_that_succeeded(monkeypatch: pytest.MonkeyPatch) -> None:
     _fake_conflict_arm(monkeypatch, {}, [])
     with pytest.raises(AssertionError, match="succeeded over a third identity"):
-        asyncio.run(authority_faults.recorded_conflict(_system(), "db"))
+        asyncio.run(authority_faults.recorded_conflict(_system(), "db", guest_arch=_ARCH))
 
 
 def test_conflict_arm_refuses_another_failure_category(monkeypatch: pytest.MonkeyPatch) -> None:
     _fake_conflict_arm(monkeypatch, {"release": "infrastructure_failure"}, [])
     with pytest.raises(AssertionError, match="infrastructure_failure"):
-        asyncio.run(authority_faults.recorded_conflict(_system(), "db"))
+        asyncio.run(authority_faults.recorded_conflict(_system(), "db", guest_arch=_ARCH))
 
 
 def test_conflict_arm_requires_the_authority_conflict_head(
@@ -584,7 +607,7 @@ def test_conflict_arm_requires_the_authority_conflict_head(
         [("terminal", "recover", "source", "source", _COMPOSITE)],
     )
     with pytest.raises(AssertionError, match="source"):
-        asyncio.run(authority_faults.recorded_conflict(_system(), "db"))
+        asyncio.run(authority_faults.recorded_conflict(_system(), "db", guest_arch=_ARCH))
 
 
 def test_conflict_arm_refuses_a_resolution_that_stays_conflicted(
@@ -596,7 +619,7 @@ def test_conflict_arm_refuses_a_resolution_that_stays_conflicted(
         [("terminal", "recover", "conflict", "conflict", _COMPOSITE)],
     )
     with pytest.raises(SpinePhaseError, match="resolve-conflict"):
-        asyncio.run(authority_faults.recorded_conflict(_system(), "db"))
+        asyncio.run(authority_faults.recorded_conflict(_system(), "db", guest_arch=_ARCH))
 
 
 def test_conflict_arm_requires_the_resolution_head_to_be_the_source(
@@ -611,7 +634,7 @@ def test_conflict_arm_requires_the_resolution_head_to_be_the_source(
         ],
     )
     with pytest.raises(AssertionError, match="resolve-conflict"):
-        asyncio.run(authority_faults.recorded_conflict(_system(), "db"))
+        asyncio.run(authority_faults.recorded_conflict(_system(), "db", guest_arch=_ARCH))
 
 
 def test_conflict_arm_tolerates_a_release_repair_after_the_resolution(
@@ -626,7 +649,7 @@ def test_conflict_arm_tolerates_a_release_repair_after_the_resolution(
         ],
         current=9,
     )
-    observed = asyncio.run(authority_faults.recorded_conflict(_system(), "db"))
+    observed = asyncio.run(authority_faults.recorded_conflict(_system(), "db", guest_arch=_ARCH))
     assert observed["activation"] == "recovered"
 
 
@@ -643,7 +666,7 @@ def test_conflict_arm_requires_the_resolution_to_anchor_a_record(
         anchored=None,
     )
     with pytest.raises(AssertionError, match="anchored no journal record"):
-        asyncio.run(authority_faults.recorded_conflict(_system(), "db"))
+        asyncio.run(authority_faults.recorded_conflict(_system(), "db", guest_arch=_ARCH))
 
 
 def test_conflict_arm_requires_the_activation_recovered(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -657,7 +680,7 @@ def test_conflict_arm_requires_the_activation_recovered(monkeypatch: pytest.Monk
         states=("recovery_conflict", "recovery_conflict"),
     )
     with pytest.raises(AssertionError):
-        asyncio.run(authority_faults.recorded_conflict(_system(), "db"))
+        asyncio.run(authority_faults.recorded_conflict(_system(), "db", guest_arch=_ARCH))
 
 
 _CONFLICT_HEADS = [
@@ -675,7 +698,7 @@ def test_conflict_arm_awaits_the_reconciler_release(monkeypatch: pytest.MonkeyPa
     )
     monkeypatch.setattr(authority_faults, "RELEASE_REPAIR_DEADLINE_S", 5.0)
     monkeypatch.setattr(authority_faults, "_POLL_S", 0.0)
-    observed = asyncio.run(authority_faults.recorded_conflict(_system(), "db"))
+    observed = asyncio.run(authority_faults.recorded_conflict(_system(), "db", guest_arch=_ARCH))
     assert calls.count("drain:release") == 1, "a second release was admitted"
     assert (observed["release_after_resolution"], observed["release_credits"]) == ("reconciler", 1)
 
@@ -687,7 +710,7 @@ def test_conflict_arm_refuses_a_release_that_never_cleans_up(
         monkeypatch, {"release": "conflict"}, list(_CONFLICT_HEADS), cleanup=[(False, 0)] * 4
     )
     with pytest.raises(AssertionError, match="reconciler did not complete"):
-        asyncio.run(authority_faults.recorded_conflict(_system(), "db"))
+        asyncio.run(authority_faults.recorded_conflict(_system(), "db", guest_arch=_ARCH))
 
 
 def test_conflict_arm_requires_the_release_credit(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -695,7 +718,7 @@ def test_conflict_arm_requires_the_release_credit(monkeypatch: pytest.MonkeyPatc
         monkeypatch, {"release": "conflict"}, list(_CONFLICT_HEADS), cleanup=[(True, 0)] * 4
     )
     with pytest.raises(AssertionError, match="release credit"):
-        asyncio.run(authority_faults.recorded_conflict(_system(), "db"))
+        asyncio.run(authority_faults.recorded_conflict(_system(), "db", guest_arch=_ARCH))
 
 
 @pytest.mark.parametrize("arm", ["held_teardown_release", "quarantined_orphan"])
@@ -713,7 +736,7 @@ def test_arms_upload_the_kernel_tree_they_are_given(
     tree = Path("/fixture/tree")
     body = getattr(authority_faults, arm)
     with pytest.raises(RuntimeError, match="stop after activation"):
-        asyncio.run(body(_system(), "db", _async(), kernel_tree=tree))
+        asyncio.run(body(_system(), "db", _async(), kernel_tree=tree, guest_arch=_ARCH))
     assert seen == [tree]
 
 
@@ -730,8 +753,35 @@ def test_the_conflict_arm_uploads_the_kernel_tree_it_is_given(
     monkeypatch.setattr(authority_faults, "activate", activate)
     tree = Path("/fixture/tree")
     with pytest.raises(RuntimeError, match="stop after activation"):
-        asyncio.run(authority_faults.recorded_conflict(_system(), "db", kernel_tree=tree))
+        asyncio.run(
+            authority_faults.recorded_conflict(_system(), "db", kernel_tree=tree, guest_arch=_ARCH)
+        )
     assert seen == [tree]
+
+
+@pytest.mark.parametrize(
+    "arm", ["held_teardown_release", "quarantined_orphan", "recorded_conflict"]
+)
+def test_arms_start_the_activation_with_the_cell_guest_arch(
+    monkeypatch: pytest.MonkeyPatch, arm: str
+) -> None:
+    # A ppc64le cell given the x86_64 default fails the spine's FW_CFG clause at upload (#3902).
+    seen: list[object] = []
+
+    async def start(*_args: object, **kwargs: object) -> ActivationJob:
+        seen.append(kwargs["guest_arch"])
+        raise RuntimeError("stop after start")
+
+    monkeypatch.setattr(authority_faults, "require_evidence_read_access", _async())
+    monkeypatch.setattr(authority_faults, "start_external_boot_activation", start)
+    if arm == "recorded_conflict":
+        run = authority_faults.recorded_conflict(_system(), "db", guest_arch="ppc64le")
+    else:
+        body = getattr(authority_faults, arm)
+        run = body(_system(), "db", _async(), guest_arch="ppc64le")
+    with pytest.raises(RuntimeError, match="stop after start"):
+        asyncio.run(run)
+    assert seen == ["ppc64le"]
 
 
 def test_activation_forwards_the_kernel_tree_and_evidence_dir(
@@ -747,7 +797,7 @@ def test_activation_forwards_the_kernel_tree_and_evidence_dir(
     monkeypatch.setattr(authority_faults, "drain_job", _async())
     asyncio.run(
         authority_faults.activate(
-            _system(), kernel_tree=Path("/tree"), evidence_dir=Path("/evidence")
+            _system(), kernel_tree=Path("/tree"), evidence_dir=Path("/evidence"), guest_arch=_ARCH
         )
     )
     assert (seen["kernel_tree"], seen["evidence_dir"]) == (Path("/tree"), Path("/evidence"))
