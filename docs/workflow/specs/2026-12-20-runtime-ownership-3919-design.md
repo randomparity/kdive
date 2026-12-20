@@ -35,9 +35,10 @@ ownership, callers, interfaces and release commitments unchanged.
    authorized actor, trust boundary, durable evidence, retry and publication conditions,
    recovery owner or ownership gap, and relevant test or gap. Identify seeded states.
 2. Identify who establishes worker termination and what happens on failure for the
-   distinct mechanisms across the three deployments.
+   distinct mechanisms across the three deployments, including systemd boot changes.
 3. Use the three case reports to distinguish local defects, proof gaps and missing ownership.
-   Include host restart, lease loss during a pause and interrupted cleanup. Give #3924
+   Separate installed daemon startup, reachable endpoint checks and recovery after probe
+   failure in #3906. Include lease loss during a pause and interrupted cleanup. Give #3924
    interruption points and small disposable checks for provision, capture and teardown.
 
 ## Validation
