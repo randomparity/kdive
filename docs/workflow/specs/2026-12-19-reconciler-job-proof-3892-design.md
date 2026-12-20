@@ -16,7 +16,8 @@ Keep production behavior and the list response unchanged. Keep job contents out 
 Use one test predicate matching the authorizing object constructed in
 `src/kdive/reconciler/repairs/console_rotation.py`, including explicit null agent session,
 the reconciler principal and expected project. Require console_rotate and the exact
-fixture System in the payload. Without a System, protect every job.
+fixture System in the payload. Reject any run_id on a rotation since the reconciler
+never supplies one. Without a System, protect every job.
 
 Exclude this background stream from the rejection comparison. No rejected tool targets
 rotation jobs. Even jobs.cancel targets a provisioning job. Keep every other job's full

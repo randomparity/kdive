@@ -22,7 +22,7 @@ for the named-job digest. Pass the project from all named-job callers including
 
 - Add deterministic before/after tests for both producers. Insert a matching rotation,
   advance it from queued to succeeded and separately insert, update or remove a caller
-  job. Vary principal, session, project and System, including no System.
+  job. Vary principal, session, project and System, including no System or an extra run_id.
 - Run `just test-verbose tests/integration/live_stack/test_run_system_job_cells.py`
   and observe the race failure.
 - Implement `is_lane_rotation(row: Mapping[str, Any], project: str, system_id: str | None) -> bool`.
