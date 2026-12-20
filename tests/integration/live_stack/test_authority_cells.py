@@ -32,11 +32,11 @@ _MANIFEST: dict[str, Any] = {"arch": "x86_64"}
 
 
 @cache
-def _cell(tool: str, provider: str) -> Cell:
+def _cell(tool: str, provider: str, arch: str = "x86_64") -> Cell:
     return next(
         c
         for c in tool_cells((tool,))
-        if c.kind == "functional" and c.provider == provider and c.guest_arch == "x86_64"
+        if c.kind == "functional" and c.provider == provider and c.guest_arch == arch
     )
 
 
@@ -196,7 +196,7 @@ def _fake_release(
     async def activate(system: AuthoritySystem, **kwargs: Any) -> ActivationJob:
         write_upload(kwargs["evidence_dir"])
         system.ledger.record(OwnedResource(kind="run", identity="run-1"))
-        calls.append(f"activate:{kwargs['kernel_tree']}")
+        calls.append(f"activate:{kwargs['kernel_tree']}:{kwargs['guest_arch']}")
         return ActivationJob("inv", "run-1", "activate-job")
 
     patches: dict[str, Any] = {
@@ -215,9 +215,10 @@ def _fake_release(
 
 
 def _released(
-    tmp_path: Path, answer: ToolResponse | Exception
+    tmp_path: Path, answer: ToolResponse | Exception, arch: str = "x86_64"
 ) -> tuple[CellRun, dict[str, object]]:
-    run = CellRun(_cell("runs.release_external_boot", "local-libvirt"), EvidenceWriter(tmp_path))
+    cell = _cell("runs.release_external_boot", "local-libvirt", arch)
+    run = CellRun(cell, EvidenceWriter(tmp_path))
 
     async def call(tool: str, args: dict[str, object]) -> ToolResponse:
         assert (tool, args) == ("runs.release_external_boot", {"run_id": "run-1"})
@@ -239,7 +240,7 @@ def test_release_effect_is_observed_outside_the_envelope(
 ) -> None:
     calls = _fake_release(monkeypatch)
     run, effect = _released(tmp_path, _ADMITTED)
-    assert calls == [f"activate:{_TREE}", "drain:release-job"]
+    assert calls == [f"activate:{_TREE}:x86_64", "drain:release-job"]
     assert effect == {
         "release_job": "succeeded",
         "root_release": "complete",
@@ -247,6 +248,15 @@ def test_release_effect_is_observed_outside_the_envelope(
         "authority_state": "restored",
     }
     assert run.observed["kernel_build_id"] == "c" * 40
+
+
+def test_a_ppc64le_cell_activates_with_its_own_arch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A ppc64le cell given the x86_64 default fails the spine's FW_CFG clause at upload (#3902).
+    calls = _fake_release(monkeypatch)
+    _released(tmp_path, _ADMITTED, "ppc64le")
+    assert calls[0] == f"activate:{_TREE}:ppc64le"
 
 
 @pytest.mark.parametrize(

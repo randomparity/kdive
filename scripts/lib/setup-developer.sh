@@ -28,6 +28,9 @@ dev_package_for() {
   go:fedora | go:el | go:opensuse) printf golang ;;
   go:*) printf go ;;
   cc:*) printf gcc ;;
+  c++:debian) printf g++ ;;
+  c++:arch) printf gcc ;;
+  c++:*) printf gcc-c++ ;;
   xz:debian) printf xz-utils ;;
   ss:debian) printf iproute2 ;;
   ss:fedora | ss:el) printf iproute ;;
@@ -114,7 +117,7 @@ install_developer_dependencies() {
     printf 'Install the bootstrap runner uv, then rerun just setup.\n' >&2
     return 1
   }
-  local dev_bin setup_scripts command module shellcheck_digest shellcheck_rpm
+  local dev_bin setup_scripts command module shellcheck_digest shellcheck_rpm shellcheck_deb
   local prometheus_arch prometheus_digest
   local -a packages=()
   # uv reports $XDG_DATA_HOME/../bin unnormalized. Fold the `..` lexically (-s keeps a
@@ -151,8 +154,9 @@ install_developer_dependencies() {
       pkg-config --exists "${module}" 2>/dev/null || packages+=("$(dev_package_for "${module}")")
     done
   fi
-  if [[ "${distro}:${host_arch}" == fedora:ppc64le ]] && ! command_exists c++; then
-    packages+=(gcc-c++)
+  # The locked grpcio has no POWER wheel; uv sync compiles it with c++.
+  if [[ "${host_arch}" == ppc64le ]] && ! command_exists c++; then
+    packages+=("$(dev_package_for c++)")
   fi
   # A working externally configured daemon is respected. Never replace an existing engine.
   if ! docker compose version >/dev/null 2>&1; then
@@ -179,6 +183,14 @@ install_developer_dependencies() {
         awk '$1 == "0.11.0" && $2 ~ /^ShellCheck-.*[.]ppc64le$/ && !selected {print $2; selected = 1}')" &&
       [[ -n "${shellcheck_rpm}" ]]; then
       dev_install_packages "${shellcheck_rpm}"
+    elif [[ "${distro}:${host_arch}" == debian:ppc64le ]] && ! command_exists shellcheck &&
+      # Compare the upstream part only: drop an epoch and the last-hyphen Debian revision.
+      # apt translates the "Candidate:" label, so read it in the C locale.
+      shellcheck_deb="$(LC_ALL=C apt-cache policy shellcheck |
+        awk '$1 == "Candidate:" {upstream = $2; sub(/^[0-9]+:/, "", upstream)
+          sub(/-[^-]*$/, "", upstream); if (upstream == "0.11.0") print $2}')" &&
+      [[ -n "${shellcheck_deb}" ]]; then
+      dev_install_packages "shellcheck=${shellcheck_deb}"
     else
       # ShellCheck has no upstream POWER binary. Build natively instead of installing an
       # x86 executable or silently accepting an older distro linter than CI uses.

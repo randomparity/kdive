@@ -119,9 +119,15 @@ running the commit hooks. Native libraries and tools come from distribution pack
 or sudo required); pinned user tools go into `uv tool dir --bin`. These include `prek`,
 ShellCheck, actionlint, Helm, gitleaks, and promtool. Docker and Compose are required
 for developer setup, as are the compiler and native headers exercised by the tests.
-Go tools build natively. If ShellCheck is absent on Fedora POWER, setup installs the matching
-RPM from the configured repositories under the host's DNF signature policy. Other POWER
-setups build ShellCheck with Cabal.
+Go tools build natively. On POWER, setup installs the C++ compiler package of the family
+(`g++` on Debian/Ubuntu, `gcc-c++` on Fedora) when `c++` is absent, because `uv sync`
+compiles `grpcio` there. If ShellCheck is absent on Fedora POWER, setup installs the matching
+RPM from the configured repositories under the host's DNF signature policy. If it is absent on
+Debian/Ubuntu POWER and the apt candidate has upstream version 0.11.0, setup installs that
+package. Other POWER setups build ShellCheck with Cabal. That source build installs `ghc` and
+`cabal-install`, then downloads the package index and about 50 packages from Hackage over
+plain HTTP (`http://hackage.haskell.org`, TCP port 80) with Cabal's default configuration.
+Allow that outbound access, or install ShellCheck 0.11.0 by another means before setup.
 
 KDIVE installs its pinned shfmt 3.13.1 into `build/dev-tools/bin` within each checkout.
 `just lint-shell` and developer preflight prefer that formatter; when it is absent, they accept
@@ -373,7 +379,7 @@ ANSIBLE_CONFIG=deploy/ansible/ansible.cfg uv run --with 'ansible-core==2.21.1' \
 |---|---|---|
 | Debian / Ubuntu | Admitted, subject to the Python 3.14 guestfs binding check | Ubuntu 26.04 has a matching system binding. Other releases need the same check; no separate live apply is recorded here. |
 | Fedora | Admitted, subject to the Python 3.14 guestfs binding check | Fedora 44 has a matching system binding. The generic worker role also installs `guestfs-tools` for the mandatory `virt-inspector` step in remote `stage-volume`; this does not enable an ARM guest provider. |
-| RHEL / Rocky / AlmaLinux | EL10 admitted with matching-source binding build; other releases need an import check | EL10 packages Python 3.14 in AppStream but `python3-libguestfs` for system Python 3.12. Enable CRB/CodeReady Builder and a distribution source repository before host preparation. The role builds the 3.14 binding from the signed source RPM matching installed `libguestfs`, outside the recreated worker venv; the installer then verifies the linked import. A build failure stops preparation. See [local-libvirt](providers/local-libvirt.md#family-differences-that-matter) and the [support table](platform-support.md#host-and-guest-distributions) for live proof status. |
+| RHEL / Rocky / AlmaLinux | EL10 on x86_64 admitted with matching-source binding build; other releases need an import check. Not supported on ppc64le: host preparation refuses it ([ADR-0877](../adr/0877-remove-ppc64le-enterprise-host-install-cell.md)) | EL10 packages Python 3.14 in AppStream but `python3-libguestfs` for system Python 3.12. Enable CRB/CodeReady Builder and a distribution source repository before host preparation. The role builds the 3.14 binding from the signed source RPM matching installed `libguestfs`, outside the recreated worker venv; the installer then verifies the linked import. A build failure stops preparation. See [local-libvirt](providers/local-libvirt.md#family-differences-that-matter) and the [support table](platform-support.md#host-and-guest-distributions) for live proof status. |
 | SLES / openSUSE Tumbleweed | Admitted, subject to the Python 3.14 guestfs binding check | Structurally checked; no live apply is claimed. openSUSE Leap is a cataloged guest, not an admitted worker host. |
 
 For foreign-architecture emulator packages and their availability, use the
