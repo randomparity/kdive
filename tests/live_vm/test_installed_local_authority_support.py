@@ -425,7 +425,9 @@ def test_normal_driver_uses_public_tools_and_drains_jobs(
     )
     monkeypatch.setattr("tests.live_vm.installed_local_authority_support.drain_job", drained_job)
     ledger = ResourceLedger(config.ownership_prefix)
-    result = asyncio.run(drive_normal_operations(cast(Any, Client()), config, ledger))
+    result = asyncio.run(
+        drive_normal_operations(cast(Any, Client()), config, ledger, guest_arch="x86_64")
+    )
 
     assert result == NormalOperationJobs(
         investigation_id="11111111-1111-1111-1111-111111111111",
@@ -513,6 +515,7 @@ def test_activation_forwards_the_initrd_request_to_the_upload(
             system_id=str(uuid4()),
             label=prefix,
             require_kdump=False,
+            guest_arch="x86_64",
             with_initrd=with_initrd,
         )
     )
@@ -566,7 +569,9 @@ def test_normal_driver_waits_out_a_system_job_before_release(
     )
     monkeypatch.setattr("tests.live_vm.installed_local_authority_support.drain_job", drained_job)
     ledger = ResourceLedger(config.ownership_prefix)
-    result = asyncio.run(drive_normal_operations(cast(Any, Client()), config, ledger))
+    result = asyncio.run(
+        drive_normal_operations(cast(Any, Client()), config, ledger, guest_arch="x86_64")
+    )
 
     assert len(releases) == 2
     assert ("release", holder) in drained
@@ -1223,7 +1228,7 @@ def test_native_carriers_supply_the_required_cleanup_summary(
             raise AssertionError("root release completion is missing")
 
     async def normal(
-        _client: object, _config: NativeAuthorityConfig, ledger: ResourceLedger
+        _client: object, _config: NativeAuthorityConfig, ledger: ResourceLedger, *, guest_arch: str
     ) -> NormalOperationJobs:
         ledger.record(OwnedResource(kind="investigation", identity=investigation_id))
         return NormalOperationJobs(investigation_id, run_id, str(uuid4()), str(uuid4()))

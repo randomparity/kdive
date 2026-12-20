@@ -19,6 +19,10 @@ from kdive.images.rootfs.catalog import RootfsCatalogEntry, load_rootfs_catalog
 from kdive.mcp.tools.lifecycle.vmcore.handlers import VMCORE_METHODS
 from kdive.providers.assembly.composition import ProviderComposition
 from kdive.providers.core.runtime import ProviderSupport
+from kdive.providers.shared.debug_common.gdbmi.policy.capabilities import (
+    DebugCapability,
+    supports,
+)
 from kdive.security.secrets.secret_registry import SecretRegistry
 from scripts.coverage_campaign.evidence import NodeID
 from scripts.coverage_campaign.gridgen import CensusRow, generate_rows
@@ -78,6 +82,19 @@ _PROVIDER_REFUSALS = {
     ("remote-libvirt", "faultinject.set"): (
         "ADR-0826: faultinject.set refuses remote-libvirt with capability_unsupported"
     ),
+}
+# The gdbstub capability each tool's functional proof needs (ADR-0878). The list and clear proofs
+# need an armed watchpoint, so they need it although only debug.set_watchpoint refuses.
+DEBUG_NEEDS: dict[str, DebugCapability] = {
+    "debug.advance": DebugCapability.SINGLE_STEP,
+    "debug.clear_watchpoint": DebugCapability.HW_WATCHPOINT,
+    "debug.list_watchpoints": DebugCapability.HW_WATCHPOINT,
+    "debug.set_watchpoint": DebugCapability.HW_WATCHPOINT,
+}
+# The product call that refuses a missing capability, and its not_implemented code (ADR-0712).
+REFUSAL_CODES: dict[DebugCapability, tuple[str, str]] = {
+    DebugCapability.SINGLE_STEP: ("debug.advance", "single_step_unsupported"),
+    DebugCapability.HW_WATCHPOINT: ("debug.set_watchpoint", "watchpoint_unsupported"),
 }
 # Tools whose functional cell exists on local-libvirt alone: ADR-0816 gives no other provider the
 # stranded observation, and a remote System never reaches the stranded shape (#3859).
@@ -365,13 +382,43 @@ def _tool_cells(row: CensusRow, group: OperationGroup, inventory: Inventory) -> 
 
 
 def _refused(cell: Cell) -> Cell:
-    """``cell`` as its reviewed admission or provider refusal, or unchanged when it has none."""
+    """``cell`` as its reviewed refusal, or unchanged when it has none."""
     key = (cell.provider, cell.operation)
     if key in _ADMISSION_REFUSALS:
         return _admission_refusal(cell, _ADMISSION_REFUSALS[key])
     if key in _PROVIDER_REFUSALS:
         return _provider_refusal(cell, _PROVIDER_REFUSALS[key])
+    need = DEBUG_NEEDS.get(cell.operation)
+    if (
+        need is not None
+        and cell.guest_arch is not None
+        and not supports(cell.guest_arch, system_accel(cell.accelerator), need)
+    ):
+        return _debug_refusal(cell, need)
     return cell
+
+
+def system_accel(accelerator: str) -> str:
+    """The System ``accel`` of a cell accelerator: a native ``kvm-hv`` lane is ``kvm``."""
+    return "kvm" if accelerator == "kvm-hv" else accelerator
+
+
+def _debug_refusal(cell: Cell, need: DebugCapability) -> Cell:
+    """``cell`` as the ADR-0712 refusal of a capability its gdbstub lacks (ADR-0878)."""
+    tool, code = REFUSAL_CODES[need]
+    return replace(
+        cell,
+        observation=(
+            f"Verify {tool} refuses a {cell.guest_arch} {cell.accelerator} System with "
+            f"not_implemented code {code}, leaves the session's state unchanged, and the "
+            "session still works."
+        ),
+        kind="unsupported",
+        unsupported_reason=(
+            f"ADR-0712: the {cell.guest_arch} {cell.accelerator} gdbstub has no {need}; "
+            f"{tool} refuses with not_implemented code {code}"
+        ),
+    )
 
 
 def _carries_functional(cell: Cell, *, observes_guest: bool) -> bool:
@@ -408,6 +455,12 @@ def _admission_refusal(cell: Cell, rule: str) -> Cell:
         kind="unsupported",
         unsupported_reason=rule,
     )
+
+
+# (family, host architecture) pairs that the product does not support as a KDIVE host. The
+# contract binds no host-install cell for a pair in this set (ADR-0877). The `libvirt_stack`
+# role refuses the same hosts (#2405).
+UNSUPPORTED_HOSTS: frozenset[tuple[str, str]] = frozenset({("enterprise", "ppc64le")})
 
 
 def image_family(image: RootfsCatalogEntry) -> str:
@@ -521,6 +574,8 @@ def _matrix_cells(inventory: Inventory) -> list[Cell]:
                 )
             )
         for family in ("debian", "fedora", "enterprise"):
+            if (family, guest) in UNSUPPORTED_HOSTS:
+                continue
             cell = _native_cell(
                 "host-install",
                 2807 if guest == "x86_64" else 2818,

@@ -6,11 +6,19 @@ from dataclasses import replace
 import pytest
 
 from kdive.domain.platform.arch_traits import SUPPORTED_ARCHES
+from kdive.mcp.tools.debug.operations.execution import _advance_requirement
+from kdive.mcp.tools.debug.operations.watchpoints import _WATCHPOINT_REQUIREMENT
 from kdive.mcp.tools.lifecycle.vmcore.handlers import VMCORE_METHODS
+from kdive.providers.shared.debug_common.gdbmi.policy.capabilities import (
+    DebugCapability,
+    supports,
+)
 from scripts.coverage_campaign import contract
 from scripts.coverage_campaign.contract import (
+    DEBUG_NEEDS,
     FILTERED_LIST_BOUNDARIES,
     HANDLER_REFUSAL,
+    REFUSAL_CODES,
     Cell,
     Contract,
     Inventory,
@@ -18,6 +26,7 @@ from scripts.coverage_campaign.contract import (
     digest,
     load_mapping,
     read_inventory,
+    system_accel,
 )
 from scripts.coverage_campaign.evidence import Context, Evidence, InputBindings, Outcome
 from scripts.coverage_campaign.results import qualify
@@ -274,7 +283,7 @@ def test_pending_cells_have_owned_assertions_but_no_invented_nodes(inventory: In
     tcg = [c for c in contract.cells if c.operation == "tcg-upload-boot"]
     assert len(tcg) == 2 and {c.node_id for c in tcg} == {_TCG_NODE}
     host_install = [c for c in contract.cells if c.scenario_id == "host-install"]
-    assert len(host_install) == 6
+    assert len(host_install) == 5
     assert {c.node_id for c in host_install} == {
         "tests/integration/test_host_install_live.py::test_installed_host_boots_pinned_kernel"
     }
@@ -356,6 +365,23 @@ def test_pending_cells_have_owned_assertions_but_no_invented_nodes(inventory: In
     recovery = [c for c in contract.cells if c.operation == "ops.recover_build_use"]
     assert recovery and {c.configuration for c in recovery} == {"recovery"}
     assert {c.exposure for c in recovery} == {"gateway", "direct"}
+
+
+def test_unsupported_host_pair_removes_one_cell(
+    inventory: Inventory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    excluded = "host-install/local-libvirt/ppc64le/enterprise"
+    assert frozenset({("enterprise", "ppc64le")}) == contract.UNSUPPORTED_HOSTS
+    ruled = {cell.id: cell for cell in build_contract(inventory=inventory).cells}
+    assert {i for i, cell in ruled.items() if cell.operation == "host-install"} == {
+        f"host-install/local-libvirt/{arch}/{family}"
+        for arch in ("x86_64", "ppc64le")
+        for family in ("debian", "fedora", "enterprise")
+    } - {excluded}
+    monkeypatch.setattr(contract, "UNSUPPORTED_HOSTS", frozenset())
+    unruled = {cell.id: cell for cell in build_contract(inventory=inventory).cells}
+    assert set(unruled) - set(ruled) == {excluded}
+    assert ruled == {i: cell for i, cell in unruled.items() if i != excluded}
 
 
 def test_matrix_digest_covers_mapping_catalog_capabilities_and_configurations(
@@ -913,6 +939,51 @@ def test_debug_owners_and_carrier_follow_the_approved_split(inventory: Inventory
     remote = [c for c in cells if c.provider == "remote-libvirt"]
     # As for local: the remote ppc64le cells (#2818's) share the provider-qualified ids.
     assert len(remote) == 960 and {c.node_id for c in remote} == {_DEBUG_NODE}
+
+
+def test_debug_capability_cells_follow_the_policy(inventory: Inventory) -> None:
+    # ADR-0878: the kind of a gdbstub-capability cell is the ADR-0712 policy's verdict.
+    contract_cells = build_contract(inventory=inventory).cells
+    debug = [c for c in contract_cells if c.operation.startswith("debug.")]
+    cells = [c for c in debug if c.operation in DEBUG_NEEDS and c.kind != "rejection"]
+    for cell in cells:
+        need = DEBUG_NEEDS[cell.operation]
+        refused = not supports(cell.guest_arch, system_accel(cell.accelerator), need)
+        assert (cell.kind == "unsupported") is refused, cell.id
+        tool, code = REFUSAL_CODES[need]
+        if refused:
+            assert cell.unsupported_reason is not None, cell.id
+            assert "ADR-0712" in cell.unsupported_reason, cell.id
+            assert f"{tool} refuses with not_implemented code {code}" in cell.unsupported_reason
+        else:
+            assert cell.kind == "functional" and cell.unsupported_reason is None, cell.id
+    unsupported = [c for c in cells if c.kind == "unsupported"]
+    assert {(c.guest_arch, c.accelerator) for c in unsupported} == {("ppc64le", "kvm-hv")}
+    assert Counter(c.operation for c in unsupported) == dict.fromkeys(DEBUG_NEEDS, 8)
+    x86 = [c for c in cells if c.guest_arch == "x86_64"]
+    assert len(x86) == 32 and {c.kind for c in x86} == {"functional"}
+    # The tcg case (verified, not assumed): the policy refuses nothing under tcg, and the
+    # contract binds no tcg debug cell.
+    assert all(supports("ppc64le", "tcg", capability) for capability in DebugCapability)
+    assert "tcg" not in {c.accelerator for c in debug}
+
+
+def test_debug_needs_match_the_product_refusals() -> None:
+    # The product's refusal requirements name the capability and code the contract uses.
+    watch = DEBUG_NEEDS["debug.set_watchpoint"]
+    assert _WATCHPOINT_REQUIREMENT.capability is watch
+    assert REFUSAL_CODES[watch] == ("debug.set_watchpoint", _WATCHPOINT_REQUIREMENT.code)
+    step = DEBUG_NEEDS["debug.advance"]
+    for mode in ("into", "over", "instruction"):
+        requirement = _advance_requirement(mode)
+        assert requirement is not None and requirement.capability is step, mode
+        assert REFUSAL_CODES[step] == ("debug.advance", requirement.code)
+    assert _advance_requirement("out") is None
+    assert {DEBUG_NEEDS[t] for t in ("debug.list_watchpoints", "debug.clear_watchpoint")} == {watch}
+
+
+def test_system_accel_names_the_persisted_accelerator() -> None:
+    assert [system_accel(a) for a in ("kvm", "kvm-hv", "tcg")] == ["kvm", "kvm", "tcg"]
 
 
 _CLI_GROUPS = (2811, *_SPLIT)

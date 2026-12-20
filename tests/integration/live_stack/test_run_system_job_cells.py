@@ -563,6 +563,89 @@ def test_complete_observation_uses_production_response(
             asyncio.run(pending)
 
 
+_X86_METHODS = ["host_dump", "kdump"]
+_PPC64LE_METHODS = ["fadump", "host_dump", "kdump"]
+
+
+@pytest.mark.parametrize(
+    ("arch", "reported", "accepted"),
+    [
+        ("x86_64", _X86_METHODS, True),
+        ("ppc64le", _PPC64LE_METHODS, True),
+        ("ppc64le", _X86_METHODS, False),
+        ("x86_64", _PPC64LE_METHODS, False),
+    ],
+    ids=["x86_64", "ppc64le", "ppc64le-with-x86-list", "x86_64-with-fadump"],
+)
+def test_systems_get_capture_methods_follow_the_lane_system_arch(
+    monkeypatch: pytest.MonkeyPatch, arch: str, reported: list[str], accepted: bool
+) -> None:
+    # #3891 / ADR-0757: the expectation follows the System's profile (guest) architecture.
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from typing import cast
+
+    system_row: dict[str, object] = {
+        "state": "ready",
+        "project": "p",
+        "shape": "small",
+        "label": "lane",
+        "allocation_id": "allocation",
+        "provisioning_profile": {"arch": arch},
+    }
+    allocation_row: dict[str, object] = {
+        "resource_id": "resource",
+        "project": "p",
+        "state": "active",
+    }
+
+    @asynccontextmanager
+    async def owned(_c: object, _project: str, _db: str):
+        yield SimpleNamespace(id="investigation", caller=None)
+
+    async def create(*_args: object) -> str:
+        return "run"
+
+    async def row(_db: str, query: str, _key: str) -> dict[str, object]:
+        return system_row if query == carrier._SYSTEM else allocation_row
+
+    async def call(_c: object, _g: object, tool: str, **_args: object) -> ToolResponse:
+        assert tool == "systems.get"
+        return ToolResponse.success(
+            "system",
+            "ready",
+            data={
+                "project": "p",
+                "shape": "small",
+                "label": "lane",
+                "allocation_id": "allocation",
+                "resource_id": "resource",
+                "resource_kind": "local-libvirt",
+                "active_run": {"id": "run", "state": "created"},
+                "run_investigation_ids": ["investigation"],
+                "supports_snapshots": True,
+                "supports_traffic_capture": True,
+                "supported_capture_methods": list(reported),
+            },
+        )
+
+    monkeypatch.setattr(carrier, "_owned", owned)
+    monkeypatch.setattr(carrier, "_create", create)
+    monkeypatch.setattr(carrier, "_row", row)
+    monkeypatch.setattr(carrier, "_call", call)
+    pending = carrier._system_body(
+        cast(carrier.HttpCaller, None),
+        carrier._viewer("p"),
+        db="db",
+        system=SimpleNamespace(project="p", system_id="system"),
+    )
+    if accepted:
+        assert asyncio.run(pending)["capabilities"] is True
+    else:
+        with pytest.raises(AssertionError):
+            asyncio.run(pending)
+
+
 class _UploadReached(Exception):
     """Stops the queued-install body at the upload, after the arch has reached it."""
 
