@@ -3,13 +3,7 @@
 import pytest
 
 from tests.integration.ownership.cases import experiment
-from tests.integration.ownership.faults import MISSING, exercise
 from tests.integration.ownership.resources import Bucket
-
-
-@pytest.mark.parametrize("method", MISSING)
-def test_missing_fault(migrated_url: str, bucket: Bucket, method: str) -> None:
-    exercise(migrated_url, bucket, method, fault=True)
 
 
 @pytest.mark.parametrize(

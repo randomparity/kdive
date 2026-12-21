@@ -176,11 +176,17 @@ def test_build_time_behaviour_is_the_default_for_a_row_without_the_key() -> None
     "capabilities",
     [
         *(
+            {key: {plane: 0.0}}
+            for key in (FAULT_RATE_KEY, MAX_LATENCY_S_KEY)
+            for plane in ("unknown", "build", "debug", "allocation")
+        ),
+        *(
             {key: value}
             for key in (FAULT_RATE_KEY, MAX_LATENCY_S_KEY)
             for value in (0, False, "", [])
         ),
         {FAULT_RATE_KEY: {"provision": 2.0}},
+        {MAX_LATENCY_S_KEY: {"control": 10**25}},
         {SEED_KEY: "7"},
         {SEED_KEY: None},
         {HOTPLUG_BEHAVIOUR_KEY: "explode"},

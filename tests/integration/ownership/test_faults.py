@@ -13,9 +13,15 @@ def test_success(migrated_url: str, bucket: Bucket, method: str) -> None:
     exercise(migrated_url, bucket, method, fault=False)
 
 
-@pytest.mark.parametrize("method", WIRED)
+@pytest.mark.parametrize("method", WIRED + MISSING)
 def test_pre_effect_failure(migrated_url: str, bucket: Bucket, method: str) -> None:
     exercise(migrated_url, bucket, method, fault=True)
+
+
+@pytest.mark.parametrize("method", WIRED + MISSING)
+@pytest.mark.parametrize("fault", [False, True])
+def test_latency(migrated_url: str, bucket: Bucket, method: str, fault: bool) -> None:
+    exercise(migrated_url, bucket, method, fault=fault, latency_s=3.0)
 
 
 def test_unsupported(migrated_url: str, bucket: Bucket) -> None:
@@ -87,7 +93,7 @@ def test_wrong_delegation(
 
     def substitute(call: Call, runtime: ProviderRuntime) -> object:
         if method == "power":
-            runtime.controller.power(SystemHandle(domain_name(call.system)), PowerAction.OFF)
+            runtime.controller.power(SystemHandle(domain_name(call.system)), PowerAction.CYCLE)
             return None
         result = invoke(call, runtime)
         if method == "gdbstub":
@@ -103,8 +109,6 @@ def test_wrong_delegation(
 def test_private_arguments(request: pytest.FixtureRequest) -> None:
     from uuid import uuid4
 
-    from tests.integration.ownership import reproduce
-
     migrated_url = request.getfixturevalue("migrated_url")
     endpoint_settings = request.getfixturevalue("endpoint_settings")
     marker = uuid4().hex
@@ -112,8 +116,76 @@ def test_private_arguments(request: pytest.FixtureRequest) -> None:
     endpoint, access, secret = endpoint_settings
     settings = type(endpoint)(marker), type(access)(marker), type(secret)(marker)
     with pytest.raises(ValueError, match="unsupported") as failure:
-        reproduce.test_missing_fault(url, Bucket("test", settings), "unknown")
+        exercise(url, Bucket("test", settings), "unknown", fault=True)
     report = str(failure.getrepr(style="long", funcargs=True))
     assert "unsupported fault request" in report
     assert marker not in report
     assert marker not in repr(settings)
+
+
+def test_zero_delay_sleep_rejected(
+    migrated_url: str, bucket: Bucket, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kdive.providers.fault_inject.lifecycle.faulted import FaultedConnect
+    from kdive.providers.ports.handles import SystemHandle, TransportHandle
+    from kdive.providers.ports.lifecycle import DebugTransportKind
+
+    open_transport = FaultedConnect.open_transport
+
+    def sleep_zero(
+        provider: FaultedConnect,
+        system: SystemHandle,
+        kind: DebugTransportKind,
+        *,
+        ssh_forward_port: int | None = None,
+    ) -> TransportHandle:
+        provider._sleep_s(0.0)
+        return open_transport(provider, system, kind, ssh_forward_port=ssh_forward_port)
+
+    monkeypatch.setattr(FaultedConnect, "open_transport", sleep_zero)
+    with pytest.raises(AssertionError, match="wrong requested latency"):
+        exercise(migrated_url, bucket, "gdbstub", fault=False)
+
+
+@pytest.mark.parametrize(
+    ("method", "violation", "message"),
+    [
+        ("power", "latency", "wrong requested latency"),
+        ("boot", "category", "wrong seeded category"),
+    ],
+)
+def test_seeded_oracle_rejects_mutated_decision(
+    migrated_url: str,
+    bucket: Bucket,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    method: str,
+    violation: str,
+    message: str,
+) -> None:
+    from dataclasses import replace
+    from uuid import UUID
+
+    from kdive.domain.errors import ErrorCategory
+    from kdive.providers.fault_inject.faulting.engine import FaultDecision, FaultEngine, FaultPlane
+
+    decide = FaultEngine.decide
+
+    def altered(
+        engine: FaultEngine, *, system_id: UUID, plane: FaultPlane, attempt: int
+    ) -> FaultDecision:
+        decision = decide(engine, system_id=system_id, plane=plane, attempt=attempt)
+        if violation == "latency" and plane is FaultPlane.CONTROL:
+            return replace(decision, latency_s=0.0 if decision.latency_s else 1.0)
+        if violation == "category" and plane is FaultPlane.BOOT:
+            category = (
+                ErrorCategory.READINESS_FAILURE
+                if decision.category is ErrorCategory.BOOT_TIMEOUT
+                else ErrorCategory.BOOT_TIMEOUT
+            )
+            return replace(decision, category=category)
+        return decision
+
+    monkeypatch.setattr(FaultEngine, "decide", altered)
+    with pytest.raises(AssertionError, match=message):
+        exercise(migrated_url, bucket, method, fault=True, latency_s=3.0)

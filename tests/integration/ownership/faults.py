@@ -4,7 +4,7 @@ import asyncio
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from inspect import signature
-from typing import Any
+from typing import Any, cast
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
@@ -20,7 +20,13 @@ from kdive.profiles.provisioning import ProvisioningProfile
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import ProviderRuntime
 from kdive.providers.fault_inject.composition import build_runtime
-from kdive.providers.fault_inject.faulting.engine import FaultEngine, FaultPlane
+from kdive.providers.fault_inject.faulting.engine import (
+    FaultDecision,
+    FaultEngine,
+    FaultFacet,
+    FaultPlane,
+    fault_for,
+)
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.providers.fault_inject.lifecycle.connect import FaultInjectConnect
 from kdive.providers.fault_inject.lifecycle.control import FaultInjectControl
@@ -28,7 +34,12 @@ from kdive.providers.fault_inject.lifecycle.install import FaultInjectInstall
 from kdive.providers.fault_inject.lifecycle.provisioning import FaultInjectProvisioning, domain_name
 from kdive.providers.fault_inject.retrieve import FaultInjectRetrieve
 from kdive.providers.ports.handles import SystemHandle, TransportHandle
-from kdive.providers.ports.lifecycle import InstallRequest, TransportHandleData
+from kdive.providers.ports.lifecycle import (
+    DeviceSpec,
+    HotplugDeviceKind,
+    InstallRequest,
+    TransportHandleData,
+)
 from kdive.providers.ports.retrieve import CaptureOutput
 from kdive.store.objectstore import ObjectStore
 from tests.integration.conftest import open_pool
@@ -47,6 +58,14 @@ METHODS = {
     "diagnostic_sysrq": (FaultPlane.CONTROL, FaultInjectControl),
     "force_crash": (FaultPlane.CONTROL, FaultInjectControl),
     "capture": (FaultPlane.RETRIEVE, FaultInjectRetrieve),
+}
+_CATEGORIES = {
+    FaultPlane.PROVISION: (ErrorCategory.PROVISIONING_FAILURE,),
+    FaultPlane.INSTALL: (ErrorCategory.INSTALL_FAILURE, ErrorCategory.BOOT_TIMEOUT),
+    FaultPlane.BOOT: (ErrorCategory.READINESS_FAILURE, ErrorCategory.BOOT_TIMEOUT),
+    FaultPlane.CONNECT: (ErrorCategory.TRANSPORT_FAILURE,),
+    FaultPlane.CONTROL: (ErrorCategory.CONTROL_FAILURE,),
+    FaultPlane.RETRIEVE: (ErrorCategory.INFRASTRUCTURE_FAILURE,),
 }
 
 
@@ -78,7 +97,7 @@ class Call:
     def _other(self, runtime: ProviderRuntime, domain: SystemHandle) -> object:
         match self.method:
             case "power":
-                runtime.controller.power(domain, PowerAction.RESET)
+                runtime.controller.power(domain, PowerAction.OFF)
             case "diagnostic_sysrq":
                 runtime.controller.diagnostic_sysrq(domain, "t")
             case "force_crash":
@@ -158,7 +177,7 @@ class DelegateLog:
             "install": (InstallRequest(call.system, call.run, "kernel", "quiet"),),
             "boot": (call.system, None),
             "open_transport": (name, call.method, None),
-            "power": (name, PowerAction.RESET),
+            "power": (name, PowerAction.OFF),
             "diagnostic_sysrq": (name, "t"),
             "force_crash": (name,),
             "capture": (call.system, call.run, CaptureMethod.HOST_DUMP, call.execution),
@@ -194,11 +213,15 @@ class MutationLog(FaultInjectInventory):
         assert self.changes == expected, "wrong inventory changes"
 
 
-def exercise(url: str, bucket: Bucket, method: str, *, fault: bool) -> None:
+def exercise(url: str, bucket: Bucket, method: str, *, fault: bool, latency_s: float = 0.0) -> None:
     if method not in METHODS:
         raise ValueError(f"unsupported fault request {method}")
     plane, _ = METHODS[method]
-    caps = {"seed": 73, "fault_rate": {plane.value: float(fault)}}
+    caps = {
+        "seed": 73,
+        "fault_rate": {plane.value: float(fault)},
+        "max_latency_s": {plane.value: latency_s},
+    }
     store = bucket.open()
     inventory = MutationLog()
     resolver = ProviderResolver(
@@ -217,12 +240,77 @@ def exercise(url: str, bucket: Bucket, method: str, *, fault: bool) -> None:
         return Call(system, uuid4(), uuid4(), method), runtime
 
     call, runtime = asyncio.run(bind())
+    _exercise_bound(call, runtime, store, inventory, caps=caps, fault=fault, latency_s=latency_s)
+
+
+def _configure_probe(
+    runtime: ProviderRuntime, delegates: DelegateLog, *, latency_s: float
+) -> tuple[list[UUID], list[float]]:
+    attempts: list[UUID] = []
+    slept: list[float] = []
+
+    def attempt_for(system_id: UUID) -> int:
+        attempts.append(system_id)
+        return 2 + system_id.int % 13
+
+    def sleep_s(delay: float) -> None:
+        assert not delegates.calls, "delegate ran before latency"
+        slept.append(delay)
+
+    for port in (
+        runtime.provisioner,
+        runtime.installer,
+        runtime.connector,
+        runtime.controller,
+        runtime.retriever,
+    ):
+        cast(Any, port)._sleep_s = sleep_s
+        if latency_s > 0.0:
+            cast(Any, port)._attempt_for = attempt_for
+    return attempts, slept
+
+
+def _expected_decision(
+    system: UUID, plane: FaultPlane, *, attempt: int, fault: bool, latency_s: float
+) -> FaultDecision:
+    category = None
+    if fault:
+        category_draw = fault_for(
+            seed=73, system_id=system, plane=plane, attempt=attempt, facet=FaultFacet.CATEGORY
+        )
+        categories = _CATEGORIES[plane]
+        category = categories[int(category_draw * len(categories))]
+    latency_draw = fault_for(
+        seed=73, system_id=system, plane=plane, attempt=attempt, facet=FaultFacet.LATENCY
+    )
+    return FaultDecision(fail=fault, category=category, latency_s=latency_draw * latency_s)
+
+
+def _exercise_bound(
+    call: Call,
+    runtime: ProviderRuntime,
+    store: ObjectStore,
+    inventory: MutationLog,
+    *,
+    caps: dict[str, Any],
+    fault: bool,
+    latency_s: float,
+) -> None:
+    method = call.method
+    plane, _ = METHODS[method]
     name = domain_name(call.system)
     if method != "provision":
         inventory.record(call.system, name)
     inventory.changes.clear()
-    expected = FaultEngine.from_capabilities(caps).decide(
-        system_id=call.system, plane=plane, attempt=1
+    power_handle: str | None = None
+    if method == "power":
+        hotplug = runtime.device_hotplug
+        assert hotplug is not None
+        spec = DeviceSpec(HotplugDeviceKind.NIC, "power-proof", network=None, size_gb=None)
+        power_handle = hotplug.plug(name, spec).provider_handle
+    attempt = 2 + call.system.int % 13 if latency_s > 0.0 else 1
+    expected = _expected_decision(
+        call.system, plane, attempt=attempt, fault=fault, latency_s=latency_s
     )
     draws: list[tuple[UUID, FaultPlane, int, int, float]] = []
     decision = FaultEngine.decide
@@ -232,6 +320,7 @@ def exercise(url: str, bucket: Bucket, method: str, *, fault: bool) -> None:
         return decision(engine, system_id=system_id, plane=plane, attempt=attempt)
 
     delegates = DelegateLog()
+    attempts, slept = _configure_probe(runtime, delegates, latency_s=latency_s)
     category = None
     result = None
     try:
@@ -243,24 +332,25 @@ def exercise(url: str, bucket: Bucket, method: str, *, fault: bool) -> None:
         category = exc.category
     if fault:
         assert category is not None, f"silent fault: {method} returned normally"
-        assert category == expected.category
-        assert (
-            category
-            in {
-                FaultPlane.PROVISION: {ErrorCategory.PROVISIONING_FAILURE},
-                FaultPlane.INSTALL: {ErrorCategory.INSTALL_FAILURE, ErrorCategory.BOOT_TIMEOUT},
-                FaultPlane.BOOT: {ErrorCategory.READINESS_FAILURE, ErrorCategory.BOOT_TIMEOUT},
-                FaultPlane.CONNECT: {ErrorCategory.TRANSPORT_FAILURE},
-                FaultPlane.CONTROL: {ErrorCategory.CONTROL_FAILURE},
-                FaultPlane.RETRIEVE: {ErrorCategory.INFRASTRUCTURE_FAILURE},
-            }[plane]
-        )
+        assert category == expected.category, "wrong seeded category"
+        assert category in _CATEGORIES[plane]
         assert store.list_prefix("") == []
-        assert draws == [(call.system, plane, 1, 73, 1.0)]
     else:
         assert category is None
         call.verify_result(runtime, store, result)
     inventory.verify(call, fault=fault)
+    assert attempts == ([call.system] if latency_s > 0.0 else []), "wrong attempt lookup identity"
+    assert draws == [(call.system, plane, attempt, 73, float(fault))]
+    assert slept == ([expected.latency_s] if expected.latency_s > 0.0 else []), (
+        "wrong requested latency"
+    )
+    if method == "power":
+        rebound = runtime.for_resource("ownership", caps).device_hotplug
+        assert rebound is not None and power_handle is not None
+        assert (
+            rebound.is_attached(name, "power-proof", power_handle, kind=HotplugDeviceKind.NIC)
+            is fault
+        )
     if fault:
         assert not delegates.calls, "delegate ran before fault"
     else:

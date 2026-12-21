@@ -12,6 +12,7 @@ from kdive.components.references import (
 from kdive.components.validation import ComponentSourceCapabilities
 from kdive.domain.capture import CaptureMethod
 from kdive.domain.catalog.resources import ResourceKind
+from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.providers.core.runtime import (
     DebugCapabilities,
     ProviderRuntime,
@@ -34,9 +35,12 @@ from kdive.providers.fault_inject.lifecycle.connect import FaultInjectConnect
 from kdive.providers.fault_inject.lifecycle.control import FaultInjectControl
 from kdive.providers.fault_inject.lifecycle.external_boot import FaultInjectExternalBoot
 from kdive.providers.fault_inject.lifecycle.faulted import (
+    FaultedConnect,
+    FaultedControl,
     FaultedHotplug,
     FaultedInstall,
     FaultedProvisioning,
+    FaultedRetrieve,
 )
 from kdive.providers.fault_inject.lifecycle.hotplug import (
     ADVERTISED_KINDS,
@@ -95,6 +99,8 @@ def build_runtime(
     introspect = FaultInjectIntrospect()
     external_boot = FaultInjectExternalBoot()
     hotplug = FaultInjectHotplug(inventory, hotplug_behaviour)
+    connector = FaultInjectConnect()
+    controller = FaultInjectControl(hotplug)
     debug = DebugCapabilities(attach_seam=fault_inject_attach_seam, engine=FaultInjectDebugEngine())
 
     def assemble(engine: FaultEngine | None, behaviour: HotplugBehaviour | None) -> ProviderRuntime:
@@ -108,9 +114,13 @@ def build_runtime(
             ),
             installer=faulted_install,
             booter=faulted_install,
-            connector=FaultInjectConnect(),
-            controller=FaultInjectControl(hotplug),
-            retriever=retrieve,
+            connector=(
+                FaultedConnect(connector, engine, inventory) if engine is not None else connector
+            ),
+            controller=(
+                FaultedControl(controller, engine, inventory) if engine is not None else controller
+            ),
+            retriever=FaultedRetrieve(retrieve, engine) if engine is not None else retrieve,
             crash_postmortem=retrieve,
             vmcore_introspector=introspect,
             live_introspector=introspect,
@@ -130,7 +140,14 @@ def build_runtime(
 
     def _from_capabilities(_name: str, capabilities: Mapping[str, object]) -> ProviderRuntime:
         # The build-time engine and behaviour are defaults a row without the keys inherits.
-        validate_capabilities(capabilities)
+        try:
+            validate_capabilities(capabilities)
+        except CategorizedError:
+            raise CategorizedError(
+                "cannot bind fault-inject Resource: invalid fault configuration; "
+                "ask the operator to check its capabilities",
+                category=ErrorCategory.CONFIGURATION_ERROR,
+            ) from None
         return assemble(
             _engine_from(capabilities) or engine,
             HotplugBehaviour.from_capabilities(capabilities) or hotplug_behaviour,

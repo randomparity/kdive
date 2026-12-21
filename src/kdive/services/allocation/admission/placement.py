@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import LiteralString
 from uuid import UUID
@@ -13,8 +14,12 @@ import kdive.services.allocation.admission.pcie_claim as pcie_claim
 from kdive.db.repositories import RESOURCES
 from kdive.domain.capacity.state import ResourceStatus
 from kdive.domain.catalog.resources import Resource, ResourceKind
+from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.pcie import MatchOutcome, resolve_multiset
+from kdive.providers.fault_inject.capabilities import validate_capabilities
 from kdive.services.allocation.admission.affinity import project_may_place, resource_supports_arch
+
+_log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +51,11 @@ async def resolve_placement_candidates(
     candidates = await _schedulable_candidates(
         conn, request.resource_id, request.kind, request.pool, request.project, request.arch
     )
+    candidates = [
+        candidate
+        for candidate in candidates
+        if _fault_configuration_valid(candidate, explicit=request.resource_id is not None)
+    ]
     if not request.pcie_specs:
         return PlacementCandidates(resources=candidates)
 
@@ -108,6 +118,23 @@ async def _label_candidates(
         rows = await cur.fetchall()
     candidates = [Resource.model_validate(row) for row in rows]
     return [candidate for candidate in candidates if _placeable(candidate, project, arch)]
+
+
+def _fault_configuration_valid(resource: Resource, *, explicit: bool) -> bool:
+    if resource.kind is not ResourceKind.FAULT_INJECT:
+        return True
+    try:
+        validate_capabilities(resource.capabilities)
+    except CategorizedError as exc:
+        if explicit:
+            raise CategorizedError(
+                f"Resource {resource.id} has invalid fault configuration; "
+                "ask the operator to check its capabilities",
+                category=ErrorCategory.CONFIGURATION_ERROR,
+            ) from None
+        _log.warning("skipping fault-inject resource %s after %s", resource.id, exc.category.value)
+        return False
+    return True
 
 
 def _placeable(resource: Resource, project: str | None, arch: str | None) -> bool:

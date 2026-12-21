@@ -6,19 +6,27 @@ import time
 from collections.abc import Callable
 from uuid import UUID
 
-from kdive.domain.errors import CategorizedError
+from kdive.domain.capture import CaptureMethod
+from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.domain.operations.jobs import PowerAction
 from kdive.profiles.provisioning import ProvisioningProfile
 from kdive.providers.fault_inject.faulting.engine import FaultDecision, FaultEngine, FaultPlane
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
+from kdive.providers.fault_inject.lifecycle.connect import FaultInjectConnect
+from kdive.providers.fault_inject.lifecycle.control import FaultInjectControl
 from kdive.providers.fault_inject.lifecycle.hotplug import FaultInjectHotplug
 from kdive.providers.fault_inject.lifecycle.install import FaultInjectInstall
 from kdive.providers.fault_inject.lifecycle.provisioning import FaultInjectProvisioning
+from kdive.providers.fault_inject.retrieve import FaultInjectRetrieve
+from kdive.providers.ports.handles import SystemHandle, TransportHandle
 from kdive.providers.ports.lifecycle import (
+    DebugTransportKind,
     DeviceSpec,
     HotplugDeviceKind,
     InstallRequest,
     PlugOutcome,
 )
+from kdive.providers.ports.retrieve import CaptureOutput
 from kdive.serialization import JsonValue
 
 _FIRST_ATTEMPT: Callable[[UUID], int] = lambda _system_id: 1  # noqa: E731 - a tiny default port
@@ -208,3 +216,139 @@ class FaultedHotplug:
             system_id=system_id, plane=FaultPlane.HOTPLUG, attempt=attempt
         )
         _apply(decision, self._sleep_s)
+
+
+def _system_id(inventory: FaultInjectInventory, domain_name: str, operation: str) -> UUID:
+    system_id = inventory.system_id_of(domain_name)
+    if system_id is None:
+        raise CategorizedError(
+            f"{operation}: unknown synthetic handle {domain_name!r}; "
+            "check the handle and fault-inject inventory",
+            category=ErrorCategory.NOT_FOUND,
+        )
+    return system_id
+
+
+class FaultedConnect:
+    """Draw connect faults before opening either synthetic transport."""
+
+    def __init__(
+        self,
+        inner: FaultInjectConnect,
+        engine: FaultEngine,
+        inventory: FaultInjectInventory,
+        *,
+        attempt_for: _AttemptFor = _FIRST_ATTEMPT,
+        sleep_s: _SyncSleep = time.sleep,
+    ) -> None:
+        self._inner = inner
+        self._engine = engine
+        self._inventory = inventory
+        self._attempt_for = attempt_for
+        self._sleep_s = sleep_s
+
+    def open_transport(
+        self,
+        system: SystemHandle,
+        kind: DebugTransportKind,
+        *,
+        ssh_forward_port: int | None = None,
+    ) -> TransportHandle:
+        system_id = _system_id(self._inventory, str(system), "open_transport")
+        _apply(
+            self._engine.decide(
+                system_id=system_id,
+                plane=FaultPlane.CONNECT,
+                attempt=self._attempt_for(system_id),
+            ),
+            self._sleep_s,
+        )
+        return self._inner.open_transport(system, kind, ssh_forward_port=ssh_forward_port)
+
+    def close_transport(self, handle: TransportHandle) -> None:
+        self._inner.close_transport(handle)
+
+    def recorded_ssh_endpoint(
+        self,
+        system: SystemHandle,
+        *,
+        ssh_forward_port: int | None = None,
+    ) -> tuple[str, int] | None:
+        return self._inner.recorded_ssh_endpoint(system, ssh_forward_port=ssh_forward_port)
+
+
+class FaultedControl:
+    """Draw control faults before power, diagnostics and crash delegation."""
+
+    def __init__(
+        self,
+        inner: FaultInjectControl,
+        engine: FaultEngine,
+        inventory: FaultInjectInventory,
+        *,
+        attempt_for: _AttemptFor = _FIRST_ATTEMPT,
+        sleep_s: _SyncSleep = time.sleep,
+    ) -> None:
+        self._inner = inner
+        self._engine = engine
+        self._inventory = inventory
+        self._attempt_for = attempt_for
+        self._sleep_s = sleep_s
+
+    def power(self, domain_name: str, action: PowerAction) -> None:
+        self._draw(domain_name, "power")
+        self._inner.power(domain_name, action)
+
+    def diagnostic_sysrq(self, domain_name: str, trigger: str) -> None:
+        self._draw(domain_name, "diagnostic_sysrq")
+        self._inner.diagnostic_sysrq(domain_name, trigger)
+
+    def force_crash(self, domain_name: str) -> None:
+        self._draw(domain_name, "force_crash")
+        self._inner.force_crash(domain_name)
+
+    def _draw(self, domain_name: str, operation: str) -> None:
+        system_id = _system_id(self._inventory, domain_name, operation)
+        _apply(
+            self._engine.decide(
+                system_id=system_id,
+                plane=FaultPlane.CONTROL,
+                attempt=self._attempt_for(system_id),
+            ),
+            self._sleep_s,
+        )
+
+
+class FaultedRetrieve:
+    """Draw before synthetic capture, preserving its artifact write contract."""
+
+    def __init__(
+        self,
+        inner: FaultInjectRetrieve,
+        engine: FaultEngine,
+        *,
+        attempt_for: _AttemptFor = _FIRST_ATTEMPT,
+        sleep_s: _SyncSleep = time.sleep,
+    ) -> None:
+        self._inner = inner
+        self._engine = engine
+        self._attempt_for = attempt_for
+        self._sleep_s = sleep_s
+
+    def capture(
+        self,
+        system_id: UUID,
+        run_id: UUID,
+        method: CaptureMethod,
+        *,
+        execution_id: UUID,
+    ) -> CaptureOutput:
+        _apply(
+            self._engine.decide(
+                system_id=system_id,
+                plane=FaultPlane.RETRIEVE,
+                attempt=self._attempt_for(system_id),
+            ),
+            self._sleep_s,
+        )
+        return self._inner.capture(system_id, run_id, method, execution_id=execution_id)
