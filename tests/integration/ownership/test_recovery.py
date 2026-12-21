@@ -113,12 +113,13 @@ def test_wrong_denial(migrated_url: str, authority: bool, change: dict[str, str 
             require_held(held.model_copy(update=change))
 
 
-def test_missing_barrier() -> None:
+@pytest.mark.parametrize("point", ["before-create", "before-destroy"])
+def test_missing_barrier(point: str) -> None:
     reached = Mock(spec=Event)
     reached.wait.return_value = False
     shared = Shared({}, [], [], reached, Event(), Event())
-    run = Attempt("", Bucket("", ("", "", "")), Actor(uuid4(), "a", 1), "", shared, "before-create")
-    with pytest.raises(AssertionError, match="missed before-create"):
+    run = Attempt("", Bucket("", ("", "", "")), Actor(uuid4(), "a", 1), "", shared, point)
+    with pytest.raises(AssertionError, match=f"missed {point}"):
         interrupt(run)
 
 

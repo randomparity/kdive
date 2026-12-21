@@ -34,9 +34,12 @@ from kdive.providers.fault_inject.lifecycle.connect import FaultInjectConnect
 from kdive.providers.fault_inject.lifecycle.control import FaultInjectControl
 from kdive.providers.fault_inject.lifecycle.external_boot import FaultInjectExternalBoot
 from kdive.providers.fault_inject.lifecycle.faulted import (
+    FaultedConnect,
+    FaultedControl,
     FaultedHotplug,
     FaultedInstall,
     FaultedProvisioning,
+    FaultedRetrieve,
 )
 from kdive.providers.fault_inject.lifecycle.hotplug import (
     ADVERTISED_KINDS,
@@ -95,6 +98,8 @@ def build_runtime(
     introspect = FaultInjectIntrospect()
     external_boot = FaultInjectExternalBoot()
     hotplug = FaultInjectHotplug(inventory, hotplug_behaviour)
+    connector = FaultInjectConnect()
+    controller = FaultInjectControl(hotplug)
     debug = DebugCapabilities(attach_seam=fault_inject_attach_seam, engine=FaultInjectDebugEngine())
 
     def assemble(engine: FaultEngine | None, behaviour: HotplugBehaviour | None) -> ProviderRuntime:
@@ -108,9 +113,13 @@ def build_runtime(
             ),
             installer=faulted_install,
             booter=faulted_install,
-            connector=FaultInjectConnect(),
-            controller=FaultInjectControl(hotplug),
-            retriever=retrieve,
+            connector=(
+                FaultedConnect(connector, engine, inventory) if engine is not None else connector
+            ),
+            controller=(
+                FaultedControl(controller, engine, inventory) if engine is not None else controller
+            ),
+            retriever=FaultedRetrieve(retrieve, engine) if engine is not None else retrieve,
             crash_postmortem=retrieve,
             vmcore_introspector=introspect,
             live_introspector=introspect,

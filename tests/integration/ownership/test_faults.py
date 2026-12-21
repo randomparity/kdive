@@ -13,9 +13,15 @@ def test_success(migrated_url: str, bucket: Bucket, method: str) -> None:
     exercise(migrated_url, bucket, method, fault=False)
 
 
-@pytest.mark.parametrize("method", WIRED)
+@pytest.mark.parametrize("method", WIRED + MISSING)
 def test_pre_effect_failure(migrated_url: str, bucket: Bucket, method: str) -> None:
     exercise(migrated_url, bucket, method, fault=True)
+
+
+@pytest.mark.parametrize("method", WIRED + MISSING)
+@pytest.mark.parametrize("fault", [False, True])
+def test_latency(migrated_url: str, bucket: Bucket, method: str, fault: bool) -> None:
+    exercise(migrated_url, bucket, method, fault=fault, latency_s=3.0)
 
 
 def test_unsupported(migrated_url: str, bucket: Bucket) -> None:
@@ -87,7 +93,7 @@ def test_wrong_delegation(
 
     def substitute(call: Call, runtime: ProviderRuntime) -> object:
         if method == "power":
-            runtime.controller.power(SystemHandle(domain_name(call.system)), PowerAction.OFF)
+            runtime.controller.power(SystemHandle(domain_name(call.system)), PowerAction.CYCLE)
             return None
         result = invoke(call, runtime)
         if method == "gdbstub":
@@ -103,8 +109,6 @@ def test_wrong_delegation(
 def test_private_arguments(request: pytest.FixtureRequest) -> None:
     from uuid import uuid4
 
-    from tests.integration.ownership import reproduce
-
     migrated_url = request.getfixturevalue("migrated_url")
     endpoint_settings = request.getfixturevalue("endpoint_settings")
     marker = uuid4().hex
@@ -112,7 +116,7 @@ def test_private_arguments(request: pytest.FixtureRequest) -> None:
     endpoint, access, secret = endpoint_settings
     settings = type(endpoint)(marker), type(access)(marker), type(secret)(marker)
     with pytest.raises(ValueError, match="unsupported") as failure:
-        reproduce.test_missing_fault(url, Bucket("test", settings), "unknown")
+        exercise(url, Bucket("test", settings), "unknown", fault=True)
     report = str(failure.getrepr(style="long", funcargs=True))
     assert "unsupported fault request" in report
     assert marker not in report
