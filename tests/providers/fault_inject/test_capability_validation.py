@@ -16,6 +16,13 @@ from kdive.providers.fault_inject.capabilities import (
 )
 
 MALFORMED: list[dict[str, Any]] = [
+    *(
+        {key: {plane: 0.0}}
+        for key in (FAULT_RATE_KEY, MAX_LATENCY_S_KEY)
+        for plane in ("unknown", "build", "debug", "allocation")
+    ),
+    *({key: {17: 0.0}} for key in (FAULT_RATE_KEY, MAX_LATENCY_S_KEY)),
+    {FAULT_RATE_KEY: {"control": 10**400}},
     *({key: value} for key in (FAULT_RATE_KEY, MAX_LATENCY_S_KEY) for value in (0, False, "", [])),
     *({key: "x"} for key in (FAULT_RATE_KEY, MAX_LATENCY_S_KEY)),
     {FAULT_RATE_KEY: {"provision": 2.0}},
@@ -28,6 +35,7 @@ MALFORMED: list[dict[str, Any]] = [
     {HOTPLUG_BEHAVIOUR_KEY: 0},
 ]
 WELL_FORMED: list[dict[str, Any]] = [
+    {FAULT_RATE_KEY: {"hotplug": 0.0}, MAX_LATENCY_S_KEY: {"hotplug": 2.0}},
     {},
     {SEED_KEY: 7},
     {FAULT_RATE_KEY: {}, MAX_LATENCY_S_KEY: {}},

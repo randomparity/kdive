@@ -87,10 +87,10 @@ async def request_admission(
             disk_gb=spec.disk_gb,
         )
         pcie_specs = _compose_pcie_specs(spec, sizing)
+        resource = await _select_target(conn, spec, pcie_specs, project)
     except CategorizedError as exc:
         return RequestAdmissionResult(object_id, project, selector=selector, error=exc)
 
-    resource = await _select_target(conn, spec, pcie_specs, project)
     if resource is None:
         # A by-kind denial enumerates the available kinds for the transport detail (#471); a
         # by-id denial names a specific host, and a by-pool denial must NOT enumerate pools

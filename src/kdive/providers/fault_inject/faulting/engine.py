@@ -234,7 +234,13 @@ def _coerce_rate(plane: object, raw: object) -> float:
             f"per-plane value for {plane!r} must be numeric, got {type(raw).__name__}",
             category=ErrorCategory.CONFIGURATION_ERROR,
         )
-    return float(raw)
+    try:
+        return float(raw)
+    except OverflowError as exc:
+        raise CategorizedError(
+            f"per-plane value for {plane!r} cannot be represented as a float",
+            category=ErrorCategory.CONFIGURATION_ERROR,
+        ) from exc
 
 
 def _float_map(raw: object) -> dict[str, float]:
@@ -251,4 +257,14 @@ def _float_map(raw: object) -> dict[str, float]:
             f"expected a per-plane map, got {type(raw).__name__}",
             category=ErrorCategory.CONFIGURATION_ERROR,
         )
-    return {str(plane): _coerce_rate(plane, value) for plane, value in raw.items()}
+    result: dict[str, float] = {}
+    accepted = {plane.value for plane in FaultPlane}
+    for plane, value in raw.items():
+        if not isinstance(plane, str) or plane not in accepted:
+            raise CategorizedError(
+                f"unsupported fault plane {plane!r}={value!r}; "
+                f"use one of {', '.join(sorted(accepted))}",
+                category=ErrorCategory.CONFIGURATION_ERROR,
+            )
+        result[plane] = _coerce_rate(plane, value)
+    return result
