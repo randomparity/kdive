@@ -253,7 +253,9 @@ after the last verified use ends.
   crash requires project admin and profile opt-in. Check the observed power transition,
   boot identity, command receipt and console boundary appropriate to the action.
   Never repeat an uncertain reset, signal or crash. Preserve a pre-existing pause.
-  Resume only with evidence of who owns the pause and authorization to release it.
+  Release an owned pause only with proof and authority. The public power action
+  `resume` requires a paused restore and leaves with snapshots. In #3921 replace that
+  success case with a refusal. Keep on, off, reset and cycle proofs independent of GDB.
 - Fence console watch and rotation by System, boot and byte range. Commit a complete
   redacted part and cursor together. Retry a matching unpublished range once its writer
   has drained. Hold a gap, overlap or replaced stream for inspection.
