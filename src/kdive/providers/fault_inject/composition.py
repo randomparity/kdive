@@ -12,6 +12,7 @@ from kdive.components.references import (
 from kdive.components.validation import ComponentSourceCapabilities
 from kdive.domain.capture import CaptureMethod
 from kdive.domain.catalog.resources import ResourceKind
+from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.providers.core.runtime import (
     DebugCapabilities,
     ProviderRuntime,
@@ -139,7 +140,14 @@ def build_runtime(
 
     def _from_capabilities(_name: str, capabilities: Mapping[str, object]) -> ProviderRuntime:
         # The build-time engine and behaviour are defaults a row without the keys inherits.
-        validate_capabilities(capabilities)
+        try:
+            validate_capabilities(capabilities)
+        except CategorizedError as exc:
+            raise CategorizedError(
+                "cannot bind fault-inject Resource: invalid fault configuration; "
+                "ask the operator to check its capabilities",
+                category=ErrorCategory.CONFIGURATION_ERROR,
+            ) from exc
         return assemble(
             _engine_from(capabilities) or engine,
             HotplugBehaviour.from_capabilities(capabilities) or hotplug_behaviour,

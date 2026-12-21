@@ -13,6 +13,7 @@ from kdive.db.repositories import BUDGETS, QUOTAS
 from kdive.domain.accounting.records import Budget, Quota
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import ErrorCategory
+from kdive.mcp.responses import ToolResponse
 from kdive.mcp.schema.tool_payloads import (
     AllocationRequestPayload,
     ResourceById,
@@ -20,6 +21,11 @@ from kdive.mcp.schema.tool_payloads import (
     ResourceByPool,
 )
 from kdive.mcp.tools.lifecycle.allocations.request import request_allocation
+from kdive.mcp.tools.lifecycle.support._runtime_resolution import with_runtime_for_system
+from kdive.providers.core.resolver import ProviderResolver
+from kdive.providers.core.runtime import ProviderRuntime
+from kdive.providers.fault_inject.composition import build_runtime
+from kdive.security.authz.rbac import Role
 from kdive.services.allocation.admission.placement import (
     PlacementRequest,
     resolve_placement_candidates,
@@ -147,5 +153,35 @@ def test_fault_placement_request(
                     assert await _write_snapshot(conn) == before
             if selector != "id":
                 assert str(invalid) in caplog.text and "configuration_error" in caplog.text
+
+    asyncio.run(run())
+
+
+def test_runtime_binding_hides_operator_configuration(migrated_url: str) -> None:
+    marker = "private-fi-runtime-marker"
+    resolver = ProviderResolver({ResourceKind.FAULT_INJECT: build_runtime()})
+
+    async def forbidden(_runtime: ProviderRuntime) -> ToolResponse:
+        raise AssertionError("invalid Resource reached provider callback")
+
+    async def run() -> None:
+        async with open_pool(migrated_url) as pool:
+            system = await seed_system(pool)
+            async with pool.connection() as conn:
+                await conn.execute(
+                    "UPDATE resources SET capabilities=capabilities || %s WHERE name='ownership'",
+                    (Jsonb({"fault_rate": {marker: 0.0}}),),
+                )
+            response = await with_runtime_for_system(
+                pool,
+                resolver,
+                request_context(Role.CONTRIBUTOR),
+                str(system),
+                forbidden,
+                required_role=Role.CONTRIBUTOR,
+            )
+            assert response.error_category == ErrorCategory.CONFIGURATION_ERROR.value
+            assert response.retryable is False
+            assert marker not in response.model_dump_json()
 
     asyncio.run(run())
