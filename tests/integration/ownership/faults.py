@@ -1,7 +1,9 @@
 """Observe real calls through the assembled ports, including otherwise empty delegates."""
 
 import asyncio
-from dataclasses import dataclass
+from contextlib import ExitStack
+from dataclasses import dataclass, field
+from inspect import signature
 from typing import Any
 from unittest.mock import patch
 from uuid import UUID, uuid4
@@ -120,6 +122,54 @@ class Call:
             )
 
 
+@dataclass
+class DelegateLog:
+    calls: list[tuple[str, tuple[object, ...]]] = field(default_factory=list)
+    results: list[object] = field(default_factory=list)
+
+    def watch_all(self, stack: ExitStack) -> None:
+        operations = {
+            ("open_transport" if plane is FaultPlane.CONNECT else method): delegate
+            for method, (plane, delegate) in METHODS.items()
+        }
+        for operation, delegate in operations.items():
+            self.watch(stack, delegate, operation)
+
+    def watch(self, stack: ExitStack, delegate: type, operation: str) -> None:
+        original = getattr(delegate, operation)
+
+        def invoke(instance: object, *args: Any, **kwargs: Any) -> object:
+            bound = signature(original).bind(instance, *args, **kwargs)
+            bound.apply_defaults()
+            self.calls.append((operation, tuple(bound.arguments.values())[1:]))
+            result = original(instance, *args, **kwargs)
+            self.results.append(result)
+            return result
+
+        stack.enter_context(patch.object(delegate, operation, invoke))
+
+    def verify(self, call: Call, result: object) -> None:
+        name = domain_name(call.system)
+        provision = (call.system, ProvisioningProfile.parse(_PROFILE), (), None, None)
+        expected = {
+            "provision": provision,
+            "reprovision": provision,
+            "install": (InstallRequest(call.system, call.run, "kernel", "quiet"),),
+            "boot": (call.system, None),
+            "open_transport": (name, call.method, None),
+            "power": (name, PowerAction.RESET),
+            "diagnostic_sysrq": (name, "t"),
+            "force_crash": (name,),
+            "capture": (call.system, call.run, CaptureMethod.HOST_DUMP, call.execution),
+        }
+        operation = "open_transport" if call.method in {"drgn-live", "gdbstub"} else call.method
+        operations = [operation]
+        if operation == "reprovision":
+            operations.append("provision")
+        assert self.calls == [(op, expected[op]) for op in operations], "wrong delegate calls"
+        assert self.results == [result] * len(operations), "wrong delegate result"
+
+
 class MutationLog(FaultInjectInventory):
     def __init__(self) -> None:
         super().__init__()
@@ -146,7 +196,7 @@ class MutationLog(FaultInjectInventory):
 def exercise(url: str, bucket: Bucket, method: str, *, fault: bool) -> None:
     if method not in METHODS:
         raise ValueError(f"unsupported fault request {method}")
-    plane, delegate = METHODS[method]
+    plane, _ = METHODS[method]
     caps = {"seed": 73, "fault_rate": {plane.value: float(fault)}}
     store = bucket.open()
     inventory = MutationLog()
@@ -175,32 +225,24 @@ def exercise(url: str, bucket: Bucket, method: str, *, fault: bool) -> None:
     )
     draws: list[tuple[UUID, FaultPlane, int, int, float]] = []
     decision = FaultEngine.decide
-    operation = "open_transport" if plane is FaultPlane.CONNECT else method
-    delegate_method = getattr(delegate, operation)
 
     def observe(engine: FaultEngine, *, system_id: UUID, plane: FaultPlane, attempt: int):
         draws.append((system_id, plane, attempt, engine.seed, engine.fault_rate[plane]))
         return decision(engine, system_id=system_id, plane=plane, attempt=attempt)
 
-    def invoke(instance: object, target: Any, *args: Any, **kwargs: Any) -> Any:
-        effects.append(target.system_id if isinstance(target, InstallRequest) else target)
-        return delegate_method(instance, target, *args, **kwargs)
-
-    effects: list[object] = []
+    delegates = DelegateLog()
     category = None
     result = None
     try:
-        with (
-            patch.object(FaultEngine, "decide", observe),
-            patch.object(delegate, operation, invoke),
-        ):
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(FaultEngine, "decide", observe))
+            delegates.watch_all(stack)
             result = call.invoke(runtime)
     except CategorizedError as exc:
         category = exc.category
     if fault:
         assert category is not None, f"silent fault: {method} returned normally"
         assert category == expected.category
-        assert not effects
         assert (
             category
             in {
@@ -217,9 +259,11 @@ def exercise(url: str, bucket: Bucket, method: str, *, fault: bool) -> None:
     else:
         assert category is None
         call.verify_result(runtime, store, result)
-        target = name if plane in (FaultPlane.CONTROL, FaultPlane.CONNECT) else call.system
-        assert effects == [target], "wrong or missing delegate"
     inventory.verify(call, fault=fault)
+    if fault:
+        assert not delegates.calls, "delegate ran before fault"
+    else:
+        delegates.verify(call, result)
     assert inventory.system_id_of(name) == (
         None if fault and method == "provision" else call.system
     )

@@ -65,3 +65,37 @@ def test_replacement_effects(
         )
     with pytest.raises(AssertionError, match="inventory changes"):
         exercise(migrated_url, bucket, "reprovision", fault=fault)
+
+
+@pytest.mark.parametrize("method", ["install", "power", "gdbstub"])
+def test_wrong_delegation(
+    migrated_url: str, bucket: Bucket, monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    from kdive.domain.operations.jobs import PowerAction
+    from kdive.providers.core.runtime import ProviderRuntime
+    from kdive.providers.fault_inject.lifecycle.faulted import FaultedInstall
+    from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
+    from kdive.providers.ports.handles import SystemHandle
+    from kdive.providers.ports.lifecycle import InstallRequest, TransportHandleData
+    from tests.integration.ownership.faults import Call
+
+    invoke = Call.invoke
+    install = FaultedInstall.install
+
+    def early_boot(provider: FaultedInstall, request: InstallRequest) -> None:
+        provider._inner.boot(request.system_id)
+        install(provider, request)
+
+    def substitute(call: Call, runtime: ProviderRuntime) -> object:
+        if method == "power":
+            runtime.controller.power(SystemHandle(domain_name(call.system)), PowerAction.OFF)
+            return None
+        result = invoke(call, runtime)
+        if method == "gdbstub":
+            return TransportHandleData("gdbstub", "127.0.0.1", 1).encode()
+        return result
+
+    monkeypatch.setattr(FaultedInstall, "install", early_boot)
+    monkeypatch.setattr(Call, "invoke", substitute)
+    with pytest.raises(AssertionError, match="delegate"):
+        exercise(migrated_url, bucket, method, fault=method == "install")
