@@ -120,13 +120,36 @@ class Call:
             )
 
 
+class MutationLog(FaultInjectInventory):
+    def __init__(self) -> None:
+        super().__init__()
+        self.changes: list[tuple[str, UUID | None]] = []
+
+    def record(self, system_id: UUID, domain_name: str) -> None:
+        super().record(system_id, domain_name)
+        self.changes.append((domain_name, system_id))
+
+    def forget(self, domain_name: str) -> None:
+        super().forget(domain_name)
+        self.changes.append((domain_name, None))
+
+    def verify(self, call: Call, *, fault: bool) -> None:
+        name = domain_name(call.system)
+        expected: list[tuple[str, UUID | None]] = []
+        if not fault and call.method == "reprovision":
+            expected.append((name, None))
+        if not fault and call.method in {"provision", "reprovision"}:
+            expected.append((name, call.system))
+        assert self.changes == expected, "wrong inventory changes"
+
+
 def exercise(url: str, bucket: Bucket, method: str, *, fault: bool) -> None:
     if method not in METHODS:
         raise ValueError(f"unsupported fault request {method}")
     plane, delegate = METHODS[method]
     caps = {"seed": 73, "fault_rate": {plane.value: float(fault)}}
     store = bucket.open()
-    inventory = FaultInjectInventory()
+    inventory = MutationLog()
     resolver = ProviderResolver(
         {ResourceKind.FAULT_INJECT: build_runtime(store=store, inventory=inventory)}
     )
@@ -146,6 +169,7 @@ def exercise(url: str, bucket: Bucket, method: str, *, fault: bool) -> None:
     name = domain_name(call.system)
     if method != "provision":
         inventory.record(call.system, name)
+    inventory.changes.clear()
     expected = FaultEngine.from_capabilities(caps).decide(
         system_id=call.system, plane=plane, attempt=1
     )
@@ -195,6 +219,7 @@ def exercise(url: str, bucket: Bucket, method: str, *, fault: bool) -> None:
         call.verify_result(runtime, store, result)
         target = name if plane in (FaultPlane.CONTROL, FaultPlane.CONNECT) else call.system
         assert effects == [target], "wrong or missing delegate"
+    inventory.verify(call, fault=fault)
     assert inventory.system_id_of(name) == (
         None if fault and method == "provision" else call.system
     )
