@@ -15,12 +15,25 @@ from tests.store.conftest import (
 )
 
 
+class PrivateSetting(str):
+    """Keep fixture credentials out of pytest function argument displays."""
+
+    def __repr__(self) -> str:
+        return "<private>"
+
+
+@pytest.fixture(name="migrated_url")
+def private_database_url(migrated_url: str) -> str:
+    return PrivateSetting(migrated_url)
+
+
 @pytest.fixture(scope="session")
 def endpoint_settings(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[str, str, str]]:
     with _acquire_seaweedfs_endpoint(
         tmp_path_factory, require_docker=os.environ.get("KDIVE_REQUIRE_DOCKER") == "1"
     ) as settings:
-        yield settings
+        endpoint, access, secret = settings
+        yield PrivateSetting(endpoint), PrivateSetting(access), PrivateSetting(secret)
 
 
 @pytest.fixture

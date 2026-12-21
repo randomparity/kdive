@@ -99,3 +99,22 @@ def test_wrong_delegation(
     monkeypatch.setattr(Call, "invoke", substitute)
     with pytest.raises(AssertionError, match="delegate"):
         exercise(migrated_url, bucket, method, fault=method == "install")
+
+
+def test_private_arguments(request: pytest.FixtureRequest) -> None:
+    from uuid import uuid4
+
+    from tests.integration.ownership import reproduce
+
+    migrated_url = request.getfixturevalue("migrated_url")
+    endpoint_settings = request.getfixturevalue("endpoint_settings")
+    marker = uuid4().hex
+    url = type(migrated_url)(marker)
+    endpoint, access, secret = endpoint_settings
+    settings = type(endpoint)(marker), type(access)(marker), type(secret)(marker)
+    with pytest.raises(ValueError, match="unsupported") as failure:
+        reproduce.test_missing_fault(url, Bucket("test", settings), "unknown")
+    report = str(failure.getrepr(style="long", funcargs=True))
+    assert "unsupported fault request" in report
+    assert marker not in report
+    assert marker not in repr(settings)

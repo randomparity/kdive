@@ -10,12 +10,13 @@ Use these experiments before each #3921 production change. The earlier
 Use the [developer setup](../operating/install.md#development-and-ci-toolchain)
 and a disposable Docker daemon on Linux. These commands need Postgres and a
 versioned S3 backend. The fixtures supply both through Docker. Use only disposable
-test backend overrides. A skipped case provides no evidence.
+test backend overrides. Keep short tracebacks to avoid printing function arguments.
+A skipped case provides no evidence.
 
 ```sh
 export KDIVE_REQUIRE_DOCKER=1
-just test-verbose tests/integration/ownership
-just test-verbose tests/integration/ownership/reproduce.py
+just test-verbose --tb=short tests/integration/ownership
+just test-verbose --tb=short tests/integration/ownership/reproduce.py
 ```
 
 The first command runs the ordinary controls. The second explicitly selects the
@@ -28,7 +29,7 @@ with committed inputs, for example
 For one failure select its function by path, for example
 
 ```sh
-just test-verbose tests/integration/ownership/reproduce.py::test_stale_cleanup
+just test-verbose --tb=short tests/integration/ownership/reproduce.py::test_stale_cleanup
 ```
 
 ## What the controller observes
