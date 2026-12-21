@@ -62,7 +62,7 @@ allows independent access protection and exact cleanup.
 ## Supported path
 
 1. The operator stages `fedora-kdive-ready-44` or `fedora-kdive-ready-44-ppc64le`,
-   verifies its digest, registers the matching host and tests confinement. A project
+   verifies its digest and tests confinement. A platform admin registers the host. A project
    admin sets budget and quota. A contributor opens an Investigation, chooses capacity,
    requests or waits for a lease, renews it as needed and provisions a System.
 2. Create a bound Run, upload the external build, modules and matching symbols and
@@ -184,8 +184,11 @@ a passing provision check cannot silently stand in for a teardown or storage che
   second daemon. On stale PID, missing binding, failed confinement or partial setup,
   verify service and path ownership before resuming the missing step. Retain old data
   outside this installation. Check the actual running roles after repeat setup.
-- Platform operators maintain Resource registration, capacity, scheduling, drain,
-  queue controls, cost classes and inventory. Serialize with placement. For inventory
+- Require `platform_admin` for runtime registration, renewal, deregistration, forced
+  drain, clearing inventory overrides and `ops.reconcile_systems`. Require
+  `platform_operator` for passive drain, status, scheduling, capacity, queue controls,
+  cost classes, shapes, diagnostics and export. Test each grant in isolation, including
+  operator-only registration denial. Serialize changes with placement. For inventory
   writeback, verify the approved destination and compare prior and resulting content
   before retrying an atomic replacement. Hold drift for operator inspection. Diagnostic
   provisioning follows case 4 with dedicated identity and case 9 cleanup even after a
@@ -204,7 +207,8 @@ a passing provision check cannot silently stand in for a teardown or storage che
   or idle reclamation and audited platform-admin force release settle the ledger once
   at the lease end. Preserve the existing reservation-to-use reconciliation. Atomically
   retain a physical occupancy hold while a System or outstanding effect could consume
-  the slot. Check it for direct grants, queue promotion and changed capacity. A release
+  the slot. Reject alternate schedulable identities for the same physical slots.
+  Check holds for direct grants, queue promotion and changed capacity. A release
   without provider work can finish immediately. Case 9 owns the last hold.
 
 ### 3. Build and access
@@ -269,11 +273,15 @@ after the last verified use ends.
   write, between them and before commit. An orphan pair stays private. A replacement
   can return the committed reference or collect the same verified source into fresh
   keys after quiescence. It cannot publish a stale execution or force another crash.
-- For contributor offline analysis pin the exact core and matching symbols. Drain
+- Keep `postmortem.crash` and raw access contributor-only. A viewer can request
+  `introspect.from_vmcore` for a redacted report. Pin the exact core and symbols. Drain
   readers before retirement. On lost authority discard output, inspect protection and
   retry only when the evidence remains available. Return redacted reports.
 - Require the [retention prerequisites](../../operating/runbooks/vmcore-retention.md)
-  including the outstanding isolated publication fault proof before enabling retirement.
+  before the first capture for a retirement proof.
+  [ADR 0786](../../adr/0786-vmcore-retention-write-fence.md) records the isolated publication
+  fault test that the runbook still lists as unrun.
+  Verify applicability to the actual backend before activation.
   For published pairs require terminal Run, closed or abandoned Investigation, elapsed
   policy and clear jobs, writes and downloads. For abandoned attempts establish loss of
   publication authority and fence delayed writes. Test a slow conditional PUT against
@@ -300,7 +308,8 @@ identity. Resume only the remaining owned steps after a partial destroy. Fence S
 console and diagnostic artifact cleanup to exact references and versions. Preserve
 protected Run evidence and shared bases. Commit discharge, terminal outcome, audit and
 release of eligible occupancy together after verified cleanup. A failed System can retain
-its failure verdict while cleanup completes. Try a second project before destroy, after
+its failure verdict while cleanup completes. Attempt registration under another
+name during cleanup. Try a second project before destroy, after
 destroy before commit and after completion. Only the last can reuse the slot.
 
 ## Verification and release

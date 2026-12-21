@@ -104,12 +104,18 @@ callers and tests. Preserve their checked behavior unless the decision replaces 
      together with provider composition. Verify fresh role provisioning, startup
      and rejection before side effects. Align the qualification contract below
      alongside each surface change to keep the registry guard green.
+   - Reconcile the ADR 0786 proof with the retention runbook and identify the
+     exact backend build and conditional publication evidence required for activation.
    - Update the install and operating guides, generated resources, prompts, role
      matrix, CLI, tool reference and architecture. Reconcile affected earlier ADRs
      under the [ratification rules](../../adr/README.md) and accept 0883 only at
      completion. A partial rollout keeps this target Proposed.
 3. **#3922 after alignment.** Verify the installed revision of each role, run the
    cases on each exclusive clean lane and repeat installation with confinement.
+   Before the first capture, have the operator verify applicable backend proof,
+   the empty catalog and namespace and stopped old producers. With roles stopped,
+   import the fresh baseline under the runbook and obtain activation authorization.
+   Missing evidence blocks retention and the associated cleanup proof.
    Prove reboot and worker replacement with preserved evidence, check that no
    unauthorized cleanup ran and account for remaining holds. Stop placement on failure
    and preserve state for diagnosis. Transfer only compatible results to qualification.
