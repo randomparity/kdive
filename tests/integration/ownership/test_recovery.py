@@ -152,3 +152,30 @@ def test_false_admission(
             experiment(migrated_url, bucket, "teardown")
         else:
             check_stop(migrated_url)
+
+
+@pytest.mark.parametrize("change_id", [True, False])
+def test_protected_catalog(migrated_url: str, bucket: Bucket, change_id: bool) -> None:
+    from tests.integration.ownership.cases import protected_artifact
+    from tests.integration.ownership.evidence import protected
+    from tests.integration.ownership.resources import seed_system
+
+    async def mutate() -> None:
+        store = bucket.open()
+        async with open_pool(migrated_url) as pool:
+            saved = await protected_artifact(pool, await seed_system(pool), store)
+            async with pool.connection() as conn:
+                if change_id:
+                    await conn.execute(
+                        "UPDATE artifacts SET id=%s WHERE object_key=%s",
+                        (uuid4(), saved.stored.key),
+                    )
+                else:
+                    await conn.execute(
+                        "UPDATE artifacts SET retention_class='other' WHERE object_key=%s",
+                        (saved.stored.key,),
+                    )
+            with pytest.raises(AssertionError, match="protected catalog"):
+                await protected(pool, store, saved, pending=True)
+
+    asyncio.run(mutate())

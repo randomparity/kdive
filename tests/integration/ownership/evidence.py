@@ -77,14 +77,22 @@ def require_object(store: ObjectStore, stored: StoredArtifact, expected: bytes) 
     )
 
 
+@dataclass(frozen=True)
+class ProtectedRun:
+    obligation: ModuleAttempt
+    stored: StoredArtifact
+    artifact_id: UUID
+
+
 async def protected(
     pool: AsyncConnectionPool,
     store: ObjectStore,
-    obligation: ModuleAttempt,
-    stored: StoredArtifact,
+    saved: ProtectedRun,
     *,
     pending: bool,
 ) -> None:
+    obligation = saved.obligation
+    stored = saved.stored
     async with pool.connection() as conn:
         row = await (
             await conn.execute(
@@ -96,11 +104,22 @@ async def protected(
         assert row == (pending,), "unexpected cleanup discharge"
         rows = await (
             await conn.execute(
-                "SELECT owner_kind,object_key,etag,sensitivity FROM artifacts WHERE owner_id=%s",
-                (obligation.run_id,),
+                "SELECT id,owner_kind,owner_id,object_key,etag,sensitivity,retention_class "
+                "FROM artifacts WHERE owner_id=%s OR object_key=%s",
+                (obligation.run_id, stored.key),
             )
         ).fetchall()
-        assert rows == [("runs", stored.key, stored.etag, stored.sensitivity)]
+        assert rows == [
+            (
+                saved.artifact_id,
+                "runs",
+                obligation.run_id,
+                stored.key,
+                stored.etag,
+                stored.sensitivity,
+                stored.retention_class,
+            )
+        ], "protected catalog changed"
     require_object(store, stored, b"protected")
 
 

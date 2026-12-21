@@ -12,7 +12,6 @@ from psycopg_pool import AsyncConnectionPool
 
 from kdive.artifacts.catalog.registration import register_artifact_row
 from kdive.artifacts.storage import ConditionalArtifactWriteRequest, StoredArtifact
-from kdive.db.remote_module_attempt_obligations import ModuleAttempt
 from kdive.db.repositories import ARTIFACTS, BUDGETS, QUOTAS
 from kdive.domain.accounting.records import Budget, Quota
 from kdive.domain.capture import CaptureMethod
@@ -30,6 +29,7 @@ from kdive.store.objectstore import ObjectStore
 from tests.integration.conftest import open_pool, request_context
 from tests.integration.ownership.evidence import (
     Outcome,
+    ProtectedRun,
     captures,
     protected,
     require_held,
@@ -133,7 +133,7 @@ class Case:
     operation: str
     system: UUID
     capture_run: UUID | None = None
-    protected_run: tuple[ModuleAttempt, StoredArtifact] | None = None
+    protected_run: ProtectedRun | None = None
     published_while_held: str | None = None
 
     async def held(self) -> None:
@@ -162,7 +162,7 @@ class Case:
                 self.pool, self.store, self.capture_run, tuple(shared.history), states=["capturing"]
             )
         if self.protected_run:
-            await protected(self.pool, self.store, *self.protected_run, pending=True)
+            await protected(self.pool, self.store, self.protected_run, pending=True)
             require_held(await capacity(self.pool, self.system))
 
     async def final(self, outcome: Outcome) -> None:
@@ -178,7 +178,7 @@ class Case:
         else:
             assert row[4] == str(self.system)
         if self.protected_run:
-            await protected(self.pool, self.store, *self.protected_run, pending=False)
+            await protected(self.pool, self.store, self.protected_run, pending=False)
             assert (await capacity(self.pool, self.system, release=True)).status == "granted"
         async with self.pool.connection() as conn:
             assert await repair_orphaned_systems(conn) == 0
@@ -211,7 +211,7 @@ class Case:
 
 async def protected_artifact(
     pool: AsyncConnectionPool, system: UUID, store: ObjectStore
-) -> tuple[ModuleAttempt, StoredArtifact]:
+) -> ProtectedRun:
     duty = await _open_module_attempt(pool, system)
     stored = store.create_if_absent(
         ConditionalArtifactWriteRequest(
@@ -224,10 +224,10 @@ async def protected_artifact(
     )
     assert isinstance(stored, StoredArtifact)
     async with pool.connection() as conn:
-        await ARTIFACTS.insert(
+        artifact = await ARTIFACTS.insert(
             conn, register_artifact_row(stored, owner_kind="runs", owner_id=duty.run_id)
         )
-    return duty, stored
+    return ProtectedRun(duty, stored, artifact.id)
 
 
 async def setup(
@@ -313,7 +313,7 @@ async def handoff(case: Case, child: Any, *, loss: bool, probe: str | None) -> A
             case.published_while_held = pair
         if case.protected_run:
             if probe == "duty":
-                await protected(case.pool, case.store, *case.protected_run, pending=True)
+                await protected(case.pool, case.store, case.protected_run, pending=True)
             if probe == "late":
                 require_held(await capacity(case.pool, case.system, release=True))
         run.shared.resume.set()
