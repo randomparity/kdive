@@ -360,8 +360,8 @@ def experiment(
             shared.resume.set()
 
 
-def check_stop(url: str) -> tuple[ToolResponse, UUID]:
-    async def check() -> tuple[ToolResponse, UUID]:
+def check_stop(url: str) -> tuple[ToolResponse, ToolResponse, UUID]:
+    async def check() -> tuple[ToolResponse, ToolResponse, UUID]:
         async with open_pool(url) as pool:
             job = await _provision_preactivation_system(pool)
             async with pool.connection() as conn:
@@ -384,7 +384,8 @@ def check_stop(url: str) -> tuple[ToolResponse, UUID]:
                 )
             denied = await release_allocation(pool, request_context(Role.ADMIN), str(allocation))
             require_stop(denied, system)
-            require_held(await competing(pool, resource))
+            held = await competing(pool, resource)
+            require_held(held)
             async with pool.connection() as conn:
                 owner = await (
                     await conn.execute(
@@ -396,6 +397,6 @@ def check_stop(url: str) -> tuple[ToolResponse, UUID]:
                 ).fetchone()
                 assert owner == ("provisioning", "active", "provisioning")
 
-            return denied, system
+            return denied, held, system
 
     return asyncio.run(check())

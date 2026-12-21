@@ -11,6 +11,7 @@ import pytest
 
 from kdive.artifacts.catalog.registration import register_artifact_row
 from kdive.db.repositories import ARTIFACTS
+from kdive.domain.errors import ErrorCategory
 from kdive.mcp.responses import ToolResponse
 from tests.integration.conftest import open_pool
 from tests.integration.ownership.cases import check_stop, experiment
@@ -87,13 +88,28 @@ def test_late_ack(migrated_url: str, bucket: Bucket) -> None:
 
 
 def test_actionable_stop(migrated_url: str) -> None:
-    denied, system = check_stop(migrated_url)
+    denied, _, system = check_stop(migrated_url)
     with pytest.raises(AssertionError, match="action"):
         require_stop(denied.model_copy(update={"suggested_next_actions": []}), system)
     with pytest.raises(AssertionError, match="reason"):
         require_stop(denied.model_copy(update={"data": {**denied.data, "reason": "other"}}), system)
     with pytest.raises(AssertionError, match="early grant"):
         require_held(ToolResponse.success(str(uuid4()), "granted"))
+
+
+@pytest.mark.parametrize("authority", [True, False], ids=["authority", "capacity"])
+@pytest.mark.parametrize(
+    "change",
+    [{"error_category": ErrorCategory.INFRASTRUCTURE_FAILURE.value}, {"retryable": True}],
+    ids=["wrong-category", "retryable"],
+)
+def test_wrong_denial(migrated_url: str, authority: bool, change: dict[str, str | bool]) -> None:
+    stop, held, system = check_stop(migrated_url)
+    with pytest.raises(AssertionError):
+        if authority:
+            require_stop(stop.model_copy(update=change), system)
+        else:
+            require_held(held.model_copy(update=change))
 
 
 def test_missing_barrier() -> None:
@@ -130,7 +146,6 @@ def test_retirement_preserves_winner(
 def test_false_admission(
     migrated_url: str, bucket: Bucket, monkeypatch: pytest.MonkeyPatch, phantom_grant: bool
 ) -> None:
-    from kdive.domain.errors import ErrorCategory
     from tests.integration.ownership import cases
 
     async def wrong_response(

@@ -12,6 +12,7 @@ from kdive.artifacts.vmcore_retention import vmcore_keys
 from kdive.db.remote_module_attempt_obligations import ModuleAttempt
 from kdive.domain.capture import CaptureMethod
 from kdive.domain.catalog.artifacts import Sensitivity
+from kdive.domain.errors import ErrorCategory
 from kdive.mcp.responses import ToolResponse
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from kdive.store.objectstore import ObjectStore
@@ -51,11 +52,15 @@ def require_held(response: ToolResponse) -> None:
     assert response.status == "error" and response.data.get("reason") == "at_capacity", (
         "early grant"
     )
+    assert response.error_category == ErrorCategory.ALLOCATION_DENIED
+    assert response.retryable is False
     assert response.data["cap"] == "1" and response.data["in_use"] == "1"
 
 
 def require_stop(response: ToolResponse, system: UUID) -> None:
     assert response.status == "error"
+    assert response.error_category == ErrorCategory.CONFLICT
+    assert response.retryable is False
     assert response.data.get("system_id") == str(system)
     assert response.data.get("reason") == "authority_system_preactivation_mutation_fenced", "reason"
     assert "systems.teardown" in response.suggested_next_actions, "action"
