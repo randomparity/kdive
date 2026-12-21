@@ -12,15 +12,22 @@ from psycopg_pool import AsyncConnectionPool
 
 from kdive.artifacts.catalog.registration import register_artifact_row
 from kdive.artifacts.storage import ConditionalArtifactWriteRequest, StoredArtifact
+from kdive.db.remote_module_attempt_obligations import (
+    ModuleAttempt,
+    RemoteModuleAttemptObligationRepository,
+)
 from kdive.db.repositories import ARTIFACTS, BUDGETS, QUOTAS
 from kdive.domain.accounting.records import Budget, Quota
+from kdive.domain.capacity.state import RunState
 from kdive.domain.capture import CaptureMethod
 from kdive.domain.catalog.artifacts import Sensitivity
 from kdive.domain.operations.jobs import JobKind
 from kdive.jobs import queue
 from kdive.jobs.payloads import Authorizing, CaptureVmcorePayload, SystemPayload, TeardownPayload
 from kdive.mcp.responses import ToolResponse
+from kdive.mcp.schema.tool_payloads import AllocationRequestPayload, ResourceById
 from kdive.mcp.tools.lifecycle.allocations.lifecycle import release_allocation
+from kdive.mcp.tools.lifecycle.allocations.request import request_allocation
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from kdive.reconciler.cleanup.artifacts.vmcore_retention import sweep_vmcore_retention
 from kdive.reconciler.repairs.systems import repair_orphaned_systems
@@ -36,7 +43,7 @@ from tests.integration.ownership.evidence import (
     require_stop,
     settlement,
 )
-from tests.integration.ownership.resources import Bucket, seed_system
+from tests.integration.ownership.resources import Bucket, seed_preactivation, seed_system
 from tests.integration.ownership.workers import (
     SPAWN,
     Actor,
@@ -47,10 +54,8 @@ from tests.integration.ownership.workers import (
     lease,
     running,
 )
-from tests.jobs.handlers.test_systems_bootstrap_key import _open_module_attempt
 from tests.mcp._seed import seed_run_on_system
-from tests.mcp.lifecycle.test_allocations_tools import _request_by_id
-from tests.services.systems.test_teardown_recycle_policy import _provision_preactivation_system
+from tests.reconciler.conftest import seed_run
 
 AUTH = Authorizing(principal="user-1", agent_session="s", project="proj")
 OPERATIONS = {
@@ -82,11 +87,16 @@ async def competing(pool: AsyncConnectionPool, resource: UUID) -> ToolResponse:
                 updated_at=now,
             ),
         )
-    response = await _request_by_id(
+    response = await request_allocation(
         pool,
         request_context(principal="other", projects=(project,)),
-        str(resource),
         project=project,
+        request=AllocationRequestPayload(
+            vcpus=1,
+            memory_gb=0,
+            disk_gb=10,
+            resource=ResourceById(mode="id", resource_id=str(resource)),
+        ),
     )
     async with pool.connection() as conn:
         allocations = await (
@@ -212,7 +222,10 @@ class Case:
 async def protected_artifact(
     pool: AsyncConnectionPool, system: UUID, store: ObjectStore
 ) -> ProtectedRun:
-    duty = await _open_module_attempt(pool, system)
+    async with pool.connection() as conn:
+        run = await seed_run(conn, system, run_state=RunState.CREATED)
+        duty = ModuleAttempt(system, run, uuid4().hex)
+        assert await RemoteModuleAttemptObligationRepository().open_mutation_obligation(conn, duty)
     stored = store.create_if_absent(
         ConditionalArtifactWriteRequest(
             key=f"fault-inject/runs/{duty.run_id}/protected",
@@ -363,7 +376,7 @@ def experiment(
 def check_stop(url: str) -> tuple[ToolResponse, ToolResponse, UUID]:
     async def check() -> tuple[ToolResponse, ToolResponse, UUID]:
         async with open_pool(url) as pool:
-            job = await _provision_preactivation_system(pool)
+            job = await seed_preactivation(pool)
             async with pool.connection() as conn:
                 row = await (
                     await conn.execute(
@@ -376,12 +389,6 @@ def check_stop(url: str) -> tuple[ToolResponse, ToolResponse, UUID]:
                 ).fetchone()
                 assert row
                 system, allocation, resource = row
-                await conn.execute(
-                    "UPDATE resources SET "
-                    "capabilities=jsonb_set(capabilities,'{concurrent_allocation_cap}','1') "
-                    "WHERE id=%s",
-                    (resource,),
-                )
             denied = await release_allocation(pool, request_context(Role.ADMIN), str(allocation))
             require_stop(denied, system)
             held = await competing(pool, resource)

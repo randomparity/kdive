@@ -2,11 +2,10 @@
 
 import pytest
 
-from tests.integration.ownership.faults import exercise
+from tests.integration.ownership.faults import MISSING, exercise
 from tests.integration.ownership.resources import Bucket
 
 WIRED = ("provision", "reprovision", "install", "boot")
-MISSING = ("gdbstub", "drgn-live", "power", "diagnostic_sysrq", "force_crash", "capture")
 
 
 @pytest.mark.parametrize("method", WIRED + MISSING)

@@ -13,6 +13,7 @@ from kdive.artifacts.catalog.registration import register_artifact_row
 from kdive.db.repositories import ARTIFACTS
 from kdive.domain.errors import ErrorCategory
 from kdive.mcp.responses import ToolResponse
+from kdive.mcp.schema.tool_payloads import AllocationRequestPayload, ResourceById
 from tests.integration.conftest import open_pool
 from tests.integration.ownership.cases import check_stop, experiment
 from tests.integration.ownership.evidence import (
@@ -149,8 +150,10 @@ def test_false_admission(
     from tests.integration.ownership import cases
 
     async def wrong_response(
-        pool: object, ctx: object, resource_id: str, *, project: str
+        pool: object, ctx: object, *, project: str, request: AllocationRequestPayload
     ) -> ToolResponse:
+        assert isinstance(request.resource, ResourceById)
+        resource_id = request.resource.resource_id
         if phantom_grant:
             return ToolResponse.success(
                 str(uuid4()), "granted", data={"resource_id": resource_id, "project": project}
@@ -161,7 +164,7 @@ def test_false_admission(
             data={"reason": "at_capacity", "cap": "1", "in_use": "1"},
         )
 
-    monkeypatch.setattr(cases, "_request_by_id", wrong_response)
+    monkeypatch.setattr(cases, "request_allocation", wrong_response)
     with pytest.raises(AssertionError, match="competitor"):
         if phantom_grant:
             experiment(migrated_url, bucket, "teardown")

@@ -35,6 +35,7 @@ from tests.integration.conftest import open_pool
 from tests.integration.ownership.resources import Bucket, seed_system
 from tests.mcp._seed import _PROFILE
 
+MISSING = ("gdbstub", "drgn-live", "power", "diagnostic_sysrq", "force_crash", "capture")
 METHODS = {
     "provision": (FaultPlane.PROVISION, FaultInjectProvisioning),
     "reprovision": (FaultPlane.PROVISION, FaultInjectProvisioning),

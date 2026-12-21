@@ -3,9 +3,8 @@
 import pytest
 
 from tests.integration.ownership.cases import experiment
-from tests.integration.ownership.faults import exercise
+from tests.integration.ownership.faults import MISSING, exercise
 from tests.integration.ownership.resources import Bucket
-from tests.integration.ownership.test_faults import MISSING
 
 
 @pytest.mark.parametrize("method", MISSING)
