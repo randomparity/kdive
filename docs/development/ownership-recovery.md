@@ -63,7 +63,7 @@ cases `True` means the controller killed the first worker and verified exit.
 | `test_unsafe_replay` before or after create | A late return on either side of creation or death after creation produced two creates under one name. | Count calls, prove quiescence and adopt a verified domain or stop. |
 | `test_unsafe_replay` after write | Attempt two published its pair while the predecessor was still held after both writes. The stale attempt stayed private. | Block conflicting publication until writer authority and source identity are resolved. |
 | `test_unsafe_replay` before or after destroy | A late return on either side of destruction or death after destruction produced two destroy calls. | Resume only a remaining owned step. |
-| `test_stale_cleanup` | The released predecessor called destroy after losing its claim. | Check the acting attempt against its live owner and duty at the effect. |
+| `test_stale_cleanup` | The predecessor entered teardown with a live claim. It resumed inside `forget` after replacement and attempted to remove an already absent domain. | Check the acting attempt against its live owner and duty at the effect. |
 | `test_unresolved_cleanup` early and late | Release let a second project acquire the same Resource on both sides of destruction, including after replacement while the predecessor waited. | Retain occupancy while a prior actor can still act. |
 | `test_unresolved_cleanup` duty | The successor discharged the protected mutation obligation before the predecessor returned. | Require quiescence before discharge and preserve the unrelated Run artifact. |
 
