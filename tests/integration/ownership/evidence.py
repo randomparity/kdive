@@ -134,6 +134,7 @@ async def captures(
     *,
     states: list[str],
 ) -> str | None:
+    observed_keys = {stored.key for effect in effects for stored in effect.pair}
     async with pool.connection() as conn:
         executions = await (
             await conn.execute(
@@ -145,23 +146,24 @@ async def captures(
         ).fetchall()
         rows = await (
             await conn.execute(
-                "SELECT object_key,etag,sensitivity,id,owner_kind FROM artifacts "
-                "WHERE owner_id=%s ORDER BY sensitivity DESC",
-                (run,),
+                "SELECT id,object_key,etag,sensitivity,retention_class,owner_kind,owner_id "
+                "FROM artifacts WHERE owner_id=%s OR object_key=ANY(%s) "
+                "ORDER BY sensitivity DESC",
+                (run, list(observed_keys)),
             )
         ).fetchall()
     assert [row[6] for row in executions] == states, "wrong published attempt"
     for effect, row in zip(effects, executions, strict=True):
         verify_pair(store, run, effect, row)
-    assert set(store.list_prefix("")) == {s.key for e in effects for s in e.pair}
+    assert set(store.list_prefix("")) == observed_keys
     if "published" not in states:
         assert not rows, "published before provider return"
         return None
     winner = effects[-1]
-    assert [(r[0], r[1], r[2], r[4]) for r in rows] == [
-        (s.key, s.etag, s.sensitivity, "runs") for s in winner.pair
-    ]
-    return str(rows[1][3])
+    assert [row[1:] for row in rows] == [
+        (s.key, s.etag, s.sensitivity, s.retention_class, "runs", run) for s in winner.pair
+    ], "unexpected capture claims"
+    return str(rows[1][0])
 
 
 def settlement(url: str, actor: Actor, system: UUID) -> tuple[Any, ...]:

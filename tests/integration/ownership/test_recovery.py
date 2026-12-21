@@ -1,16 +1,27 @@
 """Real ownership controls. No VM and no pre-expired job fixture."""
 
+import asyncio
 from dataclasses import replace
 from threading import Event
 from unittest.mock import Mock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
 
+from kdive.artifacts.catalog.registration import register_artifact_row
+from kdive.db.repositories import ARTIFACTS
 from kdive.mcp.responses import ToolResponse
+from tests.integration.conftest import open_pool
 from tests.integration.ownership.cases import check_stop, experiment
-from tests.integration.ownership.evidence import require_held, require_stop, settlement, verify_pair
+from tests.integration.ownership.evidence import (
+    Outcome,
+    captures,
+    require_held,
+    require_stop,
+    settlement,
+    verify_pair,
+)
 from tests.integration.ownership.resources import Bucket
 from tests.integration.ownership.workers import Actor, Attempt, Shared, interrupt
 
@@ -54,6 +65,21 @@ def test_loss(migrated_url: str, bucket: Bucket, point: str) -> None:
             verify_pair(bucket.open(), row[0], winner, (*row[1:-1], "wrong"))
         with pytest.raises(AssertionError, match="execution identity"):
             verify_pair(bucket.open(), row[0], winner, (uuid4(), *row[2:]))
+        asyncio.run(check_losing_claim(migrated_url, bucket, row[0], outcome))
+
+
+async def check_losing_claim(url: str, bucket: Bucket, run: UUID, outcome: Outcome) -> None:
+    async with open_pool(url) as pool:
+        loser = outcome.effects[0].pair[1]
+        async with pool.connection() as conn:
+            await ARTIFACTS.insert(
+                conn,
+                register_artifact_row(loser, owner_kind="systems", owner_id=outcome.system),
+            )
+        with pytest.raises(AssertionError, match="capture claims"):
+            await captures(
+                pool, bucket.open(), run, outcome.effects, states=["retired", "published"]
+            )
 
 
 def test_late_ack(migrated_url: str, bucket: Bucket) -> None:
