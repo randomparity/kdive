@@ -109,6 +109,10 @@ through direct calls, gateway invocation, queued work and nested profile options
   terminal Pod UID and finalizer handling. Neither substitutes for a local worker witness.
   Compose backends remain disposable test infrastructure. Keep source and tagged image
   publication checks separate from deployment claims. No cloud or bare-metal lane.
+  The BYO inventory skeleton in ADR 0813 is outside 0.6.0 support and qualification.
+  In #3921 check the installation excludes BYO declarations from local placement and
+  discovery of usable capabilities. Test refusal before dispatch. ADR 0813 still governs
+  inventory identity and lossless export. Old inventory remains in operator custody.
 
 ## Recovery rule
 
