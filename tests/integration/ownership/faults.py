@@ -20,7 +20,13 @@ from kdive.profiles.provisioning import ProvisioningProfile
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import ProviderRuntime
 from kdive.providers.fault_inject.composition import build_runtime
-from kdive.providers.fault_inject.faulting.engine import FaultEngine, FaultPlane
+from kdive.providers.fault_inject.faulting.engine import (
+    FaultDecision,
+    FaultEngine,
+    FaultFacet,
+    FaultPlane,
+    fault_for,
+)
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.providers.fault_inject.lifecycle.connect import FaultInjectConnect
 from kdive.providers.fault_inject.lifecycle.control import FaultInjectControl
@@ -52,6 +58,14 @@ METHODS = {
     "diagnostic_sysrq": (FaultPlane.CONTROL, FaultInjectControl),
     "force_crash": (FaultPlane.CONTROL, FaultInjectControl),
     "capture": (FaultPlane.RETRIEVE, FaultInjectRetrieve),
+}
+_CATEGORIES = {
+    FaultPlane.PROVISION: (ErrorCategory.PROVISIONING_FAILURE,),
+    FaultPlane.INSTALL: (ErrorCategory.INSTALL_FAILURE, ErrorCategory.BOOT_TIMEOUT),
+    FaultPlane.BOOT: (ErrorCategory.READINESS_FAILURE, ErrorCategory.BOOT_TIMEOUT),
+    FaultPlane.CONNECT: (ErrorCategory.TRANSPORT_FAILURE,),
+    FaultPlane.CONTROL: (ErrorCategory.CONTROL_FAILURE,),
+    FaultPlane.RETRIEVE: (ErrorCategory.INFRASTRUCTURE_FAILURE,),
 }
 
 
@@ -256,6 +270,22 @@ def _configure_probe(
     return attempts, slept
 
 
+def _expected_decision(
+    system: UUID, plane: FaultPlane, *, attempt: int, fault: bool, latency_s: float
+) -> FaultDecision:
+    category = None
+    if fault:
+        category_draw = fault_for(
+            seed=73, system_id=system, plane=plane, attempt=attempt, facet=FaultFacet.CATEGORY
+        )
+        categories = _CATEGORIES[plane]
+        category = categories[int(category_draw * len(categories))]
+    latency_draw = fault_for(
+        seed=73, system_id=system, plane=plane, attempt=attempt, facet=FaultFacet.LATENCY
+    )
+    return FaultDecision(fail=fault, category=category, latency_s=latency_draw * latency_s)
+
+
 def _exercise_bound(
     call: Call,
     runtime: ProviderRuntime,
@@ -279,8 +309,8 @@ def _exercise_bound(
         spec = DeviceSpec(HotplugDeviceKind.NIC, "power-proof", network=None, size_gb=None)
         power_handle = hotplug.plug(name, spec).provider_handle
     attempt = 2 + call.system.int % 13 if latency_s > 0.0 else 1
-    expected = FaultEngine.from_capabilities(caps).decide(
-        system_id=call.system, plane=plane, attempt=attempt
+    expected = _expected_decision(
+        call.system, plane, attempt=attempt, fault=fault, latency_s=latency_s
     )
     draws: list[tuple[UUID, FaultPlane, int, int, float]] = []
     decision = FaultEngine.decide
@@ -302,18 +332,8 @@ def _exercise_bound(
         category = exc.category
     if fault:
         assert category is not None, f"silent fault: {method} returned normally"
-        assert category == expected.category
-        assert (
-            category
-            in {
-                FaultPlane.PROVISION: {ErrorCategory.PROVISIONING_FAILURE},
-                FaultPlane.INSTALL: {ErrorCategory.INSTALL_FAILURE, ErrorCategory.BOOT_TIMEOUT},
-                FaultPlane.BOOT: {ErrorCategory.READINESS_FAILURE, ErrorCategory.BOOT_TIMEOUT},
-                FaultPlane.CONNECT: {ErrorCategory.TRANSPORT_FAILURE},
-                FaultPlane.CONTROL: {ErrorCategory.CONTROL_FAILURE},
-                FaultPlane.RETRIEVE: {ErrorCategory.INFRASTRUCTURE_FAILURE},
-            }[plane]
-        )
+        assert category == expected.category, "wrong seeded category"
+        assert category in _CATEGORIES[plane]
         assert store.list_prefix("") == []
     else:
         assert category is None

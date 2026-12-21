@@ -145,3 +145,47 @@ def test_zero_delay_sleep_rejected(
     monkeypatch.setattr(FaultedConnect, "open_transport", sleep_zero)
     with pytest.raises(AssertionError, match="wrong requested latency"):
         exercise(migrated_url, bucket, "gdbstub", fault=False)
+
+
+@pytest.mark.parametrize(
+    ("method", "violation", "message"),
+    [
+        ("power", "latency", "wrong requested latency"),
+        ("boot", "category", "wrong seeded category"),
+    ],
+)
+def test_seeded_oracle_rejects_mutated_decision(
+    migrated_url: str,
+    bucket: Bucket,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    method: str,
+    violation: str,
+    message: str,
+) -> None:
+    from dataclasses import replace
+    from uuid import UUID
+
+    from kdive.domain.errors import ErrorCategory
+    from kdive.providers.fault_inject.faulting.engine import FaultDecision, FaultEngine, FaultPlane
+
+    decide = FaultEngine.decide
+
+    def altered(
+        engine: FaultEngine, *, system_id: UUID, plane: FaultPlane, attempt: int
+    ) -> FaultDecision:
+        decision = decide(engine, system_id=system_id, plane=plane, attempt=attempt)
+        if violation == "latency" and plane is FaultPlane.CONTROL:
+            return replace(decision, latency_s=0.0 if decision.latency_s else 1.0)
+        if violation == "category" and plane is FaultPlane.BOOT:
+            category = (
+                ErrorCategory.READINESS_FAILURE
+                if decision.category is ErrorCategory.BOOT_TIMEOUT
+                else ErrorCategory.BOOT_TIMEOUT
+            )
+            return replace(decision, category=category)
+        return decision
+
+    monkeypatch.setattr(FaultEngine, "decide", altered)
+    with pytest.raises(AssertionError, match=message):
+        exercise(migrated_url, bucket, method, fault=True, latency_s=3.0)
