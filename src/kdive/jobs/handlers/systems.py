@@ -35,6 +35,7 @@ from kdive.domain.lifecycle.rules import (
 )
 from kdive.domain.operations.jobs import Job, JobKind
 from kdive.jobs.context import context_from_job as job_context_from_job
+from kdive.jobs.context import invocation_from_job
 from kdive.jobs.handlers.connectivity.ssh_authorize import authorize_ssh_key_handler
 from kdive.jobs.handlers.connectivity.ssh_reachable import check_ssh_reachable_handler
 from kdive.jobs.handlers.external_boot.operations import ExternalBootOperations
@@ -55,6 +56,7 @@ from kdive.jobs.payloads import (
 )
 from kdive.jobs.provider_context import set_provider_kind
 from kdive.profiles.provisioning import ProvisioningProfile, profile_digest
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import ProviderRuntime, SystemHandleResolver
 from kdive.providers.ports.lifecycle import DeviceHotplugger, Snapshotter
@@ -397,7 +399,9 @@ async def provision_handler(
             category=ErrorCategory.INFRASTRUCTURE_FAILURE,
             details={"system_id": str(system_id)},
         )
-    binding = await resolver.binding_for_system(conn, system_id)
+    binding = await resolver.binding_for_system(
+        conn, system_id, invocation=invocation_from_job(job)
+    )
     set_provider_kind(binding.kind.value)
     runtime = binding.runtime
     provisioner = runtime.provisioner
@@ -449,7 +453,9 @@ async def reprovision_handler(
             category=ErrorCategory.INFRASTRUCTURE_FAILURE,
             details={"system_id": str(system_id)},
         )
-    binding = await resolver.binding_for_system(conn, system_id)
+    binding = await resolver.binding_for_system(
+        conn, system_id, invocation=invocation_from_job(job)
+    )
     set_provider_kind(binding.kind.value)
     runtime = binding.runtime
     provisioner = runtime.provisioner
@@ -491,10 +497,14 @@ def _require_snapshotter(runtime: ProviderRuntime, system_id: UUID) -> Snapshott
 
 
 async def _snapshot_ports(
-    conn: AsyncConnection, resolver: ProviderResolver, system_id: UUID
+    conn: AsyncConnection,
+    resolver: ProviderResolver,
+    system_id: UUID,
+    *,
+    invocation: ProviderInvocation,
 ) -> tuple[Snapshotter, SystemHandleResolver]:
     """Bind snapshot operations and target policy to the same resource."""
-    binding = await resolver.binding_for_system(conn, system_id)
+    binding = await resolver.binding_for_system(conn, system_id, invocation=invocation)
     set_provider_kind(binding.kind.value)
     return _require_snapshotter(binding.runtime, system_id), binding.runtime.system_handle
 
@@ -529,7 +539,9 @@ async def snapshot_handler(
             category=ErrorCategory.INFRASTRUCTURE_FAILURE,
             details={"system_id": str(system_id)},
         )
-    snapshotter, system_handle = await _snapshot_ports(conn, resolver, system_id)
+    snapshotter, system_handle = await _snapshot_ports(
+        conn, resolver, system_id, invocation=invocation_from_job(job)
+    )
     if system.state is not SystemState.READY:  # Re-verify at start: a mid-flight teardown/revert.
         await _fail_snapshot_row(conn, snapshot_id)
         return str(snapshot_id)
@@ -600,7 +612,9 @@ async def restore_handler(
             category=ErrorCategory.INFRASTRUCTURE_FAILURE,
             details={"system_id": str(system_id)},
         )
-    snapshotter, system_handle = await _snapshot_ports(conn, resolver, system_id)
+    snapshotter, system_handle = await _snapshot_ports(
+        conn, resolver, system_id, invocation=invocation_from_job(job)
+    )
     if system.state is not SystemState.RESTORING:
         return str(system_id)
     domain = system_handle(system.id, system.domain_name)
@@ -655,7 +669,9 @@ async def snapshot_delete_handler(
             category=ErrorCategory.INFRASTRUCTURE_FAILURE,
             details={"system_id": str(system_id)},
         )
-    snapshotter, system_handle = await _snapshot_ports(conn, resolver, system_id)
+    snapshotter, system_handle = await _snapshot_ports(
+        conn, resolver, system_id, invocation=invocation_from_job(job)
+    )
     # The still-present row holds the name, so no concurrent snapshot can reuse it until we delete
     # it (admission rejects an in-use name); if the id no longer matches, this delete already ran
     # and the name belongs to a newer snapshot — leave it alone.
@@ -796,7 +812,9 @@ async def teardown_handler(
             )
         if system.state not in {SystemState.TEARING_DOWN, *TERMINAL_SYSTEM_STATES}:
             await SYSTEMS.update_state(conn, system_id, SystemState.TEARING_DOWN)
-    binding = await resolver.binding_for_system(conn, system_id)
+    binding = await resolver.binding_for_system(
+        conn, system_id, invocation=invocation_from_job(job)
+    )
     set_provider_kind(binding.kind.value)
     provisioner = binding.runtime.provisioner
     domain_name = binding.runtime.system_handle(system.id, system.domain_name)

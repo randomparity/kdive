@@ -20,6 +20,7 @@ from kdive.jobs.models import HandlerRegistry
 from kdive.jobs.payloads import Authorizing, SystemPayload
 from kdive.jobs.worker import Worker
 from kdive.profiles.provisioning import ProvisioningProfile
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.fault_inject.composition import build_runtime
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
@@ -46,7 +47,7 @@ def test_stale_provision_reclaims_the_actual_provider_target(
             }
         )
         inventory = FaultInjectInventory()
-        runtime = build_runtime(inventory=inventory)
+        runtime = build_runtime(inventory=inventory, invocation=ProviderInvocation.synchronous())
         resolver = ProviderResolver({ResourceKind.FAULT_INJECT: runtime})
         registry = HandlerRegistry()
         registry.register(JobKind.PROVISION, partial(provision_handler, resolver=resolver))

@@ -73,6 +73,7 @@ from kdive.mcp.tools.lifecycle.support._idempotency import (
     object_scoped_kind,
 )
 from kdive.mcp.tools.lifecycle.support._runtime_resolution import with_runtime_for_run
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import ProviderRuntime
 from kdive.providers.local_libvirt.settings import (
@@ -327,7 +328,9 @@ async def diagnostic_sysrq_system(
                 sysrq_command = parse_command(command)
             except CategorizedError as exc:
                 return ToolResponse.failure_from_error(system_id, exc)
-            binding = await resolver.binding_for_system(conn, system.id)
+            binding = await resolver.binding_for_system(
+                conn, system.id, invocation=ProviderInvocation.synchronous()
+            )
             if not binding.runtime.support.supports_diagnostic_sysrq:
                 return _capability_unsupported(
                     system_id,
@@ -407,7 +410,9 @@ async def watch_for_crash_system(
             if isinstance(run, ToolResponse):
                 return run
             require_role(ctx, system.project, Role.CONTRIBUTOR)
-            binding = await resolver.binding_for_system(conn, system.id)
+            binding = await resolver.binding_for_system(
+                conn, system.id, invocation=ProviderInvocation.synchronous()
+            )
             if not binding.runtime.support.supports_crash_watch:
                 return _capability_unsupported(
                     system_id,

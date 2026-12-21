@@ -36,9 +36,11 @@ from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import Job, JobKind
 from kdive.domain.operations.sysrq import SysRqCommand
 from kdive.jobs.context import context_from_job as job_context_from_job
+from kdive.jobs.context import invocation_from_job
 from kdive.jobs.models import HandlerRegistry
 from kdive.jobs.payloads import SysRqPayload, load_payload
 from kdive.jobs.provider_context import set_provider_kind
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.ports.console import ConsoleReader
 from kdive.providers.ports.lifecycle import Controller
@@ -180,7 +182,11 @@ def _changed_state_error(system_id: UUID) -> CategorizedError:
 
 
 async def _snapshot(
-    conn: AsyncConnection, system_id: UUID, resolver: ProviderResolver
+    conn: AsyncConnection,
+    system_id: UUID,
+    resolver: ProviderResolver,
+    *,
+    invocation: ProviderInvocation,
 ) -> _Snapshot:
     """Under the per-System lock (tx 1): verify READY + SysRq capability, resolve domain+controller.
 
@@ -191,7 +197,7 @@ async def _snapshot(
         system = await SYSTEMS.get(conn, system_id)
         if system is None or system.state is not SystemState.READY:
             raise _changed_state_error(system_id)
-        binding = await resolver.binding_for_system(conn, system_id)
+        binding = await resolver.binding_for_system(conn, system_id, invocation=invocation)
         set_provider_kind(binding.kind.value)
         if not binding.runtime.support.supports_diagnostic_sysrq:
             raise CategorizedError(
@@ -370,7 +376,7 @@ async def diagnostic_sysrq_handler(
     payload = load_payload(job, SysRqPayload)
     system_id = UUID(payload.system_id)
     command = payload.command
-    snapshot = await _snapshot(conn, system_id, resolver)
+    snapshot = await _snapshot(conn, system_id, resolver, invocation=invocation_from_job(job))
 
     async def _inject() -> None:
         await asyncio.to_thread(

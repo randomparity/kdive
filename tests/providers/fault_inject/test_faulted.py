@@ -3,7 +3,7 @@
 ADR-0074: a thin `FaultedProvisioning` / `FaultedInstall` consults a `FaultEngine` before
 delegating to the happy-path port — a drawn `fail` raises `CategorizedError(category)`, a
 drawn `latency` blocks the (sync) port via an injected `sleep_s` seam, and `attempt` is a
-caller-supplied durable input (default 1), never a port-held counter.
+caller-supplied invocation input, never a port-held counter.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ import pytest
 
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.profiles.provisioning import ProvisioningProfile
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.fault_inject.faulting.engine import FaultDecision, FaultEngine, FaultPlane
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.providers.fault_inject.lifecycle.faulted import (
@@ -108,15 +109,22 @@ class _SpyInstallInner:
         self.boot_accel.append(accel)
 
 
+def _job_invocation(attempt: int) -> ProviderInvocation:
+    return ProviderInvocation(identity=_JOB, attempt=attempt, origin="queued")
+
+
 def _provision(
     engine: FaultEngine,
     *,
-    attempt_for: Callable[[UUID], int] = lambda _sid: 1,
+    attempt: int = 1,
     sleep_s: Callable[[float], None] = _noop_sleep,
 ) -> FaultedProvisioning:
     inventory = FaultInjectInventory()
     return FaultedProvisioning(
-        FaultInjectProvisioning(inventory), engine, attempt_for=attempt_for, sleep_s=sleep_s
+        FaultInjectProvisioning(inventory),
+        engine,
+        sleep_s=sleep_s,
+        invocation=_job_invocation(attempt),
     )
 
 
@@ -187,16 +195,12 @@ def test_provision_absent_plane_config_neither_sleeps_nor_raises() -> None:
     assert recorded == []  # absent plane => zero latency => no sleep call
 
 
-def test_attempt_for_is_threaded_into_the_draw() -> None:
+def test_explicit_invocation_attempt_is_threaded_into_the_draw() -> None:
     engine = _seed_that_never_fails(FaultPlane.PROVISION, max_latency_s=1000.0)
     first: list[float] = []
     second: list[float] = []
-    _provision(engine, attempt_for=lambda _sid: 1, sleep_s=first.append).provision(
-        _SYSTEM, _PROFILE
-    )
-    _provision(engine, attempt_for=lambda _sid: 2, sleep_s=second.append).provision(
-        _SYSTEM, _PROFILE
-    )
+    _provision(engine, attempt=1, sleep_s=first.append).provision(_SYSTEM, _PROFILE)
+    _provision(engine, attempt=2, sleep_s=second.append).provision(_SYSTEM, _PROFILE)
     assert first != second  # a different durable attempt yields a different latency draw
 
 
@@ -211,7 +215,9 @@ def test_teardown_and_reprovision_delegate_unchanged() -> None:
     engine = _seed_that_fails(FaultPlane.PROVISION)
     inventory = FaultInjectInventory()
     inner = FaultInjectProvisioning(inventory)
-    wrapper = FaultedProvisioning(inner, engine, sleep_s=lambda _s: None)
+    wrapper = FaultedProvisioning(
+        inner, engine, sleep_s=lambda _s: None, invocation=ProviderInvocation.synchronous()
+    )
     # teardown never draws a fault (it is a compensation, not a perturbed op).
     wrapper.teardown("fault-inject-x")
     # reprovision draws on the provision plane; a fail-certain engine raises.
@@ -237,7 +243,12 @@ def test_inner_reprovision_reaps_existing_domain_and_re_mints_same_name() -> Non
 
 def test_install_fail_draw_raises_categorized_error() -> None:
     engine = _seed_that_fails(FaultPlane.INSTALL)
-    wrapper = FaultedInstall(FaultInjectInstall(), engine, sleep_s=lambda _s: None)
+    wrapper = FaultedInstall(
+        FaultInjectInstall(),
+        engine,
+        sleep_s=lambda _s: None,
+        invocation=ProviderInvocation.synchronous(),
+    )
     with pytest.raises(CategorizedError) as exc:
         wrapper.install(_INSTALL_REQUEST)
     assert exc.value.category in {ErrorCategory.INSTALL_FAILURE, ErrorCategory.BOOT_TIMEOUT}
@@ -246,7 +257,12 @@ def test_install_fail_draw_raises_categorized_error() -> None:
 def test_install_latency_sleeps_for_the_engine_computed_delay() -> None:
     engine = _seed_that_never_fails(FaultPlane.INSTALL, max_latency_s=1000.0)
     recorded: list[float] = []
-    wrapper = FaultedInstall(FaultInjectInstall(), engine, sleep_s=recorded.append)
+    wrapper = FaultedInstall(
+        FaultInjectInstall(),
+        engine,
+        sleep_s=recorded.append,
+        invocation=ProviderInvocation.synchronous(),
+    )
     wrapper.install(_INSTALL_REQUEST)
     expected = engine.decide(system_id=_SYSTEM, plane=FaultPlane.INSTALL, attempt=1).latency_s
     assert recorded == [expected]
@@ -255,7 +271,12 @@ def test_install_latency_sleeps_for_the_engine_computed_delay() -> None:
 
 def test_boot_uses_the_boot_plane() -> None:
     engine = _seed_that_fails(FaultPlane.BOOT)
-    wrapper = FaultedInstall(FaultInjectInstall(), engine, sleep_s=lambda _s: None)
+    wrapper = FaultedInstall(
+        FaultInjectInstall(),
+        engine,
+        sleep_s=lambda _s: None,
+        invocation=ProviderInvocation.synchronous(),
+    )
     with pytest.raises(CategorizedError) as exc:
         wrapper.boot(_SYSTEM)
     assert exc.value.category in {ErrorCategory.READINESS_FAILURE, ErrorCategory.BOOT_TIMEOUT}
@@ -294,11 +315,10 @@ def test_fail_without_category_message_is_exact() -> None:
 def test_provision_threads_exact_args_to_engine_and_inner() -> None:
     engine = _SpyEngine()
     inner = _SpyProvisioningInner()
-    attempt_seen: list[UUID] = []
     wrapper = FaultedProvisioning(
         cast(FaultInjectProvisioning, inner),
         cast(FaultEngine, engine),
-        attempt_for=lambda sid: attempt_seen.append(sid) or 4,
+        invocation=_job_invocation(4),
         sleep_s=_noop_sleep,
     )
 
@@ -309,7 +329,6 @@ def test_provision_threads_exact_args_to_engine_and_inner() -> None:
     # the holder here would unfence the wrapped provider's rootfs fetch lease under fault injection
     # — the pin would still be recorded, with nothing to test its liveness against.
     assert inner.provision_calls == [(_SYSTEM, _PROFILE, _JOB)]
-    assert attempt_seen == [_SYSTEM]
     assert engine.calls == [{"system_id": _SYSTEM, "plane": FaultPlane.PROVISION, "attempt": 4}]
 
 
@@ -319,7 +338,7 @@ def test_reprovision_threads_exact_args_to_engine_and_inner() -> None:
     wrapper = FaultedProvisioning(
         cast(FaultInjectProvisioning, inner),
         cast(FaultEngine, engine),
-        attempt_for=lambda _sid: 4,
+        invocation=_job_invocation(4),
         sleep_s=_noop_sleep,
     )
 
@@ -333,7 +352,10 @@ def test_teardown_passes_domain_name_through_unchanged() -> None:
     engine = _SpyEngine()
     inner = _SpyProvisioningInner()
     wrapper = FaultedProvisioning(
-        cast(FaultInjectProvisioning, inner), cast(FaultEngine, engine), sleep_s=_noop_sleep
+        cast(FaultInjectProvisioning, inner),
+        cast(FaultEngine, engine),
+        sleep_s=_noop_sleep,
+        invocation=ProviderInvocation.synchronous(),
     )
 
     wrapper.teardown("fault-inject-host")
@@ -345,18 +367,16 @@ def test_teardown_passes_domain_name_through_unchanged() -> None:
 def test_install_threads_exact_args_to_engine_and_inner() -> None:
     engine = _SpyEngine()
     inner = _SpyInstallInner()
-    attempt_seen: list[UUID] = []
     wrapper = FaultedInstall(
         cast(FaultInjectInstall, inner),
         cast(FaultEngine, engine),
-        attempt_for=lambda sid: attempt_seen.append(sid) or 9,
+        invocation=_job_invocation(9),
         sleep_s=_noop_sleep,
     )
 
     wrapper.install(_INSTALL_REQUEST)
 
     assert inner.install_calls == [_INSTALL_REQUEST]
-    assert attempt_seen == [_SYSTEM]
     assert engine.calls == [{"system_id": _SYSTEM, "plane": FaultPlane.INSTALL, "attempt": 9}]
 
 
@@ -366,7 +386,7 @@ def test_boot_threads_exact_args_to_engine_and_inner() -> None:
     wrapper = FaultedInstall(
         cast(FaultInjectInstall, inner),
         cast(FaultEngine, engine),
-        attempt_for=lambda _sid: 9,
+        invocation=_job_invocation(9),
         sleep_s=_noop_sleep,
     )
 

@@ -30,6 +30,7 @@ from kdive.domain.external_boot_values import (
     OpaqueProviderRef,
 )
 from kdive.domain.operations.jobs import Job
+from kdive.jobs.context import invocation_from_job
 from kdive.jobs.external_boot_models import (
     ExternalBootAuthorityFailure,
     ExternalBootAuthorityFailureV1,
@@ -43,6 +44,7 @@ from kdive.jobs.handlers.external_boot.ports import (
     ExternalBootHandlerPorts,
 )
 from kdive.jobs.payloads import RecoveryRequestV1
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderBinding
 from kdive.providers.external_boot_authority.protocol import (
     AuthorityAcknowledgementV1,
@@ -368,9 +370,11 @@ async def _resolve_port(
     conn: AsyncConnection,
     marker: ExternalBootAuthorityMarkerV1,
     ports: ExternalBootHandlerPorts,
+    *,
+    invocation: ProviderInvocation,
 ) -> tuple[ProviderBinding, ExternalBootPorts | None]:
     """Step 1. Refuse a marker whose provider_kind disagrees with the System's bound runtime."""
-    binding = await ports.resolver.binding_for_system(conn, marker.system_id)
+    binding = await ports.resolver.binding_for_system(conn, marker.system_id, invocation=invocation)
     if binding.kind.value != marker.provider_kind:
         raise _refuse(
             f"marker provider_kind {marker.provider_kind!r} does not match the "
@@ -707,7 +711,7 @@ async def _prepare_operation(
     failures propagate unbound; marked-job finalization remains the worker's concern.
     Preparation failures retain their existing boundary outside execution wrapping.
     """
-    binding, port = await _resolve_port(conn, marker, ports)
+    binding, port = await _resolve_port(conn, marker, ports, invocation=invocation_from_job(job))
     activation = await _read_activation(
         conn,
         marker,

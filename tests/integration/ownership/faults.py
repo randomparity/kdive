@@ -17,6 +17,7 @@ from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import PowerAction
 from kdive.profiles.provisioning import ProvisioningProfile
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import ProviderRuntime
 from kdive.providers.fault_inject.composition import build_runtime
@@ -75,6 +76,7 @@ class Call:
     run: UUID
     execution: UUID
     method: str
+    invocation: ProviderInvocation
 
     def invoke(self, runtime: ProviderRuntime) -> object:
         system = self.system
@@ -225,10 +227,15 @@ def exercise(url: str, bucket: Bucket, method: str, *, fault: bool, latency_s: f
     store = bucket.open()
     inventory = MutationLog()
     resolver = ProviderResolver(
-        {ResourceKind.FAULT_INJECT: build_runtime(store=store, inventory=inventory)}
+        {
+            ResourceKind.FAULT_INJECT: build_runtime(
+                store=store, inventory=inventory, invocation=ProviderInvocation.synchronous()
+            )
+        }
     )
 
     async def bind() -> tuple[Call, ProviderRuntime]:
+        invocation = ProviderInvocation.synchronous()
         async with open_pool(url) as pool:
             system = await seed_system(pool)
             async with pool.connection() as conn:
@@ -236,22 +243,17 @@ def exercise(url: str, bucket: Bucket, method: str, *, fault: bool, latency_s: f
                     "UPDATE resources SET capabilities=capabilities || %s WHERE name='ownership'",
                     (Jsonb(caps),),
                 )
-                runtime = await resolver.runtime_for_system(conn, system)
-        return Call(system, uuid4(), uuid4(), method), runtime
+                runtime = await resolver.runtime_for_system(conn, system, invocation=invocation)
+        return Call(system, uuid4(), uuid4(), method, invocation), runtime
 
     call, runtime = asyncio.run(bind())
     _exercise_bound(call, runtime, store, inventory, caps=caps, fault=fault, latency_s=latency_s)
 
 
 def _configure_probe(
-    runtime: ProviderRuntime, delegates: DelegateLog, *, latency_s: float
-) -> tuple[list[UUID], list[float]]:
-    attempts: list[UUID] = []
+    runtime: ProviderRuntime, delegates: DelegateLog, invocation: ProviderInvocation
+) -> list[float]:
     slept: list[float] = []
-
-    def attempt_for(system_id: UUID) -> int:
-        attempts.append(system_id)
-        return 2 + system_id.int % 13
 
     def sleep_s(delay: float) -> None:
         assert not delegates.calls, "delegate ran before latency"
@@ -265,9 +267,8 @@ def _configure_probe(
         runtime.retriever,
     ):
         cast(Any, port)._sleep_s = sleep_s
-        if latency_s > 0.0:
-            cast(Any, port)._attempt_for = attempt_for
-    return attempts, slept
+        assert cast(Any, port)._invocation == invocation, "wrong bound invocation identity"
+    return slept
 
 
 def _expected_decision(
@@ -308,7 +309,7 @@ def _exercise_bound(
         assert hotplug is not None
         spec = DeviceSpec(HotplugDeviceKind.NIC, "power-proof", network=None, size_gb=None)
         power_handle = hotplug.plug(name, spec).provider_handle
-    attempt = 2 + call.system.int % 13 if latency_s > 0.0 else 1
+    attempt = call.invocation.attempt
     expected = _expected_decision(
         call.system, plane, attempt=attempt, fault=fault, latency_s=latency_s
     )
@@ -320,7 +321,7 @@ def _exercise_bound(
         return decision(engine, system_id=system_id, plane=plane, attempt=attempt)
 
     delegates = DelegateLog()
-    attempts, slept = _configure_probe(runtime, delegates, latency_s=latency_s)
+    slept = _configure_probe(runtime, delegates, call.invocation)
     category = None
     result = None
     try:
@@ -339,13 +340,14 @@ def _exercise_bound(
         assert category is None
         call.verify_result(runtime, store, result)
     inventory.verify(call, fault=fault)
-    assert attempts == ([call.system] if latency_s > 0.0 else []), "wrong attempt lookup identity"
     assert draws == [(call.system, plane, attempt, 73, float(fault))]
     assert slept == ([expected.latency_s] if expected.latency_s > 0.0 else []), (
         "wrong requested latency"
     )
     if method == "power":
-        rebound = runtime.for_resource("ownership", caps).device_hotplug
+        rebound = runtime.for_resource(
+            "ownership", caps, invocation=ProviderInvocation.synchronous()
+        ).device_hotplug
         assert rebound is not None and power_handle is not None
         assert (
             rebound.is_attached(name, "power-proof", power_handle, kind=HotplugDeviceKind.NIC)

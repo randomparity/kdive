@@ -21,6 +21,7 @@ from kdive.domain.errors import CategorizedError
 from kdive.domain.operations.jobs import Job
 from kdive.jobs.handlers.external_boot.stranded import observe_stranded_activation_handler
 from kdive.jobs.worker import _failure_context
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.external_boot_authority.journal import FileAuthorityJournal
 from kdive.providers.external_boot_authority.protocol import (
     AuthenticatedPeer,
@@ -245,7 +246,9 @@ def _resolver(presence: _WorkerDaemon, service: ExternalBootAuthorityService) ->
     runtime = SimpleNamespace(domain_presence=presence, authority=capability)
 
     class Resolver:
-        async def binding_for_system(self, conn: Any, system_id: UUID) -> Any:
+        async def binding_for_system(
+            self, conn: Any, system_id: UUID, *, invocation: ProviderInvocation
+        ) -> Any:
             return SimpleNamespace(runtime=runtime)
 
     return Resolver()

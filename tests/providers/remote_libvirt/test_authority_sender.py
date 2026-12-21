@@ -23,6 +23,7 @@ from kdive.domain.external_boot_values import (
     ExternalBootPreparationObservation,
     OpaqueProviderRef,
 )
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.external_boot_authority import protocol, transport
 from kdive.providers.external_boot_authority.device_identity import (
     DeviceIdentityInodeV1,
@@ -388,8 +389,8 @@ def test_resource_rebinding_selects_its_own_closed_route(monkeypatch: pytest.Mon
         secret_registry=SecretRegistry(), authority_sender_factory=factory
     )
     assert runtime.authority is None
-    first = runtime.for_resource("resource-a")
-    second = runtime.for_resource("resource-b")
+    first = runtime.for_resource("resource-a", invocation=ProviderInvocation.synchronous())
+    second = runtime.for_resource("resource-b", invocation=ProviderInvocation.synchronous())
     assert first.authority is not second.authority
     assert first.authority is not None and second.authority is not None
     assert first.authority.authority_instance == "resource-a"
@@ -397,8 +398,13 @@ def test_resource_rebinding_selects_its_own_closed_route(monkeypatch: pytest.Mon
     assert first.authority.sender is not second.authority.sender
     assert selected == [configs["resource-a"].authority, configs["resource-b"].authority]
     configs["resource-a"] = replace(configs["resource-a"], authority=None)
-    assert runtime.for_resource("resource-a").authority is None
-    server = composition.build_runtime(secret_registry=SecretRegistry()).for_resource("resource-b")
+    assert (
+        runtime.for_resource("resource-a", invocation=ProviderInvocation.synchronous()).authority
+        is None
+    )
+    server = composition.build_runtime(secret_registry=SecretRegistry()).for_resource(
+        "resource-b", invocation=ProviderInvocation.synchronous()
+    )
     assert server.authority is not None
     assert server.authority.authority_instance == "resource-b"
     assert server.authority.sender is None
@@ -452,7 +458,7 @@ async def test_authority_material_failure_does_not_block_rebinding_power_or_tear
         authority_sender_factory=authority_sender_factory(
             backend, lambda: SecretStr("lifecycle-test-incarnation")
         ),
-    ).for_resource("resource-a")
+    ).for_resource("resource-a", invocation=ProviderInvocation.synchronous())
     runtime.controller.power(domain.name(), PowerAction.ON)
     runtime.provisioner.teardown(domain.name())
     assert domain.calls == ["create", "destroy", "undefine"]

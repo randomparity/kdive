@@ -26,6 +26,7 @@ from kdive.mcp.tools.lifecycle.systems.admin import teardown_system
 from kdive.mcp.tools.lifecycle.systems.provision import SystemProvisionHandlers
 from kdive.mcp.tools.lifecycle.systems.snapshot import restore_system, snapshot_system
 from kdive.mcp.tools.lifecycle.systems.ssh_access import check_ssh_reachable
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.remote_libvirt.profile_policy import RemoteLibvirtProfilePolicy
 from kdive.reconciler.repairs.jobs import repair_terminal_authority_system_attempts
 from kdive.reconciler.repairs.systems import repair_orphaned_systems
@@ -494,7 +495,9 @@ def test_preactivation_authority_system_fences_cancel_and_ordinary_mutations(
             async with pool.connection() as conn:
                 await conn.execute("UPDATE systems SET state='ready' WHERE id=%s", (system_id,))
                 resolver = systems_support.provider_resolver()
-                runtime = await resolver.runtime_for_system(conn, UUID(system_id))
+                runtime = await resolver.runtime_for_system(
+                    conn, UUID(system_id), invocation=ProviderInvocation.synchronous()
+                )
                 assert await authority_owned.ordinary_mutation_is_fenced(conn, UUID(system_id))
 
             async def audit_failure(*_args: object, **_kwargs: object) -> None:

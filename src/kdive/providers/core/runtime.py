@@ -19,6 +19,7 @@ from kdive.domain.capture import CaptureMethod
 from kdive.images.planes.base import RootfsBuildPlane
 from kdive.profiles.provider_policy import ProfilePolicy
 from kdive.profiles.provisioning import RootfsSource
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.ports.authority import AuthorityCapability
 from kdive.providers.ports.console import ConsoleReader, ConsoleSnapshotter
 from kdive.providers.ports.debug import (
@@ -150,9 +151,12 @@ class ResourceBindingCapabilities:
 
     rebind_for_resource: Callable[[str], ProviderRuntime]
     # Optional: a provider whose behaviour is configured on the resource row's capabilities jsonb
-    # (fault-inject, ADR-0074) rebinds from ``(resource name, capabilities)``. Absent, the
+    # (fault-inject, ADR-0900) receives name, optional capabilities and explicit invocation.
+    # None retains the current row configuration; a mapping replaces it. Absent the hook, the
     # resolver's capabilities are ignored and ``rebind_for_resource`` serves every binding.
-    rebind_with_capabilities: Callable[[str, Mapping[str, object]], ProviderRuntime] | None = None
+    rebind_with_capabilities: (
+        Callable[[str, Mapping[str, object] | None, ProviderInvocation], ProviderRuntime] | None
+    ) = None
 
 
 class DomainPresence(Protocol):
@@ -256,7 +260,11 @@ class ProviderRuntime:
             await self.discovery_registrar(pool)
 
     def for_resource(
-        self, resource_name: str, capabilities: Mapping[str, object] | None = None
+        self,
+        resource_name: str,
+        capabilities: Mapping[str, object] | None = None,
+        *,
+        invocation: ProviderInvocation,
     ) -> ProviderRuntime:
         """Return a runtime bound to ``resource_name``; identity when no rebind hook is set.
 
@@ -264,9 +272,11 @@ class ProviderRuntime:
         (remote-libvirt) resolves the *allocated* host's connection config, while single-host
         providers return themselves unchanged (ADR-0187). ``capabilities`` is the resource row's
         jsonb; only a provider that sets ``rebind_with_capabilities`` reads it (ADR-0074).
+        An omitted mapping preserves that provider's current configuration while replacing
+        invocation. The invocation belongs to this operation, never to shared inventory.
         """
         if self.binding is None:
             return self
-        if capabilities is not None and self.binding.rebind_with_capabilities is not None:
-            return self.binding.rebind_with_capabilities(resource_name, capabilities)
+        if self.binding.rebind_with_capabilities is not None:
+            return self.binding.rebind_with_capabilities(resource_name, capabilities, invocation)
         return self.binding.rebind_for_resource(resource_name)

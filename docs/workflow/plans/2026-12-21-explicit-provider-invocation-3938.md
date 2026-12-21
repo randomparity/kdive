@@ -69,16 +69,10 @@ class ProviderInvocation:
     attempt: int
     origin: Literal["queued", "synchronous"]
 
-    def __post_init__(self) -> None:
-        if self.attempt < 1 or (self.origin == "synchronous" and self.attempt != 1):
-            raise ValueError(
-                f"provider invocation attempt {self.attempt!r} is invalid; "
-                "use the claimed positive Job attempt or synchronous first attempt"
-            )
-
     @classmethod
     def synchronous(cls) -> ProviderInvocation:
         return cls(identity=uuid4(), attempt=1, origin="synchronous")
+
 
 def invocation_from_job(job: Job) -> ProviderInvocation:
     return ProviderInvocation(identity=job.id, attempt=job.attempt, origin="queued")
@@ -86,7 +80,10 @@ def invocation_from_job(job: Job) -> ProviderInvocation:
 
 The adapter lives in jobs/context.py; providers/core does not import jobs. `origin` is
 descriptive identity, never permission or proof of live claim. Internal callers supply it.
-Job models and queue authority continue validating actual durable state.
+Job models and queue authority continue validating actual durable state. The value is data-only;
+the existing claim/draw boundaries own ordinal enforcement. Production synchronous consumers
+use ProviderInvocation.synchronous(), not a manually assembled synchronous record. Required
+arguments and exact queued values remain independent of any validation policy.
 
 Resolver methods binding_for_system/binding_for_run/binding_for_session and
 runtime_for_system/runtime_for_run/runtime_for_allocation/runtime_for_session each gain the
@@ -94,7 +91,7 @@ required keyword-only `invocation: ProviderInvocation`. The runtime forwarding m
 the exact same value to the binding method. Binding construction remains unchanged except:
 
 ```python
-runtime=self.resolve(kind).for_resource(name, caps, invocation=invocation)
+runtime = self.resolve(kind).for_resource(name, caps, invocation=invocation)
 ```
 
 ProviderRuntime.for_resource gains the same required keyword. The existing
@@ -106,9 +103,7 @@ Its core dispatch becomes:
 if self.binding is None:
     return self
 if self.binding.rebind_with_capabilities is not None:
-    return self.binding.rebind_with_capabilities(
-        resource_name, capabilities, invocation
-    )
+    return self.binding.rebind_with_capabilities(resource_name, capabilities, invocation)
 return self.binding.rebind_for_resource(resource_name)
 ```
 
@@ -133,9 +128,9 @@ image-build dispatch. Shared services/external_boot/payloads.py binds synchronou
 building an enqueue payload; this does not represent execution of the future job.
 Move existing ownership/faults.py latency-oracle migration into this task: remove the fabricated
 callback ordinal and lookup assertions; use explicit synchronous invocation and independently
-observe the actual wrapper identity. Existing handler fixtures with unclaimed Job attempt0
-must represent legitimate positive claims when testing dispatch; retain intentional invalid/
-unclaimed-input tests unchanged.
+observe the actual wrapper identity. Existing standalone real-provider test doubles retain their
+input values: do not add bulk positive-ordinal fixture rewrites to satisfy a generic binding
+validator. Durable retry evidence uses genuine claims; its exact values are never substituted.
 
 Verification:
 
@@ -145,8 +140,10 @@ Verification:
   required keyword or wrong first-attempt draw. Green: `just test-verbose
   tests/providers/test_runtime_binding.py`.
 - Mode: focused-test. `tests/providers/fault_inject/test_faulted.py` migrates callback cases
-  to explicit invocation and adds concurrent distinct invocation checks; invalid zero and
-  invalid synchronous ordinal raise ValueError before draws. Expected red: missing new type
+  to explicit invocation and adds concurrent distinct invocation checks. An actual fault draw
+  with ordinal0/-1 still raises through existing fault_for before delegation or inventory
+  effects, including fault_rate0. Preserve test_engine.py's existing rejection coverage and
+  add a bound-wrapper pre-effect control. Expected red: missing new type
   or constant first attempt. Green: `just test-verbose tests/providers/fault_inject/test_faulted.py`.
 - Mode: focused-test. Existing resolver, jobs, MCP and debug runtime suites exercise actual
   direct consumers with required arguments and retain their responses/effects. Add a
@@ -277,3 +274,10 @@ Run just test-linux at the completed committed candidate; record skips and scope
 Independent branch/security review and simplification precede delivery. Supply exact reviewed
 head and base to the campaign dispatcher for its managed native pre-push adapter before push.
 Do not bypass hooks, push before adapter input, merge or remove the feature worktree.
+
+Convergence clarification under the unchanged B scope: keep the invocation data-only, with
+ordinal enforcement at the existing claim/fault draw owners. Restore only redundant fixture
+conversions. Retain independent actual claim evidence and explicit invocation forwarding.
+After this cut, rerun the bounded failing selection and negative draw control before expanding
+fixtures. A new unmapped dependency stops implementation for dispatcher review. Independent
+native-thread observer cleanup is flagged separately rather than folded into this change.

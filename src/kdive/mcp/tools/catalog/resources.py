@@ -40,6 +40,7 @@ from kdive.mcp.tools._common import invalid_uuid_error as _invalid_uuid_error
 from kdive.mcp.tools._common import not_found as _not_found
 from kdive.mcp.tools._common import paginate as _paginate
 from kdive.mcp.tools._resource_envelopes import resource_envelope
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import ProviderRuntime
 from kdive.security.authz.context import RequestContext
@@ -219,7 +220,7 @@ def _runtime_for_resource(
         return None
     runtime = resolver.resolve(kind)
     if name is not None:
-        return runtime.for_resource(name)
+        return runtime.for_resource(name, invocation=ProviderInvocation.synchronous())
     return runtime
 
 

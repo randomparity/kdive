@@ -36,6 +36,7 @@ from kdive.mcp.tools.debug.sessions import lifecycle as debug_tools
 from kdive.mcp.tools.debug.sessions.lifecycle import _EXPECTED_CRASH_GDBSTUB_DETAIL
 from kdive.mcp.tools.lifecycle.vmcore.view import CONSOLE_CRASH_GUIDANCE
 from kdive.profiles.provider_policy import ProfilePolicy
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.fault_inject.profile_policy import FaultInjectProfilePolicy
 from kdive.providers.ports.handles import (
@@ -911,7 +912,9 @@ class _FailingConnectorResolver(ProviderResolver):
     def __init__(self) -> None:
         pass
 
-    async def runtime_for_run(self, conn: Any, run_id: UUID) -> Any:
+    async def runtime_for_run(
+        self, conn: Any, run_id: UUID, *, invocation: ProviderInvocation
+    ) -> Any:
         del conn
         raise CategorizedError(
             "no test runtime",

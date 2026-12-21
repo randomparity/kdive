@@ -14,6 +14,7 @@ from kdive.db.external_boot_activations import CasStatus, ExternalBootActivation
 from kdive.db.repositories import SYSTEMS
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import Job, JobKind
+from kdive.jobs.context import invocation_from_job
 from kdive.jobs.models import HandlerRegistry
 from kdive.jobs.payloads import ObserveStrandedActivationPayload, load_payload
 from kdive.providers.core.resolver import ProviderResolver
@@ -59,7 +60,9 @@ async def observe_stranded_activation_handler(
     system_id, activation_id = UUID(payload.system_id), UUID(payload.activation_id)
     if resolver is None:
         raise _unsupported()
-    binding = await resolver.binding_for_system(conn, system_id)
+    binding = await resolver.binding_for_system(
+        conn, system_id, invocation=invocation_from_job(job)
+    )
     presence = binding.runtime.domain_presence
     if presence is None:
         raise _unsupported()

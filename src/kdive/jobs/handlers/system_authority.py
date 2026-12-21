@@ -15,6 +15,7 @@ from pydantic import SecretStr
 
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import Job, JobKind
+from kdive.jobs.context import invocation_from_job
 from kdive.jobs.external_boot_authority_client import AuthoritySystemSenderFactory
 from kdive.jobs.payloads import SystemPayload, TeardownPayload, load_payload
 from kdive.providers.core.resolver import ProviderResolver
@@ -191,7 +192,9 @@ async def execute_authority_system_job(
     marker = _marker(job)
     if ports.sender_factory is None:
         raise _refuse("route-not-configured")
-    binding = await ports.resolver.binding_for_system(conn, marker.system_id)
+    binding = await ports.resolver.binding_for_system(
+        conn, marker.system_id, invocation=invocation_from_job(job)
+    )
     sender: AuthorityRequestSender = ports.sender_factory(binding, marker)
     async with conn.transaction():
         public_key = await ensure_system_bootstrap_key(

@@ -22,9 +22,11 @@ from kdive.domain.lifecycle.records import System
 from kdive.domain.lifecycle.rules import TERMINAL_SYSTEM_STATES
 from kdive.domain.operations.jobs import Job, JobKind, PowerAction
 from kdive.jobs.context import context_from_job as job_context_from_job
+from kdive.jobs.context import invocation_from_job
 from kdive.jobs.models import HandlerRegistry
 from kdive.jobs.payloads import PowerPayload, SystemPayload, load_payload
 from kdive.jobs.provider_context import set_provider_kind, take_provider_kind
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import SystemHandleResolver
 from kdive.providers.ports.lifecycle import Controller
@@ -69,19 +71,28 @@ async def _power_target(conn: AsyncConnection, system_id: UUID) -> System:
 
 
 async def _control_ports(
-    conn: AsyncConnection, system_id: UUID, resolver: ProviderResolver
+    conn: AsyncConnection,
+    system_id: UUID,
+    resolver: ProviderResolver,
+    *,
+    invocation: ProviderInvocation,
 ) -> tuple[Controller, SystemHandleResolver]:
     """Resolve the System's controller port and tag the provider kind for metrics."""
-    binding = await resolver.binding_for_system(conn, system_id)
+    binding = await resolver.binding_for_system(conn, system_id, invocation=invocation)
     set_provider_kind(binding.kind.value)
     return binding.runtime.controller, binding.runtime.system_handle
 
 
 async def _power_non_resume(
-    conn: AsyncConnection, system_id: UUID, resolver: ProviderResolver, action: PowerAction
+    conn: AsyncConnection,
+    system_id: UUID,
+    resolver: ProviderResolver,
+    action: PowerAction,
+    *,
+    invocation: ProviderInvocation,
 ) -> _ControlTarget:
     system = await _power_target(conn, system_id)
-    control, system_handle = await _control_ports(conn, system_id, resolver)
+    control, system_handle = await _control_ports(conn, system_id, resolver, invocation=invocation)
     target = _ControlTarget(system_handle(system.id, system.domain_name), system.project)
     await asyncio.to_thread(control.power, target.domain_name, action)
     return target
@@ -145,7 +156,11 @@ async def power_handler(
             conn, system_id, lambda: _resume_handler(conn, job, system_id, resolver)
         )
     target = await _run_fenced_power(
-        conn, system_id, lambda: _power_non_resume(conn, system_id, resolver, action)
+        conn,
+        system_id,
+        lambda: _power_non_resume(
+            conn, system_id, resolver, action, invocation=invocation_from_job(job)
+        ),
     )
     async with conn.transaction(), advisory_xact_lock(conn, LockScope.SYSTEM, system_id):
         system = await SYSTEMS.get(conn, system_id)
@@ -201,7 +216,9 @@ async def _resume_handler(
                 details={"system_id": str(system_id), "current_status": system.state.value},
                 terminal=True,
             )
-    control, system_handle = await _control_ports(conn, system_id, resolver)
+    control, system_handle = await _control_ports(
+        conn, system_id, resolver, invocation=invocation_from_job(job)
+    )
     target = _ControlTarget(system_handle(system.id, system.domain_name), system.project)
     await asyncio.to_thread(control.power, target.domain_name, PowerAction.RESUME)
     async with conn.transaction(), advisory_xact_lock(conn, LockScope.SYSTEM, system_id):
@@ -300,7 +317,9 @@ async def force_crash_handler(
         return str(system_id)
     # First attempt: resolve the controller while still READY (a failure here leaves READY),
     # then commit CRASHING as the last DB write before the NMI.
-    control, system_handle = await _control_ports(conn, system_id, resolver)
+    control, system_handle = await _control_ports(
+        conn, system_id, resolver, invocation=invocation_from_job(job)
+    )
     target = await _enter_crashing(conn, system_id, system_handle)
     if target is None:
         return str(system_id)  # raced out of READY; nothing physical to do

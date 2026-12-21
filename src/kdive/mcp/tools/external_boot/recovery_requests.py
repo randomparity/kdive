@@ -41,6 +41,7 @@ from kdive.mcp.tools.external_boot.recovery_idempotency import (
     recovery_request,
     recovery_response,
 )
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderBinding, ProviderResolver
 from kdive.security.authz.context import RequestContext
 from kdive.security.authz.rbac import (
@@ -823,7 +824,9 @@ async def resolve_recovery_orphan(
                     detail="the quarantined recovery-object provider binding no longer matches",
                     next_actions=["systems.get"],
                 )
-            binding = await resolver.binding_for_system(conn, uid)
+            binding = await resolver.binding_for_system(
+                conn, uid, invocation=ProviderInvocation.synchronous()
+            )
             if not _recovery_provider_configured(binding, rows):
                 return _provider_unconfigured(system_id, ORPHAN_TOOL)
             binding_digest = _quarantine_binding_digest(rows)

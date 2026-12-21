@@ -25,6 +25,7 @@ from kdive.db.repositories import SYSTEMS
 from kdive.domain.capacity.state import SystemState
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import Job
+from kdive.jobs.context import invocation_from_job
 from kdive.jobs.payloads import CheckSshReachablePayload, load_payload
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.shared.console_evidence import redacted_console_tail
@@ -229,7 +230,9 @@ async def check_ssh_reachable_handler(
             category=ErrorCategory.CONFIGURATION_ERROR,
             details={"reason": "system_not_ready"},
         )
-    binding = await resolver.binding_for_system(conn, system_id)
+    binding = await resolver.binding_for_system(
+        conn, system_id, invocation=invocation_from_job(job)
+    )
     endpoint = binding.runtime.connector.recorded_ssh_endpoint(
         binding.runtime.system_handle(system.id, system.domain_name),
         ssh_forward_port=payload.ssh_forward_port,

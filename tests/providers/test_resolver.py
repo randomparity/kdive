@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Coroutine
+from collections.abc import Coroutine
 from types import TracebackType
-from typing import Any, cast
+from typing import Any, Protocol, cast
 from uuid import UUID
 
 import pytest
@@ -14,6 +14,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import (
     _KIND_FOR_ALLOCATION,
     _KIND_FOR_RUN,
@@ -30,13 +31,21 @@ class _Runtime:
         self.registered: list[object] = []
         self.bound_to: str | None = None
         self.bound_capabilities: object = None
+        self.bound_invocation: ProviderInvocation | None = None
 
     async def register_discovery(self, pool: object) -> None:
         self.registered.append(pool)
 
-    def for_resource(self, resource_name: str, capabilities: object | None = None) -> _Runtime:
+    def for_resource(
+        self,
+        resource_name: str,
+        capabilities: object | None = None,
+        *,
+        invocation: ProviderInvocation,
+    ) -> _Runtime:
         self.bound_to = resource_name
         self.bound_capabilities = capabilities
+        self.bound_invocation = invocation
         return self
 
 
@@ -166,7 +175,19 @@ class _Conn:
 
 
 _ABSENT_OBJECT_ID = UUID("11111111-1111-1111-1111-111111111111")
-type _RuntimeLookup = Callable[[ProviderResolver, _Conn, UUID], Coroutine[Any, Any, Any]]
+
+
+class _RuntimeLookup(Protocol):
+    def __call__(
+        self,
+        resolver: ProviderResolver,
+        conn: _Conn,
+        object_id: UUID,
+        /,
+        *,
+        invocation: ProviderInvocation,
+    ) -> Coroutine[Any, Any, Any]: ...
+
 
 # The exact query each lookup must issue. A method wiring the wrong (or a None) SQL constant
 # would resolve the wrong object graph in production; the fake conn returns the same row
@@ -197,7 +218,9 @@ def test_runtime_lookup_absent_object_fails_with_not_found(
     conn = _Conn(None)
 
     with pytest.raises(CategorizedError) as exc:
-        asyncio.run(resolve(resolver, conn, _ABSENT_OBJECT_ID))
+        asyncio.run(
+            resolve(resolver, conn, _ABSENT_OBJECT_ID, invocation=ProviderInvocation.synchronous())
+        )
 
     assert exc.value.category is ErrorCategory.NOT_FOUND
     assert str(exc.value) == f"{object_kind} {_ABSENT_OBJECT_ID} was not found"
@@ -219,7 +242,11 @@ def test_runtime_for_system_binds_to_resource_name() -> None:
     conn = cast(
         AsyncConnection, _Conn({"kind": "remote-libvirt", "name": "host-b", "capabilities": {}})
     )
-    bound = asyncio.run(resolver.runtime_for_system(conn, _ABSENT_OBJECT_ID))
+    bound = asyncio.run(
+        resolver.runtime_for_system(
+            conn, _ABSENT_OBJECT_ID, invocation=ProviderInvocation.synchronous()
+        )
+    )
     assert bound is runtimes[ResourceKind.REMOTE_LIBVIRT]
     assert runtimes[ResourceKind.REMOTE_LIBVIRT].bound_to == "host-b"
 
@@ -229,7 +256,11 @@ def test_binding_for_system_returns_binding_with_kind_and_bound_runtime() -> Non
     conn = cast(
         AsyncConnection, _Conn({"kind": "remote-libvirt", "name": "host-c", "capabilities": {}})
     )
-    binding = asyncio.run(resolver.binding_for_system(conn, _ABSENT_OBJECT_ID))
+    binding = asyncio.run(
+        resolver.binding_for_system(
+            conn, _ABSENT_OBJECT_ID, invocation=ProviderInvocation.synchronous()
+        )
+    )
     assert binding.kind is ResourceKind.REMOTE_LIBVIRT
     assert binding.resource_name == "host-c"
     assert binding.cache_key == (ResourceKind.REMOTE_LIBVIRT, "host-c")
@@ -242,7 +273,11 @@ def test_binding_for_run_returns_binding_with_kind_and_bound_runtime() -> None:
     conn = cast(
         AsyncConnection, _Conn({"kind": "local-libvirt", "name": "host-d", "capabilities": {}})
     )
-    binding = asyncio.run(resolver.binding_for_run(conn, _ABSENT_OBJECT_ID))
+    binding = asyncio.run(
+        resolver.binding_for_run(
+            conn, _ABSENT_OBJECT_ID, invocation=ProviderInvocation.synchronous()
+        )
+    )
     assert binding.kind is ResourceKind.LOCAL_LIBVIRT
     assert binding.resource_name == "host-d"
     assert binding.cache_key == (ResourceKind.LOCAL_LIBVIRT, "host-d")
@@ -265,7 +300,9 @@ def test_binding_lookup_absent_object_fails_with_not_found(
     conn = _Conn(None)
 
     with pytest.raises(CategorizedError) as exc:
-        asyncio.run(resolve(resolver, conn, _ABSENT_OBJECT_ID))
+        asyncio.run(
+            resolve(resolver, conn, _ABSENT_OBJECT_ID, invocation=ProviderInvocation.synchronous())
+        )
 
     assert exc.value.category is ErrorCategory.NOT_FOUND
     assert exc.value.details == {
@@ -297,6 +334,8 @@ def test_every_lookup_binds_with_the_row_capabilities(resolve: _RuntimeLookup) -
     row = {"kind": "fault-inject", "name": "fi", "capabilities": {"seed": 3}}
     conn = cast(AsyncConnection, _Conn(row))
 
-    asyncio.run(resolve(resolver, cast(_Conn, conn), _ABSENT_OBJECT_ID))
+    invocation = ProviderInvocation.synchronous()
+    asyncio.run(resolve(resolver, cast(_Conn, conn), _ABSENT_OBJECT_ID, invocation=invocation))
 
     assert runtimes[ResourceKind.FAULT_INJECT].bound_capabilities == {"seed": 3}
+    assert runtimes[ResourceKind.FAULT_INJECT].bound_invocation is invocation

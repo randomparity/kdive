@@ -15,6 +15,7 @@ from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.mcp.responses import ToolResponse
 from kdive.mcp.tools._common import as_uuid, invalid_uuid_error
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import ProviderRuntime
 from kdive.security.authz.context import RequestContext
@@ -207,19 +208,23 @@ async def _with_target_kind_runtime_for_object(
 async def _runtime_for_allocation(
     resolver: ProviderResolver, conn: AsyncConnection, allocation_id: UUID
 ) -> ProviderRuntime:
-    return await resolver.runtime_for_allocation(conn, allocation_id)
+    return await resolver.runtime_for_allocation(
+        conn, allocation_id, invocation=ProviderInvocation.synchronous()
+    )
 
 
 async def _runtime_for_system(
     resolver: ProviderResolver, conn: AsyncConnection, system_id: UUID
 ) -> ProviderRuntime:
-    return await resolver.runtime_for_system(conn, system_id)
+    return await resolver.runtime_for_system(
+        conn, system_id, invocation=ProviderInvocation.synchronous()
+    )
 
 
 async def _runtime_for_run(
     resolver: ProviderResolver, conn: AsyncConnection, run_id: UUID
 ) -> ProviderRuntime:
-    return await resolver.runtime_for_run(conn, run_id)
+    return await resolver.runtime_for_run(conn, run_id, invocation=ProviderInvocation.synchronous())
 
 
 async def with_runtime_for_allocation(

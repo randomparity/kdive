@@ -20,6 +20,7 @@ from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.lifecycle.records import System
 from kdive.domain.operations.jobs import Job, JobKind, JobState
 from kdive.jobs import worker
+from kdive.jobs.context import invocation_from_job
 from kdive.jobs.handlers.connectivity import ssh_authorize
 from kdive.jobs.handlers.connectivity.ssh_authorize import (
     _attach_console_tail,
@@ -475,7 +476,9 @@ def test_handler_resolves_endpoint_by_domain_name(
                     probe=_reachable,
                 )
                 # The binding is resolved with the handler's own (conn, system_id).
-                resolver.binding_for_system.assert_awaited_once_with(conn, system_id)
+                resolver.binding_for_system.assert_awaited_once_with(
+                    conn, system_id, invocation=invocation_from_job(job)
+                )
                 handle = connector.recorded_ssh_endpoint.call_args.args[0]
                 return str(handle), system_id
 

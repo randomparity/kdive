@@ -24,6 +24,7 @@ from kdive.jobs.handlers import systems
 from kdive.jobs.handlers.artifacts import vmcore
 from kdive.jobs.models import HandlerRegistry
 from kdive.jobs.worker import Worker, WorkerConfig
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.fault_inject.composition import build_runtime
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
@@ -138,7 +139,11 @@ class Inventory(FaultInjectInventory):
 async def dispatch(run: Attempt) -> None:
     store = run.bucket.open()
     resolver = ProviderResolver(
-        {ResourceKind.FAULT_INJECT: build_runtime(store=store, inventory=Inventory(run))}
+        {
+            ResourceKind.FAULT_INJECT: build_runtime(
+                store=store, inventory=Inventory(run), invocation=ProviderInvocation.synchronous()
+            )
+        }
     )
     registry = HandlerRegistry()
     registry.register(

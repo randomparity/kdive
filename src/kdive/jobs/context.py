@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from kdive.domain.operations.jobs import Job
 from kdive.jobs.payloads import Authorizing, load_authorizing
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.security.authz.context import RequestContext
+
+
+def invocation_from_job(job: Job) -> ProviderInvocation:
+    """Carry exactly the claimed Job identity and durable attempt into Resource binding."""
+    return ProviderInvocation(identity=job.id, attempt=job.attempt, origin="queued")
 
 
 def authorizing(ctx: RequestContext, project: str) -> Authorizing:

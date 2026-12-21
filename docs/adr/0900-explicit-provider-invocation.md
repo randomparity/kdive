@@ -23,6 +23,8 @@ Fault wrappers capture that value rather than a callback or mutable counter. Sha
 and storage remain shared; invocation-bound wrappers are not cached across invocations.
 Job handlers supply the claimed Job's values. Direct callers supply their own synchronous
 invocation. Existing operation port signatures and real-provider binding hooks remain intact.
+The value carries data only; existing queue claim and fault draw boundaries retain ordinal
+enforcement. Synchronous consumers use the first-invocation factory explicitly.
 
 ## Consequences
 

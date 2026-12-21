@@ -40,6 +40,7 @@ from kdive.mcp.tools._common import external_boot_denial as _external_boot_denia
 from kdive.mcp.tools._common import invalid_uuid_error as _invalid_uuid_error
 from kdive.mcp.tools.lifecycle.runs.common import run_job_envelope
 from kdive.mcp.tools.lifecycle.support._idempotency import dedup_replay, keyed_mutation
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderBinding, ProviderResolver
 from kdive.security import audit
 from kdive.security.authz.context import RequestContext
@@ -136,7 +137,9 @@ async def install_run(
             if run.system_id is None:
                 return _not_bound(run_id)
             try:
-                binding = await resolver.binding_for_system(conn, run.system_id)
+                binding = await resolver.binding_for_system(
+                    conn, run.system_id, invocation=ProviderInvocation.synchronous()
+                )
                 # Before keyed replay, so a stored key cannot bypass a now-invalid route.
                 authority_instance = await admit_authority_route(conn, run.system_id, binding)
             except CategorizedError as exc:
@@ -177,7 +180,9 @@ async def _reject_crashkernel_off_kdump(
     if system is None:
         return _config_error(str(run.id))
     try:
-        binding = await resolver.binding_for_system(conn, system_id)
+        binding = await resolver.binding_for_system(
+            conn, system_id, invocation=ProviderInvocation.synchronous()
+        )
     except CategorizedError as exc:
         return ToolResponse.failure_from_error(str(run.id), exc)
     method = install_method_for(system, binding.runtime.profile_policy)
@@ -440,7 +445,9 @@ async def boot_run(
                 return _install_first(run_id)
             if resolver is not None:
                 try:
-                    binding = await resolver.binding_for_system(conn, run.system_id)
+                    binding = await resolver.binding_for_system(
+                        conn, run.system_id, invocation=ProviderInvocation.synchronous()
+                    )
                     authority_instance = await admit_authority_route(conn, run.system_id, binding)
                 except CategorizedError as exc:
                     return ToolResponse.failure_from_error(run_id, exc)
@@ -492,7 +499,9 @@ async def _enqueue_external_boot(
         locked_run = await RUNS.get(conn, run.id)
         if locked_run is None or locked_run.system_id != system_id:
             return _config_error(str(run.id), data={"reason": "run_binding_changed"})
-        binding = await resolver.binding_for_system(conn, system_id)
+        binding = await resolver.binding_for_system(
+            conn, system_id, invocation=ProviderInvocation.synchronous()
+        )
         try:
             if await admit_authority_route(conn, system_id, binding) != authority_instance:
                 return _config_error(str(run.id), data={"reason": "authority_route_changed"})

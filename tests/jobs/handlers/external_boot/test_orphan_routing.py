@@ -14,6 +14,7 @@ import pytest
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import Job, JobKind, JobState
 from kdive.jobs.handlers.external_boot.orphan import resolve_recovery_orphan_handler
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.external_boot_authority.orphan import RecoveryOrphanAuthorityService
 from kdive.providers.external_boot_authority.protocol import (
     AuthenticatedPeer,
@@ -43,7 +44,9 @@ class _Resolver:
         self._binding = SimpleNamespace(runtime=SimpleNamespace(authority=authority))
         self.systems: list[object] = []
 
-    async def binding_for_system(self, conn: object, system_id: object) -> Any:
+    async def binding_for_system(
+        self, conn: object, system_id: object, *, invocation: ProviderInvocation
+    ) -> Any:
         self.systems.append(system_id)
         return self._binding
 

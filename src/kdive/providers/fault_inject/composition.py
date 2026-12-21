@@ -13,6 +13,7 @@ from kdive.components.validation import ComponentSourceCapabilities
 from kdive.domain.capture import CaptureMethod
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.runtime import (
     DebugCapabilities,
     ProviderRuntime,
@@ -81,6 +82,7 @@ def build_reaper(inventory: FaultInjectInventory) -> InfraReaper:
 
 def build_runtime(
     *,
+    invocation: ProviderInvocation,
     store: ObjectStore = UNCONFIGURED_OBJECT_STORE,
     inventory: FaultInjectInventory | None = None,
     engine: FaultEngine | None = None,
@@ -103,24 +105,51 @@ def build_runtime(
     controller = FaultInjectControl(hotplug)
     debug = DebugCapabilities(attach_seam=fault_inject_attach_seam, engine=FaultInjectDebugEngine())
 
-    def assemble(engine: FaultEngine | None, behaviour: HotplugBehaviour | None) -> ProviderRuntime:
-        faulted_install = FaultedInstall(install, engine) if engine is not None else install
+    def assemble(
+        engine: FaultEngine | None,
+        behaviour: HotplugBehaviour | None,
+        invocation: ProviderInvocation,
+    ) -> ProviderRuntime:
+        def rebind(
+            name: str,
+            capabilities: Mapping[str, object] | None,
+            next_invocation: ProviderInvocation,
+        ) -> ProviderRuntime:
+            if capabilities is None:
+                return assemble(engine, behaviour, next_invocation)
+            return _from_capabilities(name, capabilities, next_invocation)
+
+        faulted_install = (
+            FaultedInstall(install, engine, invocation=invocation)
+            if engine is not None
+            else install
+        )
         port = hotplug.with_behaviour(behaviour)
         return ProviderRuntime(
             system_handle=fault_inject_system_handle,
             profile_policy=FaultInjectProfilePolicy(),
             provisioner=(
-                FaultedProvisioning(provisioner, engine) if engine is not None else provisioner
+                FaultedProvisioning(provisioner, engine, invocation=invocation)
+                if engine is not None
+                else provisioner
             ),
             installer=faulted_install,
             booter=faulted_install,
             connector=(
-                FaultedConnect(connector, engine, inventory) if engine is not None else connector
+                FaultedConnect(connector, engine, inventory, invocation=invocation)
+                if engine is not None
+                else connector
             ),
             controller=(
-                FaultedControl(controller, engine, inventory) if engine is not None else controller
+                FaultedControl(controller, engine, inventory, invocation=invocation)
+                if engine is not None
+                else controller
             ),
-            retriever=FaultedRetrieve(retrieve, engine) if engine is not None else retrieve,
+            retriever=(
+                FaultedRetrieve(retrieve, engine, invocation=invocation)
+                if engine is not None
+                else retrieve
+            ),
             crash_postmortem=retrieve,
             vmcore_introspector=introspect,
             live_introspector=introspect,
@@ -133,31 +162,34 @@ def build_runtime(
                 FaultedHotplug(port, engine, inventory) if engine is not None else port
             ),
             binding=ResourceBindingCapabilities(
-                rebind_for_resource=lambda _name: assemble(engine, behaviour),
-                rebind_with_capabilities=_from_capabilities,
+                rebind_for_resource=lambda _name: assemble(engine, behaviour, invocation),
+                rebind_with_capabilities=rebind,
             ),
         )
 
-    def _from_capabilities(_name: str, capabilities: Mapping[str, object]) -> ProviderRuntime:
+    def _from_capabilities(
+        _name: str, capabilities: Mapping[str, object], invocation: ProviderInvocation
+    ) -> ProviderRuntime:
         # The build-time engine and behaviour are defaults a row without the keys inherits.
-        try:
-            validate_capabilities(capabilities)
-        except CategorizedError:
-            raise CategorizedError(
-                "cannot bind fault-inject Resource: invalid fault configuration; "
-                "ask the operator to check its capabilities",
-                category=ErrorCategory.CONFIGURATION_ERROR,
-            ) from None
         return assemble(
             _engine_from(capabilities) or engine,
             HotplugBehaviour.from_capabilities(capabilities) or hotplug_behaviour,
+            invocation,
         )
 
-    return assemble(engine, hotplug_behaviour)
+    return assemble(engine, hotplug_behaviour, invocation)
 
 
 def _engine_from(capabilities: Mapping[str, object]) -> FaultEngine | None:
     """Return the row's engine, or ``None`` when no fault or latency is configured (ADR-0074)."""
+    try:
+        validate_capabilities(capabilities)
+    except CategorizedError:
+        raise CategorizedError(
+            "cannot bind fault-inject Resource: invalid fault configuration; "
+            "ask the operator to check its capabilities",
+            category=ErrorCategory.CONFIGURATION_ERROR,
+        ) from None
     if not capabilities.get(FAULT_RATE_KEY) and not capabilities.get(MAX_LATENCY_S_KEY):
         return None
     return FaultEngine.from_capabilities(capabilities)

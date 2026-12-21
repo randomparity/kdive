@@ -31,6 +31,7 @@ from kdive.jobs.capture_operations.storage.repository import (
     record_spool_disposed,
     recover_operation,
 )
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.ports.traffic import TrafficCaptureQuiescence, capture_qom_id
 from kdive.store.objectstore import ObjectStore
@@ -129,7 +130,9 @@ async def _recovery_quiescence(
     resolver: ProviderResolver,
     candidate: CaptureRecoveryCandidate,
 ) -> TrafficCaptureQuiescence:
-    binding = await resolver.binding_for_system(conn, candidate.system_id)
+    binding = await resolver.binding_for_system(
+        conn, candidate.system_id, invocation=ProviderInvocation.synchronous()
+    )
     if binding.kind.value != candidate.provider_kind:
         raise RuntimeError("capture recovery provider binding changed")
     operation_ports = binding.runtime.traffic_capture_operation

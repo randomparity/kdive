@@ -45,7 +45,7 @@ from kdive.domain.capacity.state import SystemState
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.lifecycle.crash_signatures import first_crash_signature
 from kdive.domain.operations.jobs import Job, JobKind
-from kdive.jobs.context import context_from_job
+from kdive.jobs.context import context_from_job, invocation_from_job
 from kdive.jobs.models import HandlerRegistry
 from kdive.jobs.payloads import WatchForCrashPayload, load_payload
 from kdive.jobs.provider_context import set_provider_kind
@@ -224,7 +224,9 @@ async def watch_for_crash_handler(
             category=ErrorCategory.CONFIGURATION_ERROR,
             details={"reason": "system_not_ready"},
         )
-    binding = await resolver.binding_for_system(conn, system_id)
+    binding = await resolver.binding_for_system(
+        conn, system_id, invocation=invocation_from_job(job)
+    )
     set_provider_kind(binding.kind.value)
     if not binding.runtime.support.supports_crash_watch:
         raise CategorizedError(

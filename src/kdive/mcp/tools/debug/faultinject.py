@@ -25,6 +25,7 @@ from kdive.mcp.tools._common import external_boot_denial as _external_boot_denia
 from kdive.mcp.tools._common import invalid_uuid_error as _invalid_uuid_error
 from kdive.mcp.tools._common import not_found as _not_found
 from kdive.mcp.tools.lifecycle.systems.ssh_access import recorded_endpoint
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.ports.fault_injection import (
     ARMING_BOUNDS,
@@ -103,7 +104,11 @@ async def _resolve_guest(
                 except ExternalBootDenied as exc:
                     return _external_boot_denial(system_id, exc, ctx)
             try:
-                runtime = (await resolver.binding_for_system(conn, uid)).runtime
+                runtime = (
+                    await resolver.binding_for_system(
+                        conn, uid, invocation=ProviderInvocation.synchronous()
+                    )
+                ).runtime
                 inspector = runtime.fault_injection
                 if inspector is None:
                     return _capability_unsupported(

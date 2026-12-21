@@ -19,6 +19,7 @@ from kdive.jobs.handlers.system_authority import (
     AuthoritySystemWorkerPorts,
     execute_authority_system_job,
 )
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderBinding, ProviderResolver
 from kdive.providers.system_authority.protocol import (
     AuthoritySystemAcknowledgementV1,
@@ -89,7 +90,9 @@ class _Resolver:
     def __init__(self) -> None:
         self.calls = 0
 
-    async def binding_for_system(self, _conn: object, system_id) -> ProviderBinding:
+    async def binding_for_system(
+        self, _conn: object, system_id, *, invocation: ProviderInvocation
+    ) -> ProviderBinding:
         self.calls += 1
         assert system_id
         return cast(ProviderBinding, object())

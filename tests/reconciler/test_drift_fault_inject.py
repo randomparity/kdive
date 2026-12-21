@@ -35,6 +35,7 @@ from kdive.domain.capacity.state import (
 )
 from kdive.domain.errors import ErrorCategory
 from kdive.profiles.provisioning import ProvisioningProfile
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.fault_inject.faulting.engine import FaultEngine, FaultPlane
 from kdive.providers.fault_inject.inventory import FaultInjectInventory, FaultInjectReaper
 from kdive.providers.fault_inject.lifecycle.faulted import FaultedInstall, FaultedProvisioning
@@ -128,6 +129,7 @@ def test_orphaned_system_after_successful_fault_inject_provision(migrated_url: s
             FaultInjectProvisioning(inventory),
             _no_fail_engine(FaultPlane.PROVISION),
             sleep_s=_noop_sleep,
+            invocation=ProviderInvocation.synchronous(),
         )
         domain = wrapper.provision(system_id, _PROFILE)  # no-fail draw -> delegates, records
         assert domain == f"fault-inject-{system_id}"
@@ -270,7 +272,12 @@ def test_lease_expiry_mid_install_fails_run_lease_expired_not_canceled(migrated_
         assert latency_s >= 2.0  # a real multi-second delay (pinned seed) -> a positive lease
 
         recorded: list[float] = []
-        FaultedInstall(FaultInjectInstall(), engine, sleep_s=recorded.append).install(
+        FaultedInstall(
+            FaultInjectInstall(),
+            engine,
+            sleep_s=recorded.append,
+            invocation=ProviderInvocation.synchronous(),
+        ).install(
             InstallRequest(
                 system_id=system_id,
                 run_id=uuid4(),

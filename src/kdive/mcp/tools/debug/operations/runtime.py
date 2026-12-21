@@ -48,6 +48,7 @@ from kdive.mcp.tools.debug.sessions.context import (
     resolve_debug_session_context,
 )
 from kdive.mcp.tools.debug.sessions.registry import GdbMiSessionRegistry
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderBinding, ProviderResolver
 from kdive.providers.ports.debug import (
     AttachSeam,
@@ -365,7 +366,9 @@ class DebugRuntimeResolver:
     ) -> DebugEngineRuntime | ToolResponse:
         async with pool.connection() as conn:
             try:
-                binding = await self._resolver.binding_for_session(conn, session_id)
+                binding = await self._resolver.binding_for_session(
+                    conn, session_id, invocation=ProviderInvocation.synchronous()
+                )
             except CategorizedError as exc:
                 return ToolResponse.failure_from_error(str(session_id), exc)
         return self.runtime_for_binding(binding, object_id=str(session_id))

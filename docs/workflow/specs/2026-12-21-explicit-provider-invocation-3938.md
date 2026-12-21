@@ -26,6 +26,9 @@ redaction, cleanup ownership and artifact evidence protection. Use the canonical
 An immutable ProviderInvocation in providers/core/invocation.py carries origin, identity
 and attempt. Queued invocations take the exact claimed Job id and positive durable attempt.
 Synchronous invocations have their own UUID identity and first attempt, with no local count.
+The frozen value carries data only. Existing queue claims and fault_for enforce positive
+ordinals; this change adds no generic constructor policy. Production synchronous callers use
+the synchronous factory, while queued callers preserve the exact Job value without substitution.
 See [ADR-0900](../../adr/0900-explicit-provider-invocation.md).
 
 Require invocation on resolver binding/runtime lookups and ProviderRuntime.for_resource.

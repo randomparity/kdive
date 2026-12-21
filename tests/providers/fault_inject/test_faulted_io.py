@@ -5,6 +5,7 @@ from uuid import UUID
 import pytest
 
 from kdive.domain.errors import CategorizedError, ErrorCategory, retryable_category
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.fault_inject.composition import build_runtime
 from kdive.providers.fault_inject.faulting.engine import FaultEngine
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
@@ -21,8 +22,12 @@ def test_cleanup_ignores_faults(monkeypatch: pytest.MonkeyPatch) -> None:
     inventory = FaultInjectInventory()
     name = domain_name(system)
     inventory.record(system, name)
-    runtime = build_runtime(inventory=inventory).for_resource(
-        "fi", {"fault_rate": {"connect": 1.0, "provision": 1.0}}
+    runtime = build_runtime(
+        inventory=inventory, invocation=ProviderInvocation.synchronous()
+    ).for_resource(
+        "fi",
+        {"fault_rate": {"connect": 1.0, "provision": 1.0}},
+        invocation=ProviderInvocation.synchronous(),
     )
 
     def forbidden(*args: object, **kwargs: object) -> None:
@@ -41,9 +46,13 @@ def test_rebinding_observes_shared_inventory() -> None:
     inventory = FaultInjectInventory()
     name = "opaque-synthetic-alias"
     inventory.record(system, name)
-    base = build_runtime(inventory=inventory)
-    success = base.for_resource("fi", {"fault_rate": {"connect": 0.0}})
-    failing = base.for_resource("fi", {"fault_rate": {"connect": 1.0}})
+    base = build_runtime(inventory=inventory, invocation=ProviderInvocation.synchronous())
+    success = base.for_resource(
+        "fi", {"fault_rate": {"connect": 0.0}}, invocation=ProviderInvocation.synchronous()
+    )
+    failing = base.for_resource(
+        "fi", {"fault_rate": {"connect": 1.0}}, invocation=ProviderInvocation.synchronous()
+    )
     handle = success.connector.open_transport(SystemHandle(name), "gdbstub")
     with pytest.raises(CategorizedError):
         failing.connector.open_transport(SystemHandle(name), "drgn-live")
@@ -57,7 +66,8 @@ def test_rebinding_observes_shared_inventory() -> None:
 )
 def test_unknown_handle_refuses_before_draw(method: str, monkeypatch: pytest.MonkeyPatch) -> None:
     runtime = build_runtime(
-        engine=FaultEngine.from_capabilities({"fault_rate": {"connect": 1.0, "control": 1.0}})
+        engine=FaultEngine.from_capabilities({"fault_rate": {"connect": 1.0, "control": 1.0}}),
+        invocation=ProviderInvocation.synchronous(),
     )
 
     def forbidden(*args: object, **kwargs: object) -> None:
@@ -67,7 +77,7 @@ def test_unknown_handle_refuses_before_draw(method: str, monkeypatch: pytest.Mon
     monkeypatch.setattr(FaultInjectConnect, "open_transport", forbidden)
     for operation in ("power", "diagnostic_sysrq", "force_crash"):
         monkeypatch.setattr(FaultInjectControl, operation, forbidden)
-    call = Call(UUID(int=77), UUID(int=78), UUID(int=79), method)
+    call = Call(UUID(int=77), UUID(int=78), UUID(int=79), method, ProviderInvocation.synchronous())
     with pytest.raises(CategorizedError, match="check the handle.*inventory") as failure:
         call.invoke(runtime)
     assert failure.value.category is ErrorCategory.NOT_FOUND

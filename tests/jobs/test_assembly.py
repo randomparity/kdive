@@ -19,6 +19,7 @@ from kdive.jobs.assembly import WorkerHandlerAssembly, register_all_handlers
 from kdive.jobs.capture_operations.supervisor import CaptureOperationSupervisor
 from kdive.jobs.handlers import devices
 from kdive.jobs.models import HandlerRegistry
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.infra.reaping import NullModuleVolumeReaper
 from kdive.security.secrets.secret_registry import SecretRegistry
@@ -78,7 +79,7 @@ async def test_worker_routes_borrow_their_assembly_and_process_routes_remain_emp
     server_authority = (
         owner.build_provider_resolver()
         .resolve(ResourceKind.REMOTE_LIBVIRT)
-        .for_resource("resource-a")
+        .for_resource("resource-a", invocation=ProviderInvocation.synchronous())
         .authority
     )
     assert server_authority is not None and server_authority.sender is None
@@ -90,7 +91,9 @@ async def test_worker_routes_borrow_their_assembly_and_process_routes_remain_emp
         for value in ("worker-original-credential", "worker-replacement-credential")
     ]
     capabilities = [
-        worker.resolver.resolve(ResourceKind.REMOTE_LIBVIRT).for_resource("resource-a").authority
+        worker.resolver.resolve(ResourceKind.REMOTE_LIBVIRT)
+        .for_resource("resource-a", invocation=ProviderInvocation.synchronous())
+        .authority
         for worker in workers
     ]
     senders = []
@@ -104,7 +107,9 @@ async def test_worker_routes_borrow_their_assembly_and_process_routes_remain_emp
     for worker in workers:
         binding = ProviderBinding(
             ResourceKind.REMOTE_LIBVIRT,
-            worker.resolver.resolve(ResourceKind.REMOTE_LIBVIRT).for_resource("resource-a"),
+            worker.resolver.resolve(ResourceKind.REMOTE_LIBVIRT).for_resource(
+                "resource-a", invocation=ProviderInvocation.synchronous()
+            ),
             "resource-a",
         )
         capability = binding.runtime.authority
@@ -154,7 +159,7 @@ async def test_worker_routes_borrow_their_assembly_and_process_routes_remain_emp
     server_authority = (
         owner.build_provider_resolver()
         .resolve(ResourceKind.REMOTE_LIBVIRT)
-        .for_resource("resource-a")
+        .for_resource("resource-a", invocation=ProviderInvocation.synchronous())
         .authority
     )
     assert server_authority is not None and server_authority.sender is None

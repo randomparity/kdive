@@ -62,6 +62,7 @@ from kdive.mcp.tools.lifecycle.runs.steps import (
 from kdive.mcp.tools.lifecycle.runs.view import get_run as _get_run
 from kdive.mcp.tools.lifecycle.support._runtime_resolution import with_runtime_for_run_target_kind
 from kdive.mcp.tools.lifecycle.vmcore import view as vmcore_view
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.local_libvirt.console import LocalLibvirtConsoleSnapshotter
 from kdive.providers.shared import console_evidence
 from kdive.security.authz.rbac import AuthorizationError, Role
@@ -3697,8 +3698,12 @@ async def _mark_authority_owned(pool: AsyncConnectionPool, run_id: str, owner: s
 async def _install_job(pool: AsyncConnectionPool, response: ToolResponse) -> Job:
     async with pool.connection() as conn:
         job = await JOBS.get(conn, UUID(response.object_id))
-    assert job is not None
-    return job
+        assert job is not None
+        claimed = await dequeue_as_current_worker(
+            conn, f"test-install-{uuid4()}", accepted_lanes=(job.dispatch_lane,)
+        )
+        assert claimed is not None and claimed.id == job.id
+    return claimed
 
 
 class _FakeInstaller:
@@ -4866,7 +4871,7 @@ def test_authority_install_rechecks_ownership_under_the_system_lock(
                 run = await RUNS.get(conn, UUID(run_id))
                 assert run is not None
                 binding = await provider_resolver().binding_for_system(
-                    conn, run.require_system_id()
+                    conn, run.require_system_id(), invocation=ProviderInvocation.synchronous()
                 )
             await _mark_authority_owned(admin, run_id, "other-authority")
             async with admin.connection() as conn:
@@ -4898,7 +4903,7 @@ def test_authority_install_refuses_stale_run_system_binding(migrated_url: str) -
                     (replacement_system_id, run_id),
                 )
                 binding = await provider_resolver().binding_for_system(
-                    conn, UUID(replacement_system_id)
+                    conn, UUID(replacement_system_id), invocation=ProviderInvocation.synchronous()
                 )
                 response = await _restage_and_enqueue_install(
                     conn,
@@ -5002,13 +5007,18 @@ async def _enqueue_job(
         else BootPayload(run_id=run_id)
     )
     async with pool.connection() as conn:
-        return await queue.enqueue(
+        job = await queue.enqueue(
             conn,
             kind,
             payload,
             {"principal": "user-1", "agent_session": "s", "project": "proj"},
             f"{run_id}:{step}",
         )
+        claimed = await dequeue_as_current_worker(
+            conn, f"test-step-{uuid4()}", accepted_lanes=(job.dispatch_lane,)
+        )
+        assert claimed is not None and claimed.id == job.id
+    return claimed
 
 
 async def _install_step_cmdline(pool: AsyncConnectionPool, run_id: str) -> object:

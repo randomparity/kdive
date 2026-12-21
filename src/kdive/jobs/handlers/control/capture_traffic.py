@@ -39,9 +39,11 @@ from kdive.jobs.capture_operations.supervisor import (
     CaptureSnapshot,
     require_capture_authority,
 )
+from kdive.jobs.context import invocation_from_job
 from kdive.jobs.models import HandlerRegistry
 from kdive.jobs.payloads import CaptureTrafficPayload, load_payload
 from kdive.jobs.provider_context import set_provider_kind
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.security.artifacts.bpf_filter import trim_pcap, validate_bpf
 from kdive.store.objectstore import ObjectStore
@@ -95,7 +97,11 @@ def _changed_state_error(run_id: UUID) -> CategorizedError:
 
 
 async def _snapshot(
-    conn: AsyncConnection, run_id: UUID, resolver: ProviderResolver
+    conn: AsyncConnection,
+    run_id: UUID,
+    resolver: ProviderResolver,
+    *,
+    invocation: ProviderInvocation,
 ) -> CaptureSnapshot:
     """Verify a ready Run→System uses a supported provider and resolve its capturer."""
     async with conn.transaction(), advisory_xact_lock(conn, LockScope.RUN, run_id):
@@ -111,7 +117,7 @@ async def _snapshot(
         resource = await RESOURCES.get(conn, allocation.resource_id)
         if resource is None:
             raise _changed_state_error(run_id)
-        binding = await resolver.binding_for_system(conn, system.id)
+        binding = await resolver.binding_for_system(conn, system.id, invocation=invocation)
         set_provider_kind(binding.kind.value)
         # No identity gate here: the tool layer already refuses a provider without the
         # ``supports_traffic_capture`` capability (registrar.py), and this port-presence check is
@@ -194,7 +200,7 @@ async def capture_traffic_handler(
     """
     payload = load_payload(job, CaptureTrafficPayload)
     run_id = UUID(payload.run_id)
-    snapshot = await _snapshot(conn, run_id, resolver)
+    snapshot = await _snapshot(conn, run_id, resolver, invocation=invocation_from_job(job))
 
     # Validate the BPF filter BEFORE the capture window: a filter tcpdump rejects raises a terminal
     # CONFIGURATION_ERROR, so the job dead-letters on the first attempt without wasting a capture

@@ -22,6 +22,7 @@ from kdive.mcp.tools._common import as_uuid as _as_uuid
 from kdive.mcp.tools._common import invalid_uuid_error as _invalid_uuid_error
 from kdive.mcp.tools._common import not_found as _not_found
 from kdive.mcp.tools.lifecycle.runs.common import envelope_for_run
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import ProviderRuntime
 from kdive.providers.shared.console_evidence import redacted_console_tail
@@ -133,7 +134,11 @@ async def _load_run_read_details(
     jobs: JobQueryPort,
 ) -> RunReadDetails:
     system = await SYSTEMS.get(conn, run.system_id) if run.system_id is not None else None
-    runtime = await resolver.runtime_for_run(conn, run.id) if system is not None else None
+    runtime = (
+        await resolver.runtime_for_run(conn, run.id, invocation=ProviderInvocation.synchronous())
+        if system is not None
+        else None
+    )
     progress = await _step_progress(conn, run.id) if run.state is RunState.SUCCEEDED else None
     build_expires_at = await _build_expires_at(conn, run)
     return RunReadDetails(
