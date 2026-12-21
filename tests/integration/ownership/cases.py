@@ -82,12 +82,29 @@ async def competing(pool: AsyncConnectionPool, resource: UUID) -> ToolResponse:
                 updated_at=now,
             ),
         )
-    return await _request_by_id(
+    response = await _request_by_id(
         pool,
         request_context(principal="other", projects=(project,)),
         str(resource),
         project=project,
     )
+    async with pool.connection() as conn:
+        allocations = await (
+            await conn.execute(
+                "SELECT id,resource_id,state FROM allocations WHERE project=%s",
+                (project,),
+            )
+        ).fetchall()
+    if response.status == "granted":
+        assert response.data["project"] == project
+        assert response.data["resource_id"] == str(resource)
+        assert allocations == [(UUID(response.object_id), resource, "granted")], (
+            "competitor grant mismatch"
+        )
+    else:
+        assert response.object_id == str(resource), "competitor denied on wrong Resource"
+        assert not allocations, "competitor gained capacity despite denial"
+    return response
 
 
 async def capacity(

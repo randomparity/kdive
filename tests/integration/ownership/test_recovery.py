@@ -98,3 +98,31 @@ def test_retirement_preserves_winner(
     monkeypatch.setattr(cases, "sweep_vmcore_retention", retire_winner)
     with pytest.raises(AssertionError, match="winning Run"):
         experiment(migrated_url, bucket, "after-write", loss=True)
+
+
+@pytest.mark.parametrize("phantom_grant", [True, False])
+def test_false_admission(
+    migrated_url: str, bucket: Bucket, monkeypatch: pytest.MonkeyPatch, phantom_grant: bool
+) -> None:
+    from kdive.domain.errors import ErrorCategory
+    from tests.integration.ownership import cases
+
+    async def wrong_response(
+        pool: object, ctx: object, resource_id: str, *, project: str
+    ) -> ToolResponse:
+        if phantom_grant:
+            return ToolResponse.success(
+                str(uuid4()), "granted", data={"resource_id": resource_id, "project": project}
+            )
+        return ToolResponse.failure(
+            str(uuid4()),
+            ErrorCategory.ALLOCATION_DENIED,
+            data={"reason": "at_capacity", "cap": "1", "in_use": "1"},
+        )
+
+    monkeypatch.setattr(cases, "_request_by_id", wrong_response)
+    with pytest.raises(AssertionError, match="competitor"):
+        if phantom_grant:
+            experiment(migrated_url, bucket, "teardown")
+        else:
+            check_stop(migrated_url)
