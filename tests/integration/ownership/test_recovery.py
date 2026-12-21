@@ -77,3 +77,24 @@ def test_missing_barrier() -> None:
     run = Attempt("", Bucket("", ("", "", "")), Actor(uuid4(), "a", 1), "", shared, "before-create")
     with pytest.raises(AssertionError, match="missed before-create"):
         interrupt(run)
+
+
+def test_retirement_preserves_winner(
+    migrated_url: str, bucket: Bucket, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kdive.store.objectstore import ObjectStore
+    from tests.integration.ownership import cases
+
+    sweep = cases.sweep_vmcore_retention
+
+    async def retire_winner(conn: psycopg.AsyncConnection, store: ObjectStore, days: int) -> int:
+        count = await sweep(conn, store, days)
+        await conn.execute(
+            "UPDATE runs SET vmcore_retired_at=clock_timestamp() WHERE id IN "
+            "(SELECT run_id FROM vmcore_capture_executions WHERE state='published')"
+        )
+        return count
+
+    monkeypatch.setattr(cases, "sweep_vmcore_retention", retire_winner)
+    with pytest.raises(AssertionError, match="winning Run"):
+        experiment(migrated_url, bucket, "after-write", loss=True)

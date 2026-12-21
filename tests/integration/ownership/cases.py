@@ -7,6 +7,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
 
+from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
 
 from kdive.artifacts.catalog.registration import register_artifact_row
@@ -173,17 +174,22 @@ class Case:
         pair = await captures(self.pool, self.store, self.capture_run, effects, states=states)
         assert pair and result == pair
         async with self.pool.connection() as conn:
-            run = await (
-                await conn.execute(
-                    "SELECT state,system_id FROM runs WHERE id=%s", (self.capture_run,)
-                )
-            ).fetchone()
-            assert run == ("succeeded", self.system)
+            await self.require_winner(conn)
             assert await sweep_vmcore_retention(conn, self.store, 30) == len(outcome.actors) - 1
+            await self.require_winner(conn)
         states = ["retired"] * (len(outcome.actors) - 1) + ["published"]
         assert (
             await captures(self.pool, self.store, self.capture_run, effects, states=states) == pair
         )
+
+    async def require_winner(self, conn: AsyncConnection) -> None:
+        run = await (
+            await conn.execute(
+                "SELECT state,system_id,vmcore_retired_at FROM runs WHERE id=%s",
+                (self.capture_run,),
+            )
+        ).fetchone()
+        assert run == ("succeeded", self.system, None), "winning Run unavailable"
 
 
 async def protected_artifact(
