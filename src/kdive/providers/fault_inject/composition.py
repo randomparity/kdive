@@ -142,12 +142,12 @@ def build_runtime(
         # The build-time engine and behaviour are defaults a row without the keys inherits.
         try:
             validate_capabilities(capabilities)
-        except CategorizedError as exc:
+        except CategorizedError:
             raise CategorizedError(
                 "cannot bind fault-inject Resource: invalid fault configuration; "
                 "ask the operator to check its capabilities",
                 category=ErrorCategory.CONFIGURATION_ERROR,
-            ) from exc
+            ) from None
         return assemble(
             _engine_from(capabilities) or engine,
             HotplugBehaviour.from_capabilities(capabilities) or hotplug_behaviour,

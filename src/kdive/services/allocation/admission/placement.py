@@ -131,7 +131,7 @@ def _fault_configuration_valid(resource: Resource, *, explicit: bool) -> bool:
                 f"Resource {resource.id} has invalid fault configuration; "
                 "ask the operator to check its capabilities",
                 category=ErrorCategory.CONFIGURATION_ERROR,
-            ) from exc
+            ) from None
         _log.warning("skipping fault-inject resource %s after %s", resource.id, exc.category.value)
         return False
     return True

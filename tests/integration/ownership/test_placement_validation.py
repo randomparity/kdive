@@ -1,6 +1,7 @@
 """Allocation transport refuses invalid targets without losing healthy siblings."""
 
 import asyncio
+import logging
 from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import uuid4
@@ -12,7 +13,7 @@ from psycopg.types.json import Jsonb
 from kdive.db.repositories import BUDGETS, QUOTAS
 from kdive.domain.accounting.records import Budget, Quota
 from kdive.domain.catalog.resources import ResourceKind
-from kdive.domain.errors import ErrorCategory
+from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.mcp.responses import ToolResponse
 from kdive.mcp.schema.tool_payloads import (
     AllocationRequestPayload,
@@ -183,5 +184,40 @@ def test_runtime_binding_hides_operator_configuration(migrated_url: str) -> None
             assert response.error_category == ErrorCategory.CONFIGURATION_ERROR.value
             assert response.retryable is False
             assert marker not in response.model_dump_json()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("operation", ["placement", "binding"])
+def test_operational_traceback_hides_fault_configuration(migrated_url: str, operation: str) -> None:
+    marker = "private-fi-traceback-marker"
+    resolver = ProviderResolver({ResourceKind.FAULT_INJECT: build_runtime()})
+
+    async def run() -> None:
+        async with open_pool(migrated_url) as pool:
+            system = await seed_system(pool)
+            async with pool.connection() as conn:
+                row = await (
+                    await conn.execute(
+                        "UPDATE resources SET capabilities=capabilities || %s "
+                        "WHERE name='ownership' RETURNING id",
+                        (Jsonb({"fault_rate": {marker: 0.0}}),),
+                    )
+                ).fetchone()
+                assert row is not None
+                with pytest.raises(CategorizedError) as caught:
+                    if operation == "placement":
+                        await resolve_placement_candidates(
+                            conn, PlacementRequest(resource_id=row[0])
+                        )
+                    else:
+                        await resolver.runtime_for_system(conn, system)
+                error = caught.value
+                formatted = logging.Formatter().formatException(
+                    (type(error), error, error.__traceback__)
+                )
+                assert error.category is ErrorCategory.CONFIGURATION_ERROR
+                assert "ask the operator to check its capabilities" in formatted
+                assert marker not in formatted
 
     asyncio.run(run())
