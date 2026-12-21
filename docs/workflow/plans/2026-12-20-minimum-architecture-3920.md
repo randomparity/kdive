@@ -80,13 +80,17 @@ callers and tests. Preserve their checked behavior unless the decision replaces 
    harness fails on unobserved requested faults, duplicate calls hidden by replacement,
    bad publication and early grant. Use explicit barriers, independent history, both
    worker outcomes and real backend cleanup. Record current failures for #3921.
+   In case 7 the current fake admits only `host_dump` for core retrieval. Use this
+   synthetic path to test retrieval and publication. Give no kdump admission credit.
 2. **#3921 before candidate proof.** Split into ordered reviewable children under
    #3917 before implementing where necessary. For each step reproduce the gap with
    the fixture or a deliberate violation, restore, fix and keep the passing regression.
    Stop on an unobservable transition. Do not activate a partial deployment.
    - First align the fake and capability parser in `providers/fault_inject` with
      the six fault planes under Verification in the spec. Validate errors before
-     placement. Confirm fault-off behavior and independent counts.
+     placement. Confirm fault-off behavior and independent counts. Before retiring
+     the synthetic host dump, show that an admitted `vmcore.fetch` kdump request
+     reaches the configured retriever with faults on and off. Count refusals separately.
    - Establish the shared service transaction and durable intent in `services` and
      `db` under `src/kdive`. Retain applied migrations intact. Bind worker claims
      and witness recovery in `jobs/queue.py`, `jobs/worker.py` and
