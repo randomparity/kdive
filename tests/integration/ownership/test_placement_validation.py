@@ -41,7 +41,11 @@ async def _write_snapshot(conn: AsyncConnection) -> object:
 
 @pytest.mark.parametrize(
     "configuration",
-    [{"fault_rate": {"private-fi-marker": 0.0}}, {"fault_rate": {"control": 10**400}}],
+    [
+        {"fault_rate": {"private-fi-marker": 0.0}},
+        {"fault_rate": {"control": 10**400}},
+        {"max_latency_s": {"control": 10**25}},
+    ],
 )
 @pytest.mark.parametrize(
     ("selector", "healthy_count"), [("id", 0), ("pool", 0), ("pool", 2), ("kind", 2)]
@@ -91,7 +95,8 @@ def test_fault_placement_request(
                         await conn.execute(
                             "INSERT INTO resources (kind,name,capabilities,pool,cost_class,"
                             "status,host_uri,created_at) "
-                            "SELECT kind,%s,capabilities - 'fault_rate',pool,cost_class,"
+                            "SELECT kind,%s,capabilities - 'fault_rate' - 'max_latency_s',"
+                            "pool,cost_class,"
                             "status,host_uri, "
                             "CURRENT_TIMESTAMP + %s * INTERVAL '1 second' "
                             "FROM resources WHERE id=%s RETURNING id",

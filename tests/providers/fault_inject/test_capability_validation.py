@@ -23,6 +23,7 @@ MALFORMED: list[dict[str, Any]] = [
     ),
     *({key: {17: 0.0}} for key in (FAULT_RATE_KEY, MAX_LATENCY_S_KEY)),
     {FAULT_RATE_KEY: {"control": 10**400}},
+    *({MAX_LATENCY_S_KEY: {"control": bound}} for bound in (10**25, float("inf"), float("nan"))),
     *({key: value} for key in (FAULT_RATE_KEY, MAX_LATENCY_S_KEY) for value in (0, False, "", [])),
     *({key: "x"} for key in (FAULT_RATE_KEY, MAX_LATENCY_S_KEY)),
     {FAULT_RATE_KEY: {"provision": 2.0}},

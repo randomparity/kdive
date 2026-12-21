@@ -186,6 +186,7 @@ def test_build_time_behaviour_is_the_default_for_a_row_without_the_key() -> None
             for value in (0, False, "", [])
         ),
         {FAULT_RATE_KEY: {"provision": 2.0}},
+        {MAX_LATENCY_S_KEY: {"control": 10**25}},
         {SEED_KEY: "7"},
         {SEED_KEY: None},
         {HOTPLUG_BEHAVIOUR_KEY: "explode"},

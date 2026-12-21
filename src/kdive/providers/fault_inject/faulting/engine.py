@@ -26,9 +26,11 @@ The engine reads ``seed``, the per-plane ``fault_rate`` map, and the per-plane
 from __future__ import annotations
 
 import hashlib
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
+from threading import TIMEOUT_MAX
 from typing import Final
 from uuid import UUID
 
@@ -194,7 +196,8 @@ class FaultEngine:
 
         Raises:
             CategorizedError: ``CONFIGURATION_ERROR`` if a ``fault_rate`` value is outside
-                ``[0, 1]`` or a ``max_latency_s`` value is negative.
+                ``[0, 1]``, a plane is unknown, or a ``max_latency_s`` value is not a finite
+                per-call monotonic delay in seconds within ``[0, threading.TIMEOUT_MAX]``.
         """
         fault_rate = _float_map(capabilities.get(FAULT_RATE_KEY))
         max_latency_s = _float_map(capabilities.get(MAX_LATENCY_S_KEY))
@@ -208,6 +211,12 @@ class FaultEngine:
             if bound < 0.0:
                 raise CategorizedError(
                     f"max_latency_s[{plane!r}]={bound} is negative",
+                    category=ErrorCategory.CONFIGURATION_ERROR,
+                )
+            if not math.isfinite(bound) or bound > TIMEOUT_MAX:
+                raise CategorizedError(
+                    f"max_latency_s[{plane!r}]={bound} exceeds the finite per-call monotonic "
+                    f"sleep bound {TIMEOUT_MAX} seconds; reduce this Resource setting",
                     category=ErrorCategory.CONFIGURATION_ERROR,
                 )
         return cls(
