@@ -55,6 +55,11 @@ For the 0.6.0 scope review, see the
 [runtime ownership and recovery guide](development/0.6.0-runtime-ownership.md), plus the
 [disposable interruption evidence](development/ownership-interruption/README.md).
 
+For the approved 0.6.0 target, read the
+[release design](workflow/specs/2026-12-20-minimum-architecture-3920-design.md) and
+[delivery plan](workflow/plans/2026-12-20-minimum-architecture-3920.md).
+Current support remains in force until implementation.
+
 ## Current guidance and historical records
 
 The guides above describe the checkout you are reading. For a released installation, read
