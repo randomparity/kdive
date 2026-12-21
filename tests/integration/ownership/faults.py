@@ -243,16 +243,16 @@ def _configure_probe(
         assert not delegates.calls, "delegate ran before latency"
         slept.append(delay)
 
-    if latency_s > 0.0:
-        for port in (
-            runtime.provisioner,
-            runtime.installer,
-            runtime.connector,
-            runtime.controller,
-            runtime.retriever,
-        ):
+    for port in (
+        runtime.provisioner,
+        runtime.installer,
+        runtime.connector,
+        runtime.controller,
+        runtime.retriever,
+    ):
+        cast(Any, port)._sleep_s = sleep_s
+        if latency_s > 0.0:
             cast(Any, port)._attempt_for = attempt_for
-            cast(Any, port)._sleep_s = sleep_s
     return attempts, slept
 
 
@@ -321,7 +321,9 @@ def _exercise_bound(
     inventory.verify(call, fault=fault)
     assert attempts == ([call.system] if latency_s > 0.0 else []), "wrong attempt lookup identity"
     assert draws == [(call.system, plane, attempt, 73, float(fault))]
-    assert slept == ([expected.latency_s] if expected.latency_s > 0.0 else [])
+    assert slept == ([expected.latency_s] if expected.latency_s > 0.0 else []), (
+        "wrong requested latency"
+    )
     if method == "power":
         rebound = runtime.for_resource("ownership", caps).device_hotplug
         assert rebound is not None and power_handle is not None

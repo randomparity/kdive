@@ -121,3 +121,27 @@ def test_private_arguments(request: pytest.FixtureRequest) -> None:
     assert "unsupported fault request" in report
     assert marker not in report
     assert marker not in repr(settings)
+
+
+def test_zero_delay_sleep_rejected(
+    migrated_url: str, bucket: Bucket, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kdive.providers.fault_inject.lifecycle.faulted import FaultedConnect
+    from kdive.providers.ports.handles import SystemHandle, TransportHandle
+    from kdive.providers.ports.lifecycle import DebugTransportKind
+
+    open_transport = FaultedConnect.open_transport
+
+    def sleep_zero(
+        provider: FaultedConnect,
+        system: SystemHandle,
+        kind: DebugTransportKind,
+        *,
+        ssh_forward_port: int | None = None,
+    ) -> TransportHandle:
+        provider._sleep_s(0.0)
+        return open_transport(provider, system, kind, ssh_forward_port=ssh_forward_port)
+
+    monkeypatch.setattr(FaultedConnect, "open_transport", sleep_zero)
+    with pytest.raises(AssertionError, match="wrong requested latency"):
+        exercise(migrated_url, bucket, "gdbstub", fault=False)
