@@ -56,6 +56,33 @@ run the same recipes locally rather than reinventing the underlying command:
     and missing prerequisites affect timings. `—` means not measured; live tiers and the
     full `just ci` gate were not timed. Selection-dependent recipes have no fixed duration.
 
+### Migrating tests when a contract changes
+
+Before changing production code to satisfy a failing test, identify what each assertion
+protects. Compare it with the approved design and retained behavior. Investigate unclear
+expectations. If a retained guarantee conflicts with the design, stop the affected work
+and raise the conflict for a decision.
+
+- Keep checks for retained guarantees and fix regressions in production. A single test
+  can mix safety properties with implementation details. For example, preserve checks
+  that retrying provisioning leaves the console intact and avoids a duplicate start. Require
+  an exact number of XML redefinitions only if the contract depends on it.
+- Correct unrealistic fixtures. Rewrite superseded expectations around observable behavior.
+  Before retiring a workaround test, identify replacement coverage for each retained
+  guarantee. If callers can still request a withdrawn operation, test that the system
+  refuses it before any side effects.
+- Never add compatibility shims, fallback dispatch, optional ownership checks, fabricated
+  evidence, permissive defaults, legacy transitions or test-only production branches just
+  to keep old tests passing. Never weaken, skip or mark a retained check as an expected
+  failure to make the suite pass.
+
+Include a table in the implementation PR with one row per affected test or fixture.
+Record the previous assumption, retained guarantee or approved withdrawal, decision,
+rationale and replacement coverage. Show that each new or revised regression test fails
+on the old behavior or a deliberate violation, then passes after correction. Restore any
+deliberate changes. Independent review must check for both production workarounds and
+lost coverage.
+
 ### Unit tests and the ordinary suite
 
 `just test` runs in parallel with `-n auto --maxprocesses=16 --dist worksteal` and
