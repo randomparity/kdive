@@ -935,6 +935,8 @@ def test_event_loop_shutdown_waits_for_scoped_provider_completion() -> None:
     release = threading.Event()
     finished = threading.Event()
     release_expired = threading.Event()
+    shutdown_cancelled = threading.Event()
+    shutdown_peers: list[asyncio.Task[None]] = []
     request = _request()
     completed_before_shutdown: list[bool] = []
     completed_at_scope_exit: list[bool] = []
@@ -949,6 +951,10 @@ def test_event_loop_shutdown_waits_for_scoped_provider_completion() -> None:
         ready.set()
         try:
             await asyncio.Future()
+        except asyncio.CancelledError:
+            shutdown_cancelled.set()
+            await asyncio.sleep(0.05)
+            raise
         finally:
             completed_before_shutdown.append(finished.is_set())
             release.set()
@@ -964,7 +970,7 @@ def test_event_loop_shutdown_waits_for_scoped_provider_completion() -> None:
         try:
             assert await asyncio.to_thread(entered.wait, 2), "provider operation did not start"
             ready = asyncio.Event()
-            asyncio.create_task(release_on_shutdown(ready))
+            shutdown_peers.append(asyncio.create_task(release_on_shutdown(ready)))
             await ready.wait()
         except BaseException:
             release.set()
@@ -973,6 +979,8 @@ def test_event_loop_shutdown_waits_for_scoped_provider_completion() -> None:
 
     try:
         asyncio.run(abandon_task())
+        assert shutdown_cancelled.is_set()
+        assert len(shutdown_peers) == 1 and shutdown_peers[0].cancelled()
         assert completed_before_shutdown == [False]
         assert completed_at_scope_exit == [True]
         assert finished.is_set()

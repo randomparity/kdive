@@ -24,6 +24,8 @@ def test_asyncio_runner_shutdown_waits_for_provider_completion() -> None:
     operation_finished = threading.Event()
     scope_exited = threading.Event()
     release_expired = threading.Event()
+    shutdown_cancelled = threading.Event()
+    shutdown_peers: list[asyncio.Task[None]] = []
     exited_before_completion: list[bool] = []
     owner_exited_before_release: list[bool] = []
 
@@ -44,6 +46,10 @@ def test_asyncio_runner_shutdown_waits_for_provider_completion() -> None:
         ready.set()
         try:
             await asyncio.Future()
+        except asyncio.CancelledError:
+            shutdown_cancelled.set()
+            await asyncio.sleep(0.1)
+            raise
         finally:
             owner_exited_before_release.append(scope_exited.is_set())
             release.set()
@@ -53,7 +59,7 @@ def test_asyncio_runner_shutdown_waits_for_provider_completion() -> None:
         try:
             assert await asyncio.to_thread(started.wait, 2), "preparation did not start"
             ready = asyncio.Event()
-            asyncio.create_task(release_on_shutdown(ready))
+            shutdown_peers.append(asyncio.create_task(release_on_shutdown(ready)))
             await ready.wait()
         except BaseException:
             release.set()
@@ -62,6 +68,8 @@ def test_asyncio_runner_shutdown_waits_for_provider_completion() -> None:
 
     try:
         asyncio.run(main())
+        assert shutdown_cancelled.is_set()
+        assert len(shutdown_peers) == 1 and shutdown_peers[0].cancelled()
         assert exited_before_completion == [False]
         assert owner_exited_before_release == [False]
         assert operation_finished.is_set()
@@ -234,6 +242,8 @@ async def test_queued_shutdown_preserves_repeated_caller_cancellation() -> None:
     worker_reached = threading.Event()
     release_worker = threading.Event()
     release_expired = threading.Event()
+    trace_entered = threading.Event()
+    trace_completed = threading.Event()
     provider_effects: list[str] = []
     prior_trace = threading.gettrace()
 
@@ -243,31 +253,43 @@ async def test_queued_shutdown_preserves_repeated_caller_cancellation() -> None:
             and frame.f_code.co_name == "_worker"
             and threading.current_thread().name.startswith("kdive-remote-module-prepare")
         ):
-            worker_reached.set()
-            if not release_worker.wait(timeout=5):
-                release_expired.set()
+            trace_entered.set()
+            try:
+                worker_reached.set()
+                if not release_worker.wait(timeout=5):
+                    release_expired.set()
+            finally:
+                trace_completed.set()
         return trace
 
     threading.settrace(trace)
-    executor = RemoteModulePreparationExecutor()
-    task = asyncio.create_task(executor.run(lambda: provider_effects.append("started")))
     try:
-        assert await asyncio.to_thread(worker_reached.wait, 2), "executor worker did not start"
-        task.cancel()
-        await asyncio.sleep(0)
-        task.cancel()
-        await asyncio.sleep(0)
-        executor.shutdown()
-        release_worker.set()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-        assert task.cancelling() == 2
-        assert task.cancelled()
-        assert provider_effects == []
+        executor = RemoteModulePreparationExecutor()
+        task: asyncio.Task[None] | None = None
+        try:
+            task = asyncio.create_task(executor.run(lambda: provider_effects.append("started")))
+            assert await asyncio.to_thread(worker_reached.wait, 2), "executor worker did not start"
+            task.cancel()
+            await asyncio.sleep(0)
+            task.cancel()
+            await asyncio.sleep(0)
+            executor.shutdown()
+            release_worker.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert task.cancelling() == 2
+            assert task.cancelled()
+            assert provider_effects == []
+        finally:
+            executor.shutdown()
+            release_worker.set()
+            if task is not None:
+                await asyncio.gather(task, return_exceptions=True)
+            if trace_entered.is_set():
+                assert await asyncio.to_thread(trace_completed.wait, 2), (
+                    "executor worker trace did not complete"
+                )
     finally:
-        executor.shutdown()
-        release_worker.set()
-        await asyncio.gather(task, return_exceptions=True)
         threading.settrace(prior_trace)
     assert not release_expired.is_set(), "executor worker release expired"
 
