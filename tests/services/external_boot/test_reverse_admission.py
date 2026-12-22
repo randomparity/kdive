@@ -67,7 +67,11 @@ from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.services.debug import lifecycle as debug_lifecycle
 from kdive.services.external_boot import ExternalBootDenied
 from kdive.services.external_boot.admission import DENIAL_REASON
-from tests.db_waits import wait_until_any_backend_waiting, wait_until_backend_waiting
+from tests.db_waits import (
+    DEFAULT_WAIT_TIMEOUT_S,
+    wait_until_any_backend_waiting,
+    wait_until_backend_waiting,
+)
 from tests.mcp._seed import seed_run_on_system
 from tests.mcp.lifecycle import runs_support
 from tests.mcp.systems_support import (
@@ -669,6 +673,28 @@ def test_boot_admits_an_authority_that_owns_the_system(migrated_url: str) -> Non
     assert asyncio.run(run()).status == "queued"
 
 
+async def _wait_for_observation(
+    event: asyncio.Event, producer: asyncio.Task[Any], *, expectation: str
+) -> None:
+    """Report producer failure before waiting indefinitely for its observation."""
+    waiter = asyncio.create_task(event.wait())
+    try:
+        await asyncio.wait(
+            (waiter, producer),
+            timeout=DEFAULT_WAIT_TIMEOUT_S,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if producer.done():
+            await producer
+            assert event.is_set(), f"{expectation}: producer returned without signaling"
+        assert event.is_set(), (
+            f"{expectation}: no signal within {DEFAULT_WAIT_TIMEOUT_S}s; inspect producer"
+        )
+    finally:
+        waiter.cancel()
+        await asyncio.gather(waiter, return_exceptions=True)
+
+
 def test_external_boot_rechecks_install_after_a_queued_restage(
     migrated_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -700,30 +726,41 @@ def test_external_boot_rechecks_install_after_a_queued_restage(
                 return binding
 
             monkeypatch.setattr(boot_resolver, "binding_for_system", _observed_binding)
-            holder = await psycopg.AsyncConnection.connect(migrated_url)
-            async with holder, holder.transaction():
-                await holder.execute(
-                    "SELECT pg_advisory_xact_lock(%s)",
-                    (_lock_key(LockScope.SYSTEM, UUID(system_id)),),
-                )
-                restage = asyncio.create_task(
-                    install_run(
-                        conn_pool,
-                        _ctx(),
-                        run_id,
-                        cmdline="restaged=1",
-                        resolver=_resolver(),
+            tasks: list[asyncio.Task[ToolResponse]] = []
+            try:
+                holder = await psycopg.AsyncConnection.connect(migrated_url)
+                async with holder, holder.transaction():
+                    await holder.execute(
+                        "SELECT pg_advisory_xact_lock(%s)",
+                        (_lock_key(LockScope.SYSTEM, UUID(system_id)),),
                     )
-                )
-                await wait_until_any_backend_waiting(holder, locktype="advisory")
-                boot = asyncio.create_task(
-                    boot_run(conn_pool, _ctx(), run_id, resolver=boot_resolver)
-                )
-                await boot_precheck_complete.wait()
-                assert boot_waiter_pid is not None
-                await wait_until_backend_waiting(holder, boot_waiter_pid, locktype="advisory")
-            restaged = await restage
-            boot_response = await boot
+                    restage = asyncio.create_task(
+                        install_run(
+                            conn_pool,
+                            _ctx(),
+                            run_id,
+                            cmdline="restaged=1",
+                            resolver=_resolver(),
+                        )
+                    )
+                    tasks.append(restage)
+                    await wait_until_any_backend_waiting(holder, locktype="advisory")
+                    boot = asyncio.create_task(
+                        boot_run(conn_pool, _ctx(), run_id, resolver=boot_resolver)
+                    )
+                    tasks.append(boot)
+                    await _wait_for_observation(
+                        boot_precheck_complete, boot, expectation="boot precheck"
+                    )
+                    assert boot_waiter_pid is not None
+                    await wait_until_backend_waiting(holder, boot_waiter_pid, locktype="advisory")
+                restaged = await restage
+                boot_response = await boot
+            finally:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
             async with conn_pool.connection() as conn:
                 activation_row = await (
                     await conn.execute("SELECT count(*) FROM external_boot_activations")
@@ -1574,17 +1611,23 @@ def test_crash_admission_holds_the_system_lock_while_activation_state_can_change
                 control_registrar, "check_external_boot_admission", blocked_admission
             )
             task = asyncio.create_task(invoke(conn_pool, system_id))
-            await entered.wait()
-            writer = await psycopg.AsyncConnection.connect(migrated_url)
-            async with writer:
-                cur = await writer.execute(
-                    "SELECT pg_try_advisory_xact_lock(%s)",
-                    (_lock_key(LockScope.SYSTEM, UUID(system_id)),),
-                )
-                row = await cur.fetchone()
-            assert row is not None
-            release.set()
-            return await task, bool(row[0])
+            try:
+                await _wait_for_observation(entered, task, expectation=f"{operation} admission")
+                writer = await psycopg.AsyncConnection.connect(migrated_url)
+                async with writer:
+                    cur = await writer.execute(
+                        "SELECT pg_try_advisory_xact_lock(%s)",
+                        (_lock_key(LockScope.SYSTEM, UUID(system_id)),),
+                    )
+                    row = await cur.fetchone()
+                assert row is not None
+                release.set()
+                return await task, bool(row[0])
+            finally:
+                release.set()
+                if not task.done():
+                    task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
 
     response, writer_acquired = asyncio.run(_run())
     assert response.status == "queued", response.model_dump()
