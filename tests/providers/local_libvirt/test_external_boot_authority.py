@@ -971,7 +971,10 @@ def test_event_loop_shutdown_waits_for_scoped_provider_completion() -> None:
             assert await asyncio.to_thread(entered.wait, 2), "provider operation did not start"
             ready = asyncio.Event()
             shutdown_peers.append(asyncio.create_task(release_on_shutdown(ready)))
-            await ready.wait()
+            try:
+                await asyncio.wait_for(ready.wait(), timeout=2)
+            except TimeoutError:
+                pytest.fail("shutdown release peer did not become ready within two seconds")
         except BaseException:
             release.set()
             await asyncio.gather(task, return_exceptions=True)
