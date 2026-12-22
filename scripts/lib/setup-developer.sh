@@ -69,12 +69,16 @@ dev_install_archive() (
 dev_prepare_go() {
   [[ -z "${dev_go:-}" ]] || return 0
   local version='' native digest
-  if version="$(GOTOOLCHAIN=local go env GOVERSION 2>/dev/null)" &&
-    [[ "${version}" =~ ^go([0-9]+)\.([0-9]+)(\.[0-9]+|rc[0-9]+|beta[0-9]+)?$ ]] &&
-    ((10#${BASH_REMATCH[1]} > 1 || (\
-    10#${BASH_REMATCH[1]} == 1 && 10#${BASH_REMATCH[2]} >= 21))); then
-    dev_go="$(command -v go)"
-    return 0
+  if version="$(GOTOOLCHAIN=local go env GOVERSION 2>/dev/null)"; then
+    # Go toolchain ordering ignores vendor suffixes and trailing build metadata.
+    version="${version%%[[:space:]]*}"
+    version="${version%%-*}"
+    if [[ "${version}" =~ ^go([0-9]+)\.([0-9]+)(\.[0-9]+|rc[0-9]+|beta[0-9]+)?$ ]] &&
+      ((10#${BASH_REMATCH[1]} > 1 || (\
+      10#${BASH_REMATCH[1]} == 1 && 10#${BASH_REMATCH[2]} >= 21))); then
+      dev_go="$(command -v go)"
+      return 0
+    fi
   fi
   case "${host_arch}" in
   x86_64)

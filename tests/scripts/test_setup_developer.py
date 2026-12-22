@@ -648,7 +648,6 @@ if [[ "$1" == version ]]; then
   [[ "${GOTOOLCHAIN-}" == local && "$TEST_VERSION" != broken ]] || exit 17
   cat "$3.metadata"; exit
 fi
-[[ "$TEST_VERSION" == go1.21.0 || "$TEST_VERSION" == go1.27.5 ]]
 exec "$TEST_COMPILER" "$@"
 """
 
@@ -755,7 +754,10 @@ cp "$TEST_COMPILER" "$2/go/bin/go"
     return result, log.read_text().splitlines() if log.exists() else []
 
 
-@pytest.mark.parametrize("version", ["missing", "go1.19.8", "go1.20.14", "unparseable"])
+@pytest.mark.parametrize(
+    "version",
+    ["missing", "go1.19.8", "go1.20.14", "go1.20.14-vendor", "go1.27.5broken", "unparseable"],
+)
 def test_old_or_missing_go_uses_one_temporary_compiler(tmp_path: Path, version: str) -> None:
     result, calls = _go_group(tmp_path, version=version)
     assert result.returncode == 0, result.stderr
@@ -767,9 +769,17 @@ def test_old_or_missing_go_uses_one_temporary_compiler(tmp_path: Path, version: 
     assert not list((tmp_path / "temporary").iterdir())
 
 
-@pytest.mark.parametrize("version", ["go1.21.0", "go1.27.5"])
+@pytest.mark.parametrize(
+    "version",
+    [
+        "go1.21.0",
+        "go1.27.5",
+        "go1.27.5-custom",
+        "go1.25.9 (Red Hat 1.25.9-1.el9_7) X:strictfipsruntime",
+    ],
+)
 def test_compatible_go_builds_without_archive(tmp_path: Path, version: str) -> None:
-    result, calls = _go_group(tmp_path, version=version)
+    result, calls = _go_group(tmp_path, version=version, failure="download")
     assert result.returncode == 0, result.stderr
     assert not any(line.startswith("curl ") for line in calls)
     assert len([line for line in calls if " install " in line]) == 4
