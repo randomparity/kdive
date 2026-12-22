@@ -1,0 +1,94 @@
+"""Claims, Resource binding and actual handlers agree on a durable retry invocation."""
+
+import pytest
+
+from tests.integration.ownership.resources import Bucket
+from tests.integration.ownership.retries import QUEUED, exercise_ordinary_boundary, exercise_retry
+
+
+@pytest.mark.parametrize("method", QUEUED)
+@pytest.mark.parametrize("fault", [False, True])
+def test_queued_retry(migrated_url: str, bucket: Bucket, method: str, fault: bool) -> None:
+    exercise_retry(migrated_url, bucket, method, fault=fault)
+
+
+@pytest.mark.parametrize("method", ["diagnostic_sysrq", "gdbstub"])
+def test_ordinary_fake_keeps_unsupported_and_no_probe_boundaries(
+    migrated_url: str, bucket: Bucket, method: str
+) -> None:
+    exercise_ordinary_boundary(migrated_url, bucket, method)
+
+
+@pytest.mark.parametrize("method", QUEUED)
+def test_attempt_one_substitution_is_rejected(
+    migrated_url: str, bucket: Bucket, method: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kdive.providers.fault_inject.faulting.engine import FaultEngine
+
+    decide = FaultEngine.decide
+
+    def substitute(engine, *, system_id, plane, attempt):
+        return decide(engine, system_id=system_id, plane=plane, attempt=1)
+
+    monkeypatch.setattr(FaultEngine, "decide", substitute)
+    with pytest.raises(AssertionError, match="wrong durable retry draw"):
+        exercise_retry(migrated_url, bucket, method, fault=False)
+
+
+@pytest.mark.parametrize("method", QUEUED)
+def test_wrong_invocation_identity_is_rejected(
+    migrated_url: str, bucket: Bucket, method: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+    from uuid import uuid4
+
+    from kdive.providers.core.runtime import ProviderRuntime
+
+    bind = ProviderRuntime.for_resource
+
+    def substitute(runtime, name, capabilities=None, *, invocation):
+        if invocation.attempt == 2:
+            invocation = replace(invocation, identity=uuid4())
+        return bind(runtime, name, capabilities, invocation=invocation)
+
+    monkeypatch.setattr(ProviderRuntime, "for_resource", substitute)
+    with pytest.raises(AssertionError, match="wrong bound invocation identity"):
+        exercise_retry(migrated_url, bucket, method, fault=False)
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        "provision",
+        "reprovision",
+        "install",
+        "boot",
+        "gdbstub",
+        "drgn-live",
+        "power",
+        "diagnostic_sysrq",
+        "force_crash",
+        "capture",
+    ],
+)
+def test_synchronous_construction_identity_reuse_is_rejected(
+    migrated_url: str, bucket: Bucket, method: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kdive.providers.core.runtime import ProviderRuntime
+    from tests.integration.ownership import faults
+
+    factory = faults.build_runtime
+    construction = []
+    bind = ProviderRuntime.for_resource
+
+    def construct(**kwargs):
+        construction.append(kwargs["invocation"])
+        return factory(**kwargs)
+
+    def substitute(runtime, name, capabilities=None, *, invocation):
+        return bind(runtime, name, capabilities, invocation=construction[0])
+
+    monkeypatch.setattr(faults, "build_runtime", construct)
+    monkeypatch.setattr(ProviderRuntime, "for_resource", substitute)
+    with pytest.raises(AssertionError, match="wrong bound invocation identity"):
+        faults.exercise(migrated_url, bucket, method, fault=False, latency_s=3.0)
