@@ -19,6 +19,49 @@ def test_ordinary_fake_keeps_unsupported_and_no_probe_boundaries(
     exercise_ordinary_boundary(migrated_url, bucket, method)
 
 
+@pytest.mark.parametrize("method", ["diagnostic_sysrq", "gdbstub"])
+def test_failed_delegate_is_not_successful_retry(
+    migrated_url: str, bucket: Bucket, method: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from functools import wraps
+
+    from kdive.domain.errors import CategorizedError, ErrorCategory
+    from tests.integration.ownership.retries import METHODS
+
+    _, delegate = METHODS[method]
+    operation = "open_transport" if method == "gdbstub" else method
+
+    @wraps(getattr(delegate, operation))
+    def fail(*_args, **_kwargs):
+        raise CategorizedError(
+            "test delegate failed", category=ErrorCategory.INFRASTRUCTURE_FAILURE
+        )
+
+    monkeypatch.setattr(delegate, operation, fail)
+    expected = (
+        "provider delegate did not return"
+        if method == "gdbstub"
+        else "fault-disabled retry did not succeed"
+    )
+    with pytest.raises(AssertionError, match=expected):
+        exercise_retry(migrated_url, bucket, method, fault=False)
+
+
+def test_wrong_queued_transport_is_rejected(
+    migrated_url: str, bucket: Bucket, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kdive.providers.fault_inject.lifecycle.faulted import FaultedConnect
+
+    open_transport = FaultedConnect.open_transport
+
+    def substitute(port, system, kind, *, ssh_forward_port=None):
+        return open_transport(port, system, "drgn-live", ssh_forward_port=ssh_forward_port)
+
+    monkeypatch.setattr(FaultedConnect, "open_transport", substitute)
+    with pytest.raises(AssertionError, match="wrong queued transport"):
+        exercise_retry(migrated_url, bucket, "gdbstub", fault=False)
+
+
 @pytest.mark.parametrize("method", QUEUED)
 def test_attempt_one_substitution_is_rejected(
     migrated_url: str, bucket: Bucket, method: str, monkeypatch: pytest.MonkeyPatch
