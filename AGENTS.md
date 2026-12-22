@@ -364,6 +364,45 @@ a provider implementation plus `ProviderRuntime` wiring. Future provider familie
 cloud, bare-metal, or PowerVM should follow that path unless a new ADR justifies broader
 registry-based dispatch.
 
+### Backend contracts and the reference fake
+
+Agents working here use these declarations (adept reads them as `CONTRACT_SEAMS` and
+`REFERENCE_IMPLEMENTATIONS`):
+
+- **Contract seams:** `providers/core/runtime.py` (`ProviderRuntime`, `ProviderSupport`),
+  `providers/ports/`, and their shared callers in `jobs/`, `reconciler/` and
+  `domain/capacity/state.py`.
+- **Reference implementation:** `providers/fault_inject/`, the assembled fake. Its guards are
+  `tests/providers/test_capability_parity.py` and the provider-neutral suites under
+  `tests/providers/contract/`; `scripts/check_fake_moves_with_contract.py` runs in `just ci`.
+
+Rules, in priority order. They outrank finishing the current issue's surface.
+
+1. **Fix backend gaps in the backend.** Retry, recovery, cleanup, ownership, idempotency and
+   state rules belong in the worker, reconciler, state table or authority service, not in one
+   provider. The test is one question: would remote-libvirt need the same code? If yes, the
+   work found a backend gap. Stop before writing the provider-local version, and either widen
+   the scope to the seam with the operator's approval or file the gap as an issue and record
+   it as an exclusion. A provider-only retry loop, tolerance, fallback or private state file
+   that closes a backend gap is a defect even when its test passes (#3917).
+2. **Fake first.** A change to a contract seam changes `fault_inject` and the contract suite in
+   the same PR, and its first failing test runs against `fault_inject`. Real providers follow,
+   in the same PR or a later one. #3921 is the model: prove ownership and recovery with the fake
+   before editing real providers.
+3. **No silent capability gaps.** Every port and capability local-libvirt or remote-libvirt
+   advertises is advertised by `fault_inject` or listed in `_FAKE_WAIVERS` with a reason and
+   an owning issue. Removing a real capability to quiet the guard is the wrong fix.
+4. **No silent faults.** A fault plane the engine declares must fail the port call it names
+   when its rate is 1.0. A configured fault that cannot fire is a fake defect, not a test
+   inconvenience.
+5. **A fake that cannot reproduce a failure is a finding.** When a defect on a real provider
+   (#3909, #3912) cannot be reproduced on the fake, record whether the fake lacks the behavior
+   or the contract does not model it, and file it before fixing the real provider.
+6. **Provider-specific is allowed and said out loud.** A change that is genuinely about one
+   provider (libvirt XML, a host tool, a POWER firmware quirk) carries the commit trailer
+   `Fake-impact: none -- <reason>` when it touches the contract paths, and says why in the PR
+   body.
+
 ### Two registrar seams keep the entrypoint stable
 
 `mcp/assembly/app.py` is the assembly facade. Tool/resource/prompt registrars live in

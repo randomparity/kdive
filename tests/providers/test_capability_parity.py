@@ -337,3 +337,54 @@ def test_rootfs_is_declared_by_operational_providers_and_enforced() -> None:
         assert caps.provider == provider
         accepted = caps.accepted_component_sources.get(ROOTFS_COMPONENT, frozenset())
         assert "local" in accepted, f"{provider} must still accept a `local` ROOTFS source"
+
+
+# --- Reference fake parity (#3917) ----------------------------------------------------------------
+#
+# The guards above compare local-libvirt with remote-libvirt and build the resolver with
+# fault-inject disabled, so nothing reported fault-inject falling behind: by #3917 it lacked the
+# authority, console, snapshot and traffic-capture ports among others, and contract changes landed
+# without it. fault-inject is the reference implementation that proves the backend contract in
+# ordinary CI, so every capability either real provider advertises must be advertised here or
+# waived with a reason and an owning issue. Deferred 0.6.0 capabilities (ADR-0883) are waived by
+# citing that deferral, not by silence.
+
+_FAKE_WAIVERS: dict[str, str] = {
+    # "<capability key>": "<why fault-inject deliberately does not model it> (owner: #NNNN)",
+}
+
+
+def _real_and_fake_capabilities() -> tuple[set[str], set[str]]:
+    registry = SecretRegistry()
+    resolver = ProviderComposition(secret_registry=registry).build_provider_resolver(
+        enable_local_libvirt=True,
+        enable_remote_libvirt=True,
+        enable_fault_inject=True,
+        enable_byo_host=False,
+    )
+    real = _advertised_capabilities(
+        resolver.resolve(ResourceKind.LOCAL_LIBVIRT)
+    ) | _advertised_capabilities(resolver.resolve(ResourceKind.REMOTE_LIBVIRT))
+    fake = _advertised_capabilities(resolver.resolve(ResourceKind.FAULT_INJECT))
+    return real, fake
+
+
+def test_fault_inject_advertises_or_waives_every_real_capability() -> None:
+    real, fake = _real_and_fake_capabilities()
+    unwaived = sorted(gap for gap in real - fake if gap not in _FAKE_WAIVERS)
+    assert not unwaived, (
+        "A real provider advertises capabilities the fault-inject reference fake neither "
+        "advertises nor waives. Wire each into providers/fault_inject/composition.py so ordinary "
+        "CI can exercise it, or add a waiver with a reason and an owning issue to _FAKE_WAIVERS:\n"
+        + "\n".join(f"  - {key}" for key in unwaived)
+    )
+
+
+def test_fake_waiver_table_has_no_stale_entries() -> None:
+    real, fake = _real_and_fake_capabilities()
+    stale = sorted(key for key in _FAKE_WAIVERS if key not in real - fake)
+    assert not stale, (
+        "_FAKE_WAIVERS lists capabilities fault-inject now advertises, or that no real provider "
+        "advertises any more. Remove the stale waivers:\n"
+        + "\n".join(f"  - {key}" for key in stale)
+    )
