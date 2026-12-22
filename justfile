@@ -716,6 +716,11 @@ adr-status-check:
 # closest stand-in, same convention as `schema-guard`. Offline by design: it never fetches, and
 # an unresolvable base fails here because check-records.sh treats an empty BASE_SHA outside CI as
 # "validate shape only" and would pass, hiding an E-REWRITE.
+# Provider contract changes must move the fault-inject reference fake or carry a
+# `Fake-impact: none -- <reason>` trailer (AGENTS.md, "Backend contracts and the reference fake").
+fake-guard base_ref="origin/main":
+    uv run python scripts/check_fake_moves_with_contract.py {{base_ref}}
+
 records base_ref="origin/main":
     base="$(git merge-base {{base_ref}} HEAD)" || { \
         echo "records: no merge-base between '{{base_ref}}' and HEAD — run 'git fetch origin main' or pass a reachable ref" >&2; exit 1; }; \
@@ -910,4 +915,4 @@ chart-version-check:
     echo "appVersion == pyproject == $pyproject"
 
 # Run the full local gate, including checks beyond the separate PR CI recipe list.
-ci: lint type coverage-check lock-check lint-shell lint-ansible test-ansible lint-workflows docs-links docs-paths served-doc-links adr-status-check records docs-check config-docs-check config-guard env-docs-check mcp-spec-check schema-guard migration-order-check container-arch-check resources-docs-check doc-constants-check chart-version-check cli-verbs-check test
+ci: lint type coverage-check lock-check lint-shell lint-ansible test-ansible lint-workflows docs-links docs-paths served-doc-links adr-status-check records fake-guard docs-check config-docs-check config-guard env-docs-check mcp-spec-check schema-guard migration-order-check container-arch-check resources-docs-check doc-constants-check chart-version-check cli-verbs-check test
