@@ -216,18 +216,25 @@ class Executor:
             try:
                 yield executor
             finally:
-                channel.commands.put(("stop", None, None))
-                process.join(10)
-                if process.is_alive():
-                    process.kill()
+                stop_sent = False
+                try:
+                    channel.commands.put(("stop", None, None))
+                    stop_sent = True
+                finally:
                     process.join(10)
-                alive = process.is_alive()
-                executor.exitcode = process.exitcode
-                if not alive:
-                    process.close()
-                    executor.closed = True
-                assert not alive, "executor process could not be reaped"
-                assert executor.exitcode == 0, "executor process failed or required forced cleanup"
+                    if process.is_alive():
+                        process.kill()
+                        process.join(10)
+                    alive = process.is_alive()
+                    executor.exitcode = process.exitcode
+                    if not alive:
+                        process.close()
+                        executor.closed = True
+                    assert not alive, "executor process could not be reaped"
+                    if stop_sent:
+                        assert executor.exitcode == 0, (
+                            "executor process failed or required forced cleanup"
+                        )
 
     @property
     def inventory(self) -> Any:

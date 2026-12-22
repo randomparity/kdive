@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 from queue import Empty
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock, patch
 from uuid import uuid4
 
 import pytest
@@ -18,7 +18,7 @@ from tests.integration.ownership.execution import (
     require_completed,
 )
 from tests.integration.ownership.resources import Bucket
-from tests.integration.ownership.workers import Actor
+from tests.integration.ownership.workers import SPAWN, Actor
 
 
 def operation(kind: str = "create", *, target: Target | None = None) -> Operation:
@@ -268,3 +268,21 @@ def test_early_actual_inventory_mutation_is_observed(bucket: Bucket, kind: str) 
     with pytest.raises(AssertionError, match="physical inventory"):
         machine.advance(machine.pending[op.identity], "apply")
     assert [event.phase for event in channel.journal] == ["accepted"]
+
+
+def test_stop_send_failure_still_reaps_executor(bucket: Bucket) -> None:
+    manager = MagicMock()
+    manager.__enter__.return_value = manager
+    manager.Queue.return_value.put.side_effect = BrokenPipeError("fixture stop unavailable")
+    process = Mock()
+    process.is_alive.return_value = False
+    process.exitcode = 0
+    with (
+        patch.object(SPAWN, "Manager", return_value=manager),
+        patch.object(SPAWN, "Process", return_value=process),
+        pytest.raises(BrokenPipeError, match="fixture stop unavailable"),
+        Executor.open(bucket),
+    ):
+        pass
+    process.join.assert_called_once_with(10)
+    process.close.assert_called_once_with()
