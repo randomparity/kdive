@@ -55,6 +55,7 @@ class Channel:
     events: Any
     journal: Any
     inventory: Any
+    _domains: Any = field(init=False, repr=False)
 
     def submit(self, operation: Operation, reply: Any) -> None:
         self.commands.put(("submit", operation, reply))
@@ -71,6 +72,13 @@ class Channel:
         return result
 
 
+def _require_inventory(channel: Channel) -> None:
+    expected = {name: target.system for name, target in channel.inventory.items()}
+    assert dict(channel._domains) == expected, (
+        "executor physical inventory disagrees with generation evidence"
+    )
+
+
 @dataclass
 class Pending:
     operation: Operation
@@ -83,6 +91,7 @@ class Machine:
     def __init__(self, channel: Channel, bucket: Bucket) -> None:
         self.channel = channel
         self.inventory = FaultInjectInventory()
+        self.inventory._domains = channel._domains
         for name, target in channel.inventory.items():
             self.inventory.record(target.system, name)
         self.pending: dict[UUID, Pending] = {}
@@ -119,6 +128,7 @@ class Machine:
         if stage == "apply":
             self.apply(op)
         elif stage in ("raw", "redacted"):
+            _require_inventory(self.channel)
             assert self.channel.inventory.get(op.name) == op.target, (
                 "executor stale target generation"
             )
@@ -135,6 +145,7 @@ class Machine:
         self.observe(pending, phase)
 
     def apply(self, op: Operation) -> None:
+        _require_inventory(self.channel)
         if op.kind == "create":
             assert op.name not in self.channel.inventory, "executor duplicate create effect"
             self.inventory.record(op.target.system, op.name)
@@ -196,6 +207,9 @@ class Executor:
             channel = Channel(
                 manager.Queue(), manager.Queue(), manager.list(), manager.dict(targets or {})
             )
+            channel._domains = manager.dict(
+                {name: target.system for name, target in (targets or {}).items()}
+            )
             process = SPAWN.Process(target=execute, args=(channel, bucket))
             executor = cls(channel, manager, process)
             process.start()
@@ -217,6 +231,7 @@ class Executor:
 
     @property
     def inventory(self) -> Any:
+        _require_inventory(self.channel)
         return self.channel.inventory
 
     def submit(self, operation: Operation) -> None:

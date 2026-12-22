@@ -12,6 +12,7 @@ from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from tests.integration.ownership.execution import (
     Channel,
     Executor,
+    Machine,
     Operation,
     Target,
     require_completed,
@@ -247,3 +248,23 @@ def test_capture_adoption_rejects_wrong_destinations(bucket: Bucket, change: str
         )
         with pytest.raises(AssertionError, match="capture"):
             require_completed(op, history, dict(executor.inventory), bucket.open())
+
+
+@pytest.mark.parametrize("kind", ["create", "destroy"])
+def test_early_actual_inventory_mutation_is_observed(bucket: Bucket, kind: str) -> None:
+    op = operation(kind)
+    targets = {op.name: op.target} if kind == "destroy" else {}
+    channel = Channel(Mock(), Mock(), [], targets)
+    channel._domains = {name: target.system for name, target in targets.items()}
+    machine = Machine(channel, bucket)
+    machine.accept(op, Mock())
+    if kind == "create":
+        machine.inventory.record(op.target.system, op.name)
+    else:
+        machine.inventory.forget(op.name)
+    view = Executor(channel, None, None)
+    with pytest.raises(AssertionError, match="physical inventory"):
+        dict(view.inventory)
+    with pytest.raises(AssertionError, match="physical inventory"):
+        machine.advance(machine.pending[op.identity], "apply")
+    assert [event.phase for event in channel.journal] == ["accepted"]
