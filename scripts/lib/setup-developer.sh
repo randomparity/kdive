@@ -65,33 +65,117 @@ dev_install_archive() (
   install -m 0755 "${temporary}/${member}" "${dev_bin}/${tool}"
 )
 
-dev_install_shfmt() (
+# ADR-0901: select lazily and keep the compiler only for this setup's Go build group.
+dev_prepare_go() {
+  [[ -z "${dev_go:-}" ]] || return 0
+  local version='' native digest
+  if version="$(GOTOOLCHAIN=local go env GOVERSION 2>/dev/null)" &&
+    [[ "${version}" =~ ^go([0-9]+)\.([0-9]+)(\.[0-9]+|rc[0-9]+|beta[0-9]+)?$ ]] &&
+    ((10#${BASH_REMATCH[1]} > 1 || (\
+    10#${BASH_REMATCH[1]} == 1 && 10#${BASH_REMATCH[2]} >= 21))); then
+    dev_go="$(command -v go)"
+    return 0
+  fi
+  case "${host_arch}" in
+  x86_64)
+    native=amd64
+    digest=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
+    ;;
+  aarch64)
+    native=arm64
+    digest=6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb
+    ;;
+  ppc64le)
+    native=ppc64le
+    digest=2583e61e6f328806a95eada232b016ef845e8ee0623c71d796873a6da2fe4085
+    ;;
+  *)
+    printf 'No temporary Go bootstrap for %s.\n' "${host_arch}" >&2
+    printf 'Provide Go with automatic toolchain selection and rerun just setup.\n' >&2
+    return 1
+    ;;
+  esac
+  if ! dev_go_temporary="$(mktemp -d)"; then
+    printf 'Cannot create temporary Go directory; check TMPDIR and space, then rerun just setup.\n' >&2
+    return 1
+  fi
+  local archive="${dev_go_temporary}/go.tar.gz"
+  if ! curl --proto '=https' --tlsv1.2 --fail --location --retry 3 --connect-timeout 15 \
+    --max-time 300 --output "${archive}" "https://go.dev/dl/go1.27.5.linux-${native}.tar.gz"; then
+    printf 'Temporary Go download failed for %s.\n' "${native}" >&2
+    printf 'Allow official go.dev downloads or provide compatible Go, then rerun just setup.\n' >&2
+    return 1
+  fi
+  if ! printf '%s  %s\n' "${digest}" "${archive}" | sha256sum --check --strict; then
+    printf 'Temporary Go checksum failed.\n' >&2
+    printf 'Check download access or provide compatible Go, then rerun just setup.\n' >&2
+    return 1
+  fi
+  if ! tar -xzf "${archive}" -C "${dev_go_temporary}" go; then
+    printf 'Temporary Go extraction failed; check tar and available space, then rerun just setup.\n' >&2
+    return 1
+  fi
+  export GOROOT="${dev_go_temporary}/go"
+  dev_go="${GOROOT}/bin/go"
+  if ! version="$(GOTOOLCHAIN=local "${dev_go}" env GOVERSION)" || [[ "${version}" != go1.27.5 ]]; then
+    printf 'Temporary Go verification failed; provide compatible native Go and rerun just setup.\n' >&2
+    return 1
+  fi
+}
+
+dev_install_go_tools() (
   set -euo pipefail
+  # shellcheck disable=SC2030 # Callees share this group's dynamically scoped compiler.
+  local dev_go='' dev_go_temporary=''
+  trap 'if [[ -n "${dev_go_temporary}" ]]; then rm -r -- "${dev_go_temporary}"; fi' EXIT
+  dev_install_shfmt "$1"
+  dev_install_go_tool actionlint github.com/rhysd/actionlint/cmd/actionlint v1.7.12
+  dev_install_helm
+  dev_install_go_tool gitleaks github.com/zricethezav/gitleaks/v8 v8.30.1
+)
+
+dev_install_shfmt() {
   local private_bin binary version
   mkdir -p "$1"
   private_bin="$(cd -- "$1" && pwd -P)"
   binary="${private_bin}/shfmt"
   if [[ ! -x "${binary}" ]] || ! version="$("${binary}" --version)" || [[ "${version}" != v3.13.1 ]]; then
-    GOBIN="${private_bin}" GOTOOLCHAIN=auto go install mvdan.cc/sh/v3/cmd/shfmt@v3.13.1
+    dev_prepare_go
+    # shellcheck disable=SC2031 # Preparation and builds execute inside the same group.
+    if ! GOBIN="${private_bin}" GOTOOLCHAIN=auto "${dev_go}" install \
+      mvdan.cc/sh/v3/cmd/shfmt@v3.13.1; then
+      printf 'Go build failed for shfmt v3.13.1; check module access and rerun just setup.\n' >&2
+      return 1
+    fi
   fi
   if ! version="$("${binary}" --version)" || [[ "${version}" != v3.13.1 ]]; then
     printf 'Installed checkout-local shfmt is not v3.13.1; inspect the Go build and rerun just setup.\n' >&2
-    exit 1
+    return 1
   fi
-)
+}
+
+dev_go_tool_matches() {
+  local selected info
+  selected="$(command -v "$1" || true)"
+  [[ -n "${selected}" ]] || return 1
+  # shellcheck disable=SC2031 # Preparation and probes execute inside the same group.
+  info="$(GOTOOLCHAIN=local "${dev_go:-go}" version -m "${selected}" 2>/dev/null || true)"
+  [[ "${info}" == *"$2"* && "${info}" == *"$3"* ]]
+}
 
 dev_install_go_tool() {
-  local tool="$1" module="$2" version="$3" ldflags="${4:-}" selected info
-  selected="$(command -v "${tool}" || true)"
-  info="$(go version -m "${selected}" 2>/dev/null || true)"
-  if [[ -n "${selected}" && "${info}" == *"${version}"* && "${info}" == *"${ldflags}"* ]]; then
-    return
+  local tool="$1" module="$2" version="$3" ldflags="${4:-}"
+  if dev_go_tool_matches "${tool}" "${version}" "${ldflags}"; then return 0; fi
+  dev_prepare_go
+  if dev_go_tool_matches "${tool}" "${version}" "${ldflags}"; then return 0; fi
+  # shellcheck disable=SC2031 # Preparation and builds execute inside the same group.
+  if ! GOBIN="${dev_bin}" GOTOOLCHAIN=auto "${dev_go}" install \
+    -ldflags "${ldflags}" "${module}@${version}"; then
+    printf 'Go build failed for %s %s; check module access and rerun just setup.\n' "${tool}" "${version}" >&2
+    return 1
   fi
-  GOBIN="${dev_bin}" GOTOOLCHAIN=auto go install -ldflags "${ldflags}" "${module}@${version}"
   hash -r
-  selected="$(command -v "${tool}" || true)"
-  info="$(go version -m "${selected}" 2>/dev/null || true)"
-  if [[ -z "${selected}" || "${info}" != *"${version}"* || "${info}" != *"${ldflags}"* ]]; then
+  if ! dev_go_tool_matches "${tool}" "${version}" "${ldflags}"; then
     printf 'Put %s before other tool directories on PATH, then rerun just setup (%s is shadowed).\n' "${dev_bin}" "${tool}" >&2
     return 1
   fi
@@ -202,10 +286,7 @@ install_developer_dependencies() {
       cabal install ShellCheck-0.11.0 --installdir="${dev_bin}" --install-method=copy --overwrite-policy=always
     fi
   fi
-  dev_install_shfmt "${setup_scripts}/../build/dev-tools/bin"
-  dev_install_go_tool actionlint github.com/rhysd/actionlint/cmd/actionlint v1.7.12
-  dev_install_helm
-  dev_install_go_tool gitleaks github.com/zricethezav/gitleaks/v8 v8.30.1
+  dev_install_go_tools "${setup_scripts}/../build/dev-tools/bin"
   if ! command_exists promtool; then
     case "${host_arch}" in
     x86_64)

@@ -409,6 +409,7 @@ def test_helm_rebuilds_matching_version_without_release_flags(tmp_path: Path) ->
         bindir / "go",
         "\n".join(
             [
+                'if [[ "$*" == "env GOVERSION" ]]; then echo go1.27.5; exit; fi',
                 'if [[ "$1" == version ]]; then cat "$TEST_METADATA"; exit; fi',
                 '[[ "$1" == install && "$2" == -ldflags ]]',
                 'printf "%s\\n" "$3" > "$TEST_METADATA"',
@@ -535,9 +536,10 @@ def test_private_shfmt_install_preserves_host_and_reuses_exact_pin(
     _stub(
         system / "go",
         """
+if [[ "$*" == "env GOVERSION" ]]; then echo go1.27.5; exit; fi
 [[ "$*" == 'install mvdan.cc/sh/v3/cmd/shfmt@v3.13.1' ]]
 echo install >> "$TEST_LOG"
-[[ "$TEST_FAILURE" != go ]]
+[[ "$TEST_FAILURE" != go ]] || exit 17
 version=v3.13.1
 [[ "$TEST_FAILURE" != version ]] || version=v3.14.1
 printf '#!/bin/bash\necho %s\n' "$version" > "$GOBIN/shfmt"
@@ -613,3 +615,232 @@ def test_lint_shell_dispatches_both_formatter_invocations(tmp_path: Path) -> Non
     assert len(calls) == 2
     assert calls[0].startswith("-f scripts deploy/compose ")
     assert calls[1].startswith("-i 2 -d scripts deploy/compose ")
+
+
+_GO_COMPILER_STUB = r"""
+printf 'go %s %s %s\n' "$0" "${GOTOOLCHAIN-unset}" "$*" >> "$TEST_LOG"
+if [[ "$*" == 'env GOVERSION' ]]; then
+  [[ "$TEST_FAILURE" != compiler ]] || exit 17
+  echo go1.27.5; exit
+fi
+if [[ "$1" == version ]]; then cat "$3.metadata"; exit; fi
+[[ "$1" == install ]]
+[[ "$TEST_FAILURE" != build ]] || exit 17
+module="${!#}"
+case "$module" in
+  *shfmt*) tool=shfmt; version=v3.13.1 ;;
+  *actionlint*) tool=actionlint; version=v1.7.12 ;;
+  *helm*) tool=helm; version=v3.21.0 ;;
+  *gitleaks*) tool=gitleaks; version=v8.30.1 ;;
+esac
+[[ "$TEST_FAILURE" != "$tool" ]] || exit 17
+printf '#!/bin/sh\necho %s\n' "$version" > "$GOBIN/$tool"
+chmod +x "$GOBIN/$tool"
+printf '%s\n' "$version ${3-}" > "$GOBIN/$tool.metadata"
+"""
+
+_GO_HOST_STUB = r"""
+if [[ "$*" == 'env GOVERSION' ]]; then
+  [[ "$TEST_VERSION" != missing ]]
+  echo "$TEST_VERSION"; exit
+fi
+if [[ "$1" == version ]]; then
+  [[ "${GOTOOLCHAIN-}" == local && "$TEST_VERSION" != broken ]] || exit 17
+  cat "$3.metadata"; exit
+fi
+[[ "$TEST_VERSION" == go1.21.0 || "$TEST_VERSION" == go1.27.5 ]]
+exec "$TEST_COMPILER" "$@"
+"""
+
+
+def _go_group(
+    tmp_path: Path,
+    *,
+    version: str = "go1.19.8",
+    arch: str = "x86_64",
+    failure: str = "",
+    installed: tuple[str, ...] = (),
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    """Fake external transports/compilers while executing the real build group."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    temporary = tmp_path / "temporary"
+    temporary.mkdir()
+    log = tmp_path / "calls"
+    compiler = tmp_path / "compiler"
+    _stub(
+        compiler,
+        _GO_COMPILER_STUB,
+    )
+    _stub(
+        bindir / "go",
+        _GO_HOST_STUB,
+    )
+    _stub(
+        bindir / "curl",
+        r"""
+printf 'curl %s\n' "$*" >> "$TEST_LOG"
+[[ "$TEST_FAILURE" != download ]] || exit 17
+while [[ "$1" != --output ]]; do shift; done
+printf archive > "$2"
+""",
+    )
+    _stub(
+        bindir / "sha256sum",
+        'cat >> "$TEST_LOG"\necho checksum >> "$TEST_LOG"\n[[ "$TEST_FAILURE" != checksum ]]\n',
+    )
+    _stub(
+        bindir / "tar",
+        r"""
+echo extract >> "$TEST_LOG"
+[[ "$TEST_FAILURE" != extract ]] || exit 17
+while [[ "$1" != -C ]]; do shift; done
+mkdir -p "$2/go/bin"
+cp "$TEST_COMPILER" "$2/go/bin/go"
+""",
+    )
+    if failure == "temporary":
+        _stub(bindir / "mktemp", "exit 17\n")
+    for tool in installed:
+        destination = tmp_path / "private" if tool == "shfmt" else bindir
+        destination.mkdir(exist_ok=True)
+        pin = {
+            "shfmt": "v3.13.1",
+            "actionlint": "v1.7.12",
+            "helm": "v3.21.0",
+            "gitleaks": "v8.30.1",
+        }[tool]
+        _stub(destination / tool, f"echo {pin}\n")
+        flags = ""
+        if tool == "helm":
+            flags = "-X helm.sh/helm/v3/internal/version.version=v3.21.0"
+            for package in ("pkg/lint/rules", "pkg/chartutil"):
+                flags += f" -X helm.sh/helm/v3/{package}.k8sVersionMajor=1"
+                flags += f" -X helm.sh/helm/v3/{package}.k8sVersionMinor=35"
+        (destination / f"{tool}.metadata").write_text(f"{pin} {flags}\n")
+    env = {
+        **os.environ,
+        "PATH": f"{bindir}:{os.environ['PATH']}",
+        "TMPDIR": str(temporary),
+        "TEST_LOG": str(log),
+        "TEST_COMPILER": str(compiler),
+        "TEST_VERSION": version,
+        "TEST_FAILURE": failure,
+        "GOTOOLCHAIN": "go1.26.3",
+    }
+    original_go = (bindir / "go").read_bytes()
+    result = subprocess.run(
+        [
+            "bash",
+            "-euo",
+            "pipefail",
+            "-c",
+            'source "$1"; dev_bin="$2"; host_arch="$4"; '
+            'before_path="$PATH"; before_root="${GOROOT-unset}"; '
+            'dev_install_go_tools "$3"; '
+            '[[ "$PATH" == "$before_path" && "${GOROOT-unset}" == "$before_root" ]]; '
+            "echo complete",
+            "test",
+            str(_LIBRARY),
+            str(bindir),
+            str(tmp_path / "private"),
+            arch,
+        ],
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert (bindir / "go").read_bytes() == original_go
+    return result, log.read_text().splitlines() if log.exists() else []
+
+
+@pytest.mark.parametrize("version", ["missing", "go1.19.8", "go1.20.14", "unparseable"])
+def test_old_or_missing_go_uses_one_temporary_compiler(tmp_path: Path, version: str) -> None:
+    result, calls = _go_group(tmp_path, version=version)
+    assert result.returncode == 0, result.stderr
+    assert sum(line.startswith("curl ") for line in calls) == 1
+    assert calls.index("checksum") < calls.index("extract")
+    installs = [line for line in calls if " install " in line]
+    assert len(installs) == 4
+    assert len({line.split(" auto ")[0] for line in installs}) == 1
+    assert not list((tmp_path / "temporary").iterdir())
+
+
+@pytest.mark.parametrize("version", ["go1.21.0", "go1.27.5"])
+def test_compatible_go_builds_without_archive(tmp_path: Path, version: str) -> None:
+    result, calls = _go_group(tmp_path, version=version)
+    assert result.returncode == 0, result.stderr
+    assert not any(line.startswith("curl ") for line in calls)
+    assert len([line for line in calls if " install " in line]) == 4
+    assert not list((tmp_path / "temporary").iterdir())
+
+
+@pytest.mark.parametrize(
+    "failure", ["temporary", "download", "checksum", "extract", "compiler", "build"]
+)
+def test_temporary_go_failure_is_actionable_and_cleans_up(tmp_path: Path, failure: str) -> None:
+    result, calls = _go_group(tmp_path, failure=failure)
+    assert result.returncode != 0
+    assert "just setup" in result.stderr
+    assert "complete" not in result.stdout
+    assert not list((tmp_path / "temporary").iterdir())
+    if failure in ("download", "checksum"):
+        assert "extract" not in calls
+    if failure != "build":
+        assert not any(" install " in line for line in calls)
+
+
+@pytest.mark.parametrize(
+    "arch,archive", [("x86_64", "amd64"), ("aarch64", "arm64"), ("ppc64le", "ppc64le")]
+)
+def test_temporary_go_archive_is_native(tmp_path: Path, arch: str, archive: str) -> None:
+    result, calls = _go_group(tmp_path, arch=arch)
+    assert result.returncode == 0, result.stderr
+    assert any(f"go1.27.5.linux-{archive}.tar.gz" in line for line in calls)
+
+
+def test_unknown_bootstrap_architecture_fails_before_download(tmp_path: Path) -> None:
+    result, calls = _go_group(tmp_path, arch="unknown")
+    assert result.returncode != 0
+    assert "unknown" in result.stderr and "just setup" in result.stderr
+    assert not any(line.startswith("curl ") for line in calls)
+
+
+def test_matching_tools_need_no_compiler_download(tmp_path: Path) -> None:
+    result, calls = _go_group(
+        tmp_path, version="go1.19.8", installed=("shfmt", "actionlint", "helm", "gitleaks")
+    )
+    assert result.returncode == 0, result.stderr
+    assert not any(line.startswith("curl ") or " install " in line for line in calls)
+
+
+def test_matching_shfmt_does_not_hide_a_sibling_build(tmp_path: Path) -> None:
+    result, calls = _go_group(tmp_path, installed=("shfmt", "helm", "gitleaks"))
+    assert result.returncode == 0, result.stderr
+    installs = [line for line in calls if " install " in line]
+    assert len(installs) == 1 and "actionlint" in installs[0]
+    assert not list((tmp_path / "temporary").iterdir())
+
+
+def test_later_build_failure_removes_shared_compiler(tmp_path: Path) -> None:
+    result, calls = _go_group(tmp_path, failure="gitleaks")
+    assert result.returncode != 0
+    assert len([line for line in calls if " install " in line]) == 4
+    assert not list((tmp_path / "temporary").iterdir())
+
+
+def test_missing_go_retains_existing_distro_dependency(tmp_path: Path) -> None:
+    result, log = _run(tmp_path, missing_tool="go")
+    assert result.returncode == 0, result.stderr
+    assert "golang-go" in _first_package_set(log)
+
+
+def test_selected_compiler_rechecks_unreadable_installed_metadata(tmp_path: Path) -> None:
+    result, calls = _go_group(
+        tmp_path, version="broken", installed=("shfmt", "actionlint", "helm", "gitleaks")
+    )
+    assert result.returncode == 0, result.stderr
+    assert sum(line.startswith("curl ") for line in calls) == 1
+    assert not any(" install " in line for line in calls)
+    assert not list((tmp_path / "temporary").iterdir())
