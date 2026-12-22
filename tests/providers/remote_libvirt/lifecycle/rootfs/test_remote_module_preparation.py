@@ -23,59 +23,82 @@ def test_asyncio_runner_shutdown_waits_for_provider_completion() -> None:
     release = threading.Event()
     operation_finished = threading.Event()
     scope_exited = threading.Event()
+    release_expired = threading.Event()
     exited_before_completion: list[bool] = []
+    owner_exited_before_release: list[bool] = []
 
     def blocked() -> None:
         started.set()
-        release.wait()
+        if not release.wait(timeout=5):
+            release_expired.set()
         operation_finished.set()
 
     async def owning_scope() -> None:
         try:
             await executor.run(blocked)
         finally:
+            exited_before_completion.append(not operation_finished.is_set())
             scope_exited.set()
 
+    async def release_on_shutdown(ready: asyncio.Event) -> None:
+        ready.set()
+        try:
+            await asyncio.Future()
+        finally:
+            owner_exited_before_release.append(scope_exited.is_set())
+            release.set()
+
     async def main() -> None:
-        asyncio.create_task(owning_scope())
-        await asyncio.to_thread(started.wait)
+        task = asyncio.create_task(owning_scope())
+        try:
+            assert await asyncio.to_thread(started.wait, 2), "preparation did not start"
+            ready = asyncio.Event()
+            asyncio.create_task(release_on_shutdown(ready))
+            await ready.wait()
+        except BaseException:
+            release.set()
+            await asyncio.gather(task, return_exceptions=True)
+            raise
 
-    def release_after_shutdown_starts() -> None:
-        started.wait()
-        exited_before_completion.append(scope_exited.wait(timeout=0.1))
+    try:
+        asyncio.run(main())
+        assert exited_before_completion == [False]
+        assert owner_exited_before_release == [False]
+        assert operation_finished.is_set()
+        assert scope_exited.is_set()
+        assert not release_expired.is_set(), "preparation release expired"
+    finally:
         release.set()
-
-    releaser = threading.Thread(target=release_after_shutdown_starts)
-    releaser.start()
-    asyncio.run(main())
-    releaser.join()
-
-    assert exited_before_completion == [False]
-    assert operation_finished.is_set()
-    assert scope_exited.is_set()
-    executor.shutdown()
+        executor.shutdown()
 
 
 @pytest.mark.anyio
 async def test_capacity_is_retained_until_underlying_calls_complete() -> None:
     executor = RemoteModulePreparationExecutor()
     release = threading.Event()
+    release_expired = threading.Event()
     started = threading.Barrier(5)
 
     def blocked() -> None:
-        started.wait()
-        release.wait()
+        started.wait(timeout=2)
+        if not release.wait(timeout=5):
+            release_expired.set()
 
     tasks = [asyncio.create_task(executor.run(blocked)) for _ in range(4)]
-    await asyncio.to_thread(started.wait)
-    with pytest.raises(CategorizedError) as caught:
+    try:
+        await asyncio.to_thread(started.wait, 2)
+        with pytest.raises(CategorizedError) as caught:
+            await executor.run(lambda: None)
+        assert caught.value.category is ErrorCategory.INFRASTRUCTURE_FAILURE
+        release.set()
+        await asyncio.gather(*tasks)
         await executor.run(lambda: None)
-    assert caught.value.category is ErrorCategory.INFRASTRUCTURE_FAILURE
-
-    release.set()
-    await asyncio.gather(*tasks)
-    await executor.run(lambda: None)
-    executor.shutdown()
+    finally:
+        release.set()
+        started.abort()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        executor.shutdown()
+    assert not release_expired.is_set(), "preparation release expired"
 
 
 @pytest.mark.anyio
@@ -83,22 +106,29 @@ async def test_repeated_cancellation_drains_completion_and_restores_state() -> N
     executor = RemoteModulePreparationExecutor()
     started = threading.Event()
     release = threading.Event()
+    release_expired = threading.Event()
 
     def blocked() -> None:
         started.set()
-        release.wait()
+        if not release.wait(timeout=5):
+            release_expired.set()
 
     task = asyncio.create_task(executor.run(blocked))
-    await asyncio.to_thread(started.wait)
-    task.cancel()
-    await asyncio.sleep(0)
-    task.cancel()
-    assert not task.done()
-    release.set()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    assert task.cancelling() == 2
-    executor.shutdown()
+    try:
+        assert await asyncio.to_thread(started.wait, 2), "preparation did not start"
+        task.cancel()
+        await asyncio.sleep(0)
+        task.cancel()
+        assert not task.done()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert task.cancelling() == 2
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+        executor.shutdown()
+    assert not release_expired.is_set(), "preparation release expired"
 
 
 @pytest.mark.anyio
@@ -106,25 +136,32 @@ async def test_cancellation_wins_when_underlying_operation_fails() -> None:
     executor = RemoteModulePreparationExecutor()
     started = threading.Event()
     release = threading.Event()
+    release_expired = threading.Event()
 
     def blocked_failure() -> None:
         started.set()
-        release.wait()
+        if not release.wait(timeout=5):
+            release_expired.set()
         raise TimeoutError("provider deadline")
 
     task = asyncio.create_task(executor.run(blocked_failure))
-    await asyncio.to_thread(started.wait)
-    task.cancel()
-    await asyncio.sleep(0)
-    task.cancel()
-    await asyncio.sleep(0)
-    assert not task.done()
-    release.set()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    assert task.cancelling() == 2
-    assert task.cancelled()
-    executor.shutdown()
+    try:
+        assert await asyncio.to_thread(started.wait, 2), "failing preparation did not start"
+        task.cancel()
+        await asyncio.sleep(0)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert task.cancelling() == 2
+        assert task.cancelled()
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+        executor.shutdown()
+    assert not release_expired.is_set(), "failing preparation release expired"
 
 
 @pytest.mark.anyio
@@ -132,25 +169,36 @@ async def test_cancellation_does_not_interrupt_callers_async_cleanup() -> None:
     executor = RemoteModulePreparationExecutor()
     started = threading.Event()
     release = threading.Event()
+    release_expired = threading.Event()
     cleanup_finished = False
+
+    def blocked() -> None:
+        started.set()
+        if not release.wait(timeout=5):
+            release_expired.set()
 
     async def caller() -> None:
         nonlocal cleanup_finished
         try:
-            await executor.run(lambda: (started.set(), release.wait()))
+            await executor.run(blocked)
         finally:
             await asyncio.sleep(0)
             cleanup_finished = True
 
     task = asyncio.create_task(caller())
-    await asyncio.to_thread(started.wait)
-    task.cancel()
-    await asyncio.sleep(0)
-    release.set()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    assert cleanup_finished
-    executor.shutdown()
+    try:
+        assert await asyncio.to_thread(started.wait, 2), "caller preparation did not start"
+        task.cancel()
+        await asyncio.sleep(0)
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert cleanup_finished
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+        executor.shutdown()
+    assert not release_expired.is_set(), "caller preparation release expired"
 
 
 @pytest.mark.anyio
@@ -158,22 +206,34 @@ async def test_shutdown_is_nonwaiting_and_rejects_new_work() -> None:
     executor = RemoteModulePreparationExecutor()
     started = threading.Event()
     release = threading.Event()
-    task = asyncio.create_task(executor.run(lambda: (started.set(), release.wait())))
-    await asyncio.to_thread(started.wait)
+    release_expired = threading.Event()
 
-    executor.shutdown()
-    assert not task.done()
-    with pytest.raises(CategorizedError):
-        await executor.run(lambda: None)
+    def blocked() -> None:
+        started.set()
+        if not release.wait(timeout=5):
+            release_expired.set()
 
-    release.set()
-    await task
+    task = asyncio.create_task(executor.run(blocked))
+    try:
+        assert await asyncio.to_thread(started.wait, 2), "shutdown preparation did not start"
+        executor.shutdown()
+        assert not task.done()
+        with pytest.raises(CategorizedError):
+            await executor.run(lambda: None)
+        release.set()
+        await task
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+        executor.shutdown()
+    assert not release_expired.is_set(), "shutdown preparation release expired"
 
 
 @pytest.mark.anyio
 async def test_queued_shutdown_preserves_repeated_caller_cancellation() -> None:
     worker_reached = threading.Event()
     release_worker = threading.Event()
+    release_expired = threading.Event()
     provider_effects: list[str] = []
     prior_trace = threading.gettrace()
 
@@ -184,30 +244,32 @@ async def test_queued_shutdown_preserves_repeated_caller_cancellation() -> None:
             and threading.current_thread().name.startswith("kdive-remote-module-prepare")
         ):
             worker_reached.set()
-            release_worker.wait()
+            if not release_worker.wait(timeout=5):
+                release_expired.set()
         return trace
 
     threading.settrace(trace)
     executor = RemoteModulePreparationExecutor()
+    task = asyncio.create_task(executor.run(lambda: provider_effects.append("started")))
     try:
-        task = asyncio.create_task(executor.run(lambda: provider_effects.append("started")))
-        await asyncio.to_thread(worker_reached.wait)
+        assert await asyncio.to_thread(worker_reached.wait, 2), "executor worker did not start"
         task.cancel()
         await asyncio.sleep(0)
         task.cancel()
         await asyncio.sleep(0)
         executor.shutdown()
         release_worker.set()
-
         with pytest.raises(asyncio.CancelledError):
             await task
         assert task.cancelling() == 2
         assert task.cancelled()
         assert provider_effects == []
     finally:
-        release_worker.set()
         executor.shutdown()
+        release_worker.set()
+        await asyncio.gather(task, return_exceptions=True)
         threading.settrace(prior_trace)
+    assert not release_expired.is_set(), "executor worker release expired"
 
 
 @pytest.mark.anyio

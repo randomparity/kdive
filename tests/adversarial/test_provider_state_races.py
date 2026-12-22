@@ -339,13 +339,20 @@ def test_teardown_terminal_admission_fences_concurrent_provision(
                     )
 
             teardown = asyncio.create_task(run_teardown())
-            started = await asyncio.wait_for(
-                asyncio.to_thread(prov.teardown_started.wait), timeout=2
-            )
-            assert started
-            await run_provision()
-            prov.allow_teardown_commit.set()
-            await teardown
+            try:
+                try:
+                    started = await asyncio.wait_for(
+                        asyncio.to_thread(prov.teardown_started.wait, 2), timeout=2
+                    )
+                except TimeoutError:
+                    pytest.fail("provider teardown did not start within two seconds")
+                assert started, "provider teardown did not start within two seconds"
+                await run_provision()
+                prov.allow_teardown_commit.set()
+                await teardown
+            finally:
+                prov.allow_teardown_commit.set()
+                await asyncio.gather(teardown, return_exceptions=True)
 
             assert await _system_state(pool, system_id) == SystemState.TORN_DOWN.value
             assert prov.provisioned == []

@@ -2404,12 +2404,18 @@ def test_teardown_cancellation_keeps_mutation_obligation_open(migrated_url: str)
             self.started = threading.Event()
             self.release = threading.Event()
             self.finished = threading.Event()
+            self.worker_entered = threading.Event()
+            self.worker_done = threading.Event()
 
         def teardown(self, domain_name: str) -> None:
-            self.torn_down.append(domain_name)
-            self.started.set()
-            assert self.release.wait(timeout=2), "test did not release provider teardown"
-            self.finished.set()
+            self.worker_entered.set()
+            try:
+                self.torn_down.append(domain_name)
+                self.started.set()
+                assert self.release.wait(timeout=2), "test did not release provider teardown"
+                self.finished.set()
+            finally:
+                self.worker_done.set()
 
     async def _run() -> None:
         async with systems_support.pool(migrated_url) as pool:
@@ -2429,12 +2435,32 @@ def test_teardown_cancellation_keeps_mutation_obligation_open(migrated_url: str)
                     )
 
             task = asyncio.create_task(invoke())
-            assert await asyncio.wait_for(asyncio.to_thread(provisioner.started.wait), timeout=2)
-            task.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await task
-            provisioner.release.set()
-            assert await asyncio.wait_for(asyncio.to_thread(provisioner.finished.wait), timeout=2)
+            try:
+                try:
+                    started = await asyncio.wait_for(
+                        asyncio.to_thread(provisioner.started.wait, 2), timeout=2
+                    )
+                except TimeoutError:
+                    pytest.fail("provider teardown did not start within two seconds")
+                assert started, "provider teardown did not start within two seconds"
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+                provisioner.release.set()
+                try:
+                    finished = await asyncio.wait_for(
+                        asyncio.to_thread(provisioner.finished.wait, 2), timeout=2
+                    )
+                except TimeoutError:
+                    pytest.fail("provider teardown did not finish within two seconds")
+                assert finished, "provider teardown did not finish within two seconds"
+            finally:
+                provisioner.release.set()
+                await asyncio.gather(task, return_exceptions=True)
+                if provisioner.worker_entered.is_set():
+                    assert await asyncio.to_thread(provisioner.worker_done.wait, 2), (
+                        "provider teardown worker did not complete"
+                    )
 
             async with pool.connection() as conn:
                 system = await SYSTEMS.get(conn, UUID(system_id))
