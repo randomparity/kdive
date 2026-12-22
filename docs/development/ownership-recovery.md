@@ -101,7 +101,11 @@ retains its original target and generation until one matching removal is release
 
 The replacement capture cases claim the same job at attempt two against the same executor.
 They verify distinct capture executions, the retained history prefix and both completion
-orders. A completed effect can remain observable with no reply to the dead worker. Driver
+orders. At second acceptance only the original raw version may exist. After explicitly
+releasing the second raw write, both exact raw versions must exist without redacted objects.
+Between completions, the earlier attempt has its exact pair while the later remains raw-only;
+early physical writes fail even when their observations are delayed. A completed effect can
+remain observable with no reply to the dead worker. Driver
 adoption checks exact completion and physical evidence without replay. A separate hold
 retains the original owner, names missing completion evidence, offers `inspect-executor`,
 and withholds replay, publication and cleanup. These driver assertions provide no production

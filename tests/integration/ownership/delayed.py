@@ -214,6 +214,30 @@ def held_state(case: Case, executor: Executor, operation: Operation) -> None:
         _require_capture(operation, raw[0].stored, case.store)
 
 
+def _capture_state(
+    case: Case, executor: Executor, released: tuple[tuple[Operation, int], ...]
+) -> None:
+    expected_keys = set()
+    for operation, count in released:
+        keys = vmcore_keys("fault-inject", operation.run, CaptureMethod.KDUMP, operation.execution)
+        expected_keys.update(keys[:count])
+    assert set(case.store.list_prefix("")) == expected_keys, "write before released barrier"
+    for operation, count in released:
+        for index, phase in enumerate(("raw", "redacted")):
+            observations = executor.observations(operation, phase)
+            assert len(observations) == int(index < count), (
+                "capture observation before released barrier or missing after release"
+            )
+            if observations:
+                assert observations[0].operation == operation
+                assert len(observations[0].stored) == index + 1
+                _require_capture(operation, observations[0].stored, case.store)
+        if count < 2:
+            assert not executor.observations(operation, "completed"), (
+                "completion before released barrier"
+            )
+
+
 def require_submission(case: Case, operation: Operation, target: Target) -> None:
     assert operation.target == target and target.system == case.system, "wrong target generation"
     assert operation.name == domain_name(case.system), "wrong submitted target name"
@@ -331,8 +355,14 @@ def drive(
                 assert second.execution != first.execution, "replacement reused capture identity"
                 assert second.target == first.target, "replacement reset target generation"
                 assert executor.history()[: len(prefix)] == prefix, "replacement erased history"
-                for operation in (second, first) if reverse else (first, second):
-                    complete(executor, operation)
+                _capture_state(case, executor, ((first, 1), (second, 0)))
+                executor.advance(second, "raw")
+                _capture_state(case, executor, ((first, 1), (second, 1)))
+                earlier, later = (second, first) if reverse else (first, second)
+                complete(executor, earlier)
+                _capture_state(case, executor, ((earlier, 2), (later, 1)))
+                require_completed(earlier, executor.history(), dict(executor.inventory), case.store)
+                complete(executor, later)
                 adopted = recover(case, executor, first)
                 assert isinstance(adopted, UUID), "verified work was not adopted"
                 require_completed(second, executor.history(), dict(executor.inventory), case.store)
