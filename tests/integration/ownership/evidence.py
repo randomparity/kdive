@@ -130,8 +130,8 @@ async def protected(
 
 def verify_pair(store: ObjectStore, run: UUID, effect: Effect, row: tuple[Any, ...]) -> None:
     execution = UUID(effect.target)
-    keys = vmcore_keys("fault-inject", run, CaptureMethod.HOST_DUMP, execution)
-    assert row[:6] == (execution, effect.actor.job, effect.actor.attempt, "host_dump", *keys), (
+    keys = vmcore_keys("fault-inject", run, CaptureMethod.KDUMP, execution)
+    assert row[:6] == (execution, effect.actor.job, effect.actor.attempt, "kdump", *keys), (
         "execution identity"
     )
     for index, (key, stored, sensitivity) in enumerate(

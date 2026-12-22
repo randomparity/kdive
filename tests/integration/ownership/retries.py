@@ -58,7 +58,6 @@ from tests.integration.ownership.cases import AUTH
 from tests.integration.ownership.faults import METHODS, DelegateLog, MutationLog, _expected_decision
 from tests.integration.ownership.resources import Bucket, seed_system
 from tests.mcp._seed import seed_run_on_system
-from tests.mcp.systems_support import fault_inject_profile
 from tests.support.worker_fence import register_worker
 
 QUEUED = (
@@ -224,10 +223,7 @@ async def seed(pool: AsyncConnectionPool, method: str, *, fault: bool) -> Scenar
             "UPDATE resources SET capabilities=capabilities || %s WHERE name='ownership'",
             (Jsonb(caps),),
         )
-        await conn.execute(
-            "UPDATE systems SET state=%s,provisioning_profile=%s WHERE id=%s",
-            (state, Jsonb(fault_inject_profile()), system),
-        )
+        await conn.execute("UPDATE systems SET state=%s WHERE id=%s", (state, system))
         await conn.execute(
             "UPDATE investigations SET state='open' WHERE id=(SELECT investigation_id "
             "FROM runs WHERE id=%s)",
@@ -260,7 +256,7 @@ async def seed(pool: AsyncConnectionPool, method: str, *, fault: bool) -> Scenar
             "force_crash": (JobKind.FORCE_CRASH, SystemPayload(system_id=str(system))),
             "capture": (
                 JobKind.CAPTURE_VMCORE,
-                CaptureVmcorePayload(run_id=str(run), method=CaptureMethod.HOST_DUMP),
+                CaptureVmcorePayload(run_id=str(run), method=CaptureMethod.KDUMP),
             ),
         }
         kind, payload = operations[method]

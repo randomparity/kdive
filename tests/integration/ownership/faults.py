@@ -106,7 +106,7 @@ class Call:
                 runtime.controller.force_crash(domain)
             case "capture":
                 return runtime.retriever.capture(
-                    self.system, self.run, CaptureMethod.HOST_DUMP, execution_id=self.execution
+                    self.system, self.run, CaptureMethod.KDUMP, execution_id=self.execution
                 )
             case _:
                 raise ValueError(f"unsupported fault request {self.method}")
@@ -126,7 +126,7 @@ class Call:
 
     def verify_capture(self, store: ObjectStore, result: object) -> None:
         assert isinstance(result, CaptureOutput)
-        keys = vmcore_keys("fault-inject", self.run, CaptureMethod.HOST_DUMP, self.execution)
+        keys = vmcore_keys("fault-inject", self.run, CaptureMethod.KDUMP, self.execution)
         for key, stored, sensitivity in zip(
             keys,
             (result.raw, result.redacted),
@@ -182,7 +182,7 @@ class DelegateLog:
             "power": (name, PowerAction.OFF),
             "diagnostic_sysrq": (name, "t"),
             "force_crash": (name,),
-            "capture": (call.system, call.run, CaptureMethod.HOST_DUMP, call.execution),
+            "capture": (call.system, call.run, CaptureMethod.KDUMP, call.execution),
         }
         operation = "open_transport" if call.method in {"drgn-live", "gdbstub"} else call.method
         operations = [operation]

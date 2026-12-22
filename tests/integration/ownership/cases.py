@@ -271,7 +271,7 @@ async def setup(
             job = await queue.enqueue(
                 conn,
                 JobKind.CAPTURE_VMCORE,
-                CaptureVmcorePayload(run_id=str(capture_run), method=CaptureMethod.HOST_DUMP),
+                CaptureVmcorePayload(run_id=str(capture_run), method=CaptureMethod.KDUMP),
                 AUTH,
                 f"{capture_run}:capture",
             )

@@ -81,7 +81,12 @@ def test_build_runtime_wires_fault_inject_ports_and_capabilities() -> None:
     assert isinstance(runtime.vmcore_introspector, FaultInjectIntrospect)
     assert isinstance(runtime.live_introspector, FaultInjectIntrospect)
     assert runtime.support.capture_methods == frozenset(
-        {CaptureMethod.CONSOLE, CaptureMethod.HOST_DUMP, CaptureMethod.GDBSTUB}
+        {
+            CaptureMethod.CONSOLE,
+            CaptureMethod.HOST_DUMP,
+            CaptureMethod.GDBSTUB,
+            CaptureMethod.KDUMP,
+        }
     )
     # ADR-0208: fault-inject reports its synthetic capability — both transports its connector
     # accepts (gdbstub + drgn-live) and both introspection modes FaultInjectIntrospect realizes.

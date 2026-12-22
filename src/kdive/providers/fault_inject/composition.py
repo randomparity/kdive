@@ -201,7 +201,12 @@ def _support() -> ProviderSupport:
         supports_boot=True,
         component_sources=_component_sources(),
         capture_methods=frozenset(
-            {CaptureMethod.CONSOLE, CaptureMethod.HOST_DUMP, CaptureMethod.GDBSTUB}
+            {
+                CaptureMethod.CONSOLE,
+                CaptureMethod.HOST_DUMP,
+                CaptureMethod.GDBSTUB,
+                CaptureMethod.KDUMP,
+            }
         ),
         # ADR-0208: fault-inject reports its synthetic capability: both connector transports
         # and both introspection modes FaultInjectIntrospect realizes.

@@ -26,7 +26,9 @@ class Bucket:
 
 
 async def seed_system(pool: AsyncConnectionPool) -> UUID:
-    system = UUID(await seed_crashed_system(pool))
+    profile = systems_support.fault_inject_profile()
+    profile["provider"]["fault-inject"]["capture_method"] = "kdump"
+    system = UUID(await seed_crashed_system(pool, profile=profile))
     async with pool.connection() as conn:
         await conn.execute(
             "UPDATE resources r SET kind='fault-inject', name='ownership', "
