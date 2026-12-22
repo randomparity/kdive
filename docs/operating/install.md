@@ -116,10 +116,22 @@ just setup
 The recipe installs the complete developer toolchain before syncing the locked environment,
 building the capture-bootstrap manifest, installing Ansible collections, and installing and
 running the commit hooks. Native libraries and tools come from distribution packages (root
-or sudo required); pinned user tools go into `uv tool dir --bin`. These include `prek`,
+or sudo required). On Debian/Ubuntu, install `sudo` before `just setup`, even when running
+as root: the package-install helper invokes `sudo` for its bounded apt operations. Pinned
+user tools go into `uv tool dir --bin`. These include `prek`,
 ShellCheck, actionlint, Helm, gitleaks, and promtool. Docker and Compose are required
 for developer setup, as are the compiler and native headers exercised by the tests.
-Go tools build natively. On POWER, setup installs the C++ compiler package of the family
+Go tools build natively. On Debian 12, the distro Go 1.19 remains installed. When a pinned
+Go tool needs building, setup reuses an existing Go with automatic toolchain selection
+(Go 1.21 or later). Otherwise it downloads official native Go 1.27.5 into a temporary directory,
+checks the committed SHA-256 before extraction, and shares that compiler across the needed
+shfmt, actionlint, Helm and gitleaks builds. The directory is removed when those builds finish
+or fail; system Go, shell profiles and formatter selection remain unchanged. Matching installed
+tools are reused when their version/build metadata can be read, without a bootstrap download.
+Official downloads and Go module access must be reachable. A bootstrap failure stops setup
+with a remedy; restore access or provide compatible Go on PATH, then rerun `just setup`.
+
+On POWER, setup installs the C++ compiler package of the family
 (`g++` on Debian/Ubuntu, `gcc-c++` on Fedora) when `c++` is absent, because `uv sync`
 compiles `grpcio` there. If ShellCheck is absent on Fedora POWER, setup installs the matching
 RPM from the configured repositories under the host's DNF signature policy. If it is absent on
