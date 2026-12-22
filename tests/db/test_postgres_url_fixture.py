@@ -338,7 +338,16 @@ def test_connection_failure_preserves_safe_owned_mapping_evidence(
     assert "selected host class=docker gateway" in note
     assert f"published port comparison={expected}" in note
     assert calls == ["created", "inspect " + cid, "closed"]
-    for private in (server, "private-user", "private-password", "private-db", cid, "5432", "15432"):
+    for private in (
+        server,
+        "private-user",
+        "private-password",
+        "private-db",
+        cid,
+        "5432",
+        "15432",
+        "host.docker.internal",
+    ):
         assert private not in note
 
 
