@@ -27,13 +27,14 @@ from kdive.providers.ports.retrieve import CaptureOutput
 from tests.integration.conftest import open_pool
 from tests.integration.ownership import workers
 from tests.integration.ownership.cases import Case, setup
-from tests.integration.ownership.evidence import protected, require_object
+from tests.integration.ownership.evidence import protected
 from tests.integration.ownership.execution import (
     Channel,
     Executor,
     Observation,
     Operation,
     Target,
+    _require_capture,
     require_completed,
 )
 from tests.integration.ownership.resources import Bucket
@@ -208,10 +209,9 @@ def held_state(case: Case, executor: Executor, operation: Operation) -> None:
     if operation.kind == "capture":
         raw = executor.observations(operation, "raw")
         assert len(raw) == 1 and len(raw[0].stored) == 1, "partial write was not observed"
-        assert set(case.store.list_prefix("")) == {raw[0].stored[0].key}, (
-            "write before released barrier"
-        )
-        require_object(case.store, raw[0].stored[0], b"fault-inject-vmcore")
+        keys = vmcore_keys("fault-inject", operation.run, CaptureMethod.KDUMP, operation.execution)
+        assert set(case.store.list_prefix("")) == {keys[0]}, "write before released barrier"
+        _require_capture(operation, raw[0].stored, case.store)
 
 
 def require_submission(case: Case, operation: Operation, target: Target) -> None:

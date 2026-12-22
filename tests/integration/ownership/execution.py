@@ -269,6 +269,22 @@ class Executor:
         return self.wait(operation, phase, after=cursor)
 
 
+def _require_capture(operation: Operation, stored: tuple[StoredArtifact, ...], store: Any) -> None:
+    keys = vmcore_keys("fault-inject", operation.run, CaptureMethod.KDUMP, operation.execution)
+    sensitivities = (Sensitivity.SENSITIVE, Sensitivity.REDACTED)
+    assert 1 <= len(stored) <= 2, "executor missing capture versions"
+    for index, artifact in enumerate(stored):
+        assert artifact.key == keys[index] and artifact.sensitivity == sensitivities[index], (
+            "executor capture destination identity mismatch"
+        )
+        head = store.head(keys[index])
+        assert head and head.metadata.get("vmcore-execution") == str(operation.execution), (
+            "executor capture execution metadata mismatch"
+        )
+        assert head.metadata.get("vmcore-kind") == "capture", "executor capture kind mismatch"
+        require_object(store, artifact, b"fault-inject-vmcore")
+
+
 def require_completed(
     operation: Operation,
     history: tuple[Observation, ...],
@@ -305,6 +321,16 @@ def require_completed(
     if operation.kind == "capture":
         assert len(completed.stored) == 2, "executor missing capture versions"
         assert events[1].stored == completed.stored[:1] and events[2].stored == completed.stored
-        for stored in completed.stored:
-            require_object(store, stored, b"fault-inject-vmcore")
+        _require_capture(operation, completed.stored, store)
+        expected_keys = set()
+        for event in history:
+            if event.operation.kind == "capture" and event.phase in ("raw", "redacted"):
+                keys = vmcore_keys(
+                    "fault-inject",
+                    event.operation.run,
+                    CaptureMethod.KDUMP,
+                    event.operation.execution,
+                )
+                expected_keys.add(keys[0 if event.phase == "raw" else 1])
+        assert set(store.list_prefix("")) == expected_keys, "executor unexpected capture objects"
     return completed.stored

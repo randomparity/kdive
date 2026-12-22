@@ -219,3 +219,31 @@ def test_external_executor_error_has_no_private_diagnostic(bucket: Bucket) -> No
             errors = executor.observations(op, "error")
     assert len(errors) == 1 and errors[0].operation == op
     assert errors[0].detail == "RuntimeError"
+
+
+@pytest.mark.parametrize("change", ["raw-repeat", "reversed", "foreign"])
+def test_capture_adoption_rejects_wrong_destinations(bucket: Bucket, change: str) -> None:
+    op = operation("capture")
+    with Executor.open(bucket, targets={op.name: op.target}) as executor:
+        executor.submit(op)
+        executor.wait(op, "accepted")
+        for stage in ("raw", "redacted", "complete"):
+            executor.advance(op, stage)
+        pair = executor.observations(op, "completed")[0].stored
+        if change == "foreign":
+            other = operation("capture", target=op.target)
+            executor.submit(other)
+            executor.wait(other, "accepted")
+            for stage in ("raw", "redacted", "complete"):
+                executor.advance(other, stage)
+            pair = executor.observations(other, "completed")[0].stored
+        else:
+            pair = (pair[0], pair[0]) if change == "raw-repeat" else tuple(reversed(pair))
+        history = tuple(
+            replace(event, stored=pair[:1] if event.phase == "raw" else pair)
+            if event.operation == op and event.phase in ("raw", "redacted", "completed")
+            else event
+            for event in executor.history()
+        )
+        with pytest.raises(AssertionError, match="capture"):
+            require_completed(op, history, dict(executor.inventory), bucket.open())
