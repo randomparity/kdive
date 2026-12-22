@@ -2,7 +2,12 @@
 
 Goal: Make the 18 observations in #3958 fail usefully and release owned work.
 Architecture: test-local bounded synchronization; production unchanged.
-Expected implementation size: 200–450 changed lines (M) — 18 observations and peer cleanup in seven files.
+Expected implementation size: 450–650 changed lines (M) — native observations plus unconditional peer cleanup in seven files.
+Estimate correction: the original 200–450 range omitted indentation churn from
+wrapping whole assertion/cancellation sequences and separate callback completion
+evidence. Current seven-file draft is about 530 changed lines; it serves the same
+18 observations and directly owned peers. No new scope or denominator change.
+
 Design denominator: 250 (M), frozen by WORK:SCOPE q3958-87b6e436.
 Base: main, 41432134817904e1781bfb69ce68c4e2fe0e90d3.
 Dependencies: existing Python 3.14, uv, just, Docker and shared prek hooks.
@@ -66,7 +71,10 @@ selector for each named case, and paths the exact seven-file map above.
   must exit 1 with the named observation, never deadline exit 124. Include both
   original two-second teardown cases (test_teardown_terminal_admission_fences_concurrent_provision
   and test_teardown_cancellation_keeps_mutation_obligation_open); withhold start
-  and finish separately. Restore: `just test-linux "$snapshot" <paths> -n 0`, exit 0.
+  and finish separately. In one missing-start scratch case also observe that the
+  worker received release before expiry and completed before owner exit. Deliberately
+  omit cleanup release to prove this observation detects the regression, then restore.
+  Restore: `just test-linux "$snapshot" <paths> -n 0`, exit 0.
 - Mode: focused-test, barriers. Withhold a participant in
   test_repeated_cancellation_does_not_consume_default_executor_or_release_slots
   and test_capacity_is_retained_until_underlying_calls_complete; same bounded
