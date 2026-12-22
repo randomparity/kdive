@@ -154,6 +154,7 @@ def test_fault_placement_request(
                     assert "private-fi-marker" not in response.model_dump_json()
                     assert await _write_snapshot(conn) == before
             if selector != "id":
+                assert "private-fi-marker" not in caplog.text
                 assert str(invalid) in caplog.text and "configuration_error" in caplog.text
 
     asyncio.run(run())
