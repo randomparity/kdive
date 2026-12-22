@@ -1,6 +1,6 @@
 # Build independent accepted fake execution
 
-Expected implementation size: 900–1200 changed lines (L).
+Expected implementation size: 900–1350 changed lines (L).
 
 Measured implementation before branch review: 1011 changed lines — 963 new lines across
 `execution.py` (310), `delayed.py` (382), `test_execution.py` (221) and `test_delayed.py` (50),
@@ -8,6 +8,17 @@ plus 46 additions and 2 deletions in the developer guide. The original estimate 
 independent capture-journal identity checks and controls for missing replies and external
 executor errors. These serve the existing identity, observation and error-path criteria;
 the frozen L/1000 design denominator and permitted surface are unchanged.
+
+Measured implementation after the replacement-order correction: 1278 changed lines —
+`execution.py` (379), `delayed.py` (412), `test_execution.py` (308), `test_delayed.py` (127),
+plus 50 additions and 2 deletions in the developer guide. Review controls and independent
+physical-state checks account for the increase from the pre-review measurement. The latest
+111 lines add exact-version checkpoints at second acceptance, after its raw release and between
+completions, plus six real-worker controls that expose premature writes with delayed
+observations. These implement the existing missed-barrier requirement; no interface, ownership,
+architecture or scope change is introduced.
+[Q-3939-ORDER](https://github.com/randomparity/kdive/issues/3939#issuecomment-7969595004)
+approved this estimate-only correction.
 
 Scope: [frozen #3939 charter](https://github.com/randomparity/kdive/issues/3939#issuecomment-7964828092).
 Design: [executor specification](../specs/2026-12-22-independent-fake-execution-3939-design.md).
