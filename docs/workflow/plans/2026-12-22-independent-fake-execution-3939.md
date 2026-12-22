@@ -1,0 +1,63 @@
+# Build independent accepted fake execution
+
+Expected implementation size: 700–1000 changed lines (L).
+
+Scope: [frozen #3939 charter](https://github.com/randomparity/kdive/issues/3939#issuecomment-7964828092).
+Design: [executor specification](../specs/2026-12-22-independent-fake-execution-3939-design.md).
+Branch `feat/independent-fake-execution-3939`; base `main`.
+
+## 1. Executor and independent observations
+
+Add `tests/integration/ownership/execution.py` for typed operation/observation data and the
+single-process staged executor. Keep inventory and ordered history outside worker submitters.
+Add `test_execution.py` for stage ordering, identity/generation, both orders, lost replies,
+partial capture and missing evidence. Reuse fake inventory and conditional store operations;
+do not add production flags or backend recovery rules.
+
+Verification mode: focused-test. New tests fail before the executor exists; deliberate omitted
+completion, duplicate effects and stale identities must fail independently. Restore mutations
+and require `just test-linux HEAD tests/integration/ownership/test_execution.py` to pass.
+Capture exact versions for raw and redacted partial writes.
+
+## 2. Actual worker death and driver outcomes
+
+Add `tests/integration/ownership/delayed.py` for worker-side fixture adapters and the driver,
+plus `test_delayed.py`. Reuse existing case seeding, assembled fake, real queue/Worker and
+claim-expiry checks. Keep historical workers/cases/reproduce behavior intact. The executor
+accepts before the controller kills and joins the submitting worker; complete effects only
+once its death is observed. Inspect job state separately; no production-success assumption.
+Check a verified adoption without replay, and a separate owner-retaining actionable hold.
+For capture run attempt two of the same job on the same executor after independently observing
+the actual attempt-one binding, live claim, death and same-deadline expiry. Parameterize both
+completion orders; check distinct capture IDs, exact versions, preserved history prefix and
+the actual second binding. Observe physical inventory/store state after death before release.
+For destroy require the original generation while held and one matching removal after release.
+
+Verification mode: focused-test. Missing death witness, wrong owner/generation, absent stages,
+wrong versions, duplicate effects and generic holds fail. Run the existing ownership harness
+with `just test-linux HEAD tests/integration/ownership`. Explicit historical selection is
+`just test-linux HEAD tests/integration/ownership/reproduce.py`: unsafe replay (7), unresolved
+cleanup (6), stale cleanup (1), preserving intended assertion failures rather than collection
+or setup errors. The dated historical missing-fault family has migrated to `test_faults.py`.
+Negative fixtures and intentional mutations must fail, then be restored.
+
+## 3. Cleanup, documentation and delivery
+
+Context managers stop/reap owned children before fixture bucket cleanup. Test abandoned work
+and executor errors. Update `docs/development/ownership-recovery.md` with exact invocation,
+observation limits and fixture adoption/hold versus production-recovery distinction.
+
+Verification mode: focused-test for cleanup and process errors. Documentation uses
+`just docs-links`, `just docs-paths` and `just records`; prose judgments are
+`task-test-not-applicable` because executable callers do not interpret the explanation.
+Run `just format`, `just lint`, `just type`, `just fake-guard`, staged `prek run` and final
+`just test-linux <candidate>`. Obtain independent exact-HEAD review before publication.
+Root prepares the native environment for the actual pre-push `just ci`; no direct substitute.
+Require green GitHub checks and mergeability; record author handoff without merging.
+
+## Retained boundaries
+
+No test is withdrawn. The implementation PR migration table maps each new fixture and any
+changed assertion to retained guarantees and red/green evidence. Existing production failures
+remain explicitly runnable for #3932. Exclusions and owners remain those in the frozen scope.
+No deferrals or follow-up candidates identified at design creation.
