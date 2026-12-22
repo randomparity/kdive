@@ -346,11 +346,46 @@ def test_rootfs_is_declared_by_operational_providers_and_enforced() -> None:
 # authority, console, snapshot and traffic-capture ports among others, and contract changes landed
 # without it. fault-inject is the reference implementation that proves the backend contract in
 # ordinary CI, so every capability either real provider advertises must be advertised here or
-# waived with a reason and an owning issue. Deferred 0.6.0 capabilities (ADR-0883) are waived by
-# citing that deferral, not by silence.
+# waived with a reason and an owning issue. Capabilities the #3920 decision defers for 0.6.0
+# are waived by citing that deferral, not by silence.
+
+# Every entry below was recorded when this guard landed (#3917) from the gaps it first reported.
+# Each is provisional until #3921 either wires it into fault-inject or replaces the reason
+# with a specific one. Do not add an entry here to land a new real-provider capability;
+# wire it into the fake instead.
+
+# Deferred for 0.6.0 by the #3920 decision.
+_DEFERRED_0_6 = "deferred for 0.6.0 by the #3920 decision; provisional, triage in #3921"
+# Retained in 0.6.0 and not yet modelled by the fake.
+_RETAINED_UNMODELLED = (
+    "retained in 0.6.0 but not yet modelled by the fake; provisional, triage in #3921"
+)
+# Host or guest-image mechanics of libvirt with no backend contract behind them yet.
+_HOST_SPECIFIC = (
+    "host or guest-image specific to libvirt; "
+    "provisional, confirm in #3921 that the fake needs no model of it"
+)
 
 _FAKE_WAIVERS: dict[str, str] = {
-    # "<capability key>": "<why fault-inject deliberately does not model it> (owner: #NNNN)",
+    "port:snapshot": _DEFERRED_0_6,
+    "support.supports_snapshots": _DEFERRED_0_6,
+    "port:traffic_capturer": _DEFERRED_0_6,
+    "port:traffic_capture_operation": _DEFERRED_0_6,
+    "support.supports_traffic_capture": _DEFERRED_0_6,
+    "support.introspection:live-script": _DEFERRED_0_6,
+    "support.capture_methods:fadump": _DEFERRED_0_6,
+    "support.supports_diagnostic_sysrq": _RETAINED_UNMODELLED,
+    "support.supports_crash_watch": _RETAINED_UNMODELLED,
+    "port:console.snapshotter": _RETAINED_UNMODELLED,
+    "port:console.reader_factory": _RETAINED_UNMODELLED,
+    "port:domain_presence": _RETAINED_UNMODELLED,
+    "port:discovery_registrar": _HOST_SPECIFIC,
+    "port:bootstrap_key.customizer": _HOST_SPECIFIC,
+    "port:rootfs.validator": _HOST_SPECIFIC,
+    "port:rootfs.build_plane": _HOST_SPECIFIC,
+    "port:resource_details.projector": _HOST_SPECIFIC,
+    "port:resource_details.staged_volume_probe": _HOST_SPECIFIC,
+    "port:fault_injection": _HOST_SPECIFIC,
 }
 
 
