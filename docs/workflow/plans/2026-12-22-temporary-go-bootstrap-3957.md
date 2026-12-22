@@ -37,7 +37,7 @@ Go1.21+ automatic toolchain selection is a reuse capability, not a new project t
    review it against implemented behavior, then run doc links/path guards.
 5. Run fresh isolated Debian12 native container with distro Go and real compiler/module
    downloads; record versions, formatter, sibling tools, system-Go retention and cleanup.
-6. Run `just lint`, `just type`, `just lint-shell`, scoped docs/records checks and commit
+6. Run `just lint`, `just type`, `just lint-shell`, scoped documentation and decision-record checks and commit
    after green checks. Run `just test-linux <commit>` as the Mac regression gate.
 
 No deferrals. BASE_BRANCH main. Final push uses the mandatory Linux pre-push `just ci`
