@@ -236,6 +236,15 @@ async def seed(pool: AsyncConnectionPool, method: str, *, fault: bool) -> Scenar
             await conn.execute("SELECT provisioning_profile FROM systems WHERE id=%s", (system,))
         ).fetchone()
         assert profile
+        if method == "force_crash":
+            profile[0]["provider"]["fault-inject"]["destructive_ops"] = ["force_crash"]
+            assert FaultInjectProfilePolicy().destructive_opt_in(
+                ProvisioningProfile.parse(profile[0]), JobKind.FORCE_CRASH
+            ), "force-crash retry profile lacks explicit opt-in"
+            await conn.execute(
+                "UPDATE systems SET provisioning_profile=%s WHERE id=%s",
+                (Jsonb(profile[0]), system),
+            )
         operations = {
             "provision": (JobKind.PROVISION, SystemPayload(system_id=str(system))),
             "reprovision": (
