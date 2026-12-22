@@ -19,6 +19,7 @@ from kdive.domain.catalog.artifacts import Sensitivity
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.profiles.provisioning import ProvisioningProfile
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.fault_inject import composition
 from kdive.providers.fault_inject._common import SYNTHETIC_BUILD_ID, TENANT
 from kdive.providers.fault_inject.debug.gdb import (
@@ -46,7 +47,7 @@ from kdive.security.artifacts.crash_commands import validate_crash_commands
 
 
 def test_inventory_owned_runtime_has_no_discovery_registrar() -> None:
-    runtime = composition.build_runtime()
+    runtime = composition.build_runtime(invocation=ProviderInvocation.synchronous())
     assert runtime.profile_policy.kind is ResourceKind.FAULT_INJECT
     registrar = runtime.discovery_registrar
     assert registrar is None
@@ -65,7 +66,9 @@ def test_build_reaper_wraps_the_supplied_inventory() -> None:
 
 
 def test_build_runtime_wires_fault_inject_ports_and_capabilities() -> None:
-    runtime = composition.build_runtime(inventory=FaultInjectInventory())
+    runtime = composition.build_runtime(
+        inventory=FaultInjectInventory(), invocation=ProviderInvocation.synchronous()
+    )
 
     assert isinstance(runtime.profile_policy, FaultInjectProfilePolicy)
     assert isinstance(runtime.provisioner, FaultInjectProvisioning)
@@ -78,7 +81,12 @@ def test_build_runtime_wires_fault_inject_ports_and_capabilities() -> None:
     assert isinstance(runtime.vmcore_introspector, FaultInjectIntrospect)
     assert isinstance(runtime.live_introspector, FaultInjectIntrospect)
     assert runtime.support.capture_methods == frozenset(
-        {CaptureMethod.CONSOLE, CaptureMethod.HOST_DUMP, CaptureMethod.GDBSTUB}
+        {
+            CaptureMethod.CONSOLE,
+            CaptureMethod.HOST_DUMP,
+            CaptureMethod.GDBSTUB,
+            CaptureMethod.KDUMP,
+        }
     )
     # ADR-0208: fault-inject reports its synthetic capability — both transports its connector
     # accepts (gdbstub + drgn-live) and both introspection modes FaultInjectIntrospect realizes.
@@ -99,7 +107,9 @@ def test_build_runtime_wires_fault_inject_ports_and_capabilities() -> None:
 
 def test_build_runtime_wires_the_supplied_inventory_into_the_provisioner() -> None:
     inventory = FaultInjectInventory()
-    runtime = composition.build_runtime(inventory=inventory)
+    runtime = composition.build_runtime(
+        inventory=inventory, invocation=ProviderInvocation.synchronous()
+    )
     provisioner = cast(FaultInjectProvisioning, runtime.provisioner)
 
     system_id = uuid4()
@@ -110,7 +120,9 @@ def test_build_runtime_wires_the_supplied_inventory_into_the_provisioner() -> No
 
 
 def test_build_runtime_without_engine_uses_unwrapped_happy_path_ports() -> None:
-    runtime = composition.build_runtime(inventory=FaultInjectInventory())
+    runtime = composition.build_runtime(
+        inventory=FaultInjectInventory(), invocation=ProviderInvocation.synchronous()
+    )
 
     assert not isinstance(runtime.provisioner, FaultedProvisioning)
     assert not isinstance(runtime.installer, FaultedInstall)
@@ -124,7 +136,9 @@ def test_build_runtime_with_engine_wraps_provision_and_install_planes() -> None:
         fault_rate={FaultPlane.PROVISION.value: 1.0, FaultPlane.INSTALL.value: 1.0},
         max_latency_s={},
     )
-    runtime = composition.build_runtime(inventory=inventory, engine=engine)
+    runtime = composition.build_runtime(
+        inventory=inventory, engine=engine, invocation=ProviderInvocation.synchronous()
+    )
 
     assert isinstance(runtime.provisioner, FaultedProvisioning)
     assert isinstance(runtime.installer, FaultedInstall)
@@ -141,7 +155,9 @@ def test_build_runtime_engine_install_wrapper_draws_then_delegates() -> None:
         fault_rate={FaultPlane.INSTALL.value: 0.0, FaultPlane.BOOT.value: 0.0},
         max_latency_s={},
     )
-    runtime = composition.build_runtime(inventory=FaultInjectInventory(), engine=engine)
+    runtime = composition.build_runtime(
+        inventory=FaultInjectInventory(), engine=engine, invocation=ProviderInvocation.synchronous()
+    )
 
     system_id = uuid4()
     request = InstallRequest(
@@ -158,7 +174,9 @@ def test_build_runtime_engine_install_wrapper_draws_then_delegates() -> None:
 def test_build_runtime_engine_wrapper_delegates_to_the_supplied_inventory() -> None:
     inventory = FaultInjectInventory()
     engine = FaultEngine(seed=7, fault_rate={FaultPlane.PROVISION.value: 0.0}, max_latency_s={})
-    runtime = composition.build_runtime(inventory=inventory, engine=engine)
+    runtime = composition.build_runtime(
+        inventory=inventory, engine=engine, invocation=ProviderInvocation.synchronous()
+    )
 
     system_id = uuid4()
     domain = runtime.provisioner.provision(system_id, profile=cast(ProvisioningProfile, object()))

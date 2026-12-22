@@ -32,6 +32,7 @@ from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.lifecycle.records import Run, System
 from kdive.domain.operations.jobs import Job, JobKind
 from kdive.jobs.context import context_from_job as job_context_from_job
+from kdive.jobs.context import invocation_from_job
 from kdive.jobs.handlers.console.capture_telemetry import CaptureOutcome, CaptureTelemetry
 from kdive.jobs.models import HandlerRegistry
 from kdive.jobs.payloads import CaptureVmcorePayload, load_payload
@@ -231,7 +232,9 @@ async def capture_handler(
         return precheck.redacted_artifact_id
     run, system = precheck
     async with conn.transaction():
-        binding = await resolver.binding_for_system(conn, system.id)
+        binding = await resolver.binding_for_system(
+            conn, system.id, invocation=invocation_from_job(job)
+        )
     tenant = {
         ResourceKind.LOCAL_LIBVIRT: "local",
         ResourceKind.REMOTE_LIBVIRT: "remote-libvirt",

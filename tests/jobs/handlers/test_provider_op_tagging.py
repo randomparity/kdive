@@ -26,6 +26,7 @@ from kdive.domain.operations.jobs import Job, JobKind
 from kdive.jobs.handlers.systems import teardown_handler
 from kdive.jobs.provider_context import clear_provider_kind
 from kdive.jobs.worker_telemetry import WorkerTelemetry
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderBinding, ProviderResolver
 from kdive.providers.core.runtime import ProviderRuntime
 from kdive.providers.shared.runtime_paths import libvirt_system_handle
@@ -57,7 +58,7 @@ class _FakeRuntime:
         self.snapshot = None  # no snapshot port; teardown skips delete_all
         self.device_hotplug = None  # no hot-plug port; teardown skips release_all
 
-    def for_resource(self, _name: str) -> _FakeRuntime:
+    def for_resource(self, _name: str, *, invocation: ProviderInvocation) -> _FakeRuntime:
         return self
 
 
@@ -68,15 +69,22 @@ class _FakeResolver:
         self._runtime = runtime
         self.binding_calls: list[tuple[Any, Any]] = []
 
-    async def binding_for_system(self, conn: Any, system_id: UUID) -> ProviderBinding:
+    async def binding_for_system(
+        self, conn: Any, system_id: UUID, *, invocation: ProviderInvocation
+    ) -> ProviderBinding:
         self.binding_calls.append((conn, system_id))
         return ProviderBinding(
             kind=ResourceKind.LOCAL_LIBVIRT,
             runtime=cast(ProviderRuntime, self._runtime),
         )
 
-    async def runtime_for_system(self, conn: Any, system_id: UUID) -> _FakeRuntime:
-        return cast(_FakeRuntime, (await self.binding_for_system(conn, system_id)).runtime)
+    async def runtime_for_system(
+        self, conn: Any, system_id: UUID, *, invocation: ProviderInvocation
+    ) -> _FakeRuntime:
+        return cast(
+            _FakeRuntime,
+            (await self.binding_for_system(conn, system_id, invocation=invocation)).runtime,
+        )
 
 
 def _make_job() -> Job:

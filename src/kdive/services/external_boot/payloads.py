@@ -34,6 +34,7 @@ from kdive.jobs.payloads import (
     BootPayload,
     TeardownPayload,
 )
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.external_boot_authority.protocol import Purpose
 from kdive.services.external_boot.local_timing import local_external_boot_timing
@@ -79,7 +80,9 @@ async def build_external_boot_payload(
     if activation is None:
         raise _refuse(f"activation {activation_id} does not exist")
 
-    binding = await resolver.binding_for_system(conn, activation.system_id)
+    binding = await resolver.binding_for_system(
+        conn, activation.system_id, invocation=ProviderInvocation.synchronous()
+    )
     if binding.kind.value != provider_kind:
         raise _refuse(
             f"provider_kind {provider_kind!r} does not match the {binding.kind.value!r} runtime "

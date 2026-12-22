@@ -44,6 +44,7 @@ from kdive.domain.operations.jobs import Job, JobKind
 from kdive.jobs.context import context_from_job as job_context_from_job
 from kdive.jobs.handlers.control import capture_traffic
 from kdive.jobs.provider_context import clear_provider_kind, take_provider_kind
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.ports.handles import SystemHandle
 from kdive.providers.shared.runtime_paths import domain_name_for
@@ -736,7 +737,9 @@ def test_capture_snapshot_uses_provider_operation_target(migrated_url: str, tmp_
             )
             resolver = ProviderResolver({ResourceKind.LOCAL_LIBVIRT: runtime})
         async with _pool(_WORKER_DSN.get()) as worker_pool, worker_pool.connection() as conn:
-            snapshot = await capture_traffic._snapshot(conn, UUID(run_id), resolver)
+            snapshot = await capture_traffic._snapshot(
+                conn, UUID(run_id), resolver, invocation=ProviderInvocation.synchronous()
+            )
             assert snapshot.domain_name == "traffic-target"
             assert snapshot.system_id == UUID(system_id)
 

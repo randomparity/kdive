@@ -16,6 +16,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import Job, JobKind, JobState
+from kdive.jobs.context import invocation_from_job
 from kdive.jobs.handlers.connectivity import ssh_reachable
 from kdive.jobs.handlers.connectivity.ssh_reachable import (
     _BACKOFF_S,
@@ -262,7 +263,9 @@ def test_handler_serializes_reachable_verdict(
                 )
                 # The binding is resolved with the handler's own (conn, system_id), and the
                 # endpoint is looked up for the System's derived domain (no stored domain_name).
-                resolver.binding_for_system.assert_awaited_once_with(conn, system_id)
+                resolver.binding_for_system.assert_awaited_once_with(
+                    conn, system_id, invocation=invocation_from_job(job)
+                )
                 connector = resolver.binding_for_system.return_value.runtime.connector
                 connector.recorded_ssh_endpoint.assert_called_once_with(
                     SystemHandle(domain_name_for(system_id)), ssh_forward_port=None
@@ -519,7 +522,9 @@ def test_handler_propagates_absent_domain_distinctly(
                 assert excinfo.value.category is ErrorCategory.CONFIGURATION_ERROR
                 assert excinfo.value.details["reason"] == "system_domain_not_found"
                 # The forward is looked up for the System's derived domain via its own binding.
-                resolver.binding_for_system.assert_awaited_once_with(conn, system_id)
+                resolver.binding_for_system.assert_awaited_once_with(
+                    conn, system_id, invocation=invocation_from_job(job)
+                )
                 connector = resolver.binding_for_system.return_value.runtime.connector
                 connector.recorded_ssh_endpoint.assert_called_once_with(
                     SystemHandle(domain_name_for(system_id)), ssh_forward_port=None

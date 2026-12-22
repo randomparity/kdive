@@ -22,6 +22,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
+from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
 
 from kdive.db.remote_module_attempt_obligations import (
@@ -33,7 +34,7 @@ from kdive.domain.capacity.state import AllocationState, ResourceStatus, SystemS
 from kdive.domain.catalog.resources import Resource, ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.lifecycle.records import Allocation, System
-from kdive.domain.operations.jobs import JobKind
+from kdive.domain.operations.jobs import Job, JobAuthorizing, JobKind
 from kdive.jobs import queue
 from kdive.jobs.handlers import systems as systems_handlers
 from kdive.jobs.handlers.module_volume_reaping import remote_module_volume_reap_handler
@@ -52,10 +53,26 @@ from kdive.security.secrets.system_bootstrap_key import ensure_system_bootstrap_
 from kdive.services.systems import reclaim as system_reclaim
 from tests.mcp.systems_support import PROVISIONING_PROFILE, provider_resolver
 from tests.support.object_store import INERT_OBJECT_STORE
+from tests.support.worker_fence import dequeue_as_current_worker
 
 _RESOLVED_CPU: dict[str, Any] = {"model": "SapphireRapids", "arch": "x86_64"}
 
 _DT = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+async def _enqueue_claimed_job(
+    conn: AsyncConnection,
+    kind: JobKind,
+    payload: SystemPayload | ReprovisionPayload | TeardownPayload,
+    authorizing: JobAuthorizing,
+    dedup_key: str,
+) -> Job:
+    queued = await queue.enqueue(conn, kind, payload, authorizing, dedup_key)
+    claimed = await dequeue_as_current_worker(
+        conn, f"test-bootstrap-{uuid4()}", accepted_lanes=(queued.dispatch_lane,)
+    )
+    assert claimed is not None and claimed.id == queued.id
+    return claimed
 
 
 @pytest.fixture(autouse=True)
@@ -319,7 +336,7 @@ def test_provision_handler_ensures_key_and_passes_one_customizer(migrated_url: s
                 provisioner=prov, bootstrap_key_customizer=_recording_customizer
             )
             async with pool.connection() as conn:
-                job = await queue.enqueue(
+                job = await _enqueue_claimed_job(
                     conn,
                     JobKind.PROVISION,
                     SystemPayload(system_id=str(system_id)),
@@ -403,7 +420,7 @@ def test_key_row_survives_provision_transaction_rollback(migrated_url: str) -> N
             prov = _RecordingProvisioner(fail=True)
             resolver = provider_resolver(provisioner=prov)
             async with pool.connection() as conn:
-                job = await queue.enqueue(
+                job = await _enqueue_claimed_job(
                     conn,
                     JobKind.PROVISION,
                     SystemPayload(system_id=str(system_id)),
@@ -430,7 +447,7 @@ def test_reprovision_handler_ensures_key_and_passes_one_customizer(migrated_url:
             prov = _RecordingProvisioner(resolved_cpu=_RESOLVED_CPU)
             resolver = provider_resolver(provisioner=prov)
             async with pool.connection() as conn:
-                job = await queue.enqueue(
+                job = await _enqueue_claimed_job(
                     conn,
                     JobKind.REPROVISION,
                     ReprovisionPayload(system_id=str(system_id), profile_digest=fingerprint),
@@ -486,7 +503,7 @@ def test_provision_failure_marks_system_failed_and_audits(migrated_url: str) -> 
             )
             resolver = provider_resolver(provisioner=_RecordingProvisioner(fail=True))
             async with pool.connection() as conn:
-                job = await queue.enqueue(
+                job = await _enqueue_claimed_job(
                     conn,
                     JobKind.PROVISION,
                     SystemPayload(system_id=str(system_id)),
@@ -528,7 +545,7 @@ def test_reprovision_failure_marks_system_failed_and_audits(migrated_url: str) -
             )
             resolver = provider_resolver(provisioner=_RecordingProvisioner(fail=True))
             async with pool.connection() as conn:
-                job = await queue.enqueue(
+                job = await _enqueue_claimed_job(
                     conn,
                     JobKind.REPROVISION,
                     ReprovisionPayload(system_id=str(system_id), profile_digest=fingerprint),
@@ -571,7 +588,7 @@ def test_teardown_handler_deletes_key_row(migrated_url: str) -> None:
             prov = _RecordingProvisioner()
             resolver = provider_resolver(provisioner=prov)
             async with pool.connection() as conn:
-                job = await queue.enqueue(
+                job = await _enqueue_claimed_job(
                     conn,
                     JobKind.TEARDOWN,
                     TeardownPayload(system_id=str(system_id)),
@@ -604,7 +621,7 @@ def test_teardown_discharge_unblocks_worker_module_reap(migrated_url: str) -> No
             attempt = await _open_module_attempt(pool, system_id)
             resolver = provider_resolver(provisioner=_RecordingProvisioner())
             async with pool.connection() as conn:
-                job = await queue.enqueue(
+                job = await _enqueue_claimed_job(
                     conn,
                     JobKind.TEARDOWN,
                     TeardownPayload(system_id=str(system_id)),
@@ -637,7 +654,7 @@ def test_failed_teardown_keeps_module_attempt_for_worker_reap(migrated_url: str)
             attempt = await _open_module_attempt(pool, system_id)
             resolver = provider_resolver(provisioner=_RecordingProvisioner(teardown_fail=True))
             async with pool.connection() as conn:
-                job = await queue.enqueue(
+                job = await _enqueue_claimed_job(
                     conn,
                     JobKind.TEARDOWN,
                     TeardownPayload(system_id=str(system_id)),
@@ -683,7 +700,7 @@ def test_teardown_discharge_rollback_keeps_module_attempt_for_worker_reap(
             attempt = await _open_module_attempt(pool, system_id)
             resolver = provider_resolver(provisioner=_RecordingProvisioner())
             async with pool.connection() as conn:
-                job = await queue.enqueue(
+                job = await _enqueue_claimed_job(
                     conn,
                     JobKind.TEARDOWN,
                     TeardownPayload(system_id=str(system_id)),
@@ -717,7 +734,7 @@ def test_teardown_handler_reclaims_pcap_directory(migrated_url, tmp_path, monkey
             (pcap_root / "job.pcap").write_bytes(b"\xd4\xc3\xb2\xa1")
             resolver = provider_resolver(provisioner=_RecordingProvisioner())
             async with pool.connection() as conn:
-                job = await queue.enqueue(
+                job = await _enqueue_claimed_job(
                     conn,
                     JobKind.TEARDOWN,
                     TeardownPayload(system_id=str(system_id)),
@@ -747,7 +764,7 @@ def test_teardown_handler_pcap_reclaim_tolerates_absent_dir(
             )
             resolver = provider_resolver(provisioner=_RecordingProvisioner())
             async with pool.connection() as conn:
-                job = await queue.enqueue(
+                job = await _enqueue_claimed_job(
                     conn,
                     JobKind.TEARDOWN,
                     TeardownPayload(system_id=str(system_id)),

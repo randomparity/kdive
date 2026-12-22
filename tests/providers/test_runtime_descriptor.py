@@ -12,6 +12,7 @@ from typing import Any, cast
 
 import pytest
 
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.runtime import ConsoleCapabilities, ProviderRuntime, ProviderSupport
 from kdive.providers.shared.runtime_paths import libvirt_system_handle
 
@@ -119,11 +120,14 @@ def test_runtime_owns_operation_target_after_rebinding(
     runtime = {
         "local": lambda: local(secret_registry=SecretRegistry()),
         "remote": lambda: remote(secret_registry=SecretRegistry()),
-        "fault": fault,
+        "fault": lambda: fault(invocation=ProviderInvocation.synchronous()),
         "byo": byo,
     }[provider]()
     system_id = uuid4()
-    for bound in (runtime, runtime.for_resource("target-resource")):
+    for bound in (
+        runtime,
+        runtime.for_resource("target-resource", invocation=ProviderInvocation.synchronous()),
+    ):
         if provider == "byo":
             with pytest.raises(CategorizedError) as exc:
                 bound.system_handle(system_id, recorded_name)

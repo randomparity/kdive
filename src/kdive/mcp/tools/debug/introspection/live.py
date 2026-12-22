@@ -25,6 +25,7 @@ from kdive.mcp.tools.debug.introspection.common import (
 )
 from kdive.mcp.tools.debug.introspection.gate import augment_with_runtime_probe
 from kdive.mcp.tools.debug.sessions.context import resolve_debug_session_context
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import ProviderRuntime
 from kdive.providers.ports.lifecycle import DebugTransportKind, IntrospectionMode
@@ -128,7 +129,9 @@ async def _resolve_live_introspection_context(
     async with pool.connection() as conn:
         try:
             resolved = await resolve_live_drgn_session(conn, ctx, session_id)
-            runtime = await resolver.runtime_for_session(conn, resolved.session_id)
+            runtime = await resolver.runtime_for_session(
+                conn, resolved.session_id, invocation=ProviderInvocation.synchronous()
+            )
             denied = _require_introspection(session_id, runtime, mode)
             if denied is not None:
                 return denied

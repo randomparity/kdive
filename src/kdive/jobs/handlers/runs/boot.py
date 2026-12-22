@@ -16,6 +16,7 @@ from kdive.domain.lifecycle.records import Run
 from kdive.domain.lifecycle.run_steps import BOOT_OUTCOME_READY, BootStepResult
 from kdive.domain.operations.jobs import Job
 from kdive.jobs.context import context_from_job as job_context_from_job
+from kdive.jobs.context import invocation_from_job
 from kdive.jobs.handlers.runs import boot_evidence
 from kdive.jobs.handlers.runs.common import abandon_run_step_best_effort
 from kdive.jobs.payloads import BootPayload, load_payload
@@ -154,7 +155,7 @@ async def boot_handler(
     claim = await claim_run_step(conn, run_id, "boot")
     if not claim.claimed:
         return str(run_id)
-    binding = await resolver.binding_for_run(conn, run_id)
+    binding = await resolver.binding_for_run(conn, run_id, invocation=invocation_from_job(job))
     set_provider_kind(binding.kind.value)
     booter = binding.runtime.booter
     snapshotter = None if binding.runtime.console is None else binding.runtime.console.snapshotter

@@ -13,6 +13,7 @@ from psycopg import AsyncConnection
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.profiles.provisioning import ProvisioningProfile
 from kdive.providers.assembly import composition
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderBinding
 from kdive.providers.fault_inject import composition as fault_composition
 from kdive.providers.fault_inject.capabilities import (
@@ -84,7 +85,9 @@ def _bind(capabilities: dict[str, Any]) -> ProviderBinding:
         enable_fault_inject=True, enable_local_libvirt=False
     )
     conn = cast(AsyncConnection, _Conn(capabilities))
-    return asyncio.run(resolver.binding_for_system(conn, _SYSTEM_ID))
+    return asyncio.run(
+        resolver.binding_for_system(conn, _SYSTEM_ID, invocation=ProviderInvocation.synchronous())
+    )
 
 
 def _provision(binding: ProviderBinding) -> str:
@@ -144,7 +147,11 @@ def test_hotplug_ledger_survives_a_rebind_with_changed_behaviour() -> None:
 
     def bind(capabilities: dict[str, Any]) -> ProviderBinding:
         conn = cast(AsyncConnection, _Conn(capabilities))
-        return asyncio.run(resolver.binding_for_system(conn, _SYSTEM_ID))
+        return asyncio.run(
+            resolver.binding_for_system(
+                conn, _SYSTEM_ID, invocation=ProviderInvocation.synchronous()
+            )
+        )
 
     first = bind({})
     domain = _provision(first)
@@ -161,8 +168,10 @@ def test_hotplug_ledger_survives_a_rebind_with_changed_behaviour() -> None:
 def test_build_time_behaviour_is_the_default_for_a_row_without_the_key() -> None:
     from kdive.providers.fault_inject.lifecycle.hotplug import HotplugBehaviour
 
-    runtime = fault_composition.build_runtime(hotplug_behaviour=HotplugBehaviour.BUSY)
-    bound = runtime.for_resource("fi-1", {})
+    runtime = fault_composition.build_runtime(
+        hotplug_behaviour=HotplugBehaviour.BUSY, invocation=ProviderInvocation.synchronous()
+    )
+    bound = runtime.for_resource("fi-1", {}, invocation=ProviderInvocation.synchronous())
 
     assert bound.device_hotplug is not None
     domain = bound.provisioner.provision(_SYSTEM_ID, _provisioning_profile())

@@ -26,6 +26,7 @@ from kdive.mcp.tools.lifecycle.support._runtime_resolution import (
     with_runtime_for_run_target_kind,
     with_runtime_for_system,
 )
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import ProviderRuntime
 from kdive.security.authz.context import RequestContext
@@ -129,17 +130,23 @@ class _FakeResolver:
             raise self.error
         return _RUNTIME
 
-    async def runtime_for_allocation(self, conn: object, allocation_id: UUID) -> ProviderRuntime:
+    async def runtime_for_allocation(
+        self, conn: object, allocation_id: UUID, *, invocation: ProviderInvocation
+    ) -> ProviderRuntime:
         del conn, allocation_id
         self.bound_calls.append("allocation")
         return self.resolve(ResourceKind.LOCAL_LIBVIRT)
 
-    async def runtime_for_system(self, conn: object, system_id: UUID) -> ProviderRuntime:
+    async def runtime_for_system(
+        self, conn: object, system_id: UUID, *, invocation: ProviderInvocation
+    ) -> ProviderRuntime:
         del conn, system_id
         self.bound_calls.append("system")
         return self.resolve(ResourceKind.LOCAL_LIBVIRT)
 
-    async def runtime_for_run(self, conn: object, run_id: UUID) -> ProviderRuntime:
+    async def runtime_for_run(
+        self, conn: object, run_id: UUID, *, invocation: ProviderInvocation
+    ) -> ProviderRuntime:
         del conn, run_id
         self.bound_calls.append("run")
         return self.resolve(ResourceKind.LOCAL_LIBVIRT)
@@ -347,7 +354,11 @@ class _BindableRuntime:
         self.bound_to = bound_to
 
     def for_resource(
-        self, resource_name: str, capabilities: object | None = None
+        self,
+        resource_name: str,
+        capabilities: object | None = None,
+        *,
+        invocation: ProviderInvocation,
     ) -> _BindableRuntime:
         del capabilities
         return _BindableRuntime(resource_name)

@@ -25,6 +25,7 @@ from kdive.components.validation import reject_unsupported_component_source
 from kdive.domain.capture import CaptureMethod
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.runtime import DebugCapabilities
 from kdive.providers.remote_libvirt import composition
 from kdive.providers.remote_libvirt.config import RemoteLibvirtConfig, TlsCertRefs
@@ -125,7 +126,7 @@ def test_rebind_for_resource_threads_resource_name_into_provisioner(
     monkeypatch.setattr(composition, "remote_config_for_resource", fake_for_resource)
     registry = SecretRegistry()
     runtime = composition.build_runtime(secret_registry=registry)
-    bound = runtime.for_resource("host-b")
+    bound = runtime.for_resource("host-b", invocation=ProviderInvocation.synchronous())
     assert seen == ["host-b"]  # Resource-bound authority metadata is snapshotted now.
     # The provisioner resolves its connection config lazily; pull it to trigger the factory.
     cfg = bound.provisioner._connections.config()  # ty: ignore[unresolved-attribute]
@@ -139,7 +140,7 @@ def test_for_resource_is_identity_without_rebind_hook() -> None:
     # A runtime with no rebind hook (single-host providers like local-libvirt) returns itself.
     runtime = composition.build_runtime(secret_registry=SecretRegistry())
     plain = replace(runtime, binding=None)
-    assert plain.for_resource("anything") is plain
+    assert plain.for_resource("anything", invocation=ProviderInvocation.synchronous()) is plain
 
 
 def test_console_open_resolves_the_systems_own_host_config(

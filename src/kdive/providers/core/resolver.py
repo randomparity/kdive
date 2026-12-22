@@ -21,6 +21,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.runtime import ProviderRuntime
 
 _log = logging.getLogger(__name__)
@@ -143,41 +144,59 @@ class ProviderResolver:
         if first_failure is not None:
             raise first_failure
 
-    async def binding_for_system(self, conn: AsyncConnection, system_id: UUID) -> ProviderBinding:
+    async def binding_for_system(
+        self, conn: AsyncConnection, system_id: UUID, *, invocation: ProviderInvocation
+    ) -> ProviderBinding:
         """Resolve the System's provider kind and bound runtime (ADR-0191 F)."""
         kind, name, caps = await self._resource_row(conn, _KIND_FOR_SYSTEM, system_id, "system")
         return ProviderBinding(
-            kind=kind, runtime=self.resolve(kind).for_resource(name, caps), resource_name=name
+            kind=kind,
+            runtime=self.resolve(kind).for_resource(name, caps, invocation=invocation),
+            resource_name=name,
         )
 
-    async def binding_for_run(self, conn: AsyncConnection, run_id: UUID) -> ProviderBinding:
+    async def binding_for_run(
+        self, conn: AsyncConnection, run_id: UUID, *, invocation: ProviderInvocation
+    ) -> ProviderBinding:
         """Resolve the Run's provider kind and bound runtime (ADR-0191 F)."""
         kind, name, caps = await self._resource_row(conn, _KIND_FOR_RUN, run_id, "run")
         return ProviderBinding(
-            kind=kind, runtime=self.resolve(kind).for_resource(name, caps), resource_name=name
+            kind=kind,
+            runtime=self.resolve(kind).for_resource(name, caps, invocation=invocation),
+            resource_name=name,
         )
 
-    async def runtime_for_system(self, conn: AsyncConnection, system_id: UUID) -> ProviderRuntime:
-        return (await self.binding_for_system(conn, system_id)).runtime
+    async def runtime_for_system(
+        self, conn: AsyncConnection, system_id: UUID, *, invocation: ProviderInvocation
+    ) -> ProviderRuntime:
+        return (await self.binding_for_system(conn, system_id, invocation=invocation)).runtime
 
-    async def runtime_for_run(self, conn: AsyncConnection, run_id: UUID) -> ProviderRuntime:
-        return (await self.binding_for_run(conn, run_id)).runtime
+    async def runtime_for_run(
+        self, conn: AsyncConnection, run_id: UUID, *, invocation: ProviderInvocation
+    ) -> ProviderRuntime:
+        return (await self.binding_for_run(conn, run_id, invocation=invocation)).runtime
 
     async def runtime_for_allocation(
-        self, conn: AsyncConnection, allocation_id: UUID
+        self, conn: AsyncConnection, allocation_id: UUID, *, invocation: ProviderInvocation
     ) -> ProviderRuntime:
         kind, name, caps = await self._resource_row(
             conn, _KIND_FOR_ALLOCATION, allocation_id, "allocation"
         )
-        return self.resolve(kind).for_resource(name, caps)
+        return self.resolve(kind).for_resource(name, caps, invocation=invocation)
 
-    async def runtime_for_session(self, conn: AsyncConnection, session_id: UUID) -> ProviderRuntime:
-        return (await self.binding_for_session(conn, session_id)).runtime
+    async def runtime_for_session(
+        self, conn: AsyncConnection, session_id: UUID, *, invocation: ProviderInvocation
+    ) -> ProviderRuntime:
+        return (await self.binding_for_session(conn, session_id, invocation=invocation)).runtime
 
-    async def binding_for_session(self, conn: AsyncConnection, session_id: UUID) -> ProviderBinding:
+    async def binding_for_session(
+        self, conn: AsyncConnection, session_id: UUID, *, invocation: ProviderInvocation
+    ) -> ProviderBinding:
         kind, name, caps = await self._resource_row(conn, _KIND_FOR_SESSION, session_id, "session")
         return ProviderBinding(
-            kind=kind, runtime=self.resolve(kind).for_resource(name, caps), resource_name=name
+            kind=kind,
+            runtime=self.resolve(kind).for_resource(name, caps, invocation=invocation),
+            resource_name=name,
         )
 
     async def _resource_row(

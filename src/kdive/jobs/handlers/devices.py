@@ -43,9 +43,11 @@ from kdive.domain.capacity.state import IllegalTransition, SystemDeviceState, Sy
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.lifecycle.records import System, SystemDevice
 from kdive.domain.operations.jobs import Job, JobKind
+from kdive.jobs.context import invocation_from_job
 from kdive.jobs.models import HandlerRegistry
 from kdive.jobs.payloads import PlugDevicePayload, UnplugDevicePayload, load_payload
 from kdive.jobs.provider_context import set_provider_kind, take_provider_kind
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import SystemHandleResolver
 from kdive.providers.ports.lifecycle import DeviceHotplugger, DeviceSpec, HotplugDeviceKind
@@ -256,9 +258,13 @@ async def _device_system(conn: AsyncConnection, system_id: UUID) -> System:
 
 
 async def _hotplug_ports(
-    conn: AsyncConnection, resolver: ProviderResolver, system_id: UUID
+    conn: AsyncConnection,
+    resolver: ProviderResolver,
+    system_id: UUID,
+    *,
+    invocation: ProviderInvocation,
 ) -> tuple[DeviceHotplugger, SystemHandleResolver]:
-    binding = await resolver.binding_for_system(conn, system_id)
+    binding = await resolver.binding_for_system(conn, system_id, invocation=invocation)
     set_provider_kind(binding.kind.value)
     if (
         binding.runtime.device_hotplug is None
@@ -334,7 +340,9 @@ async def _plug_device(
     try:
         if system.state is not SystemState.READY:  # Protect raced teardown or restore.
             raise _not_ready(system_id, system.state)
-        hotplugger, system_handle = await _hotplug_ports(conn, resolver, system_id)
+        hotplugger, system_handle = await _hotplug_ports(
+            conn, resolver, system_id, invocation=invocation_from_job(attempt.job)
+        )
         domain = system_handle(system.id, system.domain_name)
         spec = DeviceSpec(HotplugDeviceKind(row.kind), str(device_id), row.network, row.size_gb)
         await _drive_plug(attempt, hotplugger, domain, spec, window_s, poll_interval_s)
@@ -451,7 +459,9 @@ async def _unplug_device(
         if row.state is not SystemDeviceState.UNPLUGGING:
             async with attempt.write():
                 await settle_device(conn, device_id, SystemDeviceState.UNPLUGGING)
-        hotplugger, system_handle = await _hotplug_ports(conn, resolver, system_id)
+        hotplugger, system_handle = await _hotplug_ports(
+            conn, resolver, system_id, invocation=invocation_from_job(attempt.job)
+        )
         domain = system_handle(system.id, system.domain_name)
         await _drive_unplug(
             attempt, hotplugger, domain, row, window_s, poll_interval_s, forced=forced

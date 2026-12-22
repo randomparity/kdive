@@ -57,6 +57,7 @@ from kdive.mcp.tools.lifecycle.systems.snapshot import (
 )
 from kdive.mcp.tools.lifecycle.systems.ssh_access import authorize_ssh_key
 from kdive.mcp.tools.lifecycle.vmcore.handlers import VmcoreHandlers
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.ports.handles import SystemHandle, TransportHandle
 from kdive.providers.ports.lifecycle import HotplugDeviceKind
 from kdive.providers.system_authority.routing import authority_admission_routes_for_resource
@@ -684,10 +685,13 @@ def test_external_boot_rechecks_install_after_a_queued_restage(
             boot_waiter_pid: int | None = None
 
             async def _observed_binding(
-                conn: psycopg.AsyncConnection, bound_system_id: UUID
+                conn: psycopg.AsyncConnection,
+                bound_system_id: UUID,
+                *,
+                invocation: ProviderInvocation,
             ) -> Any:
                 nonlocal boot_waiter_pid
-                binding = await binding_for_system(conn, bound_system_id)
+                binding = await binding_for_system(conn, bound_system_id, invocation=invocation)
                 if boot_waiter_pid is None:
                     row = await (await conn.execute("SELECT pg_backend_pid()")).fetchone()
                     assert row is not None

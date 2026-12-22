@@ -93,6 +93,56 @@ def _pool(row: tuple[str] | None = None) -> AsyncConnectionPool:
     return cast(AsyncConnectionPool, pool)
 
 
+def test_cached_debug_engine_does_not_reuse_operation_invocation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dataclasses import replace
+
+    from kdive.profiles.provisioning import ProvisioningProfile
+    from kdive.providers.core.invocation import ProviderInvocation
+    from kdive.providers.core.resolver import ProviderBinding
+    from kdive.providers.fault_inject.composition import build_runtime
+    from kdive.providers.fault_inject.faulting.engine import FaultEngine, FaultPlane
+    from kdive.providers.fault_inject.lifecycle.faulted import FaultedProvisioning
+
+    template = build_runtime(
+        invocation=ProviderInvocation.synchronous(),
+        engine=FaultEngine(seed=73, fault_rate={"provision": 0.0}, max_latency_s={}),
+    )
+    owner = ops.DebugRuntimeResolver(ProviderResolver({ResourceKind.FAULT_INJECT: template}))
+    first = ProviderInvocation(identity=uuid4(), attempt=2, origin="queued")
+    invocations = (first, replace(first, attempt=3))
+    bindings = [
+        ProviderBinding(
+            ResourceKind.FAULT_INJECT,
+            template.for_resource("r1", invocation=invocation),
+            "r1",
+        )
+        for invocation in invocations
+    ]
+    cached = [owner.runtime_for_binding(binding) for binding in bindings]
+    assert cached[0] is cached[1]
+    assert isinstance(cached[0], DebugEngineRuntime)
+    assert template.debug is not None
+    assert cached[0].engine is template.debug.engine
+    assert cached[0]._attach is template.debug.attach_seam
+    observed: list[int] = []
+    decide = FaultEngine.decide
+
+    def observe(engine: FaultEngine, *, system_id: UUID, plane: FaultPlane, attempt: int):
+        observed.append(attempt)
+        return decide(engine, system_id=system_id, plane=plane, attempt=attempt)
+
+    monkeypatch.setattr(FaultEngine, "decide", observe)
+    system = uuid4()
+    for binding, invocation in zip(bindings, invocations, strict=True):
+        port = binding.runtime.provisioner
+        assert isinstance(port, FaultedProvisioning)
+        assert port._invocation == invocation
+        port.provision(system, cast(ProvisioningProfile, object()))
+    assert observed == [2, 3]
+
+
 @pytest.mark.parametrize("exit_fails", [False, True])
 def test_reap_retains_owner_until_retry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exit_fails: bool

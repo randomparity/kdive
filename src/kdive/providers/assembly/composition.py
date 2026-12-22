@@ -26,6 +26,7 @@ from kdive.images.rootfs.stage_volume import StageVolumeDeps
 from kdive.observability.console_telemetry import ConsoleTelemetry
 from kdive.providers.byo_host import composition as byo_composition
 from kdive.providers.core.discovery_registration import ProviderDiscoveryRegistration
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.resource_registration import register_or_refresh_discovered_resource
 from kdive.providers.core.runtime import DiscoveryRegistrar, ProviderRuntime
@@ -342,7 +343,9 @@ class ProviderComposition:
                 kind=ResourceKind.FAULT_INJECT,
                 enabled=lambda: _fault_inject_enabled(enable_fault_inject),
                 runtime_factory=lambda: fault_inject_composition.build_runtime(
-                    inventory=self._fault_inject_inventory, store=self._object_store
+                    inventory=self._fault_inject_inventory,
+                    store=self._object_store,
+                    invocation=ProviderInvocation.synchronous(),
                 ),
                 infra_reaper_factory=lambda: fault_inject_composition.build_reaper(
                     self._fault_inject_inventory

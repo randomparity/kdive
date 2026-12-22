@@ -25,6 +25,7 @@ from kdive.db.external_boot_authority_journal import AuthorityBinding
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.external_boot_values import OpaqueProviderRef
 from kdive.mcp.tools.external_boot.recovery_requests import resolve_recovery_orphan
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.external_boot_authority.journal import record_digest
 from kdive.providers.external_boot_authority.orphan import RecoveryOrphanAuthorityService
 from kdive.providers.external_boot_authority.protocol import (
@@ -77,7 +78,9 @@ def _admin() -> RequestContext:
 class _RemoteResolver:
     """Binds the System to the remote-libvirt kind with a recovery port composed on the server."""
 
-    async def binding_for_system(self, conn: object, system_id: object) -> Any:
+    async def binding_for_system(
+        self, conn: object, system_id: object, *, invocation: ProviderInvocation
+    ) -> Any:
         return SimpleNamespace(
             kind=ResourceKind.REMOTE_LIBVIRT,
             runtime=SimpleNamespace(external_boot_recovery_objects=object()),

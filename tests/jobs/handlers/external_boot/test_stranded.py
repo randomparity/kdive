@@ -16,6 +16,7 @@ from kdive.db.external_boot_activations import CasStatus
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import JobKind
 from kdive.jobs.handlers.external_boot import stranded
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.external_boot_authority.protocol import (
     AuthorityStrandedObservationResponseV1,
 )
@@ -82,7 +83,9 @@ def _resolver(presence: Any, capability: Any) -> Any:
     runtime = SimpleNamespace(domain_presence=presence, authority=capability)
 
     class Resolver:
-        async def binding_for_system(self, conn: Any, system_id: Any) -> Any:
+        async def binding_for_system(
+            self, conn: Any, system_id: Any, *, invocation: ProviderInvocation
+        ) -> Any:
             return SimpleNamespace(runtime=runtime)
 
     return Resolver()
@@ -159,7 +162,9 @@ def test_the_real_remote_runtime_refuses_by_name() -> None:
     runtime = build_runtime(secret_registry=SecretRegistry())
 
     class Resolver:
-        async def binding_for_system(self, conn: Any, system_id: Any) -> Any:
+        async def binding_for_system(
+            self, conn: Any, system_id: Any, *, invocation: ProviderInvocation
+        ) -> Any:
             return SimpleNamespace(runtime=runtime)
 
     with pytest.raises(CategorizedError) as raised:

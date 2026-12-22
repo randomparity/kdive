@@ -31,6 +31,7 @@ from kdive.mcp.tools._common import external_boot_denial as _external_boot_denia
 from kdive.mcp.tools._common import invalid_uuid_error as _invalid_uuid_error
 from kdive.mcp.tools._common import not_found as _not_found
 from kdive.mcp.tools.lifecycle.support._idempotency import dedup_replay
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.security.authz.context import RequestContext
 from kdive.security.authz.rbac import Role, require_role
@@ -66,7 +67,9 @@ async def recorded_endpoint(
     read.
     """
     forward = await authority_ssh_forward_port(conn, system.id)
-    binding = await resolver.binding_for_system(conn, system.id)
+    binding = await resolver.binding_for_system(
+        conn, system.id, invocation=ProviderInvocation.synchronous()
+    )
     endpoint = binding.runtime.connector.recorded_ssh_endpoint(
         binding.runtime.system_handle(system.id, system.domain_name), ssh_forward_port=forward
     )

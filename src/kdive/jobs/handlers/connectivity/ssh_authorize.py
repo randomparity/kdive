@@ -20,6 +20,7 @@ from kdive.domain.capacity.state import SystemState
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.lifecycle.records import System
 from kdive.domain.operations.jobs import Job
+from kdive.jobs.context import invocation_from_job
 from kdive.jobs.handlers.connectivity.ssh_reachable import ProbeFn, ReachResult, _real_probe
 from kdive.jobs.payloads import AuthorizeSshKeyPayload, load_payload
 from kdive.providers.core.resolver import ProviderResolver
@@ -249,7 +250,9 @@ async def authorize_ssh_key_handler(
     system = await _system_for_authorization(
         conn, system_id, require_ready=payload.ssh_forward_port is not None
     )
-    binding = await resolver.binding_for_system(conn, system_id)
+    binding = await resolver.binding_for_system(
+        conn, system_id, invocation=invocation_from_job(job)
+    )
     endpoint = binding.runtime.connector.recorded_ssh_endpoint(
         binding.runtime.system_handle(system.id, system.domain_name),
         ssh_forward_port=payload.ssh_forward_port,

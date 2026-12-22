@@ -10,6 +10,7 @@ from kdive.domain.capture import CaptureMethod
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import PowerAction
 from kdive.profiles.provisioning import ProvisioningProfile
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.fault_inject.faulting.engine import FaultDecision, FaultEngine, FaultPlane
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.providers.fault_inject.lifecycle.connect import FaultInjectConnect
@@ -29,9 +30,7 @@ from kdive.providers.ports.lifecycle import (
 from kdive.providers.ports.retrieve import CaptureOutput
 from kdive.serialization import JsonValue
 
-_FIRST_ATTEMPT: Callable[[UUID], int] = lambda _system_id: 1  # noqa: E731 - a tiny default port
 _SyncSleep = Callable[[float], None]
-_AttemptFor = Callable[[UUID], int]
 
 
 def _apply(decision: FaultDecision, sleep_s: _SyncSleep) -> None:
@@ -55,12 +54,12 @@ class FaultedProvisioning:
         inner: FaultInjectProvisioning,
         engine: FaultEngine,
         *,
-        attempt_for: _AttemptFor = _FIRST_ATTEMPT,
+        invocation: ProviderInvocation,
         sleep_s: _SyncSleep = time.sleep,
     ) -> None:
         self._inner = inner
         self._engine = engine
-        self._attempt_for = attempt_for
+        self._invocation = invocation
         self._sleep_s = sleep_s
 
     def provision(
@@ -109,7 +108,7 @@ class FaultedProvisioning:
 
     def _draw(self, system_id: UUID, plane: FaultPlane) -> None:
         decision = self._engine.decide(
-            system_id=system_id, plane=plane, attempt=self._attempt_for(system_id)
+            system_id=system_id, plane=plane, attempt=self._invocation.attempt
         )
         _apply(decision, self._sleep_s)
 
@@ -122,12 +121,12 @@ class FaultedInstall:
         inner: FaultInjectInstall,
         engine: FaultEngine,
         *,
-        attempt_for: _AttemptFor = _FIRST_ATTEMPT,
+        invocation: ProviderInvocation,
         sleep_s: _SyncSleep = time.sleep,
     ) -> None:
         self._inner = inner
         self._engine = engine
-        self._attempt_for = attempt_for
+        self._invocation = invocation
         self._sleep_s = sleep_s
 
     def install(self, request: InstallRequest) -> None:
@@ -140,7 +139,7 @@ class FaultedInstall:
 
     def _draw(self, system_id: UUID, plane: FaultPlane) -> None:
         decision = self._engine.decide(
-            system_id=system_id, plane=plane, attempt=self._attempt_for(system_id)
+            system_id=system_id, plane=plane, attempt=self._invocation.attempt
         )
         _apply(decision, self._sleep_s)
 
@@ -238,13 +237,13 @@ class FaultedConnect:
         engine: FaultEngine,
         inventory: FaultInjectInventory,
         *,
-        attempt_for: _AttemptFor = _FIRST_ATTEMPT,
+        invocation: ProviderInvocation,
         sleep_s: _SyncSleep = time.sleep,
     ) -> None:
         self._inner = inner
         self._engine = engine
         self._inventory = inventory
-        self._attempt_for = attempt_for
+        self._invocation = invocation
         self._sleep_s = sleep_s
 
     def open_transport(
@@ -259,7 +258,7 @@ class FaultedConnect:
             self._engine.decide(
                 system_id=system_id,
                 plane=FaultPlane.CONNECT,
-                attempt=self._attempt_for(system_id),
+                attempt=self._invocation.attempt,
             ),
             self._sleep_s,
         )
@@ -286,13 +285,13 @@ class FaultedControl:
         engine: FaultEngine,
         inventory: FaultInjectInventory,
         *,
-        attempt_for: _AttemptFor = _FIRST_ATTEMPT,
+        invocation: ProviderInvocation,
         sleep_s: _SyncSleep = time.sleep,
     ) -> None:
         self._inner = inner
         self._engine = engine
         self._inventory = inventory
-        self._attempt_for = attempt_for
+        self._invocation = invocation
         self._sleep_s = sleep_s
 
     def power(self, domain_name: str, action: PowerAction) -> None:
@@ -313,7 +312,7 @@ class FaultedControl:
             self._engine.decide(
                 system_id=system_id,
                 plane=FaultPlane.CONTROL,
-                attempt=self._attempt_for(system_id),
+                attempt=self._invocation.attempt,
             ),
             self._sleep_s,
         )
@@ -327,12 +326,12 @@ class FaultedRetrieve:
         inner: FaultInjectRetrieve,
         engine: FaultEngine,
         *,
-        attempt_for: _AttemptFor = _FIRST_ATTEMPT,
+        invocation: ProviderInvocation,
         sleep_s: _SyncSleep = time.sleep,
     ) -> None:
         self._inner = inner
         self._engine = engine
-        self._attempt_for = attempt_for
+        self._invocation = invocation
         self._sleep_s = sleep_s
 
     def capture(
@@ -347,7 +346,7 @@ class FaultedRetrieve:
             self._engine.decide(
                 system_id=system_id,
                 plane=FaultPlane.RETRIEVE,
-                attempt=self._attempt_for(system_id),
+                attempt=self._invocation.attempt,
             ),
             self._sleep_s,
         )

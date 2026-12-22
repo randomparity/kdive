@@ -59,6 +59,7 @@ from kdive.observability.debug_session_telemetry import (
 )
 from kdive.profiles.provider_policy import ProfilePolicy
 from kdive.profiles.provisioning import ProvisioningProfile
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import SystemHandleResolver
 from kdive.providers.ports.handles import (
@@ -177,7 +178,9 @@ type _AugmentAfterOpen = Callable[
 def _resolved_connector_for_run(resolver: ProviderResolver) -> _ConnectorForRun:
     async def connector_for_run(conn: AsyncConnection, run: Run) -> _AttachResources | ToolResponse:
         try:
-            runtime = await resolver.runtime_for_run(conn, run.id)
+            runtime = await resolver.runtime_for_run(
+                conn, run.id, invocation=ProviderInvocation.synchronous()
+            )
         except CategorizedError as exc:
             return ToolResponse.failure_from_error(str(run.id), exc)
         return _AttachResources(
@@ -199,7 +202,9 @@ def _resolved_detach_resources(
         conn: AsyncConnection, session_id: UUID
     ) -> _DetachResources | ToolResponse:
         try:
-            binding = await resolver.binding_for_session(conn, session_id)
+            binding = await resolver.binding_for_session(
+                conn, session_id, invocation=ProviderInvocation.synchronous()
+            )
         except CategorizedError as exc:
             return ToolResponse.failure_from_error(str(session_id), exc)
         runtime: DebugEngineRuntime | None

@@ -23,6 +23,7 @@ from kdive.mcp.schema.tool_payloads import (
 )
 from kdive.mcp.tools.lifecycle.allocations.request import request_allocation
 from kdive.mcp.tools.lifecycle.support._runtime_resolution import with_runtime_for_system
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import ProviderRuntime
 from kdive.providers.fault_inject.composition import build_runtime
@@ -160,7 +161,9 @@ def test_fault_placement_request(
 
 def test_runtime_binding_hides_operator_configuration(migrated_url: str) -> None:
     marker = "private-fi-runtime-marker"
-    resolver = ProviderResolver({ResourceKind.FAULT_INJECT: build_runtime()})
+    resolver = ProviderResolver(
+        {ResourceKind.FAULT_INJECT: build_runtime(invocation=ProviderInvocation.synchronous())}
+    )
 
     async def forbidden(_runtime: ProviderRuntime) -> ToolResponse:
         raise AssertionError("invalid Resource reached provider callback")
@@ -191,7 +194,9 @@ def test_runtime_binding_hides_operator_configuration(migrated_url: str) -> None
 @pytest.mark.parametrize("operation", ["placement", "binding"])
 def test_operational_traceback_hides_fault_configuration(migrated_url: str, operation: str) -> None:
     marker = "private-fi-traceback-marker"
-    resolver = ProviderResolver({ResourceKind.FAULT_INJECT: build_runtime()})
+    resolver = ProviderResolver(
+        {ResourceKind.FAULT_INJECT: build_runtime(invocation=ProviderInvocation.synchronous())}
+    )
 
     async def run() -> None:
         async with open_pool(migrated_url) as pool:
@@ -211,7 +216,9 @@ def test_operational_traceback_hides_fault_configuration(migrated_url: str, oper
                             conn, PlacementRequest(resource_id=row[0])
                         )
                     else:
-                        await resolver.runtime_for_system(conn, system)
+                        await resolver.runtime_for_system(
+                            conn, system, invocation=ProviderInvocation.synchronous()
+                        )
                 error = caught.value
                 formatted = logging.Formatter().formatException(
                     (type(error), error, error.__traceback__)

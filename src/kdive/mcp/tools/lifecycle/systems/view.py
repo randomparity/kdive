@@ -38,6 +38,7 @@ from kdive.mcp.tools.lifecycle.systems.conflict_evidence import (
     RESOLVE_CONFLICT_ACTION,
     read_conflict_evidence,
 )
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.security.authz.context import RequestContext
 from kdive.security.authz.rbac import Role, require_role
@@ -497,7 +498,9 @@ async def get_system(
             supports_traffic_capture: bool | None = None
             supported_capture_methods: list[str] | None = None
             try:
-                runtime = await resolver.runtime_for_system(conn, system.id)
+                runtime = await resolver.runtime_for_system(
+                    conn, system.id, invocation=ProviderInvocation.synchronous()
+                )
                 supports_snapshots = runtime.support.supports_snapshots
                 hotplug_devices = sorted(kind.value for kind in runtime.support.hotplug_devices)
                 forced_unplug_devices = sorted(

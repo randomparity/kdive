@@ -21,10 +21,12 @@ from kdive.domain.external_boot_values import RootSpecV1
 from kdive.domain.lifecycle.records import Run, System
 from kdive.domain.operations.jobs import Job
 from kdive.jobs.context import context_from_job as job_context_from_job
+from kdive.jobs.context import invocation_from_job
 from kdive.jobs.handlers.runs.common import abandon_run_step_best_effort
 from kdive.jobs.payloads import InstallPayload, load_payload
 from kdive.jobs.provider_context import set_provider_kind
 from kdive.kernel_config.gate import crash_capture_refusal
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.ports.lifecycle import Installer, InstallRequest
 from kdive.security import audit
@@ -80,7 +82,7 @@ async def install_handler(
     longer has a registered worker handler, so compatibility decoding stays out of this boundary.
     """
     payload = _install_payload_context(job)
-    plan = await _resolve_install_plan(conn, payload, resolver)
+    plan = await _resolve_install_plan(conn, payload, resolver, invocation=invocation_from_job(job))
     job_ctx = job_context_from_job(job, plan.run.project)
     claimed = await _execute_install_plan(
         conn,
@@ -131,6 +133,8 @@ async def _resolve_install_plan(
     conn: AsyncConnection,
     payload: _InstallPayloadContext,
     resolver: ProviderResolver,
+    *,
+    invocation: ProviderInvocation,
 ) -> _InstallPlan:
     run_id = payload.run_id
     run = await RUNS.get(conn, run_id)
@@ -155,7 +159,7 @@ async def _resolve_install_plan(
             category=ErrorCategory.CONFIGURATION_ERROR,
             details={"run_id": str(run_id), "system_id": str(system_id)},
         )
-    binding = await resolver.binding_for_system(conn, system_id)
+    binding = await resolver.binding_for_system(conn, system_id, invocation=invocation)
     set_provider_kind(binding.kind.value)
     runtime = binding.runtime
     root_cmdline = runtime.platform_root_cmdline

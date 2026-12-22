@@ -33,6 +33,7 @@ from kdive.mcp.tools.debug.introspection import gate as introspect_gate
 from kdive.mcp.tools.debug.introspection import live as introspect_live
 from kdive.mcp.tools.debug.introspection import offline as introspect_offline
 from kdive.mcp.tools.debug.introspection import registrar as introspect_registrar
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import ProviderRuntime, ProviderSupport
 from kdive.providers.local_libvirt.debug import live_introspect as local_drgn
@@ -501,7 +502,9 @@ class _CountingResolver(ProviderResolver):
         self.calls: list[UUID] = []
         self._runtime = runtime
 
-    async def runtime_for_session(self, conn: AsyncConnection, session_id: UUID) -> ProviderRuntime:
+    async def runtime_for_session(
+        self, conn: AsyncConnection, session_id: UUID, *, invocation: ProviderInvocation
+    ) -> ProviderRuntime:
         del conn
         self.calls.append(session_id)
         return self._runtime

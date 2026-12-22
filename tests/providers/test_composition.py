@@ -28,6 +28,7 @@ from kdive.providers.core.discovery_registration import (
     DiscoveryRegistrationTarget,
     ProviderDiscoveryRegistration,
 )
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.runtime import ProviderRuntime
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.providers.fault_inject.profile_policy import FaultInjectProfilePolicy
@@ -830,7 +831,9 @@ def test_fault_inject_runtime_without_engine_uses_bare_happy_path_ports() -> Non
     from kdive.providers.fault_inject.lifecycle.install import FaultInjectInstall
     from kdive.providers.fault_inject.lifecycle.provisioning import FaultInjectProvisioning
 
-    runtime = composition.fault_inject_composition.build_runtime()
+    runtime = composition.fault_inject_composition.build_runtime(
+        invocation=ProviderInvocation.synchronous()
+    )
 
     # No engine -> the happy-path ports are used unchanged (no faulting wrapper).
     assert isinstance(runtime.provisioner, FaultInjectProvisioning)
@@ -843,7 +846,9 @@ def test_fault_inject_runtime_with_engine_wraps_ports_in_faulting_decorators() -
     from kdive.providers.fault_inject.lifecycle.faulted import FaultedInstall, FaultedProvisioning
 
     engine = FaultEngine(seed=7, fault_rate={"provision": 1.0}, max_latency_s={})
-    runtime = composition.fault_inject_composition.build_runtime(engine=engine)
+    runtime = composition.fault_inject_composition.build_runtime(
+        engine=engine, invocation=ProviderInvocation.synchronous()
+    )
 
     assert isinstance(runtime.provisioner, FaultedProvisioning)
     assert isinstance(runtime.installer, FaultedInstall)
@@ -900,7 +905,9 @@ def test_remote_provider_runtime_has_no_discovery_registrar() -> None:
 
 
 def test_descriptor_without_registration_builds_its_runtime_once() -> None:
-    runtime = composition.fault_inject_composition.build_runtime()
+    runtime = composition.fault_inject_composition.build_runtime(
+        invocation=ProviderInvocation.synchronous()
+    )
     calls = 0
 
     def build() -> ProviderRuntime:
@@ -920,7 +927,9 @@ def test_descriptor_without_registration_builds_its_runtime_once() -> None:
 @pytest.mark.parametrize("kind", [ResourceKind.FAULT_INJECT, ResourceKind.REMOTE_LIBVIRT])
 def test_inventory_owned_provider_builders_have_no_registrar(kind: ResourceKind) -> None:
     runtime = (
-        composition.fault_inject_composition.build_runtime()
+        composition.fault_inject_composition.build_runtime(
+            invocation=ProviderInvocation.synchronous()
+        )
         if kind is ResourceKind.FAULT_INJECT
         else composition.remote_composition.build_runtime(secret_registry=SecretRegistry())
     )
@@ -1076,9 +1085,11 @@ def test_resolver_threads_shared_registry_into_provider_runtimes(
             authority_sender_factory=authority_sender_factory,
         )
 
-    def fault(*, inventory: FaultInjectInventory, store: ObjectStore) -> ProviderRuntime:
+    def fault(
+        *, inventory: FaultInjectInventory, store: ObjectStore, invocation: ProviderInvocation
+    ) -> ProviderRuntime:
         seen["fault_store"] = store
-        return real_fault(inventory=inventory, store=store)
+        return real_fault(inventory=inventory, store=store, invocation=invocation)
 
     monkeypatch.setattr(composition, "_with_discovery_registration", attach)
     monkeypatch.setattr(composition.local_composition, "build_runtime", local)

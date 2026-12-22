@@ -24,6 +24,7 @@ from kdive.jobs.handlers.control.capture_traffic import (
     LoopResult,
     run_capture_loop,
 )
+from kdive.providers.core.invocation import ProviderInvocation
 
 
 def _run(sizes, *, canceled_at=None, max_bytes=10_000, max_polls=5):
@@ -108,7 +109,7 @@ def test_handler_delegates_provider_phase_and_publisher_to_supervisor(
         )
         observed: list[object] = []
 
-        async def snapshot_run(*args: object) -> CaptureSnapshot:
+        async def snapshot_run(*args: object, invocation: ProviderInvocation) -> CaptureSnapshot:
             return snapshot
 
         async def recover_publication(*args: object) -> object:
@@ -192,7 +193,7 @@ def test_handler_does_not_publish_when_worker_authority_ends_with_supervisor(
             quiescence=cast(Any, lambda _config: SimpleNamespace()),
         )
 
-        async def snapshot_run(*args: object) -> CaptureSnapshot:
+        async def snapshot_run(*args: object, invocation: ProviderInvocation) -> CaptureSnapshot:
             return snapshot
 
         class _Supervisor:

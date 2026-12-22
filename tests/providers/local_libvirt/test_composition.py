@@ -18,6 +18,7 @@ import kdive
 from kdive.components.references import ROOTFS_COMPONENT
 from kdive.domain.capture import CaptureMethod
 from kdive.domain.catalog.resources import ResourceKind
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.local_libvirt import composition
 from kdive.providers.local_libvirt.console import (
     LocalLibvirtConsoleReader,
@@ -251,8 +252,14 @@ def test_rebind_threads_guest_egress_into_provisioner(
     )
     runtime = composition.build_runtime(secret_registry=SecretRegistry())
 
-    on = cast("LocalLibvirtProvisioning", runtime.for_resource("egress-on").provisioner)
-    off = cast("LocalLibvirtProvisioning", runtime.for_resource("egress-off").provisioner)
+    on = cast(
+        "LocalLibvirtProvisioning",
+        runtime.for_resource("egress-on", invocation=ProviderInvocation.synchronous()).provisioner,
+    )
+    off = cast(
+        "LocalLibvirtProvisioning",
+        runtime.for_resource("egress-off", invocation=ProviderInvocation.synchronous()).provisioner,
+    )
     assert on._guest_egress is True
     assert off._guest_egress is False
     # The host-agnostic build (no resource bound) keeps the secure default.

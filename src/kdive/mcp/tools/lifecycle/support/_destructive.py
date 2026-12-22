@@ -21,6 +21,7 @@ from kdive.mcp.responses import JsonValue, ToolResponse
 from kdive.mcp.tools._common import authz_denied as _authz_denied
 from kdive.mcp.tools._common import config_error as _config_error
 from kdive.profiles.provisioning import ProvisioningProfile
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.security import audit
 from kdive.security.authz.context import RequestContext
@@ -78,5 +79,7 @@ async def _op_opt_in(
 ) -> bool:
     """Resolve the gate's profile opt-in factor from the System's provisioning profile."""
     profile = ProvisioningProfile.parse(system.provisioning_profile)
-    runtime = await resolver.runtime_for_system(conn, system.id)
+    runtime = await resolver.runtime_for_system(
+        conn, system.id, invocation=ProviderInvocation.synchronous()
+    )
     return runtime.profile_policy.destructive_opt_in(profile, op_kind)

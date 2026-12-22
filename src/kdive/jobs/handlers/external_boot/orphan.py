@@ -10,6 +10,7 @@ from psycopg import AsyncConnection
 
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import Job
+from kdive.jobs.context import invocation_from_job
 from kdive.jobs.models import HandlerRegistry
 from kdive.jobs.payloads import ResolveRecoveryOrphanPayload, load_payload
 from kdive.providers.core.resolver import ProviderResolver
@@ -49,7 +50,9 @@ async def resolve_recovery_orphan_handler(
             category=ErrorCategory.CONFIGURATION_ERROR,
             terminal=True,
         )
-    binding = await resolver.binding_for_system(conn, UUID(payload.system_id))
+    binding = await resolver.binding_for_system(
+        conn, UUID(payload.system_id), invocation=invocation_from_job(job)
+    )
     capability = binding.runtime.authority
     if capability is None or capability.sender is None:
         raise CategorizedError(
