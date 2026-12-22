@@ -361,13 +361,14 @@ class _Bootstrap:
         self.keys: list[str] = []
         self.release: threading.Event | None = None
         self.started = threading.Event()
+        self.release_expired = threading.Event()
 
     def inject(self, domain: _Domain, pubkey: str) -> None:
         assert domain.name() == DOMAIN_NAME
         self.connection.mutate("bootstrap")
         self.started.set()
-        if self.release is not None:
-            self.release.wait()
+        if self.release is not None and not self.release.wait(timeout=5):
+            self.release_expired.set()
         self.keys.append(pubkey)
 
 
@@ -1545,22 +1546,28 @@ async def test_cancellation_waits_for_bootstrap_completion_and_preserves_count(
     task = asyncio.create_task(
         provider.execute_system_provision(_request(), _context(), _snapshot())
     )
-    await asyncio.to_thread(bootstrap.started.wait)
-    task.cancel("caller stopped")
-    await asyncio.sleep(0)
-    task.cancel("later cancellation")
-    await asyncio.sleep(0)
-    assert not task.done()
-    bootstrap.release.set()
     try:
+        assert await asyncio.to_thread(bootstrap.started.wait, 2), (
+            "provider operation did not start"
+        )
+        task.cancel("caller stopped")
+        await asyncio.sleep(0)
+        task.cancel("later cancellation")
+        await asyncio.sleep(0)
+        assert not task.done()
+        bootstrap.release.set()
         with pytest.raises(asyncio.CancelledError) as caught:
             await task
+        assert caught.value.args == ("caller stopped",)
+        assert task.cancelling() == 2
+        intent = json.loads((state / f"{SYSTEM_ID}.provision.json").read_bytes())
+        assert intent["phase"] == "complete"
     finally:
+        bootstrap.release.set()
+        await asyncio.gather(task, return_exceptions=True)
         executor.shutdown()
-    assert caught.value.args == ("caller stopped",)
-    assert task.cancelling() == 2
-    intent = json.loads((state / f"{SYSTEM_ID}.provision.json").read_bytes())
-    assert intent["phase"] == "complete"
+
+    assert not bootstrap.release_expired.is_set(), "bootstrap release expired"
 
 
 @pytest.mark.anyio

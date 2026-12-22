@@ -700,6 +700,7 @@ async def test_system_teardown_cancellation_waits_for_host_completion_and_releas
     scope = LocalOperationLeaseScope()
     entered = threading.Event()
     release = threading.Event()
+    release_expired = threading.Event()
 
     class BlockingTeardownIO(_FakeIO):
         def teardown_system(
@@ -707,7 +708,8 @@ async def test_system_teardown_cancellation_waits_for_host_completion_and_releas
         ) -> AuthoritySystemTeardownFacts:
             assert scope.resolve(authority).binding == intent.binding
             entered.set()
-            release.wait()
+            if not release.wait(timeout=5):
+                release_expired.set()
             return super().teardown_system(intent, authority)
 
     io = BlockingTeardownIO()
@@ -721,20 +723,25 @@ async def test_system_teardown_cancellation_waits_for_host_completion_and_releas
     task = asyncio.create_task(
         adapter.execute_system_teardown(request, context, _TEARDOWN_RESERVATION)
     )
-    await asyncio.to_thread(entered.wait)
-
-    task.cancel()
-    await asyncio.sleep(0)
     try:
-        assert not task.done()
+        assert await asyncio.to_thread(entered.wait, 2), "provider operation did not start"
+
+        task.cancel()
+        await asyncio.sleep(0)
+        try:
+            assert not task.done()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        with pytest.raises(RuntimeError, match="not active"):
+            scope.resolve(authority)
+        assert "teardown-system" in io.actions
     finally:
         release.set()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    with pytest.raises(RuntimeError, match="not active"):
-        scope.resolve(authority)
-    assert "teardown-system" in io.actions
-    adapter.close()
+        await asyncio.gather(task, return_exceptions=True)
+        adapter.close()
+    assert not release_expired.is_set(), "provider operation release expired"
 
 
 @pytest.mark.anyio
@@ -819,24 +826,32 @@ async def test_cancellation_waits_for_scoped_provider_completion() -> None:
     )
     entered = threading.Event()
     release = threading.Event()
+    release_expired = threading.Event()
     request = _request()
     authority = adapter_module._authority_ref(request)
 
     def operation() -> None:
         assert scope.resolve(authority).binding == _BINDING
         entered.set()
-        release.wait()
+        if not release.wait(timeout=5):
+            release_expired.set()
 
     task = asyncio.create_task(adapter._offload(request, operation))
-    await asyncio.to_thread(entered.wait)
-    task.cancel()
-    await asyncio.sleep(0)
-    assert not task.done()
-    release.set()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    with pytest.raises(RuntimeError, match="not active"):
-        scope.resolve(authority)
+    try:
+        assert await asyncio.to_thread(entered.wait, 2), "provider operation did not start"
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        with pytest.raises(RuntimeError, match="not active"):
+            scope.resolve(authority)
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+        adapter.close()
+    assert not release_expired.is_set(), "provider operation release expired"
 
 
 @pytest.mark.anyio
@@ -847,20 +862,31 @@ async def test_repeated_cancellation_waits_for_scoped_provider_completion() -> N
     )
     entered = threading.Event()
     release = threading.Event()
+    release_expired = threading.Event()
     request = _request()
 
-    task = asyncio.create_task(adapter._offload(request, lambda: entered.set() or release.wait()))
-    await asyncio.to_thread(entered.wait)
-    task.cancel()
-    await asyncio.sleep(0)
-    task.cancel()
-    await asyncio.sleep(0)
-    assert not task.done()
-    release.set()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    assert task.cancelling() == 2
-    adapter.close()
+    def operation() -> None:
+        entered.set()
+        if not release.wait(timeout=5):
+            release_expired.set()
+
+    task = asyncio.create_task(adapter._offload(request, operation))
+    try:
+        assert await asyncio.to_thread(entered.wait, 2), "provider operation did not start"
+        task.cancel()
+        await asyncio.sleep(0)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert task.cancelling() == 2
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+        adapter.close()
+    assert not release_expired.is_set(), "provider operation release expired"
 
 
 @pytest.mark.anyio
@@ -869,26 +895,35 @@ async def test_close_does_not_wait_for_running_provider_call() -> None:
     entered = threading.Event()
     release = threading.Event()
     closed = threading.Event()
+    release_expired = threading.Event()
 
     def close() -> None:
         adapter.close()
         closed.set()
 
-    task = asyncio.create_task(
-        adapter._offload(_request(), lambda: entered.set() or release.wait())
-    )
-    await asyncio.to_thread(entered.wait)
+    def operation() -> None:
+        entered.set()
+        if not release.wait(timeout=5):
+            release_expired.set()
+
+    task = asyncio.create_task(adapter._offload(_request(), operation))
     closer = threading.Thread(target=close)
-    closer.start()
     try:
+        assert await asyncio.to_thread(entered.wait, 2), "provider operation did not start"
+        closer.start()
         assert await asyncio.to_thread(closed.wait, 2), "shutdown waited for live provider IO"
         assert not task.done()
         with pytest.raises(RuntimeError, match="capacity is unavailable"):
             await adapter._offload(_request(), lambda: None)
     finally:
         release.set()
-        await task
-        await asyncio.to_thread(closer.join)
+        await asyncio.gather(task, return_exceptions=True)
+        if closer.ident is not None:
+            await asyncio.to_thread(closer.join, 2)
+            assert not closer.is_alive(), "adapter closer did not finish"
+        adapter.close()
+    await task
+    assert not release_expired.is_set(), "provider operation release expired"
 
 
 def test_event_loop_shutdown_waits_for_scoped_provider_completion() -> None:
@@ -899,21 +934,63 @@ def test_event_loop_shutdown_waits_for_scoped_provider_completion() -> None:
     entered = threading.Event()
     release = threading.Event()
     finished = threading.Event()
+    release_expired = threading.Event()
+    shutdown_cancelled = threading.Event()
+    shutdown_peers: list[asyncio.Task[None]] = []
     request = _request()
+    completed_before_shutdown: list[bool] = []
+    completed_at_scope_exit: list[bool] = []
 
     def blocked() -> None:
         entered.set()
-        release.wait()
+        if not release.wait(timeout=5):
+            release_expired.set()
         finished.set()
 
-    async def abandon_task() -> None:
-        asyncio.create_task(adapter._offload(request, blocked))
-        await asyncio.to_thread(entered.wait)
-        threading.Timer(0.05, release.set).start()
+    async def release_on_shutdown(ready: asyncio.Event) -> None:
+        ready.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            shutdown_cancelled.set()
+            await asyncio.sleep(0.05)
+            raise
+        finally:
+            completed_before_shutdown.append(finished.is_set())
+            release.set()
 
-    asyncio.run(abandon_task())
-    assert finished.is_set()
-    adapter.close()
+    async def owning_scope() -> None:
+        try:
+            await adapter._offload(request, blocked)
+        finally:
+            completed_at_scope_exit.append(finished.is_set())
+
+    async def abandon_task() -> None:
+        task = asyncio.create_task(owning_scope())
+        try:
+            assert await asyncio.to_thread(entered.wait, 2), "provider operation did not start"
+            ready = asyncio.Event()
+            shutdown_peers.append(asyncio.create_task(release_on_shutdown(ready)))
+            try:
+                await asyncio.wait_for(ready.wait(), timeout=2)
+            except TimeoutError:
+                pytest.fail("shutdown release peer did not become ready within two seconds")
+        except BaseException:
+            release.set()
+            await asyncio.gather(task, return_exceptions=True)
+            raise
+
+    try:
+        asyncio.run(abandon_task())
+        assert shutdown_cancelled.is_set()
+        assert len(shutdown_peers) == 1 and shutdown_peers[0].cancelled()
+        assert completed_before_shutdown == [False]
+        assert completed_at_scope_exit == [True]
+        assert finished.is_set()
+        assert not release_expired.is_set(), "provider operation release expired"
+    finally:
+        release.set()
+        adapter.close()
 
 
 def _request(

@@ -156,12 +156,20 @@ def test_failed_submission_preserves_exception_and_releases_admission(
 def test_repeated_cancellation_does_not_consume_default_executor_or_release_slots() -> None:
     started = threading.Barrier(3)
     release = threading.Event()
+    completed = [threading.Event(), threading.Event()]
+    callbacks_started = [threading.Event(), threading.Event()]
+    release_expired = threading.Event()
 
     def blocked(path: str) -> RemoteDeviceIdentity | None:
-        del path
-        started.wait()
-        release.wait()
-        return None
+        index = int(path.removeprefix("/"))
+        callbacks_started[index].set()
+        try:
+            started.wait(timeout=2)
+            if not release.wait(timeout=5):
+                release_expired.set()
+            return None
+        finally:
+            completed[index].set()
 
     async def exercise() -> None:
         service = RemoteDeviceIdentityService(identity=blocked, capacity=2)
@@ -169,18 +177,28 @@ def test_repeated_cancellation_does_not_consume_default_executor_or_release_slot
             asyncio.create_task(service.resolve(DeviceIdentityRequestV1(path=f"/{index}")))
             for index in range(2)
         ]
-        await asyncio.to_thread(started.wait)
-        for task in tasks:
-            task.cancel()
-        for task in tasks:
-            with pytest.raises(asyncio.CancelledError):
-                await task
-        assert await asyncio.wait_for(asyncio.to_thread(lambda: "ready"), 0.5) == "ready"
-        with pytest.raises(RuntimeError, match="provider-failure"):
-            await service.resolve(DeviceIdentityRequestV1(path="/exhausted"))
-        release.set()
-        await asyncio.sleep(0.05)
-        service.close()
+        try:
+            await asyncio.to_thread(started.wait, 2)
+            for task in tasks:
+                task.cancel()
+            for task in tasks:
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            assert await asyncio.wait_for(asyncio.to_thread(lambda: "ready"), 0.5) == "ready"
+            with pytest.raises(RuntimeError, match="provider-failure"):
+                await service.resolve(DeviceIdentityRequestV1(path="/exhausted"))
+        finally:
+            release.set()
+            started.abort()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            service.close()
+            for index, completion in enumerate(completed):
+                if not callbacks_started[index].is_set():
+                    continue
+                assert await asyncio.to_thread(completion.wait, 2), (
+                    f"identity callback {index} did not complete"
+                )
+        assert not release_expired.is_set(), "identity callback release expired"
 
     asyncio.run(exercise())
 

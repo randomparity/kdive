@@ -3639,6 +3639,7 @@ async def test_remote_system_teardown_cancellation_retains_underlying_checkpoint
     )
     started = threading.Event()
     release = threading.Event()
+    release_expired = threading.Event()
 
     class Operations:
         def validate_system_teardown(self, _state: object) -> None:
@@ -3646,7 +3647,8 @@ async def test_remote_system_teardown_cancellation_retains_underlying_checkpoint
 
         def destroy_system_domain(self, _state: object) -> None:
             started.set()
-            release.wait()
+            if not release.wait(timeout=5):
+                release_expired.set()
 
         def undefine_system_domain(self, _state: object) -> None:
             raise AssertionError("cancellation must return after the active phase checkpoints")
@@ -3661,18 +3663,24 @@ async def test_remote_system_teardown_cancellation_retains_underlying_checkpoint
         executor,
     )
     task = asyncio.create_task(adapter.execute_system_teardown(request, context, reservation))
-    await asyncio.to_thread(started.wait)
-    task.cancel("authority shutdown")
-    await asyncio.sleep(0)
-    assert not task.done()
-    release.set()
-    with pytest.raises(asyncio.CancelledError, match="authority shutdown"):
-        await task
-    record = store.reopen_system_teardown(adapter._teardown_anchor(request, context))
-    assert record is not None
-    assert record.phase == "domain-destroyed"
-    adapter.close()
-    store.close()
+    try:
+        assert await asyncio.to_thread(started.wait, 2), "provider operation did not start"
+        task.cancel("authority shutdown")
+        await asyncio.sleep(0)
+        assert not task.done()
+        release.set()
+        with pytest.raises(asyncio.CancelledError, match="authority shutdown"):
+            await task
+        record = store.reopen_system_teardown(adapter._teardown_anchor(request, context))
+        assert record is not None
+        assert record.phase == "domain-destroyed"
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+        adapter.close()
+        store.close()
+
+    assert not release_expired.is_set(), "domain destroy release expired"
 
 
 @pytest.mark.anyio
