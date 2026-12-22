@@ -437,12 +437,20 @@ def exercise_retry(url: str, bucket: Bucket, method: str, *, fault: bool) -> Non
         assert inventory.changes == [], "first claim delegated a provider effect"
         async with AsyncConnectionPool(url, min_size=2, max_size=6, open=False) as pool:
             claimed = await dispatch(pool, case, resolver, store)
-            if not fault and method != "gdbstub":
+            if not fault:
                 async with pool.connection() as conn:
                     row = await (
-                        await conn.execute("SELECT state FROM jobs WHERE id=%s", (claimed.id,))
+                        await conn.execute(
+                            "SELECT j.state,s.state,s.result->>'boot_outcome' FROM jobs j "
+                            "LEFT JOIN run_steps s ON s.run_id=%s AND s.step='boot' WHERE j.id=%s",
+                            (case.run, claimed.id),
+                        )
                     ).fetchone()
-                assert row == ("succeeded",), "fault-disabled retry did not succeed"
+                assert row and row[0] == "succeeded", "fault-disabled retry did not succeed"
+                if method == "gdbstub":
+                    assert row[1:] == ("succeeded", "crashed_halted_live"), (
+                        "wrong completed gdbstub outcome"
+                    )
         return case, claimed
 
     with ExitStack() as stack:

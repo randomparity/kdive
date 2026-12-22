@@ -16,6 +16,7 @@ from kdive.domain.catalog.artifacts import Sensitivity
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import ErrorCategory
 from kdive.domain.operations.jobs import JobKind
+from kdive.jobs import queue
 from kdive.jobs.handlers.artifacts import vmcore
 from kdive.jobs.models import HandlerRegistry
 from kdive.jobs.worker import Worker, WorkerConfig
@@ -77,6 +78,9 @@ async def execute(
         ).fetchone()
     assert initial and initial[1:3] == (0, "queued")
     budget = initial[0]
+    assert budget == queue.DEFAULT_MAX_ATTEMPTS and budget > 1, (
+        "ordinary capture retry budget changed"
+    )
     registry = HandlerRegistry()
     live: list[tuple[object, ...]] = []
 

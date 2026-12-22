@@ -38,12 +38,7 @@ def test_failed_delegate_is_not_successful_retry(
         )
 
     monkeypatch.setattr(delegate, operation, fail)
-    expected = (
-        "provider delegate did not return"
-        if method == "gdbstub"
-        else "fault-disabled retry did not succeed"
-    )
-    with pytest.raises(AssertionError, match=expected):
+    with pytest.raises(AssertionError, match="fault-disabled retry did not succeed"):
         exercise_retry(migrated_url, bucket, method, fault=False)
 
 
@@ -59,6 +54,38 @@ def test_wrong_queued_transport_is_rejected(
 
     monkeypatch.setattr(FaultedConnect, "open_transport", substitute)
     with pytest.raises(AssertionError, match="wrong queued transport"):
+        exercise_retry(migrated_url, bucket, "gdbstub", fault=False)
+
+
+def test_post_delegate_gdbstub_failure_is_not_successful_retry(
+    migrated_url: str, bucket: Bucket, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kdive.domain.errors import CategorizedError, ErrorCategory
+    from kdive.providers.fault_inject.lifecycle.faulted import FaultedConnect
+
+    open_transport = FaultedConnect.open_transport
+
+    def fail_after_return(port, system, kind, *, ssh_forward_port=None):
+        open_transport(port, system, kind, ssh_forward_port=ssh_forward_port)
+        raise CategorizedError("test probe failed", category=ErrorCategory.DEBUG_ATTACH_FAILURE)
+
+    monkeypatch.setattr(FaultedConnect, "open_transport", fail_after_return)
+    with pytest.raises(AssertionError, match="fault-disabled retry did not succeed"):
+        exercise_retry(migrated_url, bucket, "gdbstub", fault=False)
+
+
+def test_wrong_completed_gdbstub_outcome_is_rejected(
+    migrated_url: str, bucket: Bucket, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kdive.jobs.handlers.runs import boot
+
+    complete = boot.complete_run_step
+
+    async def wrong_outcome(conn, run_id, step, result):
+        return await complete(conn, run_id, step, {**result, "boot_outcome": "ready"})
+
+    monkeypatch.setattr(boot, "complete_run_step", wrong_outcome)
+    with pytest.raises(AssertionError, match="wrong completed gdbstub outcome"):
         exercise_retry(migrated_url, bucket, "gdbstub", fault=False)
 
 

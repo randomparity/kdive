@@ -16,3 +16,21 @@ def test_admission_refusals_are_not_execution(
     migrated_url: str, bucket: Bucket, reason: str
 ) -> None:
     refused(migrated_url, bucket, reason)
+
+
+def test_admitted_capture_cannot_reduce_ordinary_retry_budget(
+    migrated_url: str, bucket: Bucket, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kdive.domain.operations.jobs import JobKind
+    from kdive.jobs import queue
+
+    enqueue = queue.enqueue
+
+    async def reduce_budget(conn, kind, *args, **kwargs):
+        if kind is JobKind.CAPTURE_VMCORE:
+            kwargs["max_attempts"] = 1
+        return await enqueue(conn, kind, *args, **kwargs)
+
+    monkeypatch.setattr(queue, "enqueue", reduce_budget)
+    with pytest.raises(AssertionError, match="ordinary capture retry budget changed"):
+        admitted(migrated_url, bucket, fault=True)
