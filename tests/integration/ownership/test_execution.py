@@ -256,6 +256,7 @@ def test_early_actual_inventory_mutation_is_observed(bucket: Bucket, kind: str) 
     targets = {op.name: op.target} if kind == "destroy" else {}
     channel = Channel(Mock(), Mock(), [], targets)
     channel._domains = {name: target.system for name, target in targets.items()}
+    channel._effects = []
     machine = Machine(channel, bucket)
     machine.accept(op, Mock())
     if kind == "create":
@@ -286,3 +287,22 @@ def test_stop_send_failure_still_reaps_executor(bucket: Bucket) -> None:
         pass
     process.join.assert_called_once_with(10)
     process.close.assert_called_once_with()
+
+
+def test_duplicate_actual_inventory_call_is_observed(bucket: Bucket) -> None:
+    op = operation()
+    channel = Channel(Mock(), Mock(), [], {})
+    channel._domains = {}
+    channel._effects = []
+    machine = Machine(channel, bucket)
+    machine.accept(op, Mock())
+    record = machine.inventory.record
+
+    def duplicate(system, name):
+        record(system, name)
+        record(system, name)
+
+    with patch.object(machine.inventory, "record", side_effect=duplicate):
+        machine.advance(machine.pending[op.identity], "apply")
+    with pytest.raises(AssertionError, match="physical inventory"):
+        dict(Executor(channel, None, None).inventory)

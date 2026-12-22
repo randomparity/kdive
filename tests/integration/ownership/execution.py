@@ -56,6 +56,7 @@ class Channel:
     journal: Any
     inventory: Any
     _domains: Any = field(init=False, repr=False)
+    _effects: Any = field(init=False, repr=False)
 
     def submit(self, operation: Operation, reply: Any) -> None:
         self.commands.put(("submit", operation, reply))
@@ -77,6 +78,28 @@ def _require_inventory(channel: Channel) -> None:
     assert dict(channel._domains) == expected, (
         "executor physical inventory disagrees with generation evidence"
     )
+    effects = [
+        (event.operation.kind, event.operation.target.system, event.operation.name)
+        for event in channel.journal
+        if event.phase == "applied"
+    ]
+    assert list(channel._effects) == effects, "executor physical inventory history mismatch"
+
+
+class _Inventory(FaultInjectInventory):
+    def __init__(self, channel: Channel) -> None:
+        super().__init__()
+        self._domains = channel._domains
+        self._effects = channel._effects
+
+    def record(self, system_id: UUID, domain_name: str) -> None:
+        super().record(system_id, domain_name)
+        self._effects.append(("create", system_id, domain_name))
+
+    def forget(self, domain_name: str) -> None:
+        system_id = self.system_id_of(domain_name)
+        super().forget(domain_name)
+        self._effects.append(("destroy", system_id, domain_name))
 
 
 @dataclass
@@ -90,10 +113,7 @@ class Pending:
 class Machine:
     def __init__(self, channel: Channel, bucket: Bucket) -> None:
         self.channel = channel
-        self.inventory = FaultInjectInventory()
-        self.inventory._domains = channel._domains
-        for name, target in channel.inventory.items():
-            self.inventory.record(target.system, name)
+        self.inventory = _Inventory(channel)
         self.pending: dict[UUID, Pending] = {}
         self.retriever = FaultInjectRetrieve(store_factory=bucket.open)
 
@@ -210,6 +230,7 @@ class Executor:
             channel._domains = manager.dict(
                 {name: target.system for name, target in (targets or {}).items()}
             )
+            channel._effects = manager.list()
             process = SPAWN.Process(target=execute, args=(channel, bucket))
             executor = cls(channel, manager, process)
             process.start()
