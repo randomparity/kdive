@@ -337,3 +337,89 @@ def test_rootfs_is_declared_by_operational_providers_and_enforced() -> None:
         assert caps.provider == provider
         accepted = caps.accepted_component_sources.get(ROOTFS_COMPONENT, frozenset())
         assert "local" in accepted, f"{provider} must still accept a `local` ROOTFS source"
+
+
+# --- Reference fake parity (#3917) ----------------------------------------------------------------
+#
+# The guards above compare local-libvirt with remote-libvirt and build the resolver with
+# fault-inject disabled, so nothing reported fault-inject falling behind: by #3917 it lacked the
+# authority, console, snapshot and traffic-capture ports among others, and contract changes landed
+# without it. fault-inject is the reference implementation that proves the backend contract in
+# ordinary CI, so every capability either real provider advertises must be advertised here or
+# waived with a reason and an owning issue. Capabilities the #3920 decision defers for 0.6.0
+# are waived by citing that deferral, not by silence.
+
+# Every entry below was recorded when this guard landed (#3917) from the gaps it first reported.
+# Each is provisional until #3921 either wires it into fault-inject or replaces the reason
+# with a specific one. Do not add an entry here to land a new real-provider capability;
+# wire it into the fake instead.
+
+# Deferred for 0.6.0 by the #3920 decision.
+_DEFERRED_0_6 = "deferred for 0.6.0 by the #3920 decision; provisional, triage in #3921"
+# Retained in 0.6.0 and not yet modelled by the fake.
+_RETAINED_UNMODELLED = (
+    "retained in 0.6.0 but not yet modelled by the fake; provisional, triage in #3921"
+)
+# Host or guest-image mechanics of libvirt with no backend contract behind them yet.
+_HOST_SPECIFIC = (
+    "host or guest-image specific to libvirt; "
+    "provisional, confirm in #3921 that the fake needs no model of it"
+)
+
+_FAKE_WAIVERS: dict[str, str] = {
+    "port:snapshot": _DEFERRED_0_6,
+    "support.supports_snapshots": _DEFERRED_0_6,
+    "port:traffic_capturer": _DEFERRED_0_6,
+    "port:traffic_capture_operation": _DEFERRED_0_6,
+    "support.supports_traffic_capture": _DEFERRED_0_6,
+    "support.introspection:live-script": _DEFERRED_0_6,
+    "support.capture_methods:fadump": _DEFERRED_0_6,
+    "support.supports_diagnostic_sysrq": _RETAINED_UNMODELLED,
+    "support.supports_crash_watch": _RETAINED_UNMODELLED,
+    "port:console.snapshotter": _RETAINED_UNMODELLED,
+    "port:console.reader_factory": _RETAINED_UNMODELLED,
+    "port:domain_presence": _RETAINED_UNMODELLED,
+    "port:discovery_registrar": _HOST_SPECIFIC,
+    "port:bootstrap_key.customizer": _HOST_SPECIFIC,
+    "port:rootfs.validator": _HOST_SPECIFIC,
+    "port:rootfs.build_plane": _HOST_SPECIFIC,
+    "port:resource_details.projector": _HOST_SPECIFIC,
+    "port:resource_details.staged_volume_probe": _HOST_SPECIFIC,
+    "port:fault_injection": _HOST_SPECIFIC,
+}
+
+
+def _real_and_fake_capabilities() -> tuple[set[str], set[str]]:
+    registry = SecretRegistry()
+    resolver = ProviderComposition(secret_registry=registry).build_provider_resolver(
+        enable_local_libvirt=True,
+        enable_remote_libvirt=True,
+        enable_fault_inject=True,
+        enable_byo_host=False,
+    )
+    real = _advertised_capabilities(
+        resolver.resolve(ResourceKind.LOCAL_LIBVIRT)
+    ) | _advertised_capabilities(resolver.resolve(ResourceKind.REMOTE_LIBVIRT))
+    fake = _advertised_capabilities(resolver.resolve(ResourceKind.FAULT_INJECT))
+    return real, fake
+
+
+def test_fault_inject_advertises_or_waives_every_real_capability() -> None:
+    real, fake = _real_and_fake_capabilities()
+    unwaived = sorted(gap for gap in real - fake if gap not in _FAKE_WAIVERS)
+    assert not unwaived, (
+        "A real provider advertises capabilities the fault-inject reference fake neither "
+        "advertises nor waives. Wire each into providers/fault_inject/composition.py so ordinary "
+        "CI can exercise it, or add a waiver with a reason and an owning issue to _FAKE_WAIVERS:\n"
+        + "\n".join(f"  - {key}" for key in unwaived)
+    )
+
+
+def test_fake_waiver_table_has_no_stale_entries() -> None:
+    real, fake = _real_and_fake_capabilities()
+    stale = sorted(key for key in _FAKE_WAIVERS if key not in real - fake)
+    assert not stale, (
+        "_FAKE_WAIVERS lists capabilities fault-inject now advertises, or that no real provider "
+        "advertises any more. Remove the stale waivers:\n"
+        + "\n".join(f"  - {key}" for key in stale)
+    )
