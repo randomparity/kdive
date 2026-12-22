@@ -1,0 +1,310 @@
+"""A case-owned executor applies staged effects independently of submitting workers."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Generator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from queue import Empty
+from typing import Any
+from uuid import UUID
+
+from kdive.artifacts.storage import StoredArtifact
+from kdive.artifacts.vmcore_retention import vmcore_keys
+from kdive.domain.capture import CaptureMethod
+from kdive.domain.catalog.artifacts import Sensitivity
+from kdive.providers.core.invocation import ProviderInvocation
+from kdive.providers.fault_inject.inventory import FaultInjectInventory
+from kdive.providers.fault_inject.retrieve import FaultInjectRetrieve
+from tests.integration.ownership.evidence import require_object
+from tests.integration.ownership.resources import Bucket
+from tests.integration.ownership.workers import SPAWN, Actor
+
+
+@dataclass(frozen=True)
+class Target:
+    system: UUID
+    generation: UUID
+
+
+@dataclass(frozen=True, kw_only=True)
+class Operation:
+    identity: UUID
+    kind: str
+    actor: Actor
+    invocation: ProviderInvocation
+    target: Target
+    name: str
+    run: UUID
+    execution: UUID
+
+
+@dataclass(frozen=True)
+class Observation:
+    sequence: int
+    operation: Operation
+    phase: str
+    stored: tuple[StoredArtifact, ...] = ()
+    detail: str = ""
+
+
+@dataclass
+class Channel:
+    commands: Any
+    events: Any
+    journal: Any
+    inventory: Any
+
+    def submit(self, operation: Operation, reply: Any) -> None:
+        self.commands.put(("submit", operation, reply))
+
+    def receive(self, operation: Operation, reply: Any) -> tuple[StoredArtifact, ...]:
+        """Observe receipt separately from a completed effect or an enqueued reply."""
+        try:
+            result = reply.get(timeout=90)
+        except Empty:
+            raise AssertionError(
+                f"executor reply missing for {operation.identity}; inspect history"
+            ) from None
+        self.commands.put(("received", operation, None))
+        return result
+
+
+@dataclass
+class Pending:
+    operation: Operation
+    reply: Any
+    stages: list[str] = field(default_factory=list)
+    stored: tuple[StoredArtifact, ...] = ()
+
+
+class Machine:
+    def __init__(self, channel: Channel, bucket: Bucket) -> None:
+        self.channel = channel
+        self.inventory = FaultInjectInventory()
+        for name, target in channel.inventory.items():
+            self.inventory.record(target.system, name)
+        self.pending: dict[UUID, Pending] = {}
+        self.retriever = FaultInjectRetrieve(store_factory=bucket.open)
+
+    def observe(self, pending: Pending, phase: str, detail: str = "") -> None:
+        event = Observation(
+            len(self.channel.journal) + 1, pending.operation, phase, pending.stored, detail
+        )
+        self.channel.journal.append(event)
+        self.channel.events.put(event)
+
+    def accept(self, operation: Operation, reply: Any) -> None:
+        assert operation.identity not in self.pending, "executor duplicate operation identity"
+        invocation = operation.invocation
+        assert (invocation.identity, invocation.attempt, invocation.origin) == (
+            operation.actor.job,
+            operation.actor.attempt,
+            "queued",
+        ), "executor stale invocation identity"
+        assert operation.kind in ("create", "destroy", "capture"), "executor unknown operation"
+        pending = Pending(operation, reply)
+        self.pending[operation.identity] = pending
+        self.observe(pending, "accepted")
+
+    def advance(self, pending: Pending, stage: str) -> None:
+        op = pending.operation
+        expected = ["raw", "redacted"] if op.kind == "capture" else ["apply"]
+        expected += ["complete", "reply", "received"]
+        assert pending.stages == expected[: len(pending.stages)], "executor invalid stage history"
+        assert len(pending.stages) < len(expected) and stage == expected[len(pending.stages)], (
+            f"executor invalid {stage} stage for {op.identity}; inspect history"
+        )
+        if stage == "apply":
+            self.apply(op)
+        elif stage in ("raw", "redacted"):
+            assert self.channel.inventory.get(op.name) == op.target, (
+                "executor stale target generation"
+            )
+            keys = vmcore_keys("fault-inject", op.run, CaptureMethod.KDUMP, op.execution)
+            index = 0 if stage == "raw" else 1
+            sensitivity = Sensitivity.SENSITIVE if index == 0 else Sensitivity.REDACTED
+            pending.stored += (self.retriever._put(keys[index], op.execution, sensitivity),)
+        elif stage == "reply":
+            pending.reply.put(pending.stored)
+        phase = {"apply": "applied", "complete": "completed", "received": "delivered"}.get(
+            stage, stage
+        )
+        pending.stages.append(stage)
+        self.observe(pending, phase)
+
+    def apply(self, op: Operation) -> None:
+        if op.kind == "create":
+            assert op.name not in self.channel.inventory, "executor duplicate create effect"
+            self.inventory.record(op.target.system, op.name)
+            self.channel.inventory[op.name] = op.target
+        else:
+            assert self.channel.inventory.get(op.name) == op.target, (
+                "executor stale target generation"
+            )
+            self.inventory.forget(op.name)
+            del self.channel.inventory[op.name]
+        expected = {name: target.system for name, target in self.channel.inventory.items()}
+        assert {
+            domain.name: domain.system_id for domain in self.inventory.owned_domains()
+        } == expected
+
+
+def execute(channel: Channel, bucket: Bucket) -> None:
+    machine = Machine(channel, bucket)
+    while True:
+        command, value, argument = channel.commands.get()
+        if command == "stop":
+            return
+        pending = None
+        try:
+            if command == "submit":
+                machine.accept(value, argument)
+            else:
+                pending = machine.pending[value.identity]
+                assert pending.operation == value, "executor stale command identity"
+                machine.advance(pending, "received" if command == "received" else argument)
+        except Exception as error:
+            # Store diagnostics can contain credentials; only fixture assertions carry text.
+            if pending is None:
+                pending = Pending(value, None)
+            detail = type(error).__name__
+            if isinstance(error, AssertionError) and str(error).startswith("executor "):
+                detail = str(error)
+            machine.observe(pending, "error", detail)
+            raise AssertionError(
+                f"executor {value.identity} failed: {type(error).__name__}"
+            ) from None
+
+
+@dataclass
+class Executor:
+    channel: Channel
+    manager: Any
+    process: Any
+    closed: bool = False
+    exitcode: int | None = None
+
+    @classmethod
+    @contextmanager
+    def open(
+        cls, bucket: Bucket, *, targets: dict[str, Target] | None = None
+    ) -> Generator[Executor]:
+        """Own one staged executor and reap it before shutting down its IPC manager."""
+        with SPAWN.Manager() as manager:
+            channel = Channel(
+                manager.Queue(), manager.Queue(), manager.list(), manager.dict(targets or {})
+            )
+            process = SPAWN.Process(target=execute, args=(channel, bucket))
+            executor = cls(channel, manager, process)
+            process.start()
+            try:
+                yield executor
+            finally:
+                channel.commands.put(("stop", None, None))
+                process.join(10)
+                if process.is_alive():
+                    process.kill()
+                    process.join(10)
+                alive = process.is_alive()
+                executor.exitcode = process.exitcode
+                if not alive:
+                    process.close()
+                    executor.closed = True
+                assert not alive, "executor process could not be reaped"
+                assert executor.exitcode == 0, "executor process failed or required forced cleanup"
+
+    @property
+    def inventory(self) -> Any:
+        return self.channel.inventory
+
+    def submit(self, operation: Operation) -> None:
+        self.channel.submit(operation, self.manager.Queue())
+
+    def history(self) -> tuple[Observation, ...]:
+        return tuple(self.channel.journal)
+
+    def observations(self, operation: Operation, phase: str) -> tuple[Observation, ...]:
+        return tuple(
+            event
+            for event in self.history()
+            if event.operation.identity == operation.identity and event.phase == phase
+        )
+
+    def wait(
+        self, operation: Operation, phase: str, *, timeout: float = 35, after: int = 0
+    ) -> Observation:
+        """Require one exact observation within a per-call monotonic deadline in seconds."""
+        deadline = time.monotonic() + timeout
+        while True:
+            history = self.history()
+            errors = [event for event in history if event.phase == "error"]
+            assert not errors, (
+                f"executor {errors[-1].operation.identity}: {errors[-1].detail}; inspect history"
+            )
+            matches = tuple(
+                event for event in self.observations(operation, phase) if event.sequence > after
+            )
+            if matches:
+                assert len(matches) == 1 and matches[0].operation == operation, (
+                    "executor wrong observation identity"
+                )
+                return matches[0]
+            remaining = deadline - time.monotonic()
+            assert remaining > 0, (
+                f"executor missed {phase} barrier for {operation.identity}; inspect history"
+            )
+            try:
+                self.channel.events.get(timeout=remaining)
+            except Empty:
+                raise AssertionError(
+                    f"executor missed {phase} barrier for {operation.identity}; inspect history"
+                ) from None
+
+    def advance(self, operation: Operation, stage: str) -> Observation:
+        cursor = len(self.history())
+        self.channel.commands.put(("advance", operation, stage))
+        phase = {"apply": "applied", "complete": "completed"}.get(stage, stage)
+        return self.wait(operation, phase, after=cursor)
+
+
+def require_completed(
+    operation: Operation,
+    history: tuple[Observation, ...],
+    inventory: dict[str, Target],
+    store: Any,
+) -> tuple[StoredArtifact, ...]:
+    """Verify ordered completion against physical inventory and exact stored versions."""
+    assert [event.sequence for event in history] == list(range(1, len(history) + 1)), (
+        "executor unordered history"
+    )
+    events = [event for event in history if event.operation.identity == operation.identity]
+    assert all(event.operation == operation for event in events), (
+        "executor stale operation identity"
+    )
+    phases = [event.phase for event in events]
+    required = (
+        ["accepted", "raw", "redacted", "completed"]
+        if operation.kind == "capture"
+        else ["accepted", "applied", "completed"]
+    )
+    assert phases[: len(required)] == required, (
+        "executor missing or duplicate effect/completion evidence"
+    )
+    assert phases[len(required) :] in ([], ["reply"], ["reply", "delivered"]), (
+        "executor unexpected observations"
+    )
+    if operation.kind == "destroy":
+        assert operation.name not in inventory, "executor destruction not observed"
+    else:
+        assert inventory.get(operation.name) == operation.target, (
+            "executor stale inventory generation"
+        )
+    completed = events[len(required) - 1]
+    if operation.kind == "capture":
+        assert len(completed.stored) == 2, "executor missing capture versions"
+        assert events[1].stored == completed.stored[:1] and events[2].stored == completed.stored
+        for stored in completed.stored:
+            require_object(store, stored, b"fault-inject-vmcore")
+    return completed.stored
