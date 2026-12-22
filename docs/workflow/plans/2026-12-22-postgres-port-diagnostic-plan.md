@@ -1,9 +1,11 @@
 # PostgreSQL fixture diagnostic implementation (#3969)
 
-Expected implementation size: 180–260 changed lines (S) — 55–75 fixture lines plus 125–185 regression-test lines across two files.
+Expected implementation size: 300–340 changed lines (S) — 95–105 fixture lines plus 205–235 regression-test lines, measured against the first implementation and its explicit failure-path doubles.
 
 Base: main. Scope token q3969-80d4ba30. One tightly coupled Cast unit.
 No ownership transition, production change, dependency, ADR or shared protocol change.
+The initial 180–260 estimate undercounted fixture formatting and client/context failure
+cases with shared doubles to keep function complexity bounded. Scope and S100 stay fixed.
 
 ## Task: annotate owned connection failures
 
@@ -19,11 +21,13 @@ Verification inventory (all Mode: focused-test, file tests/db/test_postgres_url_
 
 - Boundary and identity: synthetic connect failure, same exception object and fixed note,
   exact owned ID lookup, no enumeration; old behavior has no note.
-- Mapping: matching and mismatching selected ports, missing/invalid mapping, safe host class;
+- Mapping: selected port 15432 with matching 15432 and mismatching 5432 publication,
+  missing/invalid mapping and safe host class; replacing selection with 5432 must fail;
   deleting comparisons must fail assertions on the classification.
 - Failure containment: invalid/missing state, URL mismatch, metadata failure and private
   sentinels; removing containment must replace the original exception and fail assertions.
-- Authority: overrides and direct unowned calls never instantiate Docker; removing authority
+- Authority: both first and migrated fixture overrides and direct unowned calls add no
+  note and never instantiate Docker; removing only the migrated override guard must fail; removing authority
   checks must trip a forbidden-call assertion.
 - Lifecycle: both real fixture functions under mocked boundaries, successful setup and
   teardown, connection failure cleanup, DDL failure without diagnostics; moving the catch
