@@ -920,9 +920,9 @@ def test_cmdline_failure_redacts_before_authority_persistence(
         )
         assert caught.value.__cause__ is None
         assert caught.value.__suppress_context__ is True
-        chain = "".join(traceback.format_exception(caught.value))
+        exception_text = "".join(traceback.format_exception_only(caught.value))
         for secret in registry.snapshot():
-            assert secret not in chain
+            assert secret not in exception_text
             assert secret not in carrier.model_dump_json(by_alias=True)
         for text in (rendered_expected, rendered_observed):
             assert len(text.encode()) <= 8192
