@@ -8,18 +8,19 @@ handler. The shared service reserves a step against it.
 
 **Tech stack:** the existing Python 3.14, psycopg and Postgres. No new dependency.
 
-Expected implementation size: 2000–2800 changed lines (M) — sum of the parts below, using the type-check counts in the specification
+Expected implementation size: 2000–3000 changed lines (M) — sum of the parts below, using the type-check counts in the specification
 
 | Part | Lines | Basis |
 |---|---|---|
 | Schema, claim edit and lock function | 200–300 | Three tables, grants, two functions |
 | Queue, worker and shared service | 200–300 | `ClaimedJob`, handoff, claim check, `reserve` |
-| Handler signatures and bodies | 400–500 | 165 flagged source lines, 66 signatures, helpers that gain a claim |
-| Existing tests | 500–800 | 419 flagged lines plus claim setup, less shared helpers |
+| Handler signatures and bodies | 400–600 | 165 flagged source lines, 66 signatures, helpers that gain a claim |
+| Existing tests | 500–900 | 419 flagged lines, callers of functions that gain a claim, and claim setup, less shared helpers |
 | New tests | 700–900 | 15 trace cases and two refusals for each retained handler |
 
 `M` is this issue's frozen design complexity, not a size label for #3940. The range is well above that
-band because one type change reaches every handler and its tests. #3940 re-estimates at its own base.
+band because one type change reaches every handler and its tests. #3940 re-estimates at its own
+base.
 
 This issue changes documents only. The tasks below run under #3940.
 
@@ -57,22 +58,23 @@ This issue changes documents only. The tasks below run under #3940.
 3. Read the record back inside `dequeue`'s transaction and carry it through the worker.
 4. Apply the CV-1 signatures to all handler and worker functions in the same task. The worker cannot
    pass a `ClaimedJob` to a handler that expects a `Job`, and no bridge between them is allowed.
-5. Add one test helper that enqueues, registers a worker and claims through `dequeue`. It checks that
-   it claimed the intended job. Use it to resolve each flagged test under TR-1, TR-2 or TR-3, and
-   annotate the helpers that hide a job behind `Any` or no annotation.
+5. Add one test helper that enqueues, registers a worker and claims through `dequeue`. It checks
+   that it claimed the intended job. Use it to resolve each flagged test under TR-1, TR-2 or TR-3,
+   and annotate the helpers that hide a job behind `Any` or no annotation.
 
 **Verification** (`Mode: focused-test` for each contract)
 
 - History and charge: `tests/jobs/test_queue.py`, including two claimers and T14's recycled job.
   Red: no record. Green: `uv run python -m pytest tests/jobs/test_queue.py -q`.
-- Rollback and lost reply (T1, T2): `tests/jobs/test_worker.py`. Red: a record survives rollback when
-  the insert runs on another connection. Green: `uv run python -m pytest tests/jobs/test_worker.py -q`.
+- Rollback and lost reply (T1, T2): `tests/jobs/test_worker.py`. Red: a record survives rollback
+  when the insert runs on another connection. Green:
+  `uv run python -m pytest tests/jobs/test_worker.py -q`.
 - Exact handoff: stop a holder of g1 after commit, recycle the job, claim g3, then resume. Red: a
   lookup of the newest record hands it g3. Green: it still holds g1. Same file and command.
 - Privileges: a new case in `tests/db/test_worker_fence_authority.py`. Red: a worker role inserts a
   record. Green: `uv run python -m pytest tests/db/test_worker_fence_authority.py -q`.
-- CV-1: red: after step 4 `just type` reports the unconverted callers. Green: `just type` is clean and
-  the diff adds no ignore, `cast` or `Any` that hides a claim. Then `just test`.
+- CV-1: red: after step 4 `just type` reports the unconverted callers. Green: `just type` is clean
+  and the diff adds no ignore, `cast` or `Any` that hides a claim. Then `just test`.
 
 ## Task 2: reserve a step (CR-2)
 
@@ -90,27 +92,32 @@ behavior and tests do not change in this task.
 
 **Verification** (`Mode: focused-test`; new tests under `tests/jobs/`, run with `fault_inject`)
 
-- T3–T15, one case each, asserting ordinal, history, step, link and zero external provider calls.
-  Red: remove one check at a time (generation, clock, state) and see its case fail. Green: restore.
+- T3–T15, one case each at the service, asserting ordinal, history, step and link. Red:
+  remove one check at a time (generation, clock, state) and see its case fail. Green: restore.
 - T8: retry after commit returns the same step and adds no link. Red: a second link or charge.
 - T10 and T11: a barrier forces each order. Red: read job state before taking the lock.
-- Lock order: run claim, reserve, heartbeat and cancel together under `tests/adversarial/`. Red: take
-  the job row before the System lock and observe a deadlock.
+- Lock order: run claim, reserve, heartbeat and cancel together under `tests/adversarial/`. Red:
+  take the job row before the System lock and observe a deadlock.
 
 Green: `just test-verbose` with the new paths. Then `just type` and `just test`.
 
 ## Task 3: refuse before each effect (CV-2)
 
-1. Convert one retained handler at a time. An external effect calls `reserve` first. A database-only
-   handler calls `require_claim` in each transaction before its first write.
+1. Convert one retained handler at a time. A provider, object-store or file effect calls `reserve`
+   first. A database-only handler calls `require_claim` in each transaction before its first write,
+   and a handler that only reads from a provider or guest calls it before the read.
 2. Convert TR-4 sites that enter a handler. Reach a final attempt by repeated real claims with an
-   aged lease. For `tests/jobs/test_queue.py:1086`, that replaces the direct write of attempt 3.
-3. Put one row per affected test in the PR table required by #3921, and name each function that tests
-   enter directly and the PR treats as exempt.
+   aged lease. Queue-only setup rows stay.
+3. Put one row per affected test in the PR table required by #3921, and name each function that
+   tests enter directly and the PR treats as exempt.
+4. After the first converted `fault_inject` handler, run T1–T15 through `Worker.run_once`, paused by
+   barrier, as the specification's fake observation requires.
 
 **Verification** (`Mode: focused-test`): for each handler, one unclaimed and one superseded claim,
-each with zero provider calls and unchanged rows. Red: move the first effect above the check. Green:
-`just test-verbose` on that handler's test file. After the last handler, `just type` and `just test`.
+each with zero provider calls and unchanged rows, objects and files. Red: move the first effect
+above the check. Green: `just test-verbose` on that handler's test file. For the worker trace,
+compare the fixture's provider history with each row. Red: call the provider before `reserve`. After
+the last handler, `just type` and `just test`.
 
 **Rollback:** revert the PR on a disposable database. No applied migration is edited.
 

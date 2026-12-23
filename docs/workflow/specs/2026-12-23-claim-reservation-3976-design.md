@@ -66,7 +66,7 @@ A committed claim is a charge. It is not permission to act and does not prove di
 ## CR-2: reserve
 
 One transaction in the shared internal service (D11, D16), opened after CR-1 commits and before any
-provider call. Lock order:
+provider, object-store or file effect. Lock order:
 
 1. Object locks needed by the operation, in the `LockScope` order (`src/kdive/db/locks.py:38`).
 2. Worker-incarnation advisory lock and row, as in CR-1.
@@ -90,13 +90,15 @@ Then act on the step key:
 | Same key and digest, linked to this attempt | Return the stored reservation. Write nothing |
 | Same key, different digest | Conflict. Write nothing |
 | Same key, unresolved, linked to an earlier attempt | Inspection only. #3977 decides transfer |
-| Same key, settled | Return the stored outcome. #3978 owns its content |
+| Same key, settled with a final outcome | Return the stored outcome. #3978 owns its content |
+| Same key, settled as a proved-absent, retryable effect | Return that result. It is not final: #3977 decides how this attempt is linked and may act |
 | Another unresolved step on the target | Hold. Write nothing. #3977 decides how that step is resolved |
 
 CR-2 never changes `jobs.attempt` or `max_attempts` and never creates an attempt record. A retry
-therefore cannot charge again. A reserved step permits a later dispatch check. It is not dispatch.
-A handler that only writes to the database reserves no step (D15). It runs the claim check inside
-each of its own transactions, after any object lock and before the first write.
+therefore cannot charge again. A reserved step permits a later dispatch check. It is not dispatch. A
+handler that only writes to the database reserves no step (D15). It runs the claim check inside each
+of its own transactions, after any object lock and before the first write. A provider or guest read
+has nothing to recover, so it reserves no step; the claim check runs and commits first.
 
 ## Trace of one job
 
@@ -158,28 +160,30 @@ No list of call sites proves coverage. The proof is two checks, with the limits 
 **CV-1: required claim type.** Each function in `src/kdive/jobs/handlers/` or
 `src/kdive/jobs/worker.py` that can cause or commit an effect, itself or through a callee, takes
 the claim as a required parameter typed `ClaimedJob`. It takes no separate job ID, attempt or
-generation, no optional claim and no default. Callable aliases and protocols name the same type. A
-nested function may use its enclosing function's claim. An effect is a provider or guest call,
-including one that only reads, or a write to the database, the object store or a file that outlives
-the call. Logs and metrics are not effects. A function is exempt only if it computes, reads kdive's
-own state or builds a callable without running it. The worker loop up to and including `dequeue`
-runs before a claim exists and is outside the rule.
+generation, no optional claim and no default. Callable aliases and protocols for these functions
+name the same type; one that mirrors a provider or store port keeps the port's shape. A nested
+function may use its enclosing function's claim. An effect is a provider or guest call, including
+one that only reads, or a write to the database, the object store or a file that outlives the call.
+Logs and metrics are not effects. A function is exempt only if it computes, reads kdive's own state
+or builds a callable without running it. The worker loop up to and including `dequeue` runs before a
+claim exists and is outside the rule.
 
-These cases change shape, not only annotation:
+Examples that change shape, not only annotation:
 
 | Today | Cases |
 |---|---|
-| Separate job ID and attempt | `_execute_install_plan`, `_run_install_step`, `Worker._heartbeat_loop` |
+| Separate job ID or attempt | `_execute_install_plan`, `_run_install_step`, `_provider_lifecycle_call`, `Worker._heartbeat_loop` |
 | Unclaimed `Job` | Registered handlers, `Worker._finalize_handler`, `Worker._commit_external_result` |
-| No claim at all | `_run_boot_and_capture_outcome`, `record_expected_crash`, `record_crash_halted_live` |
+| No claim at all | `_run_boot_and_capture_outcome`, `record_expected_crash`, `capture_run_console`, `_seal_pending`, `_persist_local_resolved_cpu` |
 | Optional job | `diagnostics_worker_check_handler` |
 
 Only the parameter is decided here. What heartbeat and completion do with it is #3977 and #3978.
 
 **CV-2: refusal at run time.** A `ClaimedJob` is data, and any code can build one. The claim check
-compares it with the attempt record under lock before any effect: in CR-2 before a provider call, or
-in the transaction that writes. An unclaimed, forged, superseded, expired or canceled claim is
-refused with zero provider calls and unchanged rows. A stage entered after CR-2 is refused by
+compares it with the attempt record under lock before any effect: in CR-2 before a provider,
+object-store or file effect, or in the claim check that CR-2 requires for database-only work and
+reads. An unclaimed, forged, superseded, expired or canceled claim is refused with zero provider
+calls and unchanged rows, objects and files. A stage entered after CR-2 is refused by
 #3977's dispatch check, which takes the same claim.
 
 | Bypass | CV-1 | CV-2 |
@@ -205,9 +209,10 @@ also unannotated but receives a real claim.
 
 **Estimate, not proof.** At `a767312a8`, applying these types in a scratch copy, including
 `dequeue` and `JobHandler`, made `ty` flag 419 lines in 73 files under `tests/` and 165 lines in 26
-source files, plus two in the interruption exhibit under `docs/development/`. A call can flag several
-lines, and some lines only read the new `dequeue` result. No existing ignore comment hid a further
-site.
+source files, plus two in the interruption exhibit under `docs/development/`. A call can flag
+several lines, and some lines only read the new `dequeue` result. The scratch copy changed the
+functions that take a job today plus `_run_boot_and_capture_outcome`, so callers of others that gain
+a claim add to it. No existing ignore comment hid a further site.
 
 ## Independent observations
 
