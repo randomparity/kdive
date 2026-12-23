@@ -27,7 +27,7 @@ This issue changes documents only. The tasks below run under #3940.
 ## Global Constraints
 
 - Fresh 0.6.0 installations only. Preserve applied migrations. Keep the deployment inactive until
-  the last handler reserves through CR-2.
+  every retained operation reserves through CR-2.
 - Keep provider ports, `ProviderInvocation`, `Job`, tool responses and the `jobs` columns unchanged.
 - Prove with `fault_inject` first. Provider calls stay outside transactions.
 - Follow the #3921 test rules: no compatibility path, optional check or fabricated evidence.
@@ -40,8 +40,8 @@ This issue changes documents only. The tasks below run under #3940.
 | New migration, number assigned to #3940 | Attempt, step and link tables; claim-function edit; claim-check and reservation lock function; grants |
 | `src/kdive/jobs/queue.py`, `src/kdive/jobs/models.py` | `ClaimedJob` from `dequeue`; `JobHandler` accepts it |
 | `src/kdive/jobs/worker.py` | Carry `ClaimedJob` through each stage |
-| Shared service module, named by #3931 | Claim check and `reserve`; removes direct dispatch decisions from handlers |
-| `src/kdive/jobs/handlers/`, `src/kdive/jobs/assembly.py` | CV-1 signatures; then reserve before the first effect |
+| Shared service module, named by #3931 | Claim check and `reserve` |
+| `src/kdive/jobs/handlers/`, `src/kdive/jobs/assembly.py` | CV-1 signatures; then the claim check before the first effect |
 | `tests/`, `docs/development/ownership-interruption/exhibit/` | TR-1 to TR-7 |
 
 ## Task 1: record the claim and require its type (CR-1, CV-1)
@@ -103,35 +103,24 @@ Green: `just test-verbose` with the new paths. Then `just type` and `just test`.
 
 ## Task 3: refuse before each effect (CV-2)
 
-1. Convert one retained handler at a time. A provider, object-store or file effect calls `reserve`
-   first. A database-only handler calls `require_claim` in each transaction before its first write,
-   and a handler that only reads from a provider or guest calls it before the read.
+1. Convert one retained handler at a time. It calls `require_claim` and commits before its first
+   provider, object-store, file or guest call, and calls it inside each database transaction before
+   the first write. No production handler calls `reserve` in this plan. Each operation gains that
+   call with its dispatch (#3977) and settlement (#3978), in the change under #3932 that moves it.
 2. Convert TR-4 sites that enter a handler. Reach a final attempt by repeated real claims with an
    aged lease. Queue-only setup rows stay.
 3. Put one row per affected test in the PR table required by #3921, and name each function that
    tests enter directly and the PR treats as exempt.
-4. After the first converted `fault_inject` handler, run T1–T15 through `Worker.run_once`, paused by
-   barrier, as the specification's fake observation requires.
+4. Run T1–T15 through `Worker.run_once`, paused by barrier, with a handler that the test registers.
+   It calls `reserve` and stops, because no trace row passes the dispatch check.
 
 **Verification** (`Mode: focused-test`): for each handler, one unclaimed and one superseded claim,
 each with zero provider calls and unchanged rows, objects and files. Red: move the first effect
 above the check. Green: `just test-verbose` on that handler's test file. For the worker trace,
-compare the fixture's provider history with each row. Red: call the provider before `reserve`. After
-the last handler, `just type` and `just test`.
+compare the `fault_inject` provider history with each row. Red: the test handler calls the provider
+before `reserve`. After the last handler, `just type` and `just test`.
 
 **Rollback:** revert the PR on a disposable database. No applied migration is edited.
-
-## Cases that earlier reviews raised
-
-| Site | Rule | Found by |
-|---|---|---|
-| `tests/integration/test_fault_inject_spine.py:107` | TR-1 | Type |
-| `tests/integration/test_m1_allocation_accounting.py:572` | TR-1 | Type |
-| `tests/adversarial/test_provider_state_races.py:250,255,332,337` | TR-2 | Type |
-| `tests/jobs/handlers/test_runs_install.py:236`, `tests/jobs/handlers/test_runs_boot.py:874` | TR-1 | Type |
-| `tests/integration/ownership/retries.py:282,385,401`, reached from `test_invocation.py:16` | TR-3 | Type, at the `dequeue` result in `retries.py:289` |
-| `tests/jobs/handlers/test_diagnostic_sysrq_handler.py:730` | TR-1 | Refusal; its `job` argument has no annotation |
-| `tests/jobs/test_queue.py:1092,1106` | TR-4 | Refusal, if the test enters a handler or CR-2 |
 
 ## This change
 

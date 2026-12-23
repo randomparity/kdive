@@ -25,14 +25,15 @@ nothing shows who spent an attempt or whether that holder was ever allowed to ac
 | Attempt | The charge for one claim: ordinal within the job's budget | `jobs.attempt`, copied to the attempt record |
 | Step | One effect that can be recovered on its own, stable across attempts | New step record |
 
-The **attempt record** holds job, generation, admission, ordinal, invocation, claim time and
-initial lease deadline. It is unique on (job, generation) and is never updated or deleted. It
-references the job by ID without a foreign key because rootfs reclaim deletes finished jobs
+The **attempt record** holds job, generation, admission, ordinal, invocation, claim time and initial
+lease deadline. It is unique on (job, generation) and is never updated or deleted. It references the
+job by ID without a foreign key because rootfs reclaim deletes finished jobs
 (`src/kdive/reconciler/cleanup/artifacts/investigation_rootfs.py:292`) and history must outlive
 them. A **step record** is keyed by job, admission, operation, target and target generation. It
-stores the digest of normalized inputs, the expected outputs and the authorizing principal.
-An append-only **step-attempt link** joins a step to the attempt that reserved it. One attempt
-may reserve several steps. These are the step and attempt records approved in D10 and D15.
+stores the digest of normalized inputs, the expected outputs and the authorizing principal. This key
+is for queued work; #3982 defines the key for a synchronous request. An append-only **step-attempt
+link** joins a step to the attempt that reserved it. One attempt may reserve several steps. These
+are the step and attempt records approved in D10 and D15.
 
 `ProviderInvocation` stays (job ID, ordinal). It selects faults and labels calls. It is not
 authority, so it does not carry the generation.
@@ -100,6 +101,10 @@ handler that only writes to the database reserves no step (D15). It runs the cla
 of its own transactions, after any object lock and before the first write. A provider or guest read
 has nothing to recover, so it reserves no step; the claim check runs and commits first.
 
+A reserved step holds its target until it is settled. An operation therefore starts to call CR-2
+only in the change under #3932 that also gives it #3977's dispatch check and #3978's settlement.
+Until then its handler runs and commits the claim check before its first effect.
+
 ## Trace of one job
 
 Job J has a budget of two. W1 and W2 are separate invocations. Provider calls stay at zero in each
@@ -125,7 +130,7 @@ row, because no row passes the dispatch check owned by #3977.
 
 T10 and T11 are decided by the job row lock. In T9, T11 and any later state, missing evidence means
 inspection only. In T5 the missing step is itself the evidence, provided that each effect goes
-through CR-2. Until #3940 has moved the last handler, the deployment stays inactive.
+through CR-2. Until every retained operation reserves through CR-2, the deployment stays inactive.
 
 ## Compared with today's controls
 
@@ -140,7 +145,7 @@ Each affected test falls under one rule. #3940 supplies the per-test table.
 
 | Rule and sites | Previous assumption | Guarantee | Decision and reason | Replacement proof |
 |---|---|---|---|---|
-| **TR-1** Handler or worker stage entered directly | A queued or built `Job` may cause effects | Kept: routing, readiness, billing, refusal and cleanup results | Correct the fixture: enqueue, claim through `dequeue`, pass the `ClaimedJob`. The old input cannot occur | Same assertions, plus one record, and one link per external effect. For each handler, separate tests refuse an unclaimed and a superseded claim with zero provider calls and unchanged objects |
+| **TR-1** Handler or worker stage entered directly | A queued or built `Job` may cause effects | Kept: routing, readiness, billing, refusal and cleanup results | Correct the fixture: enqueue, claim through `dequeue`, pass the `ClaimedJob`. The old input cannot occur | Same assertions, plus one record and, once the operation reserves, one link per effect. For each handler, separate tests refuse an unclaimed and a superseded claim with zero provider calls and unchanged objects |
 | **TR-2** The same in a race | Contenders need no claim | Kept: exclusion, final state, no leaked domain | Claim each job under its own invocation before the barrier, so the race stays between effects | Same interleavings and assertions; the loser's attempt stays charged |
 | **TR-3** Real claim or worker | The `jobs` row is the only history | Kept: order, lanes, rollback, charging, retry and exhaustion | Keep and extend; the claim path is still the contract | One record per committed claim, none after rollback, and exact history through replacement |
 | **TR-4** Direct write of holder, ordinal or running state | A forged row equals a claim | Kept: the behavior under test. Withdrawn: authority from a forged row (#3921 bans fabricated evidence) | If the test enters a handler or CR-2, use real claims and age only the lease. Otherwise keep the row as setup without authority | Real history up to the final attempt; one control shows CR-2 refuses a forged running row |
@@ -180,10 +185,10 @@ Examples that change shape, not only annotation:
 Only the parameter is decided here. What heartbeat and completion do with it is #3977 and #3978.
 
 **CV-2: refusal at run time.** A `ClaimedJob` is data, and any code can build one. The claim check
-compares it with the attempt record under lock before any effect: in CR-2 before a provider,
-object-store or file effect, or in the claim check that CR-2 requires for database-only work and
-reads. An unclaimed, forged, superseded, expired or canceled claim is refused with zero provider
-calls and unchanged rows, objects and files. A stage entered after CR-2 is refused by
+compares it with the attempt record under lock before any effect, inside CR-2 when the operation
+reserves a step and alone otherwise. An unclaimed, forged, superseded, expired or canceled claim is
+refused with zero provider calls and unchanged rows, objects and files. A stage entered after CR-2
+is refused by
 #3977's dispatch check, which takes the same claim.
 
 | Bypass | CV-1 | CV-2 |
@@ -227,10 +232,11 @@ a claim add to it. No existing ignore comment hid a further site.
 
 CR-1, CR-2, T1 to T15, TR-1 to TR-7, CV-1 and CV-2 are the stable references. Charging stays with
 the claim function; holder history moves from `jobs.worker_id` to attempt records; the reservation
-decision moves from handlers to the shared service. Dispatch, heartbeat and transfer: #3977.
-Settlement: #3978. Cancellation: #3979. Heartbeat and completion now compare only holder and
-ordinal, which T14 shows can recur, so #3977 and #3978 must take the generation from `ClaimedJob`.
-Teardown requests and repair callers: #3980, #3981. Shared ADR: #3931.
+decision moves from handlers to the shared service, one operation at a time under #3932. Dispatch,
+heartbeat and transfer: #3977. Settlement: #3978. Cancellation: #3979. Heartbeat and completion now
+compare only holder and ordinal, which T14 shows can recur, so #3977 and #3978 must take the
+generation from `ClaimedJob`. Teardown requests and repair callers: #3980, #3981. Synchronous
+export: #3982. Shared ADR: #3931.
 
 ## Failure model
 
