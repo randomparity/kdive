@@ -218,8 +218,8 @@ compares it with the attempt record under lock before an effect starts and befor
 published, inside CR-2 when the operation reserves a step and alone otherwise. Cleanup is outside
 it. An unclaimed, forged, superseded, expired or canceled claim is refused at handler entry with
 zero provider calls and unchanged rows, objects and files. A claim lost later has its result refused
-and its cleanup still runs. A stage entered after CR-2 is refused by
-#3977's dispatch check, which takes the same claim.
+and its cleanup still runs. A stage entered after CR-2 is refused by the dispatch check of #3977,
+which takes the same claim.
 
 | Bypass | CV-1 | CV-2 |
 |---|---|---|
@@ -242,7 +242,8 @@ also unannotated but receives a real claim.
   effect.
 - `test_cancelled_install_releases_only_after_provider_settles` and
   `test_canceled_release_preserves_other_fences` keep their assertions. For each cleanup row above, a
-  test cancels the job after the effect starts and shows the result refused and the cleanup done.
+  test reaches that row's case with the job canceled after its effect starts, and shows the result
+  refused and the cleanup done.
 - The PR table names each function that tests enter directly and that #3940 treats as exempt.
 - No compatibility overload, optional check or test-only production branch is added.
 

@@ -120,9 +120,9 @@ Green: `just test-verbose` with the new paths. Then `just type` and `just test`.
 
 **Verification** (`Mode: focused-test`): for each handler, one unclaimed and one superseded claim,
 each with zero provider calls and unchanged rows, objects and files. Red: move the first effect
-above the check. For each cleanup in the specification's table, cancel the job after its effect
-starts. Red: put the claim check before the cleanup and see the hold or object remain. Green: `just
-test-verbose` on that handler's test file. For the worker trace, compare the `fault_inject` provider
+above the check. For each cleanup in the specification's table, reach its case with the job canceled
+after its effect starts. Red: put the claim check before the cleanup and see the hold or object
+remain. Green: `just test-verbose` on that handler's test file. For the worker trace, compare the `fault_inject` provider
 history with each row. Red: the test handler calls the provider before `reserve`. After the last
 handler, `just type` and `just test`.
 
