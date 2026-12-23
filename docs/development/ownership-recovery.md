@@ -53,6 +53,11 @@ with a funded second project. It supplies no native or billing qualification.
 
 ## Observations for #3921
 
+The table below records historical failures at the named revision. The current explicit
+`reproduce.py` selection contains seven unsafe-replay, six unresolved-cleanup and one
+stale-cleanup case. The missing-fault family has moved to ordinary `test_faults.py`
+pre-effect controls; it is no longer a selector in `reproduce.py`.
+
 On production revision `fd8173b37` with Linux arm64, Python 3.14 and Docker,
 the explicit selection exposed the following gaps. In the parameterized replay
 cases `True` means the controller killed the first worker and verified exit.
@@ -74,5 +79,48 @@ owner, reason, safe action and withheld effect at the stop before proceeding.
 Keep unresolved slots drained. Adapt the success-specific observations when the
 approved recovery path changes. The tests witness process death externally.
 They cannot establish deployment-specific termination or provider quiescence on a
-real host. Synthetic `host_dump` tests retrieval and publication only. #3921 owns
-the remaining regressions and kdump admission. #3922 owns native proof.
+real host. The historical synthetic `host_dump` path gave retrieval/publication evidence
+only. `test_kdump.py` now checks admitted fake kdump with faults on/off and counts
+admission refusals separately (#3938). #3932 owns the remaining backend recovery
+regressions; #3922 owns native proof.
+
+## Accepted work after actual worker death
+
+`test_execution.py` and `test_delayed.py` extend the fixture with one controller-owned
+spawned executor per case. Its inventory and ordered history survive the submitting worker.
+Actual assembled-fake calls submit the job invocation, attempt, worker, System, operation,
+target generation and capture execution identity. Acceptance, physical effects, individual
+object versions, completion and reply receipt are distinct observations. The generation
+is fixture data; it adds no production database or provider interface.
+
+The controller observes the live claim after renewal stops, kills and joins the worker,
+verifies SIGKILL and non-liveness, then observes the unchanged expired deadline on the
+database clock. Before releasing effects it checks actual inventory or exact stored
+versions. A raw-only capture has one raw object and no redacted object. A held destroy
+retains its original target and generation until one matching removal is released.
+
+The replacement capture cases claim the same job at attempt two against the same executor.
+They verify distinct capture executions, the retained history prefix and both completion
+orders. At second acceptance only the original raw version may exist. After explicitly
+releasing the second raw write, both exact raw versions must exist without redacted objects.
+Between completions, the earlier attempt has its exact pair while the later remains raw-only;
+early physical writes fail even when their observations are delayed. A completed effect can
+remain observable with no reply to the dead worker. Driver
+adoption checks exact completion and physical evidence without replay. A separate hold
+retains the original owner, names missing completion evidence, offers `inspect-executor`,
+and withholds replay, publication and cleanup. These driver assertions provide no production
+recovery or deployment-witness qualification; #3931/#3932 retain that work.
+
+On macOS, a focused committed run is:
+
+```sh
+just test-linux HEAD tests/integration/ownership/test_execution.py \
+  tests/integration/ownership/test_delayed.py
+```
+
+Stage/acceptance waits use a 35-second monotonic wall-clock limit per observation. A missed
+observation fails the experiment; inspect the named operation and rerun after correcting the
+fixture. A worker waits at most 90 seconds on its monotonic clock per reply; expiry fails
+the experiment and requires inspection and correction before rerunning. Cleanup stops and reaps
+owned workers and executor before manager shutdown and versioned bucket deletion. Failed
+cleanup fails the test. No shared container or host cleanup is performed.
