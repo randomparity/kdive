@@ -33,11 +33,14 @@ REFERENCE = (
     "tests/providers/contract/",
 )
 # Code that decides who holds a job, or acts on a job, its System or its leftovers once that work
-# is judged over. Handlers, payloads, telemetry, enqueueing and object-store retention are left out.
+# is judged over. systems.py is the one handler here: it publishes System results and discharges
+# teardown cleanup. The other handlers are uncovered until their finishing code is converted
+# (#3940). Payloads, telemetry, enqueueing and object-store retention are left out.
 OWNERSHIP = (
     "src/kdive/jobs/queue.py",
     "src/kdive/jobs/worker.py",
     "src/kdive/jobs/capture_operations/recovery.py",
+    "src/kdive/jobs/handlers/systems.py",
     "src/kdive/reconciler/repairs/",
     "src/kdive/reconciler/cleanup/provider_resources/capture_reaping.py",
     "src/kdive/reconciler/cleanup/provider_resources/dump_volume_reaping.py",
@@ -47,7 +50,6 @@ OWNERSHIP = (
 NOT_OWNERSHIP = (
     "src/kdive/reconciler/repairs/__init__.py",
     "src/kdive/reconciler/repairs/console_rotation.py",
-    "src/kdive/reconciler/repairs/debug_sessions.py",
 )
 OWNERSHIP_TESTS = ("tests/integration/ownership/",)
 REAL = (
