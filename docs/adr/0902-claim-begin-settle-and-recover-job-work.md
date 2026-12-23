@@ -25,8 +25,8 @@ One internal service, used by the server, workers and reconciler, will decide wh
 target. Public tools and existing provider ports keep their signatures.
 
 **Number every claim.** Each job has a claim number that rises whenever a worker takes it and never
-goes back, even when the job is recycled. Today a recycled job restarts its attempt count, so an old
-worker can look current again.
+goes back, even when the job is recycled. Today a recycled job usually restarts its attempt count,
+so an old worker can look current again.
 
 **Record each change before making it.** One transaction checks that the claim is current and the
 target is free, then saves a row in a new `effects` table. Only then does the worker make the call;
@@ -40,7 +40,8 @@ Object locks come first, and no database lock is held during a provider call.
 **An unfinished row is a hold.** It blocks other changes to the target and keeps its physical slot
 occupied, even if the job expired, failed or was canceled and billing has ended. No force option
 skips it. The invariant is: *every* path that changes a target either begins a change this way or,
-until it is converted (see below), first checks for a hold.
+until it is converted (see below), first checks for a hold. Closing the row does not free the slot:
+it stays occupied until teardown is confirmed or inspection shows nothing was left behind.
 
 **Recover by looking first.** An expired lease proves nothing. Before anyone acts on an unfinished
 row, recovery needs two proofs:
@@ -56,8 +57,8 @@ Recovery then looks at the target and closes the row with one of these results:
 - *Completed:* the job, or a later request if the job has ended, continues from there.
 - *Nothing happened:* the job may retry within its attempt limit.
 - *Partly done:* only a call that is safe to repeat, or an authorized teardown, may follow.
-- *Unknown*, because the change left no trace or the provider cannot report it: the job fails and
-  the change is never repeated automatically. An authorized teardown may follow.
+- *Unknown*, when both proofs exist but the change left no trace or the provider cannot report it:
+  the job fails and the change is never repeated automatically. An authorized teardown may follow.
 
 If a proof is missing, or the target cannot be reached or is not the recorded one, the hold stays.
 Job and status responses gain a `data.recovery` field that names the missing evidence and the next
@@ -75,10 +76,10 @@ that old requests cannot run afterwards and running guests survive.
 **Cancel stops new changes, not running ones.** A running call continues and still holds its target.
 
 **One exception to the recovery rule.** That rule says a stale worker cannot clear a hold. We let a
-worker whose job was canceled, expired or failed close its *own* row, if the provider gave a
-definite reply, the claim number is unchanged and nobody has taken over. Discarding that reply could
-force a needless reboot. The worker changes nothing else. Recovery releases a build or drops a Run
-step afterwards.
+worker whose job was canceled, expired or failed close its *own* row with the result it received, if
+the provider gave a definite reply, the claim number is unchanged and nobody has taken over.
+Discarding that reply could force a needless reboot. The worker changes nothing else. The next claim
+reads that result first. Recovery releases a build or drops a Run step afterwards.
 
 **Convert one operation at a time, on the fake first.** A single PR moves an operation to these
 rules, deletes its old code and passes four cases on `fault_inject`: worker killed during the call,
@@ -88,6 +89,8 @@ today but respect holds.
 
 Earlier decisions that change:
 
+- [ADR-0069](0069-reservation-pending-queue-scheduler.md): a host slot can stay occupied after its
+  allocation ends.
 - [ADR-0111](0111-orphaned-domain-name-fallback-reaping.md): cleanup no longer removes a leaked
   domain by name alone. An operator inspects it.
 - [ADR-0325](0325-force-crash-crashing-state.md): a System stays `crashing` until a crash is
@@ -98,7 +101,8 @@ Earlier decisions that change:
   build, not the worker.
 - [ADR-0843](0843-bound-automatic-ordinary-teardown-replay.md) and
   [ADR-0872](0872-ordinary-teardown-lease-expiry-replay.md): the single automatic teardown retry
-  also needs both proofs. An admin can also restart a canceled teardown.
+  also needs both proofs.
+- [ADR-0435](0435-reclaim-failed-provision-artifacts.md): an admin can restart a canceled teardown.
 
 ## Consequences
 
