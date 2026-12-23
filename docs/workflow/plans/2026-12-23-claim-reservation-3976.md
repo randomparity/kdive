@@ -16,7 +16,7 @@ Expected implementation size: 2000–3000 changed lines (M) — sum of the parts
 | Queue, worker and shared service | 200–300 | `ClaimedJob`, handoff, claim check, `reserve` |
 | Handler signatures and bodies | 400–600 | 165 flagged source lines, 66 signatures, helpers that gain a claim |
 | Existing tests | 500–900 | 419 flagged lines, callers of functions that gain a claim, and claim setup, less shared helpers |
-| New tests | 700–900 | 15 trace cases and two refusals for each retained handler |
+| New tests | 700–900 | 15 trace cases and two refusals for each registered handler |
 
 `M` is this issue's frozen design complexity, not a size label for #3940. The range is well above that
 band because one type change reaches every handler and its tests. #3940 re-estimates at its own
@@ -60,7 +60,9 @@ This issue changes documents only. The tasks below run under #3940.
    pass a `ClaimedJob` to a handler that expects a `Job`, and no bridge between them is allowed.
 5. Add one test helper that enqueues, registers a worker and claims through `dequeue`. It checks
    that it claimed the intended job. Use it to resolve each flagged test under TR-1, TR-2 or TR-3,
-   and annotate the helpers that hide a job behind `Any` or no annotation.
+   and each TR-4 test that enters a handler. Tests of a withdrawn handler that is still registered
+   follow the same rules; TR-6 waits for #3934. Annotate the helpers that hide a job behind `Any` or
+   no annotation.
 
 **Verification** (`Mode: focused-test` for each contract)
 
@@ -103,11 +105,13 @@ Green: `just test-verbose` with the new paths. Then `just type` and `just test`.
 
 ## Task 3: refuse before each effect (CV-2)
 
-1. Convert one retained handler at a time. It calls `require_claim` and commits before its first
-   provider, object-store, file or guest call, and calls it inside each database transaction before
-   the first write. No production handler calls `reserve` in this plan. Each operation gains that
-   call with its dispatch (#3977) and settlement (#3978), in the change under #3932 that moves it.
-2. Convert TR-4 sites that enter a handler. Reach a final attempt by repeated real claims with an
+1. Convert one registered handler at a time. It calls `require_claim` and commits before its first
+   provider, object-store, file or guest call, and calls it inside each database transaction that
+   publishes a result, before the first write. Cleanup, as the specification defines it, keeps its
+   current fence and still runs when the result is refused. No production handler calls `reserve` in
+   this plan. Each operation gains that call with its dispatch (#3977) and settlement (#3978), in
+   the change under #3932 that moves it.
+2. Finish the TR-4 sites that enter a handler. Reach a final attempt by repeated real claims with an
    aged lease. Queue-only setup rows stay.
 3. Put one row per affected test in the PR table required by #3921, and name each function that
    tests enter directly and the PR treats as exempt.
@@ -116,9 +120,11 @@ Green: `just test-verbose` with the new paths. Then `just type` and `just test`.
 
 **Verification** (`Mode: focused-test`): for each handler, one unclaimed and one superseded claim,
 each with zero provider calls and unchanged rows, objects and files. Red: move the first effect
-above the check. Green: `just test-verbose` on that handler's test file. For the worker trace,
-compare the `fault_inject` provider history with each row. Red: the test handler calls the provider
-before `reserve`. After the last handler, `just type` and `just test`.
+above the check. For each cleanup in the specification's table, cancel the job after its effect
+starts. Red: put the claim check before the cleanup and see the hold or object remain. Green: `just
+test-verbose` on that handler's test file. For the worker trace, compare the `fault_inject` provider
+history with each row. Red: the test handler calls the provider before `reserve`. After the last
+handler, `just type` and `just test`.
 
 **Rollback:** revert the PR on a disposable database. No applied migration is edited.
 

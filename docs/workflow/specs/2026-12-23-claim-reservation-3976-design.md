@@ -4,7 +4,7 @@ Design for [#3976](https://github.com/randomparity/kdive/issues/3976) under #397
 the [approved 0.6.0 architecture](2026-12-20-minimum-architecture-3920-design.md). #3940
 implements it. [ADR 0018](../../adr/0018-job-queue-worker-execution.md) still counts claims and
 [ADR 0900](../../adr/0900-explicit-provider-invocation.md) still defines the provider binding.
-Scope: [frozen charter](https://github.com/randomparity/kdive/issues/3976#issuecomment-8005153901).
+Scope: [frozen charter](https://github.com/randomparity/kdive/issues/3976#issuecomment-8005928942).
 
 ## Problem
 
@@ -88,7 +88,7 @@ Then act on the step key:
 | Existing step | Result |
 |---|---|
 | None, target clear | Insert the step as reserved and its link to this attempt |
-| Same key and digest, linked to this attempt | Return the stored reservation. Write nothing |
+| Same key and digest, unresolved, linked to this attempt | Return the stored reservation. Write nothing |
 | Same key, different digest | Conflict. Write nothing |
 | Same key, unresolved, linked to an earlier attempt | Inspection only. #3977 decides transfer |
 | Same key, settled with a final outcome | Return the stored outcome. #3978 owns its content |
@@ -98,12 +98,41 @@ Then act on the step key:
 CR-2 never changes `jobs.attempt` or `max_attempts` and never creates an attempt record. A retry
 therefore cannot charge again. A reserved step permits a later dispatch check. It is not dispatch. A
 handler that only writes to the database reserves no step (D15). It runs the claim check inside each
-of its own transactions, after any object lock and before the first write. A provider or guest read
-has nothing to recover, so it reserves no step; the claim check runs and commits first.
+transaction that writes, after any object lock and before the first write. A provider or guest read
+has nothing to recover, so it reserves no step; the claim check runs and commits first. Cleanup is
+the exception, defined next.
 
 A reserved step holds its target until it is settled. An operation therefore starts to call CR-2
 only in the change under #3932 that also gives it #3977's dispatch check and #3978's settlement.
 Until then its handler runs and commits the claim check before its first effect.
+
+## Results and cleanup
+
+The claim check guards starting an effect and publishing its result, whether success, failure or
+evidence. **Cleanup** is not guarded by it. A write is cleanup only if all three hold:
+
+- it acts on something this claim started or still holds, or on a row that this claim's own write
+  made wrong;
+- it only releases, removes or corrects that thing and may record that it did so. It publishes no
+  result of the operation;
+- leaving it out would leave behind a hold, process, object or mismatch that this claim caused.
+
+Every other write needs the claim check. Cleanup runs after cancellation. After lease expiry or
+supersession it runs only as far as its current fence allows. That holds until #3978 and #3979
+replace it. A refused result must still reach the cleanup that follows it.
+
+| Cleanup today | Current fence |
+|---|---|
+| `release_build_use` after an install settles | Exact holder and attempt, job running or canceled ([ADR 0784](../../adr/0784-settled-install-build-use-release.md), migration 0172) |
+| `abandon_run_step` after a failed or canceled install, or a failed boot | Run, step and running state only. It checks no holder, so a stale caller can delete a successor's row. #3978 closes this gap |
+| Traffic capture: stop the process and record its exit | Active worker that owns the operation |
+| Traffic capture: discard an unfinished publication and its spool | Exact holder and attempt, job running or canceled |
+| `discard_unregistered_objects` in console rotation and SysRq | Same ETag and version as written, and no row for the key |
+| `reconcile_row_etag` in the same handlers, when their upload replaced an object that a peer registered | Row ID only. It writes the ETag it reads from the store |
+| Domain teardown after a provision that System teardown overtook | System state |
+
+Releases that belong to a result are not cleanup: `finalize_capture` drops its vmcore leases inside
+its guarded publication. Nor is removal that is the job's own purpose, such as System teardown.
 
 ## Trace of one job
 
@@ -150,7 +179,7 @@ Each affected test falls under one rule. #3940 supplies the per-test table.
 | **TR-3** Real claim or worker | The `jobs` row is the only history | Kept: order, lanes, rollback, charging, retry and exhaustion | Keep and extend; the claim path is still the contract | One record per committed claim, none after rollback, and exact history through replacement |
 | **TR-4** Direct write of holder, ordinal or running state | A forged row equals a claim | Kept: the behavior under test. Withdrawn: authority from a forged row (#3921 bans fabricated evidence) | If the test enters a handler or CR-2, use real claims and age only the lease. Otherwise keep the row as setup without authority | Real history up to the final attempt; one control shows CR-2 refuses a forged running row |
 | **TR-5** Other `jobs` write, such as lease age or payload | Setup may alter unrelated fields | Kept | No change; it creates no claim | Existing assertions |
-| **TR-6** Handler that #3920 withdraws | The operation is available | Withdrawn by #3920 | Retire it with refusal; do not claim for it | Refusal before effects. #3977 first moves heartbeat guarantees off traffic capture |
+| **TR-6** Handler that #3920 withdraws | The operation is available | Withdrawn by #3920 | Applies in the change that removes the handler (#3934): retire it with refusal. Until then the handler is registered and its tests follow TR-1 to TR-4 | Refusal before effects. #3977 first moves heartbeat guarantees off traffic capture |
 | **TR-7** `Job` or `ProviderInvocation` built in memory | Models are plain data | Kept: public projection and provider binding | No change; neither gains a field | Existing assertions; TR-1 governs any handler that receives one |
 
 Unsupported SysRq and boot without a probe (`tests/integration/ownership/retries.py:508`) fall under
@@ -185,10 +214,11 @@ Examples that change shape, not only annotation:
 Only the parameter is decided here. What heartbeat and completion do with it is #3977 and #3978.
 
 **CV-2: refusal at run time.** A `ClaimedJob` is data, and any code can build one. The claim check
-compares it with the attempt record under lock before any effect, inside CR-2 when the operation
-reserves a step and alone otherwise. An unclaimed, forged, superseded, expired or canceled claim is
-refused with zero provider calls and unchanged rows, objects and files. A stage entered after CR-2
-is refused by
+compares it with the attempt record under lock before an effect starts and before its result is
+published, inside CR-2 when the operation reserves a step and alone otherwise. Cleanup is outside
+it. An unclaimed, forged, superseded, expired or canceled claim is refused at handler entry with
+zero provider calls and unchanged rows, objects and files. A claim lost later has its result refused
+and its cleanup still runs. A stage entered after CR-2 is refused by
 #3977's dispatch check, which takes the same claim.
 
 | Bypass | CV-1 | CV-2 |
@@ -208,7 +238,11 @@ also unannotated but receives a real claim.
 
 - `just type` is clean over the whole tree. The change adds no type-ignore comment, `cast` or `Any`
   that hides a missing claim, and a test helper that forwards a claim declares `ClaimedJob`.
-- Each retained handler has tests that refuse an unclaimed and a superseded claim before any effect.
+- Each registered handler has tests that refuse an unclaimed and a superseded claim before any
+  effect.
+- `test_cancelled_install_releases_only_after_provider_settles` and
+  `test_canceled_release_preserves_other_fences` keep their assertions. For each cleanup row above, a
+  test cancels the job after the effect starts and shows the result refused and the cleanup done.
 - The PR table names each function that tests enter directly and that #3940 treats as exempt.
 - No compatibility overload, optional check or test-only production branch is added.
 
@@ -254,6 +288,9 @@ export: #3982. Shared ADR: #3931.
 
 - A lost claim reply (T2) wastes one attempt and one lease period. The budget bounds it.
 - Without independent evidence a replacement may stay inspection-only until an operator acts.
+- A refused result leaves the object in its in-between state. The reconciler settles some of these,
+  but a System left `provisioning` by a canceled job waits for a teardown or the end of its
+  allocation until #3979 decides that case.
 - Attempt records grow by one small row per claim and are not pruned.
 - Neither coverage check sees a fake that approves a claim, or a new effect that takes no claim and
   skips the shared service. Review is the only control for both.
