@@ -1,0 +1,133 @@
+# 0902 — Claim, begin, settle and recover job work
+
+## Status
+
+Proposed
+
+Follows the [recovery rule](../workflow/specs/2026-12-20-minimum-architecture-3920-design.md#recovery-rule)
+in the approved 0.6.0 design, with one exception stated below, and
+[ADR-0883](0883-minimum-0-6-0-architecture.md).
+
+## Context
+
+A worker takes a job from the Postgres queue and holds it with a lease, a time limit that it keeps
+extending. If that stops, another worker may take the job. That protects the job row, not the guest:
+the first worker's provider call keeps running, and libvirt can finish a request after its sender
+has died. Two workers can then act on one guest. Handlers also save a System or Run before the job,
+so a crash in between leaves them disagreeing.
+
+A *change* is one provider call that alters something outside the database. Its *target* is what it
+alters, such as a System with its domain, disks and files. A *claim* is one turn at holding a job.
+
+## Decision
+
+One internal service, used by the server, workers and reconciler, will decide who may change a
+target. Public tools and existing provider ports keep their signatures.
+
+**Number every claim.** Each job has a claim number that rises whenever a worker takes it and never
+goes back, even when the job is recycled. Today a recycled job usually restarts its attempt count,
+so an old worker can look current again.
+
+**Record each change before making it.** One transaction checks that the claim is current and the
+target is free, then saves a row in a new `effects` table. Only then does the worker make the call;
+if the reply to the save is lost, it checks first. No row means nothing was started. A row means the
+call may have been made. A job with several changes keeps the target between them.
+
+**Finish in one transaction.** The effect, its System or Run, the job, billing and audit are saved
+together, after the claim is checked again. A worker that lost its claim cannot publish a result.
+Object locks come first, and no database lock is held during a provider call.
+
+**An unfinished row is a hold.** It blocks other changes to the target and keeps its physical slot
+occupied, even if the job expired, failed or was canceled and billing has ended. No force option
+skips it. The invariant is: *every* path that changes a target either begins a change this way or,
+until it is converted (see below), first checks for a hold. Closing the row does not free the slot:
+it stays occupied until teardown is confirmed or inspection shows nothing was left behind.
+
+**Recover by looking first.** An expired lease proves nothing. Before anyone acts on an unfinished
+row, recovery needs two proofs:
+
+- *The old worker is finished or dead.* Either it recorded that its call returned, or the systemd
+  witness, our service that watches workers, proves that its service run ended. The witness will
+  also cover the server and reconciler services, which change guests too.
+- *The provider is idle*, so no earlier request can still run. A definite reply to the call proves
+  this. Otherwise the new port below must say so, or proof must show that its host rebooted.
+
+Recovery then looks at the target and closes the row with one of these results:
+
+- *Completed:* the job, or a later request if the job has ended, continues from there.
+- *Nothing happened:* the job may retry within its attempt limit.
+- *Partly done:* only a call that is safe to repeat, or an authorized teardown, may follow.
+- *Unknown*, when both proofs exist but the change left no trace or the provider cannot report it:
+  the job fails and the change is never repeated automatically. An authorized teardown may follow.
+
+If a proof is missing, or the target cannot be reached or is not the recorded one, the hold stays.
+Job and status responses gain a `data.recovery` field that names the missing evidence and the next
+step: stop the old service, restore the witness or the target, or reboot the host. If that gives no
+proof, the host operator takes over, as the recovery rule says.
+
+**Ask the provider whether earlier work has ended.** No general port reports this today, so we add
+one read-only port. Given a recorded change and its target, it answers finished (and what it found),
+still running, unknown or wrong target. Only "finished" is proof. Until a real provider supplies the
+port, its answer is unknown. libvirt makes this hard: it queues an accepted request and runs it
+[without checking that the sender is still there][rpc]. So a quiet guest is not proof, but a host
+reboot is. A libvirt daemon restart would be gentler, but it counts only after a native test shows
+that old requests cannot run afterwards and running guests survive.
+
+**Cancel stops new changes, not running ones.** A running call continues and still holds its target.
+
+**One exception to the recovery rule.** That rule says a stale worker cannot clear a hold. We let a
+worker whose job was canceled, expired or failed close its *own* row with the result it received, if
+the provider gave a definite reply, the claim number is unchanged and nobody has taken over.
+Discarding that reply could force a needless reboot. The worker changes nothing else. The next claim
+reads that result first. Recovery releases a build or drops a Run step afterwards.
+
+**Convert one operation at a time, on the fake first.** A single PR moves an operation to these
+rules, deletes its old code and passes four cases on `fault_inject`: worker killed during the call,
+late completion, cancel, and unknown result. A converted operation without those cases is refused on
+real providers, with no waivers. Provision and teardown go first, together. Other operations work as
+today but respect holds.
+
+Earlier decisions that change:
+
+- [ADR-0069](0069-reservation-pending-queue-scheduler.md): a host slot can stay occupied after its
+  allocation ends.
+- [ADR-0111](0111-orphaned-domain-name-fallback-reaping.md): cleanup no longer removes a leaked
+  domain by name alone. An operator inspects it.
+- [ADR-0325](0325-force-crash-crashing-state.md): a System stays `crashing` until a crash is
+  observed or teardown takes over.
+- [ADR-0492](0492-system-records-its-own-failure-category.md): a System's failure is saved with its
+  job's, not in a separate transaction.
+- [ADR-0784](0784-settled-install-build-use-release.md): after a cancel, recovery releases the
+  build, not the worker.
+- [ADR-0843](0843-bound-automatic-ordinary-teardown-replay.md) and
+  [ADR-0872](0872-ordinary-teardown-lease-expiry-replay.md): the single automatic teardown retry
+  also needs both proofs.
+- [ADR-0435](0435-reclaim-failed-provision-artifacts.md): an admin can restart a canceled teardown.
+
+## Consequences
+
+- **Cost of the change.** It needs a migration and changes to every handler. Some crashes and lost
+  replies will need a host reboot before the target can be used again.
+- **Waiting during boot.** A boot holds its System until the guest is up. Power and crash jobs wait,
+  and debugger calls are refused.
+- **Gaps during the rollout.** Until it is converted, an operation keeps today's crash-recovery
+  gaps. Its late requests can also mislead the proof that a provider is idle, so #3940 must set a
+  stricter rule for then.
+- **One table instead of step records plus attempt history.** If an attempt dies before starting a
+  change, we lose who held it.
+- **A teardown retry reuses its job.** The old error is overwritten; effects and audit remain.
+- **Inventory file export stays out.** It replaces one file atomically and never retries by itself,
+  so a lock and an audit entry before the write should be enough. #3982 must verify this.
+
+## Considered & rejected
+
+- **Fix each handler separately.** judgment: every path would need the same rules, and one that
+  differed would break the rest.
+- **Use longer leases.** verified: a lease limits who may update the job row. It cannot stop a
+  provider call.
+- **Run provider calls in a separate service.** judgment: ADR-0883 rejected another privileged
+  service, journal and recovery protocol for one local provider.
+- **Record "reserved" and "called" separately.** judgment: a crash between the second record and the
+  call would still need inspection. The cost: a crash just before the call counts as one during it.
+
+[rpc]: https://github.com/libvirt/libvirt/blob/6c0a57fc43f4d42e9866adc6466baf69fdbb1368/src/rpc/virnetserver.c
