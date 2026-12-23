@@ -1,5 +1,6 @@
 """Independent physical effects and observations, without replacement-worker assumptions."""
 
+from contextlib import contextmanager
 from dataclasses import replace
 from queue import Empty
 from unittest.mock import MagicMock, Mock, patch
@@ -13,6 +14,7 @@ from tests.integration.ownership.execution import (
     Channel,
     Executor,
     Machine,
+    Observation,
     Operation,
     Target,
     require_completed,
@@ -122,10 +124,38 @@ def test_wrong_stage_is_an_executor_failure(bucket: Bucket, stage: str) -> None:
             executor.advance(op, stage)
         finally:
             errors = executor.observations(op, "error")
+    assert executor.closed and executor.exitcode == 1, "executor cleanup did not finish normally"
     assert len(errors) == 1 and errors[0].operation == op
     assert errors[0].detail.startswith(f"executor invalid {stage} stage"), (
         "missed barrier is not a stage refusal"
     )
+
+
+@pytest.mark.parametrize("closed, exitcode", [(False, None), (True, -9)])
+def test_expected_error_cannot_hide_failed_cleanup(
+    monkeypatch: pytest.MonkeyPatch, closed: bool, exitcode: int | None
+) -> None:
+    @contextmanager
+    def failed_cleanup(cls, bucket):
+        executor = Mock(spec=Executor)
+        executor.closed = closed
+        executor.exitcode = exitcode
+
+        def submitted(op):
+            executor.observations.return_value = (
+                Observation(1, op, "error", detail="executor invalid complete stage"),
+            )
+
+        executor.submit.side_effect = submitted
+        executor.advance.side_effect = AssertionError("executor invalid complete stage")
+        try:
+            yield executor
+        finally:
+            raise AssertionError("executor process could not be reaped or required forced cleanup")
+
+    monkeypatch.setattr(Executor, "open", classmethod(failed_cleanup))
+    with pytest.raises(AssertionError, match="cleanup did not finish"):
+        test_wrong_stage_is_an_executor_failure(Mock(spec=Bucket), "complete")
 
 
 def test_abandoned_acceptance_is_cleaned_up(bucket: Bucket) -> None:
@@ -165,6 +195,7 @@ def test_foreign_generation_cannot_be_changed(bucket: Bucket, kind: str) -> None
             inventory = dict(executor.inventory)
             keys = bucket.open().list_prefix("")
             errors = executor.observations(op, "error")
+    assert executor.closed and executor.exitcode == 1, "executor cleanup did not finish normally"
     assert inventory == {op.name: other} and keys == []
     assert len(errors) == 1 and errors[0].operation == op
     assert errors[0].detail == "executor stale target generation"
@@ -184,6 +215,7 @@ def test_duplicate_create_cannot_be_hidden_by_one_final_entry(bucket: Bucket) ->
             executor.advance(duplicate, "apply")
         finally:
             errors = executor.observations(duplicate, "error")
+    assert executor.closed and executor.exitcode == 1, "executor cleanup did not finish normally"
     assert len(errors) == 1 and errors[0].operation == duplicate
     assert errors[0].detail == "executor duplicate create effect"
 
@@ -218,6 +250,7 @@ def test_external_executor_error_has_no_private_diagnostic(bucket: Bucket) -> No
             executor.advance(op, "raw")
         finally:
             errors = executor.observations(op, "error")
+    assert executor.closed and executor.exitcode == 1, "executor cleanup did not finish normally"
     assert len(errors) == 1 and errors[0].operation == op
     assert errors[0].detail == "RuntimeError"
 
