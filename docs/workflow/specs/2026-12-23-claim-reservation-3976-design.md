@@ -1,0 +1,193 @@
+# How a job claim survives loss before reservation
+
+Design for [#3976](https://github.com/randomparity/kdive/issues/3976) under #3972, #3931 and
+the [approved 0.6.0 architecture](2026-12-20-minimum-architecture-3920-design.md). #3940
+implements it. [ADR 0018](../../adr/0018-job-queue-worker-execution.md) still counts claims and
+[ADR 0900](../../adr/0900-explicit-provider-invocation.md) still defines the provider binding.
+Scope: [frozen charter](https://github.com/randomparity/kdive/issues/3976#issuecomment-8004058327).
+
+## Problem
+
+`Worker.run_once` commits its claim before it dispatches (`src/kdive/jobs/worker.py:303`).
+The claim charges an attempt and names the holder, but both live only in the `jobs` row. The
+next claim overwrites the holder. Recycling a finished job resets its attempt to zero under the
+same job ID (`src/kdive/jobs/queue.py:187`), so job, holder and ordinal can all recur. Afterwards
+nothing shows who spent an attempt or whether that holder was ever allowed to act.
+
+## Shared identities
+
+| Identity | Meaning | Source |
+|---|---|---|
+| Job | Queue row, possibly recycled | `jobs.id` |
+| Admission | One enqueue or recycle of a job | `jobs.created_at`, which recycling renews |
+| Invocation | One run of the worker service, proved by its credential | `worker_incarnations.incarnation` |
+| Claim generation | Position of a claim in the job's whole history. Starts at 1, rises by one per committed claim and never resets | New attempt record |
+| Attempt | The charge for one claim: ordinal within the job's budget | `jobs.attempt`, copied to the attempt record |
+| Step | One effect that can be recovered on its own, stable across attempts | New step record |
+
+The **attempt record** holds job, generation, admission, ordinal, invocation, claim time and
+initial lease deadline. It is unique on (job, generation) and is never updated or deleted. It
+references the job by ID without a foreign key because rootfs reclaim deletes finished jobs
+(`src/kdive/reconciler/cleanup/artifacts/investigation_rootfs.py:292`) and history must outlive
+them. A **step record** is keyed by job, admission, operation, target and target generation. It
+stores the digest of normalized inputs, the expected outputs and the authorizing principal.
+An append-only **step-attempt link** joins a step to the attempt that reserved it. One attempt
+may reserve several steps. These are the step and attempt records approved in D10 and D15.
+
+`ProviderInvocation` stays (job ID, ordinal). It selects faults and labels calls. It is not
+authority, so it does not carry the generation.
+
+## CR-1: claim
+
+One transaction, committed when `run_once` leaves its connection block. Lock order is unchanged:
+
+1. Worker-incarnation advisory lock, then that `worker_incarnations` row. Require the matching
+   credential, active state and current fence protocol.
+2. One eligible `jobs` row with `FOR UPDATE SKIP LOCKED`. The existing eligibility rules,
+   including `attempt < max_attempts`, stay as installed by the latest migration.
+3. Write together: job running, holder, attempt plus one, lease and heartbeat; and one attempt
+   record whose generation is the job's highest plus one. The job lock serializes generations.
+
+Only the claim function writes attempt records. No trigger or backfill creates them, so a running
+row made any other way has no record and no authority.
+
+**Handoff.** Before that transaction ends, `queue.dequeue` reads the record it just wrote while
+still holding the job lock, so no other generation can appear. It returns an immutable
+`ClaimedJob` containing the `Job` and its attempt record. The worker passes that value to the
+handler, and the handler passes it to CR-2. No later step looks up "the current generation" to
+fill in a missing one. The claim function keeps returning `jobs` rows and `jobs` gains no column:
+`Job` forbids unknown fields and is read with `SELECT *`, so either change would break its readers.
+Tool responses are still built from `Job` and do not show the generation.
+
+A committed claim is a charge. It is not permission to act and does not prove dispatch.
+
+## CR-2: reserve
+
+One transaction in the shared internal service (D11, D16), opened after CR-1 commits and before any
+provider call. Lock order:
+
+1. Object locks needed by the operation, in the `LockScope` order (`src/kdive/db/locks.py:38`).
+2. Worker-incarnation advisory lock and row, as in CR-1.
+3. The `jobs` row, `FOR UPDATE`. Read the database clock only after this lock is held.
+4. Step rows for the target.
+
+CR-1 takes no object lock and never waits for a job row, so it cannot form a cycle with CR-2.
+Under the locks require all of the following, or refuse and write nothing:
+
+- the invocation is active and the job is running with that holder and ordinal;
+- the supplied generation is the job's highest and its record names this invocation;
+- the lease deadline is later than the database clock;
+- the operation's existing policy, admission and target checks still pass.
+
+Then act on the step key:
+
+| Existing step | Result |
+|---|---|
+| None, target clear | Insert the step as reserved and its link to this attempt |
+| Same key and digest, linked to this attempt | Return the stored reservation. Write nothing |
+| Same key, different digest | Conflict. Write nothing |
+| Same key, unresolved, linked to an earlier attempt | Inspection only. #3977 decides transfer |
+| Same key, settled | Return the stored outcome. #3978 owns its content |
+| Another unresolved step on the target | Hold. Write nothing |
+
+CR-2 never changes `jobs.attempt` or `max_attempts` and never creates an attempt record. A retry
+therefore cannot charge again. A reserved step permits a later dispatch check. It is not dispatch.
+
+## Trace of one job
+
+Job J has a budget of two. W1 and W2 are separate invocations. Provider calls stay at zero in each
+row, because no row passes the dispatch check owned by #3977.
+
+| # | Boundary | Ordinal and history | Who may act | Next |
+|---|---|---|---|---|
+| T1 | CR-1 rolls back | 0, none | Nobody | J is still queued |
+| T2 | CR-1 commits, reply lost | 1, g1 W1 | Nobody: no process received `ClaimedJob` | Lease expires, then T5 |
+| T3 | CR-1 commits, W1 dies before CR-2 | 1, g1 W1, no step | Nobody | Lease expires, then T5 |
+| T4 | CR-2 rolls back | 1, g1 W1, no step | W1 while its lease is live | W1 retries CR-2 at no charge |
+| T5 | W2 claims after expiry | 2, g1 W1, g2 W2 | W2 may reserve | No step exists, so nothing W1 did was authorized |
+| T6 | W1 reserves late | Unchanged | W2 | Refused: g1 is not the highest |
+| T7 | W1 reserves after expiry, before any reclaim | 1, g1 W1 | Nobody | Refused on the database clock |
+| T8 | CR-2 commits, reply lost | Step linked to that attempt | Same holder | Retry returns the same step |
+| T9 | CR-2 commits, holder dies | Step reserved, link kept | Successor inspects only | #3977 |
+| T10 | Cancel commits before CR-2 | Charge and record kept | Nobody | Refused: J is not running |
+| T11 | CR-2 commits before cancel | Step reserved, link kept | Nobody dispatches | #3979 resolves the step |
+| T12 | Cancel a queued J | No new record | Nobody | A claim cannot select it |
+| T13 | W2 dies on ordinal 2 before CR-2 | 2, g1, g2, no step | Reconciler ends J | `lease_expired`; no third claim |
+| T14 | J is recycled and W1 claims it | 1, g1, g2, g3 W1 | W1 with g3 | W1's old g1 value is refused although job, holder and ordinal match |
+
+T10 and T11 are decided by the job row lock. In T9, T11 and any later state, missing evidence means
+inspection only. In T5 the missing step is itself the evidence, provided that each effect goes
+through CR-2. Until #3940 has moved the last handler, the deployment stays inactive.
+
+## Compared with today's controls
+
+- **Rollback:** `tests/jobs/test_worker.py:314` keeps its queued state and missing journal line.
+  It adds that no attempt record exists.
+- **Charge:** `tests/jobs/test_queue.py:1272` keeps first-in order, holder and ordinal 1. It adds
+  exactly one matching record with generation 1.
+
+## Test rules
+
+The plan's script assigns each affected call site to one rule. #3940 supplies the per-test table.
+
+| Rule and sites | Previous assumption | Guarantee | Decision and reason | Replacement proof |
+|---|---|---|---|---|
+| **TR-1** Handler or worker stage entered directly | A queued or built `Job` may cause effects | Kept: routing, readiness, billing, refusal and cleanup results | Correct the fixture: enqueue, claim through `dequeue`, pass the `ClaimedJob`. The old input cannot occur | Same assertions, plus one record and one link. For each handler, a separate test refuses an unclaimed job with zero provider calls and unchanged objects |
+| **TR-2** The same in a race | Contenders need no claim | Kept: exclusion, final state, no leaked domain | Claim each job under its own invocation before the barrier, so the race stays between effects | Same interleavings and assertions; the loser's attempt stays charged |
+| **TR-3** Real claim or worker | The `jobs` row is the only history | Kept: order, lanes, rollback, charging, retry and exhaustion | Keep and extend; the claim path is still the contract | One record per committed claim, none after rollback, and exact history through replacement |
+| **TR-4** Direct write of holder, ordinal or running state | A forged row equals a claim | Kept: the behavior under test. Withdrawn: authority from a forged row (#3921 bans fabricated evidence) | If the test enters a handler or CR-2, use real claims and age only the lease. Otherwise keep the row as setup without authority | Real history up to the final attempt; one control shows CR-2 refuses a forged running row |
+| **TR-5** Other `jobs` write, such as lease age or payload | Setup may alter unrelated fields | Kept | No change; it creates no claim | Existing assertions |
+| **TR-6** Handler that #3920 withdraws | The operation is available | Withdrawn by #3920 | Retire it with refusal; do not claim for it | Refusal before effects. #3977 first moves heartbeat guarantees off traffic capture |
+| **TR-7** `Job` or `ProviderInvocation` built in memory | Models are plain data | Kept: public projection and provider binding | No change; neither gains a field | Existing assertions; TR-1 governs any handler that receives one |
+
+Unsupported SysRq and boot without a probe (`tests/integration/ownership/retries.py:508`) fall under
+TR-1 and TR-3. Both keep a real second claim. The refused SysRq is charged but reserves nothing.
+If #3921 withdraws another operation, its sites move from TR-1 to TR-6 in that change.
+
+## Independent observations
+
+- **Fake, ordinary CI (#3940, #3933).** Pause a real worker at T1–T14 boundaries by barrier. Read
+  jobs, attempts, steps and links over a separate database connection. Read provider calls from the
+  fixture-owned mutation history, which outlives the worker. Compare both with the trace.
+- **Native (#3922).** Kill the worker service after its claim commits and before CR-2. Check the
+  witness's termination record, the attempt history as a database operator, and that the libvirt
+  domain list, disks and host journal show no change until the successor reserves.
+
+## Ownership
+
+CR-1, CR-2 and TR-1 to TR-7 are the stable references. Charging stays with the claim function;
+holder history moves from `jobs.worker_id` to attempt records; the reservation decision moves from
+handlers to the shared service. Dispatch, heartbeat and transfer: #3977. Settlement: #3978.
+Cancellation: #3979. Teardown requests and repair callers: #3980, #3981. Shared ADR: #3931.
+
+## Failure model
+
+**Actors and deployments**
+
+- Fixed worker and reconciler services, project members who cancel, and operators, on the two
+  native 0.6.0 installations and disposable CI. Fresh databases only.
+
+**Invariants and assets at stake**
+
+- One charge and one record per committed claim. No reservation by a stale, expired or canceled
+  holder. History that later claims, recycling and job deletion cannot change.
+
+**Accepted failure classes**
+
+- A lost claim reply (T2) wastes one attempt and one lease period. The budget bounds it.
+- Without independent evidence a replacement may stay inspection-only until an operator acts.
+- Attempt records grow by one small row per claim and are not pruned.
+
+**Covered elsewhere**
+
+- Effects after dispatch: #3977 and #3978. Provider quiescence proof: #3933 and #3934.
+
+## Threat model
+
+No boundary is added. The existing worker-to-database boundary carries one more value.
+
+- **Actor:** a worker process that is stale or faulty but holds its own valid credential.
+- **Control:** the database derives the invocation from the credential and compares the supplied
+  generation under lock. Worker roles can read attempt records but cannot write them directly.
+  Refusals name the job and the failed check, never the credential or another holder's identity.
+- **Out of scope:** a compromised database owner or witness, which #3920 already trusts.
