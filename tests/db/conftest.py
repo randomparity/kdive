@@ -23,10 +23,13 @@ owning run holds while alive, so a concurrent suite's container is never taken
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Callable, Generator, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import urlsplit
 
 import psycopg
 import pytest
@@ -149,16 +152,86 @@ def _worker_db_name() -> str:
     return f"kdive_test_{xdist_backend.xdist_worker_id()}_{xdist_backend.worker_namespace_token()}"
 
 
-def _provision_worker_db(server_url: str, dbname: str | None = None) -> tuple[str, str]:
+def _postgres_connection_note(server_url: str, root: Path) -> str:
+    """Project owned mapping evidence without retaining raw diagnostic values."""
+    history = "unknown"
+    comparison = "unavailable"
+    try:
+        state = json.loads((root / "kdive-pg.json").read_text())
+        if _server_url_without_db(state["url"]) != _server_url_without_db(server_url):
+            raise ValueError("unowned server")
+        cid = state["container_id"]
+        if (
+            not isinstance(cid, str)
+            or len(cid) != 64
+            or any(c not in "0123456789abcdef" for c in cid)
+        ):
+            raise ValueError("unknown identity")
+        history = "passed at acquisition"
+        import docker
+
+        client = docker.from_env()
+        try:
+            container = client.containers.get(cid)
+            if container.id != cid:
+                raise ValueError("identity mismatch")
+            bindings = container.ports.get("5432/tcp")
+            if not bindings:
+                comparison = "missing"
+            else:
+                port = urlsplit(server_url).port or 5432
+                raw_ports = [binding["HostPort"] for binding in bindings]
+                if any(
+                    not isinstance(p, str)
+                    or not p.isascii()
+                    or not p.isdecimal()
+                    or not 0 < int(p) < 65536
+                    for p in raw_ports
+                ):
+                    raise ValueError("invalid mapping")
+                ports = [int(p) for p in raw_ports]
+                comparison = "match" if port in ports else "mismatch"
+        finally:
+            client.close()
+    except Exception:  # noqa: BLE001 - collection must preserve the connection exception
+        comparison = "unavailable"
+    try:
+        host = urlsplit(server_url).hostname
+        host_class = {
+            "localhost": "loopback",
+            "127.0.0.1": "loopback",
+            "::1": "loopback",
+            "host.docker.internal": "docker gateway",
+        }.get(host, "other")
+    except ValueError:
+        host_class = "unknown"
+    return (
+        f"PostgreSQL fixture: internal readiness={history} (historical only); "
+        f"external worker connection=failed; selected host class={host_class}; "
+        f"published port comparison={comparison}; mapping does not prove reachability"
+    )
+
+
+def _provision_worker_db(
+    server_url: str, dbname: str | None = None, *, owned_root: Path | None = None
+) -> tuple[str, str]:
     """Create a database on `server_url`; return (worker_url, dbname).
 
     `dbname` defaults to a fresh `_worker_db_name()`; a test may pass an explicit name
     to exercise the same-name `DROP DATABASE IF EXISTS … FORCE` reclaim path.
+    Only fixtures holding the shared container supply `owned_root`; direct and
+    external-override callers leave it absent and receive no container diagnostic.
     """
     dbname = dbname or _worker_db_name()
     ident = sql.Identifier(dbname)
     admin = _server_url_without_db(server_url)
-    with psycopg.connect(admin, autocommit=True) as conn:
+    try:
+        connection = psycopg.connect(admin, autocommit=True)
+    except psycopg.OperationalError as exc:
+        if owned_root is not None:
+            exc.add_note(_postgres_connection_note(server_url, owned_root))
+        raise
+    with connection as conn:
         conn.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(ident))
         conn.execute(sql.SQL("CREATE DATABASE {}").format(ident))
     return xdist_backend.with_database_name(server_url, dbname), dbname
@@ -204,7 +277,14 @@ def _acquire_pg_server(
 def postgres_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     require_docker = os.environ.get("KDIVE_REQUIRE_DOCKER") == "1"
     with _acquire_pg_server(tmp_path_factory, require_docker=require_docker) as server:
-        worker_url, dbname = _provision_worker_db(server)
+        worker_url, dbname = _provision_worker_db(
+            server,
+            owned_root=(
+                None
+                if os.environ.get("KDIVE_TEST_PG_URL")
+                else xdist_backend.per_run_root(tmp_path_factory)
+            ),
+        )
         try:
             yield worker_url
         finally:
@@ -276,7 +356,9 @@ class _MigratedWorkerDb:
 
 
 @pytest.fixture(scope="session")
-def _migrated_db(postgres_url: str) -> Iterator[_MigratedWorkerDb]:
+def _migrated_db(
+    postgres_url: str, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[_MigratedWorkerDb]:
     """A second per-worker database, migrated exactly once for the session (ADR-0419).
 
     Deliberately a *different* database than ``postgres_url``: the migration-runner
@@ -292,7 +374,14 @@ def _migrated_db(postgres_url: str) -> Iterator[_MigratedWorkerDb]:
     dropped.
     """
     server = _server_url_without_db(postgres_url)
-    worker_url, dbname = _provision_worker_db(server)
+    worker_url, dbname = _provision_worker_db(
+        server,
+        owned_root=(
+            None
+            if os.environ.get("KDIVE_TEST_PG_URL")
+            else xdist_backend.per_run_root(tmp_path_factory)
+        ),
+    )
     with (
         _cluster_global_role_lock(postgres_url),
         psycopg.connect(worker_url, autocommit=True) as conn,

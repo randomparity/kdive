@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import inspect
 from collections.abc import Generator, Mapping
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from pathlib import Path
+from types import SimpleNamespace
 
 import psycopg
 import pytest
@@ -250,3 +252,225 @@ def test_provision_and_drop_roundtrip_against_real_server() -> None:
         db_conftest._drop_worker_db(server, name)
         with pytest.raises(psycopg.OperationalError):
             psycopg.connect(worker_url, connect_timeout=3)
+
+
+class _MappingClient:
+    def __init__(self, calls: list[str], container: SimpleNamespace, fault: str = "") -> None:
+        self.calls, self.container, self.fault = calls, container, fault
+        self.containers = self
+        calls.append("created")
+        if fault == "create":
+            raise RuntimeError("private constructor exception")
+
+    def get(self, identity: str) -> SimpleNamespace:
+        self.calls.append("inspect " + identity)
+        if self.fault == "inspect":
+            raise RuntimeError("private diagnostic exception")
+        return self.container
+
+    def close(self) -> None:
+        self.calls.append("closed")
+        if self.fault == "close":
+            raise RuntimeError("private close exception")
+
+
+class _WorkerConnection:
+    def __init__(self, calls: list[str], phase: str, error: psycopg.OperationalError) -> None:
+        self.calls, self.phase, self.error = calls, phase, error
+
+    def __enter__(self) -> _WorkerConnection:
+        if self.phase == "entry":
+            raise self.error
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.calls.append("connection closed")
+        if self.phase == "exit":
+            raise self.error
+
+    def execute(self, *_args: object) -> None:
+        if self.phase == "ddl":
+            raise self.error
+
+
+@pytest.mark.parametrize(
+    ("bindings", "expected"),
+    [
+        ([{"HostPort": "15432"}], "match"),
+        ([{"HostPort": "5432"}], "mismatch"),
+        (None, "missing"),
+        ([{"HostPort": "54_32"}], "unavailable"),
+        ([{"HostPort": 5432.8}], "unavailable"),
+        ([{"HostPort": True}], "unavailable"),
+        ([{"HostPort": "65536"}], "unavailable"),
+        ([{}], "unavailable"),
+    ],
+)
+def test_connection_failure_preserves_safe_owned_mapping_evidence(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bindings: object, expected: str
+) -> None:
+    import json
+
+    import docker
+
+    server = (
+        "postgresql://private-user:private-password@"  # pragma: allowlist secret
+        "host.docker.internal:15432/private-db"
+    )
+    cid = "a" * 64
+    (tmp_path / "kdive-pg.json").write_text(json.dumps({"url": server, "container_id": cid}))
+    calls: list[str] = []
+
+    container = SimpleNamespace(id=cid, ports={"5432/tcp": bindings})
+    monkeypatch.setattr(docker, "from_env", lambda: _MappingClient(calls, container))
+    original = psycopg.OperationalError("original connection failure")
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise original
+
+    monkeypatch.setattr(db_conftest.psycopg, "connect", fail)
+    with pytest.raises(psycopg.OperationalError) as caught:
+        db_conftest._provision_worker_db(server, "worker", owned_root=tmp_path)
+    assert caught.value is original
+    note = " ".join(caught.value.__notes__)
+    assert "internal readiness=passed at acquisition (historical only)" in note
+    assert "external worker connection=failed" in note
+    assert "selected host class=docker gateway" in note
+    assert f"published port comparison={expected}" in note
+    assert calls == ["created", "inspect " + cid, "closed"]
+    for private in (
+        server,
+        "private-user",
+        "private-password",
+        "private-db",
+        cid,
+        "5432",
+        "15432",
+        "host.docker.internal",
+    ):
+        assert private not in note
+
+
+@pytest.mark.parametrize(
+    "condition",
+    ["absent", "malformed", "wrong-server", "bad-id", "inspect", "create", "close", "identity"],
+)
+def test_diagnostic_failure_preserves_original_and_unknown_ownership(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, condition: str
+) -> None:
+    import json
+
+    import docker
+
+    server = "postgresql://u:p@localhost:5432/test"
+    cid = "a" * 64
+    state = {"url": server, "container_id": cid}
+    if condition == "wrong-server":
+        state["url"] = (
+            "postgresql://other:secret@"  # pragma: allowlist secret
+            "elsewhere:9999/test"
+        )
+    if condition == "bad-id":
+        state["container_id"] = "private-invalid-id"
+    if condition != "absent":
+        payload = "private malformed payload" if condition == "malformed" else json.dumps(state)
+        (tmp_path / "kdive-pg.json").write_text(payload)
+    calls: list[str] = []
+
+    container = SimpleNamespace(
+        id="b" * 64 if condition == "identity" else cid,
+        ports={"5432/tcp": [{"HostPort": "5432"}]},
+    )
+    monkeypatch.setattr(docker, "from_env", lambda: _MappingClient(calls, container, condition))
+    original = psycopg.OperationalError("original failure")
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise original
+
+    monkeypatch.setattr(db_conftest.psycopg, "connect", fail)
+    with pytest.raises(psycopg.OperationalError) as caught:
+        db_conftest._provision_worker_db(server, "worker", owned_root=tmp_path)
+    assert caught.value is original
+    note = " ".join(caught.value.__notes__)
+    assert "published port comparison=unavailable" in note
+    assert "private" not in note and "secret" not in note
+    known = condition in {"inspect", "create", "close", "identity"}
+    expected_calls: list[str] = []
+    if condition == "create":
+        expected_calls = ["created"]
+    elif known:
+        expected_calls = ["created", "inspect " + cid, "closed"]
+    assert calls == expected_calls
+    assert ("internal readiness=unknown" in note) == (not known)
+
+
+@pytest.mark.parametrize("phase", ["connect", "entry", "ddl", "exit", "healthy"])
+@pytest.mark.parametrize(
+    "entry", ["first", "first-inspect", "migrated", "direct", "override", "migrated-override"]
+)
+def test_worker_connection_diagnostic_boundary_and_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    phase: str,
+    entry: str,
+) -> None:
+    import docker
+
+    server = "postgresql://u:p@localhost:5432/test"
+    cid = "a" * 64
+    monkeypatch.delenv("KDIVE_TEST_PG_URL", raising=False)
+    _isolate_root(monkeypatch, tmp_path)
+    calls: list[str] = []
+    monkeypatch.setattr(db_conftest, "_start_postgres", lambda _labels: (server, cid))
+    monkeypatch.setattr(db_conftest, "_stop_postgres", lambda identity: calls.append(identity))
+    monkeypatch.setattr(db_conftest, "_drop_worker_db", lambda *_args: calls.append("drop"))
+    original = psycopg.OperationalError("original")
+
+    def connect(*_args: object, **_kwargs: object) -> _WorkerConnection:
+        if phase == "connect":
+            raise original
+        return _WorkerConnection(calls, phase, original)
+
+    container = SimpleNamespace(id=cid, ports={"5432/tcp": [{"HostPort": "5432"}]})
+    fault = "inspect" if entry == "first-inspect" else ""
+    monkeypatch.setattr(docker, "from_env", lambda: _MappingClient(calls, container, fault))
+    monkeypatch.setattr(db_conftest.psycopg, "connect", connect)
+    monkeypatch.setattr(db_conftest, "_cluster_global_role_lock", lambda *_a: nullcontext())
+    monkeypatch.setattr(db_conftest.migrate, "apply_migrations", lambda _c: None)
+    monkeypatch.setattr(db_conftest, "_application_tables", lambda _c: [])
+    if entry in {"override", "migrated-override"}:
+        monkeypatch.setenv("KDIVE_TEST_PG_URL", server)
+
+    def run() -> None:
+        if entry == "direct":
+            db_conftest._provision_worker_db(server, "worker")
+        elif entry.startswith("migrated"):
+            with db_conftest._acquire_pg_server(tmp_path_factory, require_docker=False):
+                fixture = inspect.unwrap(db_conftest._migrated_db)(server, tmp_path_factory)
+                next(fixture)
+                fixture.close()
+        else:
+            fixture = inspect.unwrap(db_conftest.postgres_url)(tmp_path_factory)
+            next(fixture)
+            fixture.close()
+
+    if phase == "healthy":
+        run()
+    else:
+        with pytest.raises(psycopg.OperationalError) as caught:
+            run()
+        assert caught.value is original
+    owned_failure = phase == "connect" and entry in {"first", "first-inspect", "migrated"}
+    assert ("created" in calls) == owned_failure
+    assert bool(getattr(original, "__notes__", [])) == owned_failure
+    assert (cid in calls) == (entry in {"first", "first-inspect", "migrated"})
+    assert ("drop" in calls) == (phase == "healthy" and entry != "direct")
+
+
+def test_invalid_selected_url_has_no_raw_diagnostic_output(tmp_path: Path) -> None:
+    note = db_conftest._postgres_connection_note("postgresql://[private-value", tmp_path)
+    assert "internal readiness=unknown" in note
+    assert "selected host class=unknown" in note
+    assert "published port comparison=unavailable" in note
+    assert "private-value" not in note
