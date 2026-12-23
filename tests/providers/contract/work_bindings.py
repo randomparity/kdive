@@ -9,7 +9,7 @@ import multiprocessing as mp
 import signal
 from collections.abc import Callable, Generator
 from contextlib import AbstractContextManager, contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any, Protocol, cast
 from uuid import uuid4
 
@@ -112,10 +112,6 @@ class _FakeCase:
 def _open_fake() -> Generator[WorkCase]:
     with _SPAWN.Manager() as manager:
         yield _FakeCase(manager.dict(), manager.dict())
-
-
-def other_target(target: ChangeTarget) -> ChangeTarget:
-    return replace(target, system_id=uuid4())
 
 
 BINDINGS = (WorkBinding("fault-inject", _open_fake),)

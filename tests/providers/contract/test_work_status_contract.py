@@ -7,11 +7,12 @@ from __future__ import annotations
 
 from collections.abc import Generator
 from dataclasses import replace
+from uuid import uuid4
 
 import pytest
 
 from kdive.providers.ports.work_status import WorkAnswer, WorkFound, WorkState
-from tests.providers.contract.work_bindings import BINDINGS, WorkBinding, WorkCase, other_target
+from tests.providers.contract.work_bindings import BINDINGS, WorkBinding, WorkCase
 
 
 @pytest.fixture(params=BINDINGS, ids=lambda binding: binding.name)
@@ -67,9 +68,12 @@ def test_a_change_recorded_for_another_target_is_refused(case: WorkCase, finishe
     if finished:
         case.finish(WorkFound.COMPLETED)
 
-    answer = case.runtime.check_work(case.change, other_target(case.target))
-
-    assert answer == WorkAnswer(WorkState.WRONG_TARGET)
+    for target in (
+        replace(case.target, system_id=uuid4()),
+        replace(case.target, domain_name=f"{case.target.domain_name}-other"),
+    ):
+        answer = case.runtime.check_work(case.change, target)
+        assert answer == WorkAnswer(WorkState.WRONG_TARGET)
 
 
 def test_a_name_taken_over_by_another_system_is_refused(case: WorkCase) -> None:
