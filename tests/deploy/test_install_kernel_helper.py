@@ -13,6 +13,7 @@ it (a file that is not a gzip tarball) — the two conditions the contract has t
 
 from __future__ import annotations
 
+import os
 import shlex
 import shutil
 import subprocess
@@ -213,7 +214,8 @@ def _stub_guest(
     tmp_path: Path, subvolume: str = "", *, previous: bool = True
 ) -> tuple[str, dict[str, str]]:
     """Keep every guest write within the temporary boot filesystem or scratch directory."""
-    real_rm = shutil.which("rm")
+    # The system rm: a wrapper earlier on PATH would find this stub again and loop.
+    real_rm = shutil.which("rm", path=os.defpath)
     assert real_rm is not None
     stubs = tmp_path / "stubs"
     stubs.mkdir()
@@ -284,6 +286,42 @@ def _stub_guest(
         "TMPDIR": str(scratch),
     }
     return f"{stubs}:/usr/bin:/bin", env
+
+
+# Runs the next rm on PATH, as an rm safety wrapper does. The depth limit ends a loop quickly.
+_RM_WRAPPER = """#!/bin/bash
+depth=$((${RM_WRAPPER_DEPTH:-0} + 1))
+[ "$depth" -le 3 ] || exit 126
+IFS=: read -ra dirs <<<"$PATH"
+for dir in "${dirs[@]}"; do
+  [ "$dir/rm" -ef "$0" ] || [ ! -x "$dir/rm" ] || RM_WRAPPER_DEPTH=$depth exec "$dir/rm" "$@"
+done
+exit 127
+"""
+
+
+def test_stub_rm_bypasses_an_rm_wrapper_on_the_callers_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wrapper = tmp_path / "wrapper" / "rm"
+    wrapper.parent.mkdir()
+    wrapper.write_text(_RM_WRAPPER)
+    wrapper.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{wrapper.parent}{os.pathsep}{os.defpath}")
+    path, env = _stub_guest(tmp_path)
+    doomed = Path(env["TMPDIR"]) / "doomed"
+    doomed.touch()
+
+    proc = subprocess.run(
+        ["rm", str(doomed)],
+        env={"PATH": path, **env},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    assert not doomed.exists()
 
 
 def _bundle(tmp_path: Path, *, include_boot_info: bool = False) -> str:
