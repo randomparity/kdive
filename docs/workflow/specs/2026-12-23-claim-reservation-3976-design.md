@@ -4,7 +4,7 @@ Design for [#3976](https://github.com/randomparity/kdive/issues/3976) under #397
 the [approved 0.6.0 architecture](2026-12-20-minimum-architecture-3920-design.md). #3940
 implements it. [ADR 0018](../../adr/0018-job-queue-worker-execution.md) still counts claims and
 [ADR 0900](../../adr/0900-explicit-provider-invocation.md) still defines the provider binding.
-Scope: [frozen charter](https://github.com/randomparity/kdive/issues/3976#issuecomment-8004058327).
+Scope: [frozen charter](https://github.com/randomparity/kdive/issues/3976#issuecomment-8005153901).
 
 ## Problem
 
@@ -54,7 +54,8 @@ row made any other way has no record and no authority.
 
 **Handoff.** Before that transaction ends, `queue.dequeue` reads the record it just wrote while
 still holding the job lock, so no other generation can appear. It returns an immutable
-`ClaimedJob` containing the `Job` and its attempt record. The worker passes that value to the
+`ClaimedJob` containing the `Job` and its attempt record. It wraps `Job` and is not a subclass, so
+neither can be passed where the other is required. The worker passes that value to the
 handler, and the handler passes it to CR-2. No later step looks up "the current generation" to
 fill in a missing one. The claim function keeps returning `jobs` rows and `jobs` gains no column:
 `Job` forbids unknown fields and is read with `SELECT *`, so either change would break its readers.
@@ -73,7 +74,8 @@ provider call. Lock order:
 4. Step rows for the target.
 
 CR-1 takes no object lock and never waits for a job row, so it cannot form a cycle with CR-2.
-Under the locks require all of the following, or refuse and write nothing:
+Under the locks require all of the following, or refuse and write nothing. The first three are the
+**claim check**, one shared function that performs lock steps 2 and 3:
 
 - the invocation is active and the job is running with that holder and ordinal;
 - the supplied generation is the job's highest and its record names this invocation;
@@ -89,12 +91,12 @@ Then act on the step key:
 | Same key, different digest | Conflict. Write nothing |
 | Same key, unresolved, linked to an earlier attempt | Inspection only. #3977 decides transfer |
 | Same key, settled | Return the stored outcome. #3978 owns its content |
-| Another unresolved step on the target | Hold. Write nothing |
+| Another unresolved step on the target | Hold. Write nothing. #3977 decides how that step is resolved |
 
 CR-2 never changes `jobs.attempt` or `max_attempts` and never creates an attempt record. A retry
 therefore cannot charge again. A reserved step permits a later dispatch check. It is not dispatch.
-A handler that only writes to the database reserves no step (D15). It makes the same claim checks
-inside its own transaction.
+A handler that only writes to the database reserves no step (D15). It runs the claim check inside
+each of its own transactions, after any object lock and before the first write.
 
 ## Trace of one job
 
@@ -111,12 +113,13 @@ row, because no row passes the dispatch check owned by #3977.
 | T6 | W1 reserves late | Unchanged | W2 | Refused: g1 is not the highest |
 | T7 | W1 reserves after expiry, before any reclaim | 1, g1 W1 | Nobody | Refused on the database clock |
 | T8 | CR-2 commits, reply lost | Step linked to that attempt | Same holder | Retry returns the same step |
-| T9 | CR-2 commits, holder dies | Step reserved, link kept | Successor inspects only | #3977 |
+| T9 | CR-2 commits, holder dies, budget remains | Step reserved, link kept | Successor inspects only | #3977 |
 | T10 | Cancel commits before CR-2 | Charge and record kept | Nobody | Refused: J is not running |
 | T11 | CR-2 commits before cancel | Step reserved, link kept | Nobody dispatches | #3979 resolves the step |
 | T12 | Cancel a queued J | No new record | Nobody | A claim cannot select it |
-| T13 | W2 dies on ordinal 2 before CR-2 | 2, g1, g2, no step | Reconciler ends J | `lease_expired`; no third claim |
+| T13 | W2 dies on ordinal 2 before CR-2 | 2, g1, g2, no step | Reconciler ends J | `lease_expired`. If a `FAILED_OR_LAPSED_EXHAUSTED` enqueue wins before that sweep, J gains budget under a new admission and the next claim is g3 with ordinal 3 |
 | T14 | J is recycled and W1 claims it | 1, g1, g2, g3 W1 | W1 with g3 | W1's old g1 value is refused although job, holder and ordinal match |
+| T15 | W2 reserves on ordinal 2, then dies | 2, g1, g2, step reserved, link kept | Nobody; the reconciler ends J | The step stays reserved and holds the target, even if J is recycled, because a new admission has a new step key. #3977 resolves it |
 
 T10 and T11 are decided by the job row lock. In T9, T11 and any later state, missing evidence means
 inspection only. In T5 the missing step is itself the evidence, provided that each effect goes
@@ -131,11 +134,11 @@ through CR-2. Until #3940 has moved the last handler, the deployment stays inact
 
 ## Test rules
 
-The plan's script assigns each affected call site to one rule. #3940 supplies the per-test table.
+Each affected test falls under one rule. #3940 supplies the per-test table.
 
 | Rule and sites | Previous assumption | Guarantee | Decision and reason | Replacement proof |
 |---|---|---|---|---|
-| **TR-1** Handler or worker stage entered directly | A queued or built `Job` may cause effects | Kept: routing, readiness, billing, refusal and cleanup results | Correct the fixture: enqueue, claim through `dequeue`, pass the `ClaimedJob`. The old input cannot occur | Same assertions, plus one record, and one link per external effect. For each handler, a separate test refuses an unclaimed job with zero provider calls and unchanged objects |
+| **TR-1** Handler or worker stage entered directly | A queued or built `Job` may cause effects | Kept: routing, readiness, billing, refusal and cleanup results | Correct the fixture: enqueue, claim through `dequeue`, pass the `ClaimedJob`. The old input cannot occur | Same assertions, plus one record, and one link per external effect. For each handler, separate tests refuse an unclaimed and a superseded claim with zero provider calls and unchanged objects |
 | **TR-2** The same in a race | Contenders need no claim | Kept: exclusion, final state, no leaked domain | Claim each job under its own invocation before the barrier, so the race stays between effects | Same interleavings and assertions; the loser's attempt stays charged |
 | **TR-3** Real claim or worker | The `jobs` row is the only history | Kept: order, lanes, rollback, charging, retry and exhaustion | Keep and extend; the claim path is still the contract | One record per committed claim, none after rollback, and exact history through replacement |
 | **TR-4** Direct write of holder, ordinal or running state | A forged row equals a claim | Kept: the behavior under test. Withdrawn: authority from a forged row (#3921 bans fabricated evidence) | If the test enters a handler or CR-2, use real claims and age only the lease. Otherwise keep the row as setup without authority | Real history up to the final attempt; one control shows CR-2 refuses a forged running row |
@@ -147,9 +150,68 @@ Unsupported SysRq and boot without a probe (`tests/integration/ownership/retries
 TR-1 and TR-3. Both keep a real second claim. The refused SysRq is charged but reserves nothing.
 If #3921 withdraws another operation, its sites move from TR-1 to TR-6 in that change.
 
+## How coverage is proved
+
+No list of call sites proves coverage. The proof is two checks, with the limits stated below.
+#3940 must meet both.
+
+**CV-1: required claim type.** Each function in `src/kdive/jobs/handlers/` or
+`src/kdive/jobs/worker.py` that can cause or commit an effect, itself or through a callee, takes
+the claim as a required parameter typed `ClaimedJob`. It takes no separate job ID, attempt or
+generation, no optional claim and no default. Callable aliases and protocols name the same type. A
+nested function may use its enclosing function's claim. An effect is a provider or guest call,
+including one that only reads, or a write to the database, the object store or a file that outlives
+the call. Logs and metrics are not effects. A function is exempt only if it computes, reads kdive's
+own state or builds a callable without running it. The worker loop up to and including `dequeue`
+runs before a claim exists and is outside the rule.
+
+These cases change shape, not only annotation:
+
+| Today | Cases |
+|---|---|
+| Separate job ID and attempt | `_execute_install_plan`, `_run_install_step`, `Worker._heartbeat_loop` |
+| Unclaimed `Job` | Registered handlers, `Worker._finalize_handler`, `Worker._commit_external_result` |
+| No claim at all | `_run_boot_and_capture_outcome`, `record_expected_crash`, `record_crash_halted_live` |
+| Optional job | `diagnostics_worker_check_handler` |
+
+Only the parameter is decided here. What heartbeat and completion do with it is #3977 and #3978.
+
+**CV-2: refusal at run time.** A `ClaimedJob` is data, and any code can build one. The claim check
+compares it with the attempt record under lock before any effect: in CR-2 before a provider call, or
+in the transaction that writes. An unclaimed, forged, superseded, expired or canceled claim is
+refused with zero provider calls and unchanged rows. A stage entered after CR-2 is refused by
+#3977's dispatch check, which takes the same claim.
+
+| Bypass | CV-1 | CV-2 |
+|---|---|---|
+| `Job` or separate IDs passed directly, or through a typed registry or fixture | Caught | Caught |
+| `cast`, `Any`, an unannotated argument, a string patch or dynamic lookup | Not caught | Caught if the real function runs against a real database |
+| `ClaimedJob` built by hand | Not caught | Caught, as above |
+| Fake connection or fake shared service that approves the claim | Not caught | Not caught. #3921 bans fabricated evidence; review enforces it |
+| New effect in a function that takes no claim and skips the shared service | Not caught | Not caught. Review enforces it against the exemption above |
+
+The second gap is real today: seven direct handler calls in `test_diagnostic_sysrq_handler.py`,
+`test_capture_traffic_handler.py` and `external_boot/test_stranded.py` pass an unannotated or `Any`
+job, so the checker is silent about them. An eighth, in `tests/integration/ownership/kdump.py`, is
+also unannotated but receives a real claim.
+
+**Acceptance for #3940.**
+
+- `just type` is clean over the whole tree. The change adds no type-ignore comment, `cast` or `Any`
+  that hides a missing claim, and a test helper that forwards a claim declares `ClaimedJob`.
+- Each retained handler has tests that refuse an unclaimed and a superseded claim before any effect.
+- The PR table names each function that tests enter directly and that #3940 treats as exempt.
+- No compatibility overload, optional check or test-only production branch is added.
+
+**Estimate, not proof.** At `a767312a8`, applying these types in a scratch copy, including
+`dequeue` and `JobHandler`, made `ty` flag 419 lines in 73 files under `tests/` and 165 lines in 26
+source files, plus two in the interruption exhibit under `docs/development/`. A call can flag several
+lines, and some lines only read the new `dequeue` result. No existing ignore comment hid a further
+site.
+
 ## Independent observations
 
-- **Fake, ordinary CI (#3940, #3933).** Pause a real worker at T1–T14 boundaries by barrier. Read
+- **Fake, ordinary CI (#3940, #3933).** Pause a real worker at T1–T15 boundaries by barrier. Read
   jobs, attempts, steps and links over a separate database connection. Read provider calls from the
   fixture-owned mutation history, which outlives the worker. Compare both with the trace.
 - **Native (#3922).** Kill the worker service after its claim commits and before CR-2. Check the
@@ -158,11 +220,12 @@ If #3921 withdraws another operation, its sites move from TR-1 to TR-6 in that c
 
 ## Ownership
 
-CR-1, CR-2 and TR-1 to TR-7 are the stable references. Charging stays with the claim function;
-holder history moves from `jobs.worker_id` to attempt records; the reservation decision moves from
-handlers to the shared service. Dispatch, heartbeat and transfer: #3977. Settlement: #3978.
-Cancellation: #3979. Heartbeat and completion now compare only holder and ordinal, which T14 shows
-can recur, so #3977 and #3978 must take the generation from `ClaimedJob`. Teardown requests and repair callers: #3980, #3981. Shared ADR: #3931.
+CR-1, CR-2, T1 to T15, TR-1 to TR-7, CV-1 and CV-2 are the stable references. Charging stays with
+the claim function; holder history moves from `jobs.worker_id` to attempt records; the reservation
+decision moves from handlers to the shared service. Dispatch, heartbeat and transfer: #3977.
+Settlement: #3978. Cancellation: #3979. Heartbeat and completion now compare only holder and
+ordinal, which T14 shows can recur, so #3977 and #3978 must take the generation from `ClaimedJob`.
+Teardown requests and repair callers: #3980, #3981. Shared ADR: #3931.
 
 ## Failure model
 
@@ -181,6 +244,8 @@ can recur, so #3977 and #3978 must take the generation from `ClaimedJob`. Teardo
 - A lost claim reply (T2) wastes one attempt and one lease period. The budget bounds it.
 - Without independent evidence a replacement may stay inspection-only until an operator acts.
 - Attempt records grow by one small row per claim and are not pruned.
+- Neither coverage check sees a fake that approves a claim, or a new effect that takes no claim and
+  skips the shared service. Review is the only control for both.
 
 **Covered elsewhere**
 
