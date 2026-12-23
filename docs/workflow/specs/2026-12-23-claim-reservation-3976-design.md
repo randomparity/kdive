@@ -44,7 +44,8 @@ One transaction, committed when `run_once` leaves its connection block. Lock ord
 1. Worker-incarnation advisory lock, then that `worker_incarnations` row. Require the matching
    credential, active state and current fence protocol.
 2. One eligible `jobs` row with `FOR UPDATE SKIP LOCKED`. The existing eligibility rules,
-   including `attempt < max_attempts`, stay as installed by the latest migration.
+   including `attempt < max_attempts`, stay as installed by the latest migration. Migration 0150's
+   one extra attempt serves external boot, which #3920 withdraws.
 3. Write together: job running, holder, attempt plus one, lease and heartbeat; and one attempt
    record whose generation is the job's highest plus one. The job lock serializes generations.
 
@@ -92,6 +93,8 @@ Then act on the step key:
 
 CR-2 never changes `jobs.attempt` or `max_attempts` and never creates an attempt record. A retry
 therefore cannot charge again. A reserved step permits a later dispatch check. It is not dispatch.
+A handler that only writes to the database reserves no step (D15). It makes the same claim checks
+inside its own transaction.
 
 ## Trace of one job
 
@@ -132,7 +135,7 @@ The plan's script assigns each affected call site to one rule. #3940 supplies th
 
 | Rule and sites | Previous assumption | Guarantee | Decision and reason | Replacement proof |
 |---|---|---|---|---|
-| **TR-1** Handler or worker stage entered directly | A queued or built `Job` may cause effects | Kept: routing, readiness, billing, refusal and cleanup results | Correct the fixture: enqueue, claim through `dequeue`, pass the `ClaimedJob`. The old input cannot occur | Same assertions, plus one record and one link. For each handler, a separate test refuses an unclaimed job with zero provider calls and unchanged objects |
+| **TR-1** Handler or worker stage entered directly | A queued or built `Job` may cause effects | Kept: routing, readiness, billing, refusal and cleanup results | Correct the fixture: enqueue, claim through `dequeue`, pass the `ClaimedJob`. The old input cannot occur | Same assertions, plus one record, and one link per external effect. For each handler, a separate test refuses an unclaimed job with zero provider calls and unchanged objects |
 | **TR-2** The same in a race | Contenders need no claim | Kept: exclusion, final state, no leaked domain | Claim each job under its own invocation before the barrier, so the race stays between effects | Same interleavings and assertions; the loser's attempt stays charged |
 | **TR-3** Real claim or worker | The `jobs` row is the only history | Kept: order, lanes, rollback, charging, retry and exhaustion | Keep and extend; the claim path is still the contract | One record per committed claim, none after rollback, and exact history through replacement |
 | **TR-4** Direct write of holder, ordinal or running state | A forged row equals a claim | Kept: the behavior under test. Withdrawn: authority from a forged row (#3921 bans fabricated evidence) | If the test enters a handler or CR-2, use real claims and age only the lease. Otherwise keep the row as setup without authority | Real history up to the final attempt; one control shows CR-2 refuses a forged running row |
@@ -158,7 +161,8 @@ If #3921 withdraws another operation, its sites move from TR-1 to TR-6 in that c
 CR-1, CR-2 and TR-1 to TR-7 are the stable references. Charging stays with the claim function;
 holder history moves from `jobs.worker_id` to attempt records; the reservation decision moves from
 handlers to the shared service. Dispatch, heartbeat and transfer: #3977. Settlement: #3978.
-Cancellation: #3979. Teardown requests and repair callers: #3980, #3981. Shared ADR: #3931.
+Cancellation: #3979. Heartbeat and completion now compare only holder and ordinal, which T14 shows
+can recur, so #3977 and #3978 must take the generation from `ClaimedJob`. Teardown requests and repair callers: #3980, #3981. Shared ADR: #3931.
 
 ## Failure model
 
