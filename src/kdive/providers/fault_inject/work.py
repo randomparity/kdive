@@ -21,6 +21,7 @@ from kdive.providers.ports.work_status import (
 type Step = Literal["create", "destroy"]
 
 _POLL_S = 0.01
+_DELAY_LIMIT_S = 60.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,10 +45,10 @@ class AcceptedWork:
 class FaultInjectWork:
     """Apply accepted work to the inventory and answer ``WorkStatusPort`` about it.
 
-    Work normally finishes inside the call. With ``delayed``, the call blocks until someone else
-    calls :meth:`finish`, as libvirt runs a request whether or not its sender is alive. To finish
-    work after its worker process has died, share ``accepted`` and the inventory's domains between
-    processes, for example as ``multiprocessing`` manager dicts.
+    Work normally finishes inside the call. With ``delayed``, the call blocks for up to a minute
+    until someone else calls :meth:`finish`, as libvirt runs a request whether or not its sender is
+    alive. To finish work after its worker process has died, share ``accepted`` and the inventory's
+    domains between processes, for example as ``multiprocessing`` manager dicts.
     """
 
     def __init__(
@@ -74,7 +75,10 @@ class FaultInjectWork:
         self._accepted[key] = AcceptedWork(change, system_id, domain_name, steps)
         if not self._delayed:
             self._end(key, len(steps))
+        deadline = time.monotonic() + _DELAY_LIMIT_S
         while (found := self._accepted[key].found) is None:
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"nobody finished delayed fault-inject {change.operation}")
             time.sleep(_POLL_S)
         if found is not WorkFound.COMPLETED:
             raise CategorizedError(
