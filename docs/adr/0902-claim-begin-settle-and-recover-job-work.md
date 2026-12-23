@@ -56,8 +56,7 @@ outside any transaction. **No row means nothing was started;** a row means it ma
   the same operation and target are a conflict, and the job stops. Recycling a job starts a new
   request, which reuses no completed rows but still respects unfinished ones.
 - *Target busy.* Begin refuses instead of waiting. A job that has started nothing is requeued after
-  a short delay, uncharged. Any other job ends its attempt as a retryable failure and frees its
-  target.
+  a short delay, uncharged. Any other fails its attempt as retryable and frees its target.
 - *No external change.* Database-only handlers and read-only provider calls need no row. They still
   need a valid claim to save anything, and save it in one transaction with the job.
 
@@ -138,8 +137,7 @@ another change is left to teardown, so a canceled boot may have no saved console
   the same proof as any other ([ADR-0843](0843-bound-automatic-ordinary-teardown-replay.md),
   [ADR-0872](0872-ordinary-teardown-lease-expiry-replay.md)). A repeated idempotency key only
   returns the stored answer. Once keys expire, after seven days, a repeat is a new request, which
-  still cannot pass a hold. Teardown may start from any leftover state once no unfinished row
-  remains.
+  still cannot pass a hold. Teardown may start from any state once no unfinished row remains.
 - **Server and reconciler.** The server runs the debugger and the reconciler removes leaked domains,
   with no job, claim or lease. Their "worker" is the exact run of that service, and we extend the
   witness to both. Each call that changes a guest gets its own row. Leaked-domain cleanup begins
