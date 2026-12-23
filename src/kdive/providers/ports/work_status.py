@@ -1,8 +1,8 @@
 """Ask a provider whether work it accepted earlier has ended (#3987).
 
 A worker can die while its provider call is still running. This read-only port lets recovery ask
-about that call afterwards. Only a ``FINISHED`` answer proves that the call can no longer change
-its target.
+about that call afterwards. Only ``FINISHED`` is proof, and only about calls the provider has
+already accepted. The caller must know by other means that the worker will send no more.
 """
 
 from __future__ import annotations
@@ -34,7 +34,8 @@ class WorkFound(StrEnum):
 class RecordedChange:
     """One provider call, named by what the provider was given when it was made.
 
-    ``operation`` is the port method that was called, such as ``provision``.
+    ``operation`` is the port method that was called, such as ``provision``. A recycled job can
+    repeat an attempt number, so until jobs have claim numbers (#3940) this can name several calls.
     """
 
     invocation: ProviderInvocation

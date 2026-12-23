@@ -35,7 +35,8 @@ class AcceptedWork:
     found: WorkFound | None = None
 
     def targets(self, target: ChangeTarget) -> bool:
-        # Teardown is called by name, so the System is unknown when the domain is already gone.
+        # Teardown is called by name, so when the domain is already gone only the name can be
+        # checked, not the System.
         return self.domain_name == target.domain_name and self.system_id in (
             None,
             target.system_id,
@@ -90,7 +91,7 @@ class FaultInjectWork:
         """End running work after its first ``steps`` steps, or after all of them."""
         running = [
             (key, work)
-            for key, work in self._accepted.items()
+            for key, work in list(self._accepted.items())
             if work.change == change and work.found is None
         ]
         if not running:
@@ -114,7 +115,8 @@ class FaultInjectWork:
         self._accepted[key] = replace(work, found=found)
 
     def check_work(self, change: RecordedChange, target: ChangeTarget) -> WorkAnswer:
-        works = [work for work in self._accepted.values() if work.change == change]
+        # Copy first: another thread may accept a call meanwhile.
+        works = [work for work in list(self._accepted.values()) if work.change == change]
         owner = self._inventory.system_id_of(target.domain_name)
         if owner not in (None, target.system_id) or not all(w.targets(target) for w in works):
             return WorkAnswer(WorkState.WRONG_TARGET)

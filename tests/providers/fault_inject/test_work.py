@@ -94,3 +94,27 @@ def test_calls_sharing_one_identity_are_not_reported_finished_too_soon() -> None
         late.finish(change, steps=0)
         assert call.exception(timeout=10) is not None
     assert prompt.check_work(change, _TARGET) == WorkAnswer(WorkState.UNKNOWN)
+
+
+def test_a_call_accepted_while_the_fake_is_answering_does_not_break_the_answer() -> None:
+    accepted = {}
+    work = FaultInjectWork(FaultInjectInventory(), accepted=accepted)
+
+    class AcceptsMeanwhile(str):
+        __hash__ = str.__hash__
+
+        def __eq__(self, other: object) -> bool:
+            accepted[uuid4()] = first
+            return str.__eq__(self, other)
+
+    claim = _claim()
+    work.run(
+        RecordedChange(claim, AcceptsMeanwhile("provision")),
+        _SYSTEM,
+        _TARGET.domain_name,
+        ("create",),
+    )
+    first = next(iter(accepted.values()))
+
+    assert work.check_work(RecordedChange(claim, "provision"), _TARGET) == _COMPLETED
+    assert len(accepted) > 1
