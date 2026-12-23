@@ -52,6 +52,13 @@ from kdive.providers.ports.retrieve import (
     VmcoreIntrospector,
 )
 from kdive.providers.ports.traffic import TrafficCaptureOperationPorts, TrafficCapturer
+from kdive.providers.ports.work_status import (
+    ChangeTarget,
+    RecordedChange,
+    WorkAnswer,
+    WorkState,
+    WorkStatusPort,
+)
 from kdive.serialization import JsonValue
 
 type SystemHandleResolver = Callable[[UUID, str | None], SystemHandle]
@@ -225,6 +232,8 @@ class ProviderRuntime:
     domain_presence: DomainPresence | None = None
     # Read-only guest fault-injection inspector (ADR-0825). Local-libvirt only; no support flag.
     fault_injection: FaultInjectionInspector | None = None
+    # Reports whether earlier provider work has ended (#3987). Ask through ``check_work``.
+    work_status: WorkStatusPort | None = None
 
     def __post_init__(self) -> None:
         if (self.support.supports_diagnostic_sysrq or self.support.supports_crash_watch) and (
@@ -254,6 +263,12 @@ class ProviderRuntime:
                 "support.forced_unplug_devices must be a subset of support.hotplug_devices: "
                 f"{sorted(self.support.forced_unplug_devices - self.support.hotplug_devices)}"
             )
+
+    def check_work(self, change: RecordedChange, target: ChangeTarget) -> WorkAnswer:
+        """Ask whether an earlier change has ended; a missing port reads as unknown."""
+        if self.work_status is None:
+            return WorkAnswer(WorkState.UNKNOWN)
+        return self.work_status.check_work(change, target)
 
     async def register_discovery(self, pool: AsyncConnectionPool) -> None:
         if self.discovery_registrar is not None:

@@ -12,6 +12,13 @@ import pytest
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.runtime import ProviderRuntime, ResourceBindingCapabilities
 from kdive.providers.fault_inject import composition
+from kdive.providers.ports.work_status import (
+    ChangeTarget,
+    RecordedChange,
+    WorkAnswer,
+    WorkFound,
+    WorkState,
+)
 
 
 def _base() -> ProviderRuntime:
@@ -202,3 +209,27 @@ def test_concurrent_bindings_do_not_share_invocation_draw_state(
         (system, FaultPlane.PROVISION, 2),
         (system, FaultPlane.PROVISION, 3),
     ]
+
+
+def test_a_missing_work_status_port_reads_as_unknown() -> None:
+    change = RecordedChange(ProviderInvocation.synchronous(), "provision")
+    target = ChangeTarget(uuid4(), "domain")
+
+    answer = replace(_base(), work_status=None).check_work(change, target)
+
+    assert answer == WorkAnswer(WorkState.UNKNOWN)
+
+
+@pytest.mark.parametrize(
+    ("state", "found"),
+    [
+        (WorkState.FINISHED, None),
+        (WorkState.RUNNING, WorkFound.COMPLETED),
+        (WorkState.UNKNOWN, WorkFound.NOTHING),
+    ],
+)
+def test_a_work_answer_reports_findings_exactly_when_finished(
+    state: WorkState, found: WorkFound | None
+) -> None:
+    with pytest.raises(ValueError, match="exactly when work finished"):
+        WorkAnswer(state, found)
