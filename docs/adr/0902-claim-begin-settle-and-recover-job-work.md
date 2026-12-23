@@ -55,9 +55,9 @@ outside any transaction. **No row means nothing was started;** a row means it ma
   match. A retry checks that a completed result is still there and reuses it. Different inputs for
   the same operation and target are a conflict, and the job stops. Recycling a job starts a new
   request, which reuses no completed rows but still respects unfinished ones.
-- *Target busy.* Begin refuses instead of waiting. A job that has started nothing goes back to the
-  queue for a short delay, uncharged. One that has already made a change ends its attempt as a
-  retryable failure, which frees its reservation.
+- *Target busy.* Begin refuses instead of waiting. A job that has started nothing is requeued after
+  a short delay, uncharged. Any other job ends its attempt as a retryable failure and frees its
+  target.
 - *No external change.* Database-only handlers and read-only provider calls need no row. They still
   need a valid claim to save anything, and save it in one transaction with the job.
 
@@ -108,9 +108,8 @@ at the target, checks the evidence again under the target's lock, and does one o
 2. Nothing happened: close the row. The job may retry within its existing attempt limit.
 3. It is half done: close the row as half done. From then on, only a call that is safe to repeat, or
    an authorized teardown, may change the target.
-4. The result cannot be observed, as with a reset or a provider without the port: close the row as
-   unknown and fail the job. It is never repeated automatically. An authorized teardown may
-   continue.
+4. The result cannot be observed, as with a reset or without the port: close the row as unknown and
+   fail the job. It is never repeated automatically. Authorized teardown may continue.
 
 Without both proofs, or if inspection fails or finds the wrong target, the hold stays. A new
 `data.recovery` field in existing job and status responses names the object, the last confirmed
@@ -143,10 +142,10 @@ another change is left to teardown, so a canceled boot may have no saved console
   remains.
 - **Server and reconciler.** The server runs the debugger and the reconciler removes leaked domains,
   with no job, claim or lease. Their "worker" is the exact run of that service, and we extend the
-  witness to both services and their helpers. Each call that changes a guest gets its own row.
-  Leaked-domain cleanup begins under the System lock and removes only a domain it can identify
-  exactly. [ADR-0111](0111-orphaned-domain-name-fallback-reaping.md) also removes one on its name
-  alone; an operator will inspect it instead.
+  witness to both. Each call that changes a guest gets its own row. Leaked-domain cleanup begins
+  under the System lock and removes only a domain it can identify exactly.
+  [ADR-0111](0111-orphaned-domain-name-fallback-reaping.md) also removes one by name alone; an
+  operator will inspect it instead.
 - **Lock order.** Object locks in the existing order (`db/locks.py`) come first, then the worker
   process lock, the job row and effect rows. No database lock is held during a provider call. Power
   control and device changes hold one today; the effect row replaces it.
@@ -167,12 +166,13 @@ last changes, so they overlap least with the rest.
 
 - **Converted operations** are listed per provider in `ProviderSupport`. The list starts empty,
   allows no waivers, and a test ties each entry to its four cases. The backend refuses a converted
-  operation on a provider that does not list it. A provider on another host must also supply the new
-  port first, because our witness cannot see that host reboot.
+  operation on a provider that does not list it. A provider on another host, such as remote-libvirt,
+  must supply the new port first, because our witness cannot see that host reboot. Until then it
+  cannot provision or tear down.
 - **Operations not yet converted** work as today, but always respect holds and reservations. Shared
   code makes the check: in the worker before any handler that changes a target, in the debugger's
-  common call path, and in leaked-domain cleanup. If it is held, a job is requeued uncharged and a
-  direct call refused.
+  common call path, and in leaked-domain cleanup. If the target is held, jobs are requeued uncharged
+  and direct calls refused.
 - **The reverse check.** Begin also refuses while an unconverted job that changes the target is
   running. Both checks take the target's lock, so one job always sees the other.
 
@@ -184,11 +184,11 @@ recorded change and its target, it answers *finished*, with what it found, or *s
 real provider does. Until a real provider supplies the port, its answer is unknown. **Anything but
 finished means hold**, unless the witness shows that the provider's host has rebooted.
 
-libvirt makes this hard. It queues an accepted request to a pool of threads and runs it without
-checking that the client is still connected ([source][rpc]), and its job query does not show waiting
-requests ([source][driver]). But our local provider waits for each reply before sending the next
-request (except ppc64le console data), and converted changes to a target never overlap. So if we see
-the effect of the *last* request that a call can send, none is waiting.
+libvirt makes this hard. It queues accepted requests and runs them without checking that the client
+is still connected ([source][rpc]), and its job query does not show waiting ones ([source][driver]).
+But our local provider waits for each reply before sending the next request (except ppc64le console
+data), and converted changes to a target never overlap. So if we see the effect of the *last*
+request that a call can send, none is waiting.
 
 The table lists what the local provider must see before it may answer "finished", once the old
 worker is gone. *Inferred* means reasoned from source and still to be tested on a real host.
@@ -212,9 +212,9 @@ native test shows that old requests cannot run afterwards and that running guest
 
 - Converted changes to one target cannot overlap, and records agree. The cost is a migration, a
   change to every handler, and a short transaction before each change.
-- **Until an operation is converted, it keeps today's crash-recovery gaps.** It leaves no row. After
-  a cancel, a lost lease or a dead worker, and for direct calls at any time, its requests can still
-  reach the target beside a converted change. The 15- and 30-minute waits stay until then.
+- **Until an operation is converted, it keeps today's crash-recovery gaps.** It leaves no row, so
+  after a cancel, a lost lease or a dead worker, or in a direct call, its requests can still reach
+  the target beside a converted change. The 15- and 30-minute waits stay until then.
 - **Some crashes will block a System until an operator reboots the host**, when a worker dies during
   a call and the table gives no proof. A stuck call holds its target until its worker stops.
 - A boot holds the System until the guest is up; power and crash jobs wait and debugger calls fail.
@@ -234,8 +234,8 @@ native test shows that old requests cannot run afterwards and that running guest
 - **Run provider calls in a separate service.** judgment: ADR-0883 rejected the extra privileged
   service, journal and recovery protocol for a single local provider.
 - **Reserve and dispatch in two steps.** judgment: a gap between a second write and the call would
-  remain, so recovery would still have to look. The cost: a crash just before the call looks like
-  one during it, and may need a reboot.
+  remain, so recovery would still have to look. The cost: a crash just before the call may need a
+  reboot.
 
 [rpc]: https://github.com/libvirt/libvirt/blob/6c0a57fc43f4d42e9866adc6466baf69fdbb1368/src/rpc/virnetserver.c
 [driver]: https://github.com/libvirt/libvirt/blob/6c0a57fc43f4d42e9866adc6466baf69fdbb1368/src/qemu/qemu_driver.c
