@@ -7,8 +7,9 @@ nothing else would have stopped it; with a hold it must stop before that and cha
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
+from functools import partial
 from types import SimpleNamespace
 from typing import Any, cast
 from uuid import UUID, uuid4
@@ -16,12 +17,12 @@ from uuid import UUID, uuid4
 import pytest
 from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
+from pydantic import BaseModel
 
 from kdive.db.repositories import JOBS
 from kdive.domain.capacity.state import JobState, SystemDeviceState, SystemState
-from kdive.domain.capture import CaptureMethod
 from kdive.domain.catalog.resources import ResourceKind
-from kdive.domain.operations.jobs import Job, JobKind, PowerAction
+from kdive.domain.operations.jobs import Job, JobKind
 from kdive.domain.operations.sysrq import SysRqCommand
 from kdive.jobs import payloads, queue
 from kdive.jobs.handlers import devices, systems
@@ -70,161 +71,114 @@ class _Provider:
         raise _Reached
 
 
-type Call = Callable[[AsyncConnection, Job, Any], Awaitable[object]]
-
-
 @dataclass(frozen=True)
 class _Case:
-    name: str
+    """One handler, its extra arguments, and the payload fields besides the target."""
+
     kind: JobKind
-    call: Call
-    payload: Callable[[str, str, str], payloads.ActivePayloadModel]
+    handler: Callable[..., Awaitable[object]]
+    model: type[BaseModel]
     state: SystemState = SystemState.READY
+    args: Mapping[str, Any] = field(default_factory=dict)
+    fields: Mapping[str, Any] = field(default_factory=dict)
+    row: str | None = None  # the payload field that names the seeded snapshot or device
+    bind: bool = False
 
 
 _SECRETS = SecretRegistry()
+_DEVICE = {"secret_registry": _SECRETS, "incarnation_credential": _CREDENTIAL}
+_REDACT = {"secret_registry": _SECRETS}
+_STORE = {"artifact_store": None}
+_CAPTURE = {"publication": None, "supervisor": None}
+_ATTACHED = {"from_state": SystemDeviceState.ATTACHED}
+_K, _P, _S = JobKind, payloads, SystemState
 _CASES = (
+    _Case(_K.PROVISION, systems.provision_handler, _P.SystemPayload, _S.PROVISIONING),
     _Case(
-        "provision",
-        JobKind.PROVISION,
-        lambda c, j, r: systems.provision_handler(c, j, resolver=r),
-        lambda system, _run, _row: payloads.SystemPayload(system_id=system),
-        SystemState.PROVISIONING,
+        _K.REPROVISION,
+        systems.reprovision_handler,
+        _P.ReprovisionPayload,
+        _S.REPROVISIONING,
+        fields={"profile_digest": "d"},
+    ),
+    _Case(_K.TEARDOWN, systems.teardown_handler, _P.TeardownPayload, args=_STORE),
+    _Case(
+        _K.SNAPSHOT,
+        systems.snapshot_handler,
+        _P.SnapshotPayload,
+        fields={"name": "s", "include_memory": False},
+        row="snapshot_id",
     ),
     _Case(
-        "reprovision",
-        JobKind.REPROVISION,
-        lambda c, j, r: systems.reprovision_handler(c, j, resolver=r),
-        lambda system, _run, _row: payloads.ReprovisionPayload(
-            system_id=system, profile_digest="d"
-        ),
-        SystemState.REPROVISIONING,
+        _K.RESTORE,
+        systems.restore_handler,
+        _P.RestorePayload,
+        _S.RESTORING,
+        fields={"name": "s", "start_paused": False},
     ),
     _Case(
-        "teardown",
-        JobKind.TEARDOWN,
-        lambda c, j, r: systems.teardown_handler(c, j, resolver=r, artifact_store=_ANY),
-        lambda system, _run, _row: payloads.TeardownPayload(system_id=system),
+        _K.DELETE_SNAPSHOT,
+        systems.snapshot_delete_handler,
+        _P.SnapshotDeletePayload,
+        fields={"name": "s"},
+        row="snapshot_id",
+    ),
+    _Case(_K.POWER, control.power_handler, _P.PowerPayload, fields={"action": "off"}),
+    _Case(_K.POWER, control.power_handler, _P.PowerPayload, _S.PAUSED, fields={"action": "resume"}),
+    _Case(_K.FORCE_CRASH, control.force_crash_handler, _P.SystemPayload, bind=True),
+    _Case(
+        _K.DIAGNOSTIC_SYSRQ,
+        diagnostic_sysrq.diagnostic_sysrq_handler,
+        _P.SysRqPayload,
+        args={**_REDACT, **_STORE},
+        fields={"command": next(iter(SysRqCommand))},
     ),
     _Case(
-        "snapshot",
-        JobKind.SNAPSHOT,
-        lambda c, j, r: systems.snapshot_handler(c, j, resolver=r),
-        lambda system, _run, row: payloads.SnapshotPayload(
-            system_id=system, snapshot_id=row, name="s", include_memory=False
-        ),
-    ),
-    _Case(
-        "restore",
-        JobKind.RESTORE,
-        lambda c, j, r: systems.restore_handler(c, j, resolver=r),
-        lambda system, _run, _row: payloads.RestorePayload(
-            system_id=system, name="s", start_paused=False
-        ),
-        SystemState.RESTORING,
-    ),
-    _Case(
-        "delete-snapshot",
-        JobKind.DELETE_SNAPSHOT,
-        lambda c, j, r: systems.snapshot_delete_handler(c, j, resolver=r),
-        lambda system, _run, row: payloads.SnapshotDeletePayload(
-            system_id=system, snapshot_id=row, name="s"
-        ),
-    ),
-    _Case(
-        "power",
-        JobKind.POWER,
-        lambda c, j, r: control.power_handler(c, j, resolver=r),
-        lambda system, _run, _row: payloads.PowerPayload(system_id=system, action=PowerAction.OFF),
-    ),
-    _Case(
-        "resume",
-        JobKind.POWER,
-        lambda c, j, r: control.power_handler(c, j, resolver=r),
-        lambda system, _run, _row: payloads.PowerPayload(
-            system_id=system, action=PowerAction.RESUME
-        ),
-        SystemState.PAUSED,
-    ),
-    _Case(
-        "force-crash",
-        JobKind.FORCE_CRASH,
-        lambda c, j, _: control.force_crash_handler(c, j, resolver=cast(Any, _Provider(bind=True))),
-        lambda system, _run, _row: payloads.SystemPayload(system_id=system),
-    ),
-    _Case(
-        "sysrq",
-        JobKind.DIAGNOSTIC_SYSRQ,
-        lambda c, j, r: diagnostic_sysrq.diagnostic_sysrq_handler(
-            c, j, resolver=r, secret_registry=_SECRETS, artifact_store=_ANY
-        ),
-        lambda system, _run, _row: payloads.SysRqPayload(
-            system_id=system, command=next(iter(SysRqCommand))
-        ),
-    ),
-    _Case(
-        "plug-device",
-        JobKind.PLUG_DEVICE,
-        lambda c, j, r: devices.plug_device_handler(
-            c, j, resolver=r, secret_registry=_SECRETS, incarnation_credential=_CREDENTIAL
-        ),
-        lambda system, _run, row: payloads.PlugDevicePayload(system_id=system, device_id=row),
+        _K.PLUG_DEVICE,
+        devices.plug_device_handler,
+        _P.PlugDevicePayload,
+        args=_DEVICE,
+        row="device_id",
     ),
     *(
         _Case(
-            kind.value,
             kind,
-            lambda c, j, r: devices.unplug_device_handler(
-                c, j, resolver=r, secret_registry=_SECRETS, incarnation_credential=_CREDENTIAL
-            ),
-            lambda system, _run, row: payloads.UnplugDevicePayload(
-                system_id=system, device_id=row, from_state=SystemDeviceState.ATTACHED
-            ),
+            devices.unplug_device_handler,
+            _P.UnplugDevicePayload,
+            args=_DEVICE,
+            fields=_ATTACHED,
+            row="device_id",
         )
-        for kind in (JobKind.UNPLUG_DEVICE, JobKind.FORCE_UNPLUG_DEVICE)
+        for kind in (_K.UNPLUG_DEVICE, _K.FORCE_UNPLUG_DEVICE)
     ),
     _Case(
-        "authorize-ssh-key",
-        JobKind.AUTHORIZE_SSH_KEY,
-        lambda c, j, r: ssh_authorize.authorize_ssh_key_handler(
-            c, j, resolver=r, secret_registry=_SECRETS
-        ),
-        lambda system, _run, _row: payloads.AuthorizeSshKeyPayload(
-            system_id=system, public_key="k"
-        ),
+        _K.AUTHORIZE_SSH_KEY,
+        ssh_authorize.authorize_ssh_key_handler,
+        _P.AuthorizeSshKeyPayload,
+        args=_REDACT,
+        fields={"public_key": "k"},
     ),
     _Case(
-        "install",
-        JobKind.INSTALL,
-        lambda c, j, r: install.install_handler(
-            c, j, resolver=r, incarnation_credential=_CREDENTIAL
-        ),
-        lambda _system, run, _row: payloads.InstallPayload(run_id=run),
+        _K.INSTALL,
+        install.install_handler,
+        _P.InstallPayload,
+        args={"incarnation_credential": _CREDENTIAL},
+    ),
+    _Case(_K.BOOT, boot.boot_handler, _P.BootPayload),
+    _Case(
+        _K.CAPTURE_VMCORE,
+        vmcore.capture_handler,
+        _P.CaptureVmcorePayload,
+        _S.CRASHED,
+        args=_STORE,
+        fields={"method": "host_dump"},
     ),
     _Case(
-        "boot",
-        JobKind.BOOT,
-        lambda c, j, r: boot.boot_handler(c, j, resolver=r),
-        lambda _system, run, _row: payloads.BootPayload(run_id=run),
-    ),
-    _Case(
-        "capture-vmcore",
-        JobKind.CAPTURE_VMCORE,
-        lambda c, j, r: vmcore.capture_handler(c, j, resolver=r, artifact_store=_ANY),
-        lambda _system, run, _row: payloads.CaptureVmcorePayload(
-            run_id=run, method=CaptureMethod.HOST_DUMP
-        ),
-        SystemState.CRASHED,
-    ),
-    _Case(
-        "capture-traffic",
-        JobKind.CAPTURE_TRAFFIC,
-        lambda c, j, r: capture_traffic.capture_traffic_handler(
-            c, j, resolver=r, publication=_ANY, supervisor=_ANY
-        ),
-        lambda _system, run, _row: payloads.CaptureTrafficPayload(
-            run_id=run, duration_s=1, max_bytes=1000, snaplen=64
-        ),
+        _K.CAPTURE_TRAFFIC,
+        capture_traffic.capture_traffic_handler,
+        _P.CaptureTrafficPayload,
+        args=_CAPTURE,
+        fields={"duration_s": 1, "max_bytes": 1000, "snaplen": 64},
     ),
 )
 
@@ -243,7 +197,10 @@ async def _seed(conn: AsyncConnection, case: _Case) -> tuple[UUID, Job]:
         "VALUES (%s, %s, 's', %s, false, 'alice', 'proj')",
         (row, system, "creating" if case.kind is JobKind.SNAPSHOT else "available"),
     )
-    payload = case.payload(str(system), str(run), str(row))
+    target = {"run_id": str(run)} if "run_id" in case.model.model_fields else {}
+    target |= {"system_id": str(system)} if "system_id" in case.model.model_fields else {}
+    target |= {case.row: str(row)} if case.row else {}
+    payload = cast(Any, case.model(**target, **case.fields))
     await queue.enqueue(conn, case.kind, payload, _AUTH, str(uuid4()))
     job = await dequeue_as_current_worker(conn, "worker")
     assert job is not None
@@ -261,7 +218,7 @@ async def _records(conn: AsyncConnection) -> list[tuple[Any, ...]]:
     return await rows.fetchall()
 
 
-@pytest.mark.parametrize("case", _CASES, ids=lambda case: case.name)
+@pytest.mark.parametrize("case", _CASES, ids=lambda case: f"{case.kind}-{case.state}")
 @pytest.mark.parametrize("held", [False, True], ids=["free", "held"])
 def test_a_claimed_job_does_not_touch_a_held_system(
     migrated_url: str, case: _Case, held: bool
@@ -269,15 +226,15 @@ def test_a_claimed_job_does_not_touch_a_held_system(
     async def drive() -> None:
         async with await connect(migrated_url) as conn:
             system, job = await _seed(conn, case)
-            provider = _Provider(bind=False)
+            call = partial(case.handler, conn, job, resolver=_Provider(bind=case.bind), **case.args)
             if not held:
                 with pytest.raises(_Reached):
-                    await case.call(conn, job, provider)
+                    await call()
                 return
             await hold_system(conn, system)
             before = await _records(conn)
             with pytest.raises(SystemHeld):
-                await case.call(conn, job, provider)
+                await call()
             assert await _records(conn) == before
 
     asyncio.run(drive())
