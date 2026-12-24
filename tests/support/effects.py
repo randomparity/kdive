@@ -1,0 +1,81 @@
+"""Seed the unfinished change that holds a System (#3940)."""
+
+from __future__ import annotations
+
+from typing import Any
+from uuid import UUID, uuid4
+
+import psycopg
+from psycopg.types.json import Jsonb
+
+from kdive.worker_lifecycle.authority_store import CURRENT_WORKER_FENCE_PROTOCOL
+
+
+def local_binding(*, host: str = "host-a", boot_id: str = "boot-1") -> dict[str, str]:
+    return {
+        "unit": "kdive-worker@1.service",
+        "generation": "g",
+        "boot_id": boot_id,
+        "invocation_id": uuid4().hex,
+        "host": host,
+    }
+
+
+async def add_incarnation(
+    conn: psycopg.AsyncConnection[Any], name: str, binding: dict[str, str]
+) -> None:
+    """Record one local worker service run, as its witness would."""
+    await conn.execute(
+        "INSERT INTO worker_incarnations (incarnation, authority_kind, authority_binding, "
+        "fence_protocol, credential_hash) VALUES (%s, 'local', %s, %s, sha256(%s::bytea))",
+        (name, Jsonb(binding), CURRENT_WORKER_FENCE_PROTOCOL, name.encode()),
+    )
+
+
+async def end_incarnation(conn: psycopg.AsyncConnection[Any], name: str) -> None:
+    await conn.execute(
+        "UPDATE worker_incarnations SET state = 'terminated', terminated_at = clock_timestamp(), "
+        "outcome = 'failed' WHERE incarnation = %s",
+        (name,),
+    )
+
+
+async def hold_system(
+    conn: psycopg.AsyncConnection[Any],
+    system_id: UUID,
+    *,
+    operation: str = "teardown",
+    domain_name: str | None = None,
+) -> tuple[UUID, str]:
+    """Save an unfinished change to the System; return its ID and its worker.
+
+    The change's job names no System and has ended, so only the hold can stop another path.
+    """
+    worker = f"holder-{uuid4()}"
+    await add_incarnation(conn, worker, local_binding())
+    cursor = await conn.execute(
+        "WITH job AS (INSERT INTO jobs (kind, state, claim_number, max_attempts, worker_id, "
+        "authorizing, dedup_key) VALUES (%s, 'failed', 1, 1, %s, '{}', %s) RETURNING id) "
+        "INSERT INTO effects (system_id, job_id, claim_number, worker, operation, domain_name) "
+        "SELECT %s, id, 1, %s, %s, %s FROM job RETURNING id",
+        (
+            operation,
+            worker,
+            worker,
+            system_id,
+            worker,
+            operation,
+            domain_name or f"kdive-{system_id}",
+        ),
+    )
+    row = await cursor.fetchone()
+    assert row is not None
+    return row[0], worker
+
+
+async def release_hold(conn: psycopg.AsyncConnection[Any], effect_id: UUID) -> None:
+    await conn.execute(
+        "UPDATE effects SET closed_at = clock_timestamp(), result = 'nothing', "
+        "closed_by = 'recovery' WHERE id = %s",
+        (effect_id,),
+    )

@@ -49,6 +49,7 @@ OWNERSHIP = (
     "src/kdive/jobs/capture_operations/storage/repository.py",
     "src/kdive/jobs/handlers/systems.py",
     "src/kdive/reconciler/repairs/",
+    "src/kdive/services/effects.py",
     "src/kdive/reconciler/cleanup/provider_resources/capture_reaping.py",
     "src/kdive/reconciler/cleanup/provider_resources/dump_volume_reaping.py",
     "src/kdive/reconciler/cleanup/provider_resources/provider_domain_reaping.py",
