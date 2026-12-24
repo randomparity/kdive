@@ -37,7 +37,7 @@ class FaultInjectProvisioning:
         self._invocation = invocation or ProviderInvocation.synchronous()
 
     def _change(self, operation: str) -> RecordedChange:
-        return RecordedChange(self._invocation, operation)
+        return RecordedChange(self._invocation.identity, self._invocation.claim_number, operation)
 
     def provision(
         self,

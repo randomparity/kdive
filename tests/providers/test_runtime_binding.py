@@ -90,8 +90,8 @@ def test_rebinding_preserves_shared_state_and_replaces_invocation() -> None:
     inventory = FaultInjectInventory()
     system = uuid4()
     inventory.record(system, domain_name(system))
-    first = ProviderInvocation(identity=uuid4(), attempt=2, origin="queued")
-    second = replace(first, attempt=3)
+    first = ProviderInvocation(identity=uuid4(), attempt=2, claim_number=2, origin="queued")
+    second = replace(first, attempt=3, claim_number=3)
     template = composition.build_runtime(
         inventory=inventory, invocation=ProviderInvocation.synchronous()
     )
@@ -139,7 +139,9 @@ def test_nonpositive_draw_fails_before_provision_effect(attempt: int) -> None:
     from kdive.providers.fault_inject.inventory import FaultInjectInventory
 
     inventory = FaultInjectInventory()
-    invocation = ProviderInvocation(identity=uuid4(), attempt=attempt, origin="queued")
+    invocation = ProviderInvocation(
+        identity=uuid4(), attempt=attempt, claim_number=1, origin="queued"
+    )
     runtime = composition.build_runtime(
         invocation=invocation,
         inventory=inventory,
@@ -175,8 +177,8 @@ def test_concurrent_bindings_do_not_share_invocation_draw_state(
 
     system = uuid4()
     job = uuid4()
-    first = ProviderInvocation(identity=job, attempt=2, origin="queued")
-    second = replace(first, attempt=3)
+    first = ProviderInvocation(identity=job, attempt=2, claim_number=2, origin="queued")
+    second = replace(first, attempt=3, claim_number=3)
     engine = FaultEngine(seed=73, fault_rate={"provision": 0.0}, max_latency_s={"provision": 3})
     runtime = composition.build_runtime(engine=engine, invocation=ProviderInvocation.synchronous())
     runtimes = [runtime.for_resource("r1", invocation=value) for value in (first, second)]
@@ -212,7 +214,7 @@ def test_concurrent_bindings_do_not_share_invocation_draw_state(
 
 
 def test_a_missing_work_status_port_reads_as_unknown() -> None:
-    change = RecordedChange(ProviderInvocation.synchronous(), "provision")
+    change = RecordedChange(uuid4(), 1, "provision")
     target = ChangeTarget(uuid4(), "domain")
 
     answer = replace(_base(), work_status=None).check_work(change, target)

@@ -30,8 +30,12 @@ _PROFILE = cast(ProvisioningProfile, object())
 _COMPLETED = WorkAnswer(WorkState.FINISHED, WorkFound.COMPLETED)
 
 
-def _claim(attempt: int = 1) -> ProviderInvocation:
-    return ProviderInvocation(uuid4(), attempt, "queued")
+def _claim() -> ProviderInvocation:
+    return ProviderInvocation(uuid4(), attempt=1, claim_number=2, origin="queued")
+
+
+def _change(claim: ProviderInvocation, operation: str) -> RecordedChange:
+    return RecordedChange(claim.identity, claim.claim_number, operation)
 
 
 def _call(runtime: ProviderRuntime, operation: str) -> None:
@@ -48,7 +52,7 @@ def test_an_ordinary_call_has_finished_when_it_returns(operation: str) -> None:
 
     _call(template.for_resource("fake", invocation=claim), operation)
 
-    assert template.check_work(RecordedChange(claim, operation), _TARGET) == _COMPLETED
+    assert template.check_work(_change(claim, operation), _TARGET) == _COMPLETED
 
 
 def test_a_fault_drawn_before_the_call_leaves_no_record() -> None:
@@ -59,7 +63,7 @@ def test_a_fault_drawn_before_the_call_leaves_no_record() -> None:
     with pytest.raises(CategorizedError):
         _call(runtime, "provision")
 
-    answer = template.check_work(RecordedChange(claim, "provision"), _TARGET)
+    answer = template.check_work(_change(claim, "provision"), _TARGET)
     assert answer == WorkAnswer(WorkState.UNKNOWN)
 
 
@@ -73,7 +77,7 @@ def test_a_waiting_caller_learns_that_its_work_ended_early() -> None:
         call = pool.submit(_call, runtime, "provision")
         while not accepted:
             assert not call.done()
-        work.finish(RecordedChange(claim, "provision"), steps=0)
+        work.finish(_change(claim, "provision"), steps=0)
         with pytest.raises(CategorizedError, match="ended early"):
             call.result(timeout=10)
 
@@ -83,7 +87,7 @@ def test_calls_sharing_one_identity_are_not_reported_finished_too_soon() -> None
     accepted = {}
     late = FaultInjectWork(inventory, accepted=accepted, delayed=True)
     prompt = FaultInjectWork(inventory, accepted=accepted)
-    change = RecordedChange(_claim(), "provision")
+    change = _change(_claim(), "provision")
     args = (change, _SYSTEM, _TARGET.domain_name, ("create",))
     with ThreadPoolExecutor(1) as pool:
         call = pool.submit(late.run, *args)
@@ -109,12 +113,12 @@ def test_a_call_accepted_while_the_fake_is_answering_does_not_break_the_answer()
 
     claim = _claim()
     work.run(
-        RecordedChange(claim, AcceptsMeanwhile("provision")),
+        _change(claim, AcceptsMeanwhile("provision")),
         _SYSTEM,
         _TARGET.domain_name,
         ("create",),
     )
     first = next(iter(accepted.values()))
 
-    assert work.check_work(RecordedChange(claim, "provision"), _TARGET) == _COMPLETED
+    assert work.check_work(_change(claim, "provision"), _TARGET) == _COMPLETED
     assert len(accepted) > 1

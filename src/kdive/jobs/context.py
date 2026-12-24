@@ -10,7 +10,9 @@ from kdive.security.authz.context import RequestContext
 
 def invocation_from_job(job: Job) -> ProviderInvocation:
     """Carry exactly the claimed Job identity and durable attempt into Resource binding."""
-    return ProviderInvocation(identity=job.id, attempt=job.attempt, origin="queued")
+    return ProviderInvocation(
+        identity=job.id, attempt=job.attempt, claim_number=job.claim_number, origin="queued"
+    )
 
 
 def authorizing(ctx: RequestContext, project: str) -> Authorizing:

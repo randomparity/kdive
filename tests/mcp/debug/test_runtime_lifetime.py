@@ -110,8 +110,8 @@ def test_cached_debug_engine_does_not_reuse_operation_invocation(
         engine=FaultEngine(seed=73, fault_rate={"provision": 0.0}, max_latency_s={}),
     )
     owner = ops.DebugRuntimeResolver(ProviderResolver({ResourceKind.FAULT_INJECT: template}))
-    first = ProviderInvocation(identity=uuid4(), attempt=2, origin="queued")
-    invocations = (first, replace(first, attempt=3))
+    first = ProviderInvocation(identity=uuid4(), attempt=2, claim_number=2, origin="queued")
+    invocations = (first, replace(first, attempt=3, claim_number=3))
     bindings = [
         ProviderBinding(
             ResourceKind.FAULT_INJECT,
