@@ -35,11 +35,13 @@ from kdive.domain.lifecycle.records import System
 from kdive.domain.operations.jobs import Job, JobKind
 from kdive.jobs.handlers import systems as systems_handlers
 from kdive.jobs.handlers.console import console_rotate
+from kdive.jobs.payloads import Authorizing, TeardownPayload
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.store.objectstore import ObjectStore
 from tests.adversarial.conftest import seed_allocation, seed_resource
 from tests.clock import STORE_MTIME
 from tests.mcp.systems_support import provider_resolver
+from tests.support.worker_fence import enqueue_and_claim, run_claimed
 
 _DT = datetime(2026, 1, 1, tzinfo=UTC)
 _CONSOLE = b"console-line payload bytes\n" * 6000  # ~158 KiB -> several 64 KiB parts
@@ -113,18 +115,16 @@ def _console_job(system_id: UUID, boot_id: str) -> Job:
     )
 
 
-def _teardown_job(system_id: UUID) -> Job:
-    return Job(
-        id=uuid4(),
-        created_at=_DT,
-        updated_at=_DT,
-        kind=JobKind.TEARDOWN,
-        payload={"system_id": str(system_id)},
-        state=JobState.RUNNING,
-        max_attempts=1,
-        authorizing={"principal": "alice", "agent_session": "s", "project": "proj"},
-        dedup_key=f"teardown:{system_id}",
-    )
+async def _claimed_teardown(pool: AsyncConnectionPool, system_id: UUID) -> Job:
+    """A new claimed teardown; a repeat teardown of one System is a later request."""
+    async with pool.connection() as conn:
+        return await enqueue_and_claim(
+            conn,
+            JobKind.TEARDOWN,
+            TeardownPayload(system_id=str(system_id)),
+            Authorizing(principal="alice", agent_session="s", project="proj"),
+            f"{system_id}:teardown:{uuid4()}",
+        )
 
 
 class _Provisioner:
@@ -171,16 +171,20 @@ async def _rotate(worker_dsn: str, store: _FakeStore, system_id: UUID) -> None:
         )
 
 
-async def _teardown(worker_dsn: str, store: _FakeStore, system_id: UUID) -> str:
+async def _teardown(
+    pool: AsyncConnectionPool, worker_dsn: str, store: _FakeStore, system_id: UUID
+) -> str:
+    job = await _claimed_teardown(pool, system_id)
     prov = _Provisioner()
     resolver = provider_resolver(provisioner=prov)
     async with (
         AsyncConnectionPool(worker_dsn, min_size=1, max_size=2, open=False) as worker_pool,
         worker_pool.connection() as conn,
     ):
-        result = await systems_handlers.teardown_handler(
+        result = await run_claimed(
+            systems_handlers.teardown_handler,
             conn,
-            _teardown_job(system_id),
+            job,
             resolver=resolver,
             artifact_store=cast(ObjectStore, store),
         )
@@ -218,7 +222,7 @@ def test_teardown_reclaims_console_parts_and_sidecar(
             before = await _part_rows(pool, system_id)
             sidecar_key = f"local/systems/{system_id}/{sidecar_object_name()}"
             assert sidecar_key in store.objects, "rotation must have written a sidecar"
-            await _teardown(worker_dsn, store, system_id)
+            await _teardown(pool, worker_dsn, store, system_id)
             after = await _part_rows(pool, system_id)
             objects_after = [k for k in store.objects if "console-part-" in k]
             return before, after, objects_after, sidecar_key in store.objects
@@ -269,7 +273,7 @@ def test_teardown_reclaims_sysrq_diagnostic_artifacts(
             key = await _seed_sysrq_artifact(pool, store, system_id)
             assert key in store.objects
             before = await _part_rows(pool, system_id)
-            await _teardown(worker_dsn, store, system_id)
+            await _teardown(pool, worker_dsn, store, system_id)
             after = await _part_rows(pool, system_id)
             return before, after, key in store.objects
 
@@ -327,7 +331,7 @@ def test_teardown_retains_only_incomplete_console_and_sysrq_rows(
             retained = _SequencedStore()
             retained.objects = store.objects
             for expected_rows in ([console_key], [console_key], []):
-                assert await _teardown(worker_dsn, retained, system_id) is not None
+                assert await _teardown(pool, worker_dsn, retained, system_id) is not None
                 assert await _part_rows(pool, system_id) == expected_rows
             return retained.calls
 
@@ -372,7 +376,7 @@ def test_teardown_retains_sysrq_row_until_retired_key_batch_completes(
             store = _SequencedStore()
             store.objects = base.objects
             for expected_rows in ([sysrq_key], [sysrq_key], []):
-                assert await _teardown(worker_dsn, store, system_id) is not None
+                assert await _teardown(pool, worker_dsn, store, system_id) is not None
                 assert await _part_rows(pool, system_id) == expected_rows
             return sysrq_key, store.calls
 
@@ -407,7 +411,7 @@ def test_teardown_does_not_reclaim_the_shared_uploaded_rootfs(
                     "VALUES ('investigations', %s, %s, 'e', 'sensitive', 'rootfs')",
                     (inv_id, key),
                 )
-            await _teardown(worker_dsn, store, system_id)
+            await _teardown(pool, worker_dsn, store, system_id)
             async with pool.connection() as conn:
                 cur = await conn.execute("SELECT 1 FROM artifacts WHERE object_key = %s", (key,))
                 row_present = await cur.fetchone() is not None
@@ -429,7 +433,7 @@ def test_teardown_succeeds_with_nothing_to_clean(
             await pool.open()
             system_id = await _seed_ready_system(pool)
             store = _FakeStore()
-            result = await _teardown(worker_dsn, store, system_id)
+            result = await _teardown(pool, worker_dsn, store, system_id)
             return result, await _part_rows(pool, system_id), store.deleted
 
     result, rows, deleted = asyncio.run(_run())
@@ -457,7 +461,7 @@ def test_teardown_survives_store_delete_failure(
             monkeypatch.setattr(console_rotate, "console_log_path", lambda _sid: log)
             await _rotate(worker_dsn, _FakeStore(), system_id)
             failing = _FakeStore(fail_delete=True)
-            result = await _teardown(worker_dsn, failing, system_id)
+            result = await _teardown(pool, worker_dsn, failing, system_id)
             # Object delete failed before the row delete, so #768 can still reclaim the rows.
             return result, await _part_rows(pool, system_id)
 

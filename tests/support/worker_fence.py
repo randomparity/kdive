@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import timedelta
+from typing import Any
+from uuid import uuid4
 
 import psycopg
 from pydantic import SecretStr
 
-from kdive.domain.operations.jobs import Job
+from kdive.domain.capacity.state import JobState
+from kdive.domain.errors import CategorizedError
+from kdive.domain.operations.jobs import Job, JobAuthorizing, JobKind
 from kdive.jobs import queue
+from kdive.jobs.payloads import ActivePayloadModel, Authorizing
 from kdive.jobs.worker import DEFAULT_ACCEPTED_LANES
 from kdive.worker_lifecycle.authority_store import CURRENT_WORKER_FENCE_PROTOCOL
 
@@ -60,3 +65,64 @@ async def dequeue_as_current_worker(
         lease=lease,
         accepted_lanes=accepted_lanes,
     )
+
+
+async def claim_job(conn: psycopg.AsyncConnection, queued: Job) -> Job:
+    """Claim ``queued`` as a new worker through the production claim, and return the claimed job.
+
+    ``conn`` must be allowed to register workers, so it is the database owner's. A claim takes the
+    oldest job in the lane, so claim jobs in the order they were enqueued.
+    """
+    async with conn.transaction():
+        claimed = await dequeue_as_current_worker(
+            conn, f"test-worker-{uuid4()}", accepted_lanes=(queued.dispatch_lane,)
+        )
+    assert claimed is not None, f"no worker could claim {queued.kind} job {queued.id}"
+    assert claimed.id == queued.id, f"claimed {claimed.kind} job {claimed.id}, not {queued.id}"
+    return claimed
+
+
+async def enqueue_and_claim(
+    conn: psycopg.AsyncConnection,
+    kind: JobKind,
+    payload: ActivePayloadModel,
+    authorizing: Authorizing | JobAuthorizing,
+    dedup_key: str,
+) -> Job:
+    """Enqueue a job and claim it with :func:`claim_job`."""
+    return await claim_job(conn, await queue.enqueue(conn, kind, payload, authorizing, dedup_key))
+
+
+async def fail_claimed(conn: psycopg.AsyncConnection, job: Job, error: CategorizedError) -> Job:
+    """Record a handler's failure as its worker does, and return the requeued or failed job."""
+    assert job.worker_id is not None
+    failed = await queue.fail(
+        conn,
+        job,
+        error.category,
+        incarnation_credential=incarnation_credential(job.worker_id),
+        terminal=error.terminal,
+    )
+    assert failed.state is not JobState.RUNNING, f"job {job.id} is no longer held by its worker"
+    return failed
+
+
+async def run_claimed[Result](
+    handler: Callable[..., Awaitable[Result]],
+    conn: psycopg.AsyncConnection,
+    job: Job,
+    **ports: Any,
+) -> Result:
+    """Run ``handler`` for a job whose claim is live, in autocommit as the worker does."""
+    autocommit = conn.autocommit
+    await conn.set_autocommit(True)
+    try:
+        held = await conn.execute(
+            "SELECT 1 FROM jobs WHERE id = %s AND state = 'running' AND worker_id = %s "
+            "AND claim_number = %s AND lease_expires_at > clock_timestamp()",
+            (job.id, job.worker_id, job.claim_number),
+        )
+        assert held.rowcount == 1, f"no worker holds {job.kind} job {job.id} with this claim"
+        return await handler(conn, job, **ports)
+    finally:
+        await conn.set_autocommit(autocommit)

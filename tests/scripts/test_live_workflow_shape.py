@@ -521,6 +521,11 @@ def test_hosted_tcg_shell_reinitializes_all_operator_groups_once(step_name: str,
     assert "sudo --preserve-env" in run
     assert '--user="$operator_name" --group=kdive-live-control' in " ".join(run.split())
     assert "kdive-live-control" in run and "kdive-live-libvirt" in run
+    # env.sh needs this to select the published mock OIDC image. Read only the assigned
+    # values: a comment in the same step names the variable too.
+    preserved = "".join(re.findall(r'^\s*preserve_names\+?="([^"]*)"$', run, re.MULTILINE))
+    assert "RUNNER_ENVIRONMENT" in preserved.split(",")
+    assert 'sudo --preserve-env="$preserve_names"' in run
     assert "sg kdive-live-libvirt" not in run
     assert "sg kdive-live-control" not in run
 

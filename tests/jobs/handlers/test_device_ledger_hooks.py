@@ -24,6 +24,7 @@ from kdive.domain.lifecycle.records import SystemDevice
 from kdive.domain.operations.jobs import Job, JobKind, PowerAction
 from kdive.jobs.handlers.control.control import power_handler
 from kdive.jobs.handlers.systems import reprovision_handler, restore_handler, teardown_handler
+from kdive.jobs.payloads import Authorizing, TeardownPayload
 from kdive.profiles.provisioning import ProvisioningProfile, profile_digest
 from kdive.providers.shared.runtime_paths import domain_name_for
 from kdive.services.systems.reclaim import reclaim_system_core_after_provider_teardown
@@ -31,6 +32,7 @@ from tests.conftest import _RoleDsns
 from tests.db.system_ledger_support import connect, seed_system
 from tests.mcp.systems_support import PROVISIONING_PROFILE, FakeProvisioning, provider_resolver
 from tests.support.object_store import INERT_OBJECT_STORE
+from tests.support.worker_fence import enqueue_and_claim, run_claimed
 
 _DT = datetime(2026, 11, 19, tzinfo=UTC)
 _STATES = list(SystemDeviceState)
@@ -86,6 +88,16 @@ def _job(kind: JobKind, system_id: UUID, **payload: object) -> Job:
         max_attempts=3,
         authorizing={"principal": "alice", "agent_session": None, "project": "proj"},
         dedup_key=f"{kind.value}:{system_id}",
+    )
+
+
+async def _claimed_teardown(owner: psycopg.AsyncConnection, system_id: UUID) -> Job:
+    return await enqueue_and_claim(
+        owner,
+        JobKind.TEARDOWN,
+        TeardownPayload(system_id=str(system_id)),
+        Authorizing(principal="alice", project="proj"),
+        f"{system_id}:teardown",
     )
 
 
@@ -274,9 +286,10 @@ def test_teardown_releases_devices_and_deletes_every_row(
     ) -> None:
         await _seed_rows(owner, sid)
         async with pool.connection() as conn:
-            await teardown_handler(
+            await run_claimed(
+                teardown_handler,
                 conn,
-                _job(JobKind.TEARDOWN, sid),
+                await _claimed_teardown(owner, sid),
                 resolver=provider_resolver(
                     provisioner=FakeProvisioning(), hotplugger=_Hotplug(events, fail=fail)
                 ),
@@ -299,9 +312,10 @@ def test_teardown_of_a_provider_without_hot_plug_still_clears_the_rows(
     ) -> None:
         await _seed_rows(owner, sid)
         async with pool.connection() as conn:
-            await teardown_handler(
+            await run_claimed(
+                teardown_handler,
                 conn,
-                _job(JobKind.TEARDOWN, sid),
+                await _claimed_teardown(owner, sid),
                 resolver=provider_resolver(provisioner=FakeProvisioning()),
                 artifact_store=INERT_OBJECT_STORE,
             )
