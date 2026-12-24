@@ -231,19 +231,45 @@ async def _recover_as_unknown(
 
 
 @pytest.mark.parametrize("operation", ["provision", "teardown"])
-@pytest.mark.parametrize("job_state", ["queued", "running"])
-def test_an_unknown_result_fails_the_job_with_attempts_left(
-    migrated_url: str, dsn: str, operation: str, job_state: str
+@pytest.mark.parametrize(
+    ("job_state", "category"),
+    [
+        ("queued", "infrastructure_failure"),
+        ("running", "infrastructure_failure"),
+        ("failed", "lease_expired"),
+    ],
+)
+def test_an_unknown_result_ends_the_job_and_says_that_no_retry_follows(
+    migrated_url: str, dsn: str, operation: str, job_state: str, category: str
 ) -> None:
     async def body(owner: AsyncConnection, pool: AsyncConnectionPool) -> None:
-        system, job, worker = await _seed(owner, operation, job_state=job_state)
+        _system, job, worker = await _seed(
+            owner,
+            operation,
+            job_state=job_state,
+            job_category="lease_expired" if job_state == "failed" else None,
+        )
+        await owner.execute(
+            "UPDATE jobs SET failure_context = jsonb_build_object('teardown_recovery_reason', "
+            "'teardown_automatic_replay_available') WHERE id = %s AND state = 'failed' "
+            "AND kind = 'teardown'",
+            (job,),
+        )
         await _recover_as_unknown(owner, pool, worker)
         assert await _row(
             owner,
-            "SELECT state, error_category, failure_context->>'failure_detail_reason' "
+            "SELECT state, error_category, failure_context->>'failure_detail_reason', "
+            "failure_context->>'teardown_recovery_reason', "
+            "failure_context->>'failure_message' LIKE '%%systems.teardown%%' "
             "FROM jobs WHERE id = %s",
             job,
-        ) == ("failed", "infrastructure_failure", "change_result_unknown")
+        ) == (
+            "failed",
+            category,
+            "change_result_unknown",
+            "teardown_result_unknown" if operation == "teardown" else None,
+            True,
+        )
         async with pool.connection() as conn:
             if operation == "provision":
                 assert await settle_systems_of_ended_jobs(conn, _Store()) == 1

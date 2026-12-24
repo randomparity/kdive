@@ -147,7 +147,8 @@ async def _close(conn: AsyncConnection, effect: Effect, result: EffectResult) ->
 async def _fail_job(conn: AsyncConnection, effect: Effect) -> None:
     """Fail the job whose change has an unknown result, so that no attempt repeats the change.
 
-    A job that already ended, or that a new request has restarted since, is left alone.
+    A job that already failed keeps its category but gets the reason, so that its reader learns that
+    no retry follows. A canceled job, or one that a new request has restarted since, is left alone.
     """
     context: dict[str, str] = {
         "failure_message": f"the {effect.operation} was interrupted and its result is unknown; "
@@ -157,15 +158,15 @@ async def _fail_job(conn: AsyncConnection, effect: Effect) -> None:
     if effect.operation == EffectOperation.TEARDOWN:
         context["teardown_recovery_reason"] = "teardown_result_unknown"
     await conn.execute(
-        "UPDATE jobs SET state = %s, error_category = %s, failure_context = %s "
+        "UPDATE jobs SET state = 'failed', failure_context = failure_context || %s, "
+        "error_category = CASE state WHEN 'failed' THEN error_category ELSE %s END "
         "WHERE id = %s AND claim_number = %s AND attempt > 0 AND state = ANY(%s)",
         (
-            JobState.FAILED.value,
-            ErrorCategory.INFRASTRUCTURE_FAILURE.value,
             Jsonb(context),
+            ErrorCategory.INFRASTRUCTURE_FAILURE.value,
             effect.job_id,
             effect.claim_number,
-            [JobState.QUEUED.value, JobState.RUNNING.value],
+            [JobState.QUEUED.value, JobState.RUNNING.value, JobState.FAILED.value],
         ),
     )
 

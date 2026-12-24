@@ -500,3 +500,28 @@ def test_a_change_recovered_after_the_last_attempt(
             )
 
     _run(migrated_url, authority_role_dsns, operation, drive, max_attempts=1)
+
+
+def test_an_unknown_teardown_after_the_last_attempt_waits_for_an_admin(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        killed = await world.kill_worker_during_the_call()
+        await world.lease_expired()
+        await world.reconcile()
+        await world.held(job="failed")
+        world.end_call(steps=0)
+        world.accepted.clear()  # the provider kept no record
+        await world.witness_end(killed)
+        await world.reboot()
+        await world.reconcile()
+        assert await world.work() is None, "an unknown teardown was repeated by itself"
+        (job,) = await world.rows(
+            "SELECT failure_context->>'teardown_recovery_reason' AS reason FROM jobs"
+        )
+        assert job["reason"] == "teardown_result_unknown"
+        await world.restart_teardown()
+        assert await world.work() is not None
+        await _settled(world, results=["unknown", "completed"], calls=1)
+
+    _run(migrated_url, authority_role_dsns, TEARDOWN, drive, max_attempts=1)
