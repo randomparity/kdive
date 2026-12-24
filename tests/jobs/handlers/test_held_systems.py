@@ -272,6 +272,7 @@ def test_the_worker_returns_a_job_it_could_not_start(
             registry.register(JobKind.TEARDOWN, handler)
             payload = payloads.TeardownPayload(system_id=str(system))
             job = await queue.enqueue(conn, JobKind.TEARDOWN, payload, _AUTH, "t")
+            await conn.execute("UPDATE jobs SET max_attempts = 1 WHERE id = %s", (job.id,))
             worker = Worker(
                 pool,
                 registry,
@@ -282,6 +283,7 @@ def test_the_worker_returns_a_job_it_could_not_start(
             await worker.run_once(job.dispatch_lane)
             waiting = await JOBS.get(conn, job.id)
             assert waiting is not None and waiting.state is JobState.QUEUED
+            assert waiting.attempt == 0, "waiting used up the only attempt"
 
             await worker.run_once(job.dispatch_lane)
             still = await JOBS.get(conn, job.id)

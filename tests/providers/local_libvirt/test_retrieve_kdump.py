@@ -29,7 +29,7 @@ import pytest
 
 from kdive.domain.capture import CaptureMethod
 from kdive.domain.errors import CategorizedError, ErrorCategory
-from kdive.jobs.worker import _failure_context
+from kdive.jobs.failures import failure_context
 from kdive.kernel_config.requirements import EMPTY_CAPTURE_CONFIG_HINT
 from kdive.providers.local_libvirt.retrieve.kdump import (
     GuestCoreReader,
@@ -204,7 +204,7 @@ def test_capture_empty_crashdir_keeps_no_core_path(tmp_path: Path) -> None:
     # #2762: the empty capture points at the RHEL-family kdump set, and the hint survives the job
     # worker's scalar-only detail filter - the agent reads the job, not this exception.
     assert exc.value.details["kernel_config_hint"] == EMPTY_CAPTURE_CONFIG_HINT
-    context = _failure_context(exc.value, SecretRegistry())
+    context = failure_context(exc.value, SecretRegistry())
     assert context["failure_detail_kernel_config_hint"] == EMPTY_CAPTURE_CONFIG_HINT
 
 

@@ -19,8 +19,8 @@ from pydantic import SecretStr
 from kdive.db.repositories import JOBS
 from kdive.domain.errors import CategorizedError
 from kdive.domain.operations.jobs import Job
+from kdive.jobs.failures import failure_context
 from kdive.jobs.handlers.external_boot.stranded import observe_stranded_activation_handler
-from kdive.jobs.worker import _failure_context
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.external_boot_authority.journal import FileAuthorityJournal
 from kdive.providers.external_boot_authority.protocol import (
@@ -291,5 +291,5 @@ def _fail_job(migrated_url: str, job_id: UUID, error: CategorizedError) -> None:
         conn.execute(
             "UPDATE jobs SET state = 'failed', worker_id = NULL, lease_expires_at = NULL, "
             "heartbeat_at = NULL, error_category = %s, failure_context = %s WHERE id = %s",
-            (error.category.value, Jsonb(_failure_context(error, SecretRegistry())), job_id),
+            (error.category.value, Jsonb(failure_context(error, SecretRegistry())), job_id),
         )

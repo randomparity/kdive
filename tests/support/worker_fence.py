@@ -9,6 +9,7 @@ from typing import Any
 from uuid import uuid4
 
 import psycopg
+from psycopg.types.json import Jsonb
 from pydantic import SecretStr
 
 from kdive.domain.capacity.state import JobState
@@ -18,6 +19,7 @@ from kdive.jobs import queue
 from kdive.jobs.payloads import ActivePayloadModel, Authorizing
 from kdive.jobs.worker import DEFAULT_ACCEPTED_LANES
 from kdive.worker_lifecycle.authority_store import CURRENT_WORKER_FENCE_PROTOCOL
+from tests.support.effects import local_binding
 
 
 def incarnation_credential(worker_id: str) -> SecretStr:
@@ -36,9 +38,14 @@ async def register_worker(
     await conn.execute(
         "INSERT INTO worker_incarnations (incarnation, authority_kind, authority_binding, "
         "fence_protocol, credential_hash) VALUES "
-        "(%s, 'local', '{}'::jsonb, %s, sha256(convert_to(%s, 'UTF8'))) "
+        "(%s, 'local', %s, %s, sha256(convert_to(%s, 'UTF8'))) "
         "ON CONFLICT (incarnation) DO NOTHING",
-        (worker_id, CURRENT_WORKER_FENCE_PROTOCOL, credential.get_secret_value()),
+        (
+            worker_id,
+            Jsonb(local_binding()),
+            CURRENT_WORKER_FENCE_PROTOCOL,
+            credential.get_secret_value(),
+        ),
     )
     return credential
 

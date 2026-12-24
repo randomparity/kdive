@@ -19,7 +19,7 @@ from kdive.domain.capacity.state import SystemState
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.lifecycle.records import System
 from kdive.domain.operations.jobs import Job, JobKind, JobState
-from kdive.jobs import worker
+from kdive.jobs import failures
 from kdive.jobs.context import invocation_from_job
 from kdive.jobs.handlers.connectivity import ssh_authorize
 from kdive.jobs.handlers.connectivity.ssh_authorize import (
@@ -305,7 +305,7 @@ def test_handler_preflight_reason_survives_failure_context() -> None:
                 probe=_probe_returning(ReachResult.missing_banner()),
             )
         )
-    context = worker._failure_context(excinfo.value, SecretRegistry())
+    context = failures.failure_context(excinfo.value, SecretRegistry())
     assert context["failure_detail_reason"] == "banner_timeout"
 
 
@@ -561,7 +561,7 @@ def test_authorize_banner_timeout_reason_survives_failure_context() -> None:
         _raise_on_authorize_failure(
             _failed_proc(255, "kex_exchange_identification: Connection reset by peer")
         )
-    context = worker._failure_context(excinfo.value, SecretRegistry())
+    context = failures.failure_context(excinfo.value, SecretRegistry())
     assert context["failure_detail_reason"] == "banner_timeout"
     assert context["failure_detail_exit_status"] == "255"
     assert "Connection reset by peer" in context["failure_detail_stderr_tail"]
@@ -646,7 +646,7 @@ def test_unreachable_preflight_failure_context_carries_console_tail(
                 probe=_probe_returning(ReachResult.missing_banner()),
             )
         )
-    context = worker._failure_context(excinfo.value, SecretRegistry())
+    context = failures.failure_context(excinfo.value, SecretRegistry())
     assert context["failure_detail_reason"] == "banner_timeout"
     assert context["failure_detail_console_tail"] == "kdive-guest login:  (sshd never Started)\n"
     # The handler enriches with THIS system's tail and its own registry (kills sid/registry drops).

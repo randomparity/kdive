@@ -57,6 +57,7 @@ class Effect:
     closed_at: datetime | None
     result: str | None
     closed_by: str | None
+    local_endpoint: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +153,43 @@ async def read_hold(conn: AsyncConnection, system_id: UUID) -> Hold | None:
     return None if effect is None else await with_proofs(conn, effect)
 
 
+async def read_stalled_hold(conn: AsyncConnection, system_id: UUID) -> Hold | None:
+    """Return the System's hold, unless its worker still holds the job and is making the call."""
+    effect = await _effect(
+        conn,
+        "SELECT e.* FROM effects e JOIN jobs j ON j.id = e.job_id "
+        "WHERE e.system_id = %s AND e.closed_at IS NULL AND NOT (j.state = 'running' "
+        "AND j.claim_number = e.claim_number AND j.lease_expires_at > clock_timestamp())",
+        (system_id,),
+    )
+    return None if effect is None else await with_proofs(conn, effect)
+
+
+async def last_change(conn: AsyncConnection, system_id: UUID) -> Effect | None:
+    """Return the System's latest recorded change, finished or not."""
+    return await _effect(
+        conn,
+        "SELECT * FROM effects WHERE system_id = %s ORDER BY begun_at DESC, id DESC LIMIT 1",
+        (system_id,),
+    )
+
+
+async def made_in_boot(conn: AsyncConnection, effect: Effect, boot_id: str) -> bool:
+    """Return whether the change was made on the host, and during the boot, that has this ID."""
+    return (await _one(conn, "SELECT effect_made_in_boot(%s, %s)", (effect.id, boot_id)))[0]
+
+
+async def worker_has_boot_id(conn: AsyncConnection, *, credential: SecretStr) -> bool:
+    """Return whether a later reboot of this worker's host could be recognized."""
+    row = await _one(
+        conn,
+        "SELECT authority_binding->>'boot_id' IS NOT NULL "
+        "FROM authenticate_worker_incarnation(sha256(convert_to(%s, 'UTF8')))",
+        (credential.get_secret_value(),),
+    )
+    return row is not None and row[0]
+
+
 async def read_job_hold(conn: AsyncConnection, job: Job) -> Hold | None:
     """Return the hold that keeps a job waiting, or that an ended job's own change left.
 
@@ -195,27 +233,36 @@ async def begin(
     domain_name: str,
     operation: EffectOperation,
     *,
+    local_endpoint: str | None,
     credential: SecretStr,
 ) -> Effect:
     """Save the change before the provider call, or raise if the worker may not make it.
+
+    ``local_endpoint`` is how the worker reaches a provider on its own host, else ``None``.
 
     Raises:
         ClaimLost: The claim was taken over, or its lease expired.
         SystemHeld: Another change to the System is unfinished.
     """
-    worker = job.worker_id or ""
     async with conn.transaction(), advisory_xact_lock(conn, LockScope.SYSTEM, system_id):
-        if await _claim(conn, job.id, worker, job.claim_number, credential) != "current":
-            raise ClaimLost(job.id)
         await require_free(conn, system_id)
         effect = await _effect(
             conn,
-            "INSERT INTO effects (system_id, job_id, claim_number, worker, operation, domain_name) "
-            "VALUES (%s, %s, %s, %s, %s, %s) RETURNING *",
-            (system_id, job.id, job.claim_number, worker, operation.value, domain_name),
+            "SELECT * FROM begin_effect("
+            "%s, %s, sha256(convert_to(%s, 'UTF8')), %s, %s, %s, %s, %s)",
+            (
+                job.id,
+                job.worker_id or "",
+                credential.get_secret_value(),
+                job.claim_number,
+                system_id,
+                operation.value,
+                domain_name,
+                local_endpoint,
+            ),
         )
     if effect is None:
-        raise RuntimeError("saving a change returned no row")
+        raise ClaimLost(job.id)
     return effect
 
 
@@ -234,7 +281,25 @@ async def finish(
     """
     async with conn.transaction(), advisory_xact_lock(conn, LockScope.SYSTEM, effect.system_id):
         claim = await _claim(conn, effect.job_id, effect.worker, effect.claim_number, credential)
-        if claim != "current" or not await _record_return(conn, effect, result):
+        if claim != "current" or not await _record_return(conn, effect, result, credential):
+            return False
+        await settle()
+    return True
+
+
+async def finish_without_change(
+    conn: AsyncConnection,
+    job: Job,
+    system_id: UUID,
+    settle: Callable[[], Awaitable[None]],
+    *,
+    credential: SecretStr,
+) -> bool:
+    """Run ``settle`` as :func:`finish` does, for a job whose change was already completed."""
+    async with conn.transaction(), advisory_xact_lock(conn, LockScope.SYSTEM, system_id):
+        await require_free(conn, system_id)
+        claim = await _claim(conn, job.id, job.worker_id or "", job.claim_number, credential)
+        if claim != "current":
             return False
         await settle()
     return True
@@ -250,24 +315,15 @@ async def record_return(
     Returns ``False`` when another claim has taken over or the change is already closed.
     """
     async with conn.transaction(), advisory_xact_lock(conn, LockScope.SYSTEM, effect.system_id):
-        if (
-            await _claim(conn, effect.job_id, effect.worker, effect.claim_number, credential)
-            is None
-        ):
-            return False
-        return await _record_return(conn, effect, result)
+        return await _record_return(conn, effect, result, credential)
 
 
 async def _record_return(
-    conn: AsyncConnection, effect: Effect, result: EffectResult | None
+    conn: AsyncConnection, effect: Effect, result: EffectResult | None, credential: SecretStr
 ) -> bool:
     row = await _one(
         conn,
-        "UPDATE effects SET returned_at = COALESCE(returned_at, clock_timestamp()), "
-        "closed_at = CASE WHEN %(result)s::text IS NOT NULL THEN clock_timestamp() END, "
-        "result = %(result)s, "
-        "closed_by = CASE WHEN %(result)s::text IS NOT NULL THEN 'worker' END "
-        "WHERE id = %(id)s AND closed_at IS NULL RETURNING 1",
-        {"result": None if result is None else result.value, "id": effect.id},
+        "SELECT record_effect_return(%s, sha256(convert_to(%s, 'UTF8')), %s)",
+        (effect.id, credential.get_secret_value(), None if result is None else result.value),
     )
-    return row is not None
+    return row[0]

@@ -557,6 +557,27 @@ async def fail(
     return job if row is None else Job.model_validate(row)
 
 
+async def requeue_held(
+    conn: AsyncConnection, job: Job, *, incarnation_credential: SecretStr
+) -> bool:
+    """Return a job to the queue because its System is held, giving its attempt back (#3940).
+
+    The claim query skips it until the hold is released. ``False`` means the claim was taken over.
+    """
+    async with conn.transaction(), conn.cursor() as cur:
+        await cur.execute(
+            "SELECT public.requeue_held_worker_job(%s, %s, sha256(convert_to(%s, 'UTF8')), %s)",
+            (
+                job.id,
+                job.worker_id or "",
+                incarnation_credential.get_secret_value(),
+                job.claim_number,
+            ),
+        )
+        row = await cur.fetchone()
+    return row == (True,)
+
+
 async def is_queue_paused(conn: AsyncConnection) -> bool:
     """Return the worker's ``queue_paused`` flag from the single-row ``ops_control``.
 

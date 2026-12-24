@@ -320,7 +320,7 @@ async def failed_boot_attempt(
 def observed_crash_signature(failure_context: Mapping[str, JsonValue]) -> str | None:
     """The booter's ``crash_signature`` detail as the worker persisted it, if valid (#2691).
 
-    The worker's ``_failure_context`` stores ``CategorizedError.details["crash_signature"]`` as
+    The worker's failure context stores ``CategorizedError.details["crash_signature"]`` as
     ``failure_detail_crash_signature``; a value outside the scanner's vocabulary reads as ``None``.
     """
     value = failure_context.get("failure_detail_crash_signature")
