@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from uuid import UUID
 
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, OperationalError
 from psycopg import Error as PsycopgError
 from psycopg_pool import AsyncConnectionPool, PoolTimeout
 from pydantic import SecretStr, ValidationError
@@ -77,6 +77,8 @@ _MARKED_JOB_LEFT_RUNNING = (
     "systems.teardown recycles a teardown job and the reconciler dead-letters a boot job with no "
     "allocating or current authority"
 )
+_FIRST_SAVE_RETRY_SECONDS = 0.5
+_MAX_SAVE_RETRY_SECONDS = 5.0
 _CLAIM_LOOP_FAILURE_REASON = re.compile(
     r"(?:pool-timeout|timeout|postgres-(?:[A-Z0-9]{5}|unknown)|unexpected)"
 )
@@ -658,10 +660,21 @@ class Worker:
         _log.warning("job %s failed: %s", saved.id, category, exc_info=exc)
 
     async def _save(self, unsaved: Unsaved) -> Exception:
-        """Save what a handler could not on a new connection; return what stopped it."""
-        await self._pool.check()  # The database may have dropped every open connection.
-        async with self._pool.connection() as conn:
-            await unsaved.save(conn, credential=self._incarnation_credential)
+        """Save what a handler could not, waiting for the database; return what stopped it."""
+        stop = self._stop_event or asyncio.Event()
+        delay = _FIRST_SAVE_RETRY_SECONDS
+        while True:
+            try:
+                await self._pool.check()  # The database may have dropped every open connection.
+                async with self._pool.connection() as conn:
+                    await unsaved.save(conn, credential=self._incarnation_credential)
+                break
+            except OperationalError as exc:
+                if stop.is_set():
+                    raise
+                _log.warning("%s; trying again: %s", unsaved, exc)
+                await _sleep_until_stop(stop, delay)
+                delay = min(delay * 2, _MAX_SAVE_RETRY_SECONDS)
         cause = unsaved.__cause__
         return cause if isinstance(cause, Exception) else unsaved
 

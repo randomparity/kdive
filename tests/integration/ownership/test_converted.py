@@ -9,20 +9,25 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from unittest.mock import patch
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID
 
 import psycopg
 import pytest
 from psycopg import AsyncConnection
+from pydantic import SecretStr
 
 from kdive.domain.operations.jobs import Job
+from kdive.jobs import worker
 from kdive.jobs.handlers import systems
 from kdive.jobs.handlers.change_guard import PROVED_ON_FAKE, FakeCase
+from kdive.jobs.models import HandlerRegistry
 from kdive.mcp.tools import jobs as jobs_tools
 from kdive.mcp.tools.lifecycle.systems import admin
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.security.authz.rbac import Role
+from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.services import effects
 from kdive.services.effects import EffectOperation
 from tests.integration.conftest import request_context
@@ -302,6 +307,57 @@ def test_an_unconfirmed_begin_makes_no_call_and_leaves_no_hold(
         await _settled(world, results=["nothing", "completed"], calls=1)
 
     _run(migrated_url, authority_role_dsns, operation, drive)
+
+
+@BOTH
+def test_a_worker_waits_for_the_database_to_save_a_reply(
+    migrated_url: str, authority_role_dsns: _Dsns, operation: EffectOperation
+) -> None:
+    async def drive(world: Scene) -> None:
+        save, outages = effects.ReturnUnsaved.save, 2
+
+        async def after_an_outage(unsaved: effects.ReturnUnsaved, *args: Any, **kwargs: Any):
+            nonlocal outages
+            if outages:
+                outages -= 1
+                raise psycopg.OperationalError("the database is down")
+            await save(unsaved, *args, **kwargs)
+
+        name = "_mark_ready" if operation is PROVISION else "settle_torn_down"
+        with (
+            patch.object(worker, "_FIRST_SAVE_RETRY_SECONDS", 0),
+            patch.object(systems, name, side_effect=psycopg.OperationalError("down")),
+            patch.object(effects.ReturnUnsaved, "save", after_an_outage),
+        ):
+            assert await world.work() is not None
+        assert await world.work() is not None
+        await _settled(world, results=["completed"], calls=1)
+
+    _run(migrated_url, authority_role_dsns, operation, drive)
+
+
+def test_a_worker_that_stops_during_an_outage_does_not_wait_for_the_database() -> None:
+    class Down(effects.Unsaved):
+        async def save(self, conn: AsyncConnection, *, credential: SecretStr) -> None:
+            raise psycopg.OperationalError("the database is down")
+
+    async def drive() -> None:
+        pool = MagicMock(check=AsyncMock(), max_size=8)
+        stopping = worker.Worker(
+            pool,
+            HandlerRegistry(),
+            worker_id="w",
+            incarnation_credential=SecretStr("c"),
+            secret_registry=SecretRegistry(),
+        )
+        stopping._stop_event = asyncio.Event()
+        asyncio.get_running_loop().call_later(0.1, stopping._stop_event.set)
+        with patch.object(worker, "_FIRST_SAVE_RETRY_SECONDS", 60):
+            async with asyncio.timeout(5):
+                with pytest.raises(psycopg.OperationalError):
+                    await stopping._save(Down())
+
+    asyncio.run(drive())
 
 
 @BOTH
