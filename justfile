@@ -718,8 +718,8 @@ adr-status-check:
 # "validate shape only" and would pass, hiding an E-REWRITE.
 # Provider contract changes must move the fault-inject reference fake or carry a
 # `Fake-impact: none -- <reason>` trailer (AGENTS.md, "Backend contracts and the reference fake").
-fake-guard base_ref="origin/main":
-    uv run python scripts/check_fake_moves_with_contract.py {{base_ref}}
+fake-guard base_ref="origin/main" *args:
+    uv run python scripts/check_fake_moves_with_contract.py {{base_ref}} {{args}}
 
 records base_ref="origin/main":
     base="$(git merge-base {{base_ref}} HEAD)" || { \

@@ -196,7 +196,7 @@ def run_worker(run: Attempt) -> None:
 
     async def renew(conn: Any, job: UUID, **kwargs: Any) -> bool:
         if run.point and run.shared.reached.is_set():
-            run.shared.receipts.append(("stopped", job, kwargs["attempt"]))
+            run.shared.receipts.append(("stopped", job, kwargs["claim_number"]))
             run.shared.stopped.set()
             return False
         return await heartbeat(conn, job, **kwargs)

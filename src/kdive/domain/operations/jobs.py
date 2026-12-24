@@ -214,6 +214,7 @@ class Job(DomainModel):
     payload: dict[str, Any] = Field(default_factory=dict)
     state: JobState
     attempt: int = 0
+    claim_number: int = 0
     max_attempts: int
     worker_id: str | None = None
     lease_expires_at: datetime | None = None

@@ -261,13 +261,14 @@ async def seed_running_job(
     a relative interval cannot be a bound ``timestamptz`` parameter.
     """
     cur = await conn.execute(
-        "INSERT INTO jobs (kind, payload, state, attempt, max_attempts, worker_id, "
-        "    lease_expires_at, authorizing, dedup_key) "
-        "VALUES (%s, %s, 'running', %s, %s, 'w-dead', now() + make_interval(secs => %s), "
+        "INSERT INTO jobs (kind, payload, state, attempt, claim_number, max_attempts, "
+        "    worker_id, lease_expires_at, authorizing, dedup_key) "
+        "VALUES (%s, %s, 'running', %s, %s, %s, 'w-dead', now() + make_interval(secs => %s), "
         "    %s, %s) RETURNING id",
         (
             kind,
             Jsonb(payload or {}),
+            attempt,
             attempt,
             max_attempts,
             lease_seconds,

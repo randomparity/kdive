@@ -88,13 +88,12 @@ _REPROVISION_KIND = "systems.reprovision"
 _TEARDOWN_KIND = "systems.teardown"
 _EXTERNAL_BOOT_ACTIVATIONS = ExternalBootActivationRepository()
 # A ready System's re-admission of a profile it applied before recycles that profile's settled
-# dedup row (#3008), and a recycle resets the attempt counter, which a still-running handler of
-# the old row would then pass at its heartbeat and finalize fences. So the row blocks while it is
-# live, or for ADR-0634's 15-minute settle window after a write that can hide a running handler:
-# `canceled` (`jobs.cancel` leaves the handler running), `lease_expired`, or any attempt past the
-# first (a reclaim of a lapsed attempt). The stalled-reprovision lane defers on the same rows
-# (ADR-0435, #2980 amendment); a `succeeded` reclaim is added here because only a recycle reuses
-# its attempt numbers.
+# dedup row (#3008), while a handler of the old row may still have its provider call running. So
+# the row blocks while it is live, or for ADR-0634's 15-minute settle window after a write that
+# can hide a running handler: `canceled` (`jobs.cancel` leaves the handler running),
+# `lease_expired`, or any attempt past the first (a reclaim of a lapsed attempt). The
+# stalled-reprovision lane defers on the same rows (ADR-0435, #2980 amendment); a `succeeded`
+# reclaim is added here because only a recycle reruns it.
 _REPROVISION_SETTLE = timedelta(minutes=15)
 _REPROVISION_SETTLING_SQL: LiteralString = (
     "SELECT id FROM jobs WHERE dedup_key = %s AND (state = ANY(%s) "

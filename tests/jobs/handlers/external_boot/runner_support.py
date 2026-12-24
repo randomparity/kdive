@@ -69,6 +69,7 @@ def _job(case: SeededCase) -> Job:
         update={
             "id": case.job_id,
             "attempt": case.attempt,
+            "claim_number": case.attempt,
             "worker_id": case.worker_incarnation,
         }
     )
