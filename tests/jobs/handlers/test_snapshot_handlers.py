@@ -43,6 +43,7 @@ from kdive.jobs.handlers.systems import (
     snapshot_handler,
     teardown_handler,
 )
+from kdive.jobs.payloads import Authorizing, TeardownPayload
 from kdive.jobs.provider_context import clear_provider_kind, take_provider_kind
 from kdive.profiles.provisioning import ProvisioningProfile, profile_digest
 from kdive.providers.core.resolver import ProviderResolver
@@ -55,6 +56,7 @@ from tests.mcp.systems_support import (
     provider_resolver,
 )
 from tests.support.object_store import INERT_OBJECT_STORE
+from tests.support.worker_fence import enqueue_and_claim, run_claimed
 
 _DT = datetime(2026, 7, 17, tzinfo=UTC)
 
@@ -72,6 +74,7 @@ def _bind_worker_handler_calls(
             await worker_pool.open()
             try:
                 async with worker_pool.connection() as worker:
+                    await worker.set_autocommit(True)  # the worker runs handlers in autocommit
                     try:
                         result = await handler(worker, *args, **kwargs)
                     except Exception as error:
@@ -207,6 +210,16 @@ def _job(kind: JobKind, system_id: UUID, payload: dict[str, object]) -> Job:
         max_attempts=3,
         authorizing={"principal": "user-1", "agent_session": None, "project": "proj"},
         dedup_key=f"{system_id}:{kind.value}:x",
+    )
+
+
+async def _claimed_teardown(conn: AsyncConnection, system_id: UUID) -> Job:
+    return await enqueue_and_claim(
+        conn,
+        JobKind.TEARDOWN,
+        TeardownPayload(system_id=str(system_id)),
+        Authorizing(principal="user-1", project="proj"),
+        f"{system_id}:teardown",
     )
 
 
@@ -513,9 +526,10 @@ def test_teardown_deletes_all_snapshots_and_ledger_rows(migrated_url: str) -> No
             snapshotter = _FakeSnapshotter()
             resolver = provider_resolver(provisioner=FakeProvisioning(), snapshotter=snapshotter)
             async with pool.connection() as conn:
-                await teardown_handler(
+                await run_claimed(
+                    teardown_handler,
                     conn,
-                    _job(JobKind.TEARDOWN, sid, {}),
+                    await _claimed_teardown(conn, sid),
                     resolver=resolver,
                     artifact_store=INERT_OBJECT_STORE,
                 )
@@ -538,9 +552,10 @@ def test_teardown_of_a_restoring_system_succeeds(migrated_url: str) -> None:
             sid = await _seed_system(pool, SystemState.RESTORING)
             resolver = provider_resolver(provisioner=FakeProvisioning())
             async with pool.connection() as conn:
-                await teardown_handler(
+                await run_claimed(
+                    teardown_handler,
                     conn,
-                    _job(JobKind.TEARDOWN, sid, {}),
+                    await _claimed_teardown(conn, sid),
                     resolver=resolver,
                     artifact_store=INERT_OBJECT_STORE,
                 )
