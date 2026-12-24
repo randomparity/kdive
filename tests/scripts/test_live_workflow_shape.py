@@ -525,6 +525,7 @@ def test_hosted_tcg_shell_reinitializes_all_operator_groups_once(step_name: str,
     # values: a comment in the same step names the variable too.
     preserved = "".join(re.findall(r'^\s*preserve_names\+?="([^"]*)"$', run, re.MULTILINE))
     assert "RUNNER_ENVIRONMENT" in preserved.split(",")
+    assert 'sudo --preserve-env="$preserve_names"' in run
     assert "sg kdive-live-libvirt" not in run
     assert "sg kdive-live-control" not in run
 
