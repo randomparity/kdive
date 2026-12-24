@@ -4,7 +4,10 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-Type=simple
+# The gate reports readiness: install this unit and the gate together (ADR-0574).
+Type=notify
+NotifyAccess=main
+TimeoutStartSec=20
 User=kdive-worker-%i
 SupplementaryGroups=kdive-live-libvirt
 EnvironmentFile=/var/lib/kdive/live-workers/slots/%i/worker.env

@@ -10,6 +10,10 @@ from pathlib import Path
 
 import pytest
 
+from kdive.processes.lifecycle.systemd.systemd_worker_lifecycle import (
+    _REQUEST_SECONDS,
+    _STOP_SECONDS,
+)
 from kdive.providers.local_libvirt.settings import LIBVIRT_BOOT_WINDOW_S
 
 SYSTEM = Path(__file__).resolve().parents[2] / "deploy" / "systemd" / "system"
@@ -40,6 +44,8 @@ def test_system_unit_exec_matches_process(name: str) -> None:
 def test_live_worker_unit_pins_retained_slot_contract() -> None:
     text = LIVE_WORKER.read_text(encoding="utf-8")
     expected = (
+        "Type=notify",
+        "NotifyAccess=main",
         "User=kdive-worker-%i",
         "SupplementaryGroups=kdive-live-libvirt",
         "EnvironmentFile=/var/lib/kdive/live-workers/slots/%i/worker.env",
@@ -54,6 +60,15 @@ def test_live_worker_unit_pins_retained_slot_contract() -> None:
     for directive in expected:
         assert directive in text
     assert "\nUMask=" not in text
+
+
+def test_live_worker_start_limit_fits_the_lifecycle_request_deadline() -> None:
+    # One start request can stop the old fleet, wait for one gate that never reports ready,
+    # and roll the new fleet back. All of it must fit the request deadline.
+    lines = LIVE_WORKER.read_text(encoding="utf-8").splitlines()
+    limits = [line.partition("=")[2] for line in lines if line.startswith("TimeoutStartSec=")]
+    assert len(limits) == 1
+    assert int(limits[0]) + 2 * _STOP_SECONDS < _REQUEST_SECONDS
 
 
 @pytest.mark.parametrize(

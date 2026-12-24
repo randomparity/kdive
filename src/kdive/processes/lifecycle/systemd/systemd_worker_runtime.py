@@ -63,6 +63,18 @@ class SystemdConflict(RuntimeError):
     """Observed host facts contradict the fixed worker-unit contract."""
 
 
+class UnsettledObservation(SystemdConflict):
+    """An empty control group before systemd recorded the exit; a new read may differ."""
+
+
+class WorkerUnitMismatch(SystemdConflict):
+    """The installed worker unit does not wait for the gate to report readiness."""
+
+
+class CommandFailed(SystemdUnavailable):
+    """A child command ran to its end and reported a non-zero status."""
+
+
 class CommandDeadlineExceeded(SystemdUnavailable):
     """A child command did not finish inside the shared monotonic deadline."""
 
@@ -168,7 +180,7 @@ class SubprocessCommandRunner:
         if truncated and not allow_truncation:
             raise CommandOutputTooLarge(f"{argv[0]} output exceeded {byte_limit} bytes")
         if not truncated and process.returncode != 0:
-            raise SystemdUnavailable(f"{argv[0]} exited with status {process.returncode}")
+            raise CommandFailed(f"{argv[0]} exited with status {process.returncode}")
         return output.decode("utf-8", errors="replace")
 
     @staticmethod
@@ -544,8 +556,23 @@ class SystemdRuntime:
         properties = self._property_lines(output)
         self._require_inactive_properties(properties)
 
+    def require_notify_units(self, units: Sequence[str], deadline: Deadline) -> None:
+        """Require every fixed unit to be ``Type=notify``, so a start waits for its gate."""
+        for unit in units:
+            self._require_unit(unit)
+        output = self.runner.run(
+            ("systemctl", "show", "--property=Type", *units),
+            byte_limit=_CONTROL_OUTPUT_LIMIT,
+            deadline=deadline,
+        )
+        if [line for line in output.splitlines() if line] != ["Type=notify"] * len(units):
+            raise WorkerUnitMismatch(
+                "the installed kdive-live-worker@.service is not Type=notify, so a start cannot "
+                "wait for the worker gate; reinstall the unit and the gate together"
+            )
+
     def start(self, unit: str, deadline: Deadline) -> None:
-        """Start one exact fixed unit through the injected bounded command runner."""
+        """Start one exact fixed unit and wait until its gate reports ready or fails."""
         self._require_unit(unit)
         self._run(("systemctl", "start", unit), deadline=deadline)
 
@@ -580,8 +607,9 @@ class SystemdRuntime:
         else:
             if properties["ActiveState"] == "inactive":
                 raise SystemdConflict("systemctl show returned a partial unit identity")
-            self._require_released_terminal_state(properties)
             membership = "empty"
+        if membership == "empty":
+            self._require_settled_state(properties)
         return UnitObservation(
             unit=unit,
             boot_id=boot_id,
@@ -864,7 +892,8 @@ class SystemdRuntime:
         return True
 
     @staticmethod
-    def _require_released_terminal_state(properties: dict[str, str]) -> None:
+    def _require_settled_state(properties: dict[str, str]) -> None:
+        """Require a final unit state, because the kernel empties a cgroup before systemd knows."""
         failed = (
             properties["ActiveState"] == "failed"
             and properties["SubState"] == "failed"
@@ -875,8 +904,9 @@ class SystemdRuntime:
             and properties["SubState"] == "exited"
             and properties["Result"] == "success"
         )
-        if not failed and not retained_exit:
-            raise SystemdConflict(
+        stopped = properties["ActiveState"] == "inactive" and properties["SubState"] == "dead"
+        if not failed and not retained_exit and not stopped:
+            raise UnsettledObservation(
                 "systemd released cgroup in unsupported state "
                 f"ActiveState={properties['ActiveState']} SubState={properties['SubState']} "
                 f"Result={properties['Result']} ExecMainStatus={properties['ExecMainStatus']}"
