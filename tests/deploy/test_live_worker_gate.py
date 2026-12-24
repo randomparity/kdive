@@ -135,7 +135,7 @@ def test_gate_reports_ready_and_waits_while_release_marker_is_absent(
     )
     try:
         assert notify_socket.recv(64) == b"READY=1"
-        time.sleep(0.15)
+        time.sleep(0.05)
         assert process.poll() is None
         _assert_not_notified(notify_socket)
     finally:

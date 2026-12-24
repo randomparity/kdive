@@ -37,6 +37,9 @@ before reading the DSN or changing the host. Supply the existing trusted install
 do not change sudo policy or install a second copy. Omitting `--uv` preserves the
 PATH-based direct invocation above, with the same early executable/version check.
 
+The worker unit, its gate and the lifecycle service work only as one set (ADR-0574). Reinstall all
+three with this installer or the `live_vm_host` role; do not copy one of them alone.
+
 The installer is idempotent for one checkout on a fresh disposable host. It selects the host
 distro's supported session daemon: Debian-family hosts use monolithic `libvirtd` and
 `libvirt-sock`; Red Hat-family hosts use modular `virtqemud` and `virtqemud-sock`. An unsupported
@@ -130,7 +133,7 @@ alongside its `code`. It is a closed set, and it — not the code — says what 
 | `retry_same_operation` | a transient condition: the request deadline expired, termination evidence was rejected, or another lifecycle request holds the control lock (`code=busy`) | wait for the named condition to clear, then re-run the same command |
 | `restore_systemd` | systemd could not answer for the retained unit | restore systemd, then re-run |
 | `restore_database` | the database authority is unavailable, or its schema is behind this checkout (`database schema is behind this checkout; run migrations`) | restore the database, or apply migrations with `just stack-backends`, then re-run |
-| `operator_recovery` | any `conflict` response — retained lifecycle facts disagreeing with the observed unit, a worker incarnation disputed by an active fence, retained slot state that breaks a lifecycle rule, a systemd observation disagreeing with the retained lifecycle contract, or `recover` refusing a slot whose cgroup still holds live processes — an unmapped internal error, or a `diagnostics` capture that withheld at least one slot | inspect, then recover — see below |
+| `operator_recovery` | any `conflict` response — retained lifecycle facts disagreeing with the observed unit, a worker incarnation disputed by an active fence, retained slot state that breaks a lifecycle rule, a systemd observation disagreeing with the retained lifecycle contract, a worker gate that refused the start or did not report ready, a worker unit and gate from different installs, or `recover` refusing a slot whose cgroup still holds live processes — an unmapped internal error, or a `diagnostics` capture that withheld at least one slot | inspect, then recover — see below |
 
 `operator_recovery` is the one that never clears on its own: no retry of the same request will
 change the outcome, because the retained facts and the observed unit disagree and something has to
