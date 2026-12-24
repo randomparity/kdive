@@ -1,9 +1,9 @@
 # Does restarting the libvirt daemon end old requests? (#3988)
 
-**No.** A restart drops requests that are still waiting in the daemon. It does not stop work the
-daemon has already passed to QEMU. An old destroy killed a guest that the new daemon had just
-reported as running, and an old memory dump ran to completion under the new daemon. So for a
-request whose stage is unknown, a host reboot stays the only accepted proof
+**No.** A restart ends only the requests that no worker thread has picked up yet. Later stages can
+still act: an old destroy killed a guest that the new daemon had just reported as running, and an
+old memory dump ran to completion under the new daemon. KDIVE cannot tell which stage a dead
+client's request had reached, so a host reboot stays the only accepted proof
 ([ADR 0902](../../adr/0902-claim-begin-settle-and-recover-job-work.md)).
 
 ## Setup
@@ -30,12 +30,17 @@ boot, one at each NMI and a steady heartbeat, so late effects are visible.
 
 - **Clean** is `systemctl restart`. **Killed** is SIGKILL to the daemon, which systemd then starts
   again. The control has no restart.
-- **Waiting in the daemon:** the thread pool was cut to one worker with `virt-admin`, and that
-  worker was blocked by a query to a third guest whose QEMU was stopped with SIGSTOP.
-  `jobQueueDepth` was 1 before and after the client died.
+- **No worker thread yet:** `virt-admin` cut the thread pool to one ordinary worker and no priority
+  workers, because destroy is a high-priority call that would otherwise skip the queue. A query to
+  a third guest, whose QEMU was stopped with SIGSTOP, blocked that worker. `jobQueueDepth` was 1
+  before and after the client died.
+- **Waiting for the guest:** a query and a reset to the same guest each had a worker thread. The
+  reset waited for the query, and the query for a stopped QEMU.
 - **Sent to QEMU:** the target's QEMU was stopped with SIGSTOP, so it had received the monitor
   command or SIGTERM but had not reacted. It was resumed after the restart. SIGSTOP stands in for a
   QEMU that is slow to respond.
+- **Slow create:** the guest's emulator was a script that waited 6 s before it started QEMU. That
+  guest ran without an SELinux label.
 - **Dump:** a memory-only dump of an 8 GiB guest, the call KDIVE uses. In the killed runs nothing
   was slowed down.
 
@@ -45,17 +50,24 @@ Runs in which the old request acted after the restart:
 
 | Request when the daemon went away | Control | Killed | Clean |
 |---|---|---|---|
-| Waiting in the daemon: destroy, create, reset, NMI | 20 of 20 | 0 of 40 | 0 of 32 |
-| Same, waiting in `virtproxyd`: destroy, reset | 6 of 6 | 0 of 10 | 0 of 6 |
-| Destroy, SIGTERM sent | 5 of 5 | **20 of 20** | 0 of 5: finished before the restart returned |
+| No worker thread yet: destroy, create, reset, NMI | 20 of 20 | 0 of 40 | 0 of 32 |
+| Queued in `virtproxyd`, only `virtqemud` restarted | 6 of 6 | 0 of 10 | 0 of 6 |
+| Reset waiting for the guest, QEMU still stopped | 5 of 5 | 0 of 15 | 0 of 3 |
+| Same, QEMU resumed while the daemon was stopping | n/a | n/a | **10 of 10** |
+| Destroy, SIGTERM sent | 5 of 5 | **20 of 20** | 0 of 5, done before |
 | Reset, sent to QEMU | 5 of 5 | **3 of 54** | 0 of 6 |
 | NMI, sent to QEMU | 5 of 5 | **22 of 54** | **1 of 6** |
-| Dump, finishing within 30 s | 3 of 3 | **16 of 16** | 0 of 3: finished before the restart returned |
+| Dump, finishing within 30 s | 3 of 3 | **16 of 16** | 0 of 3, done before |
 | Dump, taking longer than 30 s | not run | not run | **5 of 5** |
-| Create, emulator taking 6 s to start | 3 of 3 | 0 of 10, but see below | 0 of 3: finished before the restart returned |
+| Slow create | 3 of 3 | 0 of 10, see below | 0 of 3, done before |
 
-The waiting-in-daemon clean runs include 20 in which the blocking request finished while the daemon
-was stopping. The daemon still dropped the waiting request.
+"Done before" means that the request finished while the old daemon was stopping. In 20 of the 32
+clean runs in the first row, the blocking request finished during the stop; the daemon still
+dropped the waiting one.
+
+**Waiting for the guest.** A clean stop lets running calls finish, and a call that waits for its
+guest counts as running. Once QEMU responded, the stopping daemon issued the reset although its
+client was dead, and the guest rebooted after the new daemon had answered.
 
 **Destroy.** After the restart the new daemon listed the guest as running. When QEMU resumed, it
 exited. In the 10 runs that checked, QEMU's log named the dead daemon's process as the sender of
@@ -63,25 +75,26 @@ the signal. In 20 runs with a stopped QEMU and no request, the guest always surv
 
 **Dump.** On a clean stop the daemon waits 30 s for running calls, then gives up. After that, or
 after SIGKILL, QEMU keeps writing the core file and a `libvirt_iohelper` process from the old
-service run stays in the unit's control group. Libvirt still
-listed the guest as paused after the dump ended. For
-the clean runs over 30 s, the helper was stopped with SIGSTOP to make the dump slow.
+service run stays in the unit's control group. Libvirt still listed the guest as paused after the
+dump ended. For the clean runs over 30 s, the helper was stopped with SIGSTOP to slow the dump.
 
-**Create.** The guest never ran, but its emulator process was still there when the new daemon
-answered. The new daemon killed it about 5 s later.
+**Slow create.** The emulator process outlived the daemon and still went on to start QEMU. libvirt
+starts QEMU with the guest paused, and the new daemon killed it about 5 s after the restart, when
+QEMU came up. So the guest never ran, but the old request's process existed until then.
 
-**Do running guests survive?** Bystanders did in all 290 restart runs that checked one. The guest
-that the old request was sent to did not always: if QEMU answered an old monitor command after the
-restart, the new daemon logged `Unexpected JSON reply` and killed the guest. This happened even
-with a harmless status query. The guest was lost in 14 of the 54 killed reset runs, 20 of the 54
-killed NMI runs and 3 of the 12 clean ones. In the reset runs that hid whether the reset itself had
-acted.
+**Do running guests survive?** Bystanders did in all 318 restart runs that checked one. The guest
+that the old request was sent to did not always. It was lost in 14 of the 54 killed reset runs, 20
+of the 54 killed NMI runs and 3 of the 12 clean ones. Where the new daemon's log was checked, all
+but one of these losses came with `Unexpected JSON reply`: QEMU had answered the old command, and
+the new daemon then killed the guest. The same happened after a harmless status query. A lost guest
+also hides whether a reset had acted.
 
-**Ordinary timing.** The daemon was also killed at varying moments inside normal calls. Of 88
-interrupted creates, one still changed state after the new daemon answered; none left an unlisted
-QEMU process. Interrupted creates also left files behind, and once a later create failed with
-`Setting different SELinux label on ... which is already in use`. All 72 interrupted destroys had
-finished by the time the new daemon answered.
+**Ordinary timing.** The daemon was also killed at varying moments inside normal calls. All 72
+interrupted destroys and 87 of 88 interrupted creates had settled by the time the new daemon
+answered; the last create was still being shut down by the new daemon. None left a QEMU process
+that libvirt did not list. Interrupted creates left files behind, and five later creates failed
+with `Setting different SELinux label on ... which is already in use`. Up to four of the 88 may be
+such failures rather than interruptions.
 
 The libvirt 12.0.0 source agrees: a stopping [thread pool][pool] frees waiting jobs without running
 them, the [daemon][daemon] stops waiting after 30 s, and [reconnecting][process] kills a guest that
@@ -89,19 +102,19 @@ was still starting or whose monitor fails.
 
 ## What this means for recovery
 
-- A new `virtqemud` service run (a changed systemd `InvocationID`) proves only that requests
-  waiting in the old one are gone. It is not proof that the provider is idle, so the witness has
-  nothing to record for that purpose. An empty control group does not help: QEMU runs outside it.
+- A new `virtqemud` service run (a changed systemd `InvocationID`) is not proof that the provider
+  is idle, so the witness has nothing to record for that purpose. An empty control group does not
+  help: QEMU runs outside it.
 - "Running" from a new daemon is not proof that an old destroy has ended.
 - After a restart interrupted a destroy, the guest was reported as shut off for reason "unknown",
   "crashed" or "daemon", never "destroyed".
 
 ## Repeat it
 
-[`reproduce.py`](libvirt-daemon-restart-3988/reproduce.py) covers the waiting, destroy and dump rows
-and does not depend on the CPU architecture. Its final version gave the same answers on this host: 5
-control, 15 killed and 5 clean runs of each case. The other rows came from a longer x86-only probe
-that is not kept here.
+[`reproduce.py`](libvirt-daemon-restart-3988/reproduce.py) covers three cases: a destroy with no
+worker thread, a destroy whose SIGTERM was sent, and a dump. It does not depend on the CPU
+architecture. On this host it gave the same answers in 5 control, 15 killed and 5 clean runs of
+each case. The other rows came from a longer x86-only probe that is not kept here.
 
 ## Not proven
 

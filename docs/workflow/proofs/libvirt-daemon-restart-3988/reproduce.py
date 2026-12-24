@@ -92,6 +92,13 @@ def pool(field: str) -> int:
     return next(int(x.split(":")[1]) for x in lines.splitlines() if x.startswith(field))
 
 
+def limit_pool(least: int, most: int, priority: int) -> None:
+    """Destroy is a high-priority call, so it waits only if there are no priority workers."""
+    sizes = ("--min-workers", least, "--max-workers", most, "--priority-workers", priority)
+    admin = ("virt-admin", "-c", "virtqemud:///system", "srv-threadpool-set", "virtqemud")
+    run(*admin, *map(str, sizes))
+
+
 def restart(arm: str) -> None:
     """Return once a different service run has answered a call; do nothing for the control."""
     if arm == "none":
@@ -100,33 +107,42 @@ def restart(arm: str) -> None:
     if arm == "clean":
         run("systemctl", "restart", UNIT)
     else:
-        os.kill(int(run("systemctl", "show", UNIT, "-P", "MainPID")), signal.SIGKILL)
+        run("systemctl", "kill", "--kill-whom=main", "--signal=KILL", UNIT)
     assert wait(lambda: run("systemctl", "show", UNIT, "-P", "InvocationID") not in ("", old), 60)
     connect().listAllDomains()
     run("systemctl", "reset-failed", UNIT)
 
 
-def queued(arm: str) -> bool:
-    """A destroy waits in the daemon behind a request that cannot finish yet."""
+def exits(pid: int) -> tuple[bool, bool]:
+    """Say whether QEMU was gone when the new daemon answered, or else went after that."""
+    if not alive(pid):
+        return True, False
+    resume()
+    return False, wait(lambda: not alive(pid), 6)
+
+
+def queued(arm: str) -> tuple[bool, bool]:
+    """A destroy waits for a worker thread behind a request that cannot finish yet."""
     blocker, victim = start("blocker"), start("victim")
     slow, request = client("suspend", "blocker"), client("destroy", "victim")
-    limits = ("--min-workers", "1", "--max-workers", "1", "--priority-workers", "0")
-    run("virt-admin", "-c", "virtqemud:///system", "srv-threadpool-set", "virtqemud", *limits)
-    os.kill(blocker, signal.SIGSTOP)
-    send(slow)
-    assert wait(lambda: pool("freeWorkers") == 0, 5)
-    send(request)
-    assert wait(lambda: pool("jobQueueDepth") == 1, 5), "the request was not queued"
-    request.kill()
-    restart(arm)
-    assert alive(victim), "the request ran too early to test anything"
-    os.kill(blocker, signal.SIGCONT)
-    acted = wait(lambda: not alive(victim), 6)
-    slow.kill()
-    return acted
+    before = pool("minWorkers"), pool("maxWorkers"), pool("prioWorkers")
+    limit_pool(1, 1, 0)
+    try:
+        os.kill(blocker, signal.SIGSTOP)
+        send(slow)
+        assert wait(lambda: pool("freeWorkers") == 0, 5)
+        send(request)
+        assert wait(lambda: pool("jobQueueDepth") == 1, 5), "the request was not queued"
+        request.kill()
+        restart(arm)
+        return exits(victim)
+    finally:
+        slow.kill()
+        resume()
+        limit_pool(*before)
 
 
-def signaled(arm: str) -> bool:
+def signaled(arm: str) -> tuple[bool, bool]:
     """A destroy has sent SIGTERM to a QEMU that is not reacting yet."""
     victim = start("victim")
     request = client("destroy", "victim")
@@ -135,15 +151,11 @@ def signaled(arm: str) -> bool:
     time.sleep(1.5)
     request.kill()
     restart(arm)
-    if not alive(victim):
-        return False  # finished before the new service run answered
-    os.kill(victim, signal.SIGCONT)
-    return wait(lambda: not alive(victim), 6)
+    return exits(victim)
 
 
-def dump(arm: str) -> bool:
+def dump(arm: str) -> tuple[bool, bool]:
     """QEMU is writing a memory dump; nothing is slowed down."""
-    CORE.unlink(missing_ok=True)
     start("victim", 8192)
     request = client("dump", "victim")
     send(request)
@@ -151,7 +163,14 @@ def dump(arm: str) -> bool:
     request.kill()
     restart(arm)
     size = CORE.stat().st_size
-    return wait(lambda: CORE.stat().st_size > size, 3)
+    return size >= 8192 << 20, wait(lambda: CORE.stat().st_size > size, 3)
+
+
+def resume() -> None:
+    """Let every guest process that this script stopped run again."""
+    for path in Path("/run/libvirt/qemu").glob("q3988-*.pid"):
+        with contextlib.suppress(OSError):
+            os.kill(int(path.read_text()), signal.SIGCONT)
 
 
 def cleanup() -> None:
@@ -162,13 +181,11 @@ def cleanup() -> None:
 
     def removed() -> bool:
         for domain in remaining():
-            with contextlib.suppress(OSError):
-                pid = Path(f"/run/libvirt/qemu/{domain.name()}.pid").read_text()
-                os.kill(int(pid), signal.SIGCONT)
             with contextlib.suppress(libvirt.libvirtError):
                 domain.destroy()
         return not remaining()
 
+    resume()
     assert wait(removed, 30), "guests named q3988-* are left behind"
     CORE.unlink(missing_ok=True)
 
@@ -177,12 +194,15 @@ def main() -> None:
     case, arm = sys.argv[1:3]
     for _ in range(int(sys.argv[3]) if len(sys.argv) > 3 else 1):
         cleanup()
-        bystander = start("bystander")
-        acted = {"queued": queued, "signaled": signaled, "dump": dump}[case](arm)
-        time.sleep(2)  # a new daemon is still reconnecting to guests when it first answers
-        row = {"case": case, "restart": arm, "acted_after": acted, "bystander": alive(bystander)}
-        print(json.dumps(row), flush=True)
-    cleanup()
+        try:
+            bystander = start("bystander")
+            before, after = {"queued": queued, "signaled": signaled, "dump": dump}[case](arm)
+            time.sleep(2)  # a new daemon is still reconnecting to guests when it first answers
+            row = {"case": case, "restart": arm, "acted_before_new_daemon": before}
+            row |= {"acted_after": after, "bystander": alive(bystander)}
+            print(json.dumps(row), flush=True)
+        finally:
+            cleanup()
 
 
 if __name__ == "__main__":
