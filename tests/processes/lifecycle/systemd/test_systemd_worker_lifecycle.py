@@ -644,6 +644,71 @@ def test_start_refuses_unmanaged_worker_without_mutating_slots() -> None:
     assert events == []
 
 
+def _failure_records(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        record.getMessage() for record in caplog.records if record.name == lifecycle_module.__name__
+    ]
+
+
+def test_refused_start_logs_the_cause_without_the_process_command_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    process = tmp_path / "77"
+    process.mkdir()
+    (process / "cmdline").write_bytes(b"/usr/bin/python\0-m\0kdive\0worker\0--password=hunter2\0")
+    stores, runtime, authority, clock, _ = _fleet()
+    scan = SystemdRuntime(MagicMock(), proc_root=tmp_path)
+    monkeypatch.setattr(runtime, "unmanaged_workers", scan.unmanaged_workers)
+
+    response = _run(
+        _coordinator(stores, runtime, authority, clock).start(_request(), _deadline(clock))
+    )
+
+    assert response.message == "systemd observation conflicts with the retained lifecycle contract"
+    assert _failure_records(caplog) == [
+        "worker lifecycle request failed code=conflict "
+        "cause=SystemdConflict: cannot inspect process 77 command <- ValueError"
+    ]
+    assert "hunter2" not in caplog.text
+
+
+def test_unexpected_failure_logs_only_error_types(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def fail() -> tuple[UnmanagedWorker, ...]:
+        try:
+            raise KeyError("KDIVE_DATABASE_URL=hunter2")
+        except KeyError as exc:
+            raise RuntimeError("hunter2") from exc
+
+    stores, runtime, authority, clock, _ = _fleet()
+    monkeypatch.setattr(runtime, "unmanaged_workers", fail)
+
+    response = _run(
+        _coordinator(stores, runtime, authority, clock).start(_request(), _deadline(clock))
+    )
+
+    assert response.code == "internal_error"
+    assert _failure_records(caplog) == [
+        "worker lifecycle request failed code=internal_error cause=RuntimeError <- KeyError"
+    ]
+    assert "hunter2" not in caplog.text
+
+
+def test_authority_outage_is_logged_once(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    stores, runtime, authority, clock, _ = _fleet()
+    monkeypatch.setattr(authority, "register", AsyncMock(side_effect=OSError("hunter2")))
+
+    response = _run(
+        _coordinator(stores, runtime, authority, clock).start(_request(), _deadline(clock))
+    )
+
+    assert response.code == "dependency_unavailable"
+    assert _failure_records(caplog) == ["worker registration authority unavailable cause=OSError"]
+
+
 def _inventory_request(path: str) -> LifecycleRequest:
     settings = _settings().model_copy(update={"systems_toml": path})
     return LifecycleRequest(operation="start", worker_count=1, settings=settings)
