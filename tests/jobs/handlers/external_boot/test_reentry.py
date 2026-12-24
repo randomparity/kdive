@@ -36,7 +36,7 @@ from kdive.providers.external_boot_authority.protocol import (
 )
 from kdive.security.secrets.secret_registry import SecretRegistry
 from tests.jobs.handlers.external_boot.conftest import resolver_for, role_connection
-from tests.jobs.handlers.external_boot.seeding import RecordingAcknowledger, seed_case
+from tests.jobs.handlers.external_boot.seeding import RecordingAcknowledger, held, seed_case
 from tests.jobs.handlers.external_boot.support import CASES, RecordingExecutor, build_job
 from tests.jobs.handlers.external_boot.vehicle import build_vehicle
 
@@ -112,7 +112,7 @@ def test_sender_disconnect_returns_nonterminal_bound_failure_with_same_operation
             job = build_job(
                 JobKind.BOOT,
                 {"run_id": str(vehicle.run_id), "external_boot_authority_v1": case.marker},
-            ).model_copy(update={"id": case.job_id, "attempt": case.attempt})
+            ).model_copy(update=held(case))
             handler = build_operations(ports).get("activate")
             assert handler is not None
             async with await role_connection(authority_role_dsns("kdive_worker")) as worker:
@@ -198,7 +198,7 @@ def test_worker_uses_authority_observation_with_only_the_readiness_read(
                     "run_id": str(vehicle.run_id),
                     "external_boot_authority_v1": case.marker,
                 },
-            ).model_copy(update={"id": case.job_id, "attempt": case.attempt})
+            ).model_copy(update=held(case))
             handler = build_operations(ports).get(operation)
             assert handler is not None
             async with await role_connection(authority_role_dsns("kdive_worker")) as worker:
@@ -244,7 +244,7 @@ def test_activate_commits_deadline_before_provider_and_reuses_it(
             job = build_job(
                 JobKind.BOOT,
                 {"run_id": str(vehicle.run_id), "external_boot_authority_v1": case.marker},
-            ).model_copy(update={"id": case.job_id, "attempt": case.attempt})
+            ).model_copy(update=held(case))
             async with await role_connection(authority_role_dsns("kdive_worker")) as worker:
                 result = await handler(worker, job, marker)
                 assert result.result.operation == "deadline"
@@ -315,7 +315,7 @@ def test_local_activation_client_starts_after_preparation_and_uses_committed_dea
                     "external_boot_authority_v1": case.marker,
                     "local_timing": timing.model_dump(mode="json", by_alias=True),
                 },
-            ).model_copy(update={"id": case.job_id, "attempt": case.attempt})
+            ).model_copy(update=held(case))
             async with await role_connection(authority_role_dsns("kdive_worker")) as worker:
                 result = await handler(worker, job, marker)
                 assert result.result.operation == "deadline"
@@ -391,7 +391,7 @@ def test_local_recovery_client_is_capped_by_persisted_request_deadline(
                     "external_boot_authority_v1": case.marker,
                     "recovery_request_v1": metadata.model_dump(mode="json", by_alias=True),
                 },
-            ).model_copy(update={"id": case.job_id, "attempt": case.attempt})
+            ).model_copy(update=held(case))
             ports = ExternalBootHandlerPorts(
                 resolver=resolver_for(vehicle),
                 incarnation_credential=SecretStr(case.credential),
@@ -460,7 +460,7 @@ def test_reentered_local_recovery_client_gets_a_fresh_budget_after_the_request_d
                     "external_boot_authority_v1": case.marker,
                     "recovery_request_v1": metadata.model_dump(mode="json", by_alias=True),
                 },
-            ).model_copy(update={"id": case.job_id, "attempt": case.attempt})
+            ).model_copy(update=held(case))
             ports = ExternalBootHandlerPorts(
                 resolver=resolver_for(vehicle),
                 incarnation_credential=SecretStr(case.credential),
@@ -512,7 +512,7 @@ def test_recover_commits_attempt_before_provider_and_reuses_it(
             job = build_job(
                 JobKind.BOOT,
                 {"run_id": str(vehicle.run_id), "external_boot_authority_v1": case.marker},
-            ).model_copy(update={"id": case.job_id, "attempt": case.attempt})
+            ).model_copy(update=held(case))
             async with await role_connection(authority_role_dsns("kdive_worker")) as worker:
                 result = await handler(worker, job, marker)
                 assert result.result.operation == "recovery-attempt"
@@ -568,7 +568,7 @@ def test_expired_activation_deadline_returns_a_committable_failure_before_provid
             job = build_job(
                 JobKind.BOOT,
                 {"run_id": str(vehicle.run_id), "external_boot_authority_v1": case.marker},
-            ).model_copy(update={"id": case.job_id, "attempt": case.attempt})
+            ).model_copy(update=held(case))
             async with await role_connection(authority_role_dsns("kdive_worker")) as worker:
                 with pytest.raises(ExternalBootAuthorityFailure) as excinfo:
                     await handler(worker, job, marker)
@@ -635,7 +635,7 @@ def test_resolve_conflict_starts_a_fresh_attempt_from_its_own_clock(
             job = build_job(
                 JobKind.BOOT,
                 {"run_id": str(vehicle.run_id), "external_boot_authority_v1": case.marker},
-            ).model_copy(update={"id": case.job_id, "attempt": case.attempt})
+            ).model_copy(update=held(case))
             async with await role_connection(authority_role_dsns("kdive_worker")) as worker:
                 result = await handler(worker, job, marker)
                 assert result.result.operation == "recovery-attempt"

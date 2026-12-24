@@ -2654,6 +2654,38 @@ def test_authority_teardown_rolls_back_discharge_with_terminal_transition(
         conn.execute("DROP FUNCTION test_terminal_discharge_fault()")
 
 
+def test_recycled_boot_job_refuses_its_earlier_holder(
+    migrated_url: str, authority_role_dsns: _RoleDsns
+) -> None:
+    """A Run's boot jobs share one row, so a late result must not finish the later claim (#3940)."""
+    with psycopg.connect(migrated_url) as conn:
+        case = _seed_case(conn)
+    with psycopg.connect(authority_role_dsns("kdive_worker"), autocommit=True) as worker:
+        authority = _allocate(worker, case)
+    query = "SELECT to_jsonb(j) FROM jobs AS j WHERE id = %s"
+    with psycopg.connect(migrated_url) as conn:
+        conn.execute(
+            "UPDATE external_boot_authorities SET state = 'superseded', superseded_at = now()"
+        )
+        # The same worker holds the recycled job, again at attempt 1.
+        conn.execute("UPDATE jobs SET claim_number = claim_number + 1")
+        before = conn.execute(query, (case.job_id,)).fetchone()
+    failure = {
+        "schema": "external-boot-authority-result-v1",
+        "operation": "fail",
+        "error_category": "infrastructure_failure",
+        "failure_context": {},
+        "terminal": True,
+    }
+    with psycopg.connect(authority_role_dsns("kdive_worker"), autocommit=True) as worker:
+        assert _commit(worker, case, authority, failure, admitted_operation="activate") == (
+            "superseded",
+            None,
+        )
+    with psycopg.connect(migrated_url) as conn:
+        assert conn.execute(query, (case.job_id,)).fetchone() == before
+
+
 def test_protocol_three_and_generic_external_job_paths_remain_denied(
     migrated_url: str, authority_role_dsns: _RoleDsns
 ) -> None:
@@ -2662,9 +2694,9 @@ def test_protocol_three_and_generic_external_job_paths_remain_denied(
         current = _seed_case(conn, worker_suffix="m")
         ordinary_job = uuid4()
         conn.execute(
-            "INSERT INTO jobs (id, kind, state, attempt, max_attempts, worker_id, payload, "
-            "authorizing, dedup_key) VALUES "
-            "(%s, 'boot', 'running', 1, 3, %s, '{}'::jsonb, '{}'::jsonb, %s)",
+            "INSERT INTO jobs (id, kind, state, attempt, claim_number, max_attempts, worker_id, "
+            "payload, authorizing, dedup_key) VALUES "
+            "(%s, 'boot', 'running', 1, 1, 3, %s, '{}'::jsonb, '{}'::jsonb, %s)",
             (ordinary_job, current.worker_id, str(ordinary_job)),
         )
     with psycopg.connect(authority_role_dsns("kdive_worker"), autocommit=True) as worker:

@@ -162,8 +162,8 @@ async def _seed_capture_retry_product(
         (system_id, allocation_id),
     )
     await conn.execute(
-        "INSERT INTO jobs (id, kind, payload, state, attempt, max_attempts, authorizing, "
-        "dedup_key) VALUES (%s, 'capture_traffic', %s, 'queued', 1, 3, %s, %s)",
+        "INSERT INTO jobs (id, kind, payload, state, attempt, claim_number, max_attempts, "
+        "authorizing, dedup_key) VALUES (%s, 'capture_traffic', %s, 'queued', 1, 1, 3, %s, %s)",
         (
             job_id,
             Jsonb({"run_id": str(uuid4())}),
@@ -638,7 +638,7 @@ def test_capture_completion_and_current_link_require_spool_closure(
                 conn,
                 job.id,
                 "artifact-id",
-                attempt=job.attempt,
+                claim_number=job.claim_number,
                 incarnation_credential=_credential(owner_id),
             )
             persisted = await (
@@ -917,7 +917,7 @@ def test_enqueue_recycle_terminal_resets_succeeded_job_with_new_payload(migrated
                 conn,
                 claimed.id,
                 "result-ref",
-                attempt=claimed.attempt,
+                claim_number=claimed.claim_number,
                 incarnation_credential=_credential("w1"),
             )
             assert done is not None and done.state is JobState.SUCCEEDED
@@ -1201,7 +1201,7 @@ def test_enqueue_default_leaves_succeeded_job_untouched(migrated_url: str) -> No
                 conn,
                 claimed.id,
                 "result-ref",
-                attempt=claimed.attempt,
+                claim_number=claimed.claim_number,
                 incarnation_credential=_credential("w1"),
             )
             assert done is not None and done.state is JobState.SUCCEEDED
@@ -1250,13 +1250,14 @@ async def _insert_running_job(
     """
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
-            "INSERT INTO jobs (kind, payload, state, attempt, max_attempts, worker_id, "
-            "    lease_expires_at, authorizing, dedup_key) "
-            "VALUES (%s, %s, 'running', %s, %s, %s, now() + make_interval(secs => %s), "
+            "INSERT INTO jobs (kind, payload, state, attempt, claim_number, max_attempts, "
+            "    worker_id, lease_expires_at, authorizing, dedup_key) "
+            "VALUES (%s, %s, 'running', %s, %s, %s, %s, now() + make_interval(secs => %s), "
             "    %s, %s) RETURNING *",
             (
                 JobKind.INSTALL.value,
                 Jsonb(_build_payload().model_dump(mode="json", exclude_none=True)),
+                attempt,
                 attempt,
                 max_attempts,
                 worker_id,
@@ -1382,7 +1383,7 @@ def test_heartbeat_renews_for_owner(migrated_url: str) -> None:
                 await queue.heartbeat(
                     conn,
                     claimed.id,
-                    attempt=claimed.attempt,
+                    claim_number=claimed.claim_number,
                     incarnation_credential=_credential("w1"),
                     lease=timedelta(minutes=5),
                 )
@@ -1416,7 +1417,7 @@ def test_heartbeat_false_for_non_owner(migrated_url: str) -> None:
                 await queue.heartbeat(
                     conn,
                     claimed.id,
-                    attempt=claimed.attempt,
+                    claim_number=claimed.claim_number,
                     incarnation_credential=intruder_credential,
                 )
                 is False
@@ -1435,7 +1436,7 @@ def test_complete_for_owner_and_none_for_non_owner(migrated_url: str) -> None:
                 conn,
                 claimed.id,
                 "s3://result",
-                attempt=claimed.attempt,
+                claim_number=claimed.claim_number,
                 incarnation_credential=_credential("w1"),
             )
             assert done is not None
@@ -1451,7 +1452,7 @@ def test_complete_for_owner_and_none_for_non_owner(migrated_url: str) -> None:
                     conn,
                     other.id,
                     "s3://x",
-                    attempt=other.attempt,
+                    claim_number=other.claim_number,
                     incarnation_credential=intruder_credential,
                 )
                 is None

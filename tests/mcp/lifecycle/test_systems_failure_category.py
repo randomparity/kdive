@@ -578,7 +578,7 @@ def test_latest_failed_job_for_system_does_not_skip_over_a_newer_success(
                         conn,
                         claimed.id,
                         None,
-                        attempt=claimed.attempt,
+                        claim_number=claimed.claim_number,
                         incarnation_credential=incarnation_credential("w1"),
                     )
                     is not None

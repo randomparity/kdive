@@ -111,7 +111,8 @@ def test_release_begin_deadline(
                 with_reservation=True,
             )
             await seed.execute(
-                "UPDATE jobs SET attempt = %s WHERE id = %s", (job_attempt, case.job_id)
+                "UPDATE jobs SET attempt = %s, claim_number = %s WHERE id = %s",
+                (job_attempt, job_attempt, case.job_id),
             )
             executor = _NeverExecuted()
             acknowledger = RecordingAcknowledger(authority_role_dsns("kdive_provider_authority"))
@@ -147,7 +148,9 @@ def test_release_begin_deadline(
                         "readiness_deadline": _REQUEST_DEADLINE.isoformat(),
                     },
                 },
-            ).model_copy(update={"id": case.job_id, "attempt": job_attempt})
+            ).model_copy(
+                update={"id": case.job_id, "attempt": job_attempt, "claim_number": job_attempt}
+            )
             async with await role_connection(authority_role_dsns("kdive_worker")) as worker:
                 with pytest.raises(ExternalBootAuthorityFailure):
                     await handler(
@@ -277,7 +280,7 @@ def test_release_context_routes_later_phases(
                     "run_id": str(vehicle.run_id),
                     "external_boot_authority_v1": case.marker,
                 },
-            ).model_copy(update={"id": case.job_id, "attempt": 1})
+            ).model_copy(update={"id": case.job_id, "attempt": 1, "claim_number": 1})
             marker = ExternalBootAuthorityMarkerV1.model_validate(case.marker)
             async with await role_connection(authority_role_dsns("kdive_worker")) as worker:
                 if stop_at is not None:

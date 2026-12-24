@@ -43,7 +43,7 @@ async def _complete_when_claimable(url: str) -> None:
                     conn,
                     claimed.id,
                     serialized,
-                    attempt=claimed.attempt,
+                    claim_number=claimed.claim_number,
                     incarnation_credential=incarnation_credential(_WORKER_ID),
                 )
                 return

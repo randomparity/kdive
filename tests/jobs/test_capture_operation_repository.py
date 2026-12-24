@@ -104,13 +104,13 @@ async def _seed_job(
         (run_id, investigation_id, system_id),
     )
     await conn.execute(
-        "INSERT INTO jobs (id, kind, payload, state, attempt, max_attempts, worker_id, "
-        "lease_expires_at, heartbeat_at, authorizing, dedup_key) VALUES "
+        "INSERT INTO jobs (id, kind, payload, state, attempt, claim_number, max_attempts, "
+        "worker_id, lease_expires_at, heartbeat_at, authorizing, dedup_key) VALUES "
         "(%s, 'capture_traffic', jsonb_build_object('run_id', %s::text), 'running', "
-        "%s, 3, %s, now() + interval '5 min', now(), "
+        "%s, %s, 3, %s, now() + interval '5 min', now(), "
         '\'{"principal":"principal","agent_session":null,'
         '"project":"project"}\'::jsonb, %s)',
-        (job_id, run_id, attempt, worker_id, f"capture-{job_id}"),
+        (job_id, run_id, attempt, attempt, worker_id, f"capture-{job_id}"),
     )
     return job_id, CaptureOperationSnapshot(
         provider_kind="local-libvirt",
@@ -813,6 +813,7 @@ def test_supervisor_finalizes_verified_launch_abort(
             kind=JobKind.CAPTURE_TRAFFIC,
             state=JobState.RUNNING,
             attempt=attempt,
+            claim_number=attempt,
             max_attempts=3,
             worker_id=worker_id,
             authorizing={"principal": "principal", "agent_session": None, "project": "project"},
@@ -903,7 +904,7 @@ def test_supervisor_finalizes_verified_launch_abort(
             assert (
                 await queue.fail(
                     worker,
-                    job.model_copy(update={"attempt": attempt + 1}),
+                    job.model_copy(update={"claim_number": attempt + 1}),
                     ErrorCategory.INFRASTRUCTURE_FAILURE,
                     incarnation_credential=credential,
                 )

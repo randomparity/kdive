@@ -48,8 +48,8 @@ def _definition(conn: psycopg.Connection, signature: str) -> str:
 
 def _queue(conn: psycopg.Connection, job_id: object) -> None:
     conn.execute(
-        "UPDATE jobs SET state='queued', attempt=0, worker_id=NULL, lease_expires_at=NULL, "
-        "heartbeat_at=NULL WHERE id=%s",
+        "UPDATE jobs SET state='queued', attempt=0, claim_number=0, worker_id=NULL, "
+        "lease_expires_at=NULL, heartbeat_at=NULL WHERE id=%s",
         (job_id,),
     )
 

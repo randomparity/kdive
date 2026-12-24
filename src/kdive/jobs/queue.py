@@ -6,9 +6,11 @@ Implements ADR-0018, ADR-0533, ADR-0550 and ADR-0858.
 eligible job with ``FOR UPDATE SKIP LOCKED``, charging an attempt and reclaiming a
 lapsed lease; ``heartbeat`` renews a lease; ``complete`` and ``fail`` finalize a
 claimed job. Every worker write goes through a credential-bound database function
-that derives the active incarnation and fences the exact charged attempt. Each
-worker write uses ``conn.transaction()``; read helpers follow the caller's transaction
-context. All assume READ COMMITTED (psycopg's default).
+that derives the active incarnation. ``heartbeat``, ``complete``, ``fail`` and the external-boot
+result commit also check the claim number, which every claim raises and nothing lowers, so a
+recycled job refuses its earlier holder (#3940). Each worker write uses ``conn.transaction()``;
+read helpers follow the caller's transaction context. All assume READ COMMITTED (psycopg's
+default).
 """
 
 from __future__ import annotations
@@ -149,7 +151,7 @@ async def enqueue_with_status(
     The one exception is ``FAILED_OR_LAPSED_EXHAUSTED``'s ``running`` row, whose lease the
     ``UPDATE`` itself judges, so a heartbeat that renewed it first keeps the row. Its dead attempt
     may still be running, so the row keeps its attempt counter and gains another ``max_attempts``
-    budget: a reused attempt number would pass that attempt's heartbeat and finalize fences.
+    budget: provider work and external-boot results are still identified by attempt number.
 
     Raises:
         ValueError: ``max_attempts < 1`` (a job that ``dequeue`` could never claim).
@@ -327,14 +329,14 @@ async def heartbeat(
     conn: AsyncConnection,
     job_id: UUID,
     *,
-    attempt: int,
+    claim_number: int,
     incarnation_credential: SecretStr,
     lease: timedelta = DEFAULT_LEASE,
 ) -> bool:
-    """Renew ``job_id`` when the credential owns its exact running attempt.
+    """Renew ``job_id`` when the credential holds its current claim.
 
     ``lease`` is applied to the PostgreSQL ``clock_timestamp()`` captured after the blocking
-    incarnation fence and exact running-attempt row lock. Its computed deadline must be after that
+    incarnation fence and current-claim row lock. Its computed deadline must be after that
     post-lock reference and no more than one hour later. This is a per-heartbeat limit, not a total
     job runtime limit. SQLSTATE ``22023`` leaves the row unchanged; retry with an interval whose
     computed deadline is valid.
@@ -346,7 +348,7 @@ async def heartbeat(
     async with conn.transaction(), conn.cursor() as cur:
         await cur.execute(
             "SELECT public.heartbeat_worker_job(%s, sha256(convert_to(%s, 'UTF8')), %s, %s)",
-            (job_id, incarnation_credential.get_secret_value(), attempt, lease),
+            (job_id, incarnation_credential.get_secret_value(), claim_number, lease),
         )
         row = await cur.fetchone()
     return row == (True,)
@@ -357,10 +359,10 @@ async def complete(
     job_id: UUID,
     result_ref: str | None,
     *,
-    attempt: int,
+    claim_number: int,
     incarnation_credential: SecretStr,
 ) -> Job | None:
-    """Complete ``job_id`` when the credential owns its exact running attempt.
+    """Complete ``job_id`` when the credential holds its current claim.
 
     Returns:
         The updated :class:`Job`, or ``None`` if the fence did not match (the worker
@@ -372,7 +374,7 @@ async def complete(
             (
                 job_id,
                 incarnation_credential.get_secret_value(),
-                attempt,
+                claim_number,
                 result_ref,
             ),
         )
@@ -396,7 +398,7 @@ async def commit_external_boot_authority_result(
             (
                 incarnation_credential.get_secret_value(),
                 job.id,
-                job.attempt,
+                job.claim_number,
                 result.authority_id,
                 result.generation,
                 result.activation_id,
@@ -498,16 +500,16 @@ async def record_external_boot_conflict(
 
 
 async def external_boot_attempt_is_running(conn: AsyncConnection, job: Job) -> bool:
-    """Whether ``job`` is still running at its own attempt, after a commit was superseded.
+    """Whether ``job`` is still running under its own claim, after a commit was superseded.
 
-    Advisory only: a claim increments ``attempt``, so ``False`` means a newer attempt reclaimed the
-    job or it was finalized; ``True`` means the commit function refused this attempt's result.
+    Advisory only: ``False`` means a newer claim took the job or it was finalized; ``True`` means
+    the commit function refused this claim's result.
     """
     async with conn.cursor() as cur:
         await cur.execute(
-            "SELECT EXISTS (SELECT 1 FROM jobs WHERE id = %s AND attempt = %s "
+            "SELECT EXISTS (SELECT 1 FROM jobs WHERE id = %s AND claim_number = %s "
             "AND state = 'running')",
-            (job.id, job.attempt),
+            (job.id, job.claim_number),
         )
         row = await cur.fetchone()
     return bool(row and row[0])
@@ -522,7 +524,7 @@ async def fail(
     terminal: bool = False,
     failure_context: Mapping[str, str] | None = None,
 ) -> Job:
-    """Dead-letter or requeue ``job`` through its credential and exact attempt fence.
+    """Dead-letter or requeue ``job`` through its credential and claim number.
 
     Dead-letters (``running → failed`` with ``error_category``) when ``terminal`` is
     set (a non-retryable failure, e.g. no handler for the kind) or the already-charged
@@ -545,7 +547,7 @@ async def fail(
             (
                 job.id,
                 incarnation_credential.get_secret_value(),
-                job.attempt,
+                job.claim_number,
                 error_category,
                 Jsonb(dict(failure_context or {})),
                 terminal,
