@@ -381,10 +381,18 @@ processes, so a stop during image or disk preparation can still fail that provis
 A lifecycle `stop`, and a `start` that replaces running workers, waits only 45 seconds. If a
 worker is still busy it returns `code=deadline_exceeded`, names the unit, and leaves the worker
 running; wait for the job to finish and run the same command again. That request has already sent
-its stop signal, and `TimeoutStopSec` does not apply to it. If a worker never exits, kill it with
-`sudo systemctl kill --signal=SIGKILL kdive-live-worker@N.service`, then run
-`scripts/live-stack/worker-lifecycle.sh recover`. Other workers that are still busy then show
-`recovery_refused`; the killed slot is recovered all the same.
+its stop signal, and `TimeoutStopSec` does not apply to it.
+
+Kill a worker only if it never exits. Killing it during a provision or teardown leaves that System
+held: libvirt may still be running the request, so no other job may change the System. After
+`sudo systemctl kill --signal=SIGKILL kdive-live-worker@N.service`:
+
+1. Run `scripts/live-stack/worker-lifecycle.sh recover`. It records that the worker ended. Other
+   workers that are still busy show `recovery_refused`; the killed slot is recovered all the same.
+2. Read `data.recovery` in `systems.get`. An interrupted teardown whose domain is already gone is
+   released by the next reconciler pass.
+3. Any other hold needs a reboot of the host that runs the domain, followed by a worker start. Do
+   not restart libvirt instead: that is not accepted as proof that the old request ended.
 
 If you raise the boot window, or run emulated (TCG) guests, whose window is multiplied by
 `KDIVE_LIBVIRT_TCG_DEADLINE_MULTIPLIER` (default 10), raise the limit to at least the effective

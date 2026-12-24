@@ -150,6 +150,11 @@ A missing teardown job consumes its admission when repair creates it. A prior fa
 positive evidence from the worker for retryable exhaustion or from the abandoned-job reaper
 for exhausted leases. A succeeded or canceled job keeps its recorded outcome.
 
+First read `systems.get`. If it has `data.recovery`, an interrupted teardown still holds the System
+and no repair or restart can begin. `missing_evidence` names what is not proved and `next_step` says
+what to do. When both proofs exist, the reconciler closes the change: a completed teardown moves the
+System to `torn_down`, and any other result lets the teardown be repeated.
+
 Read the failed job with `jobs.get`. Its `teardown_recovery_reason` is
 `teardown_automatic_replay_exhausted` after consumed recovery fails, or
 `teardown_terminal_failure` for a permanent failure. Lease-expired rows without positive
@@ -159,6 +164,7 @@ reason and this runbook. Original provider diagnostics remain on the failed job.
 After correcting the cause, an admin invokes `systems.teardown` with a new or omitted
 `idempotency_key`, then polls `jobs.wait` and confirms `systems.get` reports `torn_down` before
 releasing the Allocation. Reusing the original key replays its recorded response. Replaying a
-live job preserves the allowance; only an actual explicit failed-job restart resets it.
+live job preserves the allowance; only an explicit restart of a failed or canceled job resets it.
+The reconciler never restarts a canceled teardown, so an admin has to.
 A platform admin can use the existing audited `ops.force_teardown` path across projects.
 The external-boot authority recovery and safety limits above remain separate.

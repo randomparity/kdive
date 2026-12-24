@@ -246,3 +246,21 @@ that residual is accepted.
 The recycled row keeps its original authorizing principal, as every `JobRecyclePolicy` recycle
 does; the admission audit row names the caller. Rejected: refusing every terminal same-profile
 row, which would force an edited profile to re-apply one in place.
+
+### Amendment (2026-12-24): an admin can restart a canceled teardown (#3940)
+
+`systems.teardown` and `ops.force_teardown` now recycle a `failed` or a `canceled` ordinary teardown
+job (`JobRecyclePolicy.FAILED_OR_CANCELED`). This replaces the statement in the #2929 and #2978
+amendments that a canceled one replays. A cancel stopped the retries of a teardown that may be half
+done, and before this change nothing could finish it. A `succeeded` job still replays, the
+reconciler still leaves a canceled job alone, and the rules for authority-owned Systems are
+unchanged.
+
+A restart cannot overlap the canceled attempt. If its provider call is still running, that call
+holds the System and the restarted job waits
+([ADR-0902](0902-claim-begin-settle-and-recover-job-work.md)).
+
+Provision no longer calls the provider's teardown when a teardown took over its System; the queued
+teardown job does that. The provider's own cleanup after a failed provision (section 1) is
+unchanged. If a provision job ends before it can save its result, because it was canceled or lost
+its last attempt, the reconciler moves the System to `failed` and queues its first teardown.

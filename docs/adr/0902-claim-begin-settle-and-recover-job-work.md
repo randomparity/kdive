@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed
+Accepted (2026-12-24)
 
 Follows the [recovery rule](../workflow/specs/2026-12-20-minimum-architecture-3920-design.md#recovery-rule)
 in the approved 0.6.0 design, with one exception stated below, and

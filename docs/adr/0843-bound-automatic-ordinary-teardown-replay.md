@@ -57,6 +57,21 @@ The consequence above applies to lease exhaustion without positive failure evide
 reaper's ordinary teardown dead-letter. Its single automatic replay uses the existing
 request allowance and attempt budget.
 
+### Amendment (2026-12-24): The automatic replay waits for both proofs (#3940)
+
+The one automatic replay is unchanged: one for each explicit request, consumed when it is queued.
+Under [ADR-0902](0902-claim-begin-settle-and-recover-job-work.md) it now also waits while the last
+teardown is a hold, that is, until the worker is known to have finished or died and the provider can
+no longer act on the System.
+
+- When recovery finds that the teardown completed, the System moves to `torn_down` without a replay.
+- When both proofs exist but the result is unknown, recovery fails the job even if it has attempts
+  left, and records `failure_detail_reason: change_result_unknown`. That is the only failure for
+  which the replay does not require exhausted attempts.
+
+A canceled teardown is still never replayed automatically. An admin can restart it
+([ADR-0435](0435-reclaim-failed-provision-artifacts.md)), and that request has its own replay.
+
 ## Considered & rejected
 
 - **Keep terminal recycling.** verified: the actual worker/provider proof admits `[1, 1, 1]`
