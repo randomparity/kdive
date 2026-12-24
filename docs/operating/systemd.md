@@ -80,6 +80,14 @@ compatibility contract. Use the
 [staged upgrade procedure](runbooks/kubernetes-deploy.md) for its supported deployment;
 old downgrade recipes do not establish compatibility with the current worker protocol.
 
+## Stopping a worker
+
+The worker units set `TimeoutStopSec=1800` (30 minutes) so that a stop lets a provision finish
+its first boot. Stop workers when they are idle. See
+[stopping a busy worker](runbooks/live-stack.md#stopping-a-busy-worker) for what the limit covers
+and how to raise it; for the generic units, edit `kdive-worker.service` instead (add `--user` for
+the user unit).
+
 ## User scope
 
 The `--user` server/reconciler units run without root, reading the environment from

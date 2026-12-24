@@ -13,6 +13,9 @@ ExecStart=/usr/local/libexec/kdive-live-worker-gate %i
 Restart=no
 KillMode=control-group
 ExitType=cgroup
+# Let a provision finish: 900 s first boot window plus 900 s of image and disk preparation.
+# How to raise it: docs/operating/runbooks/live-stack.md.
+TimeoutStopSec=1800
 RemainAfterExit=yes
 
 [Install]
