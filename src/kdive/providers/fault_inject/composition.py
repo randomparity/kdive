@@ -55,6 +55,7 @@ from kdive.providers.fault_inject.lifecycle.provisioning import (
 )
 from kdive.providers.fault_inject.profile_policy import FaultInjectProfilePolicy
 from kdive.providers.fault_inject.retrieve import FaultInjectRetrieve
+from kdive.providers.fault_inject.work import FaultInjectWork
 from kdive.providers.infra.reaping import InfraReaper
 from kdive.store.assembly import UNCONFIGURED_OBJECT_STORE
 from kdive.store.objectstore import ObjectStore
@@ -85,6 +86,7 @@ def build_runtime(
     invocation: ProviderInvocation,
     store: ObjectStore = UNCONFIGURED_OBJECT_STORE,
     inventory: FaultInjectInventory | None = None,
+    work: FaultInjectWork | None = None,
     engine: FaultEngine | None = None,
     hotplug_behaviour: HotplugBehaviour | None = None,
 ) -> ProviderRuntime:
@@ -95,7 +97,7 @@ def build_runtime(
     ports (ADR-0074 amendment, #3716).
     """
     inventory = inventory if inventory is not None else FaultInjectInventory()
-    provisioner = FaultInjectProvisioning(inventory)
+    work = work if work is not None else FaultInjectWork(inventory)
     install = FaultInjectInstall()
     retrieve = FaultInjectRetrieve(store_factory=lambda: store)
     introspect = FaultInjectIntrospect()
@@ -124,6 +126,7 @@ def build_runtime(
             if engine is not None
             else install
         )
+        provisioner = FaultInjectProvisioning(inventory, work, invocation=invocation)
         port = hotplug.with_behaviour(behaviour)
         return ProviderRuntime(
             system_handle=fault_inject_system_handle,
@@ -161,6 +164,7 @@ def build_runtime(
             device_hotplug=(
                 FaultedHotplug(port, engine, inventory) if engine is not None else port
             ),
+            work_status=work,
             binding=ResourceBindingCapabilities(
                 rebind_for_resource=lambda _name: assemble(engine, behaviour, invocation),
                 rebind_with_capabilities=rebind,

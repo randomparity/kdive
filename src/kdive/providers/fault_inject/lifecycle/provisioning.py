@@ -6,8 +6,11 @@ from collections.abc import Callable
 from uuid import UUID
 
 from kdive.profiles.provisioning import ProvisioningProfile
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
+from kdive.providers.fault_inject.work import FaultInjectWork
 from kdive.providers.ports.handles import SystemHandle
+from kdive.providers.ports.work_status import RecordedChange
 from kdive.serialization import JsonValue
 
 
@@ -22,8 +25,19 @@ def fault_inject_system_handle(system_id: UUID, recorded_name: str | None) -> Sy
 class FaultInjectProvisioning:
     """Provisioner port: mint a synthetic domain and track it in the mock inventory."""
 
-    def __init__(self, inventory: FaultInjectInventory) -> None:
+    def __init__(
+        self,
+        inventory: FaultInjectInventory,
+        work: FaultInjectWork | None = None,
+        *,
+        invocation: ProviderInvocation | None = None,
+    ) -> None:
         self._inventory = inventory
+        self._work = work if work is not None else FaultInjectWork(inventory)
+        self._invocation = invocation or ProviderInvocation.synchronous()
+
+    def _change(self, operation: str) -> RecordedChange:
+        return RecordedChange(self._invocation, operation)
 
     def provision(
         self,
@@ -39,11 +53,12 @@ class FaultInjectProvisioning:
         # and neither is the holding job (ADR-0522) — nothing here stages anything to fence.
         del profile, overlay_customizers, bootstrap_pubkey, job_id
         domain = domain_name(system_id)
-        self._inventory.record(system_id, domain)
+        self._work.run(self._change("provision"), system_id, domain, ("create",))
         return domain
 
     def teardown(self, domain_name: str) -> None:
-        self._inventory.forget(domain_name)
+        system_id = self._inventory.system_id_of(domain_name)
+        self._work.run(self._change("teardown"), system_id, domain_name, ("destroy",))
 
     def read_resolved_cpu(self, system_id: UUID) -> dict[str, JsonValue] | None:
         """A synthetic domain has no live CPU to read (ADR-0369)."""
@@ -59,11 +74,8 @@ class FaultInjectProvisioning:
         bootstrap_pubkey: str | None = None,
         job_id: UUID | None = None,
     ) -> str:
-        self._inventory.forget(domain_name(system_id))
-        return self.provision(
-            system_id,
-            profile,
-            overlay_customizers=overlay_customizers,
-            bootstrap_pubkey=bootstrap_pubkey,
-            job_id=job_id,
-        )
+        del profile, overlay_customizers, bootstrap_pubkey, job_id
+        domain = domain_name(system_id)
+        steps = ("destroy", "create")
+        self._work.run(self._change("reprovision"), system_id, domain, steps)
+        return domain

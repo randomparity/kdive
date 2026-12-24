@@ -371,10 +371,13 @@ Agents working here use these declarations (adept reads them as `CONTRACT_SEAMS`
 
 - **Contract seams:** `providers/core/runtime.py` (`ProviderRuntime`, `ProviderSupport`),
   `providers/ports/`, and their shared callers in `jobs/`, `reconciler/` and
-  `domain/capacity/state.py`.
+  `domain/capacity/state.py`. `ProviderRuntime.check_work` asks whether earlier provider work has
+  ended. Only a finished answer proves it; a provider without the port answers unknown.
 - **Reference implementation:** `providers/fault_inject/`, the assembled fake. Its guards are
   `tests/providers/test_capability_parity.py` and the provider-neutral suites under
   `tests/providers/contract/`; `scripts/check_fake_moves_with_contract.py` runs in `just ci`.
+  The fake reports on provision, reprovision and teardown, including work that outlives its
+  worker (`FaultInjectWork`). It answers unknown for other operations.
 
 Rules, in priority order. They outrank finishing the current issue's surface.
 
@@ -388,7 +391,10 @@ Rules, in priority order. They outrank finishing the current issue's surface.
 2. **Fake first.** A change to a contract seam changes `fault_inject` and the contract suite in
    the same PR, and its first failing test runs against `fault_inject`. Real providers follow,
    in the same PR or a later one. #3921 is the model: prove ownership and recovery with the fake
-   before editing real providers.
+   before editing real providers. A commit that changes the code that claims, finishes, recovers
+   or repairs job work (`OWNERSHIP` in `scripts/check_fake_moves_with_contract.py`) also changes
+   the fake, the contract suite or `tests/integration/ownership/`. Add new code of that kind to
+   `OWNERSHIP`.
 3. **No silent capability gaps.** Every port and capability local-libvirt or remote-libvirt
    advertises is advertised by `fault_inject` or listed in `_FAKE_WAIVERS` with a reason and
    an owning issue. Removing a real capability to quiet the guard is the wrong fix.
@@ -401,7 +407,8 @@ Rules, in priority order. They outrank finishing the current issue's surface.
 6. **Provider-specific is allowed and said out loud.** A change that is genuinely about one
    provider (libvirt XML, a host tool, a POWER firmware quirk) carries the commit trailer
    `Fake-impact: none -- <reason>` when it touches the contract paths, and says why in the PR
-   body.
+   body. The same trailer covers a job ownership commit that changes no behavior the fake could
+   show.
 
 ### Two registrar seams keep the entrypoint stable
 

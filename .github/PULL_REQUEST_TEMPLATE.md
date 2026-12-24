@@ -16,5 +16,7 @@
 - [ ] Provider contract changed? `fault_inject` and the contract suite changed in this PR, the
       first failing test ran against `fault_inject`, or a `Fake-impact: none -- <reason>`
       trailer explains why not
+- [ ] Job claiming, finishing, recovery or repair changed? The same commit changed `fault_inject`,
+      the contract suite or `tests/integration/ownership/`, or carries that trailer
 - [ ] No retry, recovery, cleanup or ownership logic was added to one provider for behavior a
       second provider would also need (AGENTS.md, "Backend contracts and the reference fake")
