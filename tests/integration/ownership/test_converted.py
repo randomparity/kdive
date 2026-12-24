@@ -7,18 +7,23 @@ queue, database roles and reconciler passes.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from unittest.mock import patch
+from uuid import UUID
 
 import psycopg
 import pytest
+from psycopg import AsyncConnection
 
+from kdive.domain.operations.jobs import Job
 from kdive.jobs.handlers import systems
 from kdive.jobs.handlers.change_guard import PROVED_ON_FAKE, FakeCase
 from kdive.mcp.tools import jobs as jobs_tools
 from kdive.mcp.tools.lifecycle.systems import admin
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.security.authz.rbac import Role
+from kdive.services import effects
 from kdive.services.effects import EffectOperation
 from tests.integration.conftest import request_context
 from tests.integration.ownership.converted import Scene, scene
@@ -47,11 +52,11 @@ async def _removed(world: Scene, *, job: str, results: list[str | None], calls: 
 
 
 async def _worker_killed(world: Scene) -> None:
-    worker = await world.kill_worker_during_the_call()
+    killed = await world.kill_worker_during_the_call()
     await world.lease_expired()
     await world.reconcile()
     await world.held()
-    await world.witness_end(worker)
+    await world.witness_end(killed)
     await world.reconcile()
     await world.held()  # the worker is dead, but the provider is not done
     world.end_call()
@@ -105,10 +110,10 @@ async def _canceled(world: Scene) -> None:
 
 
 async def _unknown_result(world: Scene) -> None:
-    worker = await world.kill_worker_during_the_call()
+    killed = await world.kill_worker_during_the_call()
     world.end_call(steps=1 if world.operation is PROVISION else 0)
     world.accepted.clear()  # the provider kept no record
-    await world.witness_end(worker)
+    await world.witness_end(killed)
     await world.reconcile()
     await world.held()
     await world.reboot()
@@ -241,13 +246,13 @@ def test_a_witness_outage_keeps_the_hold(
     migrated_url: str, authority_role_dsns: _Dsns, operation: EffectOperation
 ) -> None:
     async def drive(world: Scene) -> None:
-        worker = await world.kill_worker_during_the_call()
+        killed = await world.kill_worker_during_the_call()
         world.end_call()
         await world.reboot()
         await world.lease_expired()
         await world.reconcile()
         await world.held()
-        await world.witness_end(worker)
+        await world.witness_end(killed)
         await world.reconcile()
         assert await world.work() is not None
         await _settled(world, results=["completed"], calls=1)
@@ -273,6 +278,28 @@ def test_losing_every_database_session_during_the_call(
             world.end_call()
         assert await world.work() is not None
         await _settled(world, results=["completed"], calls=1)
+
+    _run(migrated_url, authority_role_dsns, operation, drive)
+
+
+@BOTH
+def test_an_unconfirmed_begin_makes_no_call_and_leaves_no_hold(
+    migrated_url: str, authority_role_dsns: _Dsns, operation: EffectOperation
+) -> None:
+    """The change was saved, but the database's reply was lost."""
+
+    @asynccontextmanager
+    async def reply_lost(conn: AsyncConnection, job: Job, system: UUID) -> AsyncGenerator[None]:
+        async with effects.before_call(conn, job, system):
+            yield
+        raise effects.BeginUnconfirmed(job, system) from psycopg.OperationalError("reply lost")
+
+    async def drive(world: Scene) -> None:
+        with patch.object(systems, "before_call", reply_lost):
+            assert await world.work() is not None
+        assert not world.accepted, "the call was made although its change was not confirmed"
+        assert await world.work() is not None
+        await _settled(world, results=["nothing", "completed"], calls=1)
 
     _run(migrated_url, authority_role_dsns, operation, drive)
 
@@ -326,12 +353,12 @@ def test_a_change_recovered_after_the_last_attempt(
     migrated_url: str, authority_role_dsns: _Dsns, operation: EffectOperation
 ) -> None:
     async def drive(world: Scene) -> None:
-        worker = await world.kill_worker_during_the_call()
+        killed = await world.kill_worker_during_the_call()
         await world.lease_expired()
         await world.reconcile()
         await world.held(job="failed")
         world.end_call()
-        await world.witness_end(worker)
+        await world.witness_end(killed)
         await world.reconcile()
         if operation is PROVISION:
             await _removed(world, job="failed", results=["completed", "completed"], calls=2)

@@ -75,6 +75,7 @@ from kdive.services.effects import (
     EffectOperation,
     EffectResult,
     ReturnUnsaved,
+    before_call,
     begin,
     finish,
     finish_without_change,
@@ -535,7 +536,7 @@ async def provision_handler(
 
     profile = ProvisioningProfile.parse(system.provisioning_profile)
     customizers, pubkey = await _bootstrap_key_material(conn, system_id, runtime, secret_registry)
-    async with conn.transaction(), advisory_xact_lock(conn, LockScope.SYSTEM, system_id):
+    async with before_call(conn, job, system_id):
         # Nothing held the System until now, so a teardown may have run since the first read.
         if await _locked_system_state(conn, system_id) is not SystemState.PROVISIONING:
             return str(system_id)
@@ -903,7 +904,7 @@ async def teardown_handler(
     this worker's, so the ordinary teardown reclaims it (ADR-0816 amendment, #3551).
     """
     system_id = UUID(load_payload(job, TeardownPayload).system_id)
-    async with conn.transaction(), advisory_xact_lock(conn, LockScope.SYSTEM, system_id):
+    async with before_call(conn, job, system_id):
         system = await SYSTEMS.get(conn, system_id)
         if system is None:
             return None

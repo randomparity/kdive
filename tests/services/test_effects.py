@@ -402,3 +402,36 @@ def test_a_hold_is_a_conflict_that_names_only_the_system() -> None:
     error: CategorizedError = effects.SystemHeld(system)
     assert error.category.value == "conflict"
     assert error.details == {"reason": "system_held", "system_id": str(system)}
+
+
+def test_a_database_error_while_beginning_is_not_taken_as_a_refusal(migrated_url: str) -> None:
+    async def drive() -> None:
+        async with await connect(migrated_url) as conn:
+            system = await seed_system(conn, system_state=SystemState.PROVISIONING)
+            job = await _claimed(conn, system, kind=JobKind.PROVISION)
+            with pytest.raises(effects.BeginUnconfirmed) as raised:
+                async with effects.before_call(conn, job, system):
+                    raise psycopg.OperationalError("reply lost")
+            assert isinstance(raised.value.__cause__, psycopg.OperationalError)
+            with pytest.raises(effects.SystemHeld):
+                async with effects.before_call(conn, job, system):
+                    raise effects.SystemHeld(system)
+
+    asyncio.run(drive())
+
+
+def test_an_unconfirmed_begin_waits_for_a_commit_that_is_still_running(migrated_url: str) -> None:
+    async def drive() -> None:
+        async with await connect(migrated_url) as late, await connect(migrated_url) as conn:
+            system = await seed_system(late, system_state=SystemState.PROVISIONING)
+            job = await _claimed(late, system, kind=JobKind.PROVISION)
+            unsure = effects.BeginUnconfirmed(job, system)
+            async with effects.before_call(late, job, system):
+                effect = await _begin(late, job, system)
+                check = asyncio.create_task(unsure.save(conn, credential=_CREDENTIAL))
+                done, _ = await asyncio.wait({check}, timeout=0.5)
+                assert not done, "the check did not wait for the commit"
+            await check
+            assert await _row(late, effect) == (True, "nothing")
+
+    asyncio.run(drive())

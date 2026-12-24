@@ -7,13 +7,15 @@ whose worker did not. Lock order is the System, then the job. No lock is held du
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from typing import Any, LiteralString
 from uuid import UUID
 
+import psycopg
 from psycopg import AsyncConnection
 from psycopg.rows import class_row
 from pydantic import SecretStr
@@ -123,17 +125,61 @@ class ClaimLost(CategorizedError):
         )
 
 
-class ReturnUnsaved(Exception):
-    """A provider call returned, but the handler could not save the end of its change.
+class Unsaved(Exception):
+    """A handler could not save where its change stands, so a hold may be left without a reason.
 
-    The worker records the return on a new connection and then fails the job for ``__cause__``.
-    Without that, a live worker would hold the System although its call is over.
+    The worker saves it on a new connection and then fails the job for ``__cause__``.
     """
+
+    async def save(self, conn: AsyncConnection, *, credential: SecretStr) -> None:
+        raise NotImplementedError
+
+
+class ReturnUnsaved(Unsaved):
+    """A provider call returned, but the end of its change was not saved."""
 
     def __init__(self, effect: Effect, result: EffectResult | None) -> None:
         super().__init__(f"the end of {effect.operation} change {effect.id} was not saved")
         self.effect = effect
         self.result = result
+
+    async def save(self, conn: AsyncConnection, *, credential: SecretStr) -> None:
+        await record_return(conn, self.effect, self.result, credential=credential)
+
+
+class BeginUnconfirmed(Unsaved):
+    """The database did not confirm that a change was saved, so its call was not made."""
+
+    def __init__(self, job: Job, system_id: UUID) -> None:
+        super().__init__(f"job {job.id} does not know whether its change was saved")
+        self.job = job
+        self.system_id = system_id
+
+    async def save(self, conn: AsyncConnection, *, credential: SecretStr) -> None:
+        # The lock waits for a transaction that the database is still committing.
+        async with conn.transaction(), advisory_xact_lock(conn, LockScope.SYSTEM, self.system_id):
+            effect = await _effect(
+                conn,
+                "SELECT * FROM effects WHERE job_id = %s AND claim_number = %s "
+                "AND closed_at IS NULL",
+                (self.job.id, self.job.claim_number),
+            )
+            if effect is not None:
+                await _record_return(conn, effect, EffectResult.NOTHING, credential)
+
+
+@asynccontextmanager
+async def before_call(conn: AsyncConnection, job: Job, system_id: UUID) -> AsyncGenerator[None]:
+    """Hold the System lock in the transaction that begins a change.
+
+    Raises:
+        BeginUnconfirmed: The database failed, perhaps after it had saved the change.
+    """
+    try:
+        async with conn.transaction(), advisory_xact_lock(conn, LockScope.SYSTEM, system_id):
+            yield
+    except psycopg.Error as exc:
+        raise BeginUnconfirmed(job, system_id) from exc
 
 
 async def _one(conn: AsyncConnection, query: LiteralString, params: Any) -> Any:

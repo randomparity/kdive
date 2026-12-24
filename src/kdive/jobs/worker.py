@@ -65,8 +65,7 @@ from kdive.providers.system_authority.protocol import (
     AuthoritySystemResponseV1,
 )
 from kdive.security.secrets.secret_registry import SecretRegistry
-from kdive.services import effects
-from kdive.services.effects import ClaimLost, ReturnUnsaved, SystemHeld
+from kdive.services.effects import ClaimLost, SystemHeld, Unsaved
 
 _log = logging.getLogger(__name__)
 
@@ -535,8 +534,8 @@ class Worker:
             result_ref = await handler_task
         except Exception as raised:  # noqa: BLE001 - the worker turns any handler failure into a dead-letter/requeue
             exc = raised
-            if isinstance(raised, ReturnUnsaved):
-                exc = await self._record_return(raised)
+            if isinstance(raised, Unsaved):
+                exc = await self._save(raised)
             system_marker = _authority_system_marker(job)
             if system_marker is not None:
                 _log.warning(
@@ -658,13 +657,11 @@ class Worker:
             self._telemetry.record_job_retry(saved.kind.value)
         _log.warning("job %s failed: %s", saved.id, category, exc_info=exc)
 
-    async def _record_return(self, unsaved: ReturnUnsaved) -> Exception:
-        """Record a provider call's return that its handler could not; return what stopped it."""
+    async def _save(self, unsaved: Unsaved) -> Exception:
+        """Save what a handler could not on a new connection; return what stopped it."""
         await self._pool.check()  # The database may have dropped every open connection.
         async with self._pool.connection() as conn:
-            await effects.record_return(
-                conn, unsaved.effect, unsaved.result, credential=self._incarnation_credential
-            )
+            await unsaved.save(conn, credential=self._incarnation_credential)
         cause = unsaved.__cause__
         return cause if isinstance(cause, Exception) else unsaved
 
