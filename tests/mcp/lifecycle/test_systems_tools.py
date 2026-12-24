@@ -35,6 +35,7 @@ from kdive.domain.capacity.state import (
     AllocationState,
     ExternalBootActivationState,
     InvestigationState,
+    JobState,
     RunState,
     SystemState,
 )
@@ -85,6 +86,7 @@ from tests.mcp.systems_support import (
 )
 from tests.services.external_boot.conftest import seed_activation
 from tests.support.object_store import INERT_OBJECT_STORE
+from tests.support.worker_fence import claim_job, fail_claimed, run_claimed
 
 
 def test_get_system_surfaces_resolved_cpu(migrated_url: str) -> None:
@@ -227,6 +229,19 @@ async def _enqueue_teardown(pool: AsyncConnectionPool, system_id: str) -> Job:
             {"principal": "system:reconciler", "agent_session": None, "project": "proj"},
             f"{system_id}:teardown",
         )
+
+
+async def _claim(pool: AsyncConnectionPool, queued: Job) -> Job:
+    async with pool.connection() as conn:
+        return await claim_job(conn, queued)
+
+
+async def _claimed_provision(pool: AsyncConnectionPool, system_id: str, alloc_id: str) -> Job:
+    return await _claim(pool, await enqueue_provision(pool, system_id, alloc_id))
+
+
+async def _claimed_teardown(pool: AsyncConnectionPool, system_id: str) -> Job:
+    return await _claim(pool, await _enqueue_teardown(pool, system_id))
 
 
 async def _provision(
@@ -921,11 +936,14 @@ def test_provision_handler_drives_system_ready(migrated_url: str) -> None:
         async with systems_support.pool(migrated_url) as pool:
             alloc_id = await granted_allocation(pool)
             sys_id = await seed_system(pool, alloc_id, SystemState.PROVISIONING)
-            job = await enqueue_provision(pool, sys_id, alloc_id)
+            job = await _claimed_provision(pool, sys_id, alloc_id)
             prov = FakeProvisioning()
             async with pool.connection() as conn:
-                result = await systems_handlers.provision_handler(
-                    conn, job, resolver=provider_resolver(provisioner=prov)
+                result = await run_claimed(
+                    systems_handlers.provision_handler,
+                    conn,
+                    job,
+                    resolver=provider_resolver(provisioner=prov),
                 )
             assert result == sys_id
             assert prov.provisioned == [UUID(sys_id)]
@@ -952,10 +970,13 @@ def test_provision_handler_stamps_active_started_at_on_ready(migrated_url: str) 
             async with pool.connection() as conn:
                 await ALLOCATIONS.update_state(conn, UUID(alloc_id), AllocationState.ACTIVE)
             sys_id = await seed_system(pool, alloc_id, SystemState.PROVISIONING)
-            job = await enqueue_provision(pool, sys_id, alloc_id)
+            job = await _claimed_provision(pool, sys_id, alloc_id)
             async with pool.connection() as conn:
-                await systems_handlers.provision_handler(
-                    conn, job, resolver=provider_resolver(provisioner=FakeProvisioning())
+                await run_claimed(
+                    systems_handlers.provision_handler,
+                    conn,
+                    job,
+                    resolver=provider_resolver(provisioner=FakeProvisioning()),
                 )
                 alloc = await ALLOCATIONS.get(conn, UUID(alloc_id))
             assert alloc is not None
@@ -982,10 +1003,13 @@ def test_provision_handler_does_not_restamp_active_started_at(migrated_url: str)
                     (anchor, UUID(alloc_id)),
                 )
             sys_id = await seed_system(pool, alloc_id, SystemState.PROVISIONING)
-            job = await enqueue_provision(pool, sys_id, alloc_id)
+            job = await _claimed_provision(pool, sys_id, alloc_id)
             async with pool.connection() as conn:
-                await systems_handlers.provision_handler(
-                    conn, job, resolver=provider_resolver(provisioner=FakeProvisioning())
+                await run_claimed(
+                    systems_handlers.provision_handler,
+                    conn,
+                    job,
+                    resolver=provider_resolver(provisioner=FakeProvisioning()),
                 )
                 alloc = await ALLOCATIONS.get(conn, UUID(alloc_id))
             assert alloc is not None
@@ -999,11 +1023,14 @@ def test_provision_handler_retry_on_ready_is_noop(migrated_url: str) -> None:
         async with systems_support.pool(migrated_url) as pool:
             alloc_id = await granted_allocation(pool)
             sys_id = await seed_system(pool, alloc_id, SystemState.READY)
-            job = await enqueue_provision(pool, sys_id, alloc_id)
+            job = await _claimed_provision(pool, sys_id, alloc_id)
             prov = FakeProvisioning()
             async with pool.connection() as conn:
-                await systems_handlers.provision_handler(
-                    conn, job, resolver=provider_resolver(provisioner=prov)
+                await run_claimed(
+                    systems_handlers.provision_handler,
+                    conn,
+                    job,
+                    resolver=provider_resolver(provisioner=prov),
                 )
             assert prov.provisioned == []  # already up; provider not called again
 
@@ -1015,12 +1042,15 @@ def test_provision_handler_provider_failure_sets_system_failed(migrated_url: str
         async with systems_support.pool(migrated_url) as pool:
             alloc_id = await granted_allocation(pool)
             sys_id = await seed_system(pool, alloc_id, SystemState.PROVISIONING)
-            job = await enqueue_provision(pool, sys_id, alloc_id)
+            job = await _claimed_provision(pool, sys_id, alloc_id)
             prov = FakeProvisioning(provision_error=True)
             async with pool.connection() as conn:
                 with pytest.raises(CategorizedError):
-                    await systems_handlers.provision_handler(
-                        conn, job, resolver=provider_resolver(provisioner=prov)
+                    await run_claimed(
+                        systems_handlers.provision_handler,
+                        conn,
+                        job,
+                        resolver=provider_resolver(provisioner=prov),
                     )
             async with pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute("SELECT state, domain_name FROM systems WHERE id = %s", (sys_id,))
@@ -1060,12 +1090,15 @@ def test_provision_handler_failure_when_already_terminal_preserves_category(
         async with systems_support.pool(migrated_url) as pool:
             alloc_id = await granted_allocation(pool)
             sys_id = await seed_system(pool, alloc_id, SystemState.PROVISIONING)
-            job = await enqueue_provision(pool, sys_id, alloc_id)
+            job = await _claimed_provision(pool, sys_id, alloc_id)
             prov = _FailAfterTerminal(migrated_url)
             async with pool.connection() as conn:
                 with pytest.raises(CategorizedError) as caught:
-                    await systems_handlers.provision_handler(
-                        conn, job, resolver=provider_resolver(provisioner=prov)
+                    await run_claimed(
+                        systems_handlers.provision_handler,
+                        conn,
+                        job,
+                        resolver=provider_resolver(provisioner=prov),
                     )
             assert caught.value.category is ErrorCategory.PROVISIONING_FAILURE
             async with pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
@@ -1084,11 +1117,14 @@ def test_provision_handler_terminal_system_reaps_without_provisioning(migrated_u
         async with systems_support.pool(migrated_url) as pool:
             alloc_id = await granted_allocation(pool)
             sys_id = await seed_system(pool, alloc_id, SystemState.TORN_DOWN)
-            job = await enqueue_provision(pool, sys_id, alloc_id)
+            job = await _claimed_provision(pool, sys_id, alloc_id)
             prov = FakeProvisioning()
             async with pool.connection() as conn:
-                result = await systems_handlers.provision_handler(
-                    conn, job, resolver=provider_resolver(provisioner=prov)
+                result = await run_claimed(
+                    systems_handlers.provision_handler,
+                    conn,
+                    job,
+                    resolver=provider_resolver(provisioner=prov),
                 )
         assert result == sys_id
         assert prov.provisioned == []  # not re-provisioned
@@ -1131,17 +1167,26 @@ def test_provision_handler_failed_compensation_retries_reap_on_requeue(migrated_
         async with systems_support.pool(migrated_url) as pool:
             alloc_id = await granted_allocation(pool)
             sys_id = await seed_system(pool, alloc_id, SystemState.PROVISIONING)
-            job = await enqueue_provision(pool, sys_id, alloc_id)
+            job = await _claimed_provision(pool, sys_id, alloc_id)
             prov = _RacingThenTeardownFails(migrated_url)
             async with pool.connection() as conn:
-                with pytest.raises(CategorizedError):  # finalize compensation teardown failed
-                    await systems_handlers.provision_handler(
-                        conn, job, resolver=provider_resolver(provisioner=prov)
+                # finalize compensation teardown failed
+                with pytest.raises(CategorizedError) as failed:
+                    await run_claimed(
+                        systems_handlers.provision_handler,
+                        conn,
+                        job,
+                        resolver=provider_resolver(provisioner=prov),
                     )
             assert prov.torn_down == []  # nothing reaped yet — the domain is still leaked
             async with pool.connection() as conn:  # requeue
-                result = await systems_handlers.provision_handler(
-                    conn, job, resolver=provider_resolver(provisioner=prov)
+                job = await claim_job(conn, await fail_claimed(conn, job, failed.value))
+                assert job.attempt == 2
+                result = await run_claimed(
+                    systems_handlers.provision_handler,
+                    conn,
+                    job,
+                    resolver=provider_resolver(provisioner=prov),
                 )
             assert result == sys_id
             assert prov.provisioned == [UUID(sys_id)]  # provider NOT re-invoked on the requeue
@@ -1154,12 +1199,15 @@ def test_provision_handler_missing_row_is_infra_failure(migrated_url: str) -> No
     async def _run() -> None:
         async with systems_support.pool(migrated_url) as pool:
             alloc_id = await granted_allocation(pool)
-            job = await enqueue_provision(pool, str(uuid4()), alloc_id)
+            job = await _claimed_provision(pool, str(uuid4()), alloc_id)
             prov = FakeProvisioning()
             async with pool.connection() as conn:
                 with pytest.raises(CategorizedError) as caught:
-                    await systems_handlers.provision_handler(
-                        conn, job, resolver=provider_resolver(provisioner=prov)
+                    await run_claimed(
+                        systems_handlers.provision_handler,
+                        conn,
+                        job,
+                        resolver=provider_resolver(provisioner=prov),
                     )
         assert caught.value.category is ErrorCategory.INFRASTRUCTURE_FAILURE
 
@@ -1194,11 +1242,14 @@ def test_provision_handler_superseded_midflight_tears_down_created_domain(
         async with systems_support.pool(migrated_url) as pool:
             alloc_id = await granted_allocation(pool)
             sys_id = await seed_system(pool, alloc_id, SystemState.PROVISIONING)
-            job = await enqueue_provision(pool, sys_id, alloc_id)
+            job = await _claimed_provision(pool, sys_id, alloc_id)
             prov = _RacingProvisioning(migrated_url)
             async with pool.connection() as conn:
-                result = await systems_handlers.provision_handler(
-                    conn, job, resolver=provider_resolver(provisioner=prov)
+                result = await run_claimed(
+                    systems_handlers.provision_handler,
+                    conn,
+                    job,
+                    resolver=provider_resolver(provisioner=prov),
                 )
             assert result == sys_id
             assert prov.torn_down == [f"kdive-{sys_id}"]  # the created domain was cleaned up
@@ -1239,11 +1290,14 @@ def test_provision_handler_concurrent_same_job_ready_does_not_tear_down(migrated
         async with systems_support.pool(migrated_url) as pool:
             alloc_id = await granted_allocation(pool)
             sys_id = await seed_system(pool, alloc_id, SystemState.PROVISIONING)
-            job = await enqueue_provision(pool, sys_id, alloc_id)
+            job = await _claimed_provision(pool, sys_id, alloc_id)
             prov = _RacingToReady(migrated_url)
             async with pool.connection() as conn:
-                result = await systems_handlers.provision_handler(
-                    conn, job, resolver=provider_resolver(provisioner=prov)
+                result = await run_claimed(
+                    systems_handlers.provision_handler,
+                    conn,
+                    job,
+                    resolver=provider_resolver(provisioner=prov),
                 )
             assert result == sys_id
             assert prov.torn_down == []  # the live domain was left alone
@@ -2191,10 +2245,11 @@ def test_teardown_handler_destroys_and_sets_torn_down(migrated_url: str) -> None
                 await conn.execute(
                     "UPDATE systems SET domain_name = %s WHERE id = %s", (f"kdive-{sys_id}", sys_id)
                 )
-            job = await _enqueue_teardown(pool, sys_id)
+            job = await _claimed_teardown(pool, sys_id)
             prov = FakeProvisioning()
             async with pool.connection() as conn:
-                await systems_handlers.teardown_handler(
+                await run_claimed(
+                    systems_handlers.teardown_handler,
                     conn,
                     job,
                     resolver=provider_resolver(provisioner=prov),
@@ -2231,12 +2286,14 @@ def test_queued_ordinary_teardown_refuses_activation_created_before_claim(
                     "VALUES (%s, 'stores/main', %s, 4096, 'pending')",
                     (seeded.activation.id, f"owners/{seeded.activation.id}"),
                 )
+            job = await _claim(pool, job)
             provisioner = FakeProvisioning()
             async with pool.connection() as conn:
                 with pytest.raises(
                     CategorizedError, match="ordinary teardown is fenced by external-boot"
                 ) as raised:
-                    await systems_handlers.teardown_handler(
+                    await run_claimed(
+                        systems_handlers.teardown_handler,
                         conn,
                         job,
                         resolver=provider_resolver(provisioner=provisioner),
@@ -2265,7 +2322,7 @@ def test_ordinary_teardown_refuses_completed_external_boot_history(
         async with systems_support.pool(migrated_url) as pool:
             alloc_id = await granted_allocation(pool)
             system_id = await seed_system(pool, alloc_id, SystemState.READY)
-            job = await _enqueue_teardown(pool, system_id)
+            job = await _claimed_teardown(pool, system_id)
             run_id = await _seed_run(pool, system_id, RunState.SUCCEEDED)
             async with pool.connection() as conn:
                 await seed_activation(
@@ -2280,7 +2337,8 @@ def test_ordinary_teardown_refuses_completed_external_boot_history(
                 with pytest.raises(
                     CategorizedError, match="ordinary teardown is fenced by external-boot"
                 ) as raised:
-                    await systems_handlers.teardown_handler(
+                    await run_claimed(
+                        systems_handlers.teardown_handler,
                         conn,
                         job,
                         resolver=provider_resolver(provisioner=provisioner),
@@ -2316,9 +2374,10 @@ def test_teardown_discharges_system_module_mutation_obligations(migrated_url: st
             alloc_id = await granted_allocation(pool)
             system_id = await seed_system(pool, alloc_id, SystemState.READY)
             repository, attempt = await _open_teardown_obligation(pool, system_id)
-            job = await _enqueue_teardown(pool, system_id)
+            job = await _claimed_teardown(pool, system_id)
             async with pool.connection() as conn:
-                await systems_handlers.teardown_handler(
+                await run_claimed(
+                    systems_handlers.teardown_handler,
                     conn,
                     job,
                     resolver=provider_resolver(provisioner=FakeProvisioning()),
@@ -2341,10 +2400,11 @@ def test_teardown_provider_failure_leaves_mutation_obligation_open(migrated_url:
             alloc_id = await granted_allocation(pool)
             system_id = await seed_system(pool, alloc_id, SystemState.READY)
             repository, attempt = await _open_teardown_obligation(pool, system_id)
-            job = await _enqueue_teardown(pool, system_id)
+            job = await _claimed_teardown(pool, system_id)
             async with pool.connection() as conn:
                 with pytest.raises(CategorizedError, match="teardown failed"):
-                    await systems_handlers.teardown_handler(
+                    await run_claimed(
+                        systems_handlers.teardown_handler,
                         conn,
                         job,
                         resolver=provider_resolver(provisioner=FailingProvisioning()),
@@ -2380,10 +2440,11 @@ def test_teardown_discharge_rollback_keeps_mutation_obligation_open(
             alloc_id = await granted_allocation(pool)
             system_id = await seed_system(pool, alloc_id, SystemState.READY)
             repository, attempt = await _open_teardown_obligation(pool, system_id)
-            job = await _enqueue_teardown(pool, system_id)
+            job = await _claimed_teardown(pool, system_id)
             async with pool.connection() as conn:
                 with pytest.raises(RuntimeError, match="rollback after 1"):
-                    await systems_handlers.teardown_handler(
+                    await run_claimed(
+                        systems_handlers.teardown_handler,
                         conn,
                         job,
                         resolver=provider_resolver(provisioner=FakeProvisioning()),
@@ -2422,12 +2483,13 @@ def test_teardown_cancellation_keeps_mutation_obligation_open(migrated_url: str)
             alloc_id = await granted_allocation(pool)
             system_id = await seed_system(pool, alloc_id, SystemState.READY)
             repository, attempt = await _open_teardown_obligation(pool, system_id)
-            job = await _enqueue_teardown(pool, system_id)
+            job = await _claimed_teardown(pool, system_id)
             provisioner = BlockingProvisioning()
 
             async def invoke() -> None:
                 async with pool.connection() as conn:
-                    await systems_handlers.teardown_handler(
+                    await run_claimed(
+                        systems_handlers.teardown_handler,
                         conn,
                         job,
                         resolver=provider_resolver(provisioner=provisioner),
@@ -2475,10 +2537,11 @@ def test_teardown_handler_provisioning_system_one_transition(migrated_url: str) 
         async with systems_support.pool(migrated_url) as pool:
             alloc_id = await granted_allocation(pool)
             sys_id = await seed_system(pool, alloc_id, SystemState.PROVISIONING)
-            job = await _enqueue_teardown(pool, sys_id)
+            job = await _claimed_teardown(pool, sys_id)
             prov = FakeProvisioning()
             async with pool.connection() as conn:
-                await systems_handlers.teardown_handler(
+                await run_claimed(
+                    systems_handlers.teardown_handler,
                     conn,
                     job,
                     resolver=provider_resolver(provisioner=prov),
@@ -2503,10 +2566,11 @@ def test_teardown_handler_already_torn_down_reattempts_destroy_no_transition(
         async with systems_support.pool(migrated_url) as pool:
             alloc_id = await granted_allocation(pool)
             sys_id = await seed_system(pool, alloc_id, SystemState.TORN_DOWN)
-            job = await _enqueue_teardown(pool, sys_id)
+            job = await _claimed_teardown(pool, sys_id)
             prov = FakeProvisioning()
             async with pool.connection() as conn:
-                await systems_handlers.teardown_handler(
+                await run_claimed(
+                    systems_handlers.teardown_handler,
                     conn,
                     job,
                     resolver=provider_resolver(provisioner=prov),
@@ -3587,10 +3651,11 @@ def test_teardown_handler_drives_pre_ready_system_to_torn_down(migrated_url: str
         async with systems_support.pool(migrated_url) as pool:
             alloc_id = await granted_allocation(pool)
             sys_id = await seed_system(pool, alloc_id, SystemState.PROVISIONING)
-            job = await _enqueue_teardown(pool, sys_id)
+            job = await _claimed_teardown(pool, sys_id)
             prov = FakeProvisioning()
             async with pool.connection() as conn:
-                await systems_handlers.teardown_handler(
+                await run_claimed(
+                    systems_handlers.teardown_handler,
                     conn,
                     job,
                     resolver=provider_resolver(provisioner=prov),
@@ -3694,11 +3759,12 @@ def test_teardown_handler_refuses_reprovisioning_system_terminally(migrated_url:
         async with systems_support.pool(migrated_url) as pool:
             alloc_id = await granted_allocation(pool)
             sys_id = await seed_system(pool, alloc_id, SystemState.REPROVISIONING)
-            job = await _enqueue_teardown(pool, sys_id)
+            job = await _claimed_teardown(pool, sys_id)
             prov = FakeProvisioning()
             async with pool.connection() as conn:
                 with pytest.raises(CategorizedError) as excinfo:
-                    await systems_handlers.teardown_handler(
+                    await run_claimed(
+                        systems_handlers.teardown_handler,
                         conn,
                         job,
                         resolver=provider_resolver(provisioner=prov),
@@ -3777,15 +3843,23 @@ def test_teardown_rerun_after_reprovision_settles_recycles_refused_job(
         async with systems_support.pool(migrated_url) as pool:
             alloc_id = await granted_allocation(pool)
             sys_id = await _seed_teardown_system(pool, alloc_id, SystemState.REPROVISIONING)
-            raced = await _enqueue_teardown(pool, sys_id)
+            raced = await _claimed_teardown(pool, sys_id)
             prov = FakeProvisioning()
             resolver = provider_resolver(provisioner=prov)
             async with pool.connection() as conn:
-                with pytest.raises(CategorizedError):
-                    await systems_handlers.teardown_handler(
-                        conn, raced, resolver=resolver, artifact_store=INERT_OBJECT_STORE
+                with pytest.raises(CategorizedError) as refused:
+                    await run_claimed(
+                        systems_handlers.teardown_handler,
+                        conn,
+                        raced,
+                        resolver=resolver,
+                        artifact_store=INERT_OBJECT_STORE,
                     )
-                await _dead_letter(pool, raced.id, "conflict")
+                failed = await fail_claimed(conn, raced, refused.value)
+                assert (failed.state, failed.error_category) == (
+                    JobState.FAILED,
+                    ErrorCategory.CONFLICT,
+                )
                 await SYSTEMS.update_state(conn, UUID(sys_id), SystemState.READY)
             resp = await _teardown(pool, ctx(Role.ADMIN), sys_id)
             assert resp.status == "queued", resp.model_dump()
@@ -3793,8 +3867,14 @@ def test_teardown_rerun_after_reprovision_settles_recycles_refused_job(
             async with pool.connection() as conn:
                 job = await queue.get_by_dedup_key(conn, f"{sys_id}:teardown")
                 assert job is not None
-                await systems_handlers.teardown_handler(
-                    conn, job, resolver=resolver, artifact_store=INERT_OBJECT_STORE
+                job = await claim_job(conn, job)
+            async with pool.connection() as conn:
+                await run_claimed(
+                    systems_handlers.teardown_handler,
+                    conn,
+                    job,
+                    resolver=resolver,
+                    artifact_store=INERT_OBJECT_STORE,
                 )
             state = await _system_state(pool, sys_id)
         assert state == "torn_down"
@@ -3833,7 +3913,10 @@ def test_teardown_after_stalled_reprovision_settles(migrated_url: str) -> None:
             async with pool.connection() as conn:
                 job = await queue.get_by_dedup_key(conn, f"{sys_id}:teardown")
                 assert job is not None
-                await systems_handlers.teardown_handler(
+                job = await claim_job(conn, job)
+            async with pool.connection() as conn:
+                await run_claimed(
+                    systems_handlers.teardown_handler,
                     conn,
                     job,
                     resolver=provider_resolver(provisioner=prov),

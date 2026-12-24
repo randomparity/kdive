@@ -45,6 +45,7 @@ from tests.mcp.systems_support import provider_resolver
 from tests.reconciler.conftest import connect
 from tests.support.effects import hold_system
 from tests.support.object_store import INERT_OBJECT_STORE
+from tests.support.worker_fence import claim_job, fail_claimed, run_claimed
 
 _DT = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -209,6 +210,17 @@ async def _enqueue(pool: AsyncConnectionPool, kind: JobKind, system_id: str, ded
         )
 
 
+async def _claim(pool: AsyncConnectionPool, queued: Job) -> Job:
+    async with pool.connection() as conn:
+        return await claim_job(conn, queued)
+
+
+async def _enqueue_and_claim(
+    pool: AsyncConnectionPool, kind: JobKind, system_id: str, dedup: str
+) -> Job:
+    return await _claim(pool, await _enqueue(pool, kind, system_id, dedup))
+
+
 async def _system_state(pool: AsyncConnectionPool, system_id: str) -> str:
     async with pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
         await cur.execute("SELECT state FROM systems WHERE id = %s", (system_id,))
@@ -244,19 +256,23 @@ async def _race_once(pool: AsyncConnectionPool, *, provision_first: bool) -> tup
     system_id = await _seed_system(pool, SystemState.PROVISIONING)
     prov = _TrackingProvisioner()
     resolver = provider_resolver(provisioner=prov)
-    pjob = await _enqueue(pool, JobKind.PROVISION, system_id, f"{system_id}:provision")
-    tjob = await _enqueue(pool, JobKind.TEARDOWN, system_id, f"{system_id}:teardown")
+    pjob = await _enqueue_and_claim(pool, JobKind.PROVISION, system_id, f"{system_id}:provision")
+    tjob = await _enqueue_and_claim(pool, JobKind.TEARDOWN, system_id, f"{system_id}:teardown")
 
     async def run_provision() -> None:
         async with pool.connection() as conn:
             await conn.set_autocommit(True)  # the worker runs handlers in autocommit
-            await systems_handlers.provision_handler(conn, pjob, resolver=resolver)
+            await run_claimed(systems_handlers.provision_handler, conn, pjob, resolver=resolver)
 
     async def run_teardown() -> None:
         async with pool.connection() as conn:
             await conn.set_autocommit(True)  # the worker runs handlers in autocommit
-            await systems_handlers.teardown_handler(
-                conn, tjob, resolver=resolver, artifact_store=INERT_OBJECT_STORE
+            await run_claimed(
+                systems_handlers.teardown_handler,
+                conn,
+                tjob,
+                resolver=resolver,
+                artifact_store=INERT_OBJECT_STORE,
             )
 
     tasks = (
@@ -291,11 +307,15 @@ def test_provision_failure_marks_system_failed_and_raises_terminally(migrated_ur
         async with _pool(migrated_url) as pool:
             system_id = await _seed_system(pool, SystemState.PROVISIONING)
             resolver = provider_resolver(provisioner=_FailingProvisioner())
-            pjob = await _enqueue(pool, JobKind.PROVISION, system_id, f"{system_id}:provision")
+            pjob = await _enqueue_and_claim(
+                pool, JobKind.PROVISION, system_id, f"{system_id}:provision"
+            )
             async with pool.connection() as conn:
                 await conn.set_autocommit(True)  # the worker runs handlers in autocommit
                 with pytest.raises(CategorizedError) as excinfo:
-                    await systems_handlers.provision_handler(conn, pjob, resolver=resolver)
+                    await run_claimed(
+                        systems_handlers.provision_handler, conn, pjob, resolver=resolver
+                    )
             assert excinfo.value.terminal is True
             assert excinfo.value.category is ErrorCategory.CONFIGURATION_ERROR
             assert await _system_state(pool, system_id) == SystemState.FAILED.value
@@ -335,12 +355,17 @@ def test_a_superseded_provision_leaves_cleanup_to_the_change_that_holds_the_syst
         async with _pool(migrated_url) as pool:
             system_id = await _seed_system(pool, SystemState.PROVISIONING)
             prov = _HeldMeanwhile()
-            pjob = await _enqueue(pool, JobKind.PROVISION, system_id, f"{system_id}:provision")
+            pjob = await _enqueue_and_claim(
+                pool, JobKind.PROVISION, system_id, f"{system_id}:provision"
+            )
             async with pool.connection() as conn:
                 await conn.set_autocommit(True)
                 with pytest.raises(SystemHeld):
-                    await systems_handlers.provision_handler(
-                        conn, pjob, resolver=provider_resolver(provisioner=prov)
+                    await run_claimed(
+                        systems_handlers.provision_handler,
+                        conn,
+                        pjob,
+                        resolver=provider_resolver(provisioner=prov),
                     )
             assert prov.live, "the domain was torn down under another change"
 
@@ -357,19 +382,29 @@ def test_teardown_terminal_admission_fences_concurrent_provision(
             system_id = await _seed_system(pool, SystemState.PROVISIONING)
             prov = _TeardownBeforeProvisionCommitProvisioner()
             resolver = provider_resolver(provisioner=prov)
-            pjob = await _enqueue(pool, JobKind.PROVISION, system_id, f"{system_id}:provision")
-            tjob = await _enqueue(pool, JobKind.TEARDOWN, system_id, f"{system_id}:teardown")
+            pjob = await _enqueue_and_claim(
+                pool, JobKind.PROVISION, system_id, f"{system_id}:provision"
+            )
+            tjob = await _enqueue_and_claim(
+                pool, JobKind.TEARDOWN, system_id, f"{system_id}:teardown"
+            )
 
             async def run_provision() -> None:
                 async with pool.connection() as conn:
                     await conn.set_autocommit(True)
-                    await systems_handlers.provision_handler(conn, pjob, resolver=resolver)
+                    await run_claimed(
+                        systems_handlers.provision_handler, conn, pjob, resolver=resolver
+                    )
 
             async def run_teardown() -> None:
                 async with pool.connection() as conn:
                     await conn.set_autocommit(True)
-                    await systems_handlers.teardown_handler(
-                        conn, tjob, resolver=resolver, artifact_store=INERT_OBJECT_STORE
+                    await run_claimed(
+                        systems_handlers.teardown_handler,
+                        conn,
+                        tjob,
+                        resolver=resolver,
+                        artifact_store=INERT_OBJECT_STORE,
                     )
 
             teardown = asyncio.create_task(run_teardown())
@@ -408,8 +443,12 @@ def test_concurrent_force_crash_and_teardown_end_torn_down_no_stale_nmi(migrated
                 prov.live.add(f"kdive-{system_id}")  # the live System's domain
                 ctrl = _RecordingController()
                 resolver = provider_resolver(provisioner=prov, controller=ctrl)
-                cjob = await _enqueue(pool, JobKind.FORCE_CRASH, system_id, f"{system_id}:crash")
-                tjob = await _enqueue(pool, JobKind.TEARDOWN, system_id, f"{system_id}:teardown")
+                cjob = await _enqueue_and_claim(
+                    pool, JobKind.FORCE_CRASH, system_id, f"{system_id}:crash"
+                )
+                tjob = await _enqueue_and_claim(
+                    pool, JobKind.TEARDOWN, system_id, f"{system_id}:teardown"
+                )
 
                 async def run_crash(
                     job: Job = cjob,
@@ -418,7 +457,9 @@ def test_concurrent_force_crash_and_teardown_end_torn_down_no_stale_nmi(migrated
                 ) -> None:
                     del ctrl
                     async with pool.connection() as conn:
-                        await control_plane.force_crash_handler(conn, job, resolver=resolver)
+                        await run_claimed(
+                            control_plane.force_crash_handler, conn, job, resolver=resolver
+                        )
 
                 async def run_teardown(
                     job: Job = tjob,
@@ -427,8 +468,12 @@ def test_concurrent_force_crash_and_teardown_end_torn_down_no_stale_nmi(migrated
                 ) -> None:
                     del prov
                     async with pool.connection() as conn:
-                        await systems_handlers.teardown_handler(
-                            conn, job, resolver=resolver, artifact_store=INERT_OBJECT_STORE
+                        await run_claimed(
+                            systems_handlers.teardown_handler,
+                            conn,
+                            job,
+                            resolver=resolver,
+                            artifact_store=INERT_OBJECT_STORE,
                         )
 
                 order = [run_crash(), run_teardown()] if i % 2 else [run_teardown(), run_crash()]
@@ -451,20 +496,34 @@ def test_concurrent_double_teardown_is_idempotent(migrated_url: str) -> None:
                 prov = _TrackingProvisioner()
                 prov.live.add(f"kdive-{system_id}")
                 resolver = provider_resolver(provisioner=prov)
-                job = await _enqueue(pool, JobKind.TEARDOWN, system_id, f"{system_id}:teardown")
+                ports = {"resolver": resolver, "artifact_store": INERT_OBJECT_STORE}
+                stale = await _enqueue_and_claim(
+                    pool, JobKind.TEARDOWN, system_id, f"{system_id}:teardown"
+                )
+                async with pool.connection() as conn:
+                    await conn.execute(
+                        "UPDATE jobs SET lease_expires_at = now() - interval '1 second' "
+                        "WHERE id = %s",
+                        (stale.id,),
+                    )
+                current = await _claim(pool, stale)
+                assert (stale.claim_number, current.claim_number) == (1, 2)
 
-                async def run(
-                    j: Job = job,
-                    prov: _TrackingProvisioner = prov,
-                    resolver=resolver,
-                ) -> str | None:
-                    del prov
+                async def run_stale(job: Job = stale, ports: dict[str, Any] = ports) -> str | None:
                     async with pool.connection() as conn:
-                        return await systems_handlers.teardown_handler(
-                            conn, j, resolver=resolver, artifact_store=INERT_OBJECT_STORE
+                        await conn.set_autocommit(True)
+                        # Not run_claimed, which refuses a lapsed claim.
+                        return await systems_handlers.teardown_handler(conn, job, **ports)
+
+                async def run_current(
+                    job: Job = current, ports: dict[str, Any] = ports
+                ) -> str | None:
+                    async with pool.connection() as conn:
+                        return await run_claimed(
+                            systems_handlers.teardown_handler, conn, job, **ports
                         )
 
-                results = await asyncio.gather(run(), run())
+                results = await asyncio.gather(run_stale(), run_current())
                 assert all(r == system_id for r in results)
                 assert await _system_state(pool, system_id) == "torn_down"
                 assert prov.live == set(), f"iteration {i}: leaked domain {prov.live}"
@@ -530,16 +589,25 @@ def test_teardown_queued_behind_failed_provision_reclaims_and_stays_failed(
             prov = _LeakingFailingProvisioner()
             snapshotter = _RecordingSnapshotter()
             resolver = provider_resolver(provisioner=prov, snapshotter=snapshotter)
-            pjob = await _enqueue(pool, JobKind.PROVISION, system_id, f"{system_id}:provision")
+            pjob = await _enqueue_and_claim(
+                pool, JobKind.PROVISION, system_id, f"{system_id}:provision"
+            )
             tjob = await _enqueue(pool, JobKind.TEARDOWN, system_id, f"{system_id}:teardown")
             async with pool.connection() as conn:
                 await conn.set_autocommit(True)
                 with pytest.raises(CategorizedError):
-                    await systems_handlers.provision_handler(conn, pjob, resolver=resolver)
+                    await run_claimed(
+                        systems_handlers.provision_handler, conn, pjob, resolver=resolver
+                    )
                 assert await _system_state(pool, system_id) == SystemState.FAILED.value
 
-                result = await systems_handlers.teardown_handler(
-                    conn, tjob, resolver=resolver, artifact_store=INERT_OBJECT_STORE
+                tjob = await _claim(pool, tjob)
+                result = await run_claimed(
+                    systems_handlers.teardown_handler,
+                    conn,
+                    tjob,
+                    resolver=resolver,
+                    artifact_store=INERT_OBJECT_STORE,
                 )
 
             assert result == system_id
@@ -570,12 +638,18 @@ def test_failed_system_provider_teardown_fault_stays_retryable(migrated_url: str
             prov = _FlakyTeardownProvisioner()
             prov.live.add(domain)
             resolver = provider_resolver(provisioner=prov)
-            job = await _enqueue(pool, JobKind.TEARDOWN, system_id, f"{system_id}:teardown")
+            job = await _enqueue_and_claim(
+                pool, JobKind.TEARDOWN, system_id, f"{system_id}:teardown"
+            )
             async with pool.connection() as conn:
                 await conn.set_autocommit(True)
                 with pytest.raises(CategorizedError) as excinfo:
-                    await systems_handlers.teardown_handler(
-                        conn, job, resolver=resolver, artifact_store=INERT_OBJECT_STORE
+                    await run_claimed(
+                        systems_handlers.teardown_handler,
+                        conn,
+                        job,
+                        resolver=resolver,
+                        artifact_store=INERT_OBJECT_STORE,
                     )
                 assert excinfo.value.category is ErrorCategory.INFRASTRUCTURE_FAILURE
                 assert excinfo.value.terminal is False
@@ -583,8 +657,14 @@ def test_failed_system_provider_teardown_fault_stays_retryable(migrated_url: str
                 assert await _system_state(pool, system_id) == SystemState.FAILED.value
                 assert prov.live == {domain}
 
-                result = await systems_handlers.teardown_handler(
-                    conn, job, resolver=resolver, artifact_store=INERT_OBJECT_STORE
+                job = await _claim(pool, await fail_claimed(conn, job, excinfo.value))
+                assert job.attempt == 2
+                result = await run_claimed(
+                    systems_handlers.teardown_handler,
+                    conn,
+                    job,
+                    resolver=resolver,
+                    artifact_store=INERT_OBJECT_STORE,
                 )
 
             assert result == system_id
