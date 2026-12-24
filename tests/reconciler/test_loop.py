@@ -698,7 +698,10 @@ def test_abandoned_job_selection_cannot_fail_changed_work(
                     async with mutator.transaction():
                         if mutation == "heartbeat":
                             assert await queue.heartbeat(
-                                mutator, job_id, attempt=1, incarnation_credential=credential
+                                mutator,
+                                job_id,
+                                claim_number=1,
+                                incarnation_credential=credential,
                             )
                         else:
                             recycled = await queue.enqueue(

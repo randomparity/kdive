@@ -92,6 +92,7 @@ from tests.jobs.handlers.external_boot.conftest import resolver_for, role_connec
 from tests.jobs.handlers.external_boot.seeding import (
     RecordingAcknowledger,
     SeededCase,
+    held,
     release_evidence,
     seed_case,
 )
@@ -108,7 +109,7 @@ def _job(case: SeededCase) -> Job:
     key = "system_id" if kind is JobKind.TEARDOWN else "run_id"
     value = case.vehicle.system_id if kind is JobKind.TEARDOWN else case.vehicle.run_id
     return build_job(kind, {key: str(value), "external_boot_authority_v1": case.marker}).model_copy(
-        update={"id": case.job_id, "attempt": case.attempt}
+        update=held(case)
     )
 
 
@@ -1832,7 +1833,8 @@ def _run_reentry(
                 **spec["seed"],
             )
             await seed.execute(
-                "UPDATE jobs SET attempt = %s WHERE id = %s", (job_attempt, case.job_id)
+                "UPDATE jobs SET attempt = %s, claim_number = %s WHERE id = %s",
+                (job_attempt, job_attempt, case.job_id),
             )
             ports = ExternalBootHandlerPorts(
                 resolver=resolver_for(vehicle),
@@ -1855,7 +1857,9 @@ def _run_reentry(
                         "readiness_deadline": _REENTRY_EXPIRED.isoformat(),
                     },
                 },
-            ).model_copy(update={"id": case.job_id, "attempt": job_attempt})
+            ).model_copy(
+                update={"id": case.job_id, "attempt": job_attempt, "claim_number": job_attempt}
+            )
             async with await role_connection(dsns("kdive_worker")) as worker:
                 return await handler(
                     worker, job, ExternalBootAuthorityMarkerV1.model_validate(case.marker)

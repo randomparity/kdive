@@ -185,7 +185,8 @@ def test_0160_teardown_failure_leaves_reservation_credit(
     retry = replace(case, attempt=2)
     with psycopg.connect(migrated_url) as seed:
         seed.execute(
-            "UPDATE jobs SET state = 'running', attempt = 2, worker_id = %s, "
+            "UPDATE jobs SET state = 'running', attempt = 2, claim_number = 2, "
+            "worker_id = %s, "
             "lease_expires_at = now() + interval '5 minutes', heartbeat_at = now() WHERE id = %s",
             (case.worker_id, case.job_id),
         )
@@ -206,7 +207,9 @@ def test_0160_teardown_failure_is_superseded(
     case, authority = _admitted(migrated_url, authority_role_dsns, "prepared")
     with psycopg.connect(migrated_url) as seed:
         if loss == "reclaimed":
-            seed.execute("UPDATE jobs SET attempt = 2 WHERE id = %s", (case.job_id,))
+            seed.execute(
+                "UPDATE jobs SET attempt = 2, claim_number = 2 WHERE id = %s", (case.job_id,)
+            )
         else:
             newer = uuid4()
             seed.execute(
@@ -245,18 +248,18 @@ def test_0160_teardown_failure_is_superseded(
         ).fetchone() == ("current",)
 
 
-def test_attempt_is_running_reads_the_job_attempt(
+def test_attempt_is_running_reads_the_claim_number(
     migrated_url: str, authority_role_dsns: _RoleDsns
 ) -> None:
     with psycopg.connect(migrated_url) as seed:
         case = _seed_case(seed, purpose="teardown", worker_suffix="r")
-    job = Job.model_construct(id=case.job_id, attempt=1)
+    job = Job.model_construct(id=case.job_id, claim_number=1)
 
-    async def observe(state: str, attempt: int) -> bool:
+    async def observe(state: str, claim_number: int) -> bool:
         with psycopg.connect(migrated_url) as seed:
             seed.execute(
-                "UPDATE jobs SET state = %s, attempt = %s WHERE id = %s",
-                (state, attempt, case.job_id),
+                "UPDATE jobs SET state = %s, claim_number = %s WHERE id = %s",
+                (state, claim_number, case.job_id),
             )
         async with await psycopg.AsyncConnection.connect(
             authority_role_dsns("kdive_worker")

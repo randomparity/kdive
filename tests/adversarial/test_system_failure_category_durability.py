@@ -278,7 +278,7 @@ def test_reclaimed_job_that_re_enters_a_failed_system_keeps_the_real_category(
                     conn,
                     second.id,
                     result,
-                    attempt=second.attempt,
+                    claim_number=second.claim_number,
                     incarnation_credential=incarnation_credential(_WORKER),
                 )
             assert completed is not None

@@ -87,6 +87,7 @@ def test_all_original_gate_recipes_have_one_owner() -> None:
             "config-docs-check",
             "config-guard",
             "env-docs-check",
+            "fake-guard",
             "migration-order-check",
             "schema-guard",
             "resources-docs-check",

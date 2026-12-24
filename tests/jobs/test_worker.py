@@ -861,7 +861,7 @@ def test_heartbeat_renews_live_lease(migrated_url: str, monkeypatch: pytest.Monk
                 conn: psycopg.AsyncConnection,
                 job_id: UUID,
                 *,
-                attempt: int,
+                claim_number: int,
                 incarnation_credential: SecretStr,
                 lease: timedelta = queue.DEFAULT_LEASE,
             ) -> bool:
@@ -869,7 +869,7 @@ def test_heartbeat_renews_live_lease(migrated_url: str, monkeypatch: pytest.Monk
                 ok = await original_heartbeat(
                     conn,
                     job_id,
-                    attempt=attempt,
+                    claim_number=claim_number,
                     incarnation_credential=incarnation_credential,
                     lease=lease,
                 )

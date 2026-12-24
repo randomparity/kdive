@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import yaml
 
 import scripts.check_fake_moves_with_contract as guard
 from tests.scripts.kernel_fixture_support import git
@@ -123,6 +124,48 @@ def test_unrelated_job_and_reconciler_changes_pass(repo: Path, path: str) -> Non
     _commit(repo, [path])
 
     assert _check() == 0
+
+
+def test_no_commits_fails_only_where_commits_are_required(repo: Path) -> None:
+    assert _check() == 0
+    assert guard.main(["check", "base", "--require-commits"]) == 1
+
+
+def test_merge_ref_checks_the_branch_commits(repo: Path) -> None:
+    """HEAD in a pull request run is a merge of the branch into the base."""
+    git(repo, "switch", "-qc", "branch")
+    _commit(repo, [_QUEUE], "fix: change ownership")
+    git(repo, "switch", "-q", "--detach", "base")
+    git(repo, "merge", "-q", "--no-ff", "-m", "merge ref", "branch")
+
+    assert guard.main(["check", "base", "--require-commits"]) == 1
+
+
+def test_shallow_merge_ref_fails(
+    repo: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _commit(repo, ["README.md"])
+    clone = tmp_path_factory.mktemp("clone") / "shallow"
+    git(repo, "clone", "-q", "--depth=1", f"file://{repo}", str(clone))
+    monkeypatch.chdir(clone)
+
+    assert guard.main(["check", "HEAD"]) == 1
+
+
+def test_ci_checks_pull_requests_with_full_history() -> None:
+    steps = yaml.safe_load((_ROOT / ".github/workflows/ci.yml").read_text())["jobs"]["checks"][
+        "steps"
+    ]
+    runs = [step.get("run", "") for step in steps]
+    (guarded,) = [i for i, run in enumerate(runs) if "just fake-guard" in run]
+    assert steps[0]["with"]["fetch-depth"] == 0
+    assert not any("--depth" in run for run in runs[:guarded]), "history was cut before the guard"
+    assert steps[guarded]["if"] == "github.event_name == 'pull_request'"
+    assert steps[guarded]["env"] == {"HEAD_SHA": "${{ github.event.pull_request.head.sha }}"}
+    assert runs[guarded].splitlines() == [
+        'test "$(git rev-parse HEAD^2)" = "$HEAD_SHA"',
+        "just fake-guard HEAD^1 --require-commits",
+    ]
 
 
 def test_every_covered_path_exists() -> None:

@@ -193,9 +193,9 @@ async def seed_case(  # noqa: PLR0913 - a row set, not a behaviour; every argume
         EXTERNAL_BOOT_AUTHORITY_MARKER_KEY: marker,
     }
     await conn.execute(
-        "INSERT INTO jobs (id, kind, payload, state, attempt, max_attempts, worker_id, "
-        "lease_expires_at, heartbeat_at, authorizing, dedup_key) VALUES "
-        "(%s, %s, %s, 'running', 1, 3, %s, now() + interval '5 minutes', now(), %s, %s)",
+        "INSERT INTO jobs (id, kind, payload, state, attempt, claim_number, max_attempts, "
+        "worker_id, lease_expires_at, heartbeat_at, authorizing, dedup_key) VALUES "
+        "(%s, %s, %s, 'running', 1, 1, 3, %s, now() + interval '5 minutes', now(), %s, %s)",
         (
             job_id,
             job_kind,
@@ -209,6 +209,11 @@ async def seed_case(  # noqa: PLR0913 - a row set, not a behaviour; every argume
         ),
     )
     return case
+
+
+def held(case: SeededCase) -> dict[str, object]:
+    """The fields that tie a built job to ``case``'s seeded row and claim."""
+    return {"id": case.job_id, "attempt": case.attempt, "claim_number": case.attempt}
 
 
 async def insert_release_authority(

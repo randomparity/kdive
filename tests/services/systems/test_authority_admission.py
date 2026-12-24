@@ -656,7 +656,7 @@ def test_failed_capped_teardown_restarts_and_completes(
             (worker, credential),
         )
         row = conn.execute(
-            "UPDATE jobs SET state='running',attempt=1,worker_id=%s,"
+            "UPDATE jobs SET state='running',attempt=1,claim_number=1,worker_id=%s,"
             "lease_expires_at=clock_timestamp()+interval '5 minutes' WHERE id=%s "
             "RETURNING payload->'authority_system_v1'",
             (worker, job_id),
@@ -800,8 +800,8 @@ def test_exhausted_preactivation_teardown_recycles_only_after_lease_lapse(
         lease_at = "clock_timestamp() + interval '5 minutes'"
     with psycopg.connect(migrated_url) as conn:
         conn.execute(
-            "UPDATE jobs SET state='running',attempt=3,max_attempts=3,worker_id=%s,"
-            f"heartbeat_at=now(),lease_expires_at={lease_at} WHERE id=%s",
+            "UPDATE jobs SET state='running',attempt=3,claim_number=3,max_attempts=3,"
+            f"worker_id=%s,heartbeat_at=now(),lease_expires_at={lease_at} WHERE id=%s",
             (old_worker, job_id),
         )
 
