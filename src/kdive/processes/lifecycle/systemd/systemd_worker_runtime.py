@@ -671,7 +671,7 @@ class SystemdRuntime:
     def _unmanaged_worker(self, process: Path) -> UnmanagedWorker | None:
         try:
             is_worker = self._is_worker_command(process / "cmdline")
-        except FileNotFoundError:
+        except FileNotFoundError, ProcessLookupError:
             return None
         except (OSError, ValueError) as exc:
             raise SystemdConflict(f"cannot inspect process {process.name} command") from exc
@@ -680,7 +680,7 @@ class SystemdRuntime:
         try:
             cgroup = self._process_cgroup(self._read_proc_file(process / "cgroup"))
             uid = self._process_uid(self._read_proc_file(process / "status"))
-        except FileNotFoundError:
+        except FileNotFoundError, ProcessLookupError:
             return None
         except (OSError, ValueError) as exc:
             raise SystemdConflict(f"cannot verify process {process.name} cgroup and UID") from exc

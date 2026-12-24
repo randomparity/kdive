@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import selectors
 import signal
 import subprocess
@@ -9,7 +10,7 @@ import sys
 import time
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 import pytest
 
@@ -550,6 +551,67 @@ def test_unmanaged_scan_fails_closed_for_malformed_worker_candidate(tmp_path: Pa
     (tmp_path / "77/cmdline").write_bytes(b"/opt/kdive/.venv/bin/python\0-m\0kdive\0worker")
     with pytest.raises(SystemdConflict, match="command"):
         SystemdRuntime(FakeRunner(), proc_root=tmp_path).unmanaged_workers()
+
+
+@pytest.mark.parametrize("read", ["cmdline", "cgroup", "status"])
+def test_unmanaged_scan_ignores_a_process_that_exits_between_open_and_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    # A stand-in module gives a real child the worker's exact command without running one.
+    # It reports ready because a command line can still read empty just after the spawn returns.
+    (tmp_path / "kdive.py").write_text(
+        "import sys\nprint(flush=True)\nsys.stdin.read()\n", encoding="ascii"
+    )
+    proc_root = tmp_path / "proc"
+    proc_root.mkdir()
+    child = subprocess.Popen(
+        [sys.executable, "-m", "kdive", "worker"],
+        cwd=tmp_path,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    )
+    exited: list[str] = []
+    original = Path.open
+
+    def open_then_exit(path: Path, *args: Any, **kwargs: Any) -> Any:
+        stream = original(path, *args, **kwargs)
+        if path.parent.parent == proc_root and path.name == read:
+            child.kill()
+            child.wait()
+            exited.append(path.name)
+        return stream
+
+    try:
+        assert child.stdout is not None
+        assert child.stdout.readline() == b"\n"
+        (proc_root / str(child.pid)).symlink_to(f"/proc/{child.pid}")
+        monkeypatch.setattr(Path, "open", open_then_exit)
+        assert SystemdRuntime(FakeRunner(), proc_root=proc_root).unmanaged_workers() == ()
+    finally:
+        child.kill()
+        child.wait()
+        assert child.stdin is not None and child.stdout is not None
+        child.stdin.close()
+        child.stdout.close()
+    assert exited == [read]
+
+
+@pytest.mark.parametrize("read", ["cmdline", "cgroup", "status"])
+def test_unmanaged_scan_fails_closed_for_unreadable_process_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    _write_process(tmp_path, 77, uid=1000, cgroup="/user.slice/session-1.scope")
+    original = Path.open
+
+    def refuse(path: Path, *args: Any, **kwargs: Any) -> Any:
+        if path == tmp_path / "77" / read:
+            raise PermissionError(errno.EACCES, "denied")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", refuse)
+    with pytest.raises(SystemdConflict) as refused:
+        SystemdRuntime(FakeRunner(), proc_root=tmp_path).unmanaged_workers()
+    assert isinstance(refused.value.__cause__, PermissionError)
 
 
 def test_unmanaged_scan_ignores_long_argv_after_exact_non_worker_launcher(
