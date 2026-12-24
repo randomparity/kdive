@@ -82,6 +82,10 @@ class LifecycleDeadlineExceeded(RuntimeError):
     """A lifecycle operation exhausted its shared absolute monotonic deadline."""
 
 
+class _WorkerStillRunning(LifecycleDeadlineExceeded):
+    """A signalled worker was still running when the stop deadline expired."""
+
+
 class _AuthorityUnavailable(RuntimeError):
     """The exact-incarnation database authority did not complete."""
 
@@ -696,15 +700,24 @@ class SystemdWorkerLifecycle:
         return tuple(terminated)
 
     def _wait_for_terminal(self, state: SlotState, deadline: Deadline) -> TerminationOutcome:
-        while True:
-            observation = self._systemd_call(deadline, self._runtime.observe, state.unit, deadline)
-            outcome = _terminal_observation(state, observation)
-            if outcome is not None:
-                return outcome
-            remaining = deadline.remaining()
-            if remaining <= 0:
-                raise LifecycleDeadlineExceeded("worker stop exceeded its monotonic ceiling")
-            self._wait(min(_POLL_SECONDS, remaining))
+        seen_running = False
+        try:
+            while True:
+                observation = self._systemd_call(
+                    deadline, self._runtime.observe, state.unit, deadline
+                )
+                outcome = _terminal_observation(state, observation)
+                if outcome is not None:
+                    return outcome
+                seen_running = True
+                self._wait(min(_POLL_SECONDS, deadline.remaining()))
+        except (LifecycleDeadlineExceeded, CommandDeadlineExceeded) as exc:
+            if not seen_running:
+                raise
+            raise _WorkerStillRunning(
+                f"{state.unit} has not exited within the stop time limit and is still finishing "
+                "its job; wait for the job to finish, then run the same command again"
+            ) from exc
 
     async def _terminate_for_stop(
         self,
@@ -1023,6 +1036,8 @@ def _invalid_start_response() -> LifecycleResponse:
 
 
 def _map_failure(error: Exception, *, diagnostic: bool) -> tuple[ResponseCode, RetryAction, str]:
+    if isinstance(error, _WorkerStillRunning):
+        return "deadline_exceeded", "retry_same_operation", str(error)
     if isinstance(error, (LifecycleDeadlineExceeded, CommandDeadlineExceeded)):
         return "deadline_exceeded", "retry_same_operation", "lifecycle deadline exceeded"
     if isinstance(error, EvidenceRejected):

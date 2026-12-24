@@ -362,6 +362,36 @@ The default MCP URL is `http://127.0.0.1:8000/mcp`. Override the bind address wi
 > [`scripts/live-stack/stack-services.sh`](../../../scripts/live-stack/stack-services.sh) — the path at the top of this
 > section, and the one both `live.yml` gates use.
 
+### Stopping a busy worker
+
+Stop workers when they are idle. A stopping worker finishes its current job first, and the worker
+units give it `TimeoutStopSec=1800` (30 minutes) after `systemctl stop` or `systemctl restart`
+before systemd kills it. The limit leaves 900 seconds for the default first-boot window
+(`KDIVE_LIBVIRT_BOOT_WINDOW_S`) and 900 seconds for preparing the image and disk before it.
+Stopping or restarting a `kdive-live-worker@N.service` unit outside the lifecycle contract can
+still leave its slot needing [recovery](#recovering-a-wedged-worker-slot).
+
+The long limit protects the wait for first boot. The stop signal also reaches the worker's child
+processes, so a stop during image or disk preparation can still fail that provision.
+
+A lifecycle `stop`, and a `start` that replaces running workers, waits only 45 seconds. If a
+worker is still busy it returns `code=deadline_exceeded`, names the unit, and leaves the worker
+running; wait for the job to finish and run the same command again. That request has already sent
+its stop signal, and `TimeoutStopSec` does not apply to it. If a worker never exits, kill it with
+`sudo systemctl kill --signal=SIGKILL kdive-live-worker@N.service`, then run
+`scripts/live-stack/worker-lifecycle.sh recover`.
+
+If you raise the boot window, or run emulated (TCG) guests, whose window is multiplied by
+`KDIVE_LIBVIRT_TCG_DEADLINE_MULTIPLIER` (default 10), raise the limit to at least the effective
+window plus 900 seconds. With both defaults on TCG that is 9900 seconds. Use a drop-in, which a
+reinstall of the unit keeps:
+
+```bash
+sudo systemctl edit kdive-live-worker@.service   # add [Service] and TimeoutStopSec=9900
+```
+
+A worker stuck for good holds `systemctl stop`, and a host shutdown, for the whole limit.
+
 ### Recovering a wedged worker slot
 
 `stack-services.sh` fails, or a lifecycle request comes back with

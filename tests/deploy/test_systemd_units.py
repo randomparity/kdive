@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from kdive.providers.local_libvirt.settings import LIBVIRT_BOOT_WINDOW_S
+
 SYSTEM = Path(__file__).resolve().parents[2] / "deploy" / "systemd" / "system"
 SERVICES = ("kdive-server", "kdive-worker", "kdive-reconciler")
 LIVE_WORKER = SYSTEM / "kdive-live-worker@.service"
@@ -52,6 +54,25 @@ def test_live_worker_unit_pins_retained_slot_contract() -> None:
     for directive in expected:
         assert directive in text
     assert "\nUMask=" not in text
+
+
+@pytest.mark.parametrize(
+    "unit",
+    (
+        LIVE_WORKER,
+        SYSTEM / "kdive-worker.service",
+        SYSTEM.parent / "user" / "kdive-worker.service",
+    ),
+    ids=("live", "system", "user"),
+)
+def test_worker_stop_limit_is_finite_and_outlasts_the_default_boot_window(unit: Path) -> None:
+    # #3996: a stop must not kill a provision that is waiting for its first boot.
+    lines = unit.read_text(encoding="utf-8").splitlines()
+    limits = [line.partition("=")[2] for line in lines if line.startswith("TimeoutStopSec=")]
+    window = LIBVIRT_BOOT_WINDOW_S.default
+    assert window is not None
+    assert len(limits) == 1
+    assert int(limits[0]) > int(window)  # plain seconds, so never "infinity"
 
 
 def test_live_lifecycle_socket_accepts_two_root_control_connections() -> None:
