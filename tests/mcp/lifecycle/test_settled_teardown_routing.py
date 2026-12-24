@@ -45,6 +45,7 @@ from tests.mcp.systems_support import (
 )
 from tests.services.external_boot.conftest import seed_activation
 from tests.support.object_store import INERT_OBJECT_STORE
+from tests.support.worker_fence import enqueue_and_claim, run_claimed
 
 _ADMIN = RequestContext(
     principal="ops-admin",
@@ -273,7 +274,7 @@ def test_an_authority_row_that_may_still_run_is_replayed(
 def _handler(pool: AsyncConnectionPool, system_id: str) -> Awaitable[FakeProvisioning]:
     async def run() -> FakeProvisioning:
         async with pool.connection() as conn:
-            job = await queue.enqueue(
+            job = await enqueue_and_claim(
                 conn,
                 JobKind.TEARDOWN,
                 TeardownPayload(system_id=system_id),
@@ -282,7 +283,8 @@ def _handler(pool: AsyncConnectionPool, system_id: str) -> Awaitable[FakeProvisi
             )
         provisioner = FakeProvisioning()
         async with pool.connection() as conn:
-            await systems_handlers.teardown_handler(
+            await run_claimed(
+                systems_handlers.teardown_handler,
                 conn,
                 job,
                 resolver=provider_resolver(provisioner=provisioner),

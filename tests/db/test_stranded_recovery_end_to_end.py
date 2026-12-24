@@ -41,6 +41,7 @@ from tests.db.stranded_activation_support import (
 )
 from tests.mcp.systems_support import FakeProvisioning, ctx, provider_resolver
 from tests.support.object_store import INERT_OBJECT_STORE
+from tests.support.worker_fence import claim_job, run_claimed
 
 _ADMIN = RequestContext(
     principal="admin",
@@ -125,11 +126,14 @@ async def _worker_teardown(lab: _Lab, pool: AsyncConnectionPool) -> FakeProvisio
         job: Job | None = await queue.get_by_dedup_key(conn, f"{lab.case.system_id}:teardown")
     assert job is not None
     assert set(job.payload) == {"system_id"}, "a settled System's teardown is the ordinary one"
+    async with await psycopg.AsyncConnection.connect(lab.url) as owner:
+        job = await claim_job(owner, job)
     provisioner = FakeProvisioning()
     async with await psycopg.AsyncConnection.connect(
         lab.role_dsns("kdive_worker"), autocommit=True
     ) as conn:
-        await systems_handlers.teardown_handler(
+        await run_claimed(
+            systems_handlers.teardown_handler,
             conn,
             job,
             resolver=provider_resolver(provisioner=provisioner),
