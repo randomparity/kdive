@@ -31,6 +31,7 @@ from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.ports.lifecycle import Installer, InstallRequest
 from kdive.security import audit
 from kdive.security.authz.context import RequestContext
+from kdive.services.effects import require_free
 from kdive.services.external_boot.routing import require_worker_authority_route
 from kdive.services.runs.build_catalog import resolve_build
 from kdive.services.runs.build_use import acquire_build_use, release_build_use
@@ -159,6 +160,7 @@ async def _resolve_install_plan(
             category=ErrorCategory.CONFIGURATION_ERROR,
             details={"run_id": str(run_id), "system_id": str(system_id)},
         )
+    await require_free(conn, system_id)
     binding = await resolver.binding_for_system(conn, system_id, invocation=invocation)
     set_provider_kind(binding.kind.value)
     runtime = binding.runtime

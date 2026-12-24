@@ -47,6 +47,7 @@ from kdive.providers.ports.lifecycle import Controller
 from kdive.security import audit
 from kdive.security.secrets.redaction import Redactor
 from kdive.security.secrets.secret_registry import SecretRegistry
+from kdive.services.effects import require_free
 from kdive.store.objectstore import ObjectStore
 
 # System-owned, redacted, console-class evidence — same owner prefix as console parts, so
@@ -197,6 +198,7 @@ async def _snapshot(
         system = await SYSTEMS.get(conn, system_id)
         if system is None or system.state is not SystemState.READY:
             raise _changed_state_error(system_id)
+        await require_free(conn, system_id)
         binding = await resolver.binding_for_system(conn, system_id, invocation=invocation)
         set_provider_kind(binding.kind.value)
         if not binding.runtime.support.supports_diagnostic_sysrq:

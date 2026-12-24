@@ -44,6 +44,7 @@ from kdive.providers.shared.staging.host_dump_volume_leases import (
     release_host_dump_volume_lease,
 )
 from kdive.security import audit
+from kdive.services.effects import require_free
 
 _DISABLED_TELEMETRY = CaptureTelemetry.disabled()
 
@@ -231,6 +232,7 @@ async def capture_handler(
     if isinstance(precheck, ExistingCapture):
         return precheck.redacted_artifact_id
     run, system = precheck
+    await require_free(conn, system.id)
     async with conn.transaction():
         binding = await resolver.binding_for_system(
             conn, system.id, invocation=invocation_from_job(job)

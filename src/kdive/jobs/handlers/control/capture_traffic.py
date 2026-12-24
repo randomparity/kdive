@@ -46,6 +46,7 @@ from kdive.jobs.provider_context import set_provider_kind
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.security.artifacts.bpf_filter import trim_pcap, validate_bpf
+from kdive.services.effects import require_free
 from kdive.store.objectstore import ObjectStore
 
 _log = logging.getLogger(__name__)
@@ -111,6 +112,7 @@ async def _snapshot(
         system = await SYSTEMS.get(conn, run.system_id)
         if system is None or system.state is not SystemState.READY:
             raise _changed_state_error(run_id)
+        await require_free(conn, system.id)
         allocation = await ALLOCATIONS.get(conn, system.allocation_id)
         if allocation is None or allocation.resource_id is None:
             raise _changed_state_error(run_id)

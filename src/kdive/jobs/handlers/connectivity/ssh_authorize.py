@@ -36,6 +36,7 @@ from kdive.security.secrets.system_bootstrap_key import (
     load_system_bootstrap_private_key,
     materialized_private_key,
 )
+from kdive.services.effects import require_free
 
 type SshExec = Callable[[list[str], str], None]
 
@@ -250,6 +251,7 @@ async def authorize_ssh_key_handler(
     system = await _system_for_authorization(
         conn, system_id, require_ready=payload.ssh_forward_port is not None
     )
+    await require_free(conn, system_id)
     binding = await resolver.binding_for_system(
         conn, system_id, invocation=invocation_from_job(job)
     )

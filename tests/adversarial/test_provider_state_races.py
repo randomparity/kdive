@@ -39,8 +39,11 @@ from kdive.jobs.handlers import systems as systems_handlers
 from kdive.jobs.handlers.control import control as control_plane
 from kdive.jobs.payloads import PowerPayload, SystemPayload, TeardownPayload
 from kdive.jobs.provider_context import take_provider_kind
+from kdive.services.effects import SystemHeld
 from tests.adversarial.conftest import seed_allocation, seed_resource
 from tests.mcp.systems_support import provider_resolver
+from tests.reconciler.conftest import connect
+from tests.support.effects import hold_system
 from tests.support.object_store import INERT_OBJECT_STORE
 
 _DT = datetime(2026, 1, 1, tzinfo=UTC)
@@ -309,6 +312,37 @@ def test_concurrent_provision_teardown_never_leaks_a_domain(migrated_url: str) -
                     f"iteration {i}: System ended {state!r}, want torn_down"
                 )
                 assert live == set(), f"iteration {i}: leaked domain(s): {live}"
+
+    asyncio.run(_run())
+
+
+def test_a_superseded_provision_leaves_cleanup_to_the_change_that_holds_the_system(
+    migrated_url: str,
+) -> None:
+    class _HeldMeanwhile(_TrackingProvisioner):
+        def provision(self, system_id: UUID, *args: Any, **kwargs: Any) -> str:
+            name = super().provision(system_id, *args, **kwargs)
+
+            async def hold() -> None:
+                async with await connect(migrated_url) as conn:
+                    await conn.execute("UPDATE systems SET state = 'tearing_down'")
+                    await hold_system(conn, system_id)
+
+            asyncio.run(hold())
+            return name
+
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            system_id = await _seed_system(pool, SystemState.PROVISIONING)
+            prov = _HeldMeanwhile()
+            pjob = await _enqueue(pool, JobKind.PROVISION, system_id, f"{system_id}:provision")
+            async with pool.connection() as conn:
+                await conn.set_autocommit(True)
+                with pytest.raises(SystemHeld):
+                    await systems_handlers.provision_handler(
+                        conn, pjob, resolver=provider_resolver(provisioner=prov)
+                    )
+            assert prov.live, "the domain was torn down under another change"
 
     asyncio.run(_run())
 
