@@ -66,17 +66,29 @@ export KDIVE_OIDC_AUDIENCE="${KDIVE_OIDC_AUDIENCE:-kdive}"
 # never hits mid-session expiry (each expiry forces a re-mint AND an MCP client reconnect, since
 # the client only re-reads ${KDIVE_TOKEN} on reconnect). Overridable; DEMO ONLY.
 export KDIVE_TOKEN_TTL="${KDIVE_TOKEN_TTL:-2592000}"
-# On QEMU-emulated ppc64le hosts the maven builder stage's JVM TLS is unreliable
-# (reproducible bad_record_mac / Tag mismatch fetching runtime jars from Maven Central,
-# with `curl` from the same container succeeding — a JDK-on-emulated-POWER crypto path
-# defect, not a network or compose issue). Real POWER hosts build fine; only emulation
-# is affected. Default KDIVE_OIDC_IMAGE to the published ppc64le+amd64 mirror (ADR-0358)
-# just for that case so the stack comes up without hitting the broken build path.
+# The published ppc64le+amd64 mirror of deploy/mock-oidc (ADR-0358). Two hosts pull it instead
+# of building deploy/mock-oidc, because the build's Maven Central resolve fails there:
+#
+# - QEMU-emulated ppc64le. The maven builder stage's JVM TLS is unreliable (reproducible
+#   bad_record_mac / Tag mismatch fetching runtime jars from Maven Central, with `curl` from the
+#   same container succeeding — a JDK-on-emulated-POWER crypto path defect, not a network or
+#   compose issue). Real POWER hosts build fine; only emulation is affected.
+# - A GitHub-hosted Actions runner. Maven Central rate-limits the shared runner addresses: it
+#   answered HTTP 429 to every plugin POM for the whole three-minute resolve, so the hosted
+#   live_vm_tcg job failed before its proofs ran (Dec 20 and twice on Dec 22, 2026). A
+#   self-hosted runner and a developer host still build from source.
+#
 # Explicit KDIVE_OIDC_IMAGE (including empty) overrides this and is honored verbatim.
-if [[ -z "${KDIVE_OIDC_IMAGE+set}" && "$(uname -m 2>/dev/null || true)" == "ppc64le" ]] &&
-  grep -q 'emulated by qemu' /sys/firmware/devicetree/base/model 2>/dev/null; then
-  export KDIVE_OIDC_IMAGE="ghcr.io/randomparity/mock-oauth2-server@sha256:e11ba633538714499356765720c05ef57ecb0ac70db4ca780f6a44d2e49a070a"
+kdive_published_oidc_image="ghcr.io/randomparity/mock-oauth2-server@sha256:e11ba633538714499356765720c05ef57ecb0ac70db4ca780f6a44d2e49a070a"
+if [[ -z "${KDIVE_OIDC_IMAGE+set}" ]]; then
+  if [[ "$(uname -m 2>/dev/null || true)" == "ppc64le" ]] &&
+    grep -q 'emulated by qemu' /sys/firmware/devicetree/base/model 2>/dev/null; then
+    export KDIVE_OIDC_IMAGE="${kdive_published_oidc_image}"
+  elif [[ "${GITHUB_ACTIONS:-}" == "true" && "${RUNNER_ENVIRONMENT:-}" == "github-hosted" ]]; then
+    export KDIVE_OIDC_IMAGE="${kdive_published_oidc_image}"
+  fi
 fi
+unset kdive_published_oidc_image
 export KDIVE_S3_ENDPOINT_URL="${KDIVE_S3_ENDPOINT_URL:-http://${seaweedfs_endpoint}}"
 export KDIVE_S3_BUCKET="${KDIVE_S3_BUCKET:-kdive-artifacts}"
 export KDIVE_S3_REGION="${KDIVE_S3_REGION:-us-east-1}"
