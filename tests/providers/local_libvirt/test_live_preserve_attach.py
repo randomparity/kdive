@@ -20,8 +20,11 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
+import sys
 import xml.etree.ElementTree as ET
+from contextlib import nullcontext
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -33,11 +36,11 @@ from kdive.providers.shared.libvirt_xml import KDIVE_METADATA_NS, QEMU_NS
 from kdive.providers.shared.runtime_paths import system_id_from_domain_name
 from kdive.testing.live_vm import boot_gdbstub_domain
 from tests.live_vm import require_live_vm_bzimage, require_native_guest_arch
+from tests.support import loopback_ports
 from tests.support.domain_ownership import drop_ownership_metadata
 
+# Ports for the XML-only tests, which never open them; the live test asks the OS for free ones.
 _GDB_PORT = 51234
-# The SSH forward is rendered on every domain now (ADR-0281); this panic-boot test never reaches
-# sshd, but render requires the port. Pinned distinct from the gdbstub port.
 _SSH_PORT = 51235
 # Non-convention name prefix, so ``system_id_from_domain_name`` rejects it — see
 # ``_render_preserve_domain``. Matches the ``kdive-<purpose>-live-`` form the other live throwaway
@@ -60,8 +63,16 @@ def test_live_vm_preserve_crash_stub_is_reachable(tmp_path: Path) -> None:  # pr
     _make_empty_qcow2(garbage_disk)
     console.write_text("")
 
+    # QEMU binds both ports, so a fixed one fails the boot when another socket holds it. The SSH
+    # forward is required on every rendered domain (ADR-0281) though this boot never reaches sshd.
+    gdb_port, ssh_port = loopback_ports.ephemeral_port_pair()
     final_xml = _render_preserve_domain(
-        bzimage=contract.bzimage, disk=garbage_disk, console=console, arch=arch
+        bzimage=contract.bzimage,
+        disk=garbage_disk,
+        console=console,
+        arch=arch,
+        gdb_port=gdb_port,
+        ssh_port=ssh_port,
     )
 
     # The harness boot both proves libvirt accepts the new pvpanic + <on_crash>preserve</on_crash>
@@ -74,7 +85,7 @@ def test_live_vm_preserve_crash_stub_is_reachable(tmp_path: Path) -> None:  # pr
     ):
         # The crash signal is the console panic; the stub stays reachable on the halted vCPU
         # (domain may remain RUNNING with panic=0, so this does NOT assert VIR_DOMAIN_CRASHED).
-        _assert_gdb_registers()
+        _assert_gdb_registers(gdb_port)
 
 
 def test_preserve_domain_claims_no_production_ownership(tmp_path: Path) -> None:
@@ -128,6 +139,42 @@ def test_preserve_domain_name_is_unique_per_render(tmp_path: Path) -> None:
     assert _name_of(_rendered(tmp_path)) != _name_of(_rendered(tmp_path))
 
 
+def test_live_preserve_path_boots_and_attaches_on_os_chosen_ports(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Run the live test body with its host boundaries faked, so fixed ports cannot come back."""
+    booted: list[str] = []
+    attached: list[list[str]] = []
+    contract = SimpleNamespace(bzimage=tmp_path / "bzImage", libvirt_uri="qemu:///session")
+    module = sys.modules[__name__]
+    monkeypatch.setitem(sys.modules, "libvirt", ModuleType("libvirt"))
+    monkeypatch.setattr(module, "require_live_vm_bzimage", lambda: contract)
+    monkeypatch.setattr(module, "require_native_guest_arch", lambda: "x86_64")
+    monkeypatch.setattr(module, "_make_empty_qcow2", lambda path: None)
+    monkeypatch.setattr(
+        module, "boot_gdbstub_domain", lambda xml, **kwargs: nullcontext(booted.append(xml))
+    )
+    monkeypatch.setattr(loopback_ports, "ephemeral_port_pair", lambda: (40001, 40002))
+    monkeypatch.setattr(shutil, "which", lambda name: "/test/gdb")
+
+    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        attached.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout="rip 0x1234 0x1234\n", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", run)
+
+    test_live_vm_preserve_crash_stub_is_reachable(tmp_path)
+
+    (xml,) = booted
+    root = ET.fromstring(xml)  # noqa: S314 - kdive-rendered, trusted
+    arg_path = f"./{{{QEMU_NS}}}commandline/{{{QEMU_NS}}}arg"
+    args = [arg.get("value", "") for arg in root.findall(arg_path)]
+    assert "tcp:127.0.0.1:40001" in args
+    assert any("hostfwd=tcp:127.0.0.1:40002-:22" in arg for arg in args), args
+    (command,) = attached
+    assert "target remote 127.0.0.1:40001" in command
+
+
 def _rendered(tmp_path: Path, *, arch: str = "x86_64") -> str:
     """The finished XML for the unmarked contract tests; the paths need not exist to render."""
     return _render_preserve_domain(
@@ -135,6 +182,8 @@ def _rendered(tmp_path: Path, *, arch: str = "x86_64") -> str:
         disk=tmp_path / "garbage.qcow2",
         console=tmp_path / "console.log",
         arch=arch,
+        gdb_port=_GDB_PORT,
+        ssh_port=_SSH_PORT,
     )
 
 
@@ -144,7 +193,9 @@ def _name_of(xml: str) -> str:
     return name
 
 
-def _render_preserve_domain(*, bzimage: Path, disk: Path, console: Path, arch: str) -> str:
+def _render_preserve_domain(
+    *, bzimage: Path, disk: Path, console: Path, arch: str, gdb_port: int, ssh_port: int
+) -> str:
     """Render the production preserve+gdbstub XML, then adapt it for a transient live boot.
 
     Everything libvirt is being asked to accept stays production output: the pvpanic device,
@@ -157,8 +208,8 @@ def _render_preserve_domain(*, bzimage: Path, disk: Path, console: Path, arch: s
         uuid4(),
         profile,
         disk_path=str(disk),
-        gdb_port=_GDB_PORT,
-        ssh_port=_SSH_PORT,
+        gdb_port=gdb_port,
+        ssh_port=ssh_port,
         kernel_path=bzimage,
     )
     root = ET.fromstring(base_xml)  # noqa: S314 - kdive-rendered, trusted
@@ -208,7 +259,7 @@ def _make_empty_qcow2(path: Path) -> None:
     )
 
 
-def _assert_gdb_registers() -> None:
+def _assert_gdb_registers(gdb_port: int) -> None:
     gdb = shutil.which("gdb")
     assert gdb is not None, (
         "panic-stub qualification requires native gdb; install the live prerequisites"
@@ -223,7 +274,7 @@ def _assert_gdb_registers() -> None:
             "-ex",
             "set remotetimeout 2",
             "-ex",
-            f"target remote 127.0.0.1:{_GDB_PORT}",
+            f"target remote 127.0.0.1:{gdb_port}",
             "-ex",
             "info registers",
             "-ex",
@@ -254,10 +305,10 @@ def test_panic_stub_assertion_requires_actual_register_observation(
 
     monkeypatch.setattr(subprocess, "run", run)
     if output:
-        _assert_gdb_registers()
+        _assert_gdb_registers(_GDB_PORT)
     else:
         with pytest.raises(AssertionError, match="no program-counter"):
-            _assert_gdb_registers()
+            _assert_gdb_registers(_GDB_PORT)
     assert seen == [
         [
             "/test/gdb",
@@ -294,10 +345,10 @@ def test_panic_stub_assertion_propagates_subprocess_failure(
 
     monkeypatch.setattr(subprocess, "run", run)
     with pytest.raises(type(failure)):
-        _assert_gdb_registers()
+        _assert_gdb_registers(_GDB_PORT)
 
 
 def test_panic_stub_assertion_requires_existing_gdb(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(shutil, "which", lambda name: None)
     with pytest.raises(AssertionError, match="requires native gdb"):
-        _assert_gdb_registers()
+        _assert_gdb_registers(_GDB_PORT)
