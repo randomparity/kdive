@@ -53,8 +53,7 @@ from tests.live_vm import (
     require_live_vm_throwaway,
     require_live_vm_vmlinux,
 )
-from tests.mcp.debug import live_support
-from tests.mcp.debug.live_support import ephemeral_port_pair, render_panicking_domain
+from tests.mcp.debug.live_support import render_panicking_domain
 from tests.mcp.debug.session_support import (
     PROFILE,
     PROFILE_POLICY,
@@ -69,6 +68,7 @@ from tests.mcp.debug.session_support import (
     pool as open_pool,
 )
 from tests.mcp.systems_support import provider_resolver
+from tests.support import loopback_ports
 from tests.support.domain_ownership import drop_ownership_metadata
 
 # gdb's program-counter register per native guest arch: POWER gdb has ``pc``, not ``nip`` (#2739).
@@ -209,7 +209,7 @@ def test_live_vm_debug_advance_modes(  # pragma: no cover - live_vm
     assert bzimage_contract.libvirt_uri == rootfs_contract.libvirt_uri
     live_debug_surface.monkeypatch.setenv("KDIVE_LIBVIRT_URI", rootfs_contract.libvirt_uri)
 
-    gdb_port, ssh_port = ephemeral_port_pair()
+    gdb_port, ssh_port = loopback_ports.ephemeral_port_pair()
     with _rootfs_overlay(rootfs_contract.rootfs) as overlay:
         xml = _render_stepping_domain(
             disk=overlay,
@@ -279,7 +279,7 @@ def test_advance_proof_expects_refusal_only_for_ppc64le_single_step(
 def test_panicking_domain_takes_its_ports_from_the_os(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setattr(live_support, "ephemeral_port_pair", lambda: (40001, 40002))
+    monkeypatch.setattr(loopback_ports, "ephemeral_port_pair", lambda: (40001, 40002))
 
     root = ET.fromstring(_panicking_domain_xml(tmp_path))  # noqa: S314 - kdive-rendered, trusted
 
