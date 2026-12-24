@@ -60,6 +60,9 @@ first. A non-terminal return is normal, not an error: it carries the job's curre
 meaning "still running, call ``jobs.wait`` again". Re-issue short waits to poll a
 job to completion.
 
+``data.recovery`` appears while an unfinished change to the System keeps this job queued,
+or when this job ended and left such a change. See ``systems.get`` for its fields.
+
 Prefer many short waits over one long hold. An intermediary proxy can sever a
 long-held request as a raw transport drop (a socket close, not an error
 envelope). That drop is transient: retry the call. ``jobs.wait`` and the other

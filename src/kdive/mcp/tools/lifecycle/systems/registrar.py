@@ -354,6 +354,12 @@ def _register_systems_get(
         Absent means unknown (provider unregistered or profile unreadable); ``[]`` means known
         empty. Unlike ``resources.describe``'s provider-wide set, this is the per-System view.
 
+        ``data.recovery`` appears while an unfinished change holds the System, so other changes
+        are refused or wait. ``last_confirmed_step`` is the last step on record for the change.
+        ``missing_evidence`` lists what must still be proved: ``worker_ended`` (its worker is
+        finished or dead) and ``provider_idle`` (the provider can no longer act on it).
+        ``next_step`` says what to do.
+
         ``data.external_boot_conflict`` appears only for a caller holding admin on the System's
         project, and only while the System's external-boot recovery is in conflict: it carries
         ``activation_id``, ``attempt_id``, ``observation_id``, ``composite_state``, ``observed_at``

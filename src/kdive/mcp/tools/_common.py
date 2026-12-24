@@ -335,6 +335,7 @@ def external_boot_denial(
         object_id,
         exc,
         suggested_next_actions=visible_next_actions(exc.next_actions, ctx, exc.project),
+        data=None if exc.recovery is None else {"recovery": exc.recovery},
     )
 
 

@@ -103,7 +103,11 @@ def _ordinary_system(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _not_fenced(_conn: AsyncConnection, _system_id: UUID) -> bool:
         return False
 
+    async def _no_hold(_conn: AsyncConnection, _system_id: UUID) -> None:
+        return None
+
     monkeypatch.setattr(admission_module, "ordinary_mutation_is_fenced", _not_fenced)
+    monkeypatch.setattr(admission_module, "read_hold", _no_hold)
     _authority_owned(monkeypatch, owned=False)
 
 

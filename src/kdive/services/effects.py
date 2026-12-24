@@ -25,7 +25,7 @@ from kdive.domain.operations.jobs import Job
 from kdive.serialization import JsonValue
 
 HELD_REASON = "system_held"
-_HELD_DETAIL = "an earlier change to this System has not been confirmed as finished"
+HELD_DETAIL = "an earlier change to this System has not been confirmed as finished"
 
 
 class EffectOperation(StrEnum):
@@ -103,7 +103,7 @@ class SystemHeld(CategorizedError):
 
     def __init__(self, system_id: UUID) -> None:
         super().__init__(
-            _HELD_DETAIL,
+            HELD_DETAIL,
             category=ErrorCategory.CONFLICT,
             details={"reason": HELD_REASON, "system_id": str(system_id)},
         )
@@ -154,11 +154,12 @@ async def read_hold(conn: AsyncConnection, system_id: UUID) -> Hold | None:
 
 
 async def read_job_hold(conn: AsyncConnection, job: Job) -> Hold | None:
-    """Return the hold that keeps ``job`` from starting, or that its own change still has."""
+    """Return the hold that keeps a queued job waiting, or that an ended job's own change left."""
     effect = await _effect(
         conn,
-        "SELECT * FROM effects WHERE id = job_hold(%s, %s)",
-        (job.kind.value, Jsonb(job.payload)),
+        "SELECT * FROM effects WHERE id = job_hold(%s, %s) "
+        "AND (%s = 'queued' OR (job_id = %s AND %s <> 'running'))",
+        (job.kind.value, Jsonb(job.payload), job.state.value, job.id, job.state.value),
     )
     return None if effect is None else await with_proofs(conn, effect)
 
