@@ -2363,16 +2363,26 @@ def test_a_held_system_refuses_engine_ops_before_gdb_attaches(migrated_url: str)
     asyncio.run(_run())
 
 
+async def _running_session(
+    pool: AsyncConnectionPool, state: DebugSessionState
+) -> tuple[str, DebugEngineRuntime, _FakeMiController, GdbMiAttachment]:
+    """Seed a session whose guest a background continue has left running."""
+    session_id = await seed_live_session(pool, state=state)
+    controller = _FakeMiController(_INTERRUPT_STOPS)
+    runtime = _runtime(_raising_attach)
+    attachment = GdbMiAttachment(controller, "127.0.0.1", 1, runtime._transcript_dir / "t")
+    attachment.execution = "running"
+    runtime._registry.register(session_id, attachment)
+    return session_id, runtime, controller, attachment
+
+
 @pytest.mark.parametrize("state", [DebugSessionState.LIVE, DebugSessionState.DETACHED])
 def test_end_session_leaves_a_held_systems_guest_alone(
     migrated_url: str, state: DebugSessionState
 ) -> None:
     async def _run() -> None:
         async with open_pool(migrated_url) as pool:
-            session_id = await seed_live_session(pool, state=state)
-            controller = _FakeMiController(_INTERRUPT_STOPS)
-            runtime = _runtime(_RunningAttach(controller))
-            _register_running(runtime, session_id, controller)
+            session_id, runtime, controller, _ = await _running_session(pool, state)
             effect = await _hold_session_system(pool, session_id)
             handlers = _session_handlers(runtime)
             _assert_held(await handlers.end_session(pool, request_context(), session_id))
@@ -2390,10 +2400,10 @@ def test_end_session_leaves_a_held_systems_guest_alone(
 def test_the_cleanup_sweep_waits_for_a_held_system(migrated_url: str, pending: bool) -> None:
     async def _run() -> None:
         async with open_pool(migrated_url) as pool:
-            session_id = await seed_live_session(pool, state=DebugSessionState.DETACHED)
-            controller = _FakeMiController(_INTERRUPT_STOPS)
-            runtime = _runtime(_RunningAttach(controller))
-            _register_running(runtime, session_id, controller).cleanup_pending = pending
+            session_id, runtime, controller, attachment = await _running_session(
+                pool, DebugSessionState.DETACHED
+            )
+            attachment.cleanup_pending = pending
             effect = await _hold_session_system(pool, session_id)
             await runtime.sweep_once(pool)
             assert controller.written == [] and not controller.exited
@@ -2411,10 +2421,9 @@ def test_shutdown_interrupts_the_guest_only_when_its_system_is_free(
 ) -> None:
     async def _run() -> None:
         async with open_pool(migrated_url) as pool:
-            session_id = await seed_live_session(pool, state=DebugSessionState.LIVE)
-            controller = _FakeMiController(_INTERRUPT_STOPS)
-            runtime = _runtime(_RunningAttach(controller))
-            _register_running(runtime, session_id, controller)
+            session_id, runtime, controller, _ = await _running_session(
+                pool, DebugSessionState.LIVE
+            )
             if condition == "held":
                 await _hold_session_system(pool, session_id)
             if condition == "unreadable":
@@ -2424,12 +2433,3 @@ def test_shutdown_interrupts_the_guest_only_when_its_system_is_free(
         assert controller.written == (["-exec-interrupt"] if condition == "free" else [])
 
     asyncio.run(_run())
-
-
-def _register_running(
-    runtime: DebugEngineRuntime, session_id: str, controller: _FakeMiController
-) -> GdbMiAttachment:
-    attachment = GdbMiAttachment(controller, "127.0.0.1", 1, runtime._transcript_dir / "t")
-    attachment.execution = "running"
-    runtime._registry.register(session_id, attachment)
-    return attachment
