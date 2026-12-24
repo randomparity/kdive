@@ -338,7 +338,7 @@ def drive(
         first = accepted(executor, run.actor)
         require_submission(case, first, target)
         assert run.shared.stopped.wait(10), "first worker renewal did not stop"
-        # Read the lease before the raw write, which has no bound and can outlast it.
+        # Read the lease before the raw write, which can outlast it.
         deadline = lease(run)
         if first.kind == "capture":
             executor.advance(first, "raw")
