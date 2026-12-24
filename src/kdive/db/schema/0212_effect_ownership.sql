@@ -20,7 +20,7 @@ CREATE FUNCTION public.begin_effect(
 ) RETURNS SETOF public.effects
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = ''
+SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
     IF public.lock_job_claim(p_job_id, p_worker, p_credential_hash, p_claim_number)
@@ -30,7 +30,7 @@ BEGIN
     PERFORM 1 FROM public.jobs AS j
     WHERE j.id = p_job_id
       AND j.kind = p_operation
-      AND j.payload->>'system_id' = p_system_id::text;
+      AND j.payload->>'system_id' = p_system_id::pg_catalog.text;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'a worker may only start the change that its job names'
             USING ERRCODE = '42501';
@@ -52,7 +52,7 @@ CREATE FUNCTION public.record_effect_return(
 ) RETURNS boolean
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = ''
+SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
     v_effect public.effects;
@@ -79,7 +79,7 @@ RETURNS TABLE (worker_ended boolean, host_rebooted boolean)
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
-SET search_path = ''
+SET search_path = pg_catalog, pg_temp
 AS $$
     SELECT e.returned_at IS NOT NULL OR w.state = 'terminated',
            e.local_endpoint IS NOT NULL AND EXISTS (
@@ -100,7 +100,7 @@ CREATE FUNCTION public.effect_made_in_boot(p_effect_id uuid, p_boot_id text) RET
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
-SET search_path = ''
+SET search_path = pg_catalog, pg_temp
 AS $$
     SELECT EXISTS (
         SELECT 1
@@ -118,7 +118,7 @@ CREATE FUNCTION public.requeue_held_worker_job(
 ) RETURNS boolean
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = ''
+SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
     IF public.lock_job_claim(p_job_id, p_worker, p_credential_hash, p_claim_number) IS NULL THEN

@@ -435,3 +435,21 @@ def test_an_unconfirmed_begin_waits_for_a_commit_that_is_still_running(migrated_
             assert await _row(late, effect) == (True, "nothing")
 
     asyncio.run(drive())
+
+
+def test_the_change_functions_resolve_names_in_the_system_catalog_first(migrated_url: str) -> None:
+    with psycopg.connect(migrated_url) as conn:
+        rows = conn.execute(
+            "SELECT proname, proconfig FROM pg_proc WHERE proname = ANY(%s)",
+            (
+                [
+                    "begin_effect",
+                    "record_effect_return",
+                    "effect_proofs",
+                    "effect_made_in_boot",
+                    "requeue_held_worker_job",
+                ],
+            ),
+        ).fetchall()
+    assert len(rows) == 5
+    assert {tuple(config) for _, config in rows} == {("search_path=pg_catalog, pg_temp",)}
