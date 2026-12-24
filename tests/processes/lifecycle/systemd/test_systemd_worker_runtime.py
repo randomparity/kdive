@@ -558,11 +558,17 @@ def test_unmanaged_scan_ignores_a_process_that_exits_between_open_and_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read: str
 ) -> None:
     # A stand-in module gives a real child the worker's exact command without running one.
-    (tmp_path / "kdive.py").write_text("import sys\nsys.stdin.read()\n", encoding="ascii")
+    # It reports ready because a command line can still read empty just after the spawn returns.
+    (tmp_path / "kdive.py").write_text(
+        "import sys\nprint(flush=True)\nsys.stdin.read()\n", encoding="ascii"
+    )
     proc_root = tmp_path / "proc"
     proc_root.mkdir()
     child = subprocess.Popen(
-        [sys.executable, "-m", "kdive", "worker"], cwd=tmp_path, stdin=subprocess.PIPE
+        [sys.executable, "-m", "kdive", "worker"],
+        cwd=tmp_path,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
     )
     exited: list[str] = []
     original = Path.open
@@ -576,14 +582,17 @@ def test_unmanaged_scan_ignores_a_process_that_exits_between_open_and_read(
         return stream
 
     try:
+        assert child.stdout is not None
+        assert child.stdout.readline() == b"\n"
         (proc_root / str(child.pid)).symlink_to(f"/proc/{child.pid}")
         monkeypatch.setattr(Path, "open", open_then_exit)
         assert SystemdRuntime(FakeRunner(), proc_root=proc_root).unmanaged_workers() == ()
     finally:
         child.kill()
         child.wait()
-        assert child.stdin is not None
+        assert child.stdin is not None and child.stdout is not None
         child.stdin.close()
+        child.stdout.close()
     assert exited == [read]
 
 

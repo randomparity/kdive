@@ -877,7 +877,7 @@ def _cause_chain(error: BaseException) -> str:
     Only errors this package writes carry their message: any other text can hold a credential,
     an environment value or a command line.
     """
-    authored = (LifecycleConflict, LifecycleDeadlineExceeded, StateConflict)
+    authored = (EvidenceRejected, LifecycleConflict, LifecycleDeadlineExceeded, StateConflict)
     authored += (SystemdConflict, SystemdUnavailable)
     links: list[str] = []
     seen: set[int] = set()

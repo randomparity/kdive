@@ -695,6 +695,24 @@ def test_unexpected_failure_logs_only_error_types(
     assert "hunter2" not in caplog.text
 
 
+def test_rejected_evidence_logs_which_slot(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    stores, runtime, authority, clock, _ = _fleet()
+    rejected = EvidenceRejected("database rejected termination evidence for slot 1")
+    monkeypatch.setattr(authority, "register", AsyncMock(side_effect=rejected))
+
+    response = _run(
+        _coordinator(stores, runtime, authority, clock).start(_request(), _deadline(clock))
+    )
+
+    assert response.code == "evidence_rejected"
+    assert _failure_records(caplog) == [
+        "worker lifecycle request failed code=evidence_rejected "
+        "cause=EvidenceRejected: database rejected termination evidence for slot 1"
+    ]
+
+
 def test_authority_outage_is_logged_once(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
