@@ -32,6 +32,7 @@ from kdive.services import effects
 from kdive.services.effects import EffectOperation
 from tests.integration.conftest import request_context
 from tests.integration.ownership.converted import Scene, scene
+from tests.support.worker_fence import claim_job
 
 PROVISION, TEARDOWN = EffectOperation.PROVISION, EffectOperation.TEARDOWN
 BOTH = pytest.mark.parametrize("operation", [PROVISION, TEARDOWN])
@@ -285,6 +286,26 @@ def test_losing_every_database_session_during_the_call(
         await _settled(world, results=["completed"], calls=1)
 
     _run(migrated_url, authority_role_dsns, operation, drive)
+
+
+@pytest.mark.parametrize("max_attempts", [3, 1])
+def test_a_provision_that_an_older_version_left_unfinished(
+    migrated_url: str, authority_role_dsns: _Dsns, max_attempts: int
+) -> None:
+    """docs/operating/install.md tells operators what to expect of these."""
+
+    async def drive(world: Scene) -> None:
+        await claim_job(world.owner, world.job)
+        await world.owner.execute("UPDATE jobs SET lease_expires_at = now() - interval '1 second'")
+        await world.reconcile()
+        claimed = await world.work()
+        if max_attempts > 1:
+            await _settled(world, results=["completed"], calls=1)
+        else:
+            assert claimed is None, "nothing records that a teardown is needed"
+            await world.expect(job="failed", system="failed", results=[], calls=0, domain=False)
+
+    _run(migrated_url, authority_role_dsns, PROVISION, drive, max_attempts=max_attempts)
 
 
 @BOTH
