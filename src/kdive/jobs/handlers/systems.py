@@ -74,6 +74,7 @@ from kdive.services.effects import (
     Effect,
     EffectOperation,
     EffectResult,
+    ReturnUnsaved,
     begin,
     finish,
     finish_without_change,
@@ -415,6 +416,9 @@ async def _save(
 
     If the job has already ended, only the change's own result is saved, which releases its hold;
     the reconciler then settles the System.
+
+    Raises:
+        ReturnUnsaved: Nothing was saved. The next attempt settles the System from ``result``.
     """
     saved: Job | None = None
 
@@ -424,8 +428,12 @@ async def _save(
 
     if isinstance(change, UUID):
         await finish_without_change(conn, job, change, settle, credential=credential)
-    elif not await finish(conn, change, result, settle, credential=credential):
-        await record_return(conn, change, result, credential=credential)
+    else:
+        try:
+            if not await finish(conn, change, result, settle, credential=credential):
+                await record_return(conn, change, result, credential=credential)
+        except Exception as exc:
+            raise ReturnUnsaved(change, result) from exc
     return Finalized(saved, None if saved is None else failure)
 
 
@@ -465,8 +473,8 @@ async def provision_handler(
     """Define+start the tagged domain and drive the System ``provisioning -> ready``.
 
     The change is recorded before the provider call and finished with the System, job, billing and
-    audit in one transaction (#3940). A failed provision is never repeated and never undone here:
-    the System's queued teardown removes what it left.
+    audit in one transaction (#3940). A failed provision is not repeated. The provider removes what
+    it can; ``systems.teardown`` removes the rest.
     """
     system_id = UUID(load_payload(job, SystemPayload).system_id)
     system = await SYSTEMS.get(conn, system_id)
@@ -502,16 +510,17 @@ async def provision_handler(
         failure = replace(describe_failure(job, exc, secret_registry), terminal=True)
 
         async def save() -> Job:
-            await _record_system_failure(
-                conn,
-                job,
-                system_id=system_id,
-                project=system.project,
-                transition="provisioning->failed",
-                tool="systems.provision",
-                operation="provision",
-                category=failure.category,
-            )
+            if await _locked_system_state(conn, system_id) is SystemState.PROVISIONING:
+                await SYSTEMS.update_state(conn, system_id, SystemState.FAILED)
+                await record_system_failure_category(conn, system_id, failure.category)
+                await audit_transition(
+                    conn,
+                    job,
+                    project=system.project,
+                    object_id=system_id,
+                    transition="provisioning->failed",
+                    tool="systems.provision",
+                )
             return await _fail_job(conn, job, failure, credential=credential)
 
         return await _save(
@@ -550,8 +559,7 @@ async def provision_handler(
         )
     except Exception as exc:
         if recovery.reply_lost(exc):
-            await record_return(conn, effect, None, credential=credential)
-            raise
+            raise ReturnUnsaved(effect, None) from exc
         return await failed(effect, exc)
     return await ready(effect, domain_name)
 
@@ -955,8 +963,7 @@ async def teardown_handler(
             await asyncio.to_thread(runtime.provisioner.teardown, domain_name)
         except Exception as exc:
             if recovery.reply_lost(exc):
-                await record_return(conn, change, None, credential=credential)
-                raise
+                raise ReturnUnsaved(change, None) from exc
             failure = describe_failure(job, exc, secret_registry)
             return await _save(
                 conn,

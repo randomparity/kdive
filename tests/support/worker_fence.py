@@ -22,6 +22,7 @@ from kdive.jobs.models import Finalized
 from kdive.jobs.payloads import ActivePayloadModel, Authorizing
 from kdive.jobs.worker import DEFAULT_ACCEPTED_LANES
 from kdive.security.secrets.secret_registry import SecretRegistry
+from kdive.services.effects import ReturnUnsaved, record_return
 from kdive.worker_lifecycle.authority_store import CURRENT_WORKER_FENCE_PROTOCOL
 from tests.support.effects import local_binding
 
@@ -149,6 +150,15 @@ async def run_claimed(
         )
         assert held.rowcount == 1, f"no worker holds {job.kind} job {job.id} with this claim"
         result = await handler(conn, job, **ports)
+    except ReturnUnsaved as unsaved:
+        await record_return(
+            conn,
+            unsaved.effect,
+            unsaved.result,
+            credential=incarnation_credential(job.worker_id or ""),
+        )
+        assert unsaved.__cause__ is not None
+        raise unsaved.__cause__ from None
     finally:
         await conn.set_autocommit(autocommit)
     if not isinstance(result, Finalized):

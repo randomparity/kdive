@@ -123,6 +123,19 @@ class ClaimLost(CategorizedError):
         )
 
 
+class ReturnUnsaved(Exception):
+    """A provider call returned, but the handler could not save the end of its change.
+
+    The worker records the return on a new connection and then fails the job for ``__cause__``.
+    Without that, a live worker would hold the System although its call is over.
+    """
+
+    def __init__(self, effect: Effect, result: EffectResult | None) -> None:
+        super().__init__(f"the end of {effect.operation} change {effect.id} was not saved")
+        self.effect = effect
+        self.result = result
+
+
 async def _one(conn: AsyncConnection, query: LiteralString, params: Any) -> Any:
     async with conn.transaction():
         return await (await conn.execute(query, params)).fetchone()

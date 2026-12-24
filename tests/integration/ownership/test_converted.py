@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from unittest.mock import patch
 
+import psycopg
 import pytest
 
+from kdive.jobs.handlers import systems
 from kdive.jobs.handlers.change_guard import PROVED_ON_FAKE, FakeCase
 from kdive.mcp.tools import jobs as jobs_tools
 from kdive.mcp.tools.lifecycle.systems import admin
@@ -253,10 +256,10 @@ def test_a_witness_outage_keeps_the_hold(
 
 
 @BOTH
-def test_losing_every_database_session_during_the_call_keeps_the_hold(
+def test_losing_every_database_session_during_the_call(
     migrated_url: str, authority_role_dsns: _Dsns, operation: EffectOperation
 ) -> None:
-    """The session, and every lock it had, is gone, so the worker cannot save its reply."""
+    """The handler's session and its locks are gone; the worker saves the reply on a new one."""
 
     async def drive(world: Scene) -> None:
         async with asyncio.TaskGroup() as tasks:
@@ -266,15 +269,56 @@ def test_losing_every_database_session_during_the_call_keeps_the_hold(
                 "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
                 "WHERE datname = current_database() AND pid <> pg_backend_pid()"
             )
+            await world.held()
             world.end_call()
-        await world.reconcile()
-        await world.held(job="queued")
-        await world.witness_end(world.names[0])
-        await world.reconcile()
         assert await world.work() is not None
         await _settled(world, results=["completed"], calls=1)
 
     _run(migrated_url, authority_role_dsns, operation, drive)
+
+
+@BOTH
+def test_a_database_error_while_saving_the_end_releases_the_hold(
+    migrated_url: str, authority_role_dsns: _Dsns, operation: EffectOperation
+) -> None:
+    async def drive(world: Scene) -> None:
+        name = "_mark_ready" if operation is PROVISION else "settle_torn_down"
+        error = psycopg.errors.DeadlockDetected("deadlock detected")
+        with patch.object(systems, name, side_effect=error):
+            assert await world.work() is not None
+        await world.expect(
+            job="queued",
+            system="provisioning" if operation is PROVISION else "tearing_down",
+            results=["completed"],
+            calls=1,
+            domain=operation is PROVISION,
+        )
+        assert await world.work() is not None
+        await _settled(world, results=["completed"], calls=1)
+
+    _run(migrated_url, authority_role_dsns, operation, drive)
+
+
+def test_a_failed_provision_saves_the_system_and_job_together(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        async def fail_the_call() -> None:
+            await world.called()
+            world.end_call(steps=0)
+
+        error = psycopg.errors.DeadlockDetected("deadlock detected")
+        with patch.object(systems, "audit_transition", side_effect=error):
+            await asyncio.gather(world.work(delayed=True), fail_the_call())
+        await world.expect(
+            job="queued", system="provisioning", results=["partial"], calls=1, domain=False
+        )
+        assert await world.work() is not None
+        await world.expect(
+            job="failed", system="failed", results=["partial"], calls=1, domain=False
+        )
+
+    _run(migrated_url, authority_role_dsns, PROVISION, drive)
 
 
 @BOTH
