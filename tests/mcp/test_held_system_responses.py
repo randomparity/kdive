@@ -136,6 +136,13 @@ def test_a_refusal_the_waiting_job_and_the_system_all_show_the_recovery(
                     "UPDATE jobs SET state = %s, worker_id = 'w' WHERE id = %s", (state, waiting.id)
                 )
                 assert "recovery" not in (await reads())[0]
+            # One whose worker died waits too, although it still reads as running.
+            await owner.execute(
+                "UPDATE jobs SET state = 'running', lease_expires_at = now() WHERE id = %s",
+                (waiting.id,),
+            )
+            assert "recovery" in (await reads())[0]
+            await owner.execute("UPDATE jobs SET state = 'failed' WHERE id = %s", (waiting.id,))
             await owner.execute("UPDATE effects SET job_id = %s", (waiting.id,))
             assert "recovery" in (await reads())[0]
 

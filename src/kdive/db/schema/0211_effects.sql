@@ -31,7 +31,9 @@ REVOKE ALL ON TABLE public.effects
 GRANT SELECT ON TABLE public.effects TO kdive_server, kdive_worker, kdive_reconciler;
 GRANT INSERT ON TABLE public.effects TO kdive_worker;
 GRANT UPDATE (returned_at, closed_at, result, closed_by) ON TABLE public.effects
-    TO kdive_server, kdive_worker, kdive_reconciler;
+    TO kdive_worker;
+GRANT UPDATE (closed_at, result, closed_by) ON TABLE public.effects
+    TO kdive_server, kdive_reconciler;
 
 -- The hold that keeps a job from starting, if any. Only kinds that change a System are listed.
 -- Authority-marked jobs keep their own rules until 0.6.0 removes them.
@@ -102,7 +104,7 @@ BEGIN
         RETURN NULL;
     END IF;
     SELECT * INTO v_job FROM public.jobs WHERE id = p_job_id FOR UPDATE;
-    IF NOT FOUND OR v_job.claim_number <> p_claim_number THEN
+    IF NOT FOUND OR v_job.claim_number IS DISTINCT FROM p_claim_number THEN
         RETURN NULL;
     END IF;
     IF v_job.state = 'running' AND v_job.worker_id = p_worker_id

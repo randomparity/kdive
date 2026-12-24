@@ -470,7 +470,7 @@ def register(app: FastMCP, pool: AsyncConnectionPool) -> None:
         meaning "still running, call ``jobs.wait`` again". Re-issue short waits to poll a
         job to completion.
 
-        ``data.recovery`` appears while an unfinished change to the System keeps this job queued,
+        ``data.recovery`` appears while an unfinished change to the System keeps this job waiting,
         or when this job ended and left such a change. See ``systems.get`` for its fields.
 
         Prefer many short waits over one long hold. An intermediary proxy can sever a

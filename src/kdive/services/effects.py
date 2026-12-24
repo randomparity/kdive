@@ -16,7 +16,6 @@ from uuid import UUID
 
 from psycopg import AsyncConnection
 from psycopg.rows import class_row
-from psycopg.types.json import Jsonb
 from pydantic import SecretStr
 
 from kdive.db.locks import LockScope, advisory_xact_lock
@@ -154,12 +153,17 @@ async def read_hold(conn: AsyncConnection, system_id: UUID) -> Hold | None:
 
 
 async def read_job_hold(conn: AsyncConnection, job: Job) -> Hold | None:
-    """Return the hold that keeps a queued job waiting, or that an ended job's own change left."""
+    """Return the hold that keeps a job waiting, or that an ended job's own change left.
+
+    A job whose worker died waits too: it still reads as running, but its lease has expired.
+    """
     effect = await _effect(
         conn,
-        "SELECT * FROM effects WHERE id = job_hold(%s, %s) "
-        "AND (%s = 'queued' OR (job_id = %s AND %s <> 'running'))",
-        (job.kind.value, Jsonb(job.payload), job.state.value, job.id, job.state.value),
+        "SELECT e.* FROM jobs j JOIN effects e ON e.id = job_hold(j.kind, j.payload) "
+        "WHERE j.id = %s AND (j.state = 'queued' "
+        "OR (j.state = 'running' AND j.lease_expires_at < clock_timestamp()) "
+        "OR (j.state <> 'running' AND j.id = e.job_id))",
+        (job.id,),
     )
     return None if effect is None else await with_proofs(conn, effect)
 

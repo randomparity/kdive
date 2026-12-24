@@ -872,7 +872,7 @@ def _authority_binding_matches(
 def _is_terminal(exc: Exception, category: ErrorCategory) -> bool:
     """Return whether to dead-letter; an explicit terminal flag overrides retryability."""
     if isinstance(exc, SystemHeld):
-        return False  # The queue keeps the job back until the System is free.
+        return False  # It waits for the System, unless this was its last attempt.
     if isinstance(exc, CategorizedError) and exc.terminal:
         return True
     return not retryable_category(category)
