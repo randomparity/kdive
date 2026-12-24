@@ -9,6 +9,9 @@ EnvironmentFile=%h/.config/kdive/kdive.env
 ExecStart=%h/.local/share/kdive/.venv/bin/python -m kdive worker
 Restart=on-failure
 RestartSec=5
+# Let a provision finish: 900 s first boot window plus 900 s of image and disk preparation.
+# How to raise it: docs/operating/runbooks/live-stack.md.
+TimeoutStopSec=1800
 # Backends (Postgres/SeaweedFS/OIDC) are external and not systemd-ordered here; the unit
 # retries until they are reachable rather than failing terminally (ADR-0114 §4).
 
