@@ -388,7 +388,9 @@ its stop signal, and `TimeoutStopSec` does not apply to it. If a worker never ex
 
 If you raise the boot window, or run emulated (TCG) guests, whose window is multiplied by
 `KDIVE_LIBVIRT_TCG_DEADLINE_MULTIPLIER` (default 10), raise the limit to at least the effective
-window plus 900 seconds. With both defaults on TCG that is 9900 seconds. Use a drop-in, which a
+window plus 900 seconds. With both defaults on TCG that is 9900 seconds. The
+`kdive-live-worker@N.service` slots do not take either setting from your environment, so they
+always use the defaults: their limit needs raising only for TCG guests. Use a drop-in, which a
 reinstall of the unit keeps:
 
 ```bash
