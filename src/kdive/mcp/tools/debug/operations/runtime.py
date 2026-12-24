@@ -315,13 +315,15 @@ class DebugEngineRuntime:
         """Snapshot attachment and pending-root ownership without exposing their containers."""
         return tuple(set(self._registry.ids()) | self._pending_roots.keys())
 
-    async def sweep_once(self, pool: AsyncConnectionPool, *, shutdown: bool = False) -> None:
+    async def sweep_once(
+        self, pool: AsyncConnectionPool, *, held_at_shutdown: frozenset[str] | None = None
+    ) -> None:
         """Clean up attachments whose session ended, or all of them at shutdown.
 
-        A held System's attachment waits for a later pass (#3940). Shutdown cannot wait, so there
-        gdb closes without a halt. QEMU then keeps gdb's breakpoints, and one can stop the guest
-        with nobody attached, so this is done only for a hold that is known, not for one that
-        cannot be read.
+        A held System's attachment waits for a later pass (#3940). Shutdown cannot wait, so gdb
+        closes without a halt for the sessions in ``held_at_shutdown``. QEMU then keeps gdb's
+        breakpoints, and one can stop the guest with nobody attached, so that set names only
+        sessions whose System is known to be held.
         """
         for sid in self.owned_session_ids():
             try:
@@ -329,17 +331,17 @@ class DebugEngineRuntime:
                     attachment = self._registry.get(sid)
                     if attachment is None and sid not in self._pending_roots:
                         continue
-                    pending = shutdown or attachment is None or attachment.cleanup_pending
-                    state = None
-                    if attachment and (not shutdown or attachment.execution == "running"):
+                    if held_at_shutdown is None and attachment is not None:
+                        state = None
                         try:
                             state = await _session_state(pool, sid)
                         except Exception:
-                            if not pending:
+                            if not attachment.cleanup_pending:
                                 raise
-                    if not shutdown and (state == "held" or (state == "live" and not pending)):
-                        continue
-                    await run_to_completion(functools.partial(self.reap, sid, halt=state != "held"))
+                        if state == "held" or (state == "live" and not attachment.cleanup_pending):
+                            continue
+                    halt = sid not in (held_at_shutdown or ())
+                    await run_to_completion(functools.partial(self.reap, sid, halt=halt))
             except Exception as exc:
                 logging.getLogger(__name__).warning(
                     "debug cleanup pending for %s (%s); retry debug.end_session after recovery",
@@ -370,6 +372,27 @@ async def _session_state(pool: AsyncConnectionPool, session_id: str) -> str | No
         )
         row = await cur.fetchone()
     return None if row is None else row[0]
+
+
+async def _held_sessions(pool: AsyncConnectionPool, session_ids: list[str]) -> frozenset[str]:
+    """Return the sessions whose System is known to be held; none when that cannot be read.
+
+    One read covers them all, so an unreachable database delays shutdown by 5 seconds in total.
+    """
+    if not session_ids:
+        return frozenset()
+    try:
+        async with asyncio.timeout(5.0), pool.connection() as conn, conn.cursor() as cur:
+            await cur.execute(
+                "SELECT d.id FROM debug_sessions d JOIN runs r ON r.id = d.run_id "
+                "JOIN effects e ON e.system_id = r.system_id AND e.closed_at IS NULL "
+                "WHERE d.id = ANY(%s)",
+                ([UUID(sid) for sid in session_ids],),
+            )
+            return frozenset(str(row[0]) for row in await cur.fetchall())
+    except Exception as exc:
+        _log.warning("debug shutdown: holds could not be read (%s)", type(exc).__name__)
+        return frozenset()
 
 
 class DebugRuntimeResolver:
@@ -429,8 +452,11 @@ class DebugRuntimeResolver:
     async def sweep_once(self, pool: AsyncConnectionPool, *, shutdown: bool = False) -> None:
         with self._guard:
             runtimes = tuple(self._runtimes.values())
+        held = None
+        if shutdown:
+            held = await _held_sessions(pool, [sid for _, sid in self.owned()])
         for runtime in runtimes:
-            await runtime.sweep_once(pool, shutdown=shutdown)
+            await runtime.sweep_once(pool, held_at_shutdown=held)
 
     @asynccontextmanager
     async def lifespan(self, pool: AsyncConnectionPool) -> AsyncGenerator[None]:

@@ -196,6 +196,25 @@ def test_owner_outage_and_pending_retry(tmp_path: Path) -> None:
     assert runtime._registry.get(sid) is None
 
 
+def test_shutdown_asks_an_unreachable_database_once_and_halts_every_guest(tmp_path: Path) -> None:
+    owner = ops.DebugRuntimeResolver(cast(ProviderResolver, Mock()))
+    attachments = []
+    for number in ("1", "2"):
+        (tmp_path / number).mkdir()
+        runtime, attachment = _owned(tmp_path / number)
+        attachment.execution = "running"
+        runtime._registry.register(str(uuid4()), attachment)
+        owner._runtimes[(ResourceKind.LOCAL_LIBVIRT, number)] = runtime
+        attachments.append((runtime, attachment))
+    pool = MagicMock()
+    pool.connection.side_effect = OSError("synthetic")
+    asyncio.run(owner.sweep_once(cast(AsyncConnectionPool, pool), shutdown=True))
+    assert pool.connection.call_count == 1
+    for runtime, attachment in attachments:
+        cast(Mock, runtime.engine).interrupt.assert_called_once_with(attachment)
+        cast(Mock, attachment.controller).exit.assert_called_once()
+
+
 @pytest.mark.parametrize("variant", ["upper", "hex"])
 def test_variant_identity_cancellation_and_waiters(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variant: str
@@ -358,9 +377,11 @@ class _EngineLifecycleBoundary:
     def owned_session_ids(self) -> tuple[str, ...]:
         return self.engine.owned_session_ids()
 
-    async def sweep_once(self, pool: AsyncConnectionPool, *, shutdown: bool = False) -> None:
-        self.events.append(f"{self.name}:shutdown" if shutdown else f"{self.name}:sweep")
-        await self.engine.sweep_once(pool, shutdown=shutdown)
+    async def sweep_once(
+        self, pool: AsyncConnectionPool, *, held_at_shutdown: frozenset[str] | None = None
+    ) -> None:
+        self.events.append(f"{self.name}:{'sweep' if held_at_shutdown is None else 'shutdown'}")
+        await self.engine.sweep_once(pool, held_at_shutdown=held_at_shutdown)
 
     def begin_close(self) -> None:
         self.events.append(f"{self.name}:close")

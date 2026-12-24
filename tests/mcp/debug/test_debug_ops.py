@@ -2428,7 +2428,9 @@ def test_shutdown_interrupts_the_guest_unless_its_system_is_known_to_be_held(
                 await _hold_session_system(pool, session_id)
             if condition == "unreadable":
                 await pool.close()
-            await runtime.sweep_once(pool, shutdown=True)
+            resolver = debug_runtime.DebugRuntimeResolver(cast(ProviderResolver, object()))
+            resolver._runtimes[(ResourceKind.LOCAL_LIBVIRT, None)] = runtime
+            await resolver.sweep_once(pool, shutdown=True)
         assert controller.exited
         assert controller.written == ([] if condition == "held" else ["-exec-interrupt"])
 
