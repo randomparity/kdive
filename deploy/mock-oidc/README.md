@@ -27,9 +27,16 @@ publication and image tags.
 
 Compose's default tag is `kdive-mock-oidc:dev`, built from this directory.
 `KDIVE_OIDC_IMAGE` selects a prebuilt reference; obtaining it requires access to its registry.
-The [host environment script](../../scripts/live-stack/env.sh) also selects a pinned mirror
-when the variable is unset, the host reports `ppc64le`, and its device-tree model contains
-`emulated by qemu`. An explicitly empty variable preserves the local-build path.
+When the variable is unset, the [host environment script](../../scripts/live-stack/env.sh)
+selects a pinned published image in two cases:
+
+- emulated POWER: `uname -m` reports `ppc64le` and the device-tree model contains
+  `emulated by qemu`;
+- a GitHub-hosted Actions runner: `GITHUB_ACTIONS` is `true` and `RUNNER_ENVIRONMENT` is
+  `github-hosted`.
+
+Other hosts, self-hosted runners and developer machines included, keep the local build. An
+explicit value always wins; an empty one selects the local build.
 
 On that local path, `just stack-backends` and `scripts/live-stack/stack-services.sh` build only when the local tag
 is absent. After editing the POM or Dockerfile, rebuild explicitly from the repository root:
