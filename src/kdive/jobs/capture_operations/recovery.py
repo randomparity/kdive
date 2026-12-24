@@ -34,6 +34,7 @@ from kdive.jobs.capture_operations.storage.repository import (
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.ports.traffic import TrafficCaptureQuiescence, capture_qom_id
+from kdive.services.effects import is_held
 from kdive.store.objectstore import ObjectStore
 
 _SIGNAL_WAIT_SECONDS = 5.0
@@ -42,11 +43,16 @@ _log = logging.getLogger(__name__)
 
 @dataclass(frozen=True, slots=True)
 class RecoverySummary:
-    """Startup recovery counts; any pending operation bars readiness and claims."""
+    """Startup recovery counts; any pending operation bars readiness and claims.
+
+    A ``held`` operation bars neither. Detaching its filter would change a System that an
+    unfinished change holds, so it waits for a later worker start (#3940).
+    """
 
     scanned: int
     recovered: int
     pending: int
+    held: int = 0
 
 
 async def _wait_for_pidfd_ready(pidfd: int) -> None:
@@ -195,7 +201,7 @@ async def recover_capture_operations(
     """Recover every authority-eligible operation before worker readiness or claiming."""
     async with pool.connection() as conn:
         candidates = await list_recovery_candidates(conn, credential)
-        recovered = 0
+        recovered = held = 0
         for candidate in candidates:
             try:
                 operation: CaptureOperation | None = None
@@ -206,6 +212,9 @@ async def recover_capture_operations(
                     operation = await recover_operation(conn, credential, candidate.id, evidence)
                 elif candidate.state == "exited":
                     operation = await claim_publication_recovery(conn, credential, candidate.id)
+                elif await is_held(conn, candidate.system_id):
+                    held += 1
+                    continue
                 else:
                     operation = await _recover_identified(
                         conn, resolver, host_identity, credential, candidate
@@ -229,5 +238,6 @@ async def recover_capture_operations(
     return RecoverySummary(
         scanned=len(candidates),
         recovered=recovered,
-        pending=len(candidates) - recovered,
+        pending=len(candidates) - recovered - held,
+        held=held,
     )

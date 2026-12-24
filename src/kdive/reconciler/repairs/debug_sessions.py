@@ -36,13 +36,17 @@ async def repair_dead_sessions(
 
     For each reaped row the session age is computed in SQL (``EXTRACT(EPOCH FROM
     (now() - created_at))``) to avoid worker-vs-DB clock skew, and recorded on
-    ``telemetry`` as outcome ``reaped``.
+    ``telemetry`` as outcome ``reaped``. A session on a held System waits for a later pass (#3940).
     """
     async with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
             "UPDATE debug_sessions SET state = %s "
             "WHERE state = %s AND worker_heartbeat_at IS NOT NULL "
             "  AND worker_heartbeat_at < now() - %s "
+            "  AND NOT EXISTS ( "
+            "    SELECT 1 FROM effects e JOIN runs r ON r.system_id = e.system_id "
+            "    WHERE r.id = debug_sessions.run_id AND e.closed_at IS NULL "
+            "  ) "
             "RETURNING id, run_id, transport, transport_handle, "
             "  EXTRACT(EPOCH FROM (now() - created_at)) AS age_seconds",
             (_DETACHED_DEBUG_SESSION_STATE_VALUE, _LIVE_DEBUG_SESSION_STATE_VALUE, stale_after),

@@ -40,6 +40,7 @@ from kdive.jobs.payloads import (
 from kdive.reconciler.repairs.allocations import SYSTEM_RECONCILER_PRINCIPAL
 from kdive.security import audit
 from kdive.services.debug.detach import detach_audit_event, detach_system_debug_sessions
+from kdive.services.effects import is_held
 from kdive.services.systems.authority_owned import (
     enqueue_control_teardown,
 )
@@ -335,7 +336,7 @@ async def _repair_leaked_mutation_candidate(
                     _TEARDOWN_SETTLE,
                 ),
             )
-            if await cur.fetchone() is None:
+            if await cur.fetchone() is None or await is_held(conn, system_id):
                 return 0
         discharged = await obligations.worker_discharge_system_mutation_obligations(conn, system_id)
     return discharged
@@ -503,6 +504,8 @@ async def _repair_stalled_teardown_candidate(
         system = await SYSTEMS.get(conn, system_id)
         if system is None or system.state is not SystemState.TEARING_DOWN:
             return False
+        if await is_held(conn, system_id):
+            return False  # its one automatic replay is kept until the hold is released (#3940)
         existing = await queue.get_by_dedup_key(conn, f"{system_id}:teardown")
         if existing is not None and existing.state in {
             JobState.QUEUED,
@@ -649,6 +652,8 @@ async def repair_stalled_crashing_systems(conn: AsyncConnection) -> int:
             system = await SYSTEMS.get(conn, system_id)
             if system is None or system.state is not SystemState.CRASHING:
                 continue
+            if await is_held(conn, system_id):
+                continue
             await SYSTEMS.update_state(conn, system_id, SystemState.CRASHED)
             await audit.record_system(
                 conn,
@@ -704,6 +709,8 @@ async def repair_stalled_restoring_systems(conn: AsyncConnection) -> int:
             system = await SYSTEMS.get(conn, system_id)
             if system is None or system.state is not SystemState.RESTORING:
                 continue
+            if await is_held(conn, system_id):
+                continue
             await SYSTEMS.update_state(conn, system_id, SystemState.FAILED)
             category = await _limbo_category(
                 conn, system_id, JobKind.RESTORE, ErrorCategory.RESTORE_INCOMPLETE
@@ -756,7 +763,7 @@ async def _repair_stalled_reprovision_candidate(conn: AsyncConnection, system_id
                 ),
             )
             row = await cur.fetchone()
-        if row is None:
+        if row is None or await is_held(conn, system_id):
             return False
         await SYSTEMS.update_state(conn, system_id, SystemState.FAILED)
         # A stalled reprovision leaves the device set indeterminate (the handler frees
@@ -900,6 +907,8 @@ async def repair_stalled_creating_snapshots(conn: AsyncConnection) -> int:
             snapshot = await SNAPSHOTS.get(conn, snapshot_id)
             if snapshot is None or snapshot.state is not SnapshotState.CREATING:
                 continue
+            if await is_held(conn, snapshot.system_id):
+                continue
             await SNAPSHOTS.update_state(conn, snapshot_id, SnapshotState.FAILED)
         recovered += 1
         _log.info("reconciler: stalled creating snapshot %s -> failed", snapshot_id)
@@ -958,7 +967,7 @@ async def repair_stalled_device_ops(conn: AsyncConnection) -> int:
                     + " AND d.id = %s AND d.system_id = %s",
                     (*parameters, device_id, system_id),
                 )
-                if await cur.fetchone() is None:
+                if await cur.fetchone() is None or await is_held(conn, system_id):
                     continue
                 await settle_device(
                     conn, device_id, SystemDeviceState.FAILED, detail=_STALLED_DEVICE_DETAIL

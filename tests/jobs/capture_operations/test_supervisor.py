@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
@@ -29,6 +31,8 @@ from kdive.jobs.capture_operations.supervisor import (
 )
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.ports.traffic import QuiescenceEvidence
+from tests.reconciler.conftest import connect, seed_system
+from tests.support.effects import hold_system, release_hold
 
 _NOW = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -982,6 +986,7 @@ def test_startup_recovery_proves_process_then_provider_before_acknowledgment(
 
     monkeypatch.setattr(recovery_module, "list_recovery_candidates", candidates)
     monkeypatch.setattr(recovery_module, "LinuxIdentity", lambda **kwargs: _Identity())
+    monkeypatch.setattr(recovery_module, "is_held", AsyncMock(return_value=False))
 
     async def recovery_quiescence(*args: object, **kwargs: object) -> _RecoveryQuiescence:
         return _RecoveryQuiescence()
@@ -1108,6 +1113,46 @@ def test_startup_recovery_sends_exited_operation_directly_to_publication(
     )
     assert summary == RecoverySummary(scanned=1, recovered=1, pending=0)
     assert events == ["claim-publication", "publication", "spool", "record-spool"]
+
+
+def test_startup_recovery_leaves_a_held_systems_guest_alone(
+    monkeypatch: pytest.MonkeyPatch, migrated_url: str, authority_role_dsns: Callable[[str], str]
+) -> None:
+    from kdive.jobs.capture_operations import recovery as recovery_module
+
+    async def drive() -> None:
+        async with (
+            await connect(migrated_url) as owner,
+            AsyncConnectionPool(authority_role_dsns("kdive_worker"), min_size=1) as pool,
+        ):
+            system = await seed_system(owner)
+            candidate = SimpleNamespace(id=uuid4(), system_id=system, state="running")
+
+            async def candidates(*args: object) -> tuple[object, ...]:
+                return (candidate,)
+
+            monkeypatch.setattr(recovery_module, "list_recovery_candidates", candidates)
+            changed = AsyncMock(return_value=None)
+            monkeypatch.setattr(recovery_module, "_recover_identified", changed)
+
+            async def recover() -> RecoverySummary:
+                return await recover_capture_operations(
+                    pool,
+                    cast(ProviderResolver, SimpleNamespace()),
+                    cast(Any, SimpleNamespace()),
+                    lambda operation_id: True,
+                    "host-a",
+                    SecretStr("replacement"),
+                )
+
+            effect, _worker = await hold_system(owner, system)
+            assert await recover() == RecoverySummary(scanned=1, recovered=0, pending=0, held=1)
+            changed.assert_not_awaited()
+            await release_hold(owner, effect)
+            assert await recover() == RecoverySummary(scanned=1, recovered=0, pending=1)
+            changed.assert_awaited_once()
+
+    asyncio.run(drive())
 
 
 def _job_for_candidate(candidate: Any) -> Job:
