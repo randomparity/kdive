@@ -1,10 +1,10 @@
 # Does restarting the libvirt daemon end old requests? (#3988)
 
-**No.** A restart ends only the requests that no worker thread has picked up yet. Later stages can
-still act: an old destroy killed a guest that the new daemon had just reported as running, and an
-old memory dump ran to completion under the new daemon. KDIVE cannot tell which stage a dead
-client's request had reached, so a host reboot stays the only accepted proof
-([ADR 0902](../../adr/0902-claim-begin-settle-and-recover-job-work.md)).
+**No.** A restart is certain to end only the requests that no worker thread has picked up yet.
+Later stages can still act: an old destroy killed a guest that the new daemon had just reported as
+running, and an old memory dump ran to completion under the new daemon. KDIVE cannot tell which
+stage a dead client's request had reached, so a host reboot stays the only accepted proof ([ADR
+0902](../../adr/0902-claim-begin-settle-and-recover-job-work.md)).
 
 ## Setup
 
@@ -53,7 +53,7 @@ Runs in which the old request acted after the restart:
 | No worker thread yet: destroy, create, reset, NMI | 20 of 20 | 0 of 40 | 0 of 32 |
 | Queued in `virtproxyd`, only `virtqemud` restarted | 6 of 6 | 0 of 10 | 0 of 6 |
 | Reset waiting for the guest, QEMU still stopped | 5 of 5 | 0 of 15 | 0 of 3 |
-| Same, QEMU resumed while the daemon was stopping | n/a | n/a | **10 of 10** |
+| Same, QEMU resumed while the daemon was stopping | n/a | n/a | 0 of 10, done before |
 | Destroy, SIGTERM sent | 5 of 5 | **20 of 20** | 0 of 5, done before |
 | Reset, sent to QEMU | 5 of 5 | **3 of 54** | 0 of 6 |
 | NMI, sent to QEMU | 5 of 5 | **22 of 54** | **1 of 6** |
@@ -66,8 +66,9 @@ clean runs in the first row, the blocking request finished during the stop; the 
 dropped the waiting one.
 
 **Waiting for the guest.** A clean stop lets running calls finish, and a call that waits for its
-guest counts as running. Once QEMU responded, the stopping daemon issued the reset although its
-client was dead, and the guest rebooted after the new daemon had answered.
+guest counts as running. Once QEMU responded, the stopping daemon issued the reset in all 10 runs,
+although its client was dead. The daemon stopped in about a second, well inside its 30 s limit, so
+the reset itself came before the new daemon; only the guest's boot output appeared later.
 
 **Destroy.** After the restart the new daemon listed the guest as running. When QEMU resumed, it
 exited. In the 10 runs that checked, QEMU's log named the dead daemon's process as the sender of
@@ -87,7 +88,8 @@ that the old request was sent to did not always. It was lost in 14 of the 54 kil
 of the 54 killed NMI runs and 3 of the 12 clean ones. Where the new daemon's log was checked, all
 but one of these losses came with `Unexpected JSON reply`: QEMU had answered the old command, and
 the new daemon then killed the guest. The same happened after a harmless status query. A lost guest
-also hides whether a reset had acted.
+also hides whether a reset had acted. An earlier version of the probe made 24 of each 54 runs; all
+three late resets and 12 of the 22 late NMIs came from it.
 
 **Ordinary timing.** The daemon was also killed at varying moments inside normal calls. All 72
 interrupted destroys and 87 of 88 interrupted creates had settled by the time the new daemon
