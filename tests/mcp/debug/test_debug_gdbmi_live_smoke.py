@@ -13,7 +13,6 @@ import contextlib
 import copy
 import os
 import shutil
-import socket
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -54,7 +53,8 @@ from tests.live_vm import (
     require_live_vm_throwaway,
     require_live_vm_vmlinux,
 )
-from tests.mcp.debug.live_support import render_panicking_domain
+from tests.mcp.debug import live_support
+from tests.mcp.debug.live_support import ephemeral_port_pair, render_panicking_domain
 from tests.mcp.debug.session_support import (
     PROFILE,
     PROFILE_POLICY,
@@ -209,7 +209,7 @@ def test_live_vm_debug_advance_modes(  # pragma: no cover - live_vm
     assert bzimage_contract.libvirt_uri == rootfs_contract.libvirt_uri
     live_debug_surface.monkeypatch.setenv("KDIVE_LIBVIRT_URI", rootfs_contract.libvirt_uri)
 
-    gdb_port, ssh_port = _ephemeral_port_pair()
+    gdb_port, ssh_port = ephemeral_port_pair()
     with _rootfs_overlay(rootfs_contract.rootfs) as overlay:
         xml = _render_stepping_domain(
             disk=overlay,
@@ -274,6 +274,19 @@ def test_advance_proof_expects_refusal_only_for_ppc64le_single_step(
         if (code := _REFUSED_ADVANCE_GROUPS.get((arch, group))) is not None
     }
     assert expected == refusals
+
+
+def test_panicking_domain_takes_its_ports_from_the_os(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(live_support, "ephemeral_port_pair", lambda: (40001, 40002))
+
+    root = ET.fromstring(_panicking_domain_xml(tmp_path))  # noqa: S314 - kdive-rendered, trusted
+
+    arg_path = f"./{{{QEMU_NS}}}commandline/{{{QEMU_NS}}}arg"
+    args = " ".join(arg.get("value", "") for arg in root.findall(arg_path))
+    assert "tcp:127.0.0.1:40001" in args
+    assert "hostfwd=tcp:127.0.0.1:40002-:22" in args
 
 
 @pytest.mark.parametrize("render", [_stepping_domain_xml, _panicking_domain_xml])
@@ -833,19 +846,6 @@ def _require_live_debug_dependencies() -> None:
         import libvirt  # noqa: F401, PLC0415  # operator-provided; presence gates the live boot
     except ImportError:
         pytest.skip("libvirt-python unavailable")
-
-
-def _ephemeral_port_pair() -> tuple[int, int]:
-    with (
-        socket.socket(socket.AF_INET, socket.SOCK_STREAM) as gdb_socket,
-        socket.socket(socket.AF_INET, socket.SOCK_STREAM) as ssh_socket,
-    ):
-        gdb_socket.bind(("127.0.0.1", 0))
-        ssh_socket.bind(("127.0.0.1", 0))
-        gdb_port = int(gdb_socket.getsockname()[1])
-        ssh_port = int(ssh_socket.getsockname()[1])
-    assert gdb_port != ssh_port
-    return gdb_port, ssh_port
 
 
 @contextlib.contextmanager

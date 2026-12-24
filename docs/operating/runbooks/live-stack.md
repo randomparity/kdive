@@ -27,7 +27,8 @@ workers on the host so they can access KVM and libvirt.
   Use the installed session endpoint described below.
 - Docker with a reachable daemon and access to the Compose images and build dependencies.
   The mock OIDC service uses the in-repo mirror, built locally or selected by
-  `KDIVE_OIDC_IMAGE`; the wrapper defaults to a pinned mirror on emulated POWER. See
+  `KDIVE_OIDC_IMAGE`; when it is unset, the wrapper defaults to a pinned mirror on emulated
+  POWER and GitHub-hosted Actions runners. See
   [image selection](../../../deploy/mock-oidc/README.md#using-the-image).
 - The repo set up: `just setup` (or `uv sync --locked`).
 - The **installed worker environment**, `/opt/kdive-live-worker-lifecycle/.venv`, needs the
