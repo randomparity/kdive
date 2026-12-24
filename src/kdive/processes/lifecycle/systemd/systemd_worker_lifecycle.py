@@ -835,6 +835,9 @@ class SystemdWorkerLifecycle:
         additional: tuple[SlotState, ...] = (),
     ) -> LifecycleResponse:
         code, action, message = _map_failure(error, diagnostic=diagnostic)
+        if not isinstance(error, _AuthorityUnavailable):  # _authority_failure already logged it
+            cause = _cause_chain(error)
+            _log.error("worker lifecycle request failed code=%s cause=%s", code, cause)
         return LifecycleResponse(
             ok=False,
             code=code,
@@ -866,6 +869,25 @@ class SystemdWorkerLifecycle:
                 if state is not None:
                     results[store.slot] = _result(state, code=code)
         return tuple(results[slot] for slot in sorted(results))
+
+
+def _cause_chain(error: BaseException) -> str:
+    """Name an error and its causes for the service journal without foreign messages.
+
+    Only errors this package writes carry their message: any other text can hold a credential,
+    an environment value or a command line.
+    """
+    authored = (EvidenceRejected, LifecycleConflict, LifecycleDeadlineExceeded, StateConflict)
+    authored += (SystemdConflict, SystemdUnavailable)
+    links: list[str] = []
+    seen: set[int] = set()
+    link: BaseException | None = error
+    while link is not None and id(link) not in seen:
+        seen.add(id(link))
+        name = type(link).__name__
+        links.append(f"{name}: {link}" if isinstance(link, authored) else name)
+        link = link.__cause__ or link.__context__
+    return " <- ".join(links)
 
 
 def _require_time(deadline: Deadline) -> float:
