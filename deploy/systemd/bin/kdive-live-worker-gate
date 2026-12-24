@@ -125,7 +125,10 @@ def _configuration(slot):
 
 
 def _notify_ready(slot):
-    """End the start job of the Type=notify unit, and refuse later messages from the worker."""
+    """End the start job of the Type=notify unit and give up notification access.
+
+    systemd before 254 ignores NOTIFYACCESS=, so there the worker process keeps that access.
+    """
     mismatch = "systemd notification failed; reinstall the worker unit and the gate together"
     address = os.environ.get("NOTIFY_SOCKET")
     if not address:

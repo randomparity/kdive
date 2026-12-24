@@ -180,9 +180,12 @@ as `started`, and could record a failed worker as `succeeded`.
 
 The worker unit is now `Type=notify` with `NotifyAccess=main`. The gate sends `READY=1` after its
 own checks pass and it finds no invalid release marker. The same message sets `NOTIFYACCESS=none`,
-so the worker that replaces the gate cannot send notifications. The witness publishes the release
-marker only while the unit is `active`. A start job that fails is refused, and the witness records
-the exit that systemd holds for it.
+so on systemd 254 or later the worker that replaces the gate cannot send notifications. An older
+systemd, such as 252 on Enterprise Linux 9 and Debian 12, ignores that field: `READY=1` still works,
+but the worker process keeps notification access. It cannot forge termination evidence with it,
+because that still needs an empty control group and a final unit state. The witness publishes the
+release marker only while the unit is `active`. A start job that fails is refused, and the witness
+records the exit that systemd holds for it.
 
 An empty control group is terminal evidence only when systemd reports a final unit state. The kernel
 empties the group before systemd records the exit, so the witness reads such a unit again for up to
@@ -190,8 +193,11 @@ empties the group before systemd records the exit, so the witness reads such a u
 
 The unit, the gate and the witness must come from the same install. `start` checks that every fixed
 unit is `Type=notify` before it changes any slot, and the gate refuses to run without a notification
-socket. A gate that never reports ready is killed after `TimeoutStartSec=20`. That limit and two
-45-second stops, one for the old fleet and one for rollback, fit in the 120-second request deadline.
+socket. A gate that never reports ready is killed after `TimeoutStartSec=20`. That limit fits in the
+120-second request deadline with two 45-second stops, one for the old fleet and one for rollback;
+each stop signals all its slots at once. Slots start one after another, so several slow gates can
+still reach the deadline. The request then fails as `deadline_exceeded`, starts nothing more, and
+keeps the state of every slot, so a later `stop` or `start` can finish.
 
 `started` still does not prove that the worker program stays up after its release. That needs a
 signal from the worker itself, which is a separate decision. The request and response schema and

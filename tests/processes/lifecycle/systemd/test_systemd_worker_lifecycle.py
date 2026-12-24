@@ -996,6 +996,70 @@ def test_start_refuses_a_mismatched_worker_unit_before_any_slot_action() -> None
     assert events == []
 
 
+@pytest.mark.parametrize("operation", ["status", "stop", "diagnostics", "recover"])
+def test_only_start_needs_a_matching_worker_unit(operation: str) -> None:
+    # An operator must be able to stop workers of the old unit before reinstalling it.
+    started = _state(1, SlotPhase.STARTED)
+    stores, runtime, authority, clock, _ = _fleet(states={1: started})
+    runtime.unit_mismatch = WorkerUnitMismatch("reinstall the unit and the gate together")
+    if operation == "recover":
+        runtime.current[started.unit] = _observation(1, "empty", result="exit-code", status=1)
+    coordinator = _coordinator(
+        stores, runtime, authority, clock, redaction_sources={1: ("credential",)}
+    )
+
+    assert _run(getattr(coordinator, operation)(_deadline(clock))).ok
+    assert (stores[0].state is None) == (operation in {"stop", "recover"})
+
+
+def test_late_gate_failure_and_busy_rollback_leave_slots_that_recover_can_finish() -> None:
+    stores, runtime, authority, clock, _ = _fleet()
+    units = [store.unit for store in stores[:3]]
+    runtime.advance_on_start = 20.0
+    runtime.keep_populated = set(units[:2])
+    runtime.start_failures[units[2]] = CommandFailed("systemctl exited with status 1")
+    runtime.started_as[units[2]] = _observation(3, "empty", result="timeout", status=9)
+    coordinator = _coordinator(stores, runtime, authority, clock)
+
+    response = _run(coordinator.start(_request(3), _deadline(clock)))
+
+    assert (response.code, response.retry_action) == ("conflict", "operator_recovery")
+    assert units[2] in response.message
+    # Three full start limits, then one shared 45-second stop for both busy slots.
+    assert clock.value == pytest.approx(105.0)
+    assert [(slot.slot, slot.phase) for slot in response.slots] == [
+        (1, SlotPhase.STARTED),
+        (2, SlotPhase.STARTED),
+        (3, SlotPhase.TERMINATED),
+    ]
+    for slot in (1, 2):
+        observed = runtime.current[units[slot - 1]]
+        assert isinstance(observed, UnitObservation)
+        runtime.current[units[slot - 1]] = _observation(
+            slot, "empty", invocation_id=observed.invocation_id
+        )
+    assert _run(coordinator.recover(_deadline(clock))).ok
+    assert [store.state for store in stores[:3]] == [None, None, None]
+    assert authority.active == {}
+
+
+def test_start_that_reaches_the_deadline_leaves_slots_that_stop_can_finish() -> None:
+    stores, runtime, authority, clock, _ = _fleet()
+    runtime.advance_on_start = 20.0
+    coordinator = _coordinator(stores, runtime, authority, clock)
+
+    response = _run(coordinator.start(_request(8), _deadline(clock)))
+
+    assert (response.code, response.retry_action) == ("deadline_exceeded", "retry_same_operation")
+    assert [store.state.phase for store in stores if store.state is not None] == [
+        *[SlotPhase.STARTED] * 5,
+        SlotPhase.PREPARED,
+    ]
+    assert _run(coordinator.stop(_deadline(clock))).ok
+    assert all(store.state is None for store in stores)
+    assert authority.active == {}
+
+
 def _live_reads(tmp_path: Path, unit: str, reads: Sequence[tuple[str, str, str, int]]):
     """Return the real ``observe`` over scripted systemd answers for one emptied cgroup."""
     boot_id = tmp_path / "boot_id"
