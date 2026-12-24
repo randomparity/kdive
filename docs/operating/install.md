@@ -316,6 +316,9 @@ ended (#3940).
 - **Remote-libvirt cannot prove that yet.** Provision and teardown there fail with
   `provider_change_not_recoverable`, except for Systems that the provider-host authority owns.
   **Before you upgrade, tear down every remote System**: after the upgrade KDIVE cannot do it.
+- **Let running provisions finish before you upgrade.** If one was interrupted under the old version,
+  KDIVE has no record of its call. It then marks the System `failed` without a teardown; run
+  `systems.teardown` on it.
 - **Local-libvirt must run on the worker's own host**, through `qemu:///system`, `qemu:///session`
   or a local socket. A `KDIVE_LIBVIRT_URI` that names another host is refused with the same reason.
 - **Local-libvirt workers must run as host services** that record a boot ID, as the
