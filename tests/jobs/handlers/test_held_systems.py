@@ -221,12 +221,17 @@ async def _records(conn: AsyncConnection) -> list[tuple[Any, ...]]:
 @pytest.mark.parametrize("case", _CASES, ids=lambda case: f"{case.kind}-{case.state}")
 @pytest.mark.parametrize("held", [False, True], ids=["free", "held"])
 def test_a_claimed_job_does_not_touch_a_held_system(
-    migrated_url: str, case: _Case, held: bool
+    migrated_url: str, authority_role_dsns: Callable[[str], str], case: _Case, held: bool
 ) -> None:
     async def drive() -> None:
-        async with await connect(migrated_url) as conn:
+        async with (
+            await connect(migrated_url) as conn,
+            await connect(authority_role_dsns("kdive_worker")) as worker,
+        ):
             system, job = await _seed(conn, case)
-            call = partial(case.handler, conn, job, resolver=_Provider(bind=case.bind), **case.args)
+            call = partial(
+                case.handler, worker, job, resolver=_Provider(bind=case.bind), **case.args
+            )
             if not held:
                 with pytest.raises(_Reached):
                     await call()
@@ -240,11 +245,15 @@ def test_a_claimed_job_does_not_touch_a_held_system(
     asyncio.run(drive())
 
 
-def test_the_worker_returns_a_job_it_could_not_start(migrated_url: str) -> None:
+def test_the_worker_returns_a_job_it_could_not_start(
+    migrated_url: str, authority_role_dsns: Callable[[str], str]
+) -> None:
     async def drive() -> None:
         async with (
             await connect(migrated_url) as conn,
-            AsyncConnectionPool(migrated_url, min_size=1, max_size=5) as pool,
+            AsyncConnectionPool(
+                authority_role_dsns("kdive_worker"), min_size=1, max_size=5
+            ) as pool,
         ):
             system = await seed_system(conn)
             holds: list[UUID] = []
