@@ -1250,6 +1250,11 @@ def test_stop_signaling_and_observation_share_a_45_second_ceiling() -> None:
     response = _run(_coordinator(stores, runtime, authority, clock).stop(_deadline(clock)))
 
     assert response.code == "deadline_exceeded"
+    assert response.message == (
+        "kdive-live-worker@1.service has not exited within the stop time limit and is still "
+        "finishing its job; wait for the job to finish, then run the same command again. "
+        "If it never exits, see 'Stopping a busy worker' in the live-stack runbook"
+    )
     assert clock.value == pytest.approx(45.0)
     assert authority.terminations == []
     assert runtime.stopped == [] and runtime.resets == []
@@ -1271,6 +1276,17 @@ def test_reserved_child_timeout_is_reported_as_deadline_exceeded() -> None:
     assert stores[0].state == started
 
 
+def test_stop_timeout_without_a_running_observation_does_not_claim_a_busy_worker() -> None:
+    started = _state(1, SlotPhase.STARTED)
+    stores, runtime, authority, clock, _ = _fleet(states={1: started})
+    runtime.observe_failures[started.unit] = CommandDeadlineExceeded("command timed out")
+
+    response = _run(_coordinator(stores, runtime, authority, clock).stop(_deadline(clock)))
+
+    assert response.code == "deadline_exceeded"
+    assert response.message == "lifecycle deadline exceeded"
+
+
 def test_start_replacement_shares_one_stop_ceiling_across_occupied_slots() -> None:
     states = {slot: _state(slot, SlotPhase.STARTED) for slot in (1, 2)}
     stores, runtime, authority, clock, _ = _fleet(states=states)
@@ -1281,6 +1297,7 @@ def test_start_replacement_shares_one_stop_ceiling_across_occupied_slots() -> No
     )
 
     assert response.code == "deadline_exceeded"
+    assert "still finishing its job" in response.message
     assert clock.value == pytest.approx(45.0)
     assert runtime.signaled == [states[1].unit, states[2].unit]
     assert stores[0].state == states[1] and stores[1].state == states[2]
