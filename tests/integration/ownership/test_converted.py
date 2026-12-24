@@ -24,8 +24,7 @@ from kdive.jobs.handlers import systems
 from kdive.jobs.handlers.change_guard import PROVED_ON_FAKE, FakeCase
 from kdive.jobs.models import HandlerRegistry
 from kdive.mcp.tools import jobs as jobs_tools
-from kdive.mcp.tools.lifecycle.systems import admin
-from kdive.providers.core.resolver import ProviderResolver
+from kdive.providers.fault_inject import work
 from kdive.security.authz.rbac import Role
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.services import effects
@@ -126,7 +125,9 @@ async def _unknown_result(world: Scene) -> None:
     await world.reconcile()
     if world.operation is PROVISION:
         await _removed(world, job="failed", results=["unknown", "completed"], calls=1)
-    else:  # the request's one automatic retry
+    else:
+        assert await world.work() is None, "an unknown teardown was repeated by itself"
+        await world.restart_teardown()
         assert await world.work() is not None
         await _settled(world, results=["unknown", "completed"], calls=1)
 
@@ -234,17 +235,71 @@ def test_an_admin_restarts_a_canceled_teardown(
             job="canceled", system="tearing_down", results=["partial"], calls=1, domain=True
         )
         assert await world.work() is None, "a canceled teardown restarted by itself"
-        response = await admin.teardown_system(
-            world.pool,
-            request_context(Role.ADMIN),
-            str(world.system),
-            resolver=ProviderResolver({}),
-        )
-        assert (response.status, response.object_id) == ("queued", str(world.job.id))
+        await world.restart_teardown()
         assert await world.work() is not None
         await _settled(world, results=["partial", "completed"], calls=2)
 
     _run(migrated_url, authority_role_dsns, TEARDOWN, drive)
+
+
+def test_a_forced_teardown_does_not_skip_a_hold(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(world.work(delayed=True))
+            await world.called()
+            await _cancel(world)
+            await world.restart_teardown(force=True)
+            await world.held(job="queued")
+            world.end_call()
+        assert await world.work() is not None
+        await _settled(world, results=["completed"], calls=1)
+
+    _run(migrated_url, authority_role_dsns, TEARDOWN, drive)
+
+
+@BOTH
+def test_a_timeout_does_not_end_the_call(
+    migrated_url: str, authority_role_dsns: _Dsns, operation: EffectOperation
+) -> None:
+    async def drive(world: Scene) -> None:
+        with patch.object(work, "_DELAY_LIMIT_S", 0.1):
+            assert await world.work(delayed=True) is not None
+        await world.reconcile()
+        await world.held(job="queued")
+        world.end_call()
+        await world.reconcile()
+        assert await world.work() is not None
+        await _settled(world, results=["completed"], calls=1)
+
+    _run(migrated_url, authority_role_dsns, operation, drive)
+
+
+@BOTH
+def test_a_canceled_handler_does_not_end_the_call(
+    migrated_url: str, authority_role_dsns: _Dsns, operation: EffectOperation
+) -> None:
+    """The handler's task ends, as when a worker shuts down, but its thread is still calling."""
+
+    async def drive(world: Scene) -> None:
+        task = asyncio.create_task(world.work(delayed=True, renew=False))
+        await world.called()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await world.lease_expired()
+        await world.reconcile()
+        await world.held()
+        world.end_call()
+        await world.reconcile()
+        await world.held()  # nothing proves yet that the worker is finished
+        await world.witness_end(world.names[0])
+        await world.reconcile()
+        assert await world.work() is not None
+        await _settled(world, results=["completed"], calls=1)
+
+    _run(migrated_url, authority_role_dsns, operation, drive)
 
 
 @BOTH

@@ -132,9 +132,22 @@ def test_an_ended_provision_fails_the_system_and_queues_its_removal(
             f"{system}:teardown",
         )
         assert teardowns == (result != "nothing"), "only a change that may remain is removed"
-        assert await _row(
-            owner, "SELECT principal, tool, transition FROM audit_log WHERE object_id = %s", system
-        ) == ("system:reconciler", "systems.provision", "provisioning->failed")
+        audits = await (
+            await owner.execute(
+                "SELECT principal, tool, transition FROM audit_log WHERE object_id = %s "
+                "ORDER BY tool",
+                (system,),
+            )
+        ).fetchall()
+        expected = [("system:reconciler", "systems.provision", "provisioning->failed")]
+        if teardowns:
+            expected.append(("system:reconciler", "systems.teardown", "teardown:queued"))
+            assert await _row(
+                owner,
+                "SELECT authorizing->>'principal', payload FROM jobs WHERE dedup_key = %s",
+                f"{system}:teardown",
+            ) == ("alice", {"system_id": str(system), **_CONSUMED})
+        assert audits == expected
 
     _drive(migrated_url, dsn, body)
 
@@ -235,24 +248,64 @@ def test_an_unknown_result_fails_the_job_with_attempts_left(
             if operation == "provision":
                 assert await settle_systems_of_ended_jobs(conn, _Store()) == 1
                 return
-            # A teardown may be repeated: this request's one automatic retry is still unused.
-            assert await repair_stalled_tearing_down_systems(conn) == 1
-        assert await _row(owner, "SELECT state, attempt, payload FROM jobs WHERE id = %s", job) == (
-            "queued",
-            0,
-            {"system_id": str(system), **_CONSUMED},
-        )
+            assert await repair_stalled_tearing_down_systems(conn) == 0
+        assert await _row(owner, "SELECT state FROM jobs WHERE id = %s", job) == ("failed",)
 
     _drive(migrated_url, dsn, body)
 
 
-def test_a_second_unknown_teardown_waits_for_an_admin(migrated_url: str, dsn: str) -> None:
+@pytest.mark.parametrize("teardown", ["queued", "running", "failed", "canceled", "succeeded"])
+def test_an_existing_teardown_job_is_left_alone(migrated_url: str, dsn: str, teardown: str) -> None:
     async def body(owner: AsyncConnection, pool: AsyncConnectionPool) -> None:
-        _system, job, worker = await _seed(owner, "teardown", job_state="running", marker=_CONSUMED)
-        await _recover_as_unknown(owner, pool, worker)
+        system, provision, _worker = await _seed(owner, "provision", result="partial")
+        await owner.execute(
+            "INSERT INTO jobs (kind, state, max_attempts, authorizing, payload, dedup_key) "
+            "SELECT 'teardown', %s, 3, authorizing, payload, %s FROM jobs WHERE id = %s",
+            (teardown, f"{system}:teardown", provision),
+        )
+        query: LiteralString = "SELECT * FROM jobs WHERE kind = 'teardown'"
+        before = await _row(owner, query)
         async with pool.connection() as conn:
+            assert await settle_systems_of_ended_jobs(conn, _Store()) == 1
+        assert await _row(owner, query) == before
+        assert await _row(
+            owner, "SELECT count(*) FROM audit_log WHERE transition = 'teardown:queued'"
+        ) == (0,)
+
+    _drive(migrated_url, dsn, body)
+
+
+@pytest.mark.parametrize(
+    ("result", "marker", "admitted"),
+    [
+        ("partial", None, 1),
+        ("nothing", None, 1),
+        ("unknown", None, 0),
+        ("partial", _CONSUMED, 0),
+    ],
+)
+def test_the_automatic_retry_of_a_teardown_needs_a_known_result(
+    migrated_url: str, dsn: str, result: str, marker: dict[str, str] | None, admitted: int
+) -> None:
+    """The job ended on its last attempt, before the result of its change was recovered."""
+
+    async def body(owner: AsyncConnection, pool: AsyncConnectionPool) -> None:
+        _system, job, _worker = await _seed(
+            owner,
+            "teardown",
+            job_category="lease_expired",
+            attempt=3,
+            result=result,
+            marker=marker,
+        )
+        await owner.execute(
+            "UPDATE jobs SET failure_context = jsonb_build_object('teardown_recovery_reason', "
+            "'teardown_automatic_replay_available') WHERE id = %s",
+            (job,),
+        )
+        async with pool.connection() as conn:
+            assert await repair_stalled_tearing_down_systems(conn) == admitted
             assert await repair_stalled_tearing_down_systems(conn) == 0
-        assert await _row(owner, "SELECT state FROM jobs WHERE id = %s", job) == ("failed",)
 
     _drive(migrated_url, dsn, body)
 

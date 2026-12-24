@@ -293,13 +293,17 @@ def test_the_worker_returns_a_job_it_could_not_start(
             waiting = await JOBS.get(conn, job.id)
             assert waiting is not None and waiting.state is JobState.QUEUED
             assert waiting.attempt == 0, "waiting used up the only attempt"
+            assert waiting.claim_number == 1, "a claim number may not be used twice"
 
-            await worker.run_once(job.dispatch_lane)
-            still = await JOBS.get(conn, job.id)
-            assert still == waiting, "a held job was claimed again"
+            for _ in range(3):
+                await worker.run_once(job.dispatch_lane)
+                still = await JOBS.get(conn, job.id)
+                assert still == waiting, "a held job was claimed again"
 
             await release_hold(conn, holds[0])
             with pytest.raises(_Reached):
                 await worker.run_once(job.dispatch_lane)
+            again = await JOBS.get(conn, job.id)
+            assert again is not None and (again.attempt, again.claim_number) == (1, 2)
 
     asyncio.run(drive())

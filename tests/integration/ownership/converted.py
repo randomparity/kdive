@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncGenerator, Callable, Generator
 from contextlib import asynccontextmanager, contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from typing import Any
 from unittest.mock import patch
@@ -28,6 +28,8 @@ from kdive.jobs.handlers.external_boot.operations import ExternalBootOperations
 from kdive.jobs.models import HandlerRegistry
 from kdive.jobs.payloads import Authorizing, SystemPayload, TeardownPayload
 from kdive.jobs.worker import DEFAULT_WORKER_CONFIG, Worker, WorkerConfig
+from kdive.mcp.tools.lifecycle.systems import admin
+from kdive.mcp.tools.ops.security import breakglass
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.fault_inject.composition import build_runtime
@@ -36,9 +38,10 @@ from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from kdive.providers.fault_inject.work import FaultInjectWork
 from kdive.providers.infra.reaping import NullReaper
 from kdive.reconciler.loop import reconcile_once
+from kdive.security.authz.rbac import PlatformRole, Role
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.services.effects import EffectOperation
-from tests.integration.conftest import open_pool
+from tests.integration.conftest import open_pool, request_context
 from tests.integration.ownership.resources import seed_system
 from tests.integration.ownership.workers import SPAWN
 from tests.reconcile_helpers import make_reconcile_config
@@ -159,6 +162,25 @@ class Scene:
         inventory._domains = self.domains
         (change,) = [work.change for work in self.accepted.values() if work.found is None]
         FaultInjectWork(inventory, accepted=self.accepted).finish(change, steps=steps)
+
+    async def restart_teardown(self, *, force: bool = False) -> None:
+        """Ask for the teardown again as an administrator does."""
+        if force:
+            response = await breakglass.force_teardown(
+                self.pool,
+                replace(request_context(), platform_roles=frozenset({PlatformRole.PLATFORM_ADMIN})),
+                system_id=str(self.system),
+                reason="stuck",
+                resolver=ProviderResolver({}),
+            )
+        else:
+            response = await admin.teardown_system(
+                self.pool,
+                request_context(Role.ADMIN),
+                str(self.system),
+                resolver=ProviderResolver({}),
+            )
+        assert (response.status, response.object_id) == ("queued", str(self.job.id))
 
     async def witness_end(self, name: str) -> None:
         await end_incarnation(self.owner, name)

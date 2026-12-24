@@ -19,8 +19,7 @@ from kdive.domain.errors import ErrorCategory
 from kdive.domain.lifecycle.records import System
 from kdive.domain.operations.jobs import JobKind
 from kdive.jobs import queue
-from kdive.jobs.failures import teardown_replay_reason
-from kdive.jobs.payloads import Authorizing
+from kdive.jobs.payloads import Authorizing, TeardownPayload
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import ProviderRuntime
@@ -38,7 +37,6 @@ from kdive.services.effects import (
     made_in_boot,
     with_proofs,
 )
-from kdive.services.systems.authority_owned import enqueue_control_teardown
 from kdive.services.systems.reclaim import (
     RetiredKeyBatchDeleter,
     reclaim_system_core_after_provider_teardown,
@@ -152,12 +150,12 @@ async def _fail_job(conn: AsyncConnection, effect: Effect) -> None:
     A job that already ended, or that a new request has restarted since, is left alone.
     """
     context: dict[str, str] = {
-        "failure_message": f"the {effect.operation} was interrupted and its result is unknown",
+        "failure_message": f"the {effect.operation} was interrupted and its result is unknown; "
+        "it is not repeated automatically; systems.teardown removes the System",
         "failure_detail_reason": UNKNOWN_RESULT_REASON,
     }
     if effect.operation == EffectOperation.TEARDOWN:
-        payload = await _one(conn, "SELECT payload FROM jobs WHERE id = %s", (effect.job_id,))
-        context["teardown_recovery_reason"] = teardown_replay_reason(payload["payload"])
+        context["teardown_recovery_reason"] = "teardown_result_unknown"
     await conn.execute(
         "UPDATE jobs SET state = %s, error_category = %s, failure_context = %s "
         "WHERE id = %s AND claim_number = %s AND attempt > 0 AND state = ANY(%s)",
@@ -237,7 +235,11 @@ async def _settle(
 
 
 async def _fail_provision(conn: AsyncConnection, system: System) -> bool:
-    """Fail a System whose provision ended, and queue the teardown of anything it may have left."""
+    """Fail a System whose provision ended, and queue the teardown of anything it may have left.
+
+    The teardown belongs to the provision's own request. Repair admits it, so it has no automatic
+    retry (ADR-0843). An existing teardown job, whatever its state, is left as it is.
+    """
     job = await _ended_job(conn, system.id, JobKind.PROVISION)
     if job is None:
         return False
@@ -252,14 +254,15 @@ async def _fail_provision(conn: AsyncConnection, system: System) -> bool:
     await _audit(conn, system, "provision", "provisioning->failed")
     last = await last_change(conn, system.id)
     if last is not None and last.result != EffectResult.NOTHING:
-        await enqueue_control_teardown(
+        _, queued = await queue.enqueue_with_status(
             conn,
-            system,
-            Authorizing(
-                principal=SYSTEM_RECONCILER_PRINCIPAL, agent_session=None, project=system.project
-            ),
-            recycle=queue.JobRecyclePolicy.NEVER,
+            JobKind.TEARDOWN,
+            TeardownPayload(system_id=str(system.id), automatic_teardown_replay_v1="consumed"),
+            Authorizing.model_validate(job["authorizing"]),
+            f"{system.id}:teardown",
         )
+        if queued:
+            await _audit(conn, system, "teardown", "teardown:queued")
     return True
 
 
@@ -269,8 +272,9 @@ async def _ended_job(
     """Return the System's latest ``kind`` job if it failed or was canceled."""
     job = await _one(
         conn,
-        "SELECT state, error_category, payload ? 'authority_system_v1' AS marked FROM jobs "
-        "WHERE kind = %s AND payload->>'system_id' = %s ORDER BY created_at DESC, id DESC LIMIT 1",
+        "SELECT state, error_category, authorizing, payload ? 'authority_system_v1' AS marked "
+        "FROM jobs WHERE kind = %s AND payload->>'system_id' = %s "
+        "ORDER BY created_at DESC, id DESC LIMIT 1",
         (kind.value, str(system_id)),
     )
     ended = (JobState.FAILED.value, JobState.CANCELED.value)

@@ -153,7 +153,9 @@ for exhausted leases. A succeeded or canceled job keeps its recorded outcome.
 First read `systems.get`. If it has `data.recovery`, an interrupted teardown still holds the System
 and no repair or restart can begin. `missing_evidence` names what is not proved and `next_step` says
 what to do. When both proofs exist, the reconciler closes the change: a completed teardown moves the
-System to `torn_down`, and any other result lets the teardown be repeated.
+System to `torn_down`, a partial one can be repeated, and an unknown one fails its job
+(`change_result_unknown`). An unknown teardown is never repeated automatically: restart it with
+`systems.teardown`.
 
 Read the failed job with `jobs.get`. Its `teardown_recovery_reason` is
 `teardown_automatic_replay_exhausted` after consumed recovery fails, or

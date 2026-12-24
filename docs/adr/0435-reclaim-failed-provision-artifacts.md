@@ -263,4 +263,13 @@ holds the System and the restarted job waits
 Provision no longer calls the provider's teardown when a teardown took over its System; the queued
 teardown job does that. The provider's own cleanup after a failed provision (section 1) is
 unchanged. If a provision job ends before it can save its result, because it was canceled or lost
-its last attempt, the reconciler moves the System to `failed` and queues its first teardown.
+its last attempt, the reconciler moves the System to `failed`. If the provider was called and may
+have left something, it queues a teardown in the same transaction.
+
+That is a narrow exception to the #2908 amendment, which says that the reconciler does not queue
+teardown for `failed` Systems. It applies only at the move from `provisioning` to `failed`, after the
+provision's recorded change is closed, and only if the System has no teardown job in any state. The
+teardown runs under the provision request's authorization and carries the
+[ADR-0843](0843-bound-automatic-ordinary-teardown-replay.md) `consumed` marker, so it has no
+automatic retry. Systems that failed earlier are not touched, and `repair_orphaned_systems` is
+unchanged.
