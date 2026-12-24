@@ -140,8 +140,8 @@ The build resolves JVM dependencies on the builder architecture and copies them 
 JRE; no QEMU build emulation is needed. The
 [image-maintenance guide](../../deploy/mock-oidc/README.md#updating-the-image) owns the version,
 checksum and base-index updates. Its [image-selection section](../../deploy/mock-oidc/README.md#using-the-image)
-explains `KDIVE_OIDC_IMAGE`, cached local builds and the emulated-POWER default. The consumer
-needs registry access for a published override. Authenticate as required by the package’s access policy.
+explains `KDIVE_OIDC_IMAGE`, cached local builds and the emulated-POWER and GitHub-hosted
+runner defaults. The consumer needs registry access for a published override. Authenticate as required by the package’s access policy.
 
 ## Commit conventions the changelog depends on
 
