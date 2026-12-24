@@ -14,7 +14,7 @@ import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastmcp import Client, FastMCP
@@ -52,6 +52,7 @@ from tests.mcp.debug.session_support import (
     pool as open_pool,
 )
 from tests.mcp.systems_support import provider_resolver
+from tests.support.effects import hold_system, release_hold
 
 
 class _FakeMiController:
@@ -2317,3 +2318,118 @@ def test_end_session_of_a_halted_guest_sends_no_interrupt(migrated_url: str) -> 
         assert "-exec-interrupt" not in attach.controller.written
 
     asyncio.run(_run())
+
+
+# --- a held System (#3940) --------------------------------------------------------------------
+
+
+async def _hold_session_system(pool: AsyncConnectionPool, session_id: str) -> UUID:
+    async with pool.connection() as conn:
+        cursor = await conn.execute(
+            "SELECT r.system_id FROM debug_sessions d JOIN runs r ON r.id = d.run_id "
+            "WHERE d.id = %s",
+            (session_id,),
+        )
+        row = await cursor.fetchone()
+        assert row is not None
+        effect, _worker = await hold_system(conn, row[0])
+    return effect
+
+
+def _assert_held(response: ToolResponse) -> None:
+    assert response.error_category == "conflict"
+    assert response.data["reason"] == "system_held"
+    assert "recovery" in response.data
+
+
+def test_a_held_system_refuses_engine_ops_before_gdb_attaches(migrated_url: str) -> None:
+    async def _run() -> None:
+        async with open_pool(migrated_url) as pool:
+            session_id = await seed_live_session(pool, state=DebugSessionState.LIVE)
+            attach = _CountingAttach()
+            runtime = _runtime(attach)
+            await _hold_session_system(pool, session_id)
+            response = await run_engine_op_with_runtime(
+                pool,
+                request_context(),
+                session_id,
+                runtime,
+                _op_for("interrupt", runtime, session_id),
+                while_running=True,
+            )
+            _assert_held(response)
+            assert attach.calls == 0
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("state", [DebugSessionState.LIVE, DebugSessionState.DETACHED])
+def test_end_session_leaves_a_held_systems_guest_alone(
+    migrated_url: str, state: DebugSessionState
+) -> None:
+    async def _run() -> None:
+        async with open_pool(migrated_url) as pool:
+            session_id = await seed_live_session(pool, state=state)
+            controller = _FakeMiController(_INTERRUPT_STOPS)
+            runtime = _runtime(_RunningAttach(controller))
+            _register_running(runtime, session_id, controller)
+            effect = await _hold_session_system(pool, session_id)
+            handlers = _session_handlers(runtime)
+            _assert_held(await handlers.end_session(pool, request_context(), session_id))
+            assert controller.written == [] and not controller.exited
+            async with pool.connection() as conn:
+                await release_hold(conn, effect)
+            ended = await handlers.end_session(pool, request_context(), session_id)
+            assert ended.status == "detached"
+            assert controller.written == ["-exec-interrupt"] and controller.exited
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_the_cleanup_sweep_waits_for_a_held_system(migrated_url: str, pending: bool) -> None:
+    async def _run() -> None:
+        async with open_pool(migrated_url) as pool:
+            session_id = await seed_live_session(pool, state=DebugSessionState.DETACHED)
+            controller = _FakeMiController(_INTERRUPT_STOPS)
+            runtime = _runtime(_RunningAttach(controller))
+            _register_running(runtime, session_id, controller).cleanup_pending = pending
+            effect = await _hold_session_system(pool, session_id)
+            await runtime.sweep_once(pool)
+            assert controller.written == [] and not controller.exited
+            async with pool.connection() as conn:
+                await release_hold(conn, effect)
+            await runtime.sweep_once(pool)
+            assert controller.written == ["-exec-interrupt"] and controller.exited
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("condition", ["free", "held", "unreadable"])
+def test_shutdown_interrupts_the_guest_only_when_its_system_is_free(
+    migrated_url: str, condition: str
+) -> None:
+    async def _run() -> None:
+        async with open_pool(migrated_url) as pool:
+            session_id = await seed_live_session(pool, state=DebugSessionState.LIVE)
+            controller = _FakeMiController(_INTERRUPT_STOPS)
+            runtime = _runtime(_RunningAttach(controller))
+            _register_running(runtime, session_id, controller)
+            if condition == "held":
+                await _hold_session_system(pool, session_id)
+            if condition == "unreadable":
+                await pool.close()
+            await runtime.sweep_once(pool, shutdown=True)
+        assert controller.exited
+        assert controller.written == (["-exec-interrupt"] if condition == "free" else [])
+
+    asyncio.run(_run())
+
+
+def _register_running(
+    runtime: DebugEngineRuntime, session_id: str, controller: _FakeMiController
+) -> GdbMiAttachment:
+    attachment = GdbMiAttachment(controller, "127.0.0.1", 1, runtime._transcript_dir / "t")
+    attachment.execution = "running"
+    runtime._registry.register(session_id, attachment)
+    return attachment

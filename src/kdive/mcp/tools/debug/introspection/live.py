@@ -18,6 +18,7 @@ from kdive.kernel_config.gate import debuginfo_warning
 from kdive.log import bind_context
 from kdive.mcp.responses import ResponseData, ToolResponse
 from kdive.mcp.tools._common import config_error as _config_error
+from kdive.mcp.tools._common import held_refusal as _held_refusal
 from kdive.mcp.tools.debug.introspection.common import (
     _LIVE_INTROSPECTION,
     _LIVE_SCRIPT,
@@ -129,6 +130,9 @@ async def _resolve_live_introspection_context(
     async with pool.connection() as conn:
         try:
             resolved = await resolve_live_drgn_session(conn, ctx, session_id)
+            held = await _held_refusal(conn, session_id, resolved.system_id)
+            if held is not None:
+                return held
             runtime = await resolver.runtime_for_session(
                 conn, resolved.session_id, invocation=ProviderInvocation.synchronous()
             )

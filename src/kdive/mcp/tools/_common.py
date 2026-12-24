@@ -10,6 +10,8 @@ from datetime import datetime
 from enum import StrEnum
 from uuid import UUID
 
+from psycopg import AsyncConnection
+
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import Job
 from kdive.jobs.context import authorizing, context_from_job
@@ -17,6 +19,7 @@ from kdive.mcp.exposure import visible_next_actions
 from kdive.mcp.responses import ResponseDataInput, ToolResponse, current_status_data
 from kdive.security.authz.context import RequestContext
 from kdive.serialization import JsonValue
+from kdive.services.effects import SystemHeld, read_hold
 from kdive.services.external_boot import ExternalBootDenied
 
 DEFAULT_LIST_LIMIT = 50
@@ -339,6 +342,21 @@ def external_boot_denial(
     )
 
 
+async def held_refusal(
+    conn: AsyncConnection, object_id: str, system_id: UUID
+) -> ToolResponse | None:
+    """Refuse a call that reaches the guest while an unfinished change holds its System (#3940)."""
+    hold = await read_hold(conn, system_id)
+    if hold is None:
+        return None
+    return ToolResponse.failure_from_error(
+        object_id,
+        SystemHeld(system_id),
+        suggested_next_actions=["systems.get"],
+        data={"recovery": hold.recovery()},
+    )
+
+
 def teardown_routing_failure(
     object_id: str, exc: CategorizedError, ctx: RequestContext
 ) -> ToolResponse:
@@ -376,6 +394,7 @@ __all__ = [
     "encode_cursor",
     "encode_ts_uuid_cursor",
     "external_boot_denial",
+    "held_refusal",
     "invalid_cursor_error",
     "invalid_uuid_error",
     "job_envelope",
