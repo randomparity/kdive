@@ -49,6 +49,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The fake guard reads every commit of the PR.
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Install libvirt build headers
@@ -183,14 +185,24 @@ jobs:
         # adding it only to `just ci` would not gate PRs.
         run: just env-docs-check
 
+      - name: Reference fake guard
+        # Inspects each commit of the PR, so it needs history back to the base. It must run
+        # before the step below, whose depth-1 fetch makes the clone shallow again; the guard
+        # fails on a shallow clone. HEAD is the merge of the PR's head into the base, so
+        # HEAD^1..HEAD is the PR's commits; the first line fails if HEAD is anything else.
+        if: github.event_name == 'pull_request'
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$(git rev-parse HEAD^2)" = "$HEAD_SHA"
+          just fake-guard HEAD^1 --require-commits
+
       - name: Fetch the base branch for the migration guards
-        # On a PR the checkout's refspec covers only the PR ref, so refs/remotes/origin/main
-        # does not exist; on a push to main it exists but may be behind. The leading `+`
-        # force-updates it, which covers both. The guards need one tree, not history, so
-        # fetch that single ref at depth 1 rather than putting fetch-depth: 0 on the whole
-        # job. The repository is public and this step needs no credentials, which is why
-        # persist-credentials: false on the checkout does not break it. The immutability
-        # guard below prefers the PR's own base commit and only falls back to this ref.
+        # The checkout leaves refs/remotes/origin/main where main was then, which may be behind.
+        # The leading `+` force-updates it. The guards need one tree, not history, so fetch that
+        # single ref at depth 1. The repository is public and this step needs no credentials,
+        # which is why persist-credentials: false on the checkout does not break it. The
+        # immutability guard below prefers the PR's own base commit and only falls back to this ref.
         run: git fetch --depth=1 origin +refs/heads/main:refs/remotes/origin/main
 
       - name: Migration ordering guard

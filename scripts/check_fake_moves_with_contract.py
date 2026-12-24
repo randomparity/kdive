@@ -14,11 +14,15 @@ provider (retry, cleanup, recovery, restore, adopt, tombstone) while touching ne
 shared caller (``jobs/``, ``reconciler/``, ``domain/capacity/state.py``) nor the fake. Those
 are candidates for a backend gap patched inside one provider (#3917).
 
-Usage: check_fake_moves_with_contract.py [BASE_REF]   (default: origin/main)
+It fails on a shallow clone, whose missing history would hide commits. CI passes
+``--require-commits``, so that a wrong base cannot pass by selecting nothing.
+
+Usage: check_fake_moves_with_contract.py [BASE_REF] [--require-commits]   (default: origin/main)
 """
 
 from __future__ import annotations
 
+import argparse
 import re
 import subprocess
 import sys
@@ -89,8 +93,18 @@ def _left_behind(paths: list[str]) -> str | None:
 
 
 def main(argv: list[str]) -> int:
-    base = argv[1] if len(argv) > 1 else "origin/main"
-    commits = _git("rev-list", "--no-merges", f"{base}..HEAD").split()
+    parser = argparse.ArgumentParser(description="Check that the fake moves with the contract.")
+    parser.add_argument("base", nargs="?", default="origin/main")
+    parser.add_argument("--require-commits", action="store_true")
+    args = parser.parse_args(argv[1:])
+    if _git("rev-parse", "--is-shallow-repository").strip() == "true":
+        print("fake-guard: shallow clone; run 'git fetch --unshallow' first", file=sys.stderr)
+        return 1
+    commits = _git("rev-list", "--no-merges", f"{args.base}..HEAD").split()
+    print(f"fake-guard: checking {len(commits)} commit(s) in {args.base}..HEAD")
+    if args.require_commits and not commits:
+        print("fake-guard: found no commits to check; pass the right base", file=sys.stderr)
+        return 1
     failures: list[str] = []
     notices: list[str] = []
     for sha in commits:
