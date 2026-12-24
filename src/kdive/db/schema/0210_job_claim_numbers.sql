@@ -23,6 +23,7 @@ DECLARE
     v_fence constant text := 'attempt = p_attempt';
     v_claim constant text := E'        attempt = attempt + 1,\n';
     v_boot_claim constant text := E'       OR v_job.attempt <> p_attempt THEN\n';
+    v_boot_repeat constant text := E'       OR v_job.attempt <> p_attempt\n';
     v_build_use constant text := E'      AND attempt = p_attempt;\n    RETURN true;';
 BEGIN
     v_function := 'public.claim_worker_job(text,bytea,interval,text[])'::regprocedure;
@@ -64,6 +65,7 @@ BEGIN
         'uuid,uuid,uuid,text,text,text,text,text,text,bigint,text,text,jsonb)';
     v_definition := pg_get_functiondef(v_function);
     IF cardinality(string_to_array(v_definition, v_boot_claim)) <> 2
+       OR cardinality(string_to_array(v_definition, v_boot_repeat)) <> 2
        OR cardinality(string_to_array(v_definition, 'p_attempt')) <> 10 THEN
         RAISE EXCEPTION 'external boot commit has an unexpected shape for %', v_function;
     END IF;
@@ -71,6 +73,7 @@ BEGIN
         v_definition, v_boot_claim, replace(v_boot_claim, 'attempt <> p_attempt',
         'claim_number <> p_claim_number')
     );
+    v_definition := replace(v_definition, v_boot_repeat, '');
     v_definition := replace(v_definition, 'p_attempt integer', 'p_claim_number integer');
     v_definition := replace(
         v_definition, 'p_attempt IS NULL OR p_attempt <= 0',
