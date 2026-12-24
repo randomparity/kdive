@@ -29,12 +29,12 @@ from kdive.domain.capacity.state import AllocationState, SystemDeviceState, Syst
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.lifecycle.records import System, SystemDevice
 from kdive.domain.operations.jobs import Job, JobKind
-from kdive.jobs import queue
 from kdive.jobs.handlers import systems as systems_handlers
 from kdive.jobs.payloads import Authorizing, SystemPayload, TeardownPayload
 from tests.adversarial.conftest import seed_allocation, seed_resource
 from tests.mcp.systems_support import provider_resolver
 from tests.support.object_store import INERT_OBJECT_STORE
+from tests.support.worker_fence import enqueue_and_claim, run_claimed
 
 _DT = datetime(2026, 1, 1, tzinfo=UTC)
 _PROFILE: dict[str, Any] = {
@@ -117,9 +117,13 @@ async def _seed_system_with_attached_device(pool: AsyncConnectionPool, state: Sy
     return system.id
 
 
-async def _enqueue(pool: AsyncConnectionPool, kind: JobKind, payload: SystemPayload) -> Job:
+async def _enqueue_and_claim(
+    pool: AsyncConnectionPool, kind: JobKind, payload: SystemPayload
+) -> Job:
     async with pool.connection() as conn:
-        return await queue.enqueue(conn, kind, payload, _ACTOR, f"{payload.system_id}:{kind.value}")
+        return await enqueue_and_claim(
+            conn, kind, payload, _ACTOR, f"{payload.system_id}:{kind.value}"
+        )
 
 
 async def _device_states(pool: AsyncConnectionPool, system_id: UUID) -> list[SystemDeviceState]:
@@ -138,12 +142,17 @@ def test_failed_provision_leaves_attached_devices_attached(migrated_url: str) ->
     async def _run() -> None:
         async with _pool(migrated_url) as pool:
             sid = await _seed_system_with_attached_device(pool, SystemState.PROVISIONING)
-            job = await _enqueue(pool, JobKind.PROVISION, SystemPayload(system_id=str(sid)))
+            job = await _enqueue_and_claim(
+                pool, JobKind.PROVISION, SystemPayload(system_id=str(sid))
+            )
             async with pool.connection() as conn:
                 await conn.set_autocommit(True)
                 with pytest.raises(CategorizedError, match="provider refused"):
-                    await systems_handlers.provision_handler(
-                        conn, job, resolver=provider_resolver(provisioner=_FailingProvisioner())
+                    await run_claimed(
+                        systems_handlers.provision_handler,
+                        conn,
+                        job,
+                        resolver=provider_resolver(provisioner=_FailingProvisioner()),
                     )
             assert await _system_state(pool, sid) is SystemState.FAILED
             assert await _device_states(pool, sid) == [SystemDeviceState.ATTACHED]
@@ -157,11 +166,14 @@ def test_failed_teardown_never_marks_devices_lost(migrated_url: str) -> None:
     async def _run() -> None:
         async with _pool(migrated_url) as pool:
             sid = await _seed_system_with_attached_device(pool, SystemState.READY)
-            job = await _enqueue(pool, JobKind.TEARDOWN, TeardownPayload(system_id=str(sid)))
+            job = await _enqueue_and_claim(
+                pool, JobKind.TEARDOWN, TeardownPayload(system_id=str(sid))
+            )
             async with pool.connection() as conn:
                 await conn.set_autocommit(True)
                 with pytest.raises(CategorizedError, match="provider refused"):
-                    await systems_handlers.teardown_handler(
+                    await run_claimed(
+                        systems_handlers.teardown_handler,
                         conn,
                         job,
                         resolver=provider_resolver(provisioner=_FailingProvisioner()),

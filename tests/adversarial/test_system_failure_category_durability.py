@@ -50,7 +50,11 @@ from kdive.reconciler.repairs.jobs import repair_abandoned_jobs
 from tests.adversarial.conftest import seed_allocation, seed_resource
 from tests.mcp.systems_support import ctx as _ctx
 from tests.mcp.systems_support import provider_resolver
-from tests.support.worker_fence import dequeue_as_current_worker, incarnation_credential
+from tests.support.worker_fence import (
+    dequeue_as_current_worker,
+    incarnation_credential,
+    run_claimed,
+)
 
 _DT = datetime(2026, 1, 1, tzinfo=UTC)
 _WORKER = "worker-1"
@@ -174,8 +178,11 @@ async def _run_handler_until_it_raises(
     async with pool.connection() as conn:
         await conn.set_autocommit(True)
         with pytest.raises(CategorizedError) as excinfo:
-            await systems_handlers.provision_handler(
-                conn, job, resolver=provider_resolver(provisioner=provisioner)
+            await run_claimed(
+                systems_handlers.provision_handler,
+                conn,
+                job,
+                resolver=provider_resolver(provisioner=provisioner),
             )
     assert excinfo.value.category is ErrorCategory.CONFIGURATION_ERROR
     assert excinfo.value.terminal is True
@@ -269,8 +276,11 @@ def test_reclaimed_job_that_re_enters_a_failed_system_keeps_the_real_category(
             reentry = _FailingProvisioner()
             async with pool.connection() as conn:
                 await conn.set_autocommit(True)
-                result = await systems_handlers.provision_handler(
-                    conn, second, resolver=provider_resolver(provisioner=reentry)
+                result = await run_claimed(
+                    systems_handlers.provision_handler,
+                    conn,
+                    second,
+                    resolver=provider_resolver(provisioner=reentry),
                 )
             assert result == system_id, "the terminal-state re-entry returns success (ADR-0128)"
             async with pool.connection() as conn:
