@@ -23,11 +23,11 @@ from kdive.domain.catalog.resource_capabilities import CONCURRENT_ALLOCATION_CAP
 from kdive.domain.catalog.resources import Resource, ResourceKind
 from kdive.domain.lifecycle.records import Allocation, System
 from kdive.domain.operations.jobs import JobKind
-from kdive.jobs import queue
 from kdive.jobs.handlers import systems as systems_handlers
 from kdive.jobs.payloads import Authorizing, SystemPayload
 from kdive.providers.assembly.composition import ProviderComposition
 from tests.integration._seed import provisioning_profile
+from tests.support.worker_fence import enqueue_and_claim, run_claimed
 
 _DT = datetime(2026, 1, 1, tzinfo=UTC)
 _AUTH = Authorizing(principal="alice", agent_session="s", project="proj")
@@ -97,14 +97,14 @@ def test_provision_routes_to_the_fault_inject_runtime_and_records_its_domain(
         try:
             system_id = await _seed_fault_inject_system(pool)
             async with pool.connection() as conn:
-                job = await queue.enqueue(
+                job = await enqueue_and_claim(
                     conn, JobKind.PROVISION, SystemPayload(system_id=system_id), _AUTH, system_id
                 )
             # The handler resolves the System's runtime by its Resource kind (fault-inject)
             # through the opt-in resolver.
             resolver = ProviderComposition().build_provider_resolver(enable_fault_inject=True)
             async with pool.connection() as conn:
-                await systems_handlers.provision_handler(conn, job, resolver=resolver)
+                await run_claimed(systems_handlers.provision_handler, conn, job, resolver=resolver)
 
             row = await _system_row(pool, system_id)
             assert row["state"] == SystemState.READY.value

@@ -86,6 +86,7 @@ from tests.mcp.systems_support import (
     provider_resolver as _provider_resolver,
 )
 from tests.reconcile_helpers import make_reconcile_config
+from tests.support.worker_fence import claim_job, run_claimed
 
 WORKER_LOCAL_ID = "00000000-0000-0000-0000-0000000000c0"  # was db.build_hosts.WORKER_LOCAL_ID
 
@@ -569,8 +570,12 @@ def test_c3_reconciliation_nets_to_actual_and_usage_matches(
             assert prov.status == "queued"
             job = await _provision_job_for_system(pool, data_str(prov, "system_id"))
             async with pool.connection() as conn:
-                await systems_handlers.provision_handler(
-                    conn, job, resolver=_provider_resolver(provisioner=_FakeProvisioner())
+                job = await claim_job(conn, job)
+                await run_claimed(
+                    systems_handlers.provision_handler,
+                    conn,
+                    job,
+                    resolver=_provider_resolver(provisioner=_FakeProvisioner()),
                 )
             # The handler stamped active_started_at on ready; back-date it 2h to simulate
             # the lease running before release. release stamps active_ended_at from its own
