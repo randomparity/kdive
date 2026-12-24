@@ -318,8 +318,10 @@ class DebugEngineRuntime:
     async def sweep_once(self, pool: AsyncConnectionPool, *, shutdown: bool = False) -> None:
         """Clean up attachments whose session ended, or all of them at shutdown.
 
-        A held System's attachment waits for a later pass (#3940). Shutdown cannot wait, so it
-        closes gdb without interrupting the guest, and does the same when the hold is unreadable.
+        A held System's attachment waits for a later pass (#3940). Shutdown cannot wait, so there
+        gdb closes without a halt. QEMU then keeps gdb's breakpoints, and one can stop the guest
+        with nobody attached, so this is done only for a hold that is known, not for one that
+        cannot be read.
         """
         for sid in self.owned_session_ids():
             try:
@@ -335,11 +337,9 @@ class DebugEngineRuntime:
                         except Exception:
                             if not pending:
                                 raise
-                            state = "unknown"
                     if not shutdown and (state == "held" or (state == "live" and not pending)):
                         continue
-                    halt = state not in ("held", "unknown")
-                    await run_to_completion(functools.partial(self.reap, sid, halt=halt))
+                    await run_to_completion(functools.partial(self.reap, sid, halt=state != "held"))
             except Exception as exc:
                 logging.getLogger(__name__).warning(
                     "debug cleanup pending for %s (%s); retry debug.end_session after recovery",

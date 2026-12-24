@@ -2416,7 +2416,7 @@ def test_the_cleanup_sweep_waits_for_a_held_system(migrated_url: str, pending: b
 
 
 @pytest.mark.parametrize("condition", ["free", "held", "unreadable"])
-def test_shutdown_interrupts_the_guest_only_when_its_system_is_free(
+def test_shutdown_interrupts_the_guest_unless_its_system_is_known_to_be_held(
     migrated_url: str, condition: str
 ) -> None:
     async def _run() -> None:
@@ -2430,6 +2430,6 @@ def test_shutdown_interrupts_the_guest_only_when_its_system_is_free(
                 await pool.close()
             await runtime.sweep_once(pool, shutdown=True)
         assert controller.exited
-        assert controller.written == (["-exec-interrupt"] if condition == "free" else [])
+        assert controller.written == ([] if condition == "held" else ["-exec-interrupt"])
 
     asyncio.run(_run())
