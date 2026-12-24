@@ -14,7 +14,6 @@ import pytest
 from psycopg.pq import TransactionStatus
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
-from pydantic import SecretStr
 
 from kdive.db.locks import LockScope, advisory_xact_lock
 from kdive.db.repositories import JOBS
@@ -36,12 +35,15 @@ from kdive.reconciler.repairs.systems import (
 )
 from kdive.security.authz.rbac import Role
 from kdive.security.secrets.secret_registry import SecretRegistry
-from kdive.worker_lifecycle.authority_store import CURRENT_WORKER_FENCE_PROTOCOL
 from tests.mcp.systems_support import FakeProvisioning, ctx, provider_resolver
 from tests.reconcile_helpers import make_reconcile_config
 from tests.reconciler.conftest import FakeReaper, connect, seed_system
 from tests.support.object_store import INERT_OBJECT_STORE
-from tests.support.worker_fence import dequeue_as_current_worker, register_worker
+from tests.support.worker_fence import (
+    dequeue_as_current_worker,
+    incarnation_credential,
+    register_worker,
+)
 
 _MARKER = "automatic_teardown_replay_v1"
 _REASON = "teardown_recovery_reason"
@@ -122,6 +124,8 @@ async def scenario(
             teardown_handler,
             resolver=provider_resolver(provisioner=failing),
             artifact_store=INERT_OBJECT_STORE,
+            secret_registry=SecretRegistry(),
+            credential=incarnation_credential("bounded-replay-worker"),
         ),
     )
     async with AsyncConnectionPool(url, min_size=2, max_size=8) as pool:
@@ -219,6 +223,7 @@ def test_fresh_reconciler_and_worker_keep_the_consumed_allowance(migrated_url: s
             await case.fail_current()
             runner = loop.Reconciler(case.pool, FakeReaper(), config=make_reconcile_config())
             assert (await runner.run_once()).repair_counts["stalled_tearing_down_systems"] == 1
+            credential = incarnation_credential("replacement-worker")
             registry = HandlerRegistry()
             registry.register(
                 JobKind.TEARDOWN,
@@ -226,18 +231,13 @@ def test_fresh_reconciler_and_worker_keep_the_consumed_allowance(migrated_url: s
                     teardown_handler,
                     resolver=provider_resolver(provisioner=case.provider),
                     artifact_store=INERT_OBJECT_STORE,
+                    secret_registry=SecretRegistry(),
+                    credential=credential,
                 ),
             )
             async with AsyncConnectionPool(migrated_url, min_size=2, max_size=8) as fresh_pool:
-                credential = SecretStr("replacement-worker-test-credential")
                 async with fresh_pool.connection() as conn:
-                    await conn.execute(
-                        "INSERT INTO worker_incarnations (incarnation, authority_kind, "
-                        "authority_binding, fence_protocol, credential_hash) VALUES "
-                        "('replacement-worker', 'local', '{}'::jsonb, %s, "
-                        "sha256(convert_to(%s, 'UTF8')))",
-                        (CURRENT_WORKER_FENCE_PROTOCOL, credential.get_secret_value()),
-                    )
+                    await register_worker(conn, "replacement-worker")
                 case.worker = Worker(
                     fresh_pool,
                     registry,

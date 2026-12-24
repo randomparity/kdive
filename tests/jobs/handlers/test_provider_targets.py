@@ -15,9 +15,9 @@ from kdive.domain.capacity.state import JobState, SystemState
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.operations.jobs import JobKind
 from kdive.jobs import queue
-from kdive.jobs.handlers.systems import provision_handler
+from kdive.jobs.handlers.systems import teardown_handler
 from kdive.jobs.models import HandlerRegistry
-from kdive.jobs.payloads import Authorizing, SystemPayload
+from kdive.jobs.payloads import Authorizing, TeardownPayload
 from kdive.jobs.worker import Worker
 from kdive.profiles.provisioning import ProvisioningProfile
 from kdive.providers.core.invocation import ProviderInvocation
@@ -26,11 +26,12 @@ from kdive.providers.fault_inject.composition import build_runtime
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.security.secrets.secret_registry import SecretRegistry
 from tests.mcp.lifecycle.runs_support import seed_system
-from tests.support.worker_fence import register_worker
+from tests.support.object_store import INERT_OBJECT_STORE
+from tests.support.worker_fence import incarnation_credential, register_worker
 
 
 @pytest.mark.parametrize("recorded_name", [None, "", "retained-provider-target"])
-def test_stale_provision_reclaims_the_actual_provider_target(
+def test_teardown_reclaims_the_actual_provider_target(
     migrated_url: str, authority_role_dsns: Callable[[str], str], recorded_name: str | None
 ) -> None:
     async def run() -> None:
@@ -50,8 +51,17 @@ def test_stale_provision_reclaims_the_actual_provider_target(
         runtime = build_runtime(inventory=inventory, invocation=ProviderInvocation.synchronous())
         resolver = ProviderResolver({ResourceKind.FAULT_INJECT: runtime})
         registry = HandlerRegistry()
-        registry.register(JobKind.PROVISION, partial(provision_handler, resolver=resolver))
         worker_id = f"target-worker-{uuid4().hex}"
+        registry.register(
+            JobKind.TEARDOWN,
+            partial(
+                teardown_handler,
+                resolver=resolver,
+                artifact_store=INERT_OBJECT_STORE,
+                secret_registry=SecretRegistry(),
+                credential=incarnation_credential(worker_id),
+            ),
+        )
         async with AsyncConnectionPool(migrated_url, min_size=1, max_size=5, open=False) as admin:
             system_id = UUID(
                 await seed_system(
@@ -78,8 +88,8 @@ def test_stale_provision_reclaims_the_actual_provider_target(
                 credential = await register_worker(conn, worker_id)
                 job = await queue.enqueue(
                     conn,
-                    JobKind.PROVISION,
-                    SystemPayload(system_id=str(system_id)),
+                    JobKind.TEARDOWN,
+                    TeardownPayload(system_id=str(system_id)),
                     Authorizing(principal="user-1", project="proj"),
                     f"target-proof:{system_id}",
                 )
@@ -101,6 +111,6 @@ def test_stale_provision_reclaims_the_actual_provider_target(
             async with admin.connection() as conn:
                 stored = await JOBS.get(conn, job.id)
                 assert stored is not None and stored.state is JobState.SUCCEEDED
-            assert inventory.system_id_of(domain) is None, "stale provision leaked its target"
+            assert inventory.system_id_of(domain) is None, "teardown leaked its target"
 
     asyncio.run(run())

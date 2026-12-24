@@ -161,7 +161,7 @@ def test_failed_provision_leaves_attached_devices_attached(migrated_url: str) ->
 
 
 def test_failed_teardown_never_marks_devices_lost(migrated_url: str) -> None:
-    """Teardown reclaims the ledger before the provider call, so no row survives to go `lost`."""
+    """A failed teardown keeps the ledger, which its retry deletes with the System's last state."""
 
     async def _run() -> None:
         async with _pool(migrated_url) as pool:
@@ -180,6 +180,6 @@ def test_failed_teardown_never_marks_devices_lost(migrated_url: str) -> None:
                         artifact_store=INERT_OBJECT_STORE,
                     )
             assert await _system_state(pool, sid) is SystemState.TEARING_DOWN
-            assert await _device_states(pool, sid) == []
+            assert await _device_states(pool, sid) == [SystemDeviceState.ATTACHED]
 
     asyncio.run(_run())

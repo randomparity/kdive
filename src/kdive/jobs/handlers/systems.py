@@ -6,15 +6,16 @@ import asyncio
 import functools
 import logging
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from typing import Protocol
 from uuid import UUID
 
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
+from pydantic import SecretStr
 
 from kdive.db.external_boot_activations import ExternalBootActivationRepository
 from kdive.db.locks import LockScope, advisory_xact_lock
-from kdive.db.remote_module_attempt_obligations import RemoteModuleAttemptObligationRepository
 from kdive.db.repositories import (
     SNAPSHOTS,
     SYSTEMS,
@@ -34,8 +35,11 @@ from kdive.domain.lifecycle.rules import (
     TERMINAL_SYSTEM_STATES,
 )
 from kdive.domain.operations.jobs import Job, JobKind
+from kdive.jobs import queue
 from kdive.jobs.context import context_from_job as job_context_from_job
 from kdive.jobs.context import invocation_from_job
+from kdive.jobs.failures import JobFailure, describe_failure
+from kdive.jobs.handlers.change_guard import require_recoverable
 from kdive.jobs.handlers.connectivity.ssh_authorize import authorize_ssh_key_handler
 from kdive.jobs.handlers.connectivity.ssh_reachable import check_ssh_reachable_handler
 from kdive.jobs.handlers.external_boot.operations import ExternalBootOperations
@@ -44,7 +48,7 @@ from kdive.jobs.handlers.system_authority import (
     AuthoritySystemWorkerPorts,
     execute_authority_system_job,
 )
-from kdive.jobs.models import HandlerRegistry
+from kdive.jobs.models import Finalized, HandlerRegistry, JobHandlerResult
 from kdive.jobs.payloads import (
     ReprovisionPayload,
     RestorePayload,
@@ -57,19 +61,31 @@ from kdive.jobs.payloads import (
 from kdive.jobs.provider_context import set_provider_kind
 from kdive.profiles.provisioning import ProvisioningProfile, profile_digest
 from kdive.providers.core.invocation import ProviderInvocation
-from kdive.providers.core.resolver import ProviderResolver
+from kdive.providers.core.resolver import ProviderBinding, ProviderResolver
 from kdive.providers.core.runtime import ProviderRuntime, SystemHandleResolver
-from kdive.providers.ports.lifecycle import DeviceHotplugger, Snapshotter
-from kdive.providers.system_authority.protocol import AuthoritySystemResponseV1
+from kdive.providers.ports.lifecycle import Snapshotter
 from kdive.security import audit
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.security.secrets.system_bootstrap_key import (
     ensure_system_bootstrap_key,
 )
-from kdive.services.effects import require_free
+from kdive.serialization import JsonValue
+from kdive.services.effects import (
+    Effect,
+    EffectOperation,
+    EffectResult,
+    begin,
+    finish,
+    finish_without_change,
+    last_change,
+    record_return,
+    require_free,
+)
 from kdive.services.systems.reclaim import (
     RetiredKeyBatchDeleter,
     reclaim_system_core_after_provider_teardown,
+    settle_torn_down,
+    teardown_completed,
 )
 
 _log = logging.getLogger(__name__)
@@ -134,25 +150,6 @@ async def open_billing_interval(conn: AsyncConnection, allocation_id: UUID) -> N
         "UPDATE allocations SET active_started_at = now() "
         "WHERE id = %s AND active_started_at IS NULL",
         (allocation_id,),
-    )
-
-
-async def _finalize_provision_ready(
-    conn: AsyncConnection,
-    job: Job,
-    system: System,
-) -> None:
-    # The investigation-scoped uploaded rootfs is committed at finalize
-    # (investigations.complete_rootfs_upload), before any System provisions (ADR-0441 §3), so
-    # provision only opens billing and audits the ready transition.
-    await open_billing_interval(conn, system.allocation_id)
-    await audit_transition(
-        conn,
-        job,
-        project=system.project,
-        object_id=system.id,
-        transition="provisioning->ready",
-        tool="systems.provision",
     )
 
 
@@ -227,21 +224,31 @@ async def _locked_system_state(conn: AsyncConnection, system_id: UUID) -> System
     return SystemState(row["state"]) if row is not None else None
 
 
-async def _commit_provision_result(
+async def _mark_ready(
     conn: AsyncConnection,
     job: Job,
     system: System,
     domain_name: str,
-) -> SystemState | None:
-    async with conn.transaction(), advisory_xact_lock(conn, LockScope.SYSTEM, system.id):
-        current = await _locked_system_state(conn, system.id)
-        if current is SystemState.PROVISIONING:
-            await conn.execute(
-                "UPDATE systems SET state = %s, domain_name = %s WHERE id = %s",
-                (SystemState.READY.value, domain_name, system.id),
-            )
-            await _finalize_provision_ready(conn, job, system)
-        return current
+) -> None:
+    """Publish a provisioned System and open its billing, in the caller's transaction."""
+    if await _locked_system_state(conn, system.id) is not SystemState.PROVISIONING:
+        return
+    await conn.execute(
+        "UPDATE systems SET state = %s, domain_name = %s WHERE id = %s",
+        (SystemState.READY.value, domain_name, system.id),
+    )
+    # The investigation-scoped uploaded rootfs is committed at finalize
+    # (investigations.complete_rootfs_upload), before any System provisions (ADR-0441 §3), so
+    # provision only opens billing and audits the ready transition.
+    await open_billing_interval(conn, system.allocation_id)
+    await audit_transition(
+        conn,
+        job,
+        project=system.project,
+        object_id=system.id,
+        transition="provisioning->ready",
+        tool="systems.provision",
+    )
 
 
 async def _commit_reprovision_result(
@@ -304,29 +311,20 @@ async def _provider_lifecycle_call(
     )
 
 
-async def _execute_system_lifecycle_call(
+async def _execute_reprovision(
     conn: AsyncConnection,
     job: Job,
     system: System,
-    runtime: ProviderRuntime,
+    binding: ProviderBinding,
     *,
     secret_registry: SecretRegistry,
-    provider_call: _ProviderLifecycleCall,
-    commit_result: Callable[
-        [AsyncConnection, Job, System, ProvisioningProfile, str],
-        Awaitable[SystemState | None],
-    ],
-    failure_transition: str,
-    tool: str,
-    operation: str,
-    binding_kind: ResourceKind,
-    devices_replaced: bool = False,
 ) -> str:
+    runtime = binding.runtime
     profile = ProvisioningProfile.parse(system.provisioning_profile)
     customizers, pubkey = await _bootstrap_key_material(conn, system.id, runtime, secret_registry)
     try:
         domain_name = await _provider_lifecycle_call(
-            provider_call,
+            runtime.provisioner.reprovision,
             system.id,
             profile,
             customizers=customizers,
@@ -339,50 +337,121 @@ async def _execute_system_lifecycle_call(
             job,
             system_id=system.id,
             project=system.project,
-            transition=failure_transition,
-            tool=tool,
-            operation=operation,
+            transition="reprovisioning->failed",
+            tool="systems.reprovision",
+            operation="reprovision",
             category=exc.category,
-            devices_replaced=devices_replaced,
+            devices_replaced=True,
         )
         # The System is now terminally `failed`; dead-letter at once so a retry cannot mask it.
         exc.terminal = True
         raise
-    current = await commit_result(conn, job, system, profile, domain_name)
+    current = await _commit_reprovision_result(conn, job, system, profile, domain_name)
     if current in PROVISION_SUPERSEDED_SYSTEM_STATES:
         await require_free(conn, system.id)
         await asyncio.to_thread(runtime.provisioner.teardown, domain_name)
-        _log.info("%s of system %s superseded by teardown; domain reaped", operation, system.id)
+        _log.info("reprovision of system %s superseded by teardown; domain reaped", system.id)
     else:
-        await _persist_local_resolved_cpu(conn, system, runtime, binding_kind)
+        resolved_cpu = await _read_local_resolved_cpu(binding, system.id)
+        async with conn.transaction():
+            await _save_local_resolved_cpu(conn, binding.kind, system.id, resolved_cpu)
     return str(system.id)
 
 
-async def _persist_local_resolved_cpu(
-    conn: AsyncConnection, system: System, runtime: ProviderRuntime, binding_kind: ResourceKind
-) -> None:
-    """Persist the local domain's live-verified resolved CPU at the READY boundary (ADR-0369).
+async def _read_local_resolved_cpu(
+    binding: ProviderBinding, system_id: UUID
+) -> dict[str, JsonValue] | None:
+    """Read a running local domain's CPU as libvirt resolved it (ADR-0369); never raises."""
+    if binding.kind is not ResourceKind.LOCAL_LIBVIRT:
+        return None
+    return await asyncio.to_thread(binding.runtime.provisioner.read_resolved_cpu, system_id)
 
-    Local-libvirt only (remote keeps the ADR-0368 mint snapshot; fault-inject has no domain). Gated
-    on the binding kind — not an ``isinstance`` on the concrete provisioner, which would cross the
-    provider boundary (``read_resolved_cpu`` is on the ``Provisioner`` port; remote/fault return
-    ``None``, so an unconditional write would clobber the remote snapshot with NULL). The read is
-    best-effort (``read_resolved_cpu`` never raises) and runs off the event loop (a blocking libvirt
-    call would starve the worker, cf. #583). The write is state-guarded to ``{PROVISIONING,
-    READY}``, so a System that crashed / was reaped between the READY transition and this write
-    takes a no-op rather than a stale value.
+
+async def _save_local_resolved_cpu(
+    conn: AsyncConnection,
+    kind: ResourceKind,
+    system_id: UUID,
+    resolved_cpu: dict[str, JsonValue] | None,
+) -> None:
+    """Save the CPU of a System that is still ``ready``, recording NULL if it could not be read.
+
+    Local-libvirt only: other providers keep the snapshot taken when the System was created
+    (ADR-0368), which a NULL from their ports would erase.
     """
-    if binding_kind is not ResourceKind.LOCAL_LIBVIRT:
-        return
-    resolved = await asyncio.to_thread(runtime.provisioner.read_resolved_cpu, system.id)
-    async with conn.transaction():
+    if kind is ResourceKind.LOCAL_LIBVIRT:
         await SYSTEMS.set_json_column(
             conn,
-            system.id,
+            system_id,
             "resolved_cpu",
-            resolved,
-            allowed_states=frozenset({SystemState.PROVISIONING, SystemState.READY}),
+            resolved_cpu,
+            allowed_states=frozenset({SystemState.READY}),
         )
+
+
+def _not_repeatable(change: Effect) -> CategorizedError:
+    return CategorizedError(
+        f"an earlier {change.operation} of this System did not finish cleanly, so it is not "
+        "repeated; systems.teardown removes what it left",
+        category=ErrorCategory.INFRASTRUCTURE_FAILURE,
+        details={"reason": "earlier_change_incomplete", "earlier_result": change.result},
+        terminal=True,
+    )
+
+
+type _SaveJob = Callable[[], Awaitable[Job | None]]
+
+
+async def _save(
+    conn: AsyncConnection,
+    job: Job,
+    change: Effect | UUID,
+    result: EffectResult,
+    save: _SaveJob,
+    *,
+    credential: SecretStr,
+    failure: Exception | None = None,
+) -> Finalized:
+    """Run ``save`` with the end of ``change``, or of the job if its System needed no new change.
+
+    If the job has already ended, only the change's own result is saved, which releases its hold;
+    the reconciler then settles the System.
+    """
+    saved: Job | None = None
+
+    async def settle() -> None:
+        nonlocal saved
+        saved = await save()
+
+    if isinstance(change, UUID):
+        await finish_without_change(conn, job, change, settle, credential=credential)
+    elif not await finish(conn, change, result, settle, credential=credential):
+        await record_return(conn, change, result, credential=credential)
+    return Finalized(saved, None if saved is None else failure)
+
+
+async def _fail_job(
+    conn: AsyncConnection, job: Job, failure: JobFailure, *, credential: SecretStr
+) -> Job:
+    return await queue.fail(
+        conn,
+        job,
+        failure.category,
+        incarnation_credential=credential,
+        terminal=failure.terminal,
+        failure_context=failure.context,
+    )
+
+
+async def _complete_job(
+    conn: AsyncConnection, job: Job, system_id: UUID, *, credential: SecretStr
+) -> Job | None:
+    return await queue.complete(
+        conn,
+        job.id,
+        str(system_id),
+        claim_number=job.claim_number,
+        incarnation_credential=credential,
+    )
 
 
 async def provision_handler(
@@ -390,9 +459,15 @@ async def provision_handler(
     job: Job,
     *,
     resolver: ProviderResolver,
-    secret_registry: SecretRegistry | None = None,
-) -> str | None:
-    """Define+start the tagged domain and drive the System ``provisioning -> ready``."""
+    secret_registry: SecretRegistry,
+    credential: SecretStr,
+) -> str | Finalized:
+    """Define+start the tagged domain and drive the System ``provisioning -> ready``.
+
+    The change is recorded before the provider call and finished with the System, job, billing and
+    audit in one transaction (#3940). A failed provision is never repeated and never undone here:
+    the System's queued teardown removes what it left.
+    """
     system_id = UUID(load_payload(job, SystemPayload).system_id)
     system = await SYSTEMS.get(conn, system_id)
     if system is None:
@@ -402,42 +477,83 @@ async def provision_handler(
             details={"system_id": str(system_id)},
         )
     await require_free(conn, system_id)
+    if system.state is not SystemState.PROVISIONING:
+        return str(system_id)
     binding = await resolver.binding_for_system(
         conn, system_id, invocation=invocation_from_job(job)
     )
     set_provider_kind(binding.kind.value)
     runtime = binding.runtime
-    provisioner = runtime.provisioner
-    if system.state is not SystemState.PROVISIONING:
-        if system.state in PROVISION_SUPERSEDED_SYSTEM_STATES:
-            await asyncio.to_thread(
-                provisioner.teardown, runtime.system_handle(system.id, system.domain_name)
-            )
-        return str(system_id)
-    secret_registry = secret_registry or SecretRegistry()
-
-    async def _commit(
-        conn: AsyncConnection,
-        job: Job,
-        system: System,
-        _profile: ProvisioningProfile,
-        domain_name: str,
-    ) -> SystemState | None:
-        return await _commit_provision_result(conn, job, system, domain_name)
-
-    return await _execute_system_lifecycle_call(
-        conn,
-        job,
-        system,
-        runtime,
-        secret_registry=secret_registry,
-        provider_call=provisioner.provision,
-        commit_result=_commit,
-        failure_transition="provisioning->failed",
-        tool="systems.provision",
-        operation="provision",
-        binding_kind=binding.kind,
+    recovery = await require_recoverable(
+        conn, binding, EffectOperation.PROVISION, credential=credential
     )
+
+    async def ready(change: Effect | UUID, domain_name: str) -> Finalized:
+        resolved_cpu = await _read_local_resolved_cpu(binding, system_id)
+
+        async def save() -> Job | None:
+            await _mark_ready(conn, job, system, domain_name)
+            await _save_local_resolved_cpu(conn, binding.kind, system_id, resolved_cpu)
+            return await _complete_job(conn, job, system_id, credential=credential)
+
+        return await _save(conn, job, change, EffectResult.COMPLETED, save, credential=credential)
+
+    async def failed(change: Effect | UUID, exc: Exception) -> Finalized:
+        failure = replace(describe_failure(job, exc, secret_registry), terminal=True)
+
+        async def save() -> Job:
+            await _record_system_failure(
+                conn,
+                job,
+                system_id=system_id,
+                project=system.project,
+                transition="provisioning->failed",
+                tool="systems.provision",
+                operation="provision",
+                category=failure.category,
+            )
+            return await _fail_job(conn, job, failure, credential=credential)
+
+        return await _save(
+            conn, job, change, EffectResult.PARTIAL, save, credential=credential, failure=exc
+        )
+
+    last = await last_change(conn, system_id)
+    if last is not None and last.result == EffectResult.COMPLETED:
+        return await ready(system_id, last.domain_name)
+    if last is not None and last.result != EffectResult.NOTHING:
+        return await failed(system_id, _not_repeatable(last))
+
+    profile = ProvisioningProfile.parse(system.provisioning_profile)
+    customizers, pubkey = await _bootstrap_key_material(conn, system_id, runtime, secret_registry)
+    async with conn.transaction(), advisory_xact_lock(conn, LockScope.SYSTEM, system_id):
+        # Nothing held the System until now, so a teardown may have run since the first read.
+        if await _locked_system_state(conn, system_id) is not SystemState.PROVISIONING:
+            return str(system_id)
+        effect = await begin(
+            conn,
+            job,
+            system_id,
+            runtime.system_handle(system_id, system.domain_name),
+            EffectOperation.PROVISION,
+            local_endpoint=recovery.local_endpoint,
+            credential=credential,
+        )
+    try:
+        domain_name = await _provider_lifecycle_call(
+            runtime.provisioner.provision,
+            system_id,
+            profile,
+            customizers=customizers,
+            pubkey=pubkey,
+            job_id=job.id,
+        )
+    except Exception as exc:
+        if recovery.reply_lost(exc):
+            await record_return(conn, effect, None, credential=credential)
+            raise
+        return await failed(effect, exc)
+    return await ready(effect, domain_name)
 
 
 async def reprovision_handler(
@@ -462,10 +578,8 @@ async def reprovision_handler(
     )
     set_provider_kind(binding.kind.value)
     runtime = binding.runtime
-    provisioner = runtime.provisioner
     if system.state is not SystemState.REPROVISIONING:
         return str(system_id)
-    secret_registry = secret_registry or SecretRegistry()
     # The recreated domain has none of the hot-plugged devices; free their backing storage first.
     if runtime.device_hotplug is not None:
         await _best_effort_release_all(
@@ -474,19 +588,8 @@ async def reprovision_handler(
             runtime.system_handle(system.id, system.domain_name),
             "device",
         )
-    return await _execute_system_lifecycle_call(
-        conn,
-        job,
-        system,
-        runtime,
-        secret_registry=secret_registry,
-        provider_call=provisioner.reprovision,
-        commit_result=_commit_reprovision_result,
-        failure_transition="reprovisioning->failed",
-        tool="systems.reprovision",
-        operation="reprovision",
-        binding_kind=binding.kind,
-        devices_replaced=True,
+    return await _execute_reprovision(
+        conn, job, system, binding, secret_registry=secret_registry or SecretRegistry()
     )
 
 
@@ -695,14 +798,20 @@ async def snapshot_delete_handler(
 
 
 async def _best_effort_release_all(
-    release_all: Callable[[str], None] | None, system_id: UUID, domain_name: str, what: str
+    release_all: Callable[[str], None] | None,
+    system_id: UUID,
+    domain_name: str,
+    what: str,
+    reply_lost: Callable[[BaseException], bool] = lambda _exc: False,
 ) -> None:
-    """Run a provider ``release_all`` off the loop; a provider fault never blocks the caller."""
+    """Run a provider ``release_all`` off the loop; only a lost reply stops the caller."""
     if release_all is None:
         return
     try:
         await asyncio.to_thread(release_all, domain_name)
-    except CategorizedError:
+    except CategorizedError as exc:
+        if reply_lost(exc):
+            raise
         _log.warning(
             "best-effort %s release_all for system %s failed; continuing",
             what,
@@ -711,61 +820,51 @@ async def _best_effort_release_all(
         )
 
 
-async def _reclaim_snapshots(
-    conn: AsyncConnection, snapshotter: Snapshotter | None, system_id: UUID, domain_name: str
-) -> None:
-    """Free a System's snapshots at teardown: provider data, then ledger rows (ADR-0378).
-
-    ``delete_all`` is best-effort — the ``undefine`` metadata flag already lets a snapshotted
-    domain tear down, and the internal snapshot data is freed with the overlay qcow2 this teardown
-    reclaims — so a provider snapshot fault never blocks teardown. A provider that does not support
-    snapshots (``snapshot is None``) skips it. The ledger rows are then deleted so a torn-down
-    System reports no snapshots.
-    """
-    await _best_effort_release_all(
-        None if snapshotter is None else snapshotter.delete_all, system_id, domain_name, "snapshot"
-    )
-    async with conn.transaction():
-        await delete_snapshots_for_system(conn, system_id)
-
-
-async def _reclaim_devices(
-    conn: AsyncConnection, hotplugger: DeviceHotplugger | None, system_id: UUID, domain_name: str
-) -> None:
-    """Free a System's hot-plugged devices at teardown: provider devices, then ledger rows.
-
-    ``release_all`` is best-effort: a provider fault must not strand a teardown, and teardown is
-    exempt from the plug/un-plug exclusion so a stuck job cannot block reclaim (ADR-0823). The
-    ledger rows go either way, so a torn-down System reports no devices.
-    """
-    await _best_effort_release_all(
-        None if hotplugger is None else hotplugger.release_all, system_id, domain_name, "device"
-    )
-    async with conn.transaction():
-        await delete_devices_for_system(conn, system_id)
-
-
-async def _finalize_teardown(
-    conn: AsyncConnection,
-    job: Job,
-    system_id: UUID,
-) -> None:
-    """Publish the terminal System state with its worker mutation discharge."""
-    async with conn.transaction(), advisory_xact_lock(conn, LockScope.SYSTEM, system_id):
-        current = await SYSTEMS.get(conn, system_id)
-        if current is None or current.state is not SystemState.TEARING_DOWN:
-            return
-        obligations = RemoteModuleAttemptObligationRepository()
-        await obligations.worker_discharge_system_mutation_obligations(conn, system_id)
-        await SYSTEMS.update_state(conn, system_id, SystemState.TORN_DOWN)
-        await audit_transition(
-            conn,
-            job,
-            project=current.project,
-            object_id=system_id,
-            transition="tearing_down->torn_down",
-            tool="systems.teardown",
+async def _refuse_unowned_teardown(conn: AsyncConnection, system: System) -> None:
+    activation = await _EXTERNAL_BOOT_ACTIVATIONS.get_latest_for_system(conn, system.id)
+    if activation is not None and not await _EXTERNAL_BOOT_ACTIVATIONS.is_settled(
+        conn, activation.id
+    ):
+        raise CategorizedError(
+            "ordinary teardown is fenced by external-boot authority: the provider-host "
+            "authority owns this System's host domain (ADR-0620); run systems.teardown",
+            category=ErrorCategory.CONFLICT,
+            details={
+                "reason": "external_boot_teardown_not_supported",
+                "activation_id": str(activation.id),
+                "activation_state": activation.state.value,
+            },
+            terminal=True,
         )
+    if system.state is SystemState.REPROVISIONING:
+        raise CategorizedError(
+            "teardown refused: the System is mid-reprovision and has no teardown transition; "
+            "re-run systems.teardown once it is ready or failed",
+            category=ErrorCategory.CONFLICT,
+            details={"current_status": system.state.value},
+            terminal=True,
+        )
+
+
+async def _reclaim_core(
+    conn: AsyncConnection, artifact_store: RetiredKeyBatchDeleter, system_id: UUID
+) -> None:
+    """Delete a torn-down System's files and objects; a failure must not reopen the System.
+
+    The investigation-scoped uploaded rootfs (ADR-0441) is a base that sibling Systems may still
+    boot, so only the reconciler sweeps reclaim it (ADR-0442).
+    """
+    try:
+        await reclaim_system_core_after_provider_teardown(
+            conn,
+            artifact_store,
+            system_id,
+            reclaim_snapshot_ledger=False,
+            reclaim_device_ledger=False,
+            discharge_mutation_obligations=False,
+        )
+    except Exception:  # noqa: BLE001 - the teardown is already saved
+        _log.warning("core reclaim after teardown of system %s failed", system_id, exc_info=True)
 
 
 async def teardown_handler(
@@ -774,8 +873,14 @@ async def teardown_handler(
     *,
     resolver: ProviderResolver,
     artifact_store: RetiredKeyBatchDeleter,
-) -> str | None:
+    secret_registry: SecretRegistry,
+    credential: SecretStr,
+) -> str | None | Finalized:
     """Destroy the domain, reclaim console artifacts, and drive the System ``-> torn_down``.
+
+    Snapshots, devices, the domain and its files are one recorded change (#3940), finished with the
+    System, job and audit in one transaction. Every step may be repeated, so a retry repeats them
+    all, unless the last attempt is already known to have completed.
 
     A terminal System (``torn_down`` or ``failed``) takes no state transition: its provider and
     core reclaim re-run idempotently and it keeps its state, so a teardown queued behind a
@@ -795,62 +900,77 @@ async def teardown_handler(
         if system is None:
             return None
         await require_free(conn, system_id)
-        activation = await _EXTERNAL_BOOT_ACTIVATIONS.get_latest_for_system(conn, system_id)
-        if activation is not None and not await _EXTERNAL_BOOT_ACTIVATIONS.is_settled(
-            conn, activation.id
-        ):
-            raise CategorizedError(
-                "ordinary teardown is fenced by external-boot authority: the provider-host "
-                "authority owns this System's host domain (ADR-0620); run systems.teardown",
-                category=ErrorCategory.CONFLICT,
-                details={
-                    "reason": "external_boot_teardown_not_supported",
-                    "activation_id": str(activation.id),
-                    "activation_state": activation.state.value,
-                },
-                terminal=True,
+        await _refuse_unowned_teardown(conn, system)
+        binding = await resolver.binding_for_system(
+            conn, system_id, invocation=invocation_from_job(job)
+        )
+        set_provider_kind(binding.kind.value)
+        recovery = await require_recoverable(
+            conn, binding, EffectOperation.TEARDOWN, credential=credential
+        )
+        runtime = binding.runtime
+        domain_name = runtime.system_handle(system.id, system.domain_name)
+        change: Effect | UUID = system_id
+        if not await teardown_completed(conn, system):
+            change = await begin(
+                conn,
+                job,
+                system_id,
+                domain_name,
+                EffectOperation.TEARDOWN,
+                local_endpoint=recovery.local_endpoint,
+                credential=credential,
             )
-        if system.state is SystemState.REPROVISIONING:
-            raise CategorizedError(
-                "teardown refused: the System is mid-reprovision and has no teardown transition; "
-                "re-run systems.teardown once it is ready or failed",
-                category=ErrorCategory.CONFLICT,
-                details={"current_status": system.state.value},
-                terminal=True,
+            if system.state not in {SystemState.TEARING_DOWN, *TERMINAL_SYSTEM_STATES}:
+                await SYSTEMS.update_state(conn, system_id, SystemState.TEARING_DOWN)
+
+    async def torn_down() -> Job | None:
+        if await settle_torn_down(conn, system_id):
+            await audit_transition(
+                conn,
+                job,
+                project=system.project,
+                object_id=system_id,
+                transition="tearing_down->torn_down",
+                tool="systems.teardown",
             )
-        if system.state not in {SystemState.TEARING_DOWN, *TERMINAL_SYSTEM_STATES}:
-            await SYSTEMS.update_state(conn, system_id, SystemState.TEARING_DOWN)
-    binding = await resolver.binding_for_system(
-        conn, system_id, invocation=invocation_from_job(job)
-    )
-    set_provider_kind(binding.kind.value)
-    provisioner = binding.runtime.provisioner
-    domain_name = binding.runtime.system_handle(system.id, system.domain_name)
-    await _reclaim_snapshots(conn, binding.runtime.snapshot, system_id, domain_name)
-    await _reclaim_devices(conn, binding.runtime.device_hotplug, system_id, domain_name)
-    await asyncio.to_thread(provisioner.teardown, domain_name)
-    await _finalize_teardown(conn, job, system_id)
-    # Provider teardown and the terminal/discharge transaction completed, so a cancellation or
-    # failure during core cleanup cannot expose a terminal System with retained mutations.
-    # The investigation-scoped uploaded rootfs (ADR-0441) is a SHARED, investigation-owned base
-    # reused across Systems, so teardown no longer reclaims it — the object + staged file + row are
-    # reclaimed by the close-driven/TTL reconciler sweeps under the overlay-absence liveness gate
-    # (sweep_investigation_rootfs_reclaim / sweep_expired_investigation_rootfs_reclaim), which
-    # enqueue the reclaim_investigation_rootfs job that performs the reclaim (ADR-0442). A
-    # per-System teardown delete would drop a base a sibling System still boots.
-    # Host-filesystem reclaim (ADR-0385): capture_traffic pcaps are written to local disk by QEMU
-    # under pcap_dir(system_id), not the object store, so they are removed here rather than through
-    # the object-store _reclaim_* helpers. rmtree ignore_errors makes it best-effort on its own, so
-    # an object-store reclaim failure below cannot skip it (and vice versa).
-    await reclaim_system_core_after_provider_teardown(
-        conn,
-        artifact_store,
-        system_id,
-        reclaim_snapshot_ledger=False,
-        reclaim_device_ledger=False,
-        discharge_mutation_obligations=False,
-    )
-    return str(system_id)
+        return await _complete_job(conn, job, system_id, credential=credential)
+
+    if isinstance(change, Effect):
+        try:
+            await _best_effort_release_all(
+                None if runtime.snapshot is None else runtime.snapshot.delete_all,
+                system_id,
+                domain_name,
+                "snapshot",
+                recovery.reply_lost,
+            )
+            await _best_effort_release_all(
+                None if runtime.device_hotplug is None else runtime.device_hotplug.release_all,
+                system_id,
+                domain_name,
+                "device",
+                recovery.reply_lost,
+            )
+            await asyncio.to_thread(runtime.provisioner.teardown, domain_name)
+        except Exception as exc:
+            if recovery.reply_lost(exc):
+                await record_return(conn, change, None, credential=credential)
+                raise
+            failure = describe_failure(job, exc, secret_registry)
+            return await _save(
+                conn,
+                job,
+                change,
+                EffectResult.PARTIAL,
+                functools.partial(_fail_job, conn, job, failure, credential=credential),
+                credential=credential,
+                failure=exc,
+            )
+    done = await _save(conn, job, change, EffectResult.COMPLETED, torn_down, credential=credential)
+    if done.job is not None:
+        await _reclaim_core(conn, artifact_store, system_id)
+    return done
 
 
 def register_handlers(
@@ -860,6 +980,7 @@ def register_handlers(
     secret_registry: SecretRegistry,
     artifact_store: RetiredKeyBatchDeleter,
     external_boot: ExternalBootOperations,
+    incarnation_credential: SecretStr,
     authority_system: AuthoritySystemWorkerPorts | None = None,
 ) -> None:
     """Bind the provision/teardown/reprovision/authorize_ssh_key/check_ssh_reachable handlers.
@@ -870,7 +991,7 @@ def register_handlers(
     live System.
     """
 
-    async def provision(conn: AsyncConnection, job: Job) -> str | None | AuthoritySystemResponseV1:
+    async def provision(conn: AsyncConnection, job: Job) -> JobHandlerResult:
         if "authority_system_v1" in job.payload:
             if authority_system is None:
                 raise CategorizedError(
@@ -880,10 +1001,14 @@ def register_handlers(
                 )
             return await execute_authority_system_job(conn, job, ports=authority_system)
         return await provision_handler(
-            conn, job, resolver=resolver, secret_registry=secret_registry
+            conn,
+            job,
+            resolver=resolver,
+            secret_registry=secret_registry,
+            credential=incarnation_credential,
         )
 
-    async def teardown(conn: AsyncConnection, job: Job) -> str | None | AuthoritySystemResponseV1:
+    async def teardown(conn: AsyncConnection, job: Job) -> JobHandlerResult:
         if "authority_system_v1" in job.payload:
             if authority_system is None:
                 raise CategorizedError(
@@ -892,7 +1017,14 @@ def register_handlers(
                     terminal=True,
                 )
             return await execute_authority_system_job(conn, job, ports=authority_system)
-        return await teardown_handler(conn, job, resolver=resolver, artifact_store=artifact_store)
+        return await teardown_handler(
+            conn,
+            job,
+            resolver=resolver,
+            artifact_store=artifact_store,
+            secret_registry=secret_registry,
+            credential=incarnation_credential,
+        )
 
     registry.register(JobKind.PROVISION, provision)
     registry.register(

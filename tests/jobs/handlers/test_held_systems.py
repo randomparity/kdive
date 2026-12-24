@@ -30,7 +30,7 @@ from kdive.jobs.handlers.artifacts import vmcore
 from kdive.jobs.handlers.connectivity import ssh_authorize
 from kdive.jobs.handlers.control import capture_traffic, control, diagnostic_sysrq
 from kdive.jobs.handlers.runs import boot, install
-from kdive.jobs.models import HandlerRegistry
+from kdive.jobs.models import HandlerRegistry, JobHandlerResult
 from kdive.jobs.worker import Worker
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.services.effects import SystemHeld
@@ -89,11 +89,18 @@ _SECRETS = SecretRegistry()
 _DEVICE = {"secret_registry": _SECRETS, "incarnation_credential": _CREDENTIAL}
 _REDACT = {"secret_registry": _SECRETS}
 _STORE = {"artifact_store": None}
+_CHANGE = {"secret_registry": _SECRETS, "credential": _CREDENTIAL}
 _CAPTURE = {"publication": None, "supervisor": None}
 _ATTACHED = {"from_state": SystemDeviceState.ATTACHED}
 _K, _P, _S = JobKind, payloads, SystemState
 _CASES = (
-    _Case(_K.PROVISION, systems.provision_handler, _P.SystemPayload, _S.PROVISIONING),
+    _Case(
+        _K.PROVISION,
+        systems.provision_handler,
+        _P.SystemPayload,
+        _S.PROVISIONING,
+        args=_CHANGE,
+    ),
     _Case(
         _K.REPROVISION,
         systems.reprovision_handler,
@@ -101,7 +108,7 @@ _CASES = (
         _S.REPROVISIONING,
         fields={"profile_digest": "d"},
     ),
-    _Case(_K.TEARDOWN, systems.teardown_handler, _P.TeardownPayload, args=_STORE),
+    _Case(_K.TEARDOWN, systems.teardown_handler, _P.TeardownPayload, args={**_STORE, **_CHANGE}),
     _Case(
         _K.SNAPSHOT,
         systems.snapshot_handler,
@@ -258,7 +265,7 @@ def test_the_worker_returns_a_job_it_could_not_start(
             system = await seed_system(conn)
             holds: list[UUID] = []
 
-            async def handler(handler_conn: AsyncConnection, job: Job) -> str | None:
+            async def handler(handler_conn: AsyncConnection, job: Job) -> JobHandlerResult:
                 if not holds:
                     holds.append((await hold_system(conn, system))[0])
                 return await systems.teardown_handler(
@@ -266,6 +273,8 @@ def test_the_worker_returns_a_job_it_could_not_start(
                     job,
                     resolver=cast(Any, _Provider(bind=False)),
                     artifact_store=_ANY,
+                    secret_registry=_SECRETS,
+                    credential=_CREDENTIAL,
                 )
 
             registry = HandlerRegistry()

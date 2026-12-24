@@ -67,12 +67,14 @@ class JobRecyclePolicy(StrEnum):
     """Rows an enqueue may reset under an existing deduplication key.
 
     ``FAILED`` resets only a ``failed`` row, so a ``succeeded`` job still replays (#2929).
+    ``FAILED_OR_CANCELED`` lets a new admin request also restart a canceled job (#3940).
     ``FAILED_OR_LAPSED_EXHAUSTED`` resets a ``failed`` row, or requeues a ``running`` row whose
     final charged attempt's lease lapsed on the database clock (ADR-0620, #2889).
     """
 
     NEVER = "never"
     FAILED = "failed"
+    FAILED_OR_CANCELED = "failed_or_canceled"
     TERMINAL = "terminal"
     TERMINAL_OR_CANCELED = "terminal_or_canceled"
     FAILED_OR_LAPSED_EXHAUSTED = "failed_or_lapsed_exhausted"
@@ -82,6 +84,7 @@ class JobRecyclePolicy(StrEnum):
 _RECYCLED_STATES: dict[JobRecyclePolicy, frozenset[JobState]] = {
     JobRecyclePolicy.NEVER: frozenset(),
     JobRecyclePolicy.FAILED: frozenset({JobState.FAILED}),
+    JobRecyclePolicy.FAILED_OR_CANCELED: frozenset({JobState.FAILED, JobState.CANCELED}),
     JobRecyclePolicy.TERMINAL: frozenset({JobState.FAILED, JobState.SUCCEEDED}),
     JobRecyclePolicy.TERMINAL_OR_CANCELED: frozenset(
         {JobState.FAILED, JobState.SUCCEEDED, JobState.CANCELED}

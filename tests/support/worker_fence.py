@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import timedelta
 from typing import Any
@@ -12,12 +13,15 @@ import psycopg
 from psycopg.types.json import Jsonb
 from pydantic import SecretStr
 
+from kdive.db.repositories import JOBS
 from kdive.domain.capacity.state import JobState
 from kdive.domain.errors import CategorizedError
 from kdive.domain.operations.jobs import Job, JobAuthorizing, JobKind
 from kdive.jobs import queue
+from kdive.jobs.models import Finalized
 from kdive.jobs.payloads import ActivePayloadModel, Authorizing
 from kdive.jobs.worker import DEFAULT_ACCEPTED_LANES
+from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.worker_lifecycle.authority_store import CURRENT_WORKER_FENCE_PROTOCOL
 from tests.support.effects import local_binding
 
@@ -101,26 +105,40 @@ async def enqueue_and_claim(
 
 
 async def fail_claimed(conn: psycopg.AsyncConnection, job: Job, error: CategorizedError) -> Job:
-    """Record a handler's failure as its worker does, and return the requeued or failed job."""
+    """Record a handler's failure as its worker does, and return the requeued or failed job.
+
+    A handler that already saved the failure with its change leaves the worker nothing to record.
+    """
     assert job.worker_id is not None
-    failed = await queue.fail(
-        conn,
-        job,
-        error.category,
-        incarnation_credential=incarnation_credential(job.worker_id),
-        terminal=error.terminal,
-    )
+    failed = await JOBS.get(conn, job.id)
+    assert failed is not None
+    if failed.state is JobState.RUNNING:
+        failed = await queue.fail(
+            conn,
+            job,
+            error.category,
+            incarnation_credential=incarnation_credential(job.worker_id),
+            terminal=error.terminal,
+        )
     assert failed.state is not JobState.RUNNING, f"job {job.id} is no longer held by its worker"
     return failed
 
 
-async def run_claimed[Result](
-    handler: Callable[..., Awaitable[Result]],
+async def run_claimed(
+    handler: Callable[..., Awaitable[Any]],
     conn: psycopg.AsyncConnection,
     job: Job,
     **ports: Any,
-) -> Result:
-    """Run ``handler`` for a job whose claim is live, in autocommit as the worker does."""
+) -> Any:
+    """Run ``handler`` for a job whose claim is live, in autocommit as the worker does.
+
+    A handler that ends its own job gets the worker's credential. Its saved failure is raised and
+    its saved result returned, as for a handler whose job the worker ends.
+    """
+    accepted = inspect.signature(handler).parameters
+    if "credential" in accepted:
+        ports.setdefault("credential", incarnation_credential(job.worker_id or ""))
+        ports.setdefault("secret_registry", SecretRegistry())
     autocommit = conn.autocommit
     await conn.set_autocommit(True)
     try:
@@ -130,6 +148,12 @@ async def run_claimed[Result](
             (job.id, job.worker_id, job.claim_number),
         )
         assert held.rowcount == 1, f"no worker holds {job.kind} job {job.id} with this claim"
-        return await handler(conn, job, **ports)
+        result = await handler(conn, job, **ports)
     finally:
         await conn.set_autocommit(autocommit)
+    if not isinstance(result, Finalized):
+        return result
+    if result.failure is not None:
+        raise result.failure
+    assert result.job is not None, f"{job.kind} job {job.id} ended before its change finished"
+    return result.job.result_ref

@@ -32,11 +32,13 @@ from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.resource_registration import register_discovered_resource
 from kdive.providers.core.runtime import (
     BootstrapKeyCapabilities,
+    ChangeRecovery,
     ConsoleCapabilities,
     ProviderRuntime,
     ProviderSupport,
     RootfsCapabilities,
 )
+from kdive.providers.local_libvirt.change_recovery import reply_lost
 from kdive.providers.local_libvirt.console import (
     LocalLibvirtConsoleReader,
     LocalLibvirtConsoleSnapshotter,
@@ -257,6 +259,7 @@ def provider_resolver(
             supports_diagnostic_sysrq=supports_diagnostic_sysrq,
             supports_crash_watch=supports_crash_watch,
         ),
+        change_recovery=ChangeRecovery("qemu:///system", reply_lost),
         rootfs=RootfsCapabilities(validator=lambda _: None),
         platform_root_cmdline=platform_root_cmdline,
         bootstrap_key=(

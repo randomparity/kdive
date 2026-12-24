@@ -24,6 +24,7 @@ from kdive.domain.operations.jobs import Job
 from kdive.serialization import JsonValue
 
 HELD_REASON = "system_held"
+UNKNOWN_RESULT_REASON = "change_result_unknown"
 HELD_DETAIL = "an earlier change to this System has not been confirmed as finished"
 
 
@@ -90,6 +91,8 @@ class Hold:
                 "Wait for the call to finish. If its worker has died, ask the host operator to "
                 "run worker recovery, which records that the worker ended."
             )
+        if self.effect.local_endpoint is None:
+            return "Wait for the reconciler to ask the provider whether the change has ended."
         if not self.host_rebooted:
             return (
                 "Wait for the reconciler to ask the provider. If the hold remains, ask the host "

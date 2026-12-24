@@ -15,6 +15,9 @@ Two distinct losses follow from that one window, and this module pins both (ADR-
    **`succeeded`** — so ADR-0454's "the newest terminal job did not fail" branch attributes
    nothing at all.
 
+Reprovision still has this window. Provision fails its System and its job in one transaction
+(#3940), so it does not.
+
 Both are simulated by running the real handler against a real database and then simply *not*
 calling `queue.fail`, which is exactly what the worker does when it dies in the window.
 """
@@ -39,7 +42,7 @@ from kdive.domain.lifecycle.records import System
 from kdive.domain.operations.jobs import Job, JobKind
 from kdive.jobs import queue
 from kdive.jobs.handlers import systems as systems_handlers
-from kdive.jobs.payloads import SystemPayload
+from kdive.jobs.payloads import ReprovisionPayload
 from kdive.mcp.tools.lifecycle.systems.view import (
     ABANDONED_JOB_SYSTEM_FAILURE_DETAIL,
     NO_JOB_SYSTEM_FAILURE_DETAIL,
@@ -79,12 +82,12 @@ _PROFILE: dict[str, Any] = {
 
 
 class _FailingProvisioner:
-    """A provisioner whose `provision` always raises a non-retryable configuration error."""
+    """A provisioner whose `reprovision` always raises a non-retryable configuration error."""
 
     def __init__(self) -> None:
         self.torn_down: list[str] = []
 
-    def provision(
+    def reprovision(
         self,
         system_id: UUID,
         profile: Any,
@@ -128,32 +131,32 @@ async def _seed_system(pool: AsyncConnectionPool) -> tuple[str, str]:
                 agent_session="s",
                 project="proj",
                 allocation_id=allocation.id,
-                state=SystemState.PROVISIONING,
+                state=SystemState.REPROVISIONING,
                 provisioning_profile=_PROFILE,
             ),
         )
     return str(system.id), str(allocation.id)
 
 
-async def _enqueue_provision(
+async def _enqueue_reprovision(
     pool: AsyncConnectionPool, system_id: str, *, max_attempts: int
 ) -> None:
     async with pool.connection() as conn:
         await queue.enqueue(
             conn,
-            JobKind.PROVISION,
-            SystemPayload(system_id=system_id),
+            JobKind.REPROVISION,
+            ReprovisionPayload(system_id=system_id, profile_digest="d"),
             {"principal": "alice", "agent_session": "s", "project": "proj"},
-            f"{system_id}:provision",
+            f"{system_id}:reprovision",
             max_attempts=max_attempts,
         )
 
 
 async def _claim(pool: AsyncConnectionPool) -> Job:
-    """Claim the queued provision job exactly as the worker's `dequeue` does."""
+    """Claim the queued reprovision job exactly as the worker's `dequeue` does."""
     async with pool.connection() as conn:
         job = await dequeue_as_current_worker(conn, _WORKER)
-    assert job is not None, "expected a claimable provision job"
+    assert job is not None, "expected a claimable reprovision job"
     return job
 
 
@@ -169,7 +172,7 @@ async def _lapse_lease(pool: AsyncConnectionPool, job_id: UUID) -> None:
 async def _run_handler_until_it_raises(
     pool: AsyncConnectionPool, job: Job, provisioner: _FailingProvisioner
 ) -> None:
-    """Run `provision_handler` on an autocommit connection, as `_run_handler` does.
+    """Run `reprovision_handler` on an autocommit connection, as `_run_handler` does.
 
     The worker would now acquire a *second* connection for `queue.fail`. This helper stops
     short of that on purpose: the whole point is what a worker that never got there leaves
@@ -179,7 +182,7 @@ async def _run_handler_until_it_raises(
         await conn.set_autocommit(True)
         with pytest.raises(CategorizedError) as excinfo:
             await run_claimed(
-                systems_handlers.provision_handler,
+                systems_handlers.reprovision_handler,
                 conn,
                 job,
                 resolver=provider_resolver(provisioner=provisioner),
@@ -216,7 +219,7 @@ def test_abandoned_job_does_not_erase_the_systems_failure_category(migrated_url:
     async def _run() -> None:
         async with _pool(migrated_url) as pool:
             system_id, _ = await _seed_system(pool)
-            await _enqueue_provision(pool, system_id, max_attempts=1)
+            await _enqueue_reprovision(pool, system_id, max_attempts=1)
             job = await _claim(pool)
             await _run_handler_until_it_raises(pool, job, _FailingProvisioner())
 
@@ -262,7 +265,7 @@ def test_reclaimed_job_that_re_enters_a_failed_system_keeps_the_real_category(
     async def _run() -> None:
         async with _pool(migrated_url) as pool:
             system_id, _ = await _seed_system(pool)
-            await _enqueue_provision(pool, system_id, max_attempts=3)
+            await _enqueue_reprovision(pool, system_id, max_attempts=3)
             first = await _claim(pool)
             await _run_handler_until_it_raises(pool, first, _FailingProvisioner())
 
@@ -277,7 +280,7 @@ def test_reclaimed_job_that_re_enters_a_failed_system_keeps_the_real_category(
             async with pool.connection() as conn:
                 await conn.set_autocommit(True)
                 result = await run_claimed(
-                    systems_handlers.provision_handler,
+                    systems_handlers.reprovision_handler,
                     conn,
                     second,
                     resolver=provider_resolver(provisioner=reentry),
@@ -323,7 +326,7 @@ def test_recorded_failure_category_is_committed_with_the_failed_transition(
     async def _run() -> None:
         async with _pool(migrated_url) as pool:
             system_id, _ = await _seed_system(pool)
-            await _enqueue_provision(pool, system_id, max_attempts=3)
+            await _enqueue_reprovision(pool, system_id, max_attempts=3)
             job = await _claim(pool)
             await _run_handler_until_it_raises(pool, job, _FailingProvisioner())
 
@@ -364,7 +367,7 @@ def test_state_and_category_roll_back_together(
     async def _run() -> None:
         async with _pool(migrated_url) as pool:
             system_id, _ = await _seed_system(pool)
-            await _enqueue_provision(pool, system_id, max_attempts=3)
+            await _enqueue_reprovision(pool, system_id, max_attempts=3)
             job = await _claim(pool)
             # `_record_system_failure` swallows the audit error to preserve the provider error,
             # so the handler still raises the original CategorizedError.
@@ -376,7 +379,7 @@ def test_state_and_category_roll_back_together(
                 )
                 row = await cur.fetchone()
             assert row is not None
-            assert row["state"] == SystemState.PROVISIONING.value
+            assert row["state"] == SystemState.REPROVISIONING.value
             assert row["failure_category"] is None
 
     asyncio.run(_run())
