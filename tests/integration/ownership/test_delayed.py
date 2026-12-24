@@ -1,5 +1,6 @@
 """Accepted effects survive actual worker death and retain attributable replacement history."""
 
+import time
 from dataclasses import replace
 from uuid import uuid4
 
@@ -9,7 +10,7 @@ from tests.integration.ownership import delayed
 from tests.integration.ownership.delayed import exercise, require_hold
 from tests.integration.ownership.execution import Executor, Observation, Operation
 from tests.integration.ownership.resources import Bucket
-from tests.integration.ownership.workers import Actor
+from tests.integration.ownership.workers import CONFIG, Actor
 
 
 @pytest.mark.parametrize("kind", ["provision", "capture", "teardown"])
@@ -21,6 +22,24 @@ def test_effect_finishes_after_observed_worker_death(
     assert result.adopted == result.first.identity
     assert result.hold.owner == result.first.actor
     require_hold(result.hold, result.first)
+
+
+def test_capture_write_outlasting_the_lease_keeps_the_claim_proof(
+    migrated_url: str, bucket: Bucket, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    advance = Executor.advance
+    slowed: list[Operation] = []
+
+    def slow_write(executor: Executor, operation: Operation, stage: str) -> Observation:
+        if stage == "raw":
+            time.sleep(CONFIG.lease.total_seconds() + 0.1)
+            slowed.append(operation)
+        return advance(executor, operation, stage)
+
+    monkeypatch.setattr(Executor, "advance", slow_write)
+    result = exercise(migrated_url, bucket, "capture")
+    assert slowed == [result.first]
+    assert result.dead_before_effect
 
 
 def _early_writes(

@@ -8,6 +8,7 @@ import time
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from datetime import datetime
 from queue import Empty
 from typing import Any
 from unittest.mock import patch
@@ -261,9 +262,9 @@ def require_submission(case: Case, operation: Operation, target: Target) -> None
         ), "wrong journaled capture execution identity"
 
 
-def witness(case: Case, executor: Executor, child: Any, operation: Operation) -> Death:
-    assert case.run.shared.stopped.wait(10), "first worker renewal did not stop"
-    deadline = lease(case.run)
+def witness(
+    case: Case, executor: Executor, child: Any, operation: Operation, deadline: datetime
+) -> Death:
     held_state(case, executor, operation)
     pid = child.pid
     finish(child, kill=True)
@@ -336,9 +337,12 @@ def drive(
     with running(run, target, executor) as child:
         first = accepted(executor, run.actor)
         require_submission(case, first, target)
+        assert run.shared.stopped.wait(10), "first worker renewal did not stop"
+        # Read the lease before the raw write, which can outlast it.
+        deadline = lease(run)
         if first.kind == "capture":
             executor.advance(first, "raw")
-        death = witness(case, executor, child, first)
+        death = witness(case, executor, child, first, deadline)
         prefix = executor.history()
         hold = recover(case, executor, first)
         assert isinstance(hold, Hold), "incomplete work was adopted"
