@@ -1252,7 +1252,8 @@ def test_stop_signaling_and_observation_share_a_45_second_ceiling() -> None:
     assert response.code == "deadline_exceeded"
     assert response.message == (
         "kdive-live-worker@1.service has not exited within the stop time limit and is still "
-        "finishing its job; wait for the job to finish, then run the same command again"
+        "finishing its job; wait for the job to finish, then run the same command again. "
+        "If it never exits, see 'Stopping a busy worker' in the live-stack runbook"
     )
     assert clock.value == pytest.approx(45.0)
     assert authority.terminations == []

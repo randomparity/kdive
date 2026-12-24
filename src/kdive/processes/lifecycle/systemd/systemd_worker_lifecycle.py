@@ -716,7 +716,8 @@ class SystemdWorkerLifecycle:
                 raise
             raise _WorkerStillRunning(
                 f"{state.unit} has not exited within the stop time limit and is still finishing "
-                "its job; wait for the job to finish, then run the same command again"
+                "its job; wait for the job to finish, then run the same command again. If it never "
+                "exits, see 'Stopping a busy worker' in the live-stack runbook"
             ) from exc
 
     async def _terminate_for_stop(
