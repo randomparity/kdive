@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import socket
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,20 @@ from kdive.profiles.provisioning import ProvisioningProfile
 from kdive.providers.local_libvirt.lifecycle.xml import render_domain_xml
 from tests.mcp.debug.session_support import PROFILE
 from tests.support.domain_ownership import drop_ownership_metadata
+
+
+def ephemeral_port_pair() -> tuple[int, int]:
+    """Return two distinct loopback ports the OS reported free, for the gdbstub and SSH forward."""
+    with (
+        socket.socket(socket.AF_INET, socket.SOCK_STREAM) as gdb_socket,
+        socket.socket(socket.AF_INET, socket.SOCK_STREAM) as ssh_socket,
+    ):
+        gdb_socket.bind(("127.0.0.1", 0))
+        ssh_socket.bind(("127.0.0.1", 0))
+        gdb_port = int(gdb_socket.getsockname()[1])
+        ssh_port = int(ssh_socket.getsockname()[1])
+    assert gdb_port != ssh_port
+    return gdb_port, ssh_port
 
 
 def render_panicking_domain(
@@ -40,14 +55,15 @@ def render_panicking_domain(
     section.pop("crashkernel", None)
     profile = ProvisioningProfile.parse(data)
     # ssh_port is required on every rendered domain (ADR-0281, #937) even though this panic-boot
-    # never reaches sshd; pinned distinct from the gdb port. Omitting it raised CONFIGURATION_ERROR
-    # before the boot (the #1255 live-proof gap).
+    # never reaches sshd, but QEMU still binds it. Omitting it raised CONFIGURATION_ERROR before the
+    # boot (the #1255 live-proof gap). A fixed port fails the boot when another socket holds it.
+    gdb_port, ssh_port = ephemeral_port_pair()
     base = render_domain_xml(
         uuid4(),
         profile,
         disk_path=str(disk),
-        gdb_port=51299,
-        ssh_port=51298,
+        gdb_port=gdb_port,
+        ssh_port=ssh_port,
         kernel_path=Path(bzimage),
     )
     root = ET.fromstring(base)  # noqa: S314 - kdive-rendered, trusted
