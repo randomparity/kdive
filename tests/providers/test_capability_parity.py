@@ -55,6 +55,11 @@ _WAIVERS: dict[str, str] = {
         "local discovers its host; remote resource rows are inventory-owned (ADR-0112), so "
         "remote has no discovery registrar rather than an unreachable no-op adapter."
     ),
+    **dict.fromkeys(
+        ("port:change_recovery.local_endpoint", "port:change_recovery.reply_lost"),
+        "remote-libvirt has no way yet to prove that an interrupted change has ended, so ordinary "
+        "provision and teardown are refused there until #3934.",
+    ),
     "port:domain_presence": (
         "the stranded observation serves local-libvirt, where #3138 and ADR-0752's inventory "
         "declaration live; a remote stranded System stays stranded (ADR-0816 amendment, #3574)."

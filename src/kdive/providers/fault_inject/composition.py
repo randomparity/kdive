@@ -15,6 +15,7 @@ from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.runtime import (
+    ChangeRecovery,
     DebugCapabilities,
     ProviderRuntime,
     ProviderSupport,
@@ -165,6 +166,9 @@ def build_runtime(
                 FaultedHotplug(port, engine, inventory) if engine is not None else port
             ),
             work_status=work,
+            change_recovery=ChangeRecovery(
+                "fault-inject", reply_lost=lambda exc: isinstance(exc, TimeoutError)
+            ),
             binding=ResourceBindingCapabilities(
                 rebind_for_resource=lambda _name: assemble(engine, behaviour, invocation),
                 rebind_with_capabilities=rebind,
