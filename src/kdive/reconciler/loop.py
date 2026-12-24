@@ -117,6 +117,7 @@ from kdive.reconciler.loop_telemetry import ReconcilerTelemetry
 from kdive.reconciler.repairs import allocations as allocation_repairs
 from kdive.reconciler.repairs import console_rotation as console_rotation_repairs
 from kdive.reconciler.repairs import debug_sessions as debug_session_repairs
+from kdive.reconciler.repairs import effects as effect_repairs
 from kdive.reconciler.repairs import external_boot as external_boot_repairs
 from kdive.reconciler.repairs import jobs as job_repairs
 from kdive.reconciler.repairs import systems as system_repairs
@@ -639,6 +640,15 @@ def _vmcore_retention_repair(
     return lambda conn: sweep_vmcore_retention(conn, reconcile_config.upload_store, days)
 
 
+def _effect_recovery(
+    _reaper: InfraReaper, config: ReconcileConfig, _grace: timedelta, _state: _RepairState
+) -> _AnyRepairFn | None:
+    resolver = config.provider_resolver
+    if resolver is None:
+        return None
+    return lambda conn: effect_repairs.recover_unfinished_effects(conn, resolver)
+
+
 _REPAIR_CATALOG: tuple[_RepairCatalogEntry, ...] = (
     _RepairCatalogEntry(
         "expired_allocations",
@@ -674,6 +684,8 @@ _REPAIR_CATALOG: tuple[_RepairCatalogEntry, ...] = (
         lambda _r, _c, _g, _state: _repair_abandoned_jobs,
         report_field="abandoned_jobs",
     ),
+    # Before the repairs that change a System, which skip a held one. Absent without a resolver.
+    _RepairCatalogEntry("recovered_effects", _effect_recovery),
     # After abandoned_jobs, which may dead-letter an orphan's teardown this pass (#2978). The count
     # is new warnings, one per System per failure; no report field.
     _RepairCatalogEntry(
