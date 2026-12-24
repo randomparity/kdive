@@ -4229,3 +4229,293 @@ def test_authority_proof_tears_down_only_after_its_prerequisites_installed_acl()
     )
     assert guard in cleanup
     assert cleanup.index(guard) < cleanup.index("ansible-playbook -i inventory")
+
+
+GUEST_APPARMOR_TASKS = LOCAL_WORKER / "tasks" / "guest_apparmor.yml"
+
+
+def _guest_apparmor_tasks() -> list[dict[str, Any]]:
+    return yaml.safe_load(GUEST_APPARMOR_TASKS.read_text(encoding="utf-8"))
+
+
+def _guest_apparmor_task(name: str) -> dict[str, Any]:
+    for block in _guest_apparmor_tasks():
+        for task in block.get("block", []):
+            if task["name"] == name:
+                return {**task, "when": block["when"]}
+    raise AssertionError(f"no task named {name!r}")
+
+
+def test_guest_apparmor_gate_is_debian_with_apparmor_enabled() -> None:
+    fact = _task(
+        _guest_apparmor_tasks(), "Decide whether session guests get per-domain AppArmor profiles"
+    )
+    expression = cast(dict[str, str], fact["ansible.builtin.set_fact"])[
+        "local_worker_host_guest_apparmor"
+    ]
+    env = Environment(undefined=StrictUndefined)
+    for family, status, expected in [
+        ("Debian", "enabled", "True"),
+        ("Debian", "disabled", "False"),
+        ("RedHat", "enabled", "False"),
+    ]:
+        facts = {"os_family": family, "apparmor": {"status": status}}
+        assert env.from_string(expression).render(ansible_facts=facts).strip() == expected
+    no_fact = env.from_string(expression).render(ansible_facts={"os_family": "Debian"})
+    assert no_fact.strip() == "False"
+
+
+def test_guest_apparmor_runs_on_both_host_plays() -> None:
+    local = yaml.safe_load((LOCAL_WORKER / "tasks" / "main.yml").read_text(encoding="utf-8"))
+    local_import = _task(local, "Confine session guests with per-domain AppArmor profiles")
+    assert local_import["ansible.builtin.import_tasks"] == "guest_apparmor.yml"
+    runner = yaml.safe_load(MAIN_TASKS.read_text(encoding="utf-8"))
+    runner_import = _task(runner, "Import reusable session guest AppArmor confinement")
+    assert runner_import["ansible.builtin.import_role"] == {
+        "name": "local_worker_host",
+        "tasks_from": "guest_apparmor.yml",
+    }
+    assert runner_import["vars"] == {
+        "local_worker_host_operator_user": "{{ live_vm_host_operator_user }}"
+    }
+    names = [t["name"] for t in runner]
+    assert names.index("Import reusable session guest AppArmor confinement") < names.index(
+        "Install the boot-persistent session libvirtd system unit"
+    )
+
+
+def test_guest_apparmor_role_files_exist() -> None:
+    for task_name in ("Install the QEMU confinement shim", "Install the AppArmor profile helper"):
+        source = _guest_apparmor_task(task_name)["ansible.builtin.copy"]["src"]
+        assert (LOCAL_WORKER / "files" / source).is_file()
+    hook = _guest_apparmor_task("Install the KDIVE libvirt qemu hook")
+    assert "'kdive_guest_apparmor_hook.py'" in hook["ansible.builtin.copy"]["content"]
+    assert (LOCAL_WORKER / "files" / "kdive_guest_apparmor_hook.py").is_file()
+
+
+def test_guest_apparmor_links_every_emulator_name() -> None:
+    find = _guest_apparmor_task("Find the host's QEMU system emulator names")
+    assert find["when"] == "local_worker_host_guest_apparmor"
+    assert cast(dict[str, str], find["ansible.builtin.find"])["file_type"] == "any"
+
+
+def test_guest_apparmor_sudoers_and_daemon_rules() -> None:
+    sudoers = _guest_apparmor_task(
+        "Allow the operator to run exactly the profile helper operations"
+    )
+    copy = cast(dict[str, str], sudoers["ansible.builtin.copy"])
+    assert copy["validate"] == "visudo -cf %s"
+    assert copy["mode"] == "0440"
+    assert copy["content"].count("NOPASSWD:") == 1
+    assert (
+        "/usr/lib/kdive/kdive-guest-apparmor prepare, /usr/lib/kdive/kdive-guest-apparmor release"
+        in copy["content"]
+    )
+    rule = _guest_apparmor_task(
+        "Let the libvirtd profile exec sudo for the hook and the confinement shim"
+    )
+    block = cast(dict[str, str], rule["ansible.builtin.blockinfile"])
+    assert block["path"] == "/etc/apparmor.d/local/usr.sbin.libvirtd"
+    assert block["block"].splitlines() == [
+        "{{ local_worker_host_sudo_binary.stdout }} PUx,",
+        "/usr/bin/kdive-qemu-confine PUx,",
+    ]
+
+
+def test_guest_apparmor_reloads_the_libvirtd_profile_on_every_converge() -> None:
+    """A reload gated on the block changing is never retried after it fails once."""
+    install = next(block for block in _guest_apparmor_tasks() if "block" in block)
+    reload = next(
+        task
+        for task in install["block"]
+        if task["name"] == "Reload the libvirtd profile with the hook's rules"
+    )
+    assert "when" not in reload
+    assert reload["ansible.builtin.command"]["argv"] == [
+        "apparmor_parser",
+        "-r",
+        "/etc/apparmor.d/usr.sbin.libvirtd",
+    ]
+    assert reload["changed_when"] == "local_worker_host_libvirtd_local_rule.changed"
+
+
+def test_guest_apparmor_removal_branch_covers_every_installed_path() -> None:
+    removal = _guest_apparmor_task("Remove the session guest AppArmor files")
+    assert removal["when"] == "not local_worker_host_guest_apparmor"
+    assert set(removal["loop"]) == {
+        "/etc/libvirt/hooks/qemu.d/50-kdive-guest-apparmor",
+        "/etc/sudoers.d/kdive-guest-apparmor",
+        "{{ local_worker_host_guest_apparmor_shim_dir }}",
+        "/usr/bin/kdive-qemu-confine",
+        "/usr/lib/kdive/kdive-guest-apparmor",
+        "/var/lib/kdive/guest-apparmor",
+    }
+    rule = _guest_apparmor_task("Remove the hook's sudo and shim rules from the libvirtd profile")
+    assert rule["ansible.builtin.blockinfile"]["state"] == "absent"
+
+
+def _session_unit_content(gated: bool) -> str:
+    tasks = yaml.safe_load(_text(MAIN_TASKS))
+    install = _task(tasks, "Install the boot-persistent session libvirtd system unit")
+    content = cast(dict[str, str], install["ansible.builtin.copy"])["content"]
+    env = Environment(undefined=StrictUndefined, trim_blocks=True)
+    return env.from_string(content).render(
+        live_vm_host_operator_user="op",
+        live_vm_host_worker_libvirt_group="kdive-live-libvirt",
+        local_worker_host_guest_apparmor=gated,
+        local_worker_host_guest_apparmor_shim_dir="/usr/lib/kdive/qemu-confine",
+    )
+
+
+def test_session_libvirtd_unit_puts_the_shim_first_when_gated() -> None:
+    assert (
+        "Environment=PATH=/usr/lib/kdive/qemu-confine:/usr/local/sbin:/usr/local/bin:"
+        "/usr/sbin:/usr/bin:/sbin:/bin\n"
+    ) in _session_unit_content(True)
+    assert "Environment=PATH=" not in _session_unit_content(False)
+
+
+@pytest.mark.parametrize(
+    ("environ", "passes"),
+    [
+        ("XDG_RUNTIME_DIR=/run\0PATH=/usr/lib/kdive/qemu-confine:/usr/bin\0", True),
+        ("PATH=/usr/lib/kdive/qemu-confine:/usr/bin\0", True),
+        ("PATH=/usr/local/sbin:/usr/bin\0", False),
+        ("LD_LIBRARY_PATH=/usr/lib/kdive/qemu-confine:\0", False),
+    ],
+)
+def test_verify_requires_the_shim_on_the_running_daemon_path(environ: str, passes: bool) -> None:
+    tasks = yaml.safe_load(_text(VERIFY_TASKS))
+    check = _task(tasks, "Require the confinement shim first on the session libvirtd PATH")
+    assert check["when"] == "local_worker_host_guest_apparmor"
+    that = cast(dict[str, list[str]], check["ansible.builtin.assert"])["that"]
+    env = Environment(undefined=StrictUndefined)
+    env.filters["b64decode"] = lambda value: value
+    rendered = env.from_string("{{ " + that[0] + " }}").render(
+        live_vm_host_system_libvirt_environ={"content": environ},
+        local_worker_host_guest_apparmor_shim_dir="/usr/lib/kdive/qemu-confine",
+    )
+    assert rendered == str(passes)
+
+
+def test_guest_apparmor_hook_gets_the_operator_uid() -> None:
+    hook = _guest_apparmor_task("Install the KDIVE libvirt qemu hook")
+    copy = cast(dict[str, str], hook["ansible.builtin.copy"])
+
+    def role_file(_kind: str, name: str) -> str:
+        return (LOCAL_WORKER / "files" / name).read_text(encoding="utf-8")
+
+    rendered = (
+        Environment(undefined=StrictUndefined)
+        .from_string(copy["content"])
+        .render(
+            lookup=role_file,
+            local_worker_host_operator_user="op",
+            ansible_facts={
+                "getent_passwd": {"op": ["x", "1234", "1234", "", "/home/op", "/bin/sh"]}
+            },
+        )
+    )
+    assert 'OPERATOR_UID = "1234"' in rendered
+    assert "@OPERATOR_UID@" not in rendered
+    assert (copy["dest"], copy["mode"]) == (
+        "/etc/libvirt/hooks/qemu.d/50-kdive-guest-apparmor",
+        "0755",
+    )
+
+
+@pytest.mark.parametrize(
+    ("daemon", "confine_exists", "environ", "adopted"),
+    (
+        ("libvirtd", True, "XDG_RUNTIME_DIR=/run\0PATH={confine}:/usr/bin\0", True),
+        ("libvirtd", True, "PATH=/usr/bin:{confine}\0", False),
+        ("libvirtd", True, "LD_LIBRARY_PATH={confine}:/x\0PATH=/usr/bin\0", False),
+        ("libvirtd", True, "HOME=/home/op\0", False),
+        ("libvirtd", True, "PATH=/usr/bin\0PATH={confine}:/usr/bin\0", False),
+        ("libvirtd", True, None, False),
+        ("libvirtd", False, "PATH=/usr/bin\0", True),
+        ("virtqemud", True, "PATH=/usr/bin\0", True),
+    ),
+)
+def test_installer_refuses_an_adopted_libvirtd_without_the_shim_path(
+    tmp_path: Path, daemon: str, confine_exists: bool, environ: str | None, adopted: bool
+) -> None:
+    """ADR-0879: an adopted daemon that predates the shim directory runs QEMU unconfined, and
+    nothing downstream can tell, so the installer must refuse to adopt it."""
+    confine = tmp_path / "qemu-confine"
+    if confine_exists:
+        confine.mkdir()
+    proc = tmp_path / "proc"
+    (proc / "4242").mkdir(parents=True)
+    if environ is not None:
+        (proc / "4242" / "environ").write_text(environ.format(confine=confine), encoding="utf-8")
+    result = subprocess.run(
+        [
+            "/bin/bash",
+            "-c",
+            'source "$1"; _require_confined_libvirt_daemon 4242 "$2" "$3" "$4"',
+            "bash",
+            str(INSTALLER),
+            daemon,
+            str(confine),
+            str(proc),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert (result.returncode == 0) is adopted, result.stderr
+    if not adopted:
+        assert "session libvirtd 4242" in result.stderr
+        assert ("drain Systems" in result.stderr) is (environ is not None)
+
+
+def test_installer_checks_the_path_of_every_adopted_daemon() -> None:
+    text = _text(INSTALLER)
+    main = text[text.index('libvirt_tuple_action="$_libvirt_tuple_action"') :]
+    main = main[: main.index("\nfi\n")]
+    assert 'libvirt_tuple_pid="$_libvirt_tuple_pid"' in main
+    adopt = main[main.index("\nelse\n") :]
+    assert '_require_confined_libvirt_daemon "$libvirt_tuple_pid" "$_libvirt_daemon"' in adopt
+    assert "/usr/lib/kdive/qemu-confine" in adopt
+
+
+@pytest.mark.parametrize(
+    ("daemon", "installed", "confined"),
+    [("libvirtd", True, True), ("libvirtd", False, False), ("virtqemud", True, False)],
+)
+def test_installer_scopes_the_confinement_environment(
+    tmp_path: Path, daemon: str, installed: bool, confined: bool
+) -> None:
+    confine = tmp_path / "test shim"
+    if installed:
+        confine.mkdir()
+    script = _text(INSTALLER).replace("/usr/lib/kdive/qemu-confine", "${shim_dir}")
+    installer = tmp_path / "installer"
+    installer.write_text(script)
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            """
+shim_dir="$3"
+source "$1"
+virsh() { return 0; }
+prlimit() { printf '%s\\n' "$@"; exit 0; }
+_libvirt_daemon=$2 _libvirt_pid=pid _libvirt_socket=sock
+_libvirt_executable=daemon _libvirt_config=config
+_start_libvirt_daemon /run /run/kdive op 1 2 3
+""",
+            "bash",
+            str(installer),
+            daemon,
+            str(confine),
+        ],
+        check=True,
+        text=True,
+        capture_output=True,
+    )
+    argv = result.stdout.splitlines()
+    assert ("XDG_CONFIG_HOME" in argv) is confined
+    assert any(arg.startswith(f"PATH={confine}:") for arg in argv) is confined
+    assert "XDG_RUNTIME_DIR=/run/kdive" in argv

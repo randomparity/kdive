@@ -511,6 +511,28 @@ _reconcile_libvirt_tuple() {
   _libvirt_tuple_action="start"
 }
 
+# ADR-0879: a Debian-family daemon adopted from an earlier run may predate the confinement shim
+# directory. Its PATH then reaches the real QEMU first, the libvirt hook never runs, and its guests
+# start unconfined with no error, so refuse to adopt it. The proc root is a test seam.
+_require_confined_libvirt_daemon() {
+  local pid="$1" daemon="$2" confine="$3" proc="${4:-/proc}" entry
+
+  [[ $daemon == libvirtd && -d $confine ]] || return 0
+  if [[ ! -r $proc/$pid/environ ]]; then
+    echo "cannot read the environment of session libvirtd $pid to check its PATH" >&2
+    return 1
+  fi
+  while IFS= read -r -d '' entry; do
+    if [[ $entry == PATH=* ]]; then
+      [[ $entry == "PATH=$confine:"* ]] && return 0
+      break
+    fi
+  done <"$proc/$pid/environ"
+  echo "session libvirtd $pid does not have $confine first on its PATH, so its guests would" \
+    "run unconfined; drain Systems, stop it (kill $pid), and run this installer again" >&2
+  return 1
+}
+
 # `--daemon` returns once the daemon has written its pid file and is listening, but libvirt
 # initializes its drivers only afterwards, in a background thread, and accepts no client until
 # that finishes. Driver initialization creates state directories under the runtime tree, so
@@ -570,8 +592,14 @@ _start_libvirt_daemon() {
   # Launch with explicit core and memlock limits rather than whatever the escalation path left.
   # The session daemon starts QEMU workloads and needs to pass both limits through. We are root
   # here, so raising their hard limits is permitted before runuser drops privileges.
+  # ADR-0879: the shim directory must precede the real QEMU on an AppArmor host.
+  local -a daemon_env=()
+  if [[ $_libvirt_daemon == libvirtd && -d /usr/lib/kdive/qemu-confine ]]; then
+    local daemon_path=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    daemon_env=(-u XDG_CONFIG_HOME "PATH=/usr/lib/kdive/qemu-confine:$daemon_path")
+  fi
   if ! prlimit --memlock=unlimited --core=unlimited -- runuser -u "$operator" -- \
-    env XDG_RUNTIME_DIR="$runtime_root" \
+    env "${daemon_env[@]}" XDG_RUNTIME_DIR="$runtime_root" \
     "$_libvirt_executable" --daemon --config "/etc/kdive/$_libvirt_config" \
     --pid-file "$libvirt_pid_path"; then
     echo "selected $_libvirt_family $_libvirt_daemon failed to start" >&2
@@ -991,10 +1019,14 @@ _lock_libvirt_runtime /run/kdive /run/kdive/live-libvirt \
 _reconcile_libvirt_tuple "$libvirt_socket_path" "$libvirt_pid_path" "$_libvirt_daemon" \
   "$operator_uid" "$libvirt_group_gid"
 libvirt_tuple_action="$_libvirt_tuple_action"
+libvirt_tuple_pid="$_libvirt_tuple_pid"
 _restore_libvirt_runtime
 if [[ $libvirt_tuple_action == start ]]; then
   _start_libvirt_daemon /run/kdive /run/kdive/live-libvirt \
     "$operator" "$operator_uid" "$libvirt_group_gid" 0
+else
+  _require_confined_libvirt_daemon "$libvirt_tuple_pid" "$_libvirt_daemon" \
+    /usr/lib/kdive/qemu-confine
 fi
 
 systemctl daemon-reload

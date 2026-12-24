@@ -1,0 +1,206 @@
+---
+# Per-domain AppArmor profiles for the session daemon's guests (ADR-0879). Both host plays run
+# this before a session daemon starts: libvirt reads hook scripts only at daemon start.
+- name: Decide whether session guests get per-domain AppArmor profiles
+  ansible.builtin.set_fact:
+    local_worker_host_guest_apparmor: >-
+      {{ ansible_facts.os_family == 'Debian'
+         and (ansible_facts.apparmor | default({})).status | default('') == 'enabled' }}
+
+- name: Install session guest AppArmor confinement
+  when: local_worker_host_guest_apparmor
+  block:
+    - name: Look up the operator account for the hook
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ local_worker_host_operator_user }}"
+
+    - name: Inspect libvirt's AppArmor profile tools
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /usr/lib/libvirt/virt-aa-helper
+        - /etc/apparmor.d/libvirt/TEMPLATE.qemu
+        - /etc/apparmor.d/usr.sbin.libvirtd
+      register: local_worker_host_guest_apparmor_tools
+
+    - name: Require libvirt's AppArmor profile tools
+      ansible.builtin.assert:
+        that: local_worker_host_guest_apparmor_tools.results | rejectattr('stat.exists') | list | length == 0
+        fail_msg: >-
+          /usr/lib/libvirt/virt-aa-helper, /etc/apparmor.d/libvirt/TEMPLATE.qemu or
+          /etc/apparmor.d/usr.sbin.libvirtd is missing. Install the distro libvirt daemon
+          package that ships them and rerun.
+        quiet: true
+
+    - name: Find the host's QEMU system emulator names
+      ansible.builtin.find:
+        paths: /usr/bin
+        patterns: "qemu-system-*"
+        file_type: any
+      register: local_worker_host_qemu_emulators
+
+    - name: Require a QEMU system emulator
+      ansible.builtin.assert:
+        that: local_worker_host_qemu_emulators.files | length > 0
+        fail_msg: No /usr/bin/qemu-system-* emulator exists; install the distro QEMU package and rerun.
+        quiet: true
+
+    - name: Install the QEMU confinement shim
+      ansible.builtin.copy:
+        src: kdive-qemu-confine
+        dest: /usr/bin/kdive-qemu-confine
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Create the confined emulator directory
+      ansible.builtin.file:
+        path: "{{ local_worker_host_guest_apparmor_shim_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Link each emulator name to the confinement shim
+      ansible.builtin.file:
+        src: /usr/bin/kdive-qemu-confine
+        dest: "{{ local_worker_host_guest_apparmor_shim_dir }}/{{ item.path | basename }}"
+        state: link
+        force: true
+        owner: root
+        group: root
+      loop: "{{ local_worker_host_qemu_emulators.files }}"
+      loop_control:
+        label: "{{ item.path | basename }}"
+
+    - name: Find confined emulator links
+      ansible.builtin.find:
+        paths: "{{ local_worker_host_guest_apparmor_shim_dir }}"
+        file_type: link
+      register: local_worker_host_qemu_confine_links
+
+    - name: Remove links for emulator names the host no longer has
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: absent
+      loop: >-
+        {{ local_worker_host_qemu_confine_links.files
+           | rejectattr('path', 'in', local_worker_host_qemu_emulators.files
+                        | map(attribute='path') | map('basename')
+                        | map('regex_replace', '^', local_worker_host_guest_apparmor_shim_dir ~ '/')
+                        | list)
+           | list }}
+      loop_control:
+        label: "{{ item.path | basename }}"
+
+    - name: Create the KDIVE library directory
+      ansible.builtin.file:
+        path: /usr/lib/kdive
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the AppArmor profile helper
+      ansible.builtin.copy:
+        src: kdive_guest_apparmor.py
+        dest: /usr/lib/kdive/kdive-guest-apparmor
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Create the profile ownership marker directory
+      ansible.builtin.file:
+        path: /var/lib/kdive/guest-apparmor
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Allow the operator to run exactly the profile helper operations
+      ansible.builtin.copy:
+        dest: /etc/sudoers.d/kdive-guest-apparmor
+        content: |
+          # ADR-0879: the KDIVE session libvirtd hook loads and unloads per-domain guest profiles.
+          {{ local_worker_host_operator_user }} ALL=(root) NOPASSWD: /usr/lib/kdive/kdive-guest-apparmor prepare, /usr/lib/kdive/kdive-guest-apparmor release
+        owner: root
+        group: root
+        mode: "0440"
+        validate: visudo -cf %s
+
+    # The hook runs inside the libvirtd profile, which execs only listed paths. Ubuntu's
+    # default sudo can resolve outside /usr/bin (sudo-rs), and AppArmor matches the resolved path.
+    # The shim runs unconfined and requests libvirt-<uuid> itself, so the daemon profile needs no
+    # change_profile rule; its explicit rule does not depend on the profile's /usr/bin/* glob.
+    - name: Resolve the sudo binary the hook execs
+      ansible.builtin.command:
+        argv: [readlink, -f, /usr/bin/sudo]
+      register: local_worker_host_sudo_binary
+      changed_when: false
+
+    - name: Let the libvirtd profile exec sudo for the hook and the confinement shim
+      ansible.builtin.blockinfile:
+        path: /etc/apparmor.d/local/usr.sbin.libvirtd
+        create: true
+        owner: root
+        group: root
+        mode: "0644"
+        marker: "# {mark} KDIVE ADR-0879 session guest AppArmor hook"
+        block: |
+          {{ local_worker_host_sudo_binary.stdout }} PUx,
+          /usr/bin/kdive-qemu-confine PUx,
+      register: local_worker_host_libvirtd_local_rule
+
+    # Not a handler: the rules must be loaded before this play starts a session daemon, which
+    # happens before any handler flush. It runs on every converge, so a reload that failed after
+    # the block changed is retried by the next run instead of skipped as unchanged.
+    - name: Reload the libvirtd profile with the hook's rules
+      ansible.builtin.command:
+        argv: [apparmor_parser, -r, /etc/apparmor.d/usr.sbin.libvirtd]
+      changed_when: local_worker_host_libvirtd_local_rule.changed
+
+    - name: Create the libvirt qemu hook directory
+      ansible.builtin.file:
+        path: /etc/libvirt/hooks/qemu.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the KDIVE libvirt qemu hook
+      ansible.builtin.copy:
+        dest: /etc/libvirt/hooks/qemu.d/50-kdive-guest-apparmor
+        content: >-
+          {{ lookup('ansible.builtin.file', 'kdive_guest_apparmor_hook.py')
+             | replace('@OPERATOR_UID@', ansible_facts.getent_passwd[local_worker_host_operator_user][1]) }}
+        owner: root
+        group: root
+        mode: "0755"
+
+- name: Remove session guest AppArmor confinement
+  when: not local_worker_host_guest_apparmor
+  block:
+    - name: Remove the session guest AppArmor files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/libvirt/hooks/qemu.d/50-kdive-guest-apparmor
+        - /etc/sudoers.d/kdive-guest-apparmor
+        - "{{ local_worker_host_guest_apparmor_shim_dir }}"
+        - /usr/bin/kdive-qemu-confine
+        - /usr/lib/kdive/kdive-guest-apparmor
+        - /var/lib/kdive/guest-apparmor
+
+    - name: Inspect the libvirtd local AppArmor rules
+      ansible.builtin.stat:
+        path: /etc/apparmor.d/local/usr.sbin.libvirtd
+      register: local_worker_host_libvirtd_local_rules
+
+    - name: Remove the hook's sudo and shim rules from the libvirtd profile
+      ansible.builtin.blockinfile:
+        path: /etc/apparmor.d/local/usr.sbin.libvirtd
+        marker: "# {mark} KDIVE ADR-0879 session guest AppArmor hook"
+        state: absent
+      when: local_worker_host_libvirtd_local_rules.stat.exists

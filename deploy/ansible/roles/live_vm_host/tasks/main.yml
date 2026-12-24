@@ -1809,6 +1809,13 @@
       become_user: "{{ live_vm_host_authority_proof_account }}"
       changed_when: false
 
+- name: Import reusable session guest AppArmor confinement
+  ansible.builtin.import_role:
+    name: local_worker_host
+    tasks_from: guest_apparmor.yml
+  vars:
+    local_worker_host_operator_user: "{{ live_vm_host_operator_user }}"
+
 - name: Install the session libvirt runtime tmpfiles policy
   ansible.builtin.copy:
     dest: /etc/tmpfiles.d/kdive-live-libvirt.conf
@@ -1837,6 +1844,9 @@
       Group={{ live_vm_host_operator_user }}
       SupplementaryGroups=kvm {{ live_vm_host_worker_libvirt_group }}
       Environment=XDG_RUNTIME_DIR=/run/kdive/live-libvirt
+      {% if local_worker_host_guest_apparmor %}
+      Environment=PATH={{ local_worker_host_guest_apparmor_shim_dir }}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      {% endif %}
       LimitMEMLOCK=infinity
       LimitCORE=infinity
       ExecStart=/usr/sbin/libvirtd --daemon --config /etc/kdive/libvirtd-live.conf --pid-file /run/kdive/live-libvirt/libvirt/libvirtd.pid
@@ -1868,10 +1878,9 @@
     enabled: true
     state: started
 
-# Ubuntu session guests have no per-domain AppArmor confinement (ADR-0741); an
-# enforcing daemon profile does not establish guest isolation. No static sVirt disk
-# label applies there. On SELinux hosts, local_worker_host applies svirt_image_t
-# to the image directories for session mode (ADR-0640), not this runner role.
+# On AppArmor hosts each session guest runs under its own libvirt-<uuid> profile
+# (local_worker_host guest_apparmor.yml, ADR-0879). On SELinux hosts, local_worker_host applies
+# svirt_image_t to the image directories for session mode (ADR-0640), not this runner role.
 
 - name: Run the host-contract gate
   ansible.builtin.import_tasks: verify.yml

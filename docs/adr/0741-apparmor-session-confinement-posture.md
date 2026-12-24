@@ -42,6 +42,13 @@ closed #2807 is its historical carrier, not an unresolved repair owner. The oper
 accepted resolution of #3067 by this documented-unconfined posture; closing that
 issue does not satisfy the release confinement obligation.
 
+### Amendment (2026-12-19): Confine operator session guests on AppArmor hosts (#3906)
+
+This amendment qualifies the documented-unconfined posture for operator session guests.
+[ADR 0879](0879-apparmor-session-guests-get-per-domain-profiles.md) replaces that posture
+where the per-domain profile deployment is installed. The provider-authority endpoint retains
+the original posture. The host-install assertion and release evidence requirements still apply.
+
 ## Consequences
 
 Documentation and provisioning comments stop claiming AppArmor guest confinement

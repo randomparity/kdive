@@ -210,3 +210,9 @@ local_worker_host_engine_socket_group: docker
 local_worker_host_remote_libvirt_client_certificate_source: ""
 local_worker_host_remote_libvirt_client_key_source: ""
 local_worker_host_remote_libvirt_ca_certificate_source: ""
+
+# Per-domain AppArmor confinement of session guests on AppArmor hosts (ADR-0879). Not an
+# override point: files/kdive_guest_apparmor.py, install-live-worker-lifecycle.sh and
+# scripts/live-stack/lib.sh fix the same path, so another value makes the helper refuse every
+# domain.
+local_worker_host_guest_apparmor_shim_dir: /usr/lib/kdive/qemu-confine
