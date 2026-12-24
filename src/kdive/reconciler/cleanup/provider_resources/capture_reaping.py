@@ -25,6 +25,7 @@ from kdive.reconciler.cleanup.provider_resources.reaping_common import (
     budget_unattempted,
     lane_deadline,
 )
+from kdive.services.effects import is_held
 
 _log = logging.getLogger(__name__)
 _budget_spent = budget_unattempted
@@ -279,12 +280,14 @@ async def _reclaim_capture(
     require_top_level_transaction(conn, "the orphaned capture sweep's per-row fence")
     job_id, system_id = row["job_id"], row["system_id"]
     async with conn.transaction():
-        if not await try_capture_job_fence(conn, job_id):
+        fenced = not await try_capture_job_fence(conn, job_id)
+        if fenced or await is_held(conn, system_id):
             _log.info(
-                "reconciler: capture job %s (system %s) is fenced by a live owner; deferring "
+                "reconciler: capture job %s (system %s) is fenced by %s; deferring "
                 "without a provider call",
                 job_id,
                 system_id,
+                "a live owner" if fenced else "an unfinished change to the System",
             )
             await _defer_capture(conn, job_id, retry_base=retry_base, retry_cap=retry_cap)
             return False

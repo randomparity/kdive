@@ -12,8 +12,6 @@ from enum import StrEnum
 from typing import Protocol
 from uuid import UUID
 
-from kdive.providers.core.invocation import ProviderInvocation
-
 
 class WorkState(StrEnum):
     FINISHED = "finished"
@@ -32,13 +30,14 @@ class WorkFound(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class RecordedChange:
-    """One provider call, named by what the provider was given when it was made.
+    """One provider call, named by the job claim that made it.
 
-    ``operation`` is the port method that was called, such as ``provision``. A recycled job can
-    repeat an attempt number, so until jobs have claim numbers (#3940) this can name several calls.
+    ``operation`` is the port method that was called, such as ``provision``. A job's claim number
+    never repeats, even when the job is recycled, so a later claim's calls have other names.
     """
 
-    invocation: ProviderInvocation
+    job_id: UUID
+    claim_number: int
     operation: str
 
 

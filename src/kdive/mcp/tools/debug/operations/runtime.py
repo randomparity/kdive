@@ -44,6 +44,7 @@ from kdive.domain.lifecycle.records import DebugSession
 from kdive.log import bind_context
 from kdive.mcp.responses import ToolResponse
 from kdive.mcp.tools import _docmeta
+from kdive.mcp.tools._common import held_refusal
 from kdive.mcp.tools.debug.sessions.context import (
     resolve_debug_session_context,
 )
@@ -220,12 +221,13 @@ class DebugEngineRuntime:
         with self._locks_guard:
             return self._locks.setdefault(session_id, asyncio.Lock())
 
-    def reap(self, session_id: str) -> bool:
+    def reap(self, session_id: str, *, halt: bool = True) -> bool:
         """Exit the session's gdb and remove its owned symbol root (no-op if never attached).
 
         A guest left running by a background continue is halted first, so gdb exits from a
-        halted target as on every other detach (#3244). Returns False only when that halt
-        failed, leaving the guest's execution unknown; blocking, so call it off the event loop.
+        halted target as on every other detach (#3244), unless ``halt`` is false. Returns False
+        only when that halt failed, leaving the guest's execution unknown; blocking, so call it
+        off the event loop.
         A failed exit or attachment-root removal raises :class:`ReapFailure` and keeps the owner
         registered for a retry; a failed removal of a root-only pending owner raises its OSError.
         """
@@ -238,7 +240,7 @@ class DebugEngineRuntime:
         if attachment is None:
             return True
         halted = True
-        if attachment.execution == "running":
+        if halt and attachment.execution == "running":
             try:
                 self._engine.interrupt(attachment)
             except Exception:
@@ -313,26 +315,33 @@ class DebugEngineRuntime:
         """Snapshot attachment and pending-root ownership without exposing their containers."""
         return tuple(set(self._registry.ids()) | self._pending_roots.keys())
 
-    async def sweep_once(self, pool: AsyncConnectionPool, *, shutdown: bool = False) -> None:
+    async def sweep_once(
+        self, pool: AsyncConnectionPool, *, held_at_shutdown: frozenset[str] | None = None
+    ) -> None:
+        """Clean up attachments whose session ended, or all of them at shutdown.
+
+        A held System's attachment waits for a later pass (#3940). Shutdown cannot wait, so gdb
+        closes without a halt for the sessions in ``held_at_shutdown``. QEMU then keeps gdb's
+        breakpoints, and one can stop the guest with nobody attached, so that set names only
+        sessions whose System is known to be held.
+        """
         for sid in self.owned_session_ids():
             try:
                 async with self.lock_for(sid):
                     attachment = self._registry.get(sid)
                     if attachment is None and sid not in self._pending_roots:
                         continue
-                    if not shutdown and attachment is not None and not attachment.cleanup_pending:
-                        async with (
-                            asyncio.timeout(5.0),
-                            pool.connection() as conn,
-                            conn.cursor() as cur,
-                        ):
-                            await cur.execute(
-                                "SELECT state FROM debug_sessions WHERE id = %s", (UUID(sid),)
-                            )
-                            row = await cur.fetchone()
-                        if row is not None and row[0] == "live":
+                    if held_at_shutdown is None and attachment is not None:
+                        state = None
+                        try:
+                            state = await _session_state(pool, sid)
+                        except Exception:
+                            if not attachment.cleanup_pending:
+                                raise
+                        if state == "held" or (state == "live" and not attachment.cleanup_pending):
                             continue
-                    await run_to_completion(functools.partial(self.reap, sid))
+                    halt = sid not in (held_at_shutdown or ())
+                    await run_to_completion(functools.partial(self.reap, sid, halt=halt))
             except Exception as exc:
                 logging.getLogger(__name__).warning(
                     "debug cleanup pending for %s (%s); retry debug.end_session after recovery",
@@ -349,6 +358,41 @@ class DebugEngineRuntime:
         active = tuple(self._active)
         if active:
             await asyncio.wait(active)
+
+
+async def _session_state(pool: AsyncConnectionPool, session_id: str) -> str | None:
+    """Return the session's saved state, or ``held`` while a change holds its System."""
+    async with asyncio.timeout(5.0), pool.connection() as conn, conn.cursor() as cur:
+        await cur.execute(
+            "SELECT CASE WHEN e.id IS NULL THEN d.state ELSE 'held' END "
+            "FROM debug_sessions d JOIN runs r ON r.id = d.run_id "
+            "LEFT JOIN effects e ON e.system_id = r.system_id AND e.closed_at IS NULL "
+            "WHERE d.id = %s",
+            (UUID(session_id),),
+        )
+        row = await cur.fetchone()
+    return None if row is None else row[0]
+
+
+async def _held_sessions(pool: AsyncConnectionPool, session_ids: list[str]) -> frozenset[str]:
+    """Return the sessions whose System is known to be held; none when that cannot be read.
+
+    One read covers them all, so an unreachable database delays shutdown by 5 seconds in total.
+    """
+    if not session_ids:
+        return frozenset()
+    try:
+        async with asyncio.timeout(5.0), pool.connection() as conn, conn.cursor() as cur:
+            await cur.execute(
+                "SELECT d.id FROM debug_sessions d JOIN runs r ON r.id = d.run_id "
+                "JOIN effects e ON e.system_id = r.system_id AND e.closed_at IS NULL "
+                "WHERE d.id = ANY(%s)",
+                ([UUID(sid) for sid in session_ids],),
+            )
+            return frozenset(str(row[0]) for row in await cur.fetchall())
+    except Exception as exc:
+        _log.warning("debug shutdown: holds could not be read (%s)", type(exc).__name__)
+        return frozenset()
 
 
 class DebugRuntimeResolver:
@@ -408,8 +452,11 @@ class DebugRuntimeResolver:
     async def sweep_once(self, pool: AsyncConnectionPool, *, shutdown: bool = False) -> None:
         with self._guard:
             runtimes = tuple(self._runtimes.values())
+        held = None
+        if shutdown:
+            held = await _held_sessions(pool, [sid for _, sid in self.owned()])
         for runtime in runtimes:
-            await runtime.sweep_once(pool, shutdown=shutdown)
+            await runtime.sweep_once(pool, held_at_shutdown=held)
 
     @asynccontextmanager
     async def lifespan(self, pool: AsyncConnectionPool) -> AsyncGenerator[None]:
@@ -475,12 +522,20 @@ async def run_to_completion[T](call: Callable[[], T]) -> T:
 async def _live_session(
     pool: AsyncConnectionPool, ctx: RequestContext, session_id: str
 ) -> DebugSession | ToolResponse:
-    """UUID-parse, load, project/role-gate, and require ``live`` state (ADR-0034 §5a codes)."""
+    """UUID-parse, load, project/role-gate, and require ``live`` state (ADR-0034 §5a codes).
+
+    Also refuses while an unfinished change holds the System (#3940).
+    """
     async with pool.connection() as conn:
-        resolved = await resolve_debug_session_context(conn, ctx, session_id, require_live=True)
-    if isinstance(resolved, ToolResponse):
-        return resolved
-    return resolved.session
+        resolved = await resolve_debug_session_context(
+            conn, ctx, session_id, require_live=True, include_system=True
+        )
+        if isinstance(resolved, ToolResponse):
+            return resolved
+        held = None
+        if resolved.system_id is not None:
+            held = await held_refusal(conn, session_id, resolved.system_id)
+    return resolved.session if held is None else held
 
 
 async def run_engine_op_with_runtime(

@@ -32,6 +32,7 @@ from kdive.providers.core.runtime import SystemHandleResolver
 from kdive.providers.ports.lifecycle import Controller
 from kdive.security import audit
 from kdive.services.debug.detach import detach_audit_event, detach_system_debug_sessions
+from kdive.services.effects import require_free
 
 # A power OFF or CYCLE replaces the running device set, so hot-plugged devices are gone (ADR-0823).
 _DEVICE_REPLACING_ACTIONS = frozenset({PowerAction.OFF, PowerAction.CYCLE})
@@ -59,6 +60,7 @@ async def _power_target(conn: AsyncConnection, system_id: UUID) -> System:
                 category=ErrorCategory.INFRASTRUCTURE_FAILURE,
                 details={"system_id": str(system_id)},
             )
+        await require_free(conn, system_id)
         if system.state is not SystemState.READY:
             raise CategorizedError(
                 "power requires a READY system; crash evidence on a non-READY system is "
@@ -209,6 +211,7 @@ async def _resume_handler(
             )
         if system.state is SystemState.READY:
             return str(system_id)  # already resumed by a prior delivery; idempotent no-op
+        await require_free(conn, system_id)
         if system.state is not SystemState.PAUSED:
             raise CategorizedError(
                 "resume requires a paused system",
@@ -290,6 +293,7 @@ async def _enter_crashing(
         system = await SYSTEMS.get(conn, system_id)
         if system is None or system.state is not SystemState.READY:
             return None
+        await require_free(conn, system_id)
         target = _ControlTarget(system_handle(system.id, system.domain_name), system.project)
         await SYSTEMS.update_state(conn, system_id, SystemState.CRASHING)
         return target

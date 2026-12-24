@@ -70,6 +70,7 @@ def _job() -> Any:
     return SimpleNamespace(
         id=uuid4(),
         attempt=1,
+        claim_number=1,
         kind=JobKind.OBSERVE_STRANDED_ACTIVATION,
         payload={
             "schema": "observe-stranded-activation-v1",

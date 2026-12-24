@@ -56,7 +56,7 @@ def test_another_change_by_the_same_job_is_unknown(case: WorkCase) -> None:
     case.finish(WorkFound.COMPLETED)
 
     for change in (
-        replace(case.change, invocation=replace(case.change.invocation, attempt=2)),
+        replace(case.change, claim_number=case.change.claim_number + 1),
         replace(case.change, operation="teardown"),
     ):
         assert case.runtime.check_work(change, case.target) == WorkAnswer(WorkState.UNKNOWN)

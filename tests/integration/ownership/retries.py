@@ -458,7 +458,10 @@ def exercise_retry(url: str, bucket: Bucket, method: str, *, fault: bool) -> Non
         case, claimed = asyncio.run(drive())
     # The oracle uses observed durable identity, independently of the production Job adapter.
     expected_invocation = ProviderInvocation(
-        identity=claimed.id, attempt=claimed.attempt, origin="queued"
+        identity=claimed.id,
+        attempt=claimed.attempt,
+        claim_number=claimed.claim_number,
+        origin="queued",
     )
     assert len(probe.bindings) == 10
     assert all(argument == actual for argument, actual in probe.bindings), (

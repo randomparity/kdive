@@ -123,8 +123,7 @@ class FaultInjectWork:
         results = {work.found for work in works}
         if None in results:
             return WorkAnswer(WorkState.RUNNING)
-        # A recycled job can repeat an attempt number, so one change may name several calls.
-        # Differing results cannot be told apart.
+        # One claim may make the same call twice; differing results cannot be told apart.
         if len(results) != 1:
             return WorkAnswer(WorkState.UNKNOWN)
         return WorkAnswer(WorkState.FINISHED, results.pop())

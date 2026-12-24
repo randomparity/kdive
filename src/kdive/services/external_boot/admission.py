@@ -17,6 +17,8 @@ from psycopg import AsyncConnection
 from kdive.db.external_boot_activations import ExternalBootActivationRepository
 from kdive.domain.capacity.state import ExternalBootActivationState
 from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.serialization import JsonValue
+from kdive.services.effects import HELD_DETAIL, HELD_REASON, read_hold
 from kdive.services.systems.authority_owned import (
     authority_system_binding,
     ordinary_mutation_is_fenced,
@@ -65,6 +67,8 @@ class ExternalBootDenied(CategorizedError):
     `project` travels with them because the actions must be RBAC-filtered before they reach
     the agent (ADR-0261) and two render frames — `runs.create`'s and `runs.bind`'s MCP
     adapters — hold no project of their own.
+
+    `recovery` is set when an unfinished change holds the System; it becomes `data.recovery`.
     """
 
     def __init__(
@@ -74,10 +78,12 @@ class ExternalBootDenied(CategorizedError):
         details: dict[str, object],
         next_actions: list[str],
         project: str,
+        recovery: dict[str, JsonValue] | None = None,
     ) -> None:
         super().__init__(message, category=ErrorCategory.CONFLICT, details=details, terminal=True)
         self.next_actions = next_actions
         self.project = project
+        self.recovery = recovery
 
 
 # Admitted in every restricting state. Teardown is the escape hatch out of a stuck activation;
@@ -209,6 +215,20 @@ _AUTHORITY_PREACTIVATION_ADMITTED = frozenset(
     }
 )
 
+# These leave the guest alone, or enqueue a teardown that waits for the hold itself. Everything
+# else is refused while an unfinished change holds the System (#3940).
+_ADMITTED_WHILE_HELD = frozenset(
+    {
+        ExternalBootOperation.RUN_CREATE,
+        ExternalBootOperation.RUN_BIND,
+        ExternalBootOperation.RUN_CANCEL,
+        ExternalBootOperation.SYSTEM_TEARDOWN,
+        ExternalBootOperation.SYSTEM_WATCH_CRASH,
+        ExternalBootOperation.ALLOCATION_RELEASE,
+        ExternalBootOperation.OBSERVE_STRANDED_ACTIVATION,
+    }
+)
+
 _REPOSITORY = ExternalBootActivationRepository()
 
 
@@ -222,13 +242,23 @@ async def check_external_boot_admission(
 ) -> None:
     """Admit `operation` on `system_id`, or raise :class:`ExternalBootDenied`.
 
-    Returns `None` when neither authority ownership nor an activation restricts the operation, or
-    when the applicable policy admits it: this is a guard, not a lookup.
+    Returns `None` when neither authority ownership, an activation nor an unfinished change
+    restricts the operation, or when the applicable policy admits it: this is a guard, not a lookup.
 
     `project` decides nothing here; it is stamped onto the denial so the render frame can drop
     the next actions the caller cannot invoke for that project (ADR-0261). It is required
     rather than optional so a new call site cannot silently ship an unfiltered breadcrumb.
     """
+    if operation not in _ADMITTED_WHILE_HELD:
+        hold = await read_hold(conn, system_id)
+        if hold is not None:
+            raise ExternalBootDenied(
+                f"{operation.value} is denied: {HELD_DETAIL}",
+                details={"reason": HELD_REASON, "system_id": str(system_id)},
+                next_actions=["systems.get"],
+                project=project,
+                recovery=hold.recovery(),
+            )
     if (
         operation not in _AUTHORITY_PREACTIVATION_ADMITTED
         and await ordinary_mutation_is_fenced(conn, system_id)

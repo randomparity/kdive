@@ -194,6 +194,7 @@ _ORDINARY_TABLES = {
     "component_uploads",
     "cost_class_coefficients",
     "debug_sessions",
+    "effects",
     "egress_probe_guests",
     "external_boot_activations",
     "external_boot_recovery_attempts",
@@ -235,6 +236,7 @@ _SERVER_MUTATIONS = {
     "INSERT": _ORDINARY_TABLES
     - {
         "capture_reap_state",
+        "effects",
         "host_dump_volume_leases",
         "investigation_build_gc_cursor",
         "investigation_build_tombstones",
@@ -246,6 +248,7 @@ _SERVER_MUTATIONS = {
     - {
         "audit_log",
         "capture_reap_state",
+        "effects",
         "host_dump_volume_leases",
         "investigation_build_gc_cursor",
         "investigation_build_tombstones",
@@ -284,6 +287,7 @@ _WORKER_SELECT = {
     "component_uploads",
     "cost_class_coefficients",
     "debug_sessions",
+    "effects",
     "egress_probe_guests",
     "external_boot_activations",
     "external_boot_recovery_attempts",
@@ -318,6 +322,7 @@ _WORKER_MUTATIONS = {
     "INSERT": {
         "artifacts",
         "component_uploads",
+        "effects",
         "egress_probe_guests",
         "host_dump_volume_leases",
         "image_catalog",

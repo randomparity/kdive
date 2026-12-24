@@ -65,7 +65,8 @@ def _fake_runtime(
 def _fake_worker(domains: Any, accepted: Any, case: tuple[RecordedChange, ChangeTarget]) -> None:
     change, target = case
     template, _, _ = _fake_runtime(domains, accepted, ProviderInvocation.synchronous())
-    runtime = template.for_resource("fake", invocation=change.invocation)
+    invocation = ProviderInvocation(change.job_id, 1, change.claim_number, "queued")
+    runtime = template.for_resource("fake", invocation=invocation)
     runtime.provisioner.reprovision(target.system_id, cast(ProvisioningProfile, object()))
 
 
@@ -75,7 +76,7 @@ class _FakeCase:
     def __init__(self, domains: Any, accepted: Any) -> None:
         system = uuid4()
         self.target = ChangeTarget(system, domain_name(system))
-        self.change = RecordedChange(ProviderInvocation(uuid4(), 1, "queued"), "reprovision")
+        self.change = RecordedChange(uuid4(), 2, "reprovision")
         self._shared = (domains, accepted)
         self.runtime, self._inventory, self._work = _fake_runtime(
             domains, accepted, ProviderInvocation.synchronous()

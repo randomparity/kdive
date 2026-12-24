@@ -31,6 +31,7 @@ from kdive.providers.ports.lifecycle import (
 )
 from kdive.security.authz.context import RequestContext
 from kdive.serialization import JsonValue
+from kdive.services.effects import require_free
 
 
 async def _resolve_system_accel(conn: AsyncConnection, system_id: UUID) -> str | None:
@@ -152,6 +153,8 @@ async def boot_handler(
             details={"run_id": str(run_id)},
         )
     job_ctx = job_context_from_job(job, run.project)
+    system_id = run.require_system_id()
+    await require_free(conn, system_id)
     claim = await claim_run_step(conn, run_id, "boot")
     if not claim.claimed:
         return str(run_id)
@@ -159,7 +162,6 @@ async def boot_handler(
     set_provider_kind(binding.kind.value)
     booter = binding.runtime.booter
     snapshotter = None if binding.runtime.console is None else binding.runtime.console.snapshotter
-    system_id = run.require_system_id()
     mark = await boot_evidence.mark_boot_window(system_id, snapshotter)
     accel = await _resolve_system_accel(conn, system_id)
 

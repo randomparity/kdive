@@ -16,6 +16,7 @@ from kdive.domain.capacity.state import JobState, SystemState
 from kdive.domain.operations.jobs import JobKind
 from kdive.providers.infra.reaping import InfraReaper
 from kdive.providers.shared.runtime_paths import system_id_from_domain_name
+from kdive.services.effects import is_held
 
 _log = logging.getLogger(__name__)
 
@@ -25,7 +26,7 @@ _TORN_DOWN_SYSTEM_STATE_VALUE = SystemState.TORN_DOWN.value
 
 
 async def repair_leaked_domains(conn: AsyncConnection, reaper: InfraReaper) -> int:
-    """Destroy provider domains whose owning System is gone and no teardown is in flight.
+    """Destroy provider domains whose owning System is gone, unheld and has no teardown in flight.
 
     The owning System is the domain's metadata tag when present, else the System encoded in
     its ``kdive-<uuid>`` name (ADR-0111): a genuinely orphaned domain that lost its tag but
@@ -59,7 +60,8 @@ async def repair_leaked_domains(conn: AsyncConnection, reaper: InfraReaper) -> i
                 ),
             )
             teardown_in_flight = await cur.fetchone() is not None
-        if has_live_row or teardown_in_flight:
+            held = await is_held(conn, system_id)
+        if has_live_row or teardown_in_flight or held:
             continue
         try:
             await reaper.destroy(domain.name)

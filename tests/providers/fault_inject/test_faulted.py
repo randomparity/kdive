@@ -110,7 +110,7 @@ class _SpyInstallInner:
 
 
 def _job_invocation(attempt: int) -> ProviderInvocation:
-    return ProviderInvocation(identity=_JOB, attempt=attempt, origin="queued")
+    return ProviderInvocation(identity=_JOB, attempt=attempt, claim_number=attempt, origin="queued")
 
 
 def _provision(

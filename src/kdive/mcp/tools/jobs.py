@@ -67,6 +67,7 @@ from kdive.mcp.tools._common import paginate as _paginate
 from kdive.security import audit
 from kdive.security.authz.context import RequestContext
 from kdive.security.authz.rbac import AuthorizationError, Role, RoleDenied, require_role
+from kdive.services.effects import read_job_hold
 from kdive.services.systems.authority_owned import (
     authority_owned_preactivation_teardown_system_id,
     authority_owned_provision_system_id,
@@ -212,6 +213,7 @@ async def wait_job(
         while True:
             async with pool.connection() as conn:
                 job = await JOBS.get(conn, uid)
+                hold = None if job is None else await read_job_hold(conn, job)
             if job is None or job.kind in PLATFORM_INTERNAL_JOB_KINDS or not _in_scope(job, ctx):
                 return _not_found(job_id)
             denied = _require_job_role(job, ctx, Role.VIEWER, job_id)
@@ -219,7 +221,10 @@ async def wait_job(
                 return denied
             now = loop.time()
             if job.state in _TERMINAL or now >= deadline:
-                return ToolResponse.from_job(job)
+                response = ToolResponse.from_job(job)
+                if hold is not None:
+                    response.data["recovery"] = hold.recovery()
+                return response
             await sleep(min(POLL_INTERVAL_S, deadline - now))
 
 
@@ -464,6 +469,9 @@ def register(app: FastMCP, pool: AsyncConnectionPool) -> None:
         (queued/running) status and lists ``jobs.wait`` in ``suggested_next_actions``,
         meaning "still running, call ``jobs.wait`` again". Re-issue short waits to poll a
         job to completion.
+
+        ``data.recovery`` appears while an unfinished change to the System keeps this job waiting,
+        or when this job ended and left such a change. See ``systems.get`` for its fields.
 
         Prefer many short waits over one long hold. An intermediary proxy can sever a
         long-held request as a raw transport drop (a socket close, not an error

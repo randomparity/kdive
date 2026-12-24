@@ -66,6 +66,7 @@ from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.security.secrets.system_bootstrap_key import (
     ensure_system_bootstrap_key,
 )
+from kdive.services.effects import require_free
 from kdive.services.systems.reclaim import (
     RetiredKeyBatchDeleter,
     reclaim_system_core_after_provider_teardown,
@@ -349,6 +350,7 @@ async def _execute_system_lifecycle_call(
         raise
     current = await commit_result(conn, job, system, profile, domain_name)
     if current in PROVISION_SUPERSEDED_SYSTEM_STATES:
+        await require_free(conn, system.id)
         await asyncio.to_thread(runtime.provisioner.teardown, domain_name)
         _log.info("%s of system %s superseded by teardown; domain reaped", operation, system.id)
     else:
@@ -399,6 +401,7 @@ async def provision_handler(
             category=ErrorCategory.INFRASTRUCTURE_FAILURE,
             details={"system_id": str(system_id)},
         )
+    await require_free(conn, system_id)
     binding = await resolver.binding_for_system(
         conn, system_id, invocation=invocation_from_job(job)
     )
@@ -453,6 +456,7 @@ async def reprovision_handler(
             category=ErrorCategory.INFRASTRUCTURE_FAILURE,
             details={"system_id": str(system_id)},
         )
+    await require_free(conn, system_id)
     binding = await resolver.binding_for_system(
         conn, system_id, invocation=invocation_from_job(job)
     )
@@ -539,6 +543,7 @@ async def snapshot_handler(
             category=ErrorCategory.INFRASTRUCTURE_FAILURE,
             details={"system_id": str(system_id)},
         )
+    await require_free(conn, system_id)
     snapshotter, system_handle = await _snapshot_ports(
         conn, resolver, system_id, invocation=invocation_from_job(job)
     )
@@ -612,6 +617,7 @@ async def restore_handler(
             category=ErrorCategory.INFRASTRUCTURE_FAILURE,
             details={"system_id": str(system_id)},
         )
+    await require_free(conn, system_id)
     snapshotter, system_handle = await _snapshot_ports(
         conn, resolver, system_id, invocation=invocation_from_job(job)
     )
@@ -669,6 +675,7 @@ async def snapshot_delete_handler(
             category=ErrorCategory.INFRASTRUCTURE_FAILURE,
             details={"system_id": str(system_id)},
         )
+    await require_free(conn, system_id)
     snapshotter, system_handle = await _snapshot_ports(
         conn, resolver, system_id, invocation=invocation_from_job(job)
     )
@@ -787,6 +794,7 @@ async def teardown_handler(
         system = await SYSTEMS.get(conn, system_id)
         if system is None:
             return None
+        await require_free(conn, system_id)
         activation = await _EXTERNAL_BOOT_ACTIVATIONS.get_latest_for_system(conn, system_id)
         if activation is not None and not await _EXTERNAL_BOOT_ACTIVATIONS.is_settled(
             conn, activation.id

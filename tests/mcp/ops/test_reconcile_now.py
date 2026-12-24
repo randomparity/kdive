@@ -26,8 +26,12 @@ from psycopg_pool import AsyncConnectionPool
 
 from kdive.db.locks import LockScope, advisory_xact_lock
 from kdive.domain.capacity.state import AllocationState, SystemState
+from kdive.domain.catalog.resources import ResourceKind
 from kdive.mcp.responses import ToolResponse
 from kdive.mcp.tools.ops.reconcile import reconcile as ops_reconcile
+from kdive.providers.core.invocation import ProviderInvocation
+from kdive.providers.core.resolver import ProviderResolver
+from kdive.providers.fault_inject.composition import build_runtime
 from kdive.providers.infra.reaping import CaptureReaper, NullReaper, OwnedDomain
 from kdive.reconciler.loop import ALL_REPAIR_KINDS, ReconcileReport, reconcile_once
 from kdive.security.authz.context import RequestContext
@@ -35,6 +39,7 @@ from kdive.security.authz.rbac import PlatformRole
 from tests.db_waits import wait_until_any_backend_waiting
 from tests.reconcile_helpers import make_reconcile_config
 from tests.reconciler.conftest import connect, seed_system
+from tests.support.effects import hold_system
 
 
 def _ctx(*, platform_roles: frozenset[PlatformRole] = frozenset()) -> RequestContext:
@@ -436,6 +441,35 @@ def test_actual_server_role_reports_nine_permission_failures(
             )
         assert report.failures == ()
         assert report.repair_failures == ()
+
+    asyncio.run(_run())
+
+
+def test_an_on_demand_pass_releases_a_held_system_as_the_server_role(
+    authority_role_dsns: Callable[[str], str], migrated_url: str
+) -> None:
+    class Absent:
+        def is_defined(self, domain_name: str) -> bool:
+            return False
+
+    async def _run() -> None:
+        async with await connect(migrated_url) as seed:
+            await hold_system(seed, await seed_system(seed))
+            await seed.execute("UPDATE effects SET returned_at = clock_timestamp()")
+        runtime = replace(
+            build_runtime(invocation=ProviderInvocation.synchronous()),
+            domain_presence=Absent(),
+            binding=None,
+        )
+        ports = replace(
+            _ports(), provider_resolver=ProviderResolver({ResourceKind.LOCAL_LIBVIRT: runtime})
+        )
+        async with _pool(authority_role_dsns("kdive_server")) as pool:
+            response = await ops_reconcile.reconcile_now(
+                pool, _ctx(platform_roles=_OPERATOR), ports=ports
+            )
+        counts = cast(dict[str, int], response.data["repair_counts"])
+        assert counts["recovered_effects"] == 1
 
     asyncio.run(_run())
 
