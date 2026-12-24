@@ -419,6 +419,9 @@ jobs:
           operator_name="$(id -un)"
           preserve_names="PATH,CI,GITHUB_ACTIONS,GITHUB_WORKSPACE,RUNNER_ARCH,RUNNER_OS"
           preserve_names+=",RUNNER_TEMP,RUNNER_TOOL_CACHE,UV_CACHE_DIR,XDG_RUNTIME_DIR"
+          # env.sh reads RUNNER_ENVIRONMENT to pull the published mock OIDC image on this
+          # hosted runner instead of building it against a rate-limited Maven Central.
+          preserve_names+=",RUNNER_ENVIRONMENT"
           preserve_names+=",TCG_IMAGE_INPUT,DEBUGINFOD_INPUT,BUNDLE_INPUT"
           exec sudo --preserve-env="$preserve_names" \
             --user="$operator_name" --group=kdive-live-control \
@@ -587,6 +590,9 @@ jobs:
           operator_name="$(id -un)"
           preserve_names="PATH,CI,GITHUB_ACTIONS,GITHUB_WORKSPACE,RUNNER_ARCH,RUNNER_OS"
           preserve_names+=",RUNNER_TEMP,RUNNER_TOOL_CACHE,UV_CACHE_DIR,XDG_RUNTIME_DIR"
+          # env.sh reads RUNNER_ENVIRONMENT to pull the published mock OIDC image on this
+          # hosted runner instead of building it against a rate-limited Maven Central.
+          preserve_names+=",RUNNER_ENVIRONMENT"
           preserve_names+=",TCG_IMAGE_INPUT,DEBUGINFOD_INPUT,BUNDLE_INPUT,KDIVE_PROVISION_EVIDENCE_TARGET"
           exec sudo --preserve-env="$preserve_names" \
             --user="$operator_name" --group=kdive-live-control \
