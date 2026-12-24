@@ -1,0 +1,299 @@
+"""What must hold for a recorded operation before a real provider may run it (#3940).
+
+Each case in ``PROVED_ON_FAKE`` runs here, for each operation that claims it, with real workers,
+queue, database roles and reconciler passes.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable
+
+import pytest
+
+from kdive.jobs.handlers.change_guard import PROVED_ON_FAKE, FakeCase
+from kdive.mcp.tools import jobs as jobs_tools
+from kdive.mcp.tools.lifecycle.systems import admin
+from kdive.providers.core.resolver import ProviderResolver
+from kdive.security.authz.rbac import Role
+from kdive.services.effects import EffectOperation
+from tests.integration.conftest import request_context
+from tests.integration.ownership.converted import Scene, scene
+
+PROVISION, TEARDOWN = EffectOperation.PROVISION, EffectOperation.TEARDOWN
+BOTH = pytest.mark.parametrize("operation", [PROVISION, TEARDOWN])
+type _Dsns = Callable[[str], str]
+
+
+async def _settled(world: Scene, *, results: list[str | None], calls: int) -> None:
+    provision = world.operation is PROVISION
+    await world.expect(
+        job="succeeded",
+        system="ready" if provision else "torn_down",
+        results=results,
+        calls=calls,
+        domain=provision,
+    )
+
+
+async def _removed(world: Scene, *, job: str, results: list[str | None], calls: int) -> None:
+    """Run the teardown queued for a failed provision, and expect nothing to remain."""
+    claimed = await world.work()
+    assert claimed is not None and claimed.kind == "teardown"
+    await world.expect(job=job, system="failed", results=results, calls=calls, domain=False)
+
+
+async def _worker_killed(world: Scene) -> None:
+    worker = await world.kill_worker_during_the_call()
+    await world.lease_expired()
+    await world.reconcile()
+    await world.held()
+    await world.witness_end(worker)
+    await world.reconcile()
+    await world.held()  # the worker is dead, but the provider is not done
+    world.end_call()
+    await world.held()
+    await world.reconcile()
+    assert await world.work() is not None
+    await _settled(world, results=["completed"], calls=1)
+
+
+async def _late_completion(world: Scene) -> None:
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(world.work(delayed=True, renew=False))
+        await world.called()
+        await world.lease_expired()
+        await world.held()
+        world.end_call()
+    waiting = "provisioning" if world.operation is PROVISION else "tearing_down"
+    await world.expect(
+        job="running",
+        system=waiting,
+        results=["completed"],
+        calls=1,
+        domain=world.operation is PROVISION,
+    )
+    assert await world.work() is not None
+    await _settled(world, results=["completed"], calls=1)
+
+
+async def _cancel(world: Scene) -> None:
+    response = await jobs_tools.cancel_job(
+        world.pool, request_context(Role.ADMIN), str(world.job.id)
+    )
+    assert response.status == "canceled", response.data
+
+
+async def _canceled(world: Scene) -> None:
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(world.work(delayed=True))
+        await world.called()
+        await _cancel(world)
+        await world.reconcile()
+        await world.held(job="canceled")
+        world.end_call()
+    await world.reconcile()
+    if world.operation is PROVISION:
+        await _removed(world, job="canceled", results=["completed", "completed"], calls=2)
+    else:
+        await world.expect(
+            job="canceled", system="torn_down", results=["completed"], calls=1, domain=False
+        )
+
+
+async def _unknown_result(world: Scene) -> None:
+    worker = await world.kill_worker_during_the_call()
+    world.end_call(steps=1 if world.operation is PROVISION else 0)
+    world.accepted.clear()  # the provider kept no record
+    await world.witness_end(worker)
+    await world.reconcile()
+    await world.held()
+    await world.reboot()
+    await world.reconcile()
+    if world.operation is PROVISION:
+        await _removed(world, job="failed", results=["unknown", "completed"], calls=1)
+    else:  # the request's one automatic retry
+        assert await world.work() is not None
+        await _settled(world, results=["unknown", "completed"], calls=1)
+
+
+_CASES: dict[FakeCase, Callable[[Scene], Awaitable[None]]] = {
+    FakeCase.WORKER_KILLED: _worker_killed,
+    FakeCase.LATE_COMPLETION: _late_completion,
+    FakeCase.CANCELED: _canceled,
+    FakeCase.UNKNOWN_RESULT: _unknown_result,
+}
+
+
+def _run(
+    url: str,
+    dsns: _Dsns,
+    operation: EffectOperation,
+    drive: Callable[[Scene], Awaitable[None]],
+    *,
+    max_attempts: int = 3,
+) -> None:
+    async def run() -> None:
+        async with (
+            asyncio.timeout(120),
+            scene(url, dsns, operation, max_attempts=max_attempts) as world,
+        ):
+            await drive(world)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("operation", "case"),
+    [(operation, case) for operation, cases in PROVED_ON_FAKE.items() for case in sorted(cases)],
+)
+def test_case_that_a_real_provider_requires(
+    migrated_url: str, authority_role_dsns: _Dsns, operation: EffectOperation, case: FakeCase
+) -> None:
+    _run(migrated_url, authority_role_dsns, operation, _CASES[case])
+
+
+def test_every_operation_claims_every_case() -> None:
+    assert dict(PROVED_ON_FAKE) == {op: frozenset(FakeCase) for op in EffectOperation}
+
+
+@BOTH
+def test_an_undisturbed_call(
+    migrated_url: str, authority_role_dsns: _Dsns, operation: EffectOperation
+) -> None:
+    async def drive(world: Scene) -> None:
+        assert await world.work() is not None
+        await _settled(world, results=["completed"], calls=1)
+        await world.reconcile()
+        await _settled(world, results=["completed"], calls=1)
+
+    _run(migrated_url, authority_role_dsns, operation, drive)
+
+
+@BOTH
+def test_a_call_that_ended_without_effect_after_its_worker_died(
+    migrated_url: str, authority_role_dsns: _Dsns, operation: EffectOperation
+) -> None:
+    async def drive(world: Scene) -> None:
+        await world.witness_end(await world.kill_worker_during_the_call())
+        world.end_call(steps=0)
+        await world.reconcile()
+        await world.lease_expired()
+        assert await world.work() is not None
+        await _settled(world, results=["nothing", "completed"], calls=2)
+
+    _run(migrated_url, authority_role_dsns, operation, drive)
+
+
+@BOTH
+def test_a_failure_after_the_lease_expired_repeats_only_a_teardown(
+    migrated_url: str, authority_role_dsns: _Dsns, operation: EffectOperation
+) -> None:
+    async def drive(world: Scene) -> None:
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(world.work(delayed=True, renew=False))
+            await world.called()
+            await world.lease_expired()
+            world.end_call(steps=0)
+        assert await world.work() is not None
+        if operation is TEARDOWN:
+            await _settled(world, results=["partial", "completed"], calls=2)
+        else:
+            await world.expect(
+                job="failed", system="failed", results=["partial"], calls=1, domain=False
+            )
+
+    _run(migrated_url, authority_role_dsns, operation, drive)
+
+
+def test_an_admin_restarts_a_canceled_teardown(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(world.work(delayed=True))
+            await world.called()
+            await _cancel(world)
+            world.end_call(steps=0)
+        await world.reconcile()
+        await world.expect(
+            job="canceled", system="tearing_down", results=["partial"], calls=1, domain=True
+        )
+        assert await world.work() is None, "a canceled teardown restarted by itself"
+        response = await admin.teardown_system(
+            world.pool,
+            request_context(Role.ADMIN),
+            str(world.system),
+            resolver=ProviderResolver({}),
+        )
+        assert (response.status, response.object_id) == ("queued", str(world.job.id))
+        assert await world.work() is not None
+        await _settled(world, results=["partial", "completed"], calls=2)
+
+    _run(migrated_url, authority_role_dsns, TEARDOWN, drive)
+
+
+@BOTH
+def test_a_witness_outage_keeps_the_hold(
+    migrated_url: str, authority_role_dsns: _Dsns, operation: EffectOperation
+) -> None:
+    async def drive(world: Scene) -> None:
+        worker = await world.kill_worker_during_the_call()
+        world.end_call()
+        await world.reboot()
+        await world.lease_expired()
+        await world.reconcile()
+        await world.held()
+        await world.witness_end(worker)
+        await world.reconcile()
+        assert await world.work() is not None
+        await _settled(world, results=["completed"], calls=1)
+
+    _run(migrated_url, authority_role_dsns, operation, drive)
+
+
+@BOTH
+def test_losing_every_database_session_during_the_call_keeps_the_hold(
+    migrated_url: str, authority_role_dsns: _Dsns, operation: EffectOperation
+) -> None:
+    """The session, and every lock it had, is gone, so the worker cannot save its reply."""
+
+    async def drive(world: Scene) -> None:
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(world.work(delayed=True))
+            await world.called()
+            await world.owner.execute(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                "WHERE datname = current_database() AND pid <> pg_backend_pid()"
+            )
+            world.end_call()
+        await world.reconcile()
+        await world.held(job="queued")
+        await world.witness_end(world.names[0])
+        await world.reconcile()
+        assert await world.work() is not None
+        await _settled(world, results=["completed"], calls=1)
+
+    _run(migrated_url, authority_role_dsns, operation, drive)
+
+
+@BOTH
+def test_a_change_recovered_after_the_last_attempt(
+    migrated_url: str, authority_role_dsns: _Dsns, operation: EffectOperation
+) -> None:
+    async def drive(world: Scene) -> None:
+        worker = await world.kill_worker_during_the_call()
+        await world.lease_expired()
+        await world.reconcile()
+        await world.held(job="failed")
+        world.end_call()
+        await world.witness_end(worker)
+        await world.reconcile()
+        if operation is PROVISION:
+            await _removed(world, job="failed", results=["completed", "completed"], calls=2)
+        else:
+            await world.expect(
+                job="failed", system="torn_down", results=["completed"], calls=1, domain=False
+            )
+
+    _run(migrated_url, authority_role_dsns, operation, drive, max_attempts=1)

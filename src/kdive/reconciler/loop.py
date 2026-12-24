@@ -686,6 +686,13 @@ _REPAIR_CATALOG: tuple[_RepairCatalogEntry, ...] = (
     ),
     # Before the repairs that change a System, which skip a held one. Absent without a resolver.
     _RepairCatalogEntry("recovered_effects", _effect_recovery),
+    # Before the teardown replay, so that a teardown that did complete is not repeated.
+    _RepairCatalogEntry(
+        "settled_systems",
+        lambda _r, c, _g, _state: (
+            lambda conn: effect_repairs.settle_systems_of_ended_jobs(conn, c.upload_store)
+        ),
+    ),
     # After abandoned_jobs, which may dead-letter an orphan's teardown this pass (#2978). The count
     # is new warnings, one per System per failure; no report field.
     _RepairCatalogEntry(

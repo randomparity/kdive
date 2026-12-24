@@ -18,6 +18,7 @@ import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
@@ -454,8 +455,13 @@ def test_an_on_demand_pass_releases_a_held_system_as_the_server_role(
 
     async def _run() -> None:
         async with await connect(migrated_url) as seed:
-            await hold_system(seed, await seed_system(seed))
+            await hold_system(seed, await seed_system(seed), local_endpoint="fault-inject")
             await seed.execute("UPDATE effects SET returned_at = clock_timestamp()")
+            await seed.execute(
+                "UPDATE worker_incarnations SET authority_binding = "
+                "jsonb_set(authority_binding, '{boot_id}', to_jsonb(%s::text))",
+                (Path("/proc/sys/kernel/random/boot_id").read_text().strip(),),
+            )
         runtime = replace(
             build_runtime(invocation=ProviderInvocation.synchronous()),
             domain_presence=Absent(),

@@ -154,8 +154,9 @@ state is capture-ready, and ``vmcore.fetch`` still accepts only core-producing m
 Absent means unknown (provider unregistered or profile unreadable); ``[]`` means known
 empty. Unlike ``resources.describe``'s provider-wide set, this is the per-System view.
 
-``data.recovery`` appears while an unfinished change holds the System, so other changes
-are refused or wait. ``last_confirmed_step`` is the last step on record for the change.
+``data.recovery`` appears when a change to the System did not finish and its worker is no
+longer at work on it. Until that is settled, other changes are refused or wait.
+``last_confirmed_step`` is the last step on record for the change.
 ``missing_evidence`` lists what must still be proved: ``worker_ended`` (its worker is
 finished or dead) and ``provider_idle`` (the provider can no longer act on it).
 ``next_step`` says what to do.

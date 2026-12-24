@@ -40,7 +40,7 @@ from kdive.jobs.payloads import (
 from kdive.reconciler.repairs.allocations import SYSTEM_RECONCILER_PRINCIPAL
 from kdive.security import audit
 from kdive.services.debug.detach import detach_audit_event, detach_system_debug_sessions
-from kdive.services.effects import is_held
+from kdive.services.effects import UNKNOWN_RESULT_REASON, is_held
 from kdive.services.systems.authority_owned import (
     enqueue_control_teardown,
 )
@@ -481,9 +481,11 @@ def _stalled_teardown_replay_denial(existing: Job, system_id: UUID) -> str | Non
         return "teardown_replay_evidence_invalid"
     if payload.automatic_teardown_replay_v1 is not None:
         return "teardown_automatic_replay_exhausted"
+    # Recovery fails a job whose change has an unknown result, whatever attempts remain (#3940).
+    unknown = existing.failure_context.get("failure_detail_reason") == UNKNOWN_RESULT_REASON
     if (
         existing.state is not JobState.FAILED
-        or existing.attempt < existing.max_attempts
+        or (existing.attempt < existing.max_attempts and not unknown)
         or existing.error_category is None
         or (
             existing.error_category is not ErrorCategory.LEASE_EXPIRED
