@@ -44,8 +44,6 @@ def test_system_unit_exec_matches_process(name: str) -> None:
 def test_live_worker_unit_pins_retained_slot_contract() -> None:
     text = LIVE_WORKER.read_text(encoding="utf-8")
     expected = (
-        "Type=notify",
-        "NotifyAccess=main",
         "User=kdive-worker-%i",
         "SupplementaryGroups=kdive-live-libvirt",
         "EnvironmentFile=/var/lib/kdive/live-workers/slots/%i/worker.env",

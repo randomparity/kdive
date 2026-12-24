@@ -179,9 +179,10 @@ already filled the control group. The witness could therefore report a gate that
 as `started`, and could record a failed worker as `succeeded`.
 
 The worker unit is now `Type=notify` with `NotifyAccess=main`. The gate sends `READY=1` after its
-own checks pass and it finds no invalid release marker. The worker does not receive the
-notification socket. The witness publishes the release marker only while the unit is `active`. A
-start job that fails is refused, and the witness records the exit that systemd holds for it.
+own checks pass and it finds no invalid release marker. The same message sets `NOTIFYACCESS=none`,
+so the worker that replaces the gate cannot send notifications. The witness publishes the release
+marker only while the unit is `active`. A start job that fails is refused, and the witness records
+the exit that systemd holds for it.
 
 An empty control group is terminal evidence only when systemd reports a final unit state. The kernel
 empties the group before systemd records the exit, so the witness reads such a unit again for up to
@@ -189,12 +190,12 @@ empties the group before systemd records the exit, so the witness reads such a u
 
 The unit, the gate and the witness must come from the same install. `start` checks that every fixed
 unit is `Type=notify` before it changes any slot, and the gate refuses to run without a notification
-socket. A gate that never reports ready is ended by `TimeoutStartSec=20`. That limit and two 45-second
-stops, one for the old fleet and one for rollback, fit in the 120-second request deadline.
+socket. A gate that never reports ready is killed after `TimeoutStartSec=20`. That limit and two
+45-second stops, one for the old fleet and one for rollback, fit in the 120-second request deadline.
 
 `started` still does not prove that the worker program stays up after its release. That needs a
-signal from the worker itself, which is a separate decision. The request and response schema and every
-other ADR-0574 decision remain in force.
+signal from the worker itself, which is a separate decision. The request and response schema and
+every other ADR-0574 decision remain in force.
 
 Considered & rejected:
 

@@ -646,6 +646,7 @@ def test_existing_worker_provider_contract_is_preserved() -> None:
         "Type=notify\n"
         "NotifyAccess=main\n"
         "TimeoutStartSec=20\n"
+        "TimeoutStartFailureMode=kill\n"
         "User=kdive-worker-%i\n"
         "SupplementaryGroups=kdive-live-libvirt\n"
         "EnvironmentFile=/var/lib/kdive/live-workers/slots/%i/worker.env\n"

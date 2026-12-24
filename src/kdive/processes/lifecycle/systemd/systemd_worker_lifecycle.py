@@ -514,10 +514,9 @@ class SystemdWorkerLifecycle:
                 state = await self._reconcile_prepared(store, prepared, deadline)
                 if state.phase is not SlotPhase.STARTED:
                     raise _WorkerNotReady(
-                        f"{store.unit} stopped before activation: its gate refused the start or "
-                        "did not report ready in time; read the unit journal, and if the unit and "
-                        "the gate come from different installs, reinstall the unit and the gate "
-                        "together"
+                        f"{store.unit} stopped before activation; read its journal, then run "
+                        "recover. If its gate did not report ready and comes from a different "
+                        "install than the unit, reinstall the unit and the gate together"
                     )
                 activated.append((store, state))
             except Exception as exc:

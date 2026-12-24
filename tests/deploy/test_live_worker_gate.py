@@ -134,7 +134,7 @@ def test_gate_reports_ready_and_waits_while_release_marker_is_absent(
         text=True,
     )
     try:
-        assert notify_socket.recv(64) == b"READY=1"
+        assert notify_socket.recv(64) == b"READY=1\nNOTIFYACCESS=none"
         time.sleep(0.05)
         assert process.poll() is None
         _assert_not_notified(notify_socket)
@@ -311,7 +311,7 @@ def test_gate_execs_exact_worker_with_allowlisted_environment(
     with pytest.raises(ExecCalled):
         namespace["main"]()
 
-    assert notify_socket.recv(64) == b"READY=1"
+    assert notify_socket.recv(64) == b"READY=1\nNOTIFYACCESS=none"
     assert captured["path"] == str(python)
     assert captured["arguments"] == [str(python), "-m", "kdive", "worker"]
     assert captured["environment"] == {

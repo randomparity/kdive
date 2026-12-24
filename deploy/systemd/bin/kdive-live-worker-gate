@@ -125,7 +125,7 @@ def _configuration(slot):
 
 
 def _notify_ready(slot):
-    """Tell systemd that every check passed, which ends the start job of the Type=notify unit."""
+    """End the start job of the Type=notify unit, and refuse later messages from the worker."""
     mismatch = "systemd notification failed; reinstall the worker unit and the gate together"
     address = os.environ.get("NOTIFY_SOCKET")
     if not address:
@@ -134,7 +134,7 @@ def _notify_ready(slot):
         address = "\0" + address[1:]
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM | socket.SOCK_CLOEXEC) as notifier:
-            notifier.sendto(b"READY=1", address)
+            notifier.sendto(b"READY=1\nNOTIFYACCESS=none", address)
     except OSError:
         _fail(slot, mismatch)
 
