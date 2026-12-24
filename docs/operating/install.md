@@ -50,6 +50,12 @@ These procedures own stopping old workers, migration, credentials, and restart o
 substitute raw lifecycle commands or an old image for their evidence checks. The historical
 versioning and schema decisions remain in ADRs; they do not authorize a current upgrade.
 
+### Claim numbers need the old roles stopped first
+
+The release carrying migration 0210 (#3940) adds a column to the job table. Stop the server,
+reconciler and workers before migrating. An older worker would claim jobs and then drop them,
+because it rejects a job row with the new column. Both procedures above stop all three roles.
+
 ### Worker-host `depmod` is resolved without `PATH`
 
 The release carrying explicit `depmod` resolution (#2300, shipped by PR #2313) changes how a worker

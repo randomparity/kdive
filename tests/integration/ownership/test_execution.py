@@ -30,7 +30,7 @@ def operation(kind: str = "create", *, target: Target | None = None) -> Operatio
         identity=uuid4(),
         kind=kind,
         actor=actor,
-        invocation=ProviderInvocation(actor.job, actor.attempt, "queued"),
+        invocation=ProviderInvocation(actor.job, actor.attempt, 1, "queued"),
         target=target,
         name=domain_name(target.system),
         run=uuid4(),

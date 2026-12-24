@@ -1,0 +1,322 @@
+"""The shared change service, on real Postgres and as the worker's own database role (#3940)."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from dataclasses import replace
+from datetime import timedelta
+from uuid import UUID, uuid4
+
+import psycopg
+import pytest
+from psycopg import AsyncConnection
+
+from kdive.domain.capacity.state import SystemState
+from kdive.domain.errors import CategorizedError
+from kdive.domain.operations.jobs import Job, JobKind
+from kdive.jobs import queue
+from kdive.jobs.payloads import Authorizing, SystemPayload, TeardownPayload
+from kdive.services import effects
+from kdive.services.effects import EffectOperation, EffectResult
+from tests.conftest import _RoleDsns
+from tests.reconciler.conftest import connect, seed_system
+from tests.support.effects import add_incarnation, hold_system, local_binding, release_hold
+from tests.support.worker_fence import dequeue_as_current_worker, incarnation_credential
+
+_AUTH = Authorizing(principal="user-1", agent_session="s", project="proj")
+_CREDENTIAL = incarnation_credential("worker")
+type Check = Callable[[AsyncConnection, AsyncConnection, Job, UUID], Awaitable[None]]
+
+
+async def _claimed(conn: AsyncConnection, system: UUID, *, kind: JobKind) -> Job:
+    await queue.enqueue(conn, kind, SystemPayload(system_id=str(system)), _AUTH, str(uuid4()))
+    job = await dequeue_as_current_worker(conn, "worker")
+    assert job is not None
+    return job
+
+
+async def _begin(conn: AsyncConnection, job: Job, system: UUID) -> effects.Effect:
+    return await effects.begin(
+        conn, job, system, "domain", EffectOperation.PROVISION, credential=_CREDENTIAL
+    )
+
+
+def _run(url: str, dsns: _RoleDsns, check: Check) -> None:
+    """Run ``check`` with an owner connection, a worker-role connection and a claimed job."""
+
+    async def drive() -> None:
+        async with (
+            await connect(url) as owner,
+            await AsyncConnection.connect(dsns("kdive_worker")) as worker,
+        ):
+            system = await seed_system(owner, system_state=SystemState.PROVISIONING)
+            job = await _claimed(owner, system, kind=JobKind.PROVISION)
+            await check(owner, worker, job, system)
+
+    asyncio.run(drive())
+
+
+async def _state(conn: AsyncConnection, system: UUID) -> str:
+    row = await (
+        await conn.execute("SELECT state FROM systems WHERE id = %s", (system,))
+    ).fetchone()
+    assert row is not None
+    return row[0]
+
+
+async def _row(conn: AsyncConnection, effect: effects.Effect) -> tuple[bool, str | None]:
+    row = await (
+        await conn.execute(
+            "SELECT returned_at IS NOT NULL, result FROM effects WHERE id = %s", (effect.id,)
+        )
+    ).fetchone()
+    assert row is not None
+    return row[0], row[1]
+
+
+def _make_ready(conn: AsyncConnection, system: UUID) -> Callable[[], Awaitable[None]]:
+    async def settle() -> None:
+        await conn.execute("UPDATE systems SET state = 'ready' WHERE id = %s", (system,))
+
+    return settle
+
+
+def test_a_change_holds_its_system_until_it_is_finished_with_its_settlement(
+    migrated_url: str, authority_role_dsns: _RoleDsns
+) -> None:
+    async def check(owner: AsyncConnection, worker: AsyncConnection, job: Job, system: UUID):
+        effect = await _begin(worker, job, system)
+        assert worker.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+        with pytest.raises(effects.SystemHeld):
+            await effects.require_free(owner, system)
+
+        settle = _make_ready(worker, system)
+        args = (worker, effect, EffectResult.COMPLETED, settle)
+        assert await effects.finish(*args, credential=_CREDENTIAL)
+
+        assert await _row(owner, effect) == (True, "completed")
+        assert await _state(owner, system) == "ready"
+        await effects.require_free(owner, system)
+        assert not await effects.finish(*args, credential=_CREDENTIAL), "finished twice"
+
+    _run(migrated_url, authority_role_dsns, check)
+
+
+def test_a_failed_settlement_leaves_the_change_unfinished(
+    migrated_url: str, authority_role_dsns: _RoleDsns
+) -> None:
+    async def check(owner: AsyncConnection, worker: AsyncConnection, job: Job, system: UUID):
+        effect = await _begin(worker, job, system)
+        settle = _make_ready(worker, system)
+
+        async def fail() -> None:
+            await settle()
+            raise RuntimeError("settlement failed")
+
+        with pytest.raises(RuntimeError, match="settlement failed"):
+            await effects.finish(
+                worker, effect, EffectResult.COMPLETED, fail, credential=_CREDENTIAL
+            )
+        assert await _row(owner, effect) == (False, None)
+        assert await _state(owner, system) == "provisioning"
+
+    _run(migrated_url, authority_role_dsns, check)
+
+
+@pytest.mark.parametrize("result", [None, EffectResult.PARTIAL])
+def test_a_worker_whose_lease_expired_may_only_record_its_own_return(
+    migrated_url: str, authority_role_dsns: _RoleDsns, result: EffectResult | None
+) -> None:
+    async def check(owner: AsyncConnection, worker: AsyncConnection, job: Job, system: UUID):
+        effect = await _begin(worker, job, system)
+        await owner.execute(
+            "UPDATE jobs SET lease_expires_at = now() - interval '1 second' WHERE id = %s",
+            (job.id,),
+        )
+        settle = _make_ready(worker, system)
+
+        assert not await effects.finish(
+            worker, effect, EffectResult.COMPLETED, settle, credential=_CREDENTIAL
+        )
+        assert await _row(owner, effect) == (False, None)
+        assert await _state(owner, system) == "provisioning"
+
+        assert await effects.record_return(worker, effect, result, credential=_CREDENTIAL)
+        assert await _row(owner, effect) == (True, result and result.value)
+        assert await effects.is_held(owner, system) is (result is None)
+
+    _run(migrated_url, authority_role_dsns, check)
+
+
+@pytest.mark.parametrize("loss", ["lease", "claim", "credential"])
+def test_a_worker_that_lost_its_job_cannot_start_a_change(
+    migrated_url: str, authority_role_dsns: _RoleDsns, loss: str
+) -> None:
+    async def check(owner: AsyncConnection, worker: AsyncConnection, job: Job, system: UUID):
+        credential = _CREDENTIAL
+        if loss == "lease":
+            await owner.execute(
+                "UPDATE jobs SET lease_expires_at = now() - interval '1 second' WHERE id = %s",
+                (job.id,),
+            )
+        elif loss == "claim":
+            job = job.model_copy(update={"claim_number": job.claim_number + 1})
+        else:
+            credential = incarnation_credential("another worker")
+        with pytest.raises(effects.ClaimLost):
+            await effects.begin(
+                worker, job, system, "domain", EffectOperation.PROVISION, credential=credential
+            )
+        assert not await effects.is_held(owner, system)
+
+    _run(migrated_url, authority_role_dsns, check)
+
+
+def test_a_later_claim_shuts_out_the_earlier_one(
+    migrated_url: str, authority_role_dsns: _RoleDsns
+) -> None:
+    async def check(owner: AsyncConnection, worker: AsyncConnection, job: Job, system: UUID):
+        effect = await _begin(worker, job, system)
+        await owner.execute("UPDATE jobs SET claim_number = 2 WHERE id = %s", (job.id,))
+        assert not await effects.record_return(
+            worker, effect, EffectResult.NOTHING, credential=_CREDENTIAL
+        )
+        assert await _row(owner, effect) == (False, None)
+        # The current claim cannot write the earlier claim's row either.
+        later = replace(effect, claim_number=2)
+        with pytest.raises(effects.SystemHeld):
+            await _begin(worker, job.model_copy(update={"claim_number": 2}), system)
+        assert await _row(owner, later) == (False, None)
+
+    _run(migrated_url, authority_role_dsns, check)
+
+
+def test_only_one_unfinished_change_fits_a_system(migrated_url: str) -> None:
+    async def drive() -> None:
+        async with await connect(migrated_url) as conn:
+            system, other = await seed_system(conn), await seed_system(conn)
+            effect_id, _ = await hold_system(conn, system)
+            await hold_system(conn, other)
+            with pytest.raises(psycopg.errors.UniqueViolation):
+                await hold_system(conn, system)
+            await release_hold(conn, effect_id)
+            await hold_system(conn, system)
+
+    asyncio.run(drive())
+
+
+def test_a_held_systems_job_waits_without_using_an_attempt(migrated_url: str) -> None:
+    async def drive() -> None:
+        async with await connect(migrated_url) as conn:
+            held, free = await seed_system(conn), await seed_system(conn)
+            effect_id, _ = await hold_system(conn, held)
+            for system in (held, free):
+                payload = TeardownPayload(system_id=str(system))
+                await queue.enqueue(conn, JobKind.TEARDOWN, payload, _AUTH, str(uuid4()))
+            claimed = await dequeue_as_current_worker(conn, "worker", lease=timedelta(minutes=5))
+            assert claimed is not None and claimed.payload["system_id"] == str(free)
+            assert await dequeue_as_current_worker(conn, "worker") is None
+            waiting = await (
+                await conn.execute("SELECT attempt, claim_number FROM jobs WHERE state = 'queued'")
+            ).fetchone()
+            assert waiting == (0, 0)
+
+            await release_hold(conn, effect_id)
+            claimed = await dequeue_as_current_worker(conn, "worker")
+            assert claimed is not None and claimed.payload["system_id"] == str(held)
+
+    asyncio.run(drive())
+
+
+# Every kind is listed on one side, so a new kind must be placed before this passes.
+_WAITS = {
+    JobKind.PROVISION,
+    JobKind.REPROVISION,
+    JobKind.TEARDOWN,
+    JobKind.INSTALL,
+    JobKind.BOOT,
+    JobKind.POWER,
+    JobKind.FORCE_CRASH,
+    JobKind.DIAGNOSTIC_SYSRQ,
+    JobKind.SNAPSHOT,
+    JobKind.RESTORE,
+    JobKind.DELETE_SNAPSHOT,
+    JobKind.PLUG_DEVICE,
+    JobKind.UNPLUG_DEVICE,
+    JobKind.FORCE_UNPLUG_DEVICE,
+    JobKind.AUTHORIZE_SSH_KEY,
+    JobKind.CAPTURE_VMCORE,
+    JobKind.CAPTURE_TRAFFIC,
+}
+_DOES_NOT_CHANGE_A_SYSTEM = {
+    JobKind.BUILD,
+    JobKind.IMAGE_BUILD,
+    JobKind.BUILD_INSTALL_BOOT,
+    JobKind.DIAGNOSTICS_WORKER_CHECK,
+    JobKind.CONSOLE_ROTATE,
+    JobKind.CHECK_SSH_REACHABLE,
+    JobKind.WATCH_FOR_CRASH,
+    JobKind.RECLAIM_INVESTIGATION_ROOTFS,
+    JobKind.REMOTE_MODULE_VOLUME_REAP,
+    JobKind.RESOLVE_RECOVERY_ORPHAN,
+    JobKind.OBSERVE_STRANDED_ACTIVATION,
+}
+
+
+def test_every_job_kind_that_changes_a_system_waits(migrated_url: str) -> None:
+    assert set(JobKind) == _WAITS | _DOES_NOT_CHANGE_A_SYSTEM
+
+    async def drive() -> None:
+        async with await connect(migrated_url) as conn:
+            system = await seed_system(conn)
+            await hold_system(conn, system)
+            for marker in ("", "external_boot_authority_v1", "authority_system_v1"):
+                rows = await conn.execute(
+                    "SELECT kind FROM unnest(%s::text[]) AS kind WHERE public.job_hold(kind, "
+                    "jsonb_build_object('system_id', %s::text, %s::text, true)) IS NOT NULL",
+                    ([kind.value for kind in JobKind], str(system), marker or "other"),
+                )
+                waiting = {JobKind(row[0]) for row in await rows.fetchall()}
+                assert waiting == (set() if marker else _WAITS)
+
+    asyncio.run(drive())
+
+
+@pytest.mark.parametrize(
+    ("later", "rebooted"),
+    [
+        (None, False),
+        (local_binding(), False),
+        (local_binding(host="host-b", boot_id="boot-2"), False),
+        (local_binding(boot_id="boot-2"), True),
+    ],
+    ids=["no-later-worker", "same-boot", "another-host", "same-host-rebooted"],
+)
+def test_a_reboot_is_proved_only_by_a_later_worker_on_the_same_host(
+    migrated_url: str,
+    authority_role_dsns: _RoleDsns,
+    later: dict[str, str] | None,
+    rebooted: bool,
+) -> None:
+    async def drive() -> None:
+        async with (
+            await connect(migrated_url) as owner,
+            await AsyncConnection.connect(authority_role_dsns("kdive_server")) as server,
+        ):
+            system = await seed_system(owner)
+            await hold_system(owner, system)
+            if later is not None:
+                await add_incarnation(owner, "later", later)
+            hold = await effects.read_hold(server, system)
+            assert hold is not None
+            assert (hold.worker_ended, hold.host_rebooted) == (False, rebooted)
+
+    asyncio.run(drive())
+
+
+def test_a_hold_is_a_conflict_that_names_only_the_system() -> None:
+    system = uuid4()
+    error: CategorizedError = effects.SystemHeld(system)
+    assert error.category.value == "conflict"
+    assert error.details == {"reason": "system_held", "system_id": str(system)}

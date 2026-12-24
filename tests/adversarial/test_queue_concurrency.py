@@ -115,7 +115,7 @@ def test_reclaimed_worker_cannot_finalize(migrated_url: str) -> None:
                 await queue.heartbeat(
                     conn,
                     job.id,
-                    attempt=claimed_a.attempt,
+                    claim_number=claimed_a.claim_number,
                     incarnation_credential=incarnation_credential("A"),
                 )
                 is False
@@ -125,7 +125,7 @@ def test_reclaimed_worker_cannot_finalize(migrated_url: str) -> None:
                     conn,
                     job.id,
                     "ref-from-A",
-                    attempt=claimed_a.attempt,
+                    claim_number=claimed_a.claim_number,
                     incarnation_credential=incarnation_credential("A"),
                 )
                 is None
@@ -151,7 +151,7 @@ def test_reclaimed_worker_cannot_finalize(migrated_url: str) -> None:
                 conn,
                 job.id,
                 "ref-from-B",
-                attempt=claimed_b.attempt,
+                claim_number=claimed_b.claim_number,
                 incarnation_credential=incarnation_credential("B"),
             )
             assert done is not None and done.state is JobState.SUCCEEDED

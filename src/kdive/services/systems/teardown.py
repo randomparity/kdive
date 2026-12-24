@@ -166,8 +166,8 @@ def _is_authority_marked(job: Job) -> bool:
 def _is_settled_ordinary_teardown(job: Job | None) -> bool:
     """Whether ``job`` is an unmarked teardown no worker attempt can still be running.
 
-    A canceled row qualifies only if no worker ever claimed it: `jobs.cancel` is cooperative, and
-    a recycled row restarts at attempt 1, which a still-running canceled attempt would match.
+    A canceled row qualifies only if no worker ever claimed it: `jobs.cancel` is cooperative, so
+    a claimed one may still have its provider call running.
     """
     return (
         job is not None

@@ -242,7 +242,8 @@ def test_repeated_provider_conflict_while_recovering_closes_the_recovery(
     retry = replace(case, attempt=2)
     with psycopg.connect(migrated_url) as seed:
         seed.execute(
-            "UPDATE jobs SET state = 'running', attempt = 2, worker_id = %s, "
+            "UPDATE jobs SET state = 'running', attempt = 2, claim_number = 2, "
+            "worker_id = %s, "
             "lease_expires_at = now() + interval '5 minutes', heartbeat_at = now() "
             "WHERE id = %s",
             (case.worker_id, case.job_id),

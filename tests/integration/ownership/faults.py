@@ -185,11 +185,8 @@ class DelegateLog:
             "capture": (call.system, call.run, CaptureMethod.KDUMP, call.execution),
         }
         operation = "open_transport" if call.method in {"drgn-live", "gdbstub"} else call.method
-        operations = [operation]
-        if operation == "reprovision":
-            operations.append("provision")
-        assert self.calls == [(op, expected[op]) for op in operations], "wrong delegate calls"
-        assert self.results == [result] * len(operations), "wrong delegate result"
+        assert self.calls == [(operation, expected[operation])], "wrong delegate calls"
+        assert self.results == [result], "wrong delegate result"
 
 
 class MutationLog(FaultInjectInventory):

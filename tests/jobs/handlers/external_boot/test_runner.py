@@ -835,7 +835,7 @@ def test_real_authority_service_and_worker_sql_prepare_both_phases(
                 (new_incarnation, new_credential),
             )
             await seed.execute(
-                "UPDATE jobs SET attempt=2, worker_id=%s WHERE id=%s",
+                "UPDATE jobs SET attempt=2, claim_number=2, worker_id=%s WHERE id=%s",
                 (new_incarnation, case.job_id),
             )
             case = replace(
@@ -1423,7 +1423,10 @@ def test_invocation_client_uses_the_effective_readiness_budget(
         case = await seed_case(
             seed, vehicle, purpose=purpose, activation_state=state, with_reservation=True
         )
-        await seed.execute("UPDATE jobs SET attempt=%s WHERE id=%s", (attempt, case.job_id))
+        await seed.execute(
+            "UPDATE jobs SET attempt=%s, claim_number=%s WHERE id=%s",
+            (attempt, attempt, case.job_id),
+        )
         if purpose == "activate":
             await seed.execute(
                 "UPDATE external_boot_activations SET activation_readiness_deadline=%s WHERE id=%s",

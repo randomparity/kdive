@@ -124,7 +124,9 @@ def _make_fake_conn() -> MagicMock:
     from psycopg.pq import TransactionStatus
 
     fake_conn = MagicMock()
-    fake_conn.execute = AsyncMock()
+    fake_conn.execute = AsyncMock(
+        return_value=MagicMock(fetchone=AsyncMock(return_value=None))  # no hold on the System
+    )
     cursor = AsyncMock()
     cursor.fetchone.return_value = None
     fake_conn.cursor.return_value.__aenter__.return_value = cursor

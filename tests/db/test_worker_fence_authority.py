@@ -194,6 +194,7 @@ _ORDINARY_TABLES = {
     "component_uploads",
     "cost_class_coefficients",
     "debug_sessions",
+    "effects",
     "egress_probe_guests",
     "external_boot_activations",
     "external_boot_recovery_attempts",
@@ -235,6 +236,7 @@ _SERVER_MUTATIONS = {
     "INSERT": _ORDINARY_TABLES
     - {
         "capture_reap_state",
+        "effects",
         "host_dump_volume_leases",
         "investigation_build_gc_cursor",
         "investigation_build_tombstones",
@@ -246,6 +248,7 @@ _SERVER_MUTATIONS = {
     - {
         "audit_log",
         "capture_reap_state",
+        "effects",
         "host_dump_volume_leases",
         "investigation_build_gc_cursor",
         "investigation_build_tombstones",
@@ -284,6 +287,7 @@ _WORKER_SELECT = {
     "component_uploads",
     "cost_class_coefficients",
     "debug_sessions",
+    "effects",
     "egress_probe_guests",
     "external_boot_activations",
     "external_boot_recovery_attempts",
@@ -318,6 +322,7 @@ _WORKER_MUTATIONS = {
     "INSERT": {
         "artifacts",
         "component_uploads",
+        "effects",
         "egress_probe_guests",
         "host_dump_volume_leases",
         "image_catalog",
@@ -675,12 +680,13 @@ def _seed_claim(
         (run_id, investigation_id, project, build_ref),
     )
     conn.execute(
-        "INSERT INTO jobs (id, kind, state, attempt, max_attempts, worker_id, "
+        "INSERT INTO jobs (id, kind, state, attempt, claim_number, max_attempts, worker_id, "
         "lease_expires_at, payload, authorizing, dedup_key) VALUES "
-        "(%s, 'install', 'running', %s, 3, %s, now() + interval '5 minutes', "
+        "(%s, 'install', 'running', %s, %s, 3, %s, now() + interval '5 minutes', "
         "%s, %s, %s)",
         (
             job_id,
+            attempt,
             attempt,
             holder,
             Jsonb({"run_id": str(run_id)}),
@@ -1608,10 +1614,10 @@ def test_worker_role_cannot_mutate_jobs_directly(
         worker.execute(SQL(operation))
 
 
-def test_worker_job_functions_fence_credential_holder_and_attempt(
+def test_worker_job_functions_fence_credential_holder_and_claim(
     pg_conn: psycopg.Connection, role_dsn: RoleDsns
 ) -> None:
-    """Guarded job writes derive the holder and match the exact charged attempt."""
+    """Guarded job writes derive the holder and match the claim number."""
     holder_a, holder_b = "docker:job-owner-a", "docker:job-owner-b"
     credential_a, credential_b = b"a" * 32, b"b" * 32
     _register(role_dsn, holder_a, credential_a)

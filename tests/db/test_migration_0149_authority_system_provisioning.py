@@ -1257,9 +1257,9 @@ def test_0149_allocation_supersedes_only_dead_unacknowledged_candidate(
             (second_job, second_worker, marker("candidate-two")),
         ):
             conn.execute(
-                "INSERT INTO jobs (id,kind,state,attempt,max_attempts,worker_id,lease_expires_at,"
-                "payload,authorizing,dedup_key) VALUES "
-                "(%s,'provision','running',1,3,%s,clock_timestamp()+interval '5 minutes',"
+                "INSERT INTO jobs (id,kind,state,attempt,claim_number,max_attempts,worker_id,"
+                "lease_expires_at,payload,authorizing,dedup_key) VALUES "
+                "(%s,'provision','running',1,1,3,%s,clock_timestamp()+interval '5 minutes',"
                 "%s,'{}',%s)",
                 (job_id, worker, Jsonb({"authority_system_v1": payload}), f"candidate-{job_id}"),
             )

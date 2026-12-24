@@ -292,6 +292,11 @@ def _seed_case(
                 f"external-authority-{job_id}",
             ),
         )
+        if conn.execute(
+            "SELECT 1 FROM information_schema.columns "
+            "WHERE table_name = 'jobs' AND column_name = 'claim_number'"
+        ).fetchone():
+            conn.execute("UPDATE jobs SET claim_number = attempt WHERE id = %s", (job_id,))
     finally:
         if worker_protocol < 4:
             conn.execute("ALTER TABLE jobs ENABLE TRIGGER jobs_current_worker_fence_protocol")
@@ -407,10 +412,11 @@ def _attempt(
     if attempt > 1:
         with psycopg.connect(migrated_url) as seed:
             seed.execute(
-                "UPDATE jobs SET state = 'running', attempt = %s, worker_id = %s, "
+                "UPDATE jobs SET state = 'running', attempt = %s, claim_number = %s, "
+                "worker_id = %s, "
                 "lease_expires_at = now() + interval '5 minutes', heartbeat_at = now() "
                 "WHERE id = %s",
-                (attempt, case.worker_id, case.job_id),
+                (attempt, attempt, case.worker_id, case.job_id),
             )
     with psycopg.connect(role_dsns("kdive_worker"), autocommit=True) as worker:
         authority = _allocate(worker, claimed)

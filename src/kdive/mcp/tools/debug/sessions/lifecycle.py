@@ -48,6 +48,7 @@ from kdive.mcp.tools._common import capability_unsupported as _capability_unsupp
 from kdive.mcp.tools._common import config_error as _config_error
 from kdive.mcp.tools._common import config_error_reason as _config_error_reason
 from kdive.mcp.tools._common import external_boot_denial as _external_boot_denial
+from kdive.mcp.tools._common import held_refusal as _held_refusal
 from kdive.mcp.tools._common import invalid_uuid_error as _invalid_uuid_error
 from kdive.mcp.tools.debug.introspection.gate import augment_with_runtime_probe
 from kdive.mcp.tools.debug.operations.runtime import ReapFailure, run_to_completion
@@ -629,6 +630,10 @@ async def _end_debug_session(
                     session_id,
                     detail="debug session has no associated System to detach from",
                 )
+            # Checked for a detached session too: the reap below can still interrupt the guest.
+            held = await _held_refusal(conn, session_id, resolved_session.system_id)
+            if held is not None:
+                return held
             resources_or_response = await detach_resources(conn, uid)
             if isinstance(resources_or_response, ToolResponse):
                 return resources_or_response

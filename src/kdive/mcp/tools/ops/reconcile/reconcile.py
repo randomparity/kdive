@@ -27,6 +27,7 @@ from kdive.mcp.auth import current_context
 from kdive.mcp.platform_auth import actor_for, audit_platform_denial, held_platform_roles
 from kdive.mcp.responses import ToolResponse
 from kdive.mcp.tools import _docmeta
+from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.infra.reaping import (
     CaptureReaper,
     DumpVolumeReaper,
@@ -87,6 +88,8 @@ class ReconcileRepairPorts:
     #: on-demand pass runs the same lanes as the periodic loop; a kind wired ``NullCaptureReaper``
     #: is excluded from selection either way.
     capture_reapers: Mapping[str, CaptureReaper] = _NO_CAPTURE_REAPERS
+    #: Lets the pass ask providers about unfinished changes, so it can release held Systems (#3940).
+    provider_resolver: ProviderResolver | None = None
 
 
 async def reconcile_now(
@@ -126,6 +129,7 @@ async def reconcile_now(
                 image_store=ports.image_store,
                 dump_volume_reaper=ports.dump_volume_reaper,
                 capture_reapers=ports.capture_reapers,
+                provider_resolver=ports.provider_resolver,
             ),
         )
         async with pool.connection() as conn, conn.transaction():

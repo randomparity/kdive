@@ -53,6 +53,7 @@ from kdive.providers.core.runtime import SystemHandleResolver
 from kdive.providers.ports.lifecycle import DeviceHotplugger, DeviceSpec, HotplugDeviceKind
 from kdive.security.secrets.redaction import Redactor
 from kdive.security.secrets.secret_registry import SecretRegistry
+from kdive.services.effects import require_free
 
 _log = logging.getLogger(__name__)
 
@@ -254,6 +255,7 @@ async def _device_system(conn: AsyncConnection, system_id: UUID) -> System:
             details={"system_id": str(system_id)},
             terminal=True,
         )
+    await require_free(conn, system_id)
     return system
 
 

@@ -67,6 +67,7 @@ from kdive.providers.system_authority.protocol import (
 )
 from kdive.security.secrets.redaction import Redactor
 from kdive.security.secrets.secret_registry import SecretRegistry
+from kdive.services.effects import SystemHeld
 
 _log = logging.getLogger(__name__)
 
@@ -455,7 +456,7 @@ class Worker:
 
     async def _dispatch(self, job: Job, handler: JobHandler) -> None:
         with self._telemetry.job_span(job.kind.value) as span:
-            heartbeat = asyncio.create_task(self._heartbeat_loop(job.id, job.attempt))
+            heartbeat = asyncio.create_task(self._heartbeat_loop(job.id, job.claim_number))
             if job.kind is JobKind.CAPTURE_TRAFFIC:
                 await self._dispatch_capture(job, handler, span, heartbeat)
                 return
@@ -643,7 +644,7 @@ class Worker:
                 conn,
                 job.id,
                 result_ref,
-                attempt=job.attempt,
+                claim_number=job.claim_number,
                 incarnation_credential=self._incarnation_credential,
             )
         if completed is None:
@@ -716,7 +717,7 @@ class Worker:
             job.attempt,
         )
 
-    async def _heartbeat_loop(self, job_id: UUID, attempt: int) -> None:
+    async def _heartbeat_loop(self, job_id: UUID, claim_number: int) -> None:
         """Renew the lease until cancelled, the fence misses, or a heartbeat errors.
 
         A failed heartbeat (DB blip, lost connection) is logged and ends the loop
@@ -734,7 +735,7 @@ class Worker:
                     if not await queue.heartbeat(
                         conn,
                         job_id,
-                        attempt=attempt,
+                        claim_number=claim_number,
                         incarnation_credential=self._incarnation_credential,
                         lease=self._lease,
                     ):
@@ -870,6 +871,8 @@ def _authority_binding_matches(
 
 def _is_terminal(exc: Exception, category: ErrorCategory) -> bool:
     """Return whether to dead-letter; an explicit terminal flag overrides retryability."""
+    if isinstance(exc, SystemHeld):
+        return False  # It waits for the System, unless this was its last attempt.
     if isinstance(exc, CategorizedError) and exc.terminal:
         return True
     return not retryable_category(category)

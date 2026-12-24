@@ -43,6 +43,7 @@ from kdive.providers.core.resolver import ProviderResolver
 from kdive.security.authz.context import RequestContext
 from kdive.security.authz.rbac import Role, require_role
 from kdive.services.debug.sessions import active_session_ids_for_system
+from kdive.services.effects import read_hold
 from kdive.services.runs.steps import system_arch
 
 _log = logging.getLogger(__name__)
@@ -197,6 +198,7 @@ def system_envelope(
     failure_job: FailureJobLookup = FAILURE_JOB_NOT_LOOKED_UP,
     run_history: SystemRunHistory | None = None,
     external_boot_conflict: dict[str, JsonValue] | None = None,
+    recovery: dict[str, JsonValue] | None = None,
 ) -> ToolResponse:
     """Render a System with recovery context; ``failed`` becomes a failure envelope.
 
@@ -244,6 +246,8 @@ def system_envelope(
         data["supports_traffic_capture"] = supports_traffic_capture
     if supported_capture_methods is not None:
         data["supported_capture_methods"] = list(supported_capture_methods)
+    if recovery is not None:
+        data["recovery"] = recovery
     conflict_actions: list[str] = []
     if external_boot_conflict is not None:
         data["external_boot_conflict"] = external_boot_conflict
@@ -487,6 +491,7 @@ async def get_system(
             active_run = await _active_run_for_system(conn, system.id)
             run_history = await _run_history_for_system(conn, system.id, system.project)
             external_boot_conflict = await read_conflict_evidence(conn, ctx, system)
+            hold = await read_hold(conn, system.id)
             # In-memory capability read (no libvirt round-trip): whether this System's provider can
             # snapshot/restore, surfaced so an agent discovers support before calling the tools.
             # A System whose provider kind is no longer registered (disabled/uncomposed) cannot
@@ -535,6 +540,7 @@ async def get_system(
             active_run=active_run,
             run_history=run_history,
             external_boot_conflict=external_boot_conflict,
+            recovery=None if hold is None else hold.recovery(),
             supports_snapshots=supports_snapshots,
             hotplug_devices=hotplug_devices,
             forced_unplug_devices=forced_unplug_devices,

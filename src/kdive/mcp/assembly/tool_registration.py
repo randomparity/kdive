@@ -106,6 +106,7 @@ def _reconcile_tools_registrar(
     dump_volume_reaper: DumpVolumeReaper,
     capture_reapers: Mapping[str, CaptureReaper],
     object_stores: ObjectStoreAssembly,
+    resolver: ProviderResolver,
 ) -> PlaneRegistrar:
     def _register(app: FastMCP, pool: AsyncConnectionPool) -> None:
         ports = ops_reconcile_tools.ReconcileRepairPorts(
@@ -114,6 +115,7 @@ def _reconcile_tools_registrar(
             image_store=object_stores.store,
             dump_volume_reaper=dump_volume_reaper,
             capture_reapers=capture_reapers,
+            provider_resolver=resolver,
         )
         ops_reconcile_tools.register(app, pool, ports=ports)
 
@@ -294,6 +296,7 @@ def build_plane_registrars(assembly: AppAssembly) -> tuple[PlaneRegistrar, ...]:
             dump_volume_reaper=assembly.dump_volume_reaper,
             capture_reapers=assembly.capture_reapers,
             object_stores=assembly.object_stores,
+            resolver=assembly.resolver,
         ),
         _reconcile_systems_tools_registrar(assembly.object_stores),
         _pool_only_plane_registrar(ops_resource_host_tools.register),

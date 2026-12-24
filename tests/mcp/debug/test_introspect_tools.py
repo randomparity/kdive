@@ -48,6 +48,7 @@ from kdive.security.secrets.system_bootstrap_key import ensure_system_bootstrap_
 from tests.capture_store import journal_existing_test_pair
 from tests.mcp._seed import seed_crashed_system, seed_run_on_system
 from tests.mcp.json_data import data_mapping, json_mapping, json_sequence
+from tests.support.effects import hold_system
 
 
 def _ctx(
@@ -1538,3 +1539,42 @@ def test_script_live_probe_failure_warns_debuginfo_unloadable(migrated_url: str)
     assert cast(dict[str, Any], resp.data["missing_debuginfo"])["reason"] == "debuginfo_unloadable"
     assert port.probe_calls == 1
     assert port.script_calls == 1
+
+
+@pytest.mark.parametrize("tool", ["run", "script"])
+def test_a_held_system_refuses_live_introspection(migrated_url: str, tool: str) -> None:
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            session_id = await _seed_live_drgn_session(pool)
+            async with pool.connection() as conn:
+                cursor = await conn.execute(
+                    "SELECT r.system_id FROM debug_sessions d JOIN runs r ON r.id = d.run_id"
+                )
+                row = await cursor.fetchone()
+                assert row is not None
+                await hold_system(conn, row[0])
+            port = _FakeLiveIntrospector()
+            resolver, secrets = _live_resolver(port), SecretRegistry()
+            if tool == "run":
+                response = await introspect_live.introspect_run(
+                    pool,
+                    _live_ctx(),
+                    session_id=session_id,
+                    helper="tasks",
+                    resolver=resolver,
+                    secret_registry=secrets,
+                )
+            else:
+                response = await introspect_live.introspect_script(
+                    pool,
+                    _live_ctx(),
+                    session_id=session_id,
+                    script="print(1)",
+                    timeout_sec=5.0,
+                    resolver=resolver,
+                    secret_registry=secrets,
+                )
+            assert response.data["reason"] == "system_held" and "recovery" in response.data
+            assert port.key_paths_seen == []
+
+    asyncio.run(_run())

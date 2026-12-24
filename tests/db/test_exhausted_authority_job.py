@@ -100,6 +100,7 @@ async def test_recycled_lapsed_final_attempt_is_fenced_and_credits_once(
     proof = _proof(case, "complete_ready")
     with psycopg.connect(migrated_url) as conn:
         old_digest = _make_current(conn, case, old, proof, 2)
+        conn.execute("UPDATE jobs SET claim_number = attempt WHERE id = %s", (case.job_id,))
     _lapse(migrated_url, case.job_id)
 
     recycled = await _recycle(migrated_url, case)
@@ -125,8 +126,9 @@ async def test_recycled_lapsed_final_attempt_is_fenced_and_credits_once(
             (successor.worker_id, successor.credential),
         )
         conn.execute(
-            "UPDATE jobs SET state = 'running', attempt = 2, worker_id = %s, "
-            "lease_expires_at = now() + interval '5 minutes', heartbeat_at = now() WHERE id = %s",
+            "UPDATE jobs SET state = 'running', attempt = 2, claim_number = 2, "
+            "worker_id = %s, lease_expires_at = now() + interval '5 minutes', "
+            "heartbeat_at = now() WHERE id = %s",
             (successor.worker_id, case.job_id),
         )
     assert not _heartbeat(authority_role_dsns, case)

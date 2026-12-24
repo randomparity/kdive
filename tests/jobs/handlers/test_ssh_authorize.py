@@ -56,6 +56,7 @@ def system_record(monkeypatch: pytest.MonkeyPatch) -> None:
         )
 
     monkeypatch.setattr(ssh_authorize.SYSTEMS, "get", get)
+    monkeypatch.setattr(ssh_authorize, "require_free", AsyncMock())
 
 
 async def _reachable(_host: str, _port: int) -> ReachResult:

@@ -21,6 +21,7 @@ from kdive.reconciler.cleanup.provider_resources.reaping_common import (
     lane_deadline,
 )
 from kdive.reconciler.repairs.allocations import has_active_capture_job
+from kdive.services.effects import is_held
 
 _log = logging.getLogger(__name__)
 
@@ -144,6 +145,8 @@ async def _delete_if_still_orphaned(
             if await has_live_host_dump_volume_lease(conn, volume.system_id):
                 return False
             if await has_active_capture_job(conn, volume.system_id):
+                return False
+            if await is_held(conn, volume.system_id):
                 return False
         try:
             reclaimed = await reaper.delete_dump_volume(

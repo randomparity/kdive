@@ -154,7 +154,9 @@ async def verify_attempt(
         system, FaultPlane.RETRIEVE, attempt=attempt, fault=fault, latency_s=3.0
     )
     assert probe.draws[-1] == (system, FaultPlane.RETRIEVE, attempt, 73, expected)
-    expected_invocation = ProviderInvocation(identity=job, attempt=attempt, origin="queued")
+    expected_invocation = ProviderInvocation(
+        identity=job, attempt=attempt, claim_number=attempt, origin="queued"
+    )
     assert all(actual == expected_invocation for _, actual in probe.bindings[-5:])
     assert probe.slept[-1] == (expected_invocation, expected.latency_s)
     async with pool.connection() as conn:
