@@ -141,6 +141,25 @@ async def test_there_is_only_one_attempt(
     assert (f"orphaned system {system} has a {ended} teardown job" in caplog.text) == bool(warned)
 
 
+@pytest.mark.parametrize(
+    ("result", "lease", "warned"),
+    [("unknown", AllocationState.RELEASED, 1), ("unknown", AllocationState.ACTIVE, 0)]
+    + [("partial", AllocationState.RELEASED, 0), ("completed", AllocationState.RELEASED, 0)],
+)
+async def test_an_unknown_teardown_without_a_job_is_reported_once(
+    host: Host, result: str, lease: AllocationState, warned: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A failed reprovision leaves it: nothing repeats the teardown, and the slot stays held."""
+    system = await host.failed(("provision", "completed"), ("teardown", result), lease=lease)
+    history = repairs.TeardownWarningHistory()
+    for expected in (warned, 0):
+        async with host.pool.connection() as conn:
+            found = await repairs.report_stranded_orphan_teardowns(conn, warnings=history)
+        assert found == expected
+    text = f"failed system {system} was torn down with an unknown result"
+    assert caplog.text.count(text) == warned
+
+
 async def test_a_failed_job_of_a_system_that_is_gone_is_not_reported(host: Host) -> None:
     await host.failed(("provision", "partial"), ("teardown", "completed"), job="failed")
     assert await run_repair(host.pool, repairs.report_stranded_orphan_teardowns) == 0

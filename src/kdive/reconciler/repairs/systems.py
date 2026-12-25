@@ -100,13 +100,16 @@ _STRANDED_TEARDOWN_EXCLUDED_STATE_VALUES = (
 )
 _STRANDED_TEARDOWN_SQL: LiteralString = (
     f"WITH {REMAINING_SYSTEMS} "
-    "SELECT s.id, j.id AS job_id, j.state, j.error_category, j.updated_at, "
+    "SELECT s.id, j.id AS job_id, j.state, j.error_category, "
+    "       COALESCE(j.updated_at, s.updated_at) AS updated_at, "
     "       (j.payload ? 'authority_system_v1' OR j.payload ? %(marker)s) AS authority_marked "
     "FROM systems s "
     "JOIN allocations a ON a.id = s.allocation_id "
-    "JOIN jobs j ON j.dedup_key = s.id::text || ':teardown' "
+    "JOIN remaining r ON r.system_id = s.id "
+    "LEFT JOIN jobs j ON j.dedup_key = s.id::text || ':teardown' "
     "WHERE s.state <> ALL(%(excluded)s) AND a.state = ANY(%(ended)s) "
-    "  AND j.state = ANY(%(stopped)s) AND s.id IN (SELECT system_id FROM remaining)"
+    "  AND (j.state = ANY(%(stopped)s) OR (j.id IS NULL AND s.state = 'failed' "
+    "       AND (r.operation, r.result) IS NOT DISTINCT FROM ('teardown', 'unknown')))"
 )
 _STUCK_TEARING_DOWN_RUNBOOK = "docs/operating/runbooks/stuck-tearing-down-system.md"
 _EXTERNAL_BOOT_ACTIVATIONS = ExternalBootActivationRepository()
@@ -284,9 +287,10 @@ async def _tear_down_orphan(conn: AsyncConnection, system_id: UUID) -> bool:
 async def report_stranded_orphan_teardowns(
     conn: AsyncConnection, *, warnings: TeardownWarningHistory | None = None
 ) -> int:
-    """Warn once per stop about an orphaned System whose teardown failed or was canceled (#2978).
+    """Warn once per stop about an orphaned System that only an operator can tear down (#2978).
 
-    `repair_orphaned_systems` never recycles a failed or canceled `{uid}:teardown` row, so without
+    `repair_orphaned_systems` never recycles a failed or canceled `{uid}:teardown` row, nor repeats
+    a teardown with an unknown result that a reprovision left without such a row, so without
     this the System would sit with its Allocation gone and no log line. Read-only: the remedy is the
     operator's `systems.teardown` (or `systems.get` for an authority-marked row, whose re-run
     belongs to the authority path). Returns the number of new warnings, which the loop feeds to
@@ -311,6 +315,13 @@ async def report_stranded_orphan_teardowns(
     history.stranded.clear()
     history.stranded.update({row["id"]: row["updated_at"] for row in rows})
     for row in new:
+        if row["job_id"] is None:
+            _log.warning(
+                "reconciler: failed system %s was torn down with an unknown result; it needs an "
+                "operator systems.teardown",
+                row["id"],
+            )
+            continue
         _log.warning(
             "reconciler: orphaned system %s has a %s teardown job %s (%s); it needs an operator %s",
             row["id"],

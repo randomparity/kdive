@@ -39,8 +39,10 @@ slot stays in use:
 | The teardown of a `failed` System failed or was canceled, or that of another System did before the System became `tearing_down`, for example because the worker refused it | one warning, `orphaned system ... has a ... teardown job`, with the System and the job; the teardown is not repeated |
 | The teardown of another System failed after that | `stuck in tearing_down behind teardown job`; it may be repeated once |
 | The teardown of another System was canceled after the System became `tearing_down` | none |
+| The last change to a `failed` System is a teardown whose result is unknown, for example in a reprovision, and the System has no teardown job | one warning, `failed system ... was torn down with an unknown result`, with the System |
 
-It never repeats a teardown whose result is unknown.
+It never repeats a teardown whose result is unknown. Each warning is given once by each reconciler
+process, so a restart repeats it.
 
 A project operator can cancel a teardown job. The slot then stays in use, although neither the
 project's Allocation quota nor, for a `failed` System, its System quota counts it any more. Watch
