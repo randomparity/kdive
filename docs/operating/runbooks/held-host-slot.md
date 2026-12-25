@@ -20,8 +20,8 @@ the slot only if its guest may still exist; the listing does not show which, and
 teardown is safe. `resources.drain` and `resources.deregister` report live Allocations only, not
 these Systems.
 
-The listing starts with the newest System and stops at 200. If `data.truncated` is true, filter by
-project too, or read the oldest ones from the database:
+The listing starts with the newest System and shows 50, or up to 200 with `limit`. If
+`data.truncated` is still true, filter by project too, or read them from the database, oldest first:
 
 ```sql
 SELECT s.id, s.project, s.state, a.state AS allocation_state, s.created_at
