@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncGenerator, Iterable
 from contextlib import asynccontextmanager
+from types import ModuleType
 from typing import Literal, cast
 from uuid import UUID
 
@@ -19,14 +20,17 @@ from kdive.db.remote_module_attempt_obligations import (
 )
 from kdive.domain.capacity.state import SystemState
 from kdive.reconciler import loop
+from kdive.reconciler.repairs import effects
 from kdive.reconciler.repairs import systems as repairs
 from tests.reconcile_helpers import make_reconcile_config
 from tests.reconciler.conftest import FakeReaper, connect, seed_run, seed_system
+from tests.reconciler.recovery_support import seed_reprovision_job
+from tests.support.object_store import INERT_OBJECT_STORE
 
-type Lane = Literal["leaked_mutation_obligations", "stalled_reprovisioning_systems"]
+type Lane = Literal["leaked_mutation_obligations", "settled_systems"]
 
 
-@pytest.fixture(params=["leaked_mutation_obligations", "stalled_reprovisioning_systems"])
+@pytest.fixture(params=["leaked_mutation_obligations", "settled_systems"])
 def lane(request: pytest.FixtureRequest) -> Lane:
     return cast(Lane, request.param)
 
@@ -48,6 +52,8 @@ async def _seed(conn: psycopg.AsyncConnection, lane: Lane, indices: Iterable[int
                     conn,
                     ModuleAttempt(system_id=system_id, run_id=run_id, operation_nonce="0" * 32),
                 )
+            else:
+                await seed_reprovision_job(conn, system_id, state="failed", age_seconds=1)
 
 
 @asynccontextmanager
@@ -96,11 +102,19 @@ def test_a_full_failed_page_yields_to_a_healthy_successor(migrated_url: str, lan
 
 _FIELDS = {
     "leaked_mutation_obligations": "leaked_mutation_after",
-    "stalled_reprovisioning_systems": "stalled_reprovision_after",
+    "settled_systems": "unsettled_after",
+}
+_MODULES: dict[Lane, ModuleType] = {
+    "leaked_mutation_obligations": repairs,
+    "settled_systems": effects,
 }
 _LIMITS = {
     "leaked_mutation_obligations": "_LEAKED_MUTATION_REPAIR_LIMIT",
-    "stalled_reprovisioning_systems": "_STALLED_REPROVISIONING_REPAIR_LIMIT",
+    "settled_systems": "_UNSETTLED_LIMIT",
+}
+_SELECTORS = {
+    "leaked_mutation_obligations": "_leaked_mutation_candidates",
+    "settled_systems": "_unsettled_systems",
 }
 
 
@@ -109,13 +123,13 @@ async def _repair(
 ) -> int:
     if lane == "leaked_mutation_obligations":
         return await repairs.repair_leaked_mutation_obligations(conn, progress=progress)
-    return await repairs.repair_stalled_reprovisioning_systems(conn, progress=progress)
+    return await effects.settle_systems_of_ended_jobs(conn, INERT_OBJECT_STORE, progress=progress)
 
 
 def test_runners_sharing_config_and_pool_keep_independent_progress(
     migrated_url: str, lane: Lane, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(repairs, _LIMITS[lane], 2)
+    monkeypatch.setattr(_MODULES[lane], _LIMITS[lane], 2)
 
     async def run() -> None:
         async with await connect(migrated_url) as conn, await connect(migrated_url) as blocker:
@@ -142,7 +156,7 @@ def test_runners_sharing_config_and_pool_keep_independent_progress(
 def test_partial_tail_wraps_to_retry_earlier_failures_and_resets_only_its_hint(
     migrated_url: str, lane: Lane, limit: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(repairs, _LIMITS[lane], limit)
+    monkeypatch.setattr(_MODULES[lane], _LIMITS[lane], limit)
 
     async def run() -> None:
         other_field = next(field for kind, field in _FIELDS.items() if kind != lane)
@@ -173,14 +187,14 @@ def test_two_lanes_share_a_carrier_without_sharing_a_position(migrated_url: str)
         progress = repairs.SystemRepairProgress(after=UUID(int=777))
         async with await connect(migrated_url) as conn:
             await _seed(conn, "leaked_mutation_obligations", (10,))
-            await _seed(conn, "stalled_reprovisioning_systems", (1, 20))
+            await _seed(conn, "settled_systems", (1, 20))
             assert await _repair(conn, "leaked_mutation_obligations", progress) == 1
-            assert await _repair(conn, "stalled_reprovisioning_systems", progress) == 2
+            assert await _repair(conn, "settled_systems", progress) == 2
             await _assert_repaired(conn, "leaked_mutation_obligations", 10)
-            await _assert_repaired(conn, "stalled_reprovisioning_systems", 1)
-            await _assert_repaired(conn, "stalled_reprovisioning_systems", 20)
+            await _assert_repaired(conn, "settled_systems", 1)
+            await _assert_repaired(conn, "settled_systems", 20)
             assert progress.leaked_mutation_after == UUID(int=10)
-            assert progress.stalled_reprovision_after == UUID(int=20)
+            assert progress.unsettled_after == UUID(int=20)
             assert progress.after == UUID(int=777)
 
     asyncio.run(run())
@@ -196,12 +210,7 @@ def test_failed_selection_preserves_progress_and_leaves_connection_idle(
         progress = repairs.SystemRepairProgress()
         before = UUID(int=10)
         setattr(progress, _FIELDS[lane], before)
-        selector_name = (
-            "_leaked_mutation_candidates"
-            if lane == "leaked_mutation_obligations"
-            else "_stalled_reprovision_candidates"
-        )
-        original = getattr(repairs, selector_name)
+        original = getattr(_MODULES[lane], _SELECTORS[lane])
         async with await connect(migrated_url) as conn, await connect(migrated_url) as blocker:
             await conn.execute("SET lock_timeout='20ms'")
             async with blocker.transaction():
@@ -216,12 +225,12 @@ def test_failed_selection_preserves_progress_and_leaves_connection_idle(
                             await blocker.execute("LOCK TABLE jobs IN ACCESS EXCLUSIVE MODE")
                         return result
 
-                    monkeypatch.setattr(repairs, selector_name, lock_after_empty_tail)
+                    monkeypatch.setattr(_MODULES[lane], _SELECTORS[lane], lock_after_empty_tail)
                 else:
                     await blocker.execute("LOCK TABLE jobs IN ACCESS EXCLUSIVE MODE")
                 with pytest.raises(psycopg.errors.LockNotAvailable):
                     await _repair(conn, lane, progress)
-            monkeypatch.setattr(repairs, selector_name, original)
+            monkeypatch.setattr(_MODULES[lane], _SELECTORS[lane], original)
             assert getattr(progress, _FIELDS[lane]) == before
             assert conn.info.transaction_status == TransactionStatus.IDLE
             assert await _repair(conn, lane, progress) == 0
@@ -278,10 +287,9 @@ def test_guarded_skip_advances_after_a_real_job_arrives_under_the_lock(
     migrated_url: str, lane: Lane, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from tests.reconciler.recovery_support import seed_aged_teardown_job as _seed_teardown_job
-    from tests.reconciler.recovery_support import seed_reprovision_job as _seed_job
 
-    monkeypatch.setattr(repairs, _LIMITS[lane], 1)
-    original_lock = repairs.advisory_xact_lock
+    monkeypatch.setattr(_MODULES[lane], _LIMITS[lane], 1)
+    original_lock = advisory_xact_lock
 
     async def run() -> None:
         progress = repairs.SystemRepairProgress()
@@ -296,10 +304,10 @@ def test_guarded_skip_advances_after_a_real_job_arrives_under_the_lock(
                         if lane == "leaked_mutation_obligations":
                             await _seed_teardown_job(racer, UUID(int=0), state="running")
                         else:
-                            await _seed_job(racer, UUID(int=0), state="running")
+                            await seed_reprovision_job(racer, UUID(int=0), state="running")
                 yield
 
-        monkeypatch.setattr(repairs, "advisory_xact_lock", racing_lock)
+        monkeypatch.setattr(_MODULES[lane], "advisory_xact_lock", racing_lock)
         async with await connect(migrated_url) as conn:
             await _seed(conn, lane, (0, 1))
             assert await _repair(conn, lane, progress) == 0
@@ -314,19 +322,14 @@ def test_guarded_skip_advances_after_a_real_job_arrives_under_the_lock(
 def test_empty_tail_wraps_once_and_the_empty_population_resets(
     migrated_url: str, lane: Lane, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    selector_name = (
-        "_leaked_mutation_candidates"
-        if lane == "leaked_mutation_obligations"
-        else "_stalled_reprovision_candidates"
-    )
-    original = getattr(repairs, selector_name)
+    original = getattr(_MODULES[lane], _SELECTORS[lane])
     seen: list[UUID | None] = []
 
     async def traced(conn: psycopg.AsyncConnection, *, after: UUID | None = None) -> list[UUID]:
         seen.append(after)
         return await original(conn, after=after)
 
-    monkeypatch.setattr(repairs, selector_name, traced)
+    monkeypatch.setattr(_MODULES[lane], _SELECTORS[lane], traced)
 
     async def run() -> None:
         progress = repairs.SystemRepairProgress()

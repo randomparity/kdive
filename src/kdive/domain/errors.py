@@ -66,7 +66,7 @@ class ErrorCategory(StrEnum):
     RESTORE_INCOMPLETE = "restore_incomplete"
 
     # Reprovision limbo (#2980, ADR-0435 amendment). A `reprovisioning` System whose reprovision
-    # job can never finish — dead-lettered, canceled, or absent — is driven to `failed` by the
+    # job ended before it could finish — dead-lettered or canceled — is driven to `failed` by the
     # reconciler. Its disk may be half rebuilt, so it is non-retryable like `restore_incomplete`.
     REPROVISION_INCOMPLETE = "reprovision_incomplete"
 
