@@ -155,6 +155,7 @@ class _FileWriteAudit:
         try:
             self._save("attempted")
         except Exception as exc:
+            _log.exception("could not save the attempt to export sha256:%s", self._digest)
             raise CategorizedError(
                 "the audit entry for this export could not be saved; nothing was written",
                 category=ErrorCategory.INFRASTRUCTURE_FAILURE,

@@ -662,6 +662,7 @@ def test_file_adapter_refuses_a_filesystem_that_cannot_lock(
     with pytest.raises(CategorizedError) as exc:
         _run(writeback.MountedFileWriteback(target).write("x = 1\n"))
     assert exc.value.category is ErrorCategory.CONFIGURATION_ERROR
+    assert str(tmp_path / ".systems.toml.lock") in str(exc.value)
     assert not target.exists()
 
 
@@ -672,6 +673,7 @@ def test_file_adapter_does_not_follow_a_symlinked_lock_file(tmp_path: Path) -> N
     with pytest.raises(CategorizedError) as exc:
         _run(writeback.MountedFileWriteback(target).write("x = 1\n"))
     assert exc.value.category is ErrorCategory.CONFIGURATION_ERROR
+    assert str(tmp_path / ".systems.toml.lock") in str(exc.value)
     assert not elsewhere.exists()
     assert not target.exists()
 

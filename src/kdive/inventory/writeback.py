@@ -172,7 +172,7 @@ class MountedFileWriteback:
         try:
             fd = os.open(lock_path, flags, 0o600)
         except OSError as exc:
-            raise self._unwritable(exc) from exc
+            raise self._unlockable(lock_path, exc) from exc
         try:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -184,10 +184,17 @@ class MountedFileWriteback:
                     details={"path": str(self._path)},
                 ) from exc
             except OSError as exc:
-                raise self._unwritable(exc) from exc
+                raise self._unlockable(lock_path, exc) from exc
             yield
         finally:
             os.close(fd)
+
+    def _unlockable(self, lock_path: Path, exc: OSError) -> CategorizedError:
+        return CategorizedError(
+            f"cannot lock {lock_path} to write the inventory file at {self._path}: {exc.strerror}",
+            category=ErrorCategory.CONFIGURATION_ERROR,
+            details={"path": str(self._path)},
+        )
 
     def _unwritable(self, exc: OSError) -> CategorizedError:
         return CategorizedError(
