@@ -65,8 +65,9 @@ runbook](stuck-tearing-down-system.md).
 ## Remote-libvirt
 
 Remote-libvirt refuses teardown until #3934. A remote System whose lease ended keeps its slot until
-that is available. Keep the host cordoned, or raise its capacity with `ops.set_host_capacity` only
-after confirming on the host that the guest is gone.
+that is available. Keep the host cordoned. Or, after confirming on the host that the guest is gone, a
+`platform_operator` can raise its capacity with `ops.set_host_capacity`. Lower it again as soon as the
+System is torn down, or the host takes one guest too many. PCIe devices stay claimed either way.
 
 ## After an upgrade
 
@@ -104,7 +105,7 @@ To inspect the disk of a local-libvirt System:
 1. Stop the reconciler service, and let nobody call `ops.reconcile_now`, which does the same work once.
    No lease expires and no request is promoted until the service runs again.
 2. Check with `jobs.list` that no teardown job of the System is queued or running. Cancel a queued one
-   with `jobs.cancel`. You must then tear the System down yourself later.
+   with `jobs.cancel`, as project `operator`. You must then tear the System down yourself later.
 3. On the host, copy `<system-id>-overlay.qcow2` from the directory in `KDIVE_LIBVIRT_ROOTFS_ROOT`
    (default `/var/lib/kdive/rootfs`). It holds only the changes to its base image, which
    `qemu-img info --backing-chain` names; copy that too, or merge both with `qemu-img convert`. If the
