@@ -1,43 +1,29 @@
 """Remote-libvirt reconciler ``InfraReaper`` adapter (ADR-0111, #1429).
 
 Realizes the reconciler's :class:`~kdive.providers.infra.reaping.InfraReaper` port over the
-``qemu+tls://`` remote-libvirt fleet, so a remote-only deployment reaps its own leaked
-``kdive-<uuid>`` domains. A stock deployment gets the local-libvirt reaper; a remote-only one
-(no local libvirt socket) previously composed a :class:`NullReaper` and never reclaimed a
-leaked domain at all.
+``qemu+tls://`` remote-libvirt fleet, so a remote-only deployment sees its own leaked domains.
 
-``list_owned`` fans out over the whole declared fleet with :func:`map_over_fleet`, enumerating
-each host's kdive-owned domains — ownership is the kdive metadata tag when present, else the
-``kdive-<uuid>`` naming convention (ADR-0111): the same predicate
-:class:`~kdive.providers.local_libvirt.discovery.LocalLibvirtDiscovery` applies, so remote reaps
-exactly what local would. ``destroy`` fans out with :func:`find_over_fleet` to the one host that
-holds the named domain and runs the same destroy+undefine+overlay-reclaim teardown provisioning
-does (ADR-0080 §4), idempotent over an already-absent domain/volume/pool — the contract the
-composite's fan-out relies on. The fleet helpers isolate an unreachable host (log +
-skip), so one down host never aborts the fleet-wide sweep; a genuine libvirt error on a
-*reachable* host still surfaces. The blocking libvirt calls run only under the ``live_vm`` gate;
-the ownership predicate and per-host teardown are unit-tested directly with fakes.
+``list_owned`` fans out over the whole declared fleet with :func:`map_over_fleet`. A domain is
+KDIVE's by its metadata tag, else by its ``kdive-<uuid>`` name: the same predicate that
+:class:`~kdive.providers.local_libvirt.discovery.LocalLibvirtDiscovery` applies. An unreachable host
+is logged and has no entry; a genuine libvirt error on a *reachable* host surfaces. The ownership
+predicate is unit-tested directly with fakes.
 """
 
 from __future__ import annotations
 
 import asyncio
-import logging
 from collections.abc import Callable
-from dataclasses import dataclass
 from typing import Protocol
 from uuid import UUID
 
 import libvirt
 
+from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
-from kdive.providers.infra.reaping import OwnedDomain
+from kdive.providers.infra.reaping import HostDomains, OwnedDomain
 from kdive.providers.remote_libvirt.connection.transport import RemoteLibvirtConnections
-from kdive.providers.remote_libvirt.lifecycle.port_allocation import DOMAIN_PREFIX
-from kdive.providers.remote_libvirt.lifecycle.storage import Pool, delete_volume
-from kdive.providers.remote_libvirt.lifecycle.xml import disk_pool_strict, overlay_volume_name
 from kdive.providers.remote_libvirt.reaping.connections import (
-    find_over_fleet,
     map_over_fleet,
     open_libvirt_reaper,
     remote_libvirt_reaper_connections,
@@ -46,37 +32,22 @@ from kdive.providers.shared.libvirt_xml import KDIVE_METADATA_NS, parse_metadata
 from kdive.providers.shared.runtime_paths import system_id_from_domain_name
 from kdive.security.secrets.secret_registry import SecretRegistry
 
-_log = logging.getLogger(__name__)
-
 
 class _Domain(Protocol):
-    """The domain slice the reaper reads/tears down (duck-typed seam)."""
+    """The domain slice the reaper reads (duck-typed seam)."""
 
     def name(self) -> str: ...
     def metadata(self, kind: int, uri: str | None, flags: int) -> str: ...
-    def XMLDesc(self, flags: int = 0) -> str: ...  # noqa: N802 - libvirt binding name
-    def destroy(self) -> int: ...
-    def undefine(self) -> int: ...
 
 
 class _ReaperConn(Protocol):
-    """The connection slice the reaper needs (list + look up + storage + close)."""
+    """The connection slice the reaper needs (list + close)."""
 
     def listAllDomains(self, flags: int = 0) -> list[_Domain]: ...  # noqa: N802 - binding name
-    def lookupByName(self, name: str) -> _Domain: ...  # noqa: N802 - binding name
-    def storagePoolLookupByName(self, name: str) -> Pool: ...  # noqa: N802 - binding name
     def close(self) -> None: ...
 
 
 type OpenReaperConnection = Callable[[str], _ReaperConn]
-
-
-@dataclass(frozen=True, slots=True)
-class _OwnedDomain:
-    """The reconciler ``OwnedDomain`` shape (``name`` + optional System id)."""
-
-    name: str
-    system_id: UUID | None
 
 
 def _uuid_or_none(value: str) -> UUID | None:
@@ -90,12 +61,11 @@ def _uuid_or_none(value: str) -> UUID | None:
 def _name_fallback(name: str) -> OwnedDomain | None:
     """A convention-named domain with no usable tag is ours; else it is foreign and skipped.
 
-    The System id is left ``None`` so the reconciler resolves it from the ``kdive-<uuid>`` name
-    (ADR-0111) and can reap a genuinely orphaned domain that lost its metadata tag.
+    The System id is left ``None``: a name finds a domain but does not prove whose it is (ADR-0111).
     """
     if system_id_from_domain_name(name) is None:
         return None
-    return _OwnedDomain(name=name, system_id=None)
+    return OwnedDomain(name=name, system_id=None)
 
 
 def _owned_domain(domain: _Domain) -> OwnedDomain | None:
@@ -116,7 +86,7 @@ def _owned_domain(domain: _Domain) -> OwnedDomain | None:
     tagged = parse_metadata_system_id(meta)
     if tagged is None:
         return _name_fallback(name)  # empty/malformed tag → naming convention
-    return _OwnedDomain(name=name, system_id=_uuid_or_none(tagged))
+    return OwnedDomain(name=name, system_id=_uuid_or_none(tagged))
 
 
 def list_host_owned(conn: _ReaperConn) -> list[OwnedDomain]:
@@ -129,59 +99,8 @@ def list_host_owned(conn: _ReaperConn) -> list[OwnedDomain]:
     return owned
 
 
-def teardown_on_host(conn: _ReaperConn, storage_pool: str, name: str) -> bool:
-    """Destroy+undefine the domain and reclaim its overlay on the host that holds it.
-
-    Returns ``True`` when the domain was found (and torn down) on this host, ``False`` when it
-    is not here — so :func:`find_over_fleet` moves on to the next host. An already-absent
-    domain/volume/pool is an achieved post-state, so a destroy reaching a non-owner is harmless
-    and the operation is idempotent (ADR-0080 §4).
-    """
-    try:
-        domain = conn.lookupByName(name)
-    except libvirt.libvirtError as exc:
-        if exc.get_error_code() == libvirt.VIR_ERR_NO_DOMAIN:
-            return False  # not on this host (or already gone) — try the next
-        raise _infra("looking up leaked domain", domain=name) from exc
-    try:
-        recorded_pool = _recorded_pool(domain, name)
-    except libvirt.libvirtError as exc:
-        if exc.get_error_code() == libvirt.VIR_ERR_NO_DOMAIN:
-            return False
-        raise
-    _destroy_and_undefine(domain, name)
-    overlay_name = overlay_volume_name(name.removeprefix(DOMAIN_PREFIX))
-    delete_volume(conn, recorded_pool or storage_pool, overlay_name)
-    _log.info("reconciler: reaped leaked remote domain %s", name)
-    return True
-
-
-def _recorded_pool(domain: _Domain, name: str) -> str | None:
-    """Recorded pool, or ``None`` when successfully read XML contains no pool metadata."""
-    try:
-        return disk_pool_strict(domain.XMLDesc(), operation="leaked-domain teardown", domain=name)
-    except libvirt.libvirtError as exc:
-        if exc.get_error_code() == libvirt.VIR_ERR_NO_DOMAIN:
-            raise
-        raise _infra("reading leaked domain XML", domain=name) from exc
-
-
-def _destroy_and_undefine(domain: _Domain, name: str) -> None:
-    """Destroy then undefine; ``not running`` and ``no such domain`` are achieved post-states."""
-    try:
-        domain.destroy()
-    except libvirt.libvirtError as exc:
-        if exc.get_error_code() != libvirt.VIR_ERR_OPERATION_INVALID:
-            raise _infra("destroying leaked domain", domain=name) from exc
-    try:
-        domain.undefine()
-    except libvirt.libvirtError as exc:
-        if exc.get_error_code() != libvirt.VIR_ERR_NO_DOMAIN:
-            raise _infra("undefining leaked domain", domain=name) from exc
-
-
 class RemoteLibvirtInfraReaper:
-    """List + reap leaked domains across the remote-libvirt fleet (the reconciler seam)."""
+    """List KDIVE domains across the remote-libvirt fleet (the reconciler seam)."""
 
     def __init__(
         self,
@@ -199,27 +118,17 @@ class RemoteLibvirtInfraReaper:
         """Build from the shared worker env; opens no connection here."""
         return cls(secret_registry=secret_registry)
 
-    async def list_owned(self) -> list[OwnedDomain]:
-        """List every declared host's kdive-owned domains (offloaded; unreachable hosts skipped)."""
+    async def list_owned(self) -> list[HostDomains]:
+        """List the KDIVE domains of each declared host that answers (offloaded)."""
         return await asyncio.to_thread(self._list_blocking)
 
-    async def destroy(self, name: str) -> None:
-        """Reap one leaked domain by name on the host that holds it; idempotent (offloaded)."""
-        await asyncio.to_thread(self._destroy_blocking, name)
-
-    def _list_blocking(self) -> list[OwnedDomain]:  # pragma: no cover - live_vm thread body
-        per_host = map_over_fleet(
+    def _list_blocking(self) -> list[HostDomains]:  # pragma: no cover - live_vm thread body
+        return map_over_fleet(
             self._connections,
-            lambda conn, _config: list_host_owned(conn),
+            lambda conn, config: HostDomains(
+                ResourceKind.REMOTE_LIBVIRT, tuple(list_host_owned(conn)), host_uri=config.uri
+            ),
             operation="leaked-domain list",
-        )
-        return [domain for host in per_host for domain in host]
-
-    def _destroy_blocking(self, name: str) -> None:  # pragma: no cover - live_vm thread body
-        find_over_fleet(
-            self._connections,
-            lambda conn, config: teardown_on_host(conn, config.storage_pool, name),
-            operation="leaked-domain destroy",
         )
 
 
@@ -235,5 +144,4 @@ __all__ = [
     "OpenReaperConnection",
     "RemoteLibvirtInfraReaper",
     "list_host_owned",
-    "teardown_on_host",
 ]

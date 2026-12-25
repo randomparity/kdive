@@ -11,8 +11,7 @@ asserting the exact post-repair state. Five cases, each pinned:
   and its Run compensated (worker-death framing of the same sweep).
 - **dead DebugSession** — a ``connect`` ``TRANSPORT_FAILURE`` draw is the upstream cause of a
   stale heartbeat; ``_repair_dead_sessions`` detaches the ``live`` session on the staleness.
-- **leaked provider infra** — the mock ``FaultInjectReaper`` reports a domain with no owning
-  System row → ``_repair_leaked_domains`` reaps it via the real seam (not ``FakeReaper``).
+- **leaked provider infra** — ``tests/integration/ownership/test_leaked_domains.py``.
 - **lease-expiry-mid-job** — the engine's ``latency_s`` (asserted ``>`` the lease) is what the
   ``FaultedInstall`` would block on; the job's lapsed lease drives the owning Run to
   ``failed(lease_expired)``, distinct from ``canceled`` and from any catalog category.
@@ -37,14 +36,11 @@ from kdive.domain.errors import ErrorCategory
 from kdive.profiles.provisioning import ProvisioningProfile
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.fault_inject.faulting.engine import FaultEngine, FaultPlane
-from kdive.providers.fault_inject.inventory import FaultInjectInventory, FaultInjectReaper
+from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.providers.fault_inject.lifecycle.faulted import FaultedInstall, FaultedProvisioning
 from kdive.providers.fault_inject.lifecycle.install import FaultInjectInstall
 from kdive.providers.fault_inject.lifecycle.provisioning import FaultInjectProvisioning
 from kdive.providers.ports.lifecycle import InstallRequest
-from kdive.reconciler.cleanup.provider_resources.provider_domain_reaping import (
-    repair_leaked_domains,
-)
 from kdive.reconciler.repairs.debug_sessions import repair_dead_sessions
 from kdive.reconciler.repairs.jobs import repair_abandoned_jobs
 from kdive.reconciler.repairs.systems import repair_orphaned_systems
@@ -74,43 +70,6 @@ def _fail_engine(plane: FaultPlane) -> FaultEngine:
 
 def _noop_sleep(_delay: float) -> None:
     return None
-
-
-# --- leaked provider infra (mock inventory seam, no engine draw) -----------------------
-
-
-def test_leaked_fault_inject_domain_is_reaped(migrated_url: str) -> None:
-    async def _run() -> None:
-        # A synthetic domain owned by a System with NO row at all -> a leak.
-        inventory = FaultInjectInventory()
-        orphan_system = uuid4()
-        domain = f"fault-inject-{orphan_system}"
-        FaultInjectProvisioning(inventory).provision(orphan_system, _PROFILE)
-        assert any(d.name == domain for d in inventory.owned_domains())
-        reaper = FaultInjectReaper(inventory)
-        async with AsyncConnectionPool(migrated_url, min_size=1, max_size=4) as pool:
-            count = await run_repair(pool, lambda conn: repair_leaked_domains(conn, reaper))
-        assert count == 1
-        # The real mock seam forgot the domain (idempotent destroy) -> no longer owned.
-        assert all(d.name != domain for d in inventory.owned_domains())
-
-    asyncio.run(_run())
-
-
-def test_fault_inject_domain_with_live_row_not_reaped(migrated_url: str) -> None:
-    async def _run() -> None:
-        async with await connect(migrated_url) as seed:
-            system_id = await seed_system(seed, system_state=SystemState.READY)
-        inventory = FaultInjectInventory()
-        domain = f"fault-inject-{system_id}"
-        FaultInjectProvisioning(inventory).provision(system_id, _PROFILE)
-        reaper = FaultInjectReaper(inventory)
-        async with AsyncConnectionPool(migrated_url, min_size=1, max_size=4) as pool:
-            count = await run_repair(pool, lambda conn: repair_leaked_domains(conn, reaper))
-        assert count == 0
-        assert any(d.name == domain for d in inventory.owned_domains())  # live row protects it
-
-    asyncio.run(_run())
 
 
 # --- orphaned System (successful provision, then allocation released) ------------------

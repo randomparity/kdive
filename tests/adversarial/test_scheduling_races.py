@@ -29,7 +29,12 @@ from kdive.inventory.reconcile.prune import prune_or_cordon_resource
 from kdive.mcp.auth import RequestContext
 from kdive.mcp.tools.ops.resources.host_ops import set_resource_scheduling
 from kdive.mcp.tools.ops.tuning import set_host_capacity
+from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.resource_registration import register_or_refresh_discovered_resource
+from kdive.providers.infra.reaping import HostDomains, OwnedDomain
+from kdive.reconciler.cleanup.provider_resources.provider_domain_reaping import (
+    repair_leaked_domains,
+)
 from kdive.security import audit
 from kdive.security.authz.rbac import PlatformRole
 from kdive.services.allocation.admission.core import AdmissionOutcome, AllocationRequest, admit
@@ -42,6 +47,7 @@ from tests.adversarial.conftest import (
     seed_resource,
 )
 from tests.db_waits import wait_until_backend_waiting
+from tests.reconciler.conftest import FakeReaper
 
 pytestmark = pytest.mark.anyio
 
@@ -130,10 +136,17 @@ async def _delete(race: Race) -> None:
         await audit.record_platform(conn, principal="op", agent_session=None, event=_PRUNED)
 
 
+async def _leaked_domain(race: Race) -> None:
+    host = HostDomains(race.host.kind, (OwnedDomain("renamed-guest", None),), resource_name="host")
+    async with race.writer.connection() as conn, conn.transaction():
+        await repair_leaked_domains(conn, FakeReaper(host), ProviderResolver({}))
+        await audit.record_platform(conn, principal="op", agent_session=None, event=_PRUNED)
+
+
 _PRUNED = audit.PlatformAuditEvent(
     tool="prune", scope="host", args={}, platform_role="platform_operator", actor="op"
 )
-WRITERS = pytest.mark.parametrize("write", [_lower_cap, _cordon, _delete])
+WRITERS = pytest.mark.parametrize("write", [_lower_cap, _cordon, _delete, _leaked_domain])
 PLACEMENTS = pytest.mark.parametrize("queued", [False, True], ids=["direct", "promotion"])
 
 
@@ -243,7 +256,7 @@ async def _add_spare(race: Race) -> Resource:
     return spare
 
 
-@pytest.mark.parametrize("change_host", [_cordon, _take_offline, _delete])
+@pytest.mark.parametrize("change_host", [_cordon, _take_offline, _delete, _leaked_domain])
 @pytest.mark.parametrize("same_pass", [True, False], ids=["same-pass", "next-pass"])
 async def test_a_queued_request_goes_to_another_host_when_its_host_closes(
     migrated_url: str, change_host: Writer, same_pass: bool

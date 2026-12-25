@@ -1,35 +1,21 @@
 """The mock infra-inventory seam (ADR-0072).
 
 The fault-inject provider owns no real infrastructure, so it tracks the synthetic domains it
-provisions in an in-process :class:`FaultInjectInventory`. The :class:`FaultInjectReaper`
-exposes that inventory in the provider reaper shape (async ``list_owned``/``destroy``), so
-the leaked-domain repair pass has synthetic infra to find and reap.
+provisions in an in-process :class:`FaultInjectInventory`. The :class:`FaultInjectReaper` lists that
+inventory for the leaked-domain sweep.
 
-The inventory is shared by reference: the provisioner records a domain, teardown/control
-forgets it, and the reaper reads the same map — so a domain that outlives its System row
-is a *leaked* domain the reaper reports.
+The inventory is shared by reference: the provisioner records a domain on its host, teardown/control
+forgets it, and the reaper reads the same map — so a domain that outlives its System row is a
+*leaked* domain the reaper reports.
 """
 
 from __future__ import annotations
 
 import threading
-from dataclasses import dataclass
 from uuid import UUID
 
-from kdive.providers.infra.reaping import OwnedDomain as ReaperOwnedDomain
-
-
-@dataclass(frozen=True, slots=True)
-class OwnedDomain:
-    """A synthetic domain the mock owns, in the provider reaper ``OwnedDomain`` shape.
-
-    A concrete dataclass that structurally satisfies the
-    :class:`~kdive.providers.infra.reaping.OwnedDomain` protocol (``name`` + ``system_id``), so a
-    :class:`FaultInjectReaper` plugs into leaked-domain repair directly.
-    """
-
-    name: str
-    system_id: UUID | None
+from kdive.domain.catalog.resources import ResourceKind
+from kdive.providers.infra.reaping import HostDomains, OwnedDomain
 
 
 class FaultInjectInventory:
@@ -37,9 +23,15 @@ class FaultInjectInventory:
 
     def __init__(self) -> None:
         self._domains: dict[str, UUID] = {}
+        self._host_of: dict[str, str] = {}
         self._orphaned: set[str] = set()
         self._draws: dict[str, int] = {}
         self._lock = threading.Lock()
+
+    def place(self, domain_name: str, host: str) -> None:
+        """Say on which host a domain is; the leaked-domain sweep sees only placed domains."""
+        with self._lock:
+            self._host_of[domain_name] = host
 
     def record(self, system_id: UUID, domain_name: str) -> None:
         with self._lock:
@@ -72,9 +64,9 @@ class FaultInjectInventory:
 
         The ``ORPHAN_FLAGGED`` cancel policy (``cancel_policy.py``) leaves the domain in the
         inventory rather than rolling it back; the flag records that the residue was left
-        *deliberately* by a cancel, so a reaper/operator can tell it apart from best-effort
-        tolerated residue. The entry itself is what the leaked-domain reconciler pass reaps. A
-        domain already forgotten has no entry for the reaper to find, so no flag is stored.
+        *deliberately* by a cancel, so an operator can tell it apart from best-effort tolerated
+        residue. The entry itself is what the leaked-domain sweep finds. A domain already forgotten
+        has no entry to find, so no flag is stored.
         """
         with self._lock:
             if domain_name in self._domains:
@@ -90,7 +82,20 @@ class FaultInjectInventory:
 
     def owned_domains(self) -> list[OwnedDomain]:
         with self._lock:
-            return [OwnedDomain(name=name, system_id=sid) for name, sid in self._domains.items()]
+            return [OwnedDomain(name, system_id) for name, system_id in self._domains.items()]
+
+    def hosts(self) -> list[HostDomains]:
+        """Return each host that ever had a domain, with the domains it has now."""
+        owned = self.owned_domains()
+        with self._lock:
+            found: dict[str, list[OwnedDomain]] = {host: [] for host in self._host_of.values()}
+            for domain in owned:
+                if (host := self._host_of.get(domain.name)) is not None:
+                    found[host].append(domain)
+        return [
+            HostDomains(ResourceKind.FAULT_INJECT, tuple(domains), resource_name=host)
+            for host, domains in found.items()
+        ]
 
 
 class FaultInjectReaper:
@@ -99,8 +104,5 @@ class FaultInjectReaper:
     def __init__(self, inventory: FaultInjectInventory) -> None:
         self._inventory = inventory
 
-    async def list_owned(self) -> list[ReaperOwnedDomain]:
-        return list(self._inventory.owned_domains())
-
-    async def destroy(self, name: str) -> None:
-        self._inventory.forget(name)
+    async def list_owned(self) -> list[HostDomains]:
+        return self._inventory.hosts()

@@ -31,10 +31,12 @@ class FaultInjectProvisioning:
         work: FaultInjectWork | None = None,
         *,
         invocation: ProviderInvocation | None = None,
+        host: str | None = None,
     ) -> None:
         self._inventory = inventory
         self._work = work if work is not None else FaultInjectWork(inventory)
         self._invocation = invocation or ProviderInvocation.synchronous()
+        self._host = host
 
     def _change(self, operation: str) -> RecordedChange:
         return RecordedChange(self._invocation.identity, self._invocation.claim_number, operation)
@@ -53,7 +55,7 @@ class FaultInjectProvisioning:
         # and neither is the holding job (ADR-0522) — nothing here stages anything to fence.
         del profile, overlay_customizers, bootstrap_pubkey, job_id
         domain = domain_name(system_id)
-        self._work.run(self._change("provision"), system_id, domain, ("create",))
+        self._work.run(self._change("provision"), system_id, domain, ("create",), self._host)
         return domain
 
     def teardown(self, domain_name: str) -> None:

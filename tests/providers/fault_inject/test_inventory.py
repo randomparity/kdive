@@ -8,38 +8,29 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from uuid import UUID, uuid4
 
+from kdive.domain.catalog.resources import ResourceKind
 from kdive.providers.fault_inject.inventory import FaultInjectInventory, FaultInjectReaper
+from kdive.providers.infra.reaping import HostDomains, OwnedDomain
 
 _SYSTEM = UUID("11111111-1111-1111-1111-111111111111")
 _OTHER = UUID("22222222-2222-2222-2222-222222222222")
 
 
-def test_recorded_domain_is_listed_by_the_reaper() -> None:
+def test_the_reaper_lists_each_host_with_its_domains() -> None:
     inventory = FaultInjectInventory()
-    inventory.record(_SYSTEM, "fault-inject-domain-1")
+    for system, name, host in ((_SYSTEM, "domain-1", "host-a"), (_OTHER, "domain-2", "host-b")):
+        inventory.place(name, host)
+        inventory.record(system, name)
+    inventory.record(_OTHER, "without-a-host")
+    inventory.forget("domain-2")
 
-    owned = asyncio.run(FaultInjectReaper(inventory).list_owned())
+    hosts = asyncio.run(FaultInjectReaper(inventory).list_owned())
 
-    assert [(d.name, d.system_id) for d in owned] == [("fault-inject-domain-1", _SYSTEM)]
-
-
-def test_destroy_removes_the_domain_from_the_inventory() -> None:
-    inventory = FaultInjectInventory()
-    inventory.record(_SYSTEM, "fault-inject-domain-1")
-    reaper = FaultInjectReaper(inventory)
-
-    asyncio.run(reaper.destroy("fault-inject-domain-1"))
-
-    assert asyncio.run(reaper.list_owned()) == []
-
-
-def test_destroy_is_idempotent_for_an_unknown_domain() -> None:
-    reaper = FaultInjectReaper(FaultInjectInventory())
-
-    # A reaper destroy that races a concurrent teardown must not raise (loop.py contract).
-    asyncio.run(reaper.destroy("never-provisioned"))
-
-    assert asyncio.run(reaper.list_owned()) == []
+    kind = ResourceKind.FAULT_INJECT
+    assert hosts == [
+        HostDomains(kind, (OwnedDomain("domain-1", _SYSTEM),), resource_name="host-a"),
+        HostDomains(kind, (), resource_name="host-b"),
+    ]
 
 
 def test_forget_drops_a_domain_so_a_torn_down_system_is_not_reaped_twice() -> None:
@@ -95,20 +86,6 @@ def test_is_orphaned_is_false_for_an_unknown_domain() -> None:
 
     # An unrecorded name is simply not orphaned — no KeyError.
     assert inventory.is_orphaned("never-provisioned") is False
-
-
-def test_reaper_satisfies_the_reconciler_infra_reaper_protocol() -> None:
-    from kdive.providers.infra.reaping import InfraReaper, OwnedDomain
-
-    inventory = FaultInjectInventory()
-    inventory.record(_SYSTEM, "fault-inject-domain-1")
-    reaper = FaultInjectReaper(inventory)
-
-    # The spec names "the InfraReaper shape" — assert the mock seam the reconciler
-    # leaked-domain pass consumes is structurally that port, not a lookalike.
-    assert isinstance(reaper, InfraReaper)
-    (owned,) = asyncio.run(reaper.list_owned())
-    assert isinstance(owned, OwnedDomain)
 
 
 def test_next_draw_counts_per_domain_from_one_and_restarts_on_record_and_forget() -> None:

@@ -18,7 +18,7 @@ _SRC = Path(__file__).parents[2] / "src/kdive"
 _PORT_MODULES = (console, fault_injection, lifecycle, retrieve, traffic, reaping, transport_reset)
 # Engine calls need an attachment, so the runtime methods that own one stand in for the engine.
 # The capture child process runs the executor; its launch is the supervisor's.
-_NOT_A_PORT = {"CaptureExecutionRequest", "OwnedDomain", "TrafficCaptureExecutor"}
+_NOT_A_PORT = {"CaptureExecutionRequest", "TrafficCaptureExecutor"}
 _ATTACHMENT_METHODS = {"attach_or_reuse", "reap"}
 
 
@@ -32,7 +32,7 @@ _READS = _names(
     "run_crash_postmortem snapshot write_remediation"
 )
 _CHANGES = _names(
-    "attach boot capture close_transport create delete delete_all delete_dump_volume destroy "
+    "attach boot capture close_transport create delete delete_all delete_dump_volume "
     "detach diagnostic_sysrq force_crash force_unplug install introspect_live open_transport plug "
     "power prepare prove_absent provision reap_module_volumes reclaim reclaim_capture release_all "
     "reset revert run_script set_knob teardown unplug"
@@ -60,7 +60,6 @@ _CHECKED = {
     "mcp/tools/debug/sessions/lifecycle.py": "_close _end_debug_session _open_transport",
     "reconciler/cleanup/provider_resources/capture_reaping.py": "_dispatch_capture",
     "reconciler/cleanup/provider_resources/dump_volume_reaping.py": "_delete_if_still_orphaned",
-    "reconciler/cleanup/provider_resources/provider_domain_reaping.py": "repair_leaked_domains",
     "reconciler/repairs/debug_sessions.py": "_reset_dead_transport",
     "services/debug/lifecycle.py": "close_transport",
 }

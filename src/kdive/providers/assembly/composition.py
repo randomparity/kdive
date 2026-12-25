@@ -37,12 +37,12 @@ from kdive.providers.infra.console_hosting import DbRunningRemoteSystems
 from kdive.providers.infra.reaping import (
     CaptureReaper,
     DumpVolumeReaper,
+    HostDomains,
     InfraReaper,
     ModuleVolumeReaper,
     NullDumpVolumeReaper,
     NullModuleVolumeReaper,
     NullReaper,
-    OwnedDomain,
 )
 from kdive.providers.local_libvirt import composition as local_composition
 from kdive.providers.local_libvirt.settings import LIBVIRT_RECOVERY_ROOT
@@ -221,64 +221,23 @@ def _local_libvirt_enabled(enable_local_libvirt: bool | None) -> bool:
 
 
 class _CompositeReaper:
-    """Fan out leaked-domain listing, then route destroy to the provider that listed a domain."""
+    """List the hosts of several providers; one that fails does not hide the others' hosts."""
 
     def __init__(self, reapers: tuple[InfraReaper, ...]) -> None:
         self._reapers = reapers
-        self._owners: dict[str, InfraReaper] = {}
 
-    async def list_owned(self) -> list[OwnedDomain]:
-        # Per-child fault isolation: one provider reaper raising (e.g. an unreachable remote
-        # host) must not abort the whole composite sweep, or a single down provider would strand
-        # every other provider's leaked domains. A failing child is logged (surfaced, never
-        # silently absorbed) and skipped; the healthy children are still swept.
-        domains: list[OwnedDomain] = []
-        owners: dict[str, InfraReaper] = {}
+    async def list_owned(self) -> list[HostDomains]:
+        hosts: list[HostDomains] = []
         for reaper in self._reapers:
             try:
-                owned = await reaper.list_owned()
+                hosts.extend(await reaper.list_owned())
             except Exception:  # noqa: BLE001 - one child's fault must not strand the others
                 _log.warning(
-                    "reconciler: leaked-domain listing failed for one provider reaper; "
-                    "other providers still swept",
+                    "reconciler: leaked-domain listing failed for one provider; "
+                    "the others are still checked",
                     exc_info=True,
                 )
-                continue
-            domains.extend(owned)
-            for domain in owned:
-                owners.setdefault(domain.name, reaper)
-        self._owners = owners
-        return domains
-
-    async def destroy(self, name: str) -> None:
-        owner = self._owners.get(name)
-        if owner is not None:
-            await owner.destroy(name)
-            return
-        # No prior list_owned() recorded an owner for this name.
-        # Routing only via the list_owned side effect would silently no-op and leak the domain,
-        # so fan the destroy out to every child. Provider teardown is idempotent over an absent
-        # domain, so a destroy reaching a non-owner is harmless.
-        #
-        # Each child is guarded so a raising child cannot mask another child's destroy (one
-        # unreachable remote host must not strand a local teardown in the same
-        # fan-out). Failures are logged, and the first is re-raised after every child is
-        # attempted so a persistent fault surfaces to the caller and is retried next pass —
-        # never silently absorbed.
-        first_error: Exception | None = None
-        for reaper in self._reapers:
-            try:
-                await reaper.destroy(name)
-            except Exception as exc:  # noqa: BLE001 - attempt every child, then surface
-                _log.warning(
-                    "reconciler: leaked-domain destroy of %s failed for one provider reaper; "
-                    "other providers still attempted",
-                    name,
-                    exc_info=True,
-                )
-                first_error = first_error or exc
-        if first_error is not None:
-            raise first_error
+        return hosts
 
 
 class ProviderComposition:
@@ -450,10 +409,10 @@ class ProviderComposition:
         composes the libvirt-backed reaper (ADR-0111) and an orphaned ``kdive-<uuid>`` domain
         reaches ``repair_leaked_domains``. When remote-libvirt is configured its fleet reaper is
         composed in the same way, so a remote-only deployment with no local libvirt socket (e.g.
-        k8s) still reaps its own leaked ``kdive-<uuid>`` domains instead of getting a
-        :class:`NullReaper`; the fault-inject reaper is composed in when enabled. Two or more
-        reapers compose into a fault-isolating :class:`_CompositeReaper` (a down provider never
-        strands the others); with none enabled the reaper is a :class:`NullReaper`.
+        k8s) still finds its own leaked domains instead of getting a :class:`NullReaper`;
+        the fault-inject reaper is composed in when enabled. Two or more reapers compose into a
+        fault-isolating :class:`_CompositeReaper` (a down provider never strands the others); with
+        none enabled the reaper is a :class:`NullReaper`.
         ``libvirt_reaper`` is an injection seam for tests (the real reaper opens a libvirt
         connection on ``list_owned``); production passes ``None``.
         """

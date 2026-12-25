@@ -35,10 +35,9 @@ from kdive.profiles.provisioning import ProvisioningProfile, profile_digest
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.fault_inject.composition import build_runtime
-from kdive.providers.fault_inject.inventory import FaultInjectInventory
+from kdive.providers.fault_inject.inventory import FaultInjectInventory, FaultInjectReaper
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from kdive.providers.fault_inject.work import FaultInjectWork
-from kdive.providers.infra.reaping import NullReaper
 from kdive.reconciler.loop import reconcile_once
 from kdive.security.authz.rbac import PlatformRole, Role
 from kdive.security.secrets.secret_registry import SecretRegistry
@@ -220,9 +219,14 @@ class Scene:
     async def reconcile(self) -> None:
         """Run one whole reconciler pass, as its own database role."""
         resolver = _resolver(self.domains, self.accepted, delayed=False)
+        inventory = FaultInjectInventory()
+        inventory._domains = self.domains
+        inventory.place(domain_name(self.system), "ownership")
         async with AsyncConnectionPool(self.dsn("kdive_reconciler"), min_size=1) as pool:
             report = await reconcile_once(
-                pool, NullReaper(), config=make_reconcile_config(provider_resolver=resolver)
+                pool,
+                FaultInjectReaper(inventory),
+                config=make_reconcile_config(provider_resolver=resolver),
             )
         assert report.failures == ()
         # A pass also queues this host-wide sweep, which concerns no System here.

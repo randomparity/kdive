@@ -112,6 +112,7 @@ def build_runtime(
         engine: FaultEngine | None,
         behaviour: HotplugBehaviour | None,
         invocation: ProviderInvocation,
+        host: str | None = None,
     ) -> ProviderRuntime:
         def rebind(
             name: str,
@@ -119,7 +120,7 @@ def build_runtime(
             next_invocation: ProviderInvocation,
         ) -> ProviderRuntime:
             if capabilities is None:
-                return assemble(engine, behaviour, next_invocation)
+                return assemble(engine, behaviour, next_invocation, name)
             return _from_capabilities(name, capabilities, next_invocation)
 
         faulted_install = (
@@ -127,7 +128,7 @@ def build_runtime(
             if engine is not None
             else install
         )
-        provisioner = FaultInjectProvisioning(inventory, work, invocation=invocation)
+        provisioner = FaultInjectProvisioning(inventory, work, invocation=invocation, host=host)
         port = hotplug.with_behaviour(behaviour)
         return ProviderRuntime(
             system_handle=fault_inject_system_handle,
@@ -170,19 +171,20 @@ def build_runtime(
                 "fault-inject", reply_lost=lambda exc: isinstance(exc, TimeoutError)
             ),
             binding=ResourceBindingCapabilities(
-                rebind_for_resource=lambda _name: assemble(engine, behaviour, invocation),
+                rebind_for_resource=lambda name: assemble(engine, behaviour, invocation, name),
                 rebind_with_capabilities=rebind,
             ),
         )
 
     def _from_capabilities(
-        _name: str, capabilities: Mapping[str, object], invocation: ProviderInvocation
+        name: str, capabilities: Mapping[str, object], invocation: ProviderInvocation
     ) -> ProviderRuntime:
         # The build-time engine and behaviour are defaults a row without the keys inherits.
         return assemble(
             _engine_from(capabilities) or engine,
             HotplugBehaviour.from_capabilities(capabilities) or hotplug_behaviour,
             invocation,
+            name,
         )
 
     return assemble(engine, hotplug_behaviour, invocation)
