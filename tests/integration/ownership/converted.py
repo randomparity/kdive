@@ -70,7 +70,9 @@ def _resolver(domains: Any, accepted: Any, *, delayed: bool) -> ProviderResolver
     runtime = build_runtime(
         inventory=inventory, work=work, invocation=ProviderInvocation.synchronous()
     )
-    return ProviderResolver({ResourceKind.FAULT_INJECT: runtime})
+    # A test may give the resource the kind that has a rule of its own.
+    kinds = (ResourceKind.FAULT_INJECT, ResourceKind.LOCAL_LIBVIRT)
+    return ProviderResolver(dict.fromkeys(kinds, runtime))
 
 
 async def run_worker(

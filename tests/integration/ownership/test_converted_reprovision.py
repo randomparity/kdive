@@ -12,9 +12,10 @@ import psycopg
 import pytest
 from psycopg import AsyncConnection
 
+from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.operations.jobs import Job, JobKind, dispatch_lane_for_kind
 from kdive.jobs import queue
-from kdive.jobs.handlers import systems
+from kdive.jobs.handlers import change_guard, systems
 from kdive.jobs.handlers.change_guard import PROVED_ON_FAKE, FakeCase
 from kdive.jobs.payloads import ReprovisionPayload
 from kdive.services.effects import EffectOperation
@@ -456,5 +457,27 @@ def test_a_repeated_request_canceled_before_its_first_call_leaves_the_guest(
             domain=True,
         )
         assert await _teardown_jobs(world) == []
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_worker_without_a_boot_id_leaves_the_guest_for_an_explicit_teardown(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        await world.owner.execute(
+            "UPDATE resources SET kind = %s", (ResourceKind.LOCAL_LIBVIRT.value,)
+        )
+
+        async def no_boot_id(*_args: Any, **_kwargs: Any) -> bool:
+            return False
+
+        with patch.object(change_guard, "worker_has_boot_id", no_boot_id):
+            assert await world.work() is not None
+        await world.reconcile()
+        await world.expect(job="failed", system="failed", results=[], calls=0, domain=True)
+        assert await _teardown_jobs(world) == []
+        await world.request_teardown()
+        await _removed(world, job="failed", results=["completed"], calls=1)
 
     _run(migrated_url, authority_role_dsns, drive)

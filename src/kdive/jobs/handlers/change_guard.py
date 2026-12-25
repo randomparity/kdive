@@ -66,7 +66,8 @@ async def require_recoverable(
             operation,
             "worker_boot_id_missing",
             "its worker has no recorded boot ID, so a reboot could not prove that an interrupted "
-            "change has ended; run local-libvirt workers as host services",
+            "change has ended; run local-libvirt workers as host services. This attempt did not "
+            "touch the guest",
         )
     return recovery
 

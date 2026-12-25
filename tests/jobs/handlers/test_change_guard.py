@@ -152,3 +152,5 @@ def test_a_local_worker_without_a_boot_id_is_refused(
         migrated_url, worker_dsn, operation, ResourceKind.LOCAL_LIBVIRT, _LOCAL, boot_id=False
     )
     _expect(error, "worker_boot_id_missing")
+    assert "has no recorded boot ID" in str(error)
+    assert "This attempt did not touch the guest" in str(error)
