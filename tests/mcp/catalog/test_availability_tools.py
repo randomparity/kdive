@@ -400,6 +400,31 @@ def test_cordoned_host_is_non_schedulable_and_never_fits(migrated_url: str) -> N
     asyncio.run(_run())
 
 
+@pytest.mark.parametrize(
+    ("state", "schedulable"), [("removing", False), ("uninspected", False), ("inspected", True)]
+)
+def test_a_leaked_domain_is_shown_without_its_name(
+    migrated_url: str, state: str, schedulable: bool
+) -> None:
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            res_id = await _register(pool)
+            async with pool.connection() as conn:
+                await conn.execute(
+                    "UPDATE resources SET leaked_domains = jsonb_build_object('guest-1', %s::text)",
+                    (state,),
+                )
+            await _add_shape(pool, "tiny")
+            resp = await availability_tools.availability_tool(pool, CTX, pcie=None, shape=None)
+        item = _host_item(resp, res_id)
+        assert item.data["schedulable"] is schedulable
+        assert bool(item.data["fits"]) is schedulable
+        assert item.data["needs_inspection"] is (state == "uninspected")
+        assert "guest-1" not in resp.model_dump_json()
+
+    asyncio.run(_run())
+
+
 def test_offline_host_is_non_schedulable(migrated_url: str) -> None:
     async def _run() -> None:
         async with _pool(migrated_url) as pool:

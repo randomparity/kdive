@@ -812,6 +812,132 @@ def test_set_scheduling_round_trip_toggles_only_cordoned(migrated_url: str) -> N
     asyncio.run(_run())
 
 
+async def _leak(pool: AsyncConnectionPool, res_id: str, **domains: str) -> None:
+    async with pool.connection() as conn:
+        await conn.execute(
+            "UPDATE resources SET leaked_domains = %s WHERE id = %s", (json.dumps(domains), res_id)
+        )
+
+
+async def _leaked(pool: AsyncConnectionPool, res_id: str) -> dict[str, str]:
+    async with pool.connection() as conn:
+        cursor = await conn.execute(
+            "SELECT leaked_domains FROM resources WHERE id = %s", (UUID(res_id),)
+        )
+        row = await cursor.fetchone()
+    assert row is not None
+    return row[0]
+
+
+@pytest.mark.parametrize("cordoned", [True, False])
+def test_an_inspected_domain_stops_blocking_and_the_cordon_stays(
+    migrated_url: str, cordoned: bool
+) -> None:
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            res_id = await _register(pool)
+            other = await _register(pool, host_uri="qemu+tls://other/system")
+            for host in (res_id, other):
+                await _leak(pool, host, a="uninspected", b="uninspected", c="removing")
+            if cordoned:
+                await resources_tools.set_resource_scheduling(
+                    pool, _OPERATOR, resource_id=res_id, state="cordoned"
+                )
+            resp = await resources_tools.set_resource_scheduling(
+                pool, _OPERATOR, resource_id=res_id, inspected_domains=["a"]
+            )
+            expected = {"a": "inspected", "b": "uninspected", "c": "removing"}
+            assert resp.status == "available"
+            assert resp.data["leaked_domains"] == expected == await _leaked(pool, res_id)
+            assert (await _row(pool, res_id))["cordoned"] is cordoned
+            assert (await _leaked(pool, other))["a"] == "uninspected"
+            assert await _platform_audit_count(pool, "resources.set_scheduling") == 1 + cordoned
+
+    asyncio.run(_run())
+
+
+def test_a_cordon_and_its_end_leave_the_leaked_domains(migrated_url: str) -> None:
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            res_id = await _register(pool)
+            await _leak(pool, res_id, a="uninspected")
+            for state in ("cordoned", "schedulable"):
+                await resources_tools.set_resource_scheduling(
+                    pool, _OPERATOR, resource_id=res_id, state=state
+                )
+                assert await _leaked(pool, res_id) == {"a": "uninspected"}
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("wrong", ["removing-one", "unknown"])
+def test_a_domain_that_waits_for_no_operator_is_refused_and_nothing_changes(
+    migrated_url: str, wrong: str
+) -> None:
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            res_id = await _register(pool)
+            domains = {"a": "uninspected", "removing-one": "removing"}
+            await _leak(pool, res_id, **domains)
+            resp = await resources_tools.set_resource_scheduling(
+                pool,
+                _OPERATOR,
+                resource_id=res_id,
+                state="cordoned",
+                inspected_domains=["a", wrong],
+            )
+            assert (resp.error_category, resp.data["domains"]) == ("configuration_error", [wrong])
+            assert await _leaked(pool, res_id) == domains
+            assert (await _row(pool, res_id))["cordoned"] is False
+            assert await _platform_audit_count(pool, "resources.set_scheduling") == 0
+
+    asyncio.run(_run())
+
+
+def test_set_scheduling_needs_something_to_do(migrated_url: str) -> None:
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            res_id = await _register(pool)
+            resp = await resources_tools.set_resource_scheduling(
+                pool, _OPERATOR, resource_id=res_id
+            )
+            assert resp.error_category == "configuration_error"
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("ctx", [_NON_OPERATOR, _AUDITOR], ids=["member", "auditor"])
+def test_only_an_operator_ends_a_block(migrated_url: str, ctx: RequestContext) -> None:
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            res_id = await _register(pool)
+            await _leak(pool, res_id, a="uninspected")
+            resp = await resources_tools.set_resource_scheduling(
+                pool, ctx, resource_id=res_id, inspected_domains=["a"]
+            )
+            assert resp.error_category == "authorization_denied"
+            assert await _leaked(pool, res_id) == {"a": "uninspected"}
+
+    asyncio.run(_run())
+
+
+def test_only_an_operator_reads_the_leaked_domains(migrated_url: str) -> None:
+    """The operator also reaches a host that another project owns, as set_scheduling does."""
+
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            res_id = await _register(pool)
+            await _leak(pool, res_id, a="uninspected")
+            for ctx in (VIEWER_CTX, _AUDITOR):
+                resp = await catalog_resources_tools.describe_resource(pool, ctx, res_id)
+                assert "leaked_domains" not in resp.data
+            await _set_affinity(pool, res_id, owner_project="other")
+            resp = await catalog_resources_tools.describe_resource(pool, _OPERATOR, res_id)
+            assert resp.data["leaked_domains"] == {"a": "uninspected"}
+
+    asyncio.run(_run())
+
+
 def test_set_scheduling_repeated_same_state_is_noop_success(migrated_url: str) -> None:
     """Re-cordoning an already-cordoned host succeeds and leaves the row as it was."""
 

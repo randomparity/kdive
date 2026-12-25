@@ -63,6 +63,9 @@ can return an empty list without claiming boot or build support.
 architecture the provider can host; it is not a given System's set or a readiness claim.
 Read ``systems.get``'s ``data.supported_capture_methods`` for a System's own architecture.
 
+A platform operator also gets ``data.leaked_domains``: each leaked domain of the host by
+name with ``removing``, ``uninspected`` or ``inspected``. The first two stop new placement.
+
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `resource_id` | string | yes | The Resource UUID to describe. |
@@ -169,10 +172,15 @@ placement. Schedulability and health are orthogonal axes: this tool never change
 stays degraded across a cordon and an `offline` status never clears one. Setting the
 state a host already holds is a no-op success.
 
+A leaked domain that nobody inspected also stops new placement, and 'schedulable' does not
+end that: name the domain in `inspected_domains`, which changes nothing on the host itself.
+`data.leaked_domains` lists what is left; `removing` and `uninspected` domains still block.
+
 | Parameter | Type | Required | Description |
 |---|---|---|---|
+| `inspected_domains` | array<string> (nullable) | no | Leaked domains that you inspected on the host; they stop blocking placement. resources.describe names them in data.leaked_domains. |
 | `resource_id` | string | yes | The host Resource UUID. |
-| `state` | string | yes | Schedulability: 'cordoned' (no new placement) or 'schedulable'. |
+| `state` | string (nullable) | no | Schedulability: 'cordoned' (no new placement) or 'schedulable'. Omit it to leave the cordon as it is. |
 
 ## `resources.set_status`
 
