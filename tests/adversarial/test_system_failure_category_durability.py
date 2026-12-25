@@ -15,7 +15,7 @@ Two distinct losses follow from that one window, and this module pins both (ADR-
    **`succeeded`** — so ADR-0454's "the newest terminal job did not fail" branch attributes
    nothing at all.
 
-Restore still has this window. Provision and restore fail their System and their job in one
+Restore still has this window. Provision and reprovision fail their System and their job in one
 transaction (#3940, #3941), so they do not.
 
 Both are simulated by running the real handler against a real database and then simply *not*
