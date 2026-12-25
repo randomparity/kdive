@@ -77,6 +77,7 @@ async def _late_completion(world: Scene) -> None:
         tasks.create_task(world.work(delayed=True, renew=False))
         await world.called()
         await world.lease_expired()
+        await world.reconcile()
         await world.held()
         world.end_call()
     waiting = "provisioning" if world.operation is PROVISION else "tearing_down"
@@ -220,6 +221,25 @@ def test_a_failure_after_the_lease_expired_repeats_only_a_teardown(
             )
 
     _run(migrated_url, authority_role_dsns, operation, drive)
+
+
+def test_a_system_torn_down_before_its_provision_call_is_not_provisioned(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    """The teardown ran after the handler first read the System, and has already finished."""
+
+    async def drive(world: Scene) -> None:
+        async def torn_down_meanwhile(*_args: Any) -> tuple[tuple[()], None]:
+            await world.owner.execute(
+                "UPDATE systems SET state = 'torn_down' WHERE id = %s", (world.system,)
+            )
+            return (), None
+
+        with patch.object(systems, "_bootstrap_key_material", torn_down_meanwhile):
+            assert await world.work() is not None
+        await world.expect(job="succeeded", system="torn_down", results=[], calls=0, domain=False)
+
+    _run(migrated_url, authority_role_dsns, PROVISION, drive)
 
 
 def test_an_admin_restarts_a_canceled_teardown(
