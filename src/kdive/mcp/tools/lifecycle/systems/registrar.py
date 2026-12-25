@@ -576,7 +576,7 @@ def _register_systems_teardown(
         durable terminal record commits. The authority route must remain configured; otherwise the
         tool returns `configuration_error` and enqueues no ordinary teardown job. A System without
         external-boot history may be torn down while it is `reprovisioning`: the job waits for a
-        provider call that is already running, and then ends the reprovision.
+        provider call that is already running. The rebuild may still finish first.
 
         Ordinary teardown permits one automatic recovery admission per current request after
         worker-confirmed retryable exhaustion or reaper-confirmed lease exhaustion, using the
@@ -637,13 +637,14 @@ def _register_systems_reprovision(
         Refused with `configuration_error` (`reason: provider_change_not_recoverable`), and the
         System stays `ready`, on a provider that cannot yet report whether an interrupted change
         has ended, such as remote-libvirt. Also refused, with `conflict` (`reason:
-        external_boot_reprovision_not_supported`), if the System was ever booted externally: the
-        provider-host authority owns its domain. Tear it down and provision another.
+        external_boot_reprovision_not_supported`), if the provider-host authority still owns the
+        System's domain after an external boot. Tear it down and provision another.
 
         If the job ends before the rebuild does, for example because it was canceled, the System
         becomes `failed` (`reprovision_incomplete` unless the job has a better reason). A teardown
-        of what the rebuild left is queued, unless the rebuild had changed nothing or it is unknown
-        whether the old guest was removed; then call `systems.teardown`.
+        of what the rebuild left is queued, unless the rebuild had changed nothing, it is unknown
+        whether the old guest was removed, or the System already has a teardown job. In those
+        cases, and after a provider error, call `systems.teardown`.
         """
         ctx = current_context()
         try:

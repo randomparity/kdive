@@ -279,14 +279,17 @@ unchanged.
 A reprovision job now makes the ordinary teardown call and then the ordinary provision call. It
 records each one under [ADR-0902](0902-claim-begin-settle-and-recover-job-work.md) and checks its
 claim and the System's state before each. A new edge, `reprovisioning -> tearing_down`, lets a
-teardown take over a rebuild. The teardown waits for a call that is already running, and then the
-reprovision job makes no further call and ends as `succeeded`, as a superseded provision does.
+teardown take over a rebuild. The teardown job waits for a call that is already running. If it
+starts before the next call, the reprovision job makes no further call and ends as `succeeded`, as a
+superseded provision does. Otherwise it waits for that call too, and then tears down the result.
 
 This changes four earlier amendments:
 
 - **#2928 (teardown refuses a `reprovisioning` System):** replaced. `systems.teardown`,
   `ops.force_teardown`, `investigations.close(force=True)` and the teardown job now accept such a
-  System. That also drops the #2978 amendment's refusal in `ops.force_teardown`. One part stays:
+  System. That also drops the #2978 amendment's refusal in `ops.force_teardown`. For such a System a
+  forced close restarts a failed or canceled teardown job, because the rebuild would otherwise
+  become `ready` under a closed investigation; for other Systems it still replays it. One part stays:
   `repair_orphaned_systems` still skips the System until it leaves `reprovisioning`.
 - **#2979 (reprovision refuses under a live teardown job):** the refusal stays. The teardown
   handler's terminal `conflict` behind it is gone, because the handler can now do the work.
@@ -311,6 +314,9 @@ depends on the last call of the current request that is not known to have done n
 | teardown | completed | no: nothing is left |
 | teardown | unknown | no: an unknown change is repeated only on request |
 | provision | completed, partly done or unknown | yes |
+
+This applies when the reconciler settles the System. When a call returns an error, the job itself
+fails the System and queues nothing, as a provision does.
 
 The teardown inside a reprovision follows the same authority rule as the ordinary one. A System
 whose latest external-boot activation was not ended by the stranded-activation settlement keeps its

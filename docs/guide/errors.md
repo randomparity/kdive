@@ -82,12 +82,14 @@ their original job category.
 The System stays `reprovisioning` until KDIVE has proved that an interrupted provider call has
 ended. Until then `data.recovery` on `systems.get` names what is missing.
 
-KDIVE queues a teardown of what the rebuild left, except in two cases:
+KDIVE queues a teardown of what the rebuild left, except in these cases:
 
 - No call of the rebuild changed anything, so the old guest should still be there.
 - It is unknown whether the old guest was removed. KDIVE never repeats such a call by itself.
+- The System already has a teardown job, for example one that was canceled earlier.
 
-In both cases, and if the queued teardown fails, call `systems.teardown`. It reclaims the System's
-provider resources and leaves it `failed`. To rebuild, use `allocations.release` and
+In these cases, if the queued teardown fails, and after a reprovision that failed with another
+category, call `systems.teardown`. It reclaims the System's provider resources and leaves it
+`failed`. To rebuild, use `allocations.release` and
 `allocations.request`, following their [preconditions and returned
 state](reference/allocations.md).
