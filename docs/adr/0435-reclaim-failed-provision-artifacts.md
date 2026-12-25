@@ -361,9 +361,13 @@ whose domain the provider-host authority owns, because the worker refuses its or
 **What is lost.** The teardown deletes the failed guest's disk, which used to stay until somebody
 asked. The Allocation of a failed System does not last until its lease expires: once its only System
 is terminal, the reconciler releases it ([ADR-0109](0109-reap-leaked-active-allocation.md)), on the next pass if the Allocation has
-not changed for two minutes. The disk is then usually gone within a few passes of the failure. The
-runbook says how to keep one. Console parts and SysRq output are not affected, because the
+not changed for two minutes. The disk is then usually gone within a few passes of the failure. On
+local-libvirt this concerns a failed or interrupted restore, a reprovision that ended before its
+first change or could not remove the old guest, and a failed provision whose own cleanup (section 1)
+also failed. The runbook lists these cases and says how to keep a disk: stop the reconciler, copy the
+disk, start it again. Console parts and SysRq output are not affected, because the
 reconciler already deleted those of `failed` Systems.
 
-Rejected: waiting for the lease to expire, or for a fixed time after the failure. A host with one
-slot would stay blocked after every failed provision, which is what ADR-0109 removed.
+Rejected, by the operator on 2026-12-25: a fixed waiting time after the failure. Also rejected:
+waiting for the lease to expire. A host with one slot would stay blocked after every failed
+provision, which is what ADR-0109 removed.

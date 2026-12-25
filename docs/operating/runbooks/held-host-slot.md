@@ -59,9 +59,23 @@ rows stay.
 
 The time to act is short. When its only System has failed, an Allocation is released by the
 reconciler and not only by its lease: on the next pass, if the Allocation has not changed for two
-minutes. The teardown follows in the same pass or the next. A renewal only delays it. After a failed
-provision there is often no disk, because the provider removes what it created. To inspect the disk
-of a local-libvirt System:
+minutes. The teardown follows in the same pass or the next, so the disk can be gone minutes after the
+failure. A renewal only delays it.
+
+A failed System of local-libvirt still has a disk after:
+
+- a restore that failed or was interrupted;
+- a reprovision that ended before its first change, for example because it was canceled in the queue.
+  The old guest is untouched and may still run;
+- a reprovision that could not remove the old guest;
+- a provision, or the second half of a reprovision, that returned an error, but only if the provider
+  could not remove what it had created. Normally it does, and no disk is left.
+
+A provision or reprovision that is interrupted during a change does not wait for the Allocation: the
+reconciler tears the System down when it marks it `failed`, unless the interrupted change was itself a
+teardown. That one is repeated only on request.
+
+To inspect the disk of a local-libvirt System:
 
 1. Stop the reconciler service. No lease expires and no request is promoted until it runs again.
 2. Check with `jobs.list` that no teardown job of the System is queued or running. Cancel a queued one
