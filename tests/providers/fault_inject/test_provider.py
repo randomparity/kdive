@@ -87,19 +87,6 @@ def test_teardown_forgets_the_domain_so_it_is_no_longer_owned() -> None:
     assert inventory.owned_domains() == []
 
 
-def test_reprovision_leaves_the_system_owning_exactly_one_domain() -> None:
-    inventory = FaultInjectInventory()
-    provision = FaultInjectProvisioning(inventory)
-    provision.provision(_SYSTEM, profile=_PROVISIONING_PROFILE)
-
-    second = provision.reprovision(_SYSTEM, profile=_PROVISIONING_PROFILE)
-
-    # The synthetic name is deterministic per System, so reprovision never leaks the old
-    # domain: the inventory holds exactly one entry for the System after replacement.
-    owned = [d.name for d in inventory.owned_domains()]
-    assert owned == [second]
-
-
 # --- Install / Boot --------------------------------------------------------------------
 
 

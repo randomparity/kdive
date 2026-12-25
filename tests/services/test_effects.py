@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
+from itertools import product
 from typing import cast
 from uuid import UUID, uuid4
 
@@ -556,3 +557,58 @@ def test_the_change_functions_resolve_names_in_the_system_catalog_first(migrated
         ).fetchall()
     assert len(rows) == 6
     assert {tuple(config) for _, config in rows} == {("search_path=pg_catalog, pg_temp",)}
+
+
+def test_a_job_starts_only_its_own_changes_on_its_own_system(
+    migrated_url: str, authority_role_dsns: _RoleDsns
+) -> None:
+    """A reprovision job makes two kinds of change; a job of any other kind makes its own."""
+
+    async def check(owner: AsyncConnection, worker: AsyncConnection, job: Job, system: UUID):
+        other = await seed_system(owner)
+        allowed = set()
+        for kind, operation, target in product(JobKind, EffectOperation, (system, other)):
+            await owner.execute("UPDATE jobs SET kind = %s WHERE id = %s", (kind.value, job.id))
+            try:
+                effect = await _begin(worker, job, target, operation=operation)
+            except psycopg.errors.InsufficientPrivilege as refused:
+                assert "a worker may only start the change that its job names" in str(refused)
+                continue
+            await release_hold(owner, effect.id)
+            allowed.add((kind, operation, target == system))
+        assert allowed == {
+            (JobKind.PROVISION, EffectOperation.PROVISION, True),
+            (JobKind.TEARDOWN, EffectOperation.TEARDOWN, True),
+            (JobKind.REPROVISION, EffectOperation.PROVISION, True),
+            (JobKind.REPROVISION, EffectOperation.TEARDOWN, True),
+        }
+
+    _run(migrated_url, authority_role_dsns, check)
+
+
+def test_the_last_change_of_a_request_is_not_one_of_an_earlier_request(migrated_url: str) -> None:
+    async def drive() -> None:
+        async with await connect(migrated_url) as conn:
+            system = await seed_system(conn, system_state=SystemState.PROVISIONING)
+            job = await _claimed(conn, system, kind=JobKind.PROVISION)
+            assert await effects.last_change_of_request(conn, job.id) is None
+            first = await _begin(conn, job, system)
+            await release_hold(conn, first.id)
+            other, _worker = await hold_system(conn, system)
+            await release_hold(conn, other)
+            found = await effects.last_change_of_request(conn, job.id)
+            assert found is not None and found.id == first.id
+
+            await conn.execute("UPDATE jobs SET state = 'canceled' WHERE id = %s", (job.id,))
+            again, restarted = await queue.enqueue_with_status(
+                conn,
+                JobKind.PROVISION,
+                SystemPayload(system_id=str(system)),
+                _AUTH,
+                job.dedup_key,
+                recycle=queue.JobRecyclePolicy.TERMINAL_OR_CANCELED,
+            )
+            assert (again.id, restarted) == (job.id, True)
+            assert await effects.last_change_of_request(conn, job.id) is None
+
+    asyncio.run(drive())

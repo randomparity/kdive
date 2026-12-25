@@ -273,3 +273,60 @@ teardown runs under the provision request's authorization and carries the
 [ADR-0843](0843-bound-automatic-ordinary-teardown-replay.md) `consumed` marker, so it has no
 automatic retry. Systems that failed earlier are not touched, and `repair_orphaned_systems` is
 unchanged.
+
+### Amendment (2026-12-25): a reprovision records its two calls and can be torn down (#3941)
+
+A reprovision job now makes the ordinary teardown call and then the ordinary provision call. It
+records each one under [ADR-0902](0902-claim-begin-settle-and-recover-job-work.md) and checks its
+claim and the System's state before each. A new edge, `reprovisioning -> tearing_down`, lets a
+teardown take over a rebuild. The teardown job waits for a call that is already running. If it
+starts before the next call, the reprovision job makes no further call and ends as `succeeded`, as a
+superseded provision does. Otherwise it waits for that call too, and then tears down the result.
+
+This changes four earlier amendments:
+
+- **#2928 (teardown refuses a `reprovisioning` System):** replaced. `systems.teardown`,
+  `ops.force_teardown`, `investigations.close(force=True)` and the teardown job now accept such a
+  System. That also drops the #2978 amendment's refusal in `ops.force_teardown`. For such a System a
+  forced close restarts a failed or canceled teardown job, because the rebuild would otherwise
+  become `ready` under a closed investigation; for other Systems it still replays it. One part stays:
+  `repair_orphaned_systems` still skips the System until it leaves `reprovisioning`, no longer for a
+  missing edge but because a teardown queued there could repeat an unknown teardown, which only an
+  explicit request may do. So if the reprovision of an orphaned System ends in `failed`, nothing
+  tears it down unless the settlement below queued a teardown. The teardown of failed Systems when
+  their lease ends belongs to a later part of #3941.
+- **#2979 (reprovision refuses under a live teardown job):** the refusal stays. The teardown
+  handler's terminal `conflict` behind it is gone, because the handler can now do the work.
+- **#2980 (the reconciler settles a stalled reprovision):** the lane and its 15-minute wait are
+  replaced. The System is settled once its job has failed or was canceled and no change is
+  unfinished, which ADR-0902's two proofs decide instead of a time limit. It still becomes
+  `failed`, never `ready`, and `reprovision_incomplete` stays. That category is now also used when
+  the result of a call is unknown. A `reprovisioning` System that has no reprovision job at all is
+  no longer settled, because both are written in one transaction; `systems.teardown` removes it.
+- **#3008 (reprovision recycles a settled same-profile job):** the recycling stays. The
+  `reprovision_job_settling` refusal and its 15-minute window are gone. If an older call is still
+  running, it holds the System and the new job waits, which also closes the residual accepted there.
+
+The #3940 amendment queues a teardown when a provision job ends early. The same now applies to a
+reprovision, at the move from `reprovisioning` to `failed` and under the same limits. What follows
+depends on the last call of the current request that is not known to have done nothing:
+
+| Last such call | Result | Teardown queued |
+|---|---|---|
+| none | | no: the old guest was not touched |
+| teardown | partly done | yes |
+| teardown | completed | no: nothing is left |
+| teardown | unknown | no: an unknown change is repeated only on request |
+| provision | completed, partly done or unknown | yes |
+
+This applies when the reconciler settles the System. When a call returns an error, the job itself
+fails the System and queues nothing, as a provision does. The queued teardown carries the
+reprovision job's authorization. A repeated request for the same profile reuses the job, which keeps
+its first requester ([ADR-0447](0447-recycle-terminal-redates-created-at.md)); the audit row of each
+`systems.reprovision` call names its own caller.
+
+The teardown inside a reprovision follows the same authority rule as the ordinary one. A System
+whose latest external-boot activation was not ended by the stranded-activation settlement keeps its
+domain under the provider-host authority ([ADR-0620](0620-authority-owned-system-teardown.md),
+#2966). `systems.reprovision` therefore refuses it while it is still `ready`. Before, the job
+removed and recreated the domain through the worker's own libvirt connection.

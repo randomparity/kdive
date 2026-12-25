@@ -80,24 +80,6 @@ class FaultedProvisioning:
             job_id=job_id,
         )
 
-    def reprovision(
-        self,
-        system_id: UUID,
-        profile: ProvisioningProfile,
-        *,
-        overlay_customizers: tuple[Callable[[str], None], ...] = (),
-        bootstrap_pubkey: str | None = None,
-        job_id: UUID | None = None,
-    ) -> str:
-        self._draw(system_id, FaultPlane.PROVISION)
-        return self._inner.reprovision(
-            system_id,
-            profile,
-            overlay_customizers=overlay_customizers,
-            bootstrap_pubkey=bootstrap_pubkey,
-            job_id=job_id,
-        )
-
     def teardown(self, domain_name: str) -> None:
         # Teardown is compensation, not a perturbed op — it must always reap, so no draw.
         self._inner.teardown(domain_name)

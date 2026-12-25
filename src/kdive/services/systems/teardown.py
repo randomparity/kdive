@@ -113,18 +113,14 @@ async def _route_settled_teardown(
 ) -> Job | None:
     """Send a settled System to its worker's ordinary teardown; ``None`` is the caller's own path.
 
-    Each caller's ordinary path handles a missing or ordinary prior row and a `torn_down` or
-    `reprovisioning` System, but they differ on an authority-marked row, so it is decided here: a
-    live one, or one canceled after a worker claimed it and written since settlement, may still be
-    running and replays; any other is replaced with the ordinary payload.
+    Each caller's ordinary path handles a missing or ordinary prior row and a `torn_down` System,
+    but they differ on an authority-marked row, so it is decided here: a live one, or one canceled
+    after a worker claimed it and written since settlement, may still be running and replays; any
+    other is replaced with the ordinary payload.
     """
     key = _teardown_dedup_key(system.id)
     prior = await queue.get_by_dedup_key(conn, key)
-    if (
-        prior is None
-        or not _is_authority_marked(prior)
-        or system.state in {SystemState.TORN_DOWN, SystemState.REPROVISIONING}
-    ):
+    if prior is None or not _is_authority_marked(prior) or system.state is SystemState.TORN_DOWN:
         return None
     if prior.state in _LIVE_JOB_STATES or (
         prior.state is JobState.CANCELED

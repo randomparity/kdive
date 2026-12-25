@@ -25,6 +25,7 @@ from kdive.reconciler.cleanup.provider_resources.provider_domain_reaping import 
     repair_leaked_domains,
 )
 from kdive.reconciler.repairs import debug_sessions, systems
+from kdive.reconciler.repairs.effects import settle_systems_of_ended_jobs
 from tests.reconciler import capture_reaping_support as captures
 from tests.reconciler.conftest import (
     FakeReaper,
@@ -36,7 +37,9 @@ from tests.reconciler.conftest import (
     seed_run,
     seed_system,
 )
+from tests.reconciler.recovery_support import seed_reprovision_job
 from tests.support.effects import hold_system, release_hold
+from tests.support.object_store import INERT_OBJECT_STORE
 
 type _Conn = psycopg.AsyncConnection
 type _Repair = Callable[[_Conn], Awaitable[int]]
@@ -65,6 +68,16 @@ def _stalled(state: SystemState, repair: _Repair) -> _Seed:
         return await seed_system(conn, system_state=state), repair
 
     return seed
+
+
+async def _reprovision(conn: _Conn) -> tuple[UUID, _Repair]:
+    system = await seed_system(conn, system_state=SystemState.REPROVISIONING)
+    await seed_reprovision_job(conn, system, state="failed")
+
+    async def repair(conn: _Conn) -> int:
+        return await settle_systems_of_ended_jobs(conn, INERT_OBJECT_STORE)
+
+    return system, repair
 
 
 async def _snapshot(conn: _Conn) -> tuple[UUID, _Repair]:
@@ -142,9 +155,7 @@ _LANES: dict[str, _Seed] = {
     "tearing_down": _stalled(SystemState.TEARING_DOWN, systems.repair_stalled_tearing_down_systems),
     "crashing": _stalled(SystemState.CRASHING, systems.repair_stalled_crashing_systems),
     "restoring": _stalled(SystemState.RESTORING, systems.repair_stalled_restoring_systems),
-    "reprovisioning": _stalled(
-        SystemState.REPROVISIONING, systems.repair_stalled_reprovisioning_systems
-    ),
+    "reprovisioning": _reprovision,
     "snapshot": _snapshot,
     "device": _device,
     "mutation_obligation": _obligation,

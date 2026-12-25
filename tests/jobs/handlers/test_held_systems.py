@@ -107,6 +107,7 @@ _CASES = (
         _P.ReprovisionPayload,
         _S.REPROVISIONING,
         fields={"profile_digest": "d"},
+        args=_CHANGE,
     ),
     _Case(_K.TEARDOWN, systems.teardown_handler, _P.TeardownPayload, args={**_STORE, **_CHANGE}),
     _Case(

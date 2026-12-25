@@ -1,7 +1,8 @@
 """What must hold for a recorded operation before a real provider may run it (#3940).
 
 Each case in ``PROVED_ON_FAKE`` runs here, for each operation that claims it, with real workers,
-queue, database roles and reconciler passes.
+queue, database roles and reconciler passes. Reprovision makes two calls and has
+its own file.
 """
 
 from __future__ import annotations
@@ -18,23 +19,21 @@ import pytest
 from psycopg import AsyncConnection
 from pydantic import SecretStr
 
-from kdive.domain.operations.jobs import Job
+from kdive.domain.operations.jobs import Job, JobKind, dispatch_lane_for_kind
 from kdive.jobs import worker
 from kdive.jobs.handlers import systems
 from kdive.jobs.handlers.change_guard import PROVED_ON_FAKE, FakeCase
 from kdive.jobs.models import HandlerRegistry
-from kdive.mcp.tools import jobs as jobs_tools
 from kdive.providers.fault_inject import work
-from kdive.security.authz.rbac import Role
 from kdive.security.secrets.redaction import SecretRedactionFilter
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.services import effects
-from kdive.services.effects import EffectOperation
-from tests.integration.conftest import request_context
-from tests.integration.ownership.converted import Scene, scene
+from tests.integration.ownership.converted import Scene
+from tests.integration.ownership.converted import cancel as _cancel
+from tests.integration.ownership.converted import run_scene as _run
 from tests.support.worker_fence import claim_job
 
-PROVISION, TEARDOWN = EffectOperation.PROVISION, EffectOperation.TEARDOWN
+PROVISION, TEARDOWN = JobKind.PROVISION, JobKind.TEARDOWN
 BOTH = pytest.mark.parametrize("operation", [PROVISION, TEARDOWN])
 type _Dsns = Callable[[str], str]
 
@@ -92,13 +91,6 @@ async def _late_completion(world: Scene) -> None:
     await _settled(world, results=["completed"], calls=1)
 
 
-async def _cancel(world: Scene) -> None:
-    response = await jobs_tools.cancel_job(
-        world.pool, request_context(Role.ADMIN), str(world.job.id)
-    )
-    assert response.status == "canceled", response.data
-
-
 async def _canceled(world: Scene) -> None:
     async with asyncio.TaskGroup() as tasks:
         tasks.create_task(world.work(delayed=True))
@@ -142,41 +134,24 @@ _CASES: dict[FakeCase, Callable[[Scene], Awaitable[None]]] = {
 }
 
 
-def _run(
-    url: str,
-    dsns: _Dsns,
-    operation: EffectOperation,
-    drive: Callable[[Scene], Awaitable[None]],
-    *,
-    max_attempts: int = 3,
-) -> None:
-    async def run() -> None:
-        async with (
-            asyncio.timeout(120),
-            scene(url, dsns, operation, max_attempts=max_attempts) as world,
-        ):
-            await drive(world)
-
-    asyncio.run(run())
-
-
 @pytest.mark.parametrize(
     ("operation", "case"),
-    [(operation, case) for operation, cases in PROVED_ON_FAKE.items() for case in sorted(cases)],
+    [(kind, case) for kind in (PROVISION, TEARDOWN) for case in sorted(PROVED_ON_FAKE[kind])],
 )
 def test_case_that_a_real_provider_requires(
-    migrated_url: str, authority_role_dsns: _Dsns, operation: EffectOperation, case: FakeCase
+    migrated_url: str, authority_role_dsns: _Dsns, operation: JobKind, case: FakeCase
 ) -> None:
     _run(migrated_url, authority_role_dsns, operation, _CASES[case])
 
 
 def test_every_operation_claims_every_case() -> None:
-    assert dict(PROVED_ON_FAKE) == {op: frozenset(FakeCase) for op in EffectOperation}
+    recorded = (PROVISION, TEARDOWN, JobKind.REPROVISION)
+    assert dict(PROVED_ON_FAKE) == {kind: frozenset(FakeCase) for kind in recorded}
 
 
 @BOTH
 def test_an_undisturbed_call(
-    migrated_url: str, authority_role_dsns: _Dsns, operation: EffectOperation
+    migrated_url: str, authority_role_dsns: _Dsns, operation: JobKind
 ) -> None:
     async def drive(world: Scene) -> None:
         assert await world.work() is not None
@@ -189,7 +164,7 @@ def test_an_undisturbed_call(
 
 @BOTH
 def test_a_call_that_ended_without_effect_after_its_worker_died(
-    migrated_url: str, authority_role_dsns: _Dsns, operation: EffectOperation
+    migrated_url: str, authority_role_dsns: _Dsns, operation: JobKind
 ) -> None:
     async def drive(world: Scene) -> None:
         await world.witness_end(await world.kill_worker_during_the_call())
@@ -204,7 +179,7 @@ def test_a_call_that_ended_without_effect_after_its_worker_died(
 
 @BOTH
 def test_a_failure_after_the_lease_expired_repeats_only_a_teardown(
-    migrated_url: str, authority_role_dsns: _Dsns, operation: EffectOperation
+    migrated_url: str, authority_role_dsns: _Dsns, operation: JobKind
 ) -> None:
     async def drive(world: Scene) -> None:
         async with asyncio.TaskGroup() as tasks:
@@ -306,7 +281,7 @@ def test_a_forced_teardown_does_not_skip_a_hold(
 def test_a_provider_error_is_logged_although_its_job_has_ended(
     migrated_url: str,
     authority_role_dsns: _Dsns,
-    operation: EffectOperation,
+    operation: JobKind,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     async def drive(world: Scene) -> None:
@@ -330,7 +305,7 @@ def test_a_provider_error_is_logged_although_its_job_has_ended(
 
 @BOTH
 def test_a_timeout_does_not_end_the_call(
-    migrated_url: str, authority_role_dsns: _Dsns, operation: EffectOperation
+    migrated_url: str, authority_role_dsns: _Dsns, operation: JobKind
 ) -> None:
     async def drive(world: Scene) -> None:
         with patch.object(work, "_DELAY_LIMIT_S", 0.1):
@@ -347,7 +322,7 @@ def test_a_timeout_does_not_end_the_call(
 
 @BOTH
 def test_a_canceled_handler_does_not_end_the_call(
-    migrated_url: str, authority_role_dsns: _Dsns, operation: EffectOperation
+    migrated_url: str, authority_role_dsns: _Dsns, operation: JobKind
 ) -> None:
     """The handler's task ends, as when a worker shuts down, but its thread is still calling."""
 
@@ -373,7 +348,7 @@ def test_a_canceled_handler_does_not_end_the_call(
 
 @BOTH
 def test_a_witness_outage_keeps_the_hold(
-    migrated_url: str, authority_role_dsns: _Dsns, operation: EffectOperation
+    migrated_url: str, authority_role_dsns: _Dsns, operation: JobKind
 ) -> None:
     async def drive(world: Scene) -> None:
         killed = await world.kill_worker_during_the_call()
@@ -392,7 +367,7 @@ def test_a_witness_outage_keeps_the_hold(
 
 @BOTH
 def test_losing_every_database_session_during_the_call(
-    migrated_url: str, authority_role_dsns: _Dsns, operation: EffectOperation
+    migrated_url: str, authority_role_dsns: _Dsns, operation: JobKind
 ) -> None:
     """The handler's session and its locks are gone; the worker saves the reply on a new one."""
 
@@ -434,7 +409,7 @@ def test_a_provision_that_an_older_version_left_unfinished(
 
 @BOTH
 def test_an_unconfirmed_begin_makes_no_call_and_leaves_no_hold(
-    migrated_url: str, authority_role_dsns: _Dsns, operation: EffectOperation
+    migrated_url: str, authority_role_dsns: _Dsns, operation: JobKind
 ) -> None:
     """The change was saved, but the database's reply was lost."""
 
@@ -456,7 +431,7 @@ def test_an_unconfirmed_begin_makes_no_call_and_leaves_no_hold(
 
 @BOTH
 def test_a_worker_waits_for_the_database_to_save_a_reply(
-    migrated_url: str, authority_role_dsns: _Dsns, operation: EffectOperation
+    migrated_url: str, authority_role_dsns: _Dsns, operation: JobKind
 ) -> None:
     async def drive(world: Scene) -> None:
         save, outages = effects.ReturnUnsaved.save, 2
@@ -485,7 +460,7 @@ def test_a_worker_waits_for_the_database_to_save_a_reply(
 def test_a_reply_is_saved_after_the_database_was_read_only(
     migrated_url: str,
     authority_role_dsns: _Dsns,
-    operation: EffectOperation,
+    operation: JobKind,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """As during a failover, every new session is refused writes until the standby is promoted."""
@@ -580,7 +555,7 @@ async def _with_worker(drive: Callable[[worker.Worker], Awaitable[None]]) -> Non
 
 @BOTH
 def test_a_database_error_while_saving_the_end_releases_the_hold(
-    migrated_url: str, authority_role_dsns: _Dsns, operation: EffectOperation
+    migrated_url: str, authority_role_dsns: _Dsns, operation: JobKind
 ) -> None:
     async def drive(world: Scene) -> None:
         name = "_mark_ready" if operation is PROVISION else "settle_torn_down"
@@ -624,7 +599,7 @@ def test_a_failed_provision_saves_the_system_and_job_together(
 
 @BOTH
 def test_a_change_recovered_after_the_last_attempt(
-    migrated_url: str, authority_role_dsns: _Dsns, operation: EffectOperation
+    migrated_url: str, authority_role_dsns: _Dsns, operation: JobKind
 ) -> None:
     async def drive(world: Scene) -> None:
         killed = await world.kill_worker_during_the_call()
@@ -667,3 +642,33 @@ def test_an_unknown_teardown_after_the_last_attempt_waits_for_an_admin(
         await _settled(world, results=["unknown", "completed"], calls=1)
 
     _run(migrated_url, authority_role_dsns, TEARDOWN, drive, max_attempts=1)
+
+
+def test_a_provision_that_a_teardown_overtook_makes_no_call(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    """The provision job reads its System before the teardown, and its last change during it."""
+
+    async def drive(world: Scene) -> None:
+        original = systems.last_change
+
+        async def overtaken(*args: Any) -> Any:
+            await world.request_teardown()
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(world.work(delayed=True, lane=dispatch_lane_for_kind(TEARDOWN)))
+                await world.called()
+                last = await original(*args)
+                world.end_call()
+            assert last is not None and last.result is None
+            return last
+
+        with patch.object(systems, "last_change", overtaken):
+            await world.work()
+        assert await world.rows("SELECT kind, state FROM jobs ORDER BY kind") == [
+            {"kind": "provision", "state": "succeeded"},
+            {"kind": "teardown", "state": "succeeded"},
+        ]
+        assert await world.rows("SELECT state FROM systems") == [{"state": "torn_down"}]
+        assert len(world.accepted) == 1
+
+    _run(migrated_url, authority_role_dsns, PROVISION, drive)

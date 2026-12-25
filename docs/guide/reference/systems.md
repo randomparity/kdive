@@ -371,9 +371,19 @@ System; reprovision only if `systems.get` shows it still `ready` after the teard
 failed or was canceled.
 
 Re-applying a profile the System applied before runs a fresh attempt of that
-profile's job. While that job is queued or running, or for 15 minutes after it ended
-canceled, lease-lapsed, or on a retried attempt, the call is refused with `conflict`
-(`reason: reprovision_job_settling`, `job_id`) and the System stays `ready`.
+profile's job.
+
+Refused with `configuration_error` (`reason: provider_change_not_recoverable`), and the
+System stays `ready`, on a provider that cannot yet report whether an interrupted change
+has ended, such as remote-libvirt. Also refused, with `conflict` (`reason:
+external_boot_reprovision_not_supported`), if the provider-host authority still owns the
+System's domain after an external boot. Tear it down and provision another.
+
+If the job ends before the rebuild does, for example because it was canceled, the System
+becomes `failed` (`reprovision_incomplete` unless the job has a better reason). A teardown
+of what the rebuild left is queued, unless the rebuild had changed nothing, it is unknown
+whether the old guest was removed, or the System already has a teardown job. In those
+cases, and after a provider error, call `systems.teardown`.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
@@ -558,8 +568,8 @@ completed job and the already-`torn_down` replay both name it in
 job is authority-marked and the authority destroys its private artifacts before the
 durable terminal record commits. The authority route must remain configured; otherwise the
 tool returns `configuration_error` and enqueues no ordinary teardown job. A System without
-external-boot history that is mid-reprovision is refused with `conflict`
-(`current_status: reprovisioning`) and nothing is enqueued; retry once it settles.
+external-boot history may be torn down while it is `reprovisioning`: the job waits for a
+provider call that is already running. The rebuild may still finish first.
 
 Ordinary teardown permits one automatic recovery admission per current request after
 worker-confirmed retryable exhaustion or reaper-confirmed lease exhaustion, using the

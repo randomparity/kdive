@@ -75,6 +75,11 @@ _LEASE = timedelta(seconds=1)
 _LATENCY = 3.0
 
 
+def _provider_method(method: str) -> str:
+    """Return the provider method that draws the fault; a reprovision ends with a provision."""
+    return "provision" if method == "reprovision" else method
+
+
 class ProvisionedStubPolicy(FaultInjectProfilePolicy):
     """Test-owned provisioned-stub prerequisite, never advertised by the fake product."""
 
@@ -155,7 +160,7 @@ class Probe:
         return runtime
 
     def sleep(self, invocation: ProviderInvocation, delay: float) -> None:
-        target = "open_transport" if self.method == "gdbstub" else self.method
+        target = "open_transport" if self.method == "gdbstub" else _provider_method(self.method)
         assert not any(name == target for name, _ in self.delegates.calls), "effect before delay"
         self.slept.append((invocation, delay))
 
@@ -207,7 +212,7 @@ class Scenario:
 async def seed(pool: AsyncConnectionPool, method: str, *, fault: bool) -> Scenario:
     system = await seed_system(pool)
     run = UUID(await seed_run_on_system(pool, str(system), debuginfo_ref=None, build_id=None))
-    plane, _ = METHODS[method]
+    plane, _ = METHODS[_provider_method(method)]
     caps = {
         "seed": 73,
         "fault_rate": {plane.value: float(fault)},
@@ -352,7 +357,7 @@ async def dispatch(
     registry.register(
         JobKind.REPROVISION,
         lambda conn, job: systems.reprovision_handler(
-            conn, job, resolver=resolver, secret_registry=secrets
+            conn, job, resolver=resolver, secret_registry=secrets, credential=credential
         ),
     )
     control.register_handlers(registry, resolver=resolver)
@@ -470,7 +475,7 @@ def exercise_retry(url: str, bucket: Bucket, method: str, *, fault: bool) -> Non
     assert all(actual == expected_invocation for _, actual in probe.bindings[5:]), (
         "wrong queued identity"
     )
-    plane, _ = METHODS[method]
+    plane, _ = METHODS[_provider_method(method)]
     expected = _expected_decision(case.system, plane, attempt=2, fault=fault, latency_s=_LATENCY)
     target_draws = [row for row in probe.draws if row[1] is plane]
     assert target_draws == [(case.system, plane, 2, 73, expected)], "wrong durable retry draw"
@@ -484,7 +489,7 @@ def _verify_effects(
     case: Scenario, probe: Probe, inventory: MutationLog, *, fault: bool, expected: FaultDecision
 ) -> None:
     method = probe.method
-    target = "open_transport" if method == "gdbstub" else method
+    target = "open_transport" if method == "gdbstub" else _provider_method(method)
     calls = [args for name, args in probe.delegates.calls if name == target]
     if fault:
         assert probe.errors == [expected.category], "wrong categorized pre-effect failure"
@@ -497,12 +502,12 @@ def _verify_effects(
     if method == "gdbstub" and not fault:
         assert calls == [(domain_name(case.system), "gdbstub", None)], "wrong queued transport"
     if method in {"provision", "reprovision"}:
-        changes = (
-            []
-            if fault
-            else ([(domain_name(case.system), None)] if method == "reprovision" else [])
-            + [(domain_name(case.system), case.system)]
-        )
+        name = domain_name(case.system)
+        changes: list[tuple[str, UUID | None]] = []
+        if method == "reprovision":
+            changes.append((name, None))
+        if not fault:
+            changes.append((name, case.system))
         assert inventory.changes == changes
     if method == "capture":
         assert len(probe.store.list_prefix("")) == (0 if fault else 2)

@@ -9,11 +9,13 @@ from psycopg import AsyncConnection
 
 from kdive.db.locks import LockScope, advisory_xact_lock
 from kdive.db.repositories import SYSTEMS, ObjectNotFound
+from kdive.domain.capacity.state import JobState, SystemState
 from kdive.domain.operations.jobs import Job, JobKind
 from kdive.jobs import queue
 from kdive.jobs.context import authorizing
 from kdive.jobs.payloads import SystemPayload
 from kdive.providers.system_authority.protocol import AuthoritySystemMarkerV1
+from kdive.security import audit
 from kdive.security.authz.context import RequestContext
 from kdive.services.systems.authority_owned import enqueue_control_teardown
 
@@ -52,10 +54,34 @@ class JobOperations:
             system = await SYSTEMS.get(conn, system_id)
             if system is None:
                 raise ObjectNotFound("system", system_id)
-            # Investigation force-close replays a dead-lettered teardown by decision (#2978).
-            return await enqueue_control_teardown(
-                conn, system, authorizing(ctx, project), recycle=queue.JobRecyclePolicy.NEVER
+            if system.state is not SystemState.REPROVISIONING:
+                # Investigation force-close replays a dead-lettered teardown by decision (#2978).
+                return await enqueue_control_teardown(
+                    conn, system, authorizing(ctx, project), recycle=queue.JobRecyclePolicy.NEVER
+                )
+            # A rebuild would become ready after the close if no teardown followed it (#3941).
+            prior = await queue.get_by_dedup_key(conn, f"{system_id}:teardown")
+            job = await enqueue_control_teardown(
+                conn,
+                system,
+                authorizing(ctx, project),
+                recycle=queue.JobRecyclePolicy.FAILED_OR_CANCELED,
             )
+            if prior is not None and job.state is JobState.QUEUED and prior.state is not job.state:
+                # A restarted job keeps its first requester (ADR-0447), so record this one.
+                await audit.record(
+                    conn,
+                    ctx,
+                    audit.AuditEvent(
+                        tool="investigations.close",
+                        object_kind="systems",
+                        object_id=system_id,
+                        transition="teardown:recycled",
+                        args={"system_id": str(system_id), "job_id": str(job.id)},
+                        project=project,
+                    ),
+                )
+            return job
 
     async def find_by_dedup_key(self, conn: AsyncConnection, dedup_key: str) -> Job | None:
         return await queue.get_by_dedup_key(conn, dedup_key)

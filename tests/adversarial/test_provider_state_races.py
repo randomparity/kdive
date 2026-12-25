@@ -75,15 +75,13 @@ _PROFILE: dict[str, Any] = {
 class _TrackingProvisioner:
     """A fake provider that models the host's live-domain set.
 
-    ``provision`` adds the domain; ``teardown`` removes it (idempotent discard);
-    ``reprovision`` re-applies in place. A non-empty ``live`` after the race means a
-    domain leaked.
+    ``provision`` adds the domain; ``teardown`` removes it (idempotent discard). A non-empty
+    ``live`` after the race means a domain leaked.
     """
 
     def __init__(self) -> None:
         self.live: set[str] = set()
         self.provisioned: list[UUID] = []
-        self.reprovisioned: list[UUID] = []
         self.torn_down: list[str] = []
 
     def provision(
@@ -108,21 +106,6 @@ class _TrackingProvisioner:
     def read_resolved_cpu(self, system_id: object) -> None:
         del system_id
         return None
-
-    def reprovision(
-        self,
-        system_id: UUID,
-        profile: Any,
-        *,
-        overlay_customizers: Any = (),
-        bootstrap_pubkey: str | None = None,
-        job_id: UUID | None = None,
-    ) -> str:
-        del overlay_customizers, bootstrap_pubkey, job_id
-        name = f"kdive-{system_id}"
-        self.reprovisioned.append(system_id)
-        self.live.add(name)
-        return name
 
 
 class _TeardownBeforeProvisionCommitProvisioner(_TrackingProvisioner):

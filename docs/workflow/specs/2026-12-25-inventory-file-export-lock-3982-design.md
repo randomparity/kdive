@@ -24,7 +24,9 @@ The write thread does these steps in order:
 
 The thread owns the lock, so a canceled request releases nothing early, and its outcome is still
 recorded. If the request is canceled before a thread starts, nothing happens. Reading under the lock
-keeps an export that was delayed from restoring older content. A supplied document is written as is.
+keeps an export that was delayed from restoring older database rows. An export without `document`
+still replaces a file that came from a supplied document, including fields that the export omits. A
+supplied document is written as is.
 
 Steps 2 and 4 use their own pooled connections, not the request's. The thread waits at most 60
 seconds for each. If the wait in step 2 ends early, for example because the pool is exhausted or the

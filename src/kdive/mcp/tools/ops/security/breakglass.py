@@ -32,7 +32,7 @@ from pydantic import Field
 from kdive.db.locks import LockScope, advisory_xact_lock
 from kdive.db.repositories import ALLOCATIONS, SYSTEMS
 from kdive.domain.capacity.state import SystemState
-from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.domain.errors import CategorizedError
 from kdive.jobs import queue
 from kdive.log import bind_context
 from kdive.mcp.auth import current_context
@@ -277,16 +277,6 @@ async def _teardown_locked(
                 "torn_down",
                 suggested_next_actions=["systems.get"],
                 data={"project": system.project},
-            )
-        if system.state is SystemState.REPROVISIONING:
-            # No teardown edge while reprovisioning (#2928): refuse ahead of the enqueue, as
-            # `systems.teardown` does, so a failed row is not recycled into a doomed job (#2978).
-            return ToolResponse.failure(
-                str(uid),
-                ErrorCategory.CONFLICT,
-                detail="System is mid-reprovision; retry ops.force_teardown once it settles",
-                suggested_next_actions=["systems.get"],
-                data={"current_status": system.state.value},
             )
         # External-boot history takes `systems.teardown`'s authority route: the worker refuses an
         # ordinary job for it (#2966, #3007). No idempotency key: break-glass takes none.

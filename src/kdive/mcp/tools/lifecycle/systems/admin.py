@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, timedelta
+from datetime import UTC
 from functools import partial
-from typing import LiteralString
 from uuid import UUID
 
 from psycopg import AsyncConnection
@@ -29,6 +28,7 @@ from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.lifecycle.records import System
 from kdive.domain.operations.jobs import Job, JobKind
 from kdive.jobs import queue
+from kdive.jobs.handlers.change_guard import provider_cannot_recover
 from kdive.jobs.payloads import ReprovisionPayload, TeardownPayload
 from kdive.log import bind_context
 from kdive.mcp.responses import ToolResponse, validate_stored
@@ -55,6 +55,7 @@ from kdive.profiles.provider_policy import (
 from kdive.profiles.provisioning import ProvisioningProfile, dump_profile, profile_digest
 from kdive.profiles.types import ProvisioningProfileInput
 from kdive.providers.core.resolver import ProviderResolver
+from kdive.providers.core.runtime import ChangeRecovery
 from kdive.security import audit
 from kdive.security.authz.context import RequestContext
 from kdive.security.authz.rbac import Role, RoleDenied, require_role
@@ -87,18 +88,6 @@ _TEARDOWN = JobKind.TEARDOWN
 _REPROVISION_KIND = "systems.reprovision"
 _TEARDOWN_KIND = "systems.teardown"
 _EXTERNAL_BOOT_ACTIVATIONS = ExternalBootActivationRepository()
-# A ready System's re-admission of a profile it applied before recycles that profile's settled
-# dedup row (#3008), while a handler of the old row may still have its provider call running. So
-# the row blocks while it is live, or for ADR-0634's 15-minute settle window after a write that
-# can hide a running handler: `canceled` (`jobs.cancel` leaves the handler running),
-# `lease_expired`, or any attempt past the first (a reclaim of a lapsed attempt). The
-# stalled-reprovision lane defers on the same rows (ADR-0435, #2980 amendment); a `succeeded`
-# reclaim is added here because only a recycle reruns it.
-_REPROVISION_SETTLE = timedelta(minutes=15)
-_REPROVISION_SETTLING_SQL: LiteralString = (
-    "SELECT id FROM jobs WHERE dedup_key = %s AND (state = ANY(%s) "
-    "    OR ((state = %s OR error_category = %s OR attempt > 1) AND updated_at > now() - %s))"
-)
 
 
 def _reprovision_key_kind(system_id: UUID, profile: ProvisioningProfile) -> str:
@@ -123,6 +112,7 @@ class SystemAdminHandlers:
     profile_policy: ProfilePolicy
     component_sources: ComponentSourceCapabilities
     rootfs_validator: RootfsValidator
+    change_recovery: ChangeRecovery | None
 
     async def reprovision_system(
         self,
@@ -164,6 +154,7 @@ class SystemAdminHandlers:
                     parsed,
                     self.profile_policy,
                     self.rootfs_validator,
+                    self.change_recovery,
                     idempotency_key=idempotency_key,
                     idempotency_kind=kind,
                 )
@@ -181,6 +172,7 @@ async def _reprovision_locked(
     profile: ProvisioningProfile,
     profile_policy: ProfilePolicy,
     rootfs_validator: RootfsValidator,
+    change_recovery: ChangeRecovery | None,
     *,
     idempotency_key: str | None = None,
     idempotency_kind: str,
@@ -198,6 +190,7 @@ async def _reprovision_locked(
                 profile,
                 profile_policy,
                 rootfs_validator,
+                change_recovery,
                 idempotency_key,
                 idempotency_kind,
             )
@@ -223,6 +216,7 @@ async def _reprovision_in_lock(
     profile: ProvisioningProfile,
     profile_policy: ProfilePolicy,
     rootfs_validator: RootfsValidator,
+    change_recovery: ChangeRecovery | None,
     idempotency_key: str | None,
     idempotency_kind: str,
 ) -> ToolResponse:
@@ -289,6 +283,23 @@ async def _reprovision_in_lock(
         return _external_boot_denial(str(system_id), exc, ctx)
     if system.state is not SystemState.READY:
         return _config_error(str(system_id), data={"current_status": system.state.value})
+    if change_recovery is None:
+        # The worker would refuse too, but only after the System had left `ready` (#3941).
+        exc = provider_cannot_recover(profile.provider.kind, JobKind.REPROVISION)
+        return ToolResponse.failure_from_error(str(system_id), exc)
+    activation = await _EXTERNAL_BOOT_ACTIVATIONS.get_latest_for_system(conn, system_id)
+    if activation is not None and not await _EXTERNAL_BOOT_ACTIVATIONS.is_settled(
+        conn, activation.id
+    ):
+        # The authority still owns the host domain, so the worker refuses to remove it (ADR-0620).
+        return ToolResponse.failure(
+            str(system_id),
+            ErrorCategory.CONFLICT,
+            detail="a System with external-boot history cannot be reprovisioned in place; "
+            "tear it down and provision another",
+            suggested_next_actions=["systems.teardown", "systems.get"],
+            data={"reason": "external_boot_reprovision_not_supported"},
+        )
     # An ordinary teardown enqueue leaves the System `ready`, so only its job row shows it is
     # pending (#2979). A settled row is safe: the teardown handler re-checks state under this lock.
     # Below the READY check, so a System the teardown already moved keeps its `current_status`.
@@ -305,15 +316,6 @@ async def _reprovision_in_lock(
         return device_op_in_flight(str(system_id))
     if await _has_live_run(conn, system_id):
         return _stale_handle(str(system_id), current_status=system.state.value)
-    if (settling := await _settling_reprovision_job(conn, dedup_key)) is not None:
-        return ToolResponse.failure(
-            str(system_id),
-            ErrorCategory.CONFLICT,
-            detail="a prior reprovision job for this profile may still be running; "
-            "retry once it settles",
-            suggested_next_actions=["systems.get"],
-            data={"reason": "reprovision_job_settling", "job_id": str(settling)},
-        )
     try:
         await validate_rootfs_for_provider(profile, profile_policy, rootfs_validator)
         # A reprovision can carry a new cpu.model pin; validate it against the bound host's
@@ -383,22 +385,6 @@ async def _job_for_dedup_key(conn: AsyncConnection, dedup_key: str) -> Job | Non
     return validate_stored(Job, row) if row else None
 
 
-async def _settling_reprovision_job(conn: AsyncConnection, dedup_key: str) -> UUID | None:
-    async with conn.cursor() as cur:
-        await cur.execute(
-            _REPROVISION_SETTLING_SQL,
-            (
-                dedup_key,
-                [s.value for s in _LIVE_JOB_STATES],
-                JobState.CANCELED.value,
-                ErrorCategory.LEASE_EXPIRED.value,
-                _REPROVISION_SETTLE,
-            ),
-        )
-        row = await cur.fetchone()
-    return None if row is None else row[0]
-
-
 async def _admit_reprovision(
     conn: AsyncConnection,
     ctx: RequestContext,
@@ -437,7 +423,7 @@ async def _admit_reprovision(
         ReprovisionPayload(system_id=str(system.id), profile_digest=digest),
         job_authorizing(ctx, system.project),
         dedup_key,
-        # The caller refused a row that may still hide a handler, so any row left is settled.
+        # An older request's call, if one still runs, holds the System, so this job waits for it.
         recycle=queue.JobRecyclePolicy.TERMINAL_OR_CANCELED,
     )
     return job_envelope(job, "system_id", system.id)
@@ -524,7 +510,7 @@ async def _teardown_locked(
         if (
             idempotency_key is not None
             and resolver is not None
-            and system.state not in {SystemState.TORN_DOWN, SystemState.REPROVISIONING}
+            and system.state is not SystemState.TORN_DOWN
         ):
             replay = await _recycled_teardown_replay(conn, ctx, system, idempotency_key)
             if replay is not None:
@@ -603,18 +589,6 @@ async def _teardown_locked(
                 "torn_down",
                 suggested_next_actions=["allocations.release", "systems.get"],
                 data={"project": system.project},
-            )
-        if system.state is SystemState.REPROVISIONING:
-            # The one non-terminal state with no teardown edge (#2928, ADR-0435). Refuse ahead of
-            # the dedup replay and the enqueue: a live `{uid}:teardown` row is not replayed and a
-            # failed one is not recycled into a job the handler would refuse again. Re-running
-            # once the reprovision settles recycles a failed row.
-            return ToolResponse.failure(
-                system_id,
-                ErrorCategory.CONFLICT,
-                detail="System is mid-reprovision; retry systems.teardown once it settles",
-                suggested_next_actions=["systems.get"],
-                data={"current_status": system.state.value},
             )
         authority_binding = await authority_system_binding(conn, uid)
         if authority_binding is not None:

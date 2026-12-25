@@ -77,6 +77,9 @@ from tests.integration.conftest import open_pool, request_context
 from tests.mcp.json_data import data_str
 from tests.mcp.roles import PROJECT_A, PROJECT_B, make_role_fixture
 from tests.mcp.systems_support import (
+    TEST_CHANGE_RECOVERY,
+)
+from tests.mcp.systems_support import (
     TEST_COMPONENT_SOURCES as _TEST_COMPONENT_SOURCES,
 )
 from tests.mcp.systems_support import (
@@ -104,6 +107,7 @@ _SYSTEM_ADMIN_HANDLERS = SystemAdminHandlers(
     _TEST_PROFILE_POLICY,
     _TEST_COMPONENT_SOURCES,
     lambda _: None,
+    TEST_CHANGE_RECOVERY,
 )
 
 
@@ -510,18 +514,6 @@ class _FakeProvisioner:
     def read_resolved_cpu(self, system_id: object) -> None:
         del system_id
         return None
-
-    def reprovision(
-        self,
-        system_id: UUID,
-        profile: object,
-        *,
-        overlay_customizers: tuple[object, ...] = (),
-        bootstrap_pubkey: str | None = None,
-        job_id: UUID | None = None,
-    ) -> str:
-        del overlay_customizers, bootstrap_pubkey, job_id
-        return domain_name_for(system_id)
 
     def teardown(self, domain_name: str) -> None:
         return None
@@ -1063,10 +1055,10 @@ def test_c6_viewer_refused_cross_project_usage_by_investigation(migrated_url: st
 
 
 class _RecordingProvisioner:
-    """A Provisioner stand-in recording reprovision() calls and returning a domain name."""
+    """A Provisioner stand-in recording its calls and returning a domain name."""
 
     def __init__(self) -> None:
-        self.reprovisioned: list[UUID] = []
+        self.calls: list[str] = []
 
     def provision(
         self,
@@ -1078,27 +1070,16 @@ class _RecordingProvisioner:
         job_id: UUID | None = None,
     ) -> str:
         del overlay_customizers, bootstrap_pubkey, job_id
+        self.calls.append("provision")
         return domain_name_for(system_id)
 
     def read_resolved_cpu(self, system_id: object) -> None:
         del system_id
         return None
 
-    def reprovision(
-        self,
-        system_id: UUID,
-        profile: object,
-        *,
-        overlay_customizers: tuple[object, ...] = (),
-        bootstrap_pubkey: str | None = None,
-        job_id: UUID | None = None,
-    ) -> str:
-        del overlay_customizers, bootstrap_pubkey, job_id
-        self.reprovisioned.append(system_id)
-        return domain_name_for(system_id)
-
     def teardown(self, domain_name: str) -> None:
-        return None
+        del domain_name
+        self.calls.append("teardown")
 
 
 def test_c7_reprovision_in_place_cycle(migrated_url: str) -> None:
@@ -1142,10 +1123,15 @@ def test_c7_reprovision_in_place_cycle(migrated_url: str) -> None:
                 job_row = await cur.fetchone()
             assert job_row is not None
             job = Job.model_validate(job_row)
+            provisioner = _RecordingProvisioner()
             async with pool.connection() as conn:
-                await systems_handlers.reprovision_handler(
-                    conn, job, resolver=_provider_resolver(provisioner=_RecordingProvisioner())
+                await run_claimed(
+                    systems_handlers.reprovision_handler,
+                    conn,
+                    await claim_job(conn, job),
+                    resolver=_provider_resolver(provisioner=provisioner),
                 )
+            assert provisioner.calls == ["teardown", "provision"]
             async with pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute(
                     "SELECT state, provisioning_profile FROM systems WHERE id = %s", (sys_id,)

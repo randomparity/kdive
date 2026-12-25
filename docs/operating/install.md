@@ -310,15 +310,16 @@ See [remote-libvirt](providers/remote-libvirt.md) for remote-provider requiremen
 
 ### Provider limits while 0.6.0 is in development
 
-A provision or teardown now starts only if KDIVE could later prove that an interrupted one has
-ended (#3940).
+A provision, reprovision or teardown now starts only if KDIVE could later prove that an
+interrupted one has ended (#3940, #3941).
 
 - **Remote-libvirt cannot prove that yet.** Provision and teardown there fail with
   `provider_change_not_recoverable`, except for Systems that the provider-host authority owns.
+  Reprovision there is refused for every System.
   **Before you upgrade, tear down every remote System**: after the upgrade KDIVE cannot do it.
-- **Let running provisions finish before you upgrade.** KDIVE has no record of a call that the old
-  version made. An interrupted provision runs again if it has attempts left. If it has none, the
-  System becomes `failed` without a teardown; run `systems.teardown` on it.
+- **Let running provisions and reprovisions finish before you upgrade.** KDIVE has no record of a
+  call that the old version made. An interrupted job runs again if it has attempts left. If it has
+  none, the System becomes `failed` without a teardown; run `systems.teardown` on it.
 - **Local-libvirt must run on the worker's own host**, through `qemu:///system`, `qemu:///session`
   or a local socket. A `KDIVE_LIBVIRT_URI` that names another host is refused with the same reason.
   A `?socket=` path must belong to a libvirt daemon on the worker's own host. KDIVE cannot check
@@ -326,9 +327,11 @@ ended (#3940).
   would wrongly count as proof that a request on the other host had ended.
 - **Local-libvirt workers must run as host services** that record a boot ID, as the
   [live-stack runbook](runbooks/live-stack.md) sets them up. Others are refused with
-  `worker_boot_id_missing`.
-- **Expect more host reboots.** If a worker dies during a provision, or during a teardown that left
-  the domain in place, only a reboot of the host proves that libvirt has finished. Until then the
+  `worker_boot_id_missing`. The worker finds this out only when it starts the job, so a refused
+  reprovision leaves its System `failed`, although the guest is untouched. Correct the worker, then
+  run `systems.teardown`.
+- **Expect more host reboots.** If a worker dies while it creates a guest, or during a teardown that
+  left the domain in place, only a reboot of the host proves that libvirt has finished. Until then the
   System is held; `systems.get` shows why in `data.recovery`.
 
 ### Local-libvirt host preparation

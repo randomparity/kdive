@@ -62,10 +62,10 @@ class SystemState(StrEnum):
 
     Reprovision-in-place cycles a ready System through
     ``ready → reprovisioning → ready`` on the same row; an interrupted reprovision fails to
-    ``reprovisioning → failed``. ``provisioning`` is the sole entry state: `systems.provision`
-    mints the row and enqueues its job in one transaction, so a System never exists before its
-    provider work is committed. ``force_crash`` cycles a ready System ``ready → crashing →
-    crashed``: the
+    ``reprovisioning → failed``, and a teardown may take the System over. ``provisioning`` is the
+    sole entry state: `systems.provision` mints the row and enqueues its job in one transaction, so
+    a System never exists before its provider work is committed. ``force_crash`` cycles a ready
+    System ``ready → crashing → crashed``: the
     ``crashing`` marker is committed before the physical NMI so the power path (which refuses any
     non-``ready`` System) cannot reset the guest mid-crash.
 
@@ -273,7 +273,9 @@ _TRANSITIONS: dict[type[StrEnum], dict[StrEnum, frozenset[StrEnum]]] = {
                 SystemState.FAILED,
             }
         ),
-        SystemState.REPROVISIONING: frozenset({SystemState.READY, SystemState.FAILED}),
+        SystemState.REPROVISIONING: frozenset(
+            {SystemState.READY, SystemState.FAILED, SystemState.TEARING_DOWN}
+        ),
         SystemState.RESTORING: frozenset(
             {
                 SystemState.READY,

@@ -50,7 +50,6 @@ from tests.mcp._seed import _PROFILE
 MISSING = ("gdbstub", "drgn-live", "power", "diagnostic_sysrq", "force_crash", "capture")
 METHODS = {
     "provision": (FaultPlane.PROVISION, FaultInjectProvisioning),
-    "reprovision": (FaultPlane.PROVISION, FaultInjectProvisioning),
     "install": (FaultPlane.INSTALL, FaultInjectInstall),
     "boot": (FaultPlane.BOOT, FaultInjectInstall),
     "drgn-live": (FaultPlane.CONNECT, FaultInjectConnect),
@@ -85,8 +84,6 @@ class Call:
         match self.method:
             case "provision":
                 return runtime.provisioner.provision(system, profile)
-            case "reprovision":
-                return runtime.provisioner.reprovision(system, profile)
             case "install":
                 runtime.installer.install(InstallRequest(system, self.run, "kernel", "quiet"))
             case "boot":
@@ -115,7 +112,7 @@ class Call:
     def verify_result(self, runtime: ProviderRuntime, store: ObjectStore, result: object) -> None:
         if self.method == "capture":
             self.verify_capture(store, result)
-        elif self.method in ("provision", "reprovision"):
+        elif self.method == "provision":
             assert result == domain_name(self.system)
         elif self.method in ("gdbstub", "drgn-live"):
             assert isinstance(result, str)
@@ -172,10 +169,8 @@ class DelegateLog:
 
     def verify(self, call: Call, result: object) -> None:
         name = domain_name(call.system)
-        provision = (call.system, ProvisioningProfile.parse(_PROFILE), (), None, None)
         expected = {
-            "provision": provision,
-            "reprovision": provision,
+            "provision": (call.system, ProvisioningProfile.parse(_PROFILE), (), None, None),
             "install": (InstallRequest(call.system, call.run, "kernel", "quiet"),),
             "boot": (call.system, None),
             "open_transport": (name, call.method, None),
@@ -205,9 +200,7 @@ class MutationLog(FaultInjectInventory):
     def verify(self, call: Call, *, fault: bool) -> None:
         name = domain_name(call.system)
         expected: list[tuple[str, UUID | None]] = []
-        if not fault and call.method == "reprovision":
-            expected.append((name, None))
-        if not fault and call.method in {"provision", "reprovision"}:
+        if not fault and call.method == "provision":
             expected.append((name, call.system))
         assert self.changes == expected, "wrong inventory changes"
 

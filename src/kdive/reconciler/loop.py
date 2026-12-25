@@ -165,7 +165,6 @@ _repair_stalled_tearing_down_systems = system_repairs.repair_stalled_tearing_dow
 _report_stranded_orphan_teardowns = system_repairs.report_stranded_orphan_teardowns
 _repair_stalled_crashing_systems = system_repairs.repair_stalled_crashing_systems
 _repair_stalled_restoring_systems = system_repairs.repair_stalled_restoring_systems
-_repair_stalled_reprovisioning_systems = system_repairs.repair_stalled_reprovisioning_systems
 _repair_stalled_creating_snapshots = system_repairs.repair_stalled_creating_snapshots
 _repair_stalled_device_ops = system_repairs.repair_stalled_device_ops
 _sweep_expired_allocations = allocation_repairs.sweep_expired_allocations
@@ -689,8 +688,10 @@ _REPAIR_CATALOG: tuple[_RepairCatalogEntry, ...] = (
     # Before the teardown replay, so that a teardown that did complete is not repeated.
     _RepairCatalogEntry(
         "settled_systems",
-        lambda _r, c, _g, _state: (
-            lambda conn: effect_repairs.settle_systems_of_ended_jobs(conn, c.upload_store)
+        lambda _r, c, _g, state: (
+            lambda conn: effect_repairs.settle_systems_of_ended_jobs(
+                conn, c.upload_store, progress=state.system_repair_progress
+            )
         ),
     ),
     # After abandoned_jobs, which may dead-letter an orphan's teardown this pass (#2978). The count
@@ -765,16 +766,6 @@ _REPAIR_CATALOG: tuple[_RepairCatalogEntry, ...] = (
     # job (ADR-0378): a stranded RESTORING System -> failed, a stranded creating snapshot -> failed.
     _RepairCatalogEntry(
         "stalled_restoring_systems", lambda _r, _c, _g, _state: _repair_stalled_restoring_systems
-    ),
-    # Also after `abandoned_jobs` (#2980): a stranded REPROVISIONING System -> failed once no
-    # reprovision job can still write its disk.
-    _RepairCatalogEntry(
-        "stalled_reprovisioning_systems",
-        lambda _r, _c, _g, state: (
-            lambda conn: _repair_stalled_reprovisioning_systems(
-                conn, progress=state.system_repair_progress
-            )
-        ),
     ),
     _RepairCatalogEntry(
         "stalled_creating_snapshots",

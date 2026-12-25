@@ -16,7 +16,6 @@ from kdive.db.remote_module_attempt_obligations import RemoteModuleAttemptObliga
 from kdive.db.repositories import (
     SNAPSHOTS,
     SYSTEMS,
-    mark_attached_devices_lost,
     record_system_failure_category,
     settle_device,
 )
@@ -63,8 +62,10 @@ _TERMINAL_ALLOCATION_STATE_VALUES = tuple(state.value for state in _TERMINAL_ALL
 _ORPHANED_SYSTEM_TERMINAL_STATE_VALUES = tuple(
     state.value for state in _ORPHANED_SYSTEM_TERMINAL_STATES
 )
-# A reprovisioning System has no teardown edge (#2928), so the lane leaves it to a later pass.
-# Once it settles to `ready` the lane enqueues, unless a `{uid}:teardown` row already exists. The
+# A reprovisioning System is left to a later pass: its job or `settle_systems_of_ended_jobs` always
+# moves it on. A teardown queued here could wait out the reprovision's own teardown and then repeat
+# it after an unknown result, which only an explicit request may do (#3941). Once the System is
+# `ready` the lane enqueues, unless a `{uid}:teardown` row already exists. The
 # lane never recycles (`NEVER`): a failed or canceled row is left alone for an operator
 # `systems.teardown`, and `report_stranded_orphan_teardowns` warns about it once per write (#2978).
 _ORPHAN_TEARDOWN_SKIPPED_STATE_VALUES = (
@@ -109,45 +110,6 @@ _TEARDOWN_IN_FLIGHT = "(j.state = ANY(%s) OR j.updated_at > now() - %s)"
 # all. `ORDER BY` is what makes each pass a stable prefix instead of an arbitrary subset.
 _LEAKED_MUTATION_REPAIR_LIMIT = 100
 _STALLED_TEARING_DOWN_REPAIR_LIMIT = 100
-_STALLED_REPROVISIONING_REPAIR_LIMIT = 100
-# A reprovision job row blocks the stalled-reprovisioning lane while a handler may still write the
-# provider disk behind it (#2980, ADR-0435). `queued`/`running` block at any age. A non-capture
-# handler is not cancelled when its heartbeat stops (`jobs/worker.py` `_dispatch`), so three
-# terminal rows can hide a live one and block for `_TEARDOWN_SETTLE` after their last write: a
-# `canceled` row (`jobs.cancel` leaves the handler running), `failed`/`lease_expired` (written by
-# `repair_abandoned_jobs` over a lapsed attempt), and `failed` at `attempt > 1` (a reclaimed
-# attempt that failed while the lapsed one may still run). A `failed` row at `attempt = 1` without
-# `lease_expired` was written after the only handler returned, so it settles at once. Matched on
-# kind and payload because the dedup key `{uid}:reprovision:{digest}` is per profile.
-_REPROVISION_BLOCKING = (
-    "EXISTS ( "
-    "    SELECT 1 FROM jobs j "
-    "    WHERE j.kind = %s "
-    "      AND j.payload->>'system_id' = s.id::text "
-    "      AND (j.state = ANY(%s) "
-    "           OR ((j.state = %s OR (j.state = %s AND (j.error_category = %s OR j.attempt > 1))) "
-    "               AND j.updated_at > now() - %s)) "
-    "  )"
-)
-_REPROVISION_BLOCKING_PARAMS = (
-    JobKind.REPROVISION.value,
-    list(_ACTIVE_JOB_STATE_VALUES),
-    JobState.CANCELED.value,
-    JobState.FAILED.value,
-    ErrorCategory.LEASE_EXPIRED.value,
-    _TEARDOWN_SETTLE,
-)
-_STALLED_REPROVISIONING_CANDIDATES_SQL = (
-    "SELECT s.id FROM systems s "
-    f"WHERE s.state = %s AND NOT {_REPROVISION_BLOCKING} "
-    "AND (%s::uuid IS NULL OR s.id > %s) "
-    "ORDER BY s.id "
-    "LIMIT %s"
-)
-_STALLED_REPROVISIONING_RECHECK_SQL = (
-    "SELECT s.project FROM systems s "
-    f"WHERE s.id = %s AND s.state = %s AND NOT {_REPROVISION_BLOCKING}"
-)
 # An activation that is neither terminal-and-cleaned nor absent still owns a recovery path. This
 # exact predicate matches `ExternalBootActivationRepository.get_restricting_for_system`; repair
 # must not discharge the remote-module mutation while that owner remains (ADR-0652).
@@ -205,7 +167,7 @@ class SystemRepairProgress:
 
     after: UUID | None = None
     leaked_mutation_after: UUID | None = None
-    stalled_reprovision_after: UUID | None = None
+    unsettled_after: UUID | None = None
 
 
 # Preserve the existing standalone progress import and constructor identity.
@@ -739,104 +701,6 @@ async def repair_stalled_restoring_systems(conn: AsyncConnection) -> int:
     return recovered
 
 
-async def _stalled_reprovision_candidates(
-    conn: AsyncConnection, *, after: UUID | None = None
-) -> list[UUID]:
-    async with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
-        await cur.execute(
-            _STALLED_REPROVISIONING_CANDIDATES_SQL,
-            (
-                SystemState.REPROVISIONING.value,
-                *_REPROVISION_BLOCKING_PARAMS,
-                after,
-                after,
-                _STALLED_REPROVISIONING_REPAIR_LIMIT,
-            ),
-        )
-        return [row["id"] for row in await cur.fetchall()]
-
-
-async def _repair_stalled_reprovision_candidate(conn: AsyncConnection, system_id: UUID) -> bool:
-    async with conn.transaction(), advisory_xact_lock(conn, LockScope.SYSTEM, system_id):
-        async with conn.cursor(row_factory=dict_row) as cur:
-            await cur.execute(
-                _STALLED_REPROVISIONING_RECHECK_SQL,
-                (
-                    system_id,
-                    SystemState.REPROVISIONING.value,
-                    *_REPROVISION_BLOCKING_PARAMS,
-                ),
-            )
-            row = await cur.fetchone()
-        if row is None or await is_held(conn, system_id):
-            return False
-        await SYSTEMS.update_state(conn, system_id, SystemState.FAILED)
-        # A stalled reprovision leaves the device set indeterminate (the handler frees
-        # backing storage before the provider call), so `attached` no longer holds (#3732).
-        await mark_attached_devices_lost(conn, system_id)
-        category = await _limbo_category(
-            conn, system_id, JobKind.REPROVISION, ErrorCategory.REPROVISION_INCOMPLETE
-        )
-        if category is not None:
-            await record_system_failure_category(conn, system_id, category)
-        await audit.record_system(
-            conn,
-            principal=SYSTEM_RECONCILER_PRINCIPAL,
-            event=audit.AuditEvent(
-                tool="systems.reprovision",
-                object_kind="systems",
-                object_id=system_id,
-                transition="reprovisioning->failed",
-                args={"system_id": str(system_id)},
-                project=row["project"],
-            ),
-        )
-    return True
-
-
-async def repair_stalled_reprovisioning_systems(
-    conn: AsyncConnection, *, progress: SystemRepairProgress | None = None
-) -> int:
-    """Settle a `reprovisioning` System no reprovision job can finish -> `failed` (#2980).
-
-    `reprovisioning` leaves only through the reprovision handler, and since #2928
-    `systems.teardown` refuses it and `repair_orphaned_systems` skips it, so a dead-lettered,
-    canceled, or absent job strands the System. A half-rebuilt disk is indeterminate, so the
-    System goes to `failed` (never back to `ready`), which makes `systems.teardown` reachable.
-    `_REPROVISION_BLOCKING` defines which job rows still defer it. The category follows the
-    restore lane's ADR-0513 §1a rule (`_limbo_category`). Runs after `repair_abandoned_jobs`.
-
-    Each pass inspects at most 100 candidates using runner-owned progress (ADR-0852).
-    Handled failures and guarded skips advance; cancellation retries the interrupted System.
-    """
-    if progress is None:
-        progress = SystemRepairProgress()
-    candidates = await _stalled_reprovision_candidates(
-        conn, after=progress.stalled_reprovision_after
-    )
-    if not candidates and progress.stalled_reprovision_after is not None:
-        candidates = await _stalled_reprovision_candidates(conn)
-    if not candidates:
-        progress.stalled_reprovision_after = None
-    settled = 0
-    for system_id in candidates:
-        try:
-            repaired = await _repair_stalled_reprovision_candidate(conn, system_id)
-        except Exception:  # noqa: BLE001 - one stuck System must not starve the repair lane
-            _log.warning(
-                "reconciler: stalled reprovision settle failed for system %s; "
-                "retrying on a later pass",
-                system_id,
-                exc_info=True,
-            )
-            repaired = False
-        progress.stalled_reprovision_after = system_id
-        if repaired:
-            settled += 1
-            _log.info("reconciler: stalled reprovisioning system %s -> failed", system_id)
-    return settled
-
-
 async def _limbo_category(
     conn: AsyncConnection, system_id: UUID, kind: JobKind, verdict: ErrorCategory
 ) -> ErrorCategory | None:
@@ -848,10 +712,9 @@ async def _limbo_category(
     over the job's, so stamping unconditionally would let `verdict` displace a real reason. Two
     live paths produce one: `restore_handler` binds its snapshotter (and loads its payload)
     *before* the `try` that routes `restoring -> failed`, so a `CategorizedError` there dead-letters
-    the job with its own category and never touches System state (`reprovision_handler` resolves
-    its binding the same way); and `_record_system_failure` is best-effort, so a swallowed write
-    leaves the System in its fenced state beside a job holding both the category and the redacted
-    message.
+    the job with its own category and never touches System state; and `_record_system_failure` is
+    best-effort, so a swallowed write leaves the System in its fenced state beside a job holding
+    both the category and the redacted message.
 
     So record `verdict` only when the newest terminal `kind` job explains nothing: absent, or
     carrying no category, or carrying `lease_expired` — which `repair_abandoned_jobs` stamps

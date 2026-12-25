@@ -26,7 +26,7 @@ from kdive.domain.lifecycle.records import SystemDevice
 from kdive.domain.operations.jobs import Job, JobKind, PowerAction
 from kdive.jobs.handlers.control.control import power_handler
 from kdive.jobs.handlers.systems import reprovision_handler, restore_handler, teardown_handler
-from kdive.jobs.payloads import Authorizing, TeardownPayload
+from kdive.jobs.payloads import Authorizing, ReprovisionPayload, TeardownPayload
 from kdive.profiles.provisioning import ProvisioningProfile, profile_digest
 from kdive.providers.shared.runtime_paths import domain_name_for
 from kdive.services.effects import last_change
@@ -59,9 +59,13 @@ class _Provisioning(FakeProvisioning):
         super().__init__()
         self._events = events
 
-    def reprovision(self, system_id: UUID, profile: Any, **kwargs: Any) -> str:
-        self._events.append("reprovision")
-        return super().reprovision(system_id, profile, **kwargs)
+    def teardown(self, domain_name: str) -> None:
+        self._events.append("teardown")
+        super().teardown(domain_name)
+
+    def provision(self, system_id: UUID, profile: Any, **kwargs: Any) -> str:
+        self._events.append("provision")
+        return super().provision(system_id, profile, **kwargs)
 
 
 class _Control:
@@ -91,6 +95,17 @@ def _job(kind: JobKind, system_id: UUID, **payload: object) -> Job:
         max_attempts=3,
         authorizing={"principal": "alice", "agent_session": None, "project": "proj"},
         dedup_key=f"{kind.value}:{system_id}",
+    )
+
+
+async def _claimed_reprovision(owner: psycopg.AsyncConnection, system_id: UUID) -> Job:
+    digest = profile_digest(ProvisioningProfile.parse(PROVISIONING_PROFILE))
+    return await enqueue_and_claim(
+        owner,
+        JobKind.REPROVISION,
+        ReprovisionPayload(system_id=str(system_id), profile_digest=digest),
+        Authorizing(principal="alice", agent_session=None, project="proj"),
+        f"{system_id}:reprovision",
     )
 
 
@@ -385,11 +400,11 @@ def test_reprovision_releases_devices_first_and_deletes_every_row(
         owner: psycopg.AsyncConnection, pool: AsyncConnectionPool, sid: UUID
     ) -> None:
         await _seed_rows(owner, sid)
-        digest = profile_digest(ProvisioningProfile.parse(PROVISIONING_PROFILE))
         async with pool.connection() as conn:
-            await reprovision_handler(
+            await run_claimed(
+                reprovision_handler,
                 conn,
-                _job(JobKind.REPROVISION, sid, profile_digest=digest),
+                await _claimed_reprovision(owner, sid),
                 resolver=provider_resolver(
                     provisioner=_Provisioning(events), hotplugger=_Hotplug(events, fail=fail)
                 ),
@@ -398,7 +413,7 @@ def test_reprovision_releases_devices_first_and_deletes_every_row(
         row = await SYSTEMS.get(owner, sid)
         assert row is not None and row.state is SystemState.READY
         assert await devices_for_system(owner, sid) == []
-        assert events == [f"release_all:{domain_name_for(sid)}", "reprovision"]
+        assert events == [f"release_all:{domain_name_for(sid)}", "teardown", "provision"]
 
     _run(
         migrated_url,
@@ -416,14 +431,14 @@ def test_a_failed_reprovision_marks_attached_rows_lost_and_keeps_every_row(
         owner: psycopg.AsyncConnection, pool: AsyncConnectionPool, sid: UUID
     ) -> None:
         rows = await _seed_rows(owner, sid)
-        digest = profile_digest(ProvisioningProfile.parse(PROVISIONING_PROFILE))
         async with pool.connection() as conn:
             with pytest.raises(CategorizedError):
-                await reprovision_handler(
+                await run_claimed(
+                    reprovision_handler,
                     conn,
-                    _job(JobKind.REPROVISION, sid, profile_digest=digest),
+                    await _claimed_reprovision(owner, sid),
                     resolver=provider_resolver(
-                        provisioner=FakeProvisioning(reprovision_error=True),
+                        provisioner=FakeProvisioning(provision_error=True),
                         hotplugger=_Hotplug([]),
                     ),
                 )

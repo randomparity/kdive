@@ -135,27 +135,6 @@ class _RecordingProvisioner:
         self.read_cpu_for.append(system_id)
         return self._resolved_cpu
 
-    def reprovision(
-        self,
-        system_id: UUID,
-        profile: Any,
-        *,
-        overlay_customizers: tuple[Any, ...] = (),
-        bootstrap_pubkey: str | None = None,
-        job_id: UUID | None = None,
-    ) -> str:
-        self.recorded["system_id"] = system_id
-        self.recorded["profile"] = profile
-        self.recorded["overlay_customizers"] = overlay_customizers
-        self.recorded["bootstrap_pubkey"] = bootstrap_pubkey
-        self.recorded["job_id"] = job_id
-        if self.fail:
-            raise CategorizedError(
-                "simulated reprovision failure",
-                category=ErrorCategory.PROVISIONING_FAILURE,
-            )
-        return f"kdive-{system_id}"
-
     def teardown(self, domain_name: str) -> None:
         if self.teardown_fail:
             raise CategorizedError(
@@ -446,7 +425,9 @@ def test_reprovision_handler_ensures_key_and_passes_one_customizer(migrated_url:
                     f"{system_id}:reprovision",
                 )
             async with pool.connection() as conn:
-                result = await systems_handlers.reprovision_handler(conn, job, resolver=resolver)
+                result = await run_claimed(
+                    systems_handlers.reprovision_handler, conn, job, resolver=resolver
+                )
             kind = take_provider_kind()
             return {
                 "result": result,
@@ -462,8 +443,7 @@ def test_reprovision_handler_ensures_key_and_passes_one_customizer(migrated_url:
     out = asyncio.run(_run())
     system_id = out["system_id"]
     assert len(out["prov"].recorded["overlay_customizers"]) == 1
-    # The reprovision seam carries the holder too (ADR-0522): local-libvirt's reprovision
-    # re-materializes the rootfs, so it stages under the same fetch lease a provision does.
+    # The provision call of a reprovision carries the holder too (ADR-0522).
     assert out["prov"].recorded["job_id"] == out["job_id"]
     assert out["count"] == 1
     assert out["result"] == str(system_id)
@@ -548,17 +528,21 @@ def test_reprovision_failure_marks_system_failed_and_audits(migrated_url: str) -
                     f"{system_id}:reprovision",
                 )
             async with pool.connection() as conn:
-                with pytest.raises(CategorizedError) as excinfo:
-                    await systems_handlers.reprovision_handler(conn, job, resolver=resolver)
+                with pytest.raises(CategorizedError):
+                    await run_claimed(
+                        systems_handlers.reprovision_handler, conn, job, resolver=resolver
+                    )
+                failed = await queue.get_by_dedup_key(conn, f"{system_id}:reprovision")
             return {
-                "terminal": excinfo.value.terminal,
+                "job": failed,
                 "system": await _system(pool, system_id),
                 "audit": await _audit_rows(pool, system_id),
                 "system_id": system_id,
             }
 
     out = asyncio.run(_run())
-    assert out["terminal"] is True
+    assert out["job"].state is JobState.FAILED
+    assert out["job"].attempt < out["job"].max_attempts  # dead-lettered with attempts left
     assert out["system"].state is SystemState.FAILED
     assert out["audit"] == [
         (

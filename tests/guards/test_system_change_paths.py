@@ -35,7 +35,7 @@ _CHANGES = _names(
     "attach boot capture close_transport create delete delete_all delete_dump_volume destroy "
     "detach diagnostic_sysrq force_crash force_unplug install introspect_live open_transport plug "
     "power prepare prove_absent provision reap_module_volumes reclaim reclaim_capture release_all "
-    "reprovision reset revert run_script set_knob teardown unplug"
+    "reset revert run_script set_knob teardown unplug"
 )
 # Other objects with a method of the same name.
 _OTHER_RECEIVERS = _names(
@@ -51,8 +51,8 @@ _CHECKED = {
     "jobs/handlers/devices.py": "_drive_plug _drive_unplug",
     "jobs/handlers/runs/boot.py": "_run_boot_and_capture_outcome",
     "jobs/handlers/runs/install.py": "_run_install_step",
-    "jobs/handlers/systems.py": "_execute_reprovision provision_handler reprovision_handler "
-    "restore_handler snapshot_delete_handler snapshot_handler teardown_handler",
+    "jobs/handlers/systems.py": "_destroy_guest create_guest restore_handler "
+    "snapshot_delete_handler snapshot_handler",
     "mcp/tools/debug/faultinject.py": "reset_faults set_fault",
     "mcp/tools/debug/introspection/gate.py": "probe_symbol_resolution",
     "mcp/tools/debug/introspection/live.py": "_introspect_live_session _run_live_script",

@@ -20,6 +20,9 @@ from kdive.domain.capacity.state import (
     InvestigationState,
     SystemState,
 )
+from kdive.domain.operations.jobs import JobKind
+from kdive.jobs import queue
+from kdive.jobs.payloads import Authorizing, TeardownPayload
 from kdive.mcp.auth import RequestContext
 from kdive.mcp.responses import ToolResponse
 from kdive.mcp.tools.lifecycle.investigations import registrar as inv_registered_tools
@@ -607,23 +610,55 @@ def test_close_force_does_not_deadlock_with_system_first_run_create(
         asyncio.run(_run())
 
 
-def test_close_force_refuses_reprovisioning_bound_system(migrated_url: str) -> None:
-    """A reprovisioning System has no teardown transition, so force-close refuses (all-or-nothing):
-    it cannot promise the reap decision 7 requires, so it closes nothing and enqueues nothing."""
+@pytest.mark.parametrize("prior", ["failed", "canceled"])
+def test_close_force_restarts_an_ended_teardown_of_a_reprovisioning_system(
+    migrated_url: str, prior: str
+) -> None:
+    """Without a teardown, the rebuild would publish a System of a closed investigation (#3941)."""
 
     async def _run() -> None:
         async with _pool(migrated_url) as pool:
             inv_id = await _seed_investigation(pool, InvestigationState.OPEN)
-            reprov = await _seed_bound_system(pool, inv_id, SystemState.REPROVISIONING)
-            await _seed_bound_system(pool, inv_id, SystemState.READY)
+            system = await _seed_bound_system(pool, inv_id, SystemState.REPROVISIONING)
+            async with pool.connection() as conn:
+                job = await queue.enqueue(
+                    conn,
+                    JobKind.TEARDOWN,
+                    TeardownPayload(system_id=str(system)),
+                    Authorizing(principal="someone-else", agent_session=None, project="proj"),
+                    f"{system}:teardown",
+                )
+                await conn.execute("UPDATE jobs SET state = %s WHERE id = %s", (prior, job.id))
             resp = await close_investigation(pool, _ctx(Role.ADMIN), inv_id, _SUMMARY, force=True)
-            assert resp.status == "error"
-            assert resp.error_category == "configuration_error"
-            assert str(reprov) in cast("list[str]", resp.data["reprovisioning_systems"])
-            markers = await _inv_markers(pool, inv_id)
-            assert markers["state"] == "open"  # refused: nothing closed
-            assert markers["rootfs_cleanup_pending_at"] is None
-            assert await _teardown_dedup_keys(pool) == []  # all-or-nothing: no teardown enqueued
+            assert resp.status == "closed", resp
+            async with pool.connection() as conn:
+                found = await conn.execute("SELECT state FROM jobs WHERE id = %s", (job.id,))
+                assert await found.fetchone() == ("queued",)
+                # The job keeps its first requester, so the audit names this one (ADR-0447).
+                audited = await conn.execute(
+                    "SELECT principal, tool FROM audit_log "
+                    "WHERE object_id = %s AND transition = 'teardown:recycled'",
+                    (system,),
+                )
+                assert await audited.fetchall() == [
+                    (_ctx(Role.ADMIN).principal, "investigations.close")
+                ]
+
+    asyncio.run(_run())
+
+
+def test_close_force_tears_down_a_reprovisioning_bound_system(migrated_url: str) -> None:
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            inv_id = await _seed_investigation(pool, InvestigationState.OPEN)
+            systems = [
+                await _seed_bound_system(pool, inv_id, state)
+                for state in (SystemState.REPROVISIONING, SystemState.READY)
+            ]
+            resp = await close_investigation(pool, _ctx(Role.ADMIN), inv_id, _SUMMARY, force=True)
+            assert resp.status == "closed", resp
+            keys = await _teardown_dedup_keys(pool)
+            assert sorted(keys) == sorted(f"{system}:teardown" for system in systems)
 
     asyncio.run(_run())
 

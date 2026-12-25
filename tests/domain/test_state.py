@@ -69,7 +69,11 @@ LEGAL: dict[type[StrEnum], dict[StrEnum, set[StrEnum]]] = {
             SystemState.RESTORING,
             SystemState.FAILED,
         },
-        SystemState.REPROVISIONING: {SystemState.READY, SystemState.FAILED},
+        SystemState.REPROVISIONING: {
+            SystemState.READY,
+            SystemState.FAILED,
+            SystemState.TEARING_DOWN,
+        },
         SystemState.RESTORING: {
             SystemState.READY,
             SystemState.PAUSED,
@@ -227,7 +231,8 @@ def test_system_reprovision_cycle_edges_are_legal() -> None:
     assert can_transition(SystemState.READY, SystemState.REPROVISIONING) is True
     assert can_transition(SystemState.REPROVISIONING, SystemState.READY) is True
     assert can_transition(SystemState.REPROVISIONING, SystemState.FAILED) is True
-    # Reprovisioning cannot jump straight to teardown without returning to ready.
+    # A teardown may take over (#3941), but only through its own fence.
+    assert can_transition(SystemState.REPROVISIONING, SystemState.TEARING_DOWN) is True
     assert can_transition(SystemState.REPROVISIONING, SystemState.TORN_DOWN) is False
 
 

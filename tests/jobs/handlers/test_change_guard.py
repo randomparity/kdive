@@ -15,19 +15,28 @@ from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import JobKind
 from kdive.jobs.handlers import change_guard, systems
-from kdive.jobs.handlers.change_guard import FakeCase
-from kdive.jobs.payloads import Authorizing, SystemPayload, TeardownPayload
+from kdive.jobs.handlers.change_guard import PROVED_ON_FAKE, FakeCase
+from kdive.jobs.payloads import Authorizing, ReprovisionPayload, SystemPayload, TeardownPayload
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import ChangeRecovery, ProviderRuntime
 from kdive.providers.fault_inject.composition import build_runtime
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
-from kdive.services.effects import EffectOperation
 from tests.reconciler.conftest import seed_system
 from tests.support.worker_fence import enqueue_and_claim, run_claimed
 
 _LOCAL = ChangeRecovery("qemu:///system", lambda _exc: False)
-_OPERATIONS = pytest.mark.parametrize("operation", list(EffectOperation))
+_OPERATIONS = pytest.mark.parametrize("operation", list(PROVED_ON_FAKE))
+
+_JOBS: dict[JobKind, tuple[SystemState, type[SystemPayload], dict[str, Any]]] = {
+    JobKind.PROVISION: (SystemState.PROVISIONING, SystemPayload, {}),
+    JobKind.TEARDOWN: (SystemState.READY, TeardownPayload, {}),
+    JobKind.REPROVISION: (
+        SystemState.REPROVISIONING,
+        ReprovisionPayload,
+        {"profile_digest": "d"},
+    ),
+}
 
 
 class _NoProvider(FaultInjectInventory):
@@ -46,7 +55,7 @@ def _runtime(recovery: ChangeRecovery | None) -> ProviderRuntime:
 def _refusal(
     url: str,
     worker_dsn: str,
-    operation: EffectOperation,
+    operation: JobKind,
     kind: ResourceKind,
     recovery: ChangeRecovery | None,
     *,
@@ -59,15 +68,13 @@ def _refusal(
             await AsyncConnection.connect(url, autocommit=True) as owner,
             await AsyncConnection.connect(worker_dsn, autocommit=True) as worker,
         ):
-            provision = operation is EffectOperation.PROVISION
-            state = SystemState.PROVISIONING if provision else SystemState.READY
+            state, payload, fields = _JOBS[operation]
             system = await seed_system(owner, system_state=state)
             await owner.execute("UPDATE resources SET kind = %s", (kind.value,))
-            payload = SystemPayload if provision else TeardownPayload
             job = await enqueue_and_claim(
                 owner,
-                JobKind(operation.value),
-                payload(system_id=str(system)),
+                operation,
+                payload(system_id=str(system), **fields),
                 Authorizing(principal="alice", agent_session=None, project="proj"),
                 f"{system}:{operation.value}",
             )
@@ -77,7 +84,7 @@ def _refusal(
                     "authority_binding = authority_binding - 'boot_id'"
                 )
             handler: Callable[..., Any] = getattr(systems, f"{operation.value}_handler")
-            ports = {} if provision else {"artifact_store": object()}
+            ports = {"artifact_store": object()} if operation is JobKind.TEARDOWN else {}
             resolver = ProviderResolver({kind: _runtime(recovery)})
             with pytest.raises(CategorizedError) as refused:
                 await run_claimed(handler, worker, job, resolver=resolver, **ports)
@@ -106,7 +113,7 @@ def test_a_real_provider_waits_for_every_case_on_the_fake(
     migrated_url: str,
     worker_dsn: str,
     monkeypatch: pytest.MonkeyPatch,
-    operation: EffectOperation,
+    operation: JobKind,
     missing: FakeCase,
 ) -> None:
     proved = {operation: frozenset(FakeCase) - {missing}}
@@ -121,7 +128,7 @@ def test_an_operation_that_claims_no_case_is_refused(
     migrated_url: str,
     worker_dsn: str,
     monkeypatch: pytest.MonkeyPatch,
-    operation: EffectOperation,
+    operation: JobKind,
 ) -> None:
     monkeypatch.setattr(change_guard, "PROVED_ON_FAKE", {})
     error = _refusal(migrated_url, worker_dsn, operation, ResourceKind.LOCAL_LIBVIRT, _LOCAL)
@@ -131,7 +138,7 @@ def test_an_operation_that_claims_no_case_is_refused(
 @_OPERATIONS
 @pytest.mark.parametrize("kind", [ResourceKind.LOCAL_LIBVIRT, ResourceKind.REMOTE_LIBVIRT])
 def test_a_provider_on_another_host_is_refused(
-    migrated_url: str, worker_dsn: str, operation: EffectOperation, kind: ResourceKind
+    migrated_url: str, worker_dsn: str, operation: JobKind, kind: ResourceKind
 ) -> None:
     error = _refusal(migrated_url, worker_dsn, operation, kind, None)
     _expect(error, "provider_change_not_recoverable")
@@ -139,9 +146,11 @@ def test_a_provider_on_another_host_is_refused(
 
 @_OPERATIONS
 def test_a_local_worker_without_a_boot_id_is_refused(
-    migrated_url: str, worker_dsn: str, operation: EffectOperation
+    migrated_url: str, worker_dsn: str, operation: JobKind
 ) -> None:
     error = _refusal(
         migrated_url, worker_dsn, operation, ResourceKind.LOCAL_LIBVIRT, _LOCAL, boot_id=False
     )
     _expect(error, "worker_boot_id_missing")
+    assert "has no recorded boot ID" in str(error)
+    assert "This attempt did not touch the guest" in str(error)

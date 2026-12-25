@@ -142,18 +142,6 @@ class _ProvisionProvider:
         del system_id
         return None
 
-    def reprovision(
-        self,
-        system_id: UUID,
-        profile: object,
-        *,
-        overlay_customizers: tuple[object, ...] = (),
-        bootstrap_pubkey: str | None = None,
-        job_id: UUID | None = None,
-    ) -> str:
-        del overlay_customizers, bootstrap_pubkey, job_id
-        return f"domain-{system_id}"
-
 
 class _InstallProvider:
     def install(self, request: InstallRequest) -> None:
