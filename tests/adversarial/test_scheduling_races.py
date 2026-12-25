@@ -7,6 +7,7 @@ is deciding on that host, and the placement waits for the writer (ADR 0676, #394
 from __future__ import annotations
 
 import asyncio
+import threading
 from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -19,15 +20,18 @@ import pytest
 from psycopg_pool import AsyncConnectionPool
 
 from kdive.db.repositories import RESOURCES
+from kdive.domain.catalog.discovery import ResourceRecord
+from kdive.domain.catalog.resource_capabilities import CONCURRENT_ALLOCATION_CAP_KEY
 from kdive.domain.catalog.resources import Resource
 from kdive.inventory.reconcile.locks import resource_identity_lock
 from kdive.inventory.reconcile.prune import prune_or_cordon_resource
 from kdive.mcp.auth import RequestContext
 from kdive.mcp.tools.ops.resources.host_ops import set_resource_scheduling
 from kdive.mcp.tools.ops.tuning import set_host_capacity
+from kdive.providers.core.resource_registration import register_or_refresh_discovered_resource
 from kdive.security import audit
 from kdive.security.authz.rbac import PlatformRole
-from kdive.services.allocation.admission.core import AllocationRequest, admit
+from kdive.services.allocation.admission.core import AdmissionOutcome, AllocationRequest, admit
 from kdive.services.allocation.promotion import promote_pending
 from tests.adversarial.conftest import (
     SMALL_SELECTOR,
@@ -76,10 +80,10 @@ class Race:
         async with self.writer.connection() as conn:
             return conn.info.backend_pid
 
-    async def place(self) -> None:
+    async def place(self) -> AdmissionOutcome | None:
         """Grant directly on the host as it was read earlier, or promote the queued request."""
         if self.queued is None:
-            await admit(
+            return await admit(
                 self.placer,
                 AllocationRequest(
                     ctx=RequestContext(principal="alice", agent_session="s", projects=("proj",)),
@@ -89,8 +93,8 @@ class Race:
                     window=1,
                 ),
             )
-        else:
-            await promote_pending(self.placer)
+        await promote_pending(self.placer)
+        return None
 
     async def granted(self) -> bool:
         cursor = await self.observer.execute(
@@ -245,6 +249,68 @@ async def test_a_promotion_holds_one_host_at_a_time(migrated_url: str) -> None:
             )
         await promoting
         assert await race.granted()
+
+
+class _SlowDiscovery:
+    """A hypervisor that answers only when it is told to."""
+
+    def __init__(self, host: Resource) -> None:
+        self.host = host
+        self.asked = threading.Event()
+        self.answer = threading.Event()
+
+    def list_resources(self) -> list[ResourceRecord]:
+        self.asked.set()
+        self.answer.wait(timeout=30)
+        return [
+            ResourceRecord(
+                resource_id=self.host.host_uri,
+                kind=self.host.kind,
+                capabilities={
+                    **self.host.capabilities,
+                    CONCURRENT_ALLOCATION_CAP_KEY: 7,
+                    "pseries_fadump": True,
+                },
+                status=self.host.status,
+            )
+        ]
+
+
+async def test_a_slow_discovery_read_holds_up_nobody(migrated_url: str) -> None:
+    """The read has no time limit, so nobody else may wait for it, and its answer is old by then."""
+    async with (
+        _race(migrated_url, queued=False) as race,
+        AsyncConnectionPool(migrated_url, min_size=1, max_size=1) as reconciler,
+        asyncio.timeout(30),
+        asyncio.TaskGroup() as tasks,
+    ):
+        discovery = _SlowDiscovery(race.host)
+        refreshing = tasks.create_task(
+            register_or_refresh_discovered_resource(
+                reconciler,
+                discovery,
+                kind=race.host.kind,
+                resource_id=race.host.host_uri,
+                pool_name=race.host.pool,
+                cost_class=race.host.cost_class,
+            )
+        )
+        try:
+            assert await asyncio.to_thread(discovery.asked.wait, 10)
+            async with asyncio.timeout(5):
+                await race.place()
+                assert await race.granted()
+                denied = await race.place()
+                assert denied is not None and denied.reason == "at_capacity"
+                await _lower_cap(race)
+            assert not refreshing.done()
+        finally:
+            discovery.answer.set()
+        await refreshing
+        host = await RESOURCES.get(race.observer, race.host.id)
+        assert host is not None
+        assert host.capabilities[CONCURRENT_ALLOCATION_CAP_KEY] == 0, "lost the operator's change"
+        assert host.capabilities["pseries_fadump"] is True
 
 
 async def test_a_capacity_change_takes_the_identity_lock_before_the_row(migrated_url: str) -> None:

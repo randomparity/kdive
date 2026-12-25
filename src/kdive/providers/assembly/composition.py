@@ -160,11 +160,8 @@ def _discovery_registrar(registration: ProviderDiscoveryRegistration) -> Discove
         # creator, so discovery must not insert a competing row (ADR-0112 #393).
         if not registration.creates:
             return
-        # Known remote limitation: register_or_refresh_discovered_resource calls
-        # discovery.list_resources() synchronously inside its async transaction (on both the
-        # insert and the exists/refresh path, ADR-0384), and a remote TLS connect has no
-        # pre-connect timeout. This registrar only reaches it for creates=True (local) kinds, so
-        # no remote connect occurs here. Async offload is deferred.
+        # A remote TLS connect has no pre-connect timeout, so a remote kind here could keep the
+        # reconciler from starting. Only creates=True (local) kinds get this far.
         target = registration.target_factory()
         await register_or_refresh_discovered_resource(
             pool,
