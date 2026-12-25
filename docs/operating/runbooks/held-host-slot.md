@@ -39,8 +39,10 @@ slot stays in use:
 | The teardown of a `failed` System failed or was canceled, or that of another System did before the System became `tearing_down`, for example because the worker refused it | one warning, `orphaned system ... has a ... teardown job`, with the System and the job; the teardown is not repeated |
 | The teardown of another System failed after that | `stuck in tearing_down behind teardown job`; it may be repeated once |
 | The teardown of another System was canceled after the System became `tearing_down` | none |
+| The last change to a `failed` System is a teardown whose result is unknown, for example in a reprovision, and the System has no teardown job | one warning, `failed system ... was torn down with an unknown result`, with the System |
 
-It never repeats a teardown whose result is unknown.
+It never repeats a teardown whose result is unknown. The warnings are not repeated on every
+pass, but a restart, a later change to the job or the System, or `ops.reconcile_now` can repeat one.
 
 A project operator can cancel a teardown job. The slot then stays in use, although neither the
 project's Allocation quota nor, for a `failed` System, its System quota counts it any more. Watch
@@ -64,15 +66,17 @@ runbook](stuck-tearing-down-system.md).
 
 ## Remote-libvirt
 
-Remote-libvirt refuses teardown until #3934. A remote System whose lease ended keeps its slot until
-that is available. Keep the host cordoned. Or, after confirming on the host that the guest is gone, a
-`platform_operator` can raise its capacity by one with `ops.set_host_capacity`. PCIe devices stay
-claimed either way.
+Remote-libvirt refuses teardown until #3934, except of a System that a provider-host authority owns.
+Any other remote System whose lease ended keeps its slot until that is available. Keep the host
+cordoned. Or, after confirming on the host that the guest is gone, a `platform_operator` can raise
+its capacity by one with `ops.set_host_capacity`. PCIe devices stay claimed either way.
 
 Set the old capacity again *before* the teardown that frees the slot. After it, the host can take one
-guest too many first. If the host is declared in `systems.toml`, a `platform_admin` must then run
-`inventory.clear_override` for it. Until then the reconciler does not apply the file's settings to
-this host.
+guest too many first. If the host is declared in `systems.toml` and any of its settings still differs
+from the file, a `platform_admin` must then run `inventory.clear_override` for it. Until then the
+reconciler does not apply the file's settings to this host. If the host is as the file declares it,
+the next reconciler pass clears the override by itself, and `not_found` from
+`inventory.clear_override` means that there is nothing to clear.
 
 ## After an upgrade
 

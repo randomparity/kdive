@@ -10,10 +10,11 @@ guest on the target provider**, execs a presigned ``HEAD``/``PUT`` against objec
 Because this is the one check that provisions **real, cost-bearing infrastructure**, three
 guards apply, all implemented here:
 
-* **Reaper-owned cleanup, not assumed.** Teardown is best-effort; the guest is registered in
-  ``egress_probe_guests`` under a reaper-visible marker carrying an **active-run heartbeat**
-  and a **hard TTL** before it boots, so ``reconciler/provider_reaping`` reaps a leak even if
-  this process dies mid-check. The reaper honors the heartbeat (never reaps a live run).
+* **Recorded, not assumed, cleanup.** Teardown is best-effort; the guest is registered in
+  ``egress_probe_guests`` with an **active-run heartbeat** and a deadline before it boots. If this
+  process dies mid-check, nothing removes the guest by itself. Its row stays, as it does if the
+  release fails, and the provider gets no other probe until an operator has checked the host
+  (ADR-0091, amended by #3941).
 * **Single-flight per provider.** Concurrent callers do not each spin a guest: an in-process
   per-provider :class:`SingleFlight` shares one in-flight result, backstopped by the
   DB-level one-live-row-per-provider unique index.
@@ -53,25 +54,15 @@ EGRESS_FIX = (
     "allow the guest subnet -> MinIO"
 )
 
-# Probe-guest domain names carry this prefix so the reaper recognizes an orphaned probe even
-# if its `egress_probe_guests` row was never written (the guest booted before registration
-# committed). The prefix plus the per-call token is the owned, reaper-visible marker.
+# An operator recognizes a probe guest on the host by this prefix.
 PROBE_DOMAIN_PREFIX = "kdive-egress-probe-"
 
-# The TTL is a backstop sized well above the probe's max runtime, NOT a deadline competing
-# with a slow boot — otherwise the reaper would destroy a healthy guest mid-check and turn a
-# passing egress path into a spurious `error` (ADR-0091 §3).
+# Meant to be well above a probe's runtime, so a row past it suggests that its run died. Nothing
+# acts on it.
 DEFAULT_PROBE_TTL = timedelta(minutes=10)
 
-# A probe whose heartbeat has not advanced within this window is treated as leaked (its owning
-# doctor run stopped beating). Sized comfortably above the beat interval below so a live run
-# that keeps beating is never mistaken for a leak, and below the TTL so a stalled run is reaped
-# promptly rather than waiting out the hard ceiling.
-DEFAULT_PROBE_HEARTBEAT_STALE_AFTER = timedelta(minutes=2)
-
-# How often a live probe advances its heartbeat while provisioning/execing. A live run beats on
-# this cadence for its whole duration (not a single stamp), so the reaper never mistakes a slow
-# but live probe for a leak; it is well below the staleness window above with margin to spare.
+# How often a live probe advances its heartbeat for its whole duration, so that a slow run can be
+# told from a dead one.
 DEFAULT_PROBE_HEARTBEAT_INTERVAL = timedelta(seconds=30)
 
 _PRESIGNED_QUERY_RE = re.compile(r"\?.*$")
@@ -108,7 +99,7 @@ class ProbeGuest(Protocol):
     operator-staged image until M2.4, ADR-0091) implements this; CI exercises it with a fake.
     ``provision`` boots a guest under ``domain_name`` and returns once it can exec;
     ``exec_egress`` runs the presigned request from inside the guest; ``teardown`` is
-    best-effort (the reaper is the backstop).
+    best-effort, and nothing repeats it.
     """
 
     async def provision(self, domain_name: str) -> None: ...
@@ -117,10 +108,10 @@ class ProbeGuest(Protocol):
 
 
 class EgressProbeRegistry:
-    """The DB-backed reaper-visible marker: register, heartbeat, release a probe guest.
+    """The DB-backed marker of a probe guest: register, heartbeat, release.
 
     Each probe is a row in ``egress_probe_guests`` carrying ``heartbeat_at`` (the active-run
-    heartbeat) and ``ttl_deadline`` (the hard backstop). The partial unique index on
+    heartbeat) and ``ttl_deadline``. The partial unique index on
     ``provider`` (live rows only) is the DB-level single-flight fence; this registry's
     ``release`` stamps ``released_at`` so the slot frees for the next run.
     """
@@ -155,7 +146,7 @@ class EgressProbeRegistry:
         return row["id"]
 
     async def heartbeat(self, probe_id: UUID) -> None:
-        """Advance the active-run heartbeat so the reaper never mistakes a live run for a leak."""
+        """Advance the active-run heartbeat."""
         async with self._pool.connection() as conn, conn.transaction():
             await conn.execute(
                 "UPDATE egress_probe_guests SET heartbeat_at = now() WHERE id = %s", (probe_id,)
@@ -210,7 +201,7 @@ class SingleFlight[T]:
 class GuestEgressCheck(Check):
     """Worker-vantage: a guest on the provider bridge can reach object-store (ADR-0091 §3).
 
-    Provisions an ephemeral probe guest under a reaper-visible marker (heartbeat + TTL), execs
+    Provisions an ephemeral probe guest under a recorded marker (heartbeat + TTL), execs
     a presigned request from inside it, and tears it down best-effort. ``BLOCKED`` is ``fail``
     with the open-the-``FORWARD`` fix; ``UNREACHABLE`` (the guest never booted / the channel
     was down) is ``error`` — never a contract ``fail``. The single-flight coalescer ensures
@@ -253,7 +244,10 @@ class GuestEgressCheck(Check):
             # The cross-process single-flight fence fired: another doctor run already holds the
             # live probe for this provider. Report it as error (the check could not be run to a
             # verdict here), never a contract fail — the egress path itself is unjudged.
-            return self._error("a probe is already in flight for this provider; retry shortly")
+            return self._error(
+                "a probe is already in flight for this provider; retry shortly. If this stays, a "
+                "dead run left its row in egress_probe_guests: check the host, then release the row"
+            )
         except Exception as exc:  # noqa: BLE001 - the secret/marker backend is down
             _log.error(
                 "guest egress probe marker registration failed for provider=%r domain=%s: %s",
@@ -272,13 +266,9 @@ class GuestEgressCheck(Check):
             await self._release_marker(probe_id, domain_name)
 
     async def _beat_until_cancelled(self, probe_id: UUID) -> None:
-        """Advance the heartbeat every interval so the reaper never reaps a live (slow) probe.
+        """Advance the heartbeat for as long as the probe runs.
 
-        The active-run heartbeat is not a single stamp: a probe whose boot + exec exceeds the
-        reaper's staleness window must keep beating, or the reaper would destroy it mid-check
-        and turn a healthy egress path into a spurious ``error`` (ADR-0091 §3). A heartbeat
-        write failure is swallowed — a transient DB blip must not fail the egress verdict; the
-        hard TTL remains the absolute backstop.
+        A write failure is swallowed: a transient DB blip must not fail the egress verdict.
         """
         while True:
             with contextlib.suppress(Exception):  # a heartbeat blip must not fail the verdict
@@ -304,7 +294,7 @@ class GuestEgressCheck(Check):
     async def _teardown(self, domain_name: str) -> None:
         try:
             await self._guest.teardown(domain_name)
-        except Exception as exc:  # noqa: BLE001 - teardown is best-effort; reaper is backstop
+        except Exception as exc:  # noqa: BLE001 - teardown is best-effort
             _log.warning(
                 "guest egress probe teardown failed for provider=%r domain=%s: %s",
                 self._provider,
@@ -317,7 +307,7 @@ class GuestEgressCheck(Check):
     async def _release_marker(self, probe_id: UUID, domain_name: str) -> None:
         try:
             await self._registry.release(probe_id)
-        except Exception as exc:  # noqa: BLE001 - marker release is best-effort; TTL is backstop
+        except Exception as exc:  # noqa: BLE001 - marker release is best-effort
             _log.warning(
                 "guest egress probe marker release failed for provider=%r domain=%s: %s",
                 self._provider,

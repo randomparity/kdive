@@ -289,7 +289,7 @@ def test_destroy_reaps_on_the_host_that_holds_the_domain(tmp_path: Path) -> None
 
 
 def test_destroy_is_idempotent_when_no_host_holds_the_domain(tmp_path: Path) -> None:
-    # An egress-probe name (or an already-gone domain) is absent everywhere — a benign no-op.
+    # An already-gone domain is absent everywhere — a benign no-op.
     conn_a = _FakeConn(lookup_error=_NO_DOMAIN)
     conn_b = _FakeConn(lookup_error=_NO_DOMAIN)
     reaper = _fleet_reaper(
@@ -297,7 +297,7 @@ def test_destroy_is_idempotent_when_no_host_holds_the_domain(tmp_path: Path) -> 
         tmp_path,
     )
 
-    asyncio.run(reaper.destroy("kdive-egress-probe-xyz"))  # never raises
+    asyncio.run(reaper.destroy("kdive-gone"))  # never raises
 
     assert conn_a.pool.deleted == [] and conn_b.pool.deleted == []
 

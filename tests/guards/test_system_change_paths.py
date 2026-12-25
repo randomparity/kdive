@@ -66,7 +66,6 @@ _CHECKED = {
 }
 _EXEMPT = {
     "diagnostics/egress_probe.py": "_provision_exec_verdict _teardown",  # a probe guest
-    "reconciler/cleanup/provider_resources/provider_domain_reaping.py": "_destroy_probe",  # same
     "jobs/capture_operations/supervisor.py": "_acknowledge",  # ends the checked job's own capture
     "jobs/handlers/module_volume_reaping.py": "remote_module_volume_reap_handler",  # no guest
     "jobs/handlers/runs/boot_evidence.py": "gdbstub_reachable",  # opens and closes a probe
