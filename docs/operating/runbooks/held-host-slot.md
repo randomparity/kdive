@@ -121,8 +121,8 @@ To inspect the disk of a local-libvirt System:
 1. Stop the reconciler service, and let nobody call `ops.reconcile_now`, which does the same work once.
    No lease expires and no request is promoted until the service runs again.
 2. Check with `jobs.list` that no teardown job of the System is queued or running. Cancel a queued one
-   with `jobs.cancel`, as project `operator`, or as `admin` if the Allocation has ended. As `admin` you
-   must then tear the System down yourself later. If the Allocation was live, the reconciler does it
+   with `jobs.cancel`, as project `operator`, or as `admin` if the Allocation has ended. If it had
+   ended, you must then tear the System down yourself later. If it was live, the reconciler does it
    after the end, so finish the copy before step 5.
 3. On the host, check with `virsh` whether the guest still runs, and shut it down. A copy of a disk in
    use is not consistent.

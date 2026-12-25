@@ -22,6 +22,7 @@ from tests.integration.conftest import request_context
 from tests.integration.ownership.cases import competing
 from tests.integration.ownership.converted import Scene, cancel, run_scene
 from tests.integration.ownership.evidence import require_held
+from tests.support.effects import hold_system, release_hold
 
 PLACEMENTS = pytest.mark.parametrize("queued", [False, True], ids=["direct", "promotion"])
 type _Dsns = Callable[[str], str]
@@ -231,6 +232,35 @@ def test_a_running_teardown_canceled_during_the_lease_is_settled_first(
             await world.reconcile()  # settles the change of the killed worker
             await world.reconcile()
             assert await world.work() is not None
+        await slot.reused()
+
+    run_scene(migrated_url, authority_role_dsns, JobKind.TEARDOWN, drive)
+
+
+@pytest.mark.parametrize("by", ["reconciler", "worker"])
+def test_a_finished_teardown_is_saved_although_a_later_change_did_nothing(
+    migrated_url: str, authority_role_dsns: _Dsns, by: str
+) -> None:
+    """A begin that the database did not confirm leaves such a change after it (#4017)."""
+
+    async def drive(world: Scene) -> None:
+        slot = await Slot.of(world, queued=False)
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(world.work(delayed=True))
+            await world.called()
+            await cancel(world, Role.OPERATOR)
+            world.end_call()
+        change, _worker = await hold_system(world.owner, world.system)
+        await release_hold(world.owner, change, result="nothing")
+        await slot.end_lease()
+        await slot.retained()
+        if by == "worker":
+            await world.restart_teardown()
+            assert await world.work() is not None
+        else:
+            await world.reconcile()
+            assert await world.work() is None, "a finished teardown was repeated"
+        assert len(world.accepted) == 1, "the provider was called again"
         await slot.reused()
 
     run_scene(migrated_url, authority_role_dsns, JobKind.TEARDOWN, drive)
