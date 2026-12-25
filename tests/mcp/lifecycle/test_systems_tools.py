@@ -3370,6 +3370,37 @@ def test_reprovision_handler_provider_failure_sets_failed(migrated_url: str) -> 
     asyncio.run(_run())
 
 
+def test_reprovision_handler_does_not_repeat_an_unknown_teardown(migrated_url: str) -> None:
+    """Recovery fails the job with the change, so a claimed job with one is only a safeguard."""
+
+    async def _run() -> None:
+        async with systems_support.pool(migrated_url) as pool:
+            alloc_id = await _scoped_active_allocation(pool)
+            sys_id = await _seed_ready_system(pool, alloc_id)
+            job = await _claimed_reprovision(pool, sys_id)
+            prov = FakeProvisioning()
+            async with pool.connection() as conn:
+                await conn.execute(
+                    "INSERT INTO effects (system_id, job_id, claim_number, worker, operation, "
+                    "domain_name, closed_at, closed_by, result) VALUES "
+                    "(%s, %s, 1, %s, 'teardown', 'd', clock_timestamp(), 'recovery', 'unknown')",
+                    (sys_id, job.id, job.worker_id),
+                )
+            async with pool.connection() as conn:
+                with pytest.raises(CategorizedError, match="systems.teardown removes") as refused:
+                    await run_claimed(
+                        systems_handlers.reprovision_handler,
+                        conn,
+                        job,
+                        resolver=provider_resolver(provisioner=prov),
+                    )
+            state = await _system_state(pool, sys_id)
+        assert refused.value.details["earlier_result"] == "unknown"
+        assert (prov.torn_down, prov.provisioned, state) == ([], [], "failed")
+
+    asyncio.run(_run())
+
+
 def test_reprovision_handler_retry_on_ready_is_noop(migrated_url: str) -> None:
     async def _run() -> None:
         async with systems_support.pool(migrated_url) as pool:

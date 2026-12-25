@@ -201,6 +201,26 @@ def test_an_undisturbed_reprovision(migrated_url: str, authority_role_dsns: _Dsn
     _run(migrated_url, authority_role_dsns, drive)
 
 
+@EACH_CALL
+def test_a_witness_outage_keeps_the_hold(
+    migrated_url: str, authority_role_dsns: _Dsns, call: EffectOperation
+) -> None:
+    """The provider is done, but nothing has shown that the worker is dead."""
+
+    async def drive(world: Scene) -> None:
+        killed = await world.kill_worker_during_the_call(call)
+        world.end_call()
+        await world.lease_expired()
+        await world.reconcile()
+        await world.held()
+        await world.witness_end(killed)
+        await world.reconcile()
+        assert await world.work() is not None
+        await _replaced(world)
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
 def _between_the_calls(meanwhile: Callable[[], Awaitable[Any]]) -> Any:
     """Run ``meanwhile`` once, after the teardown is saved and before the provision begins."""
     original, waiting = systems._bootstrap_key_material, [meanwhile]
