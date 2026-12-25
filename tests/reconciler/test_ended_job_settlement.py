@@ -269,8 +269,7 @@ def test_an_unknown_result_ends_the_job_and_says_that_no_retry_follows(
             owner,
             "SELECT state, error_category, failure_context->>'failure_detail_reason', "
             "failure_context->>'teardown_recovery_reason', "
-            "failure_context->>'failure_message' LIKE '%%systems.teardown%%' "
-            "FROM jobs WHERE id = %s",
+            "failure_context->>'failure_message' FROM jobs WHERE id = %s",
             job,
         ) == (
             "failed",
@@ -367,14 +366,24 @@ def test_the_automatic_retry_of_a_teardown_needs_a_known_result(
 
 
 @pytest.mark.parametrize(
-    "restarted", ["state = 'queued', attempt = 0", "state = 'running', claim_number = 2"]
+    ("job_state", "attempt"), [("queued", 1), ("running", 2)], ids=["returned", "running"]
 )
-def test_an_unknown_result_does_not_fail_a_restarted_job(
-    migrated_url: str, dsn: str, restarted: LiteralString
+def test_an_unknown_teardown_is_not_repeated_by_a_later_claim(
+    migrated_url: str, dsn: str, job_state: str, attempt: int
 ) -> None:
     async def body(owner: AsyncConnection, pool: AsyncConnectionPool) -> None:
+        _system, job, worker = await _seed(owner, "teardown", job_state=job_state, attempt=attempt)
+        await owner.execute("UPDATE jobs SET claim_number = 2 WHERE id = %s", (job,))
+        await _recover_as_unknown(owner, pool, worker)
+        assert await _row(owner, "SELECT state FROM jobs WHERE id = %s", job) == ("failed",)
+
+    _drive(migrated_url, dsn, body)
+
+
+def test_an_unknown_result_does_not_fail_a_restarted_job(migrated_url: str, dsn: str) -> None:
+    async def body(owner: AsyncConnection, pool: AsyncConnectionPool) -> None:
         _system, job, worker = await _seed(owner, "teardown", job_state="canceled")
-        await owner.execute("UPDATE jobs SET " + restarted + " WHERE id = %s", (job,))
+        await owner.execute("UPDATE jobs SET state = 'queued', attempt = 0 WHERE id = %s", (job,))
         before = await _row(owner, "SELECT * FROM jobs WHERE id = %s", job)
         await _recover_as_unknown(owner, pool, worker)
         assert await _row(owner, "SELECT * FROM jobs WHERE id = %s", job) == before

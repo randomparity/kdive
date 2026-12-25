@@ -155,7 +155,7 @@ async def _fail_job(conn: AsyncConnection, effect: Effect) -> None:
 
     A job that already failed keeps its category and message but gets the reason, so that its reader
     learns that no retry follows. A canceled job, or one that a new request has restarted since, is
-    left alone.
+    left alone. A later claim is not: while the change is unfinished, none can be a new request.
     """
     operation = EffectOperation(effect.operation)
     message = (
@@ -170,13 +170,12 @@ async def _fail_job(conn: AsyncConnection, effect: Effect) -> None:
         "|| jsonb_build_object('failure_message', "
         "concat_ws('; ', failure_context->>'failure_message', %s::text)), "
         "error_category = CASE state WHEN 'failed' THEN error_category ELSE %s END "
-        "WHERE id = %s AND claim_number = %s AND attempt > 0 AND state = ANY(%s)",
+        "WHERE id = %s AND attempt > 0 AND state = ANY(%s)",
         (
             Jsonb(context),
             message,
             ErrorCategory.INFRASTRUCTURE_FAILURE.value,
             effect.job_id,
-            effect.claim_number,
             [JobState.QUEUED.value, JobState.RUNNING.value, JobState.FAILED.value],
         ),
     )
