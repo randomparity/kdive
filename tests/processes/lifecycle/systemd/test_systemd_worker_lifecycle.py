@@ -40,6 +40,7 @@ from kdive.processes.lifecycle.systemd.systemd_worker_runtime import (
     BootObservation,
     CgroupMembership,
     CommandDeadlineExceeded,
+    CommandFailed,
     Deadline,
     MonotonicDeadline,
     SystemdConflict,
@@ -47,6 +48,7 @@ from kdive.processes.lifecycle.systemd.systemd_worker_runtime import (
     SystemdUnavailable,
     UnitObservation,
     UnmanagedWorker,
+    WorkerUnitMismatch,
     load_slot_redaction_values,
 )
 from kdive.processes.lifecycle.systemd.systemd_worker_state import (
@@ -222,6 +224,14 @@ class FakeRuntime:
         # `systemctl reset-failed`, which nothing in the coordinator runs, so `stop_retained` is a
         # no-op on it and the identity `require_inactive` rejects survives the cleanup.
         self.unstoppable: set[str] = set()
+        # What a start leaves behind when systemd, not the fake, decides the unit's state.
+        self.started_as: dict[str, UnitObservation] = {}
+        self.unit_mismatch: Exception | None = None
+
+    def require_notify_units(self, units: Sequence[str], deadline: Deadline) -> None:
+        assert tuple(units) == tuple(f"kdive-live-worker@{slot}.service" for slot in range(1, 9))
+        if self.unit_mismatch is not None:
+            raise self.unit_mismatch
 
     def require_inactive(self, unit: str, deadline: Deadline) -> None:
         self.systemd_deadlines.append(("require-inactive", deadline))
@@ -235,6 +245,8 @@ class FakeRuntime:
         self.events.append(f"systemd:start:{unit}")
         if self.advance_on_start:
             self.clock.advance(self.advance_on_start)
+        if (started := self.started_as.get(unit)) is not None:
+            self.current[unit] = started
         if failure := self.start_failures.get(unit):
             raise failure
         retained = self.current.get(unit)
@@ -906,6 +918,194 @@ def test_pre_release_gate_exit_replays_before_and_after_database_commit(
         "systemd:stop:kdive-live-worker@1.service",
         "state:cleanup",
     ]
+
+
+@pytest.mark.parametrize(
+    ("result", "outcome"),
+    [("exit-code", "failed"), ("protocol", "failed"), ("timeout", "killed")],
+)
+def test_start_records_a_gate_that_never_reported_ready_and_refuses(
+    result: str, outcome: TerminationOutcome
+) -> None:
+    stores, runtime, authority, clock, _ = _fleet()
+    unit = stores[1].unit
+    runtime.start_failures[unit] = CommandFailed("systemctl exited with status 1")
+    runtime.started_as[unit] = _observation(2, "empty", result=result, status=1)
+
+    response = _run(
+        _coordinator(stores, runtime, authority, clock).start(_request(2), _deadline(clock))
+    )
+
+    assert (response.code, response.retry_action) == ("conflict", "operator_recovery")
+    assert "reinstall the unit and the gate together" in response.message
+    state = stores[1].state
+    assert state is not None and (state.phase, state.outcome) == (SlotPhase.TERMINATED, outcome)
+    assert not stores[1].release
+    assert stores[0].state is None  # rolled back
+
+
+@pytest.mark.parametrize("evidence", ["none", "running"])
+def test_start_failure_without_terminal_evidence_stays_a_failure(evidence: str) -> None:
+    stores, runtime, authority, clock, _ = _fleet()
+    unit = stores[0].unit
+    runtime.start_failures[unit] = CommandFailed("systemctl exited with status 1")
+    if evidence == "running":
+        runtime.started_as[unit] = _observation(1, "populated")
+
+    response = _run(
+        _coordinator(stores, runtime, authority, clock).start(_request(1), _deadline(clock))
+    )
+
+    assert (response.code, response.retry_action) == ("dependency_unavailable", "restore_systemd")
+    assert stores[0].state is not None and stores[0].state.phase is SlotPhase.PREPARED
+    assert not stores[0].release
+    assert authority.terminations == []
+
+
+@pytest.mark.parametrize("active_state", ["activating", "deactivating"])
+def test_start_does_not_release_a_unit_that_is_not_active(active_state: str) -> None:
+    gated = _state(1, SlotPhase.GATED)
+    stores, runtime, authority, clock, events = _fleet(states={1: gated}, releases={1: False})
+    runtime.current[gated.unit] = replace(
+        _observation(1, "populated"), active_state=active_state, sub_state="start"
+    )
+
+    response = _run(
+        _coordinator(stores, runtime, authority, clock).start(_request(1), _deadline(clock))
+    )
+
+    assert (response.code, response.retry_action) == ("conflict", "operator_recovery")
+    assert "not active" in response.message
+    assert "release:publish" not in events
+    assert stores[0].state is not None and stores[0].state.phase is SlotPhase.REGISTERED
+    assert authority.terminations == []
+
+
+def test_start_refuses_a_mismatched_worker_unit_before_any_slot_action() -> None:
+    started = _state(1, SlotPhase.STARTED)
+    stores, runtime, authority, clock, events = _fleet(states={1: started})
+    runtime.unit_mismatch = WorkerUnitMismatch("reinstall the unit and the gate together")
+
+    response = _run(
+        _coordinator(stores, runtime, authority, clock).start(_request(1), _deadline(clock))
+    )
+
+    assert (response.code, response.retry_action) == ("conflict", "operator_recovery")
+    assert response.message == "reinstall the unit and the gate together"
+    assert stores[0].state == started
+    assert events == []
+
+
+@pytest.mark.parametrize("operation", ["status", "stop", "diagnostics", "recover"])
+def test_only_start_needs_a_matching_worker_unit(operation: str) -> None:
+    # An operator must be able to stop workers of the old unit before reinstalling it.
+    started = _state(1, SlotPhase.STARTED)
+    stores, runtime, authority, clock, _ = _fleet(states={1: started})
+    runtime.unit_mismatch = WorkerUnitMismatch("reinstall the unit and the gate together")
+    if operation == "recover":
+        runtime.current[started.unit] = _observation(1, "empty", result="exit-code", status=1)
+    coordinator = _coordinator(
+        stores, runtime, authority, clock, redaction_sources={1: ("credential",)}
+    )
+
+    assert _run(getattr(coordinator, operation)(_deadline(clock))).ok
+    assert (stores[0].state is None) == (operation in {"stop", "recover"})
+
+
+def test_late_gate_failure_and_busy_rollback_leave_slots_that_recover_can_finish() -> None:
+    stores, runtime, authority, clock, _ = _fleet()
+    units = [store.unit for store in stores[:3]]
+    runtime.advance_on_start = 20.0
+    runtime.keep_populated = set(units[:2])
+    runtime.start_failures[units[2]] = CommandFailed("systemctl exited with status 1")
+    runtime.started_as[units[2]] = _observation(3, "empty", result="timeout", status=9)
+    coordinator = _coordinator(stores, runtime, authority, clock)
+
+    response = _run(coordinator.start(_request(3), _deadline(clock)))
+
+    assert (response.code, response.retry_action) == ("conflict", "operator_recovery")
+    assert units[2] in response.message
+    # Three full start limits, then one shared 45-second stop for both busy slots.
+    assert clock.value == pytest.approx(105.0)
+    assert [(slot.slot, slot.phase) for slot in response.slots] == [
+        (1, SlotPhase.STARTED),
+        (2, SlotPhase.STARTED),
+        (3, SlotPhase.TERMINATED),
+    ]
+    for slot in (1, 2):
+        observed = runtime.current[units[slot - 1]]
+        assert isinstance(observed, UnitObservation)
+        runtime.current[units[slot - 1]] = _observation(
+            slot, "empty", invocation_id=observed.invocation_id
+        )
+    assert _run(coordinator.recover(_deadline(clock))).ok
+    assert [store.state for store in stores[:3]] == [None, None, None]
+    assert authority.active == {}
+
+
+def test_start_that_reaches_the_deadline_leaves_slots_that_stop_can_finish() -> None:
+    stores, runtime, authority, clock, _ = _fleet()
+    runtime.advance_on_start = 20.0
+    coordinator = _coordinator(stores, runtime, authority, clock)
+
+    response = _run(coordinator.start(_request(8), _deadline(clock)))
+
+    assert (response.code, response.retry_action) == ("deadline_exceeded", "retry_same_operation")
+    assert [store.state.phase for store in stores if store.state is not None] == [
+        *[SlotPhase.STARTED] * 5,
+        SlotPhase.PREPARED,
+    ]
+    assert _run(coordinator.stop(_deadline(clock))).ok
+    assert all(store.state is None for store in stores)
+    assert authority.active == {}
+
+
+def _live_reads(tmp_path: Path, unit: str, reads: Sequence[tuple[str, str, str, int]]):
+    """Return the real ``observe`` over scripted systemd answers for one emptied cgroup."""
+    boot_id = tmp_path / "boot_id"
+    boot_id.write_text(f"{_BOOT_ID}\n", encoding="ascii")
+    outputs = [
+        f"ActiveState={active}\nSubState={sub}\nResult={result}\nExecMainStatus={status}\n"
+        rf"ControlGroup=/system.slice/system-kdive\x2dlive\x2dworker.slice/{unit}"
+        f"\nInvocationID={'1' * 32}\n"
+        for active, sub, result, status in reads
+    ]
+    runner = MagicMock()
+    runner.run.side_effect = lambda *_args, **_kwargs: (
+        outputs.pop(0) if len(outputs) > 1 else outputs[0]
+    )
+    return SystemdRuntime(runner, boot_id_path=boot_id, cgroup_root=tmp_path).observe
+
+
+def test_failed_worker_read_before_systemd_settles_is_not_recorded_as_succeeded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = _state(1, SlotPhase.STARTED)
+    stores, runtime, authority, clock, _ = _fleet(states={1: started})
+    # The kernel empties the cgroup before systemd has handled the exit.
+    reads = [("active", "running", "success", 0)] * 2 + [("failed", "failed", "exit-code", 1)]
+    monkeypatch.setattr(runtime, "observe", _live_reads(tmp_path, started.unit, reads))
+
+    response = _run(_coordinator(stores, runtime, authority, clock).status(_deadline(clock)))
+
+    assert response.ok
+    assert authority.terminations == [(started.incarnation, "failed")]
+
+
+def test_unit_that_never_settles_is_refused_within_a_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = _state(1, SlotPhase.STARTED)
+    stores, runtime, authority, clock, _ = _fleet(states={1: started})
+    reads = [("active", "running", "success", 0)]
+    monkeypatch.setattr(runtime, "observe", _live_reads(tmp_path, started.unit, reads))
+
+    response = _run(_coordinator(stores, runtime, authority, clock).status(_deadline(clock)))
+
+    assert (response.code, response.retry_action) == ("conflict", "operator_recovery")
+    assert clock.value == pytest.approx(5.0)
+    assert authority.terminations == []
+    assert stores[0].state == started
 
 
 def test_start_replays_database_commit_with_same_generation() -> None:

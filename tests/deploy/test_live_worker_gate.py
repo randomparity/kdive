@@ -6,10 +6,12 @@ import ast
 import os
 import runpy
 import shlex
+import socket
 import stat
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import cast
 
@@ -26,6 +28,21 @@ LIFECYCLE_WRAPPER = GATE.with_name("kdive-live-worker-lifecycle")
 _GENERATION = "a" * 32
 _INVOCATION = "b" * 32
 _INCARNATION = f"local-systemd:kdive-live-worker@1.service:{_GENERATION}"
+
+
+@pytest.fixture
+def notify_socket(tmp_path: Path) -> Iterator[socket.socket]:
+    """Stand in for systemd's notification socket at the address ``_gate_env`` names."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as listener:
+        listener.bind(str(tmp_path / "notify"))
+        listener.settimeout(5)
+        yield listener
+
+
+def _assert_not_notified(listener: socket.socket) -> None:
+    listener.setblocking(False)
+    with pytest.raises(BlockingIOError):
+        listener.recv(64)
 
 
 def _write_fake_python(path: Path, capture: Path) -> tuple[Path, Path]:
@@ -87,6 +104,7 @@ def _gate_env(tmp_path: Path, python: Path) -> tuple[dict[str, str], Path]:
         "KDIVE_WORKER_INCARNATION_ID": _INCARNATION,
         "KDIVE_WORKER_INCARNATION_KIND": "local",
         "KDIVE_WORKER_PYTHON": str(python),
+        "NOTIFY_SOCKET": str(tmp_path / "notify"),
     }
     return env, slot
 
@@ -102,7 +120,9 @@ def _run_gate(env: dict[str, str], *, timeout: float = 5) -> subprocess.Complete
     )
 
 
-def test_gate_waits_while_release_marker_is_absent(tmp_path: Path) -> None:
+def test_gate_reports_ready_and_waits_while_release_marker_is_absent(
+    tmp_path: Path, notify_socket: socket.socket
+) -> None:
     python = tmp_path / "fake-python"
     _write_fake_python(python, tmp_path / "capture.json")
     env, _slot = _gate_env(tmp_path, python)
@@ -114,21 +134,54 @@ def test_gate_waits_while_release_marker_is_absent(tmp_path: Path) -> None:
         text=True,
     )
     try:
+        assert notify_socket.recv(64) == b"READY=1\nNOTIFYACCESS=none"
         time.sleep(0.05)
         assert process.poll() is None
+        _assert_not_notified(notify_socket)
     finally:
         process.terminate()
         _stdout, stderr = process.communicate(timeout=5)
     assert stderr == ""
 
 
+def test_gate_does_not_report_ready_when_its_configuration_check_fails(
+    tmp_path: Path, notify_socket: socket.socket
+) -> None:
+    env, _slot = _gate_env(tmp_path, tmp_path / "absent-python")
+
+    result = _run_gate(env)
+
+    assert result.returncode == 1
+    assert "worker Python executable invariant failed" in result.stderr
+    _assert_not_notified(notify_socket)
+
+
+@pytest.mark.parametrize("address", [None, "/absent/notify"])
+def test_gate_refuses_a_unit_without_a_usable_notification_socket(
+    tmp_path: Path, address: str | None
+) -> None:
+    python = tmp_path / "fake-python"
+    _write_fake_python(python, tmp_path / "capture.json")
+    env, _slot = _gate_env(tmp_path, python)
+    del env["NOTIFY_SOCKET"]
+    if address is not None:
+        env["NOTIFY_SOCKET"] = address
+
+    result = _run_gate(env)
+
+    assert result.returncode == 1
+    assert "reinstall the worker unit and the gate together" in result.stderr
+
+
 def test_gate_reports_deadline_when_release_marker_stays_absent(
     tmp_path: Path,
+    notify_socket: socket.socket,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     namespace = runpy.run_path(str(GATE), run_name="kdive_gate_test")
     monkeypatch.setattr(namespace["time"], "monotonic", lambda: 120.0)
+    monkeypatch.setenv("NOTIFY_SOCKET", str(tmp_path / "notify"))
 
     with pytest.raises(SystemExit):
         namespace["_wait_for_release"](
@@ -155,6 +208,7 @@ def test_gate_refuses_malformed_or_stale_release_marker(
     marker: str,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    notify_socket: socket.socket,
 ) -> None:
     python = tmp_path / "fake-python"
     capture = tmp_path / "capture.json"
@@ -173,6 +227,7 @@ def test_gate_refuses_malformed_or_stale_release_marker(
     stderr = capsys.readouterr().err
     assert "slot 1" in stderr
     assert "release marker binding invariant failed" in stderr
+    _assert_not_notified(notify_socket)
     assert _GENERATION not in stderr
     assert _INVOCATION not in stderr
     assert not capture.exists()
@@ -229,7 +284,7 @@ def test_gate_rejects_non_regular_release_marker_without_blocking(
 
 
 def test_gate_execs_exact_worker_with_allowlisted_environment(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, notify_socket: socket.socket
 ) -> None:
     python = tmp_path / "fake-python"
     capture = tmp_path / "capture.json"
@@ -256,6 +311,7 @@ def test_gate_execs_exact_worker_with_allowlisted_environment(
     with pytest.raises(ExecCalled):
         namespace["main"]()
 
+    assert notify_socket.recv(64) == b"READY=1\nNOTIFYACCESS=none"
     assert captured["path"] == str(python)
     assert captured["arguments"] == [str(python), "-m", "kdive", "worker"]
     assert captured["environment"] == {

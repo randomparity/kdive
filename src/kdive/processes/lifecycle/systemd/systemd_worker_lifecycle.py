@@ -31,11 +31,14 @@ from kdive.processes.lifecycle.systemd.systemd_worker_inventory import (
 from kdive.processes.lifecycle.systemd.systemd_worker_runtime import (
     BootObservation,
     CommandDeadlineExceeded,
+    CommandFailed,
     Deadline,
     SystemdConflict,
     SystemdUnavailable,
     UnitObservation,
     UnmanagedWorker,
+    UnsettledObservation,
+    WorkerUnitMismatch,
     load_slot_redaction_values,
 )
 from kdive.processes.lifecycle.systemd.systemd_worker_state import (
@@ -57,6 +60,7 @@ _REQUEST_SECONDS = 120.0
 _STOP_SECONDS = 45.0
 _DIAGNOSTIC_SECONDS = 30.0
 _POLL_SECONDS = 0.1
+_SETTLE_SECONDS = 5.0
 _RECOVERY_REFUSED = "recovery_refused"
 _RECOVERY_UNREADABLE = "recovery_refused_unreadable_identity"
 _RECOVERY_INCOHERENT = "recovery_refused_incoherent_row"
@@ -76,6 +80,10 @@ class EvidenceRejected(RuntimeError):
 
 class LifecycleConflict(RuntimeError):
     """Retained and observed lifecycle facts cannot be reconciled safely."""
+
+
+class _WorkerNotReady(LifecycleConflict):
+    """A fixed worker unit did not reach, or did not keep, the active state."""
 
 
 class LifecycleDeadlineExceeded(RuntimeError):
@@ -166,6 +174,8 @@ class SystemdControl(Protocol):
     """Exact retained-unit operations consumed by the coordinator."""
 
     def require_inactive(self, unit: str, deadline: Deadline) -> None: ...
+
+    def require_notify_units(self, units: Sequence[str], deadline: Deadline) -> None: ...
 
     def start(self, unit: str, deadline: Deadline) -> None: ...
 
@@ -310,6 +320,10 @@ class SystemdWorkerLifecycle:
             unmanaged = self._systemd_call(operation_deadline, self._runtime.unmanaged_workers)
             if unmanaged:
                 raise LifecycleConflict("unmanaged worker processes require operator recovery")
+            units = tuple(store.unit for store in self._stores)
+            self._systemd_call(
+                operation_deadline, self._runtime.require_notify_units, units, operation_deadline
+            )
             await self._replace_current_fleet(operation_deadline)
             states = await self._activate_fleet(request, operation_deadline)
         except _ActivationFailure as exc:
@@ -390,9 +404,7 @@ class SystemdWorkerLifecycle:
     async def _recover_slot(
         self, store: SlotStorage, deadline: Deadline, stop_deadline: Deadline
     ) -> SlotResult | None:
-        observation = self._systemd_call(
-            stop_deadline, self._runtime.observe, store.unit, stop_deadline
-        )
+        observation = self._observe(store.unit, stop_deadline)
         if observation.unit != store.unit:
             raise LifecycleConflict("systemd returned a foreign unit observation")
         retained_identity = isinstance(observation, UnitObservation)
@@ -501,7 +513,11 @@ class SystemdWorkerLifecycle:
                 prepared = self._store_call(deadline, store.prepare, request.settings)
                 state = await self._reconcile_prepared(store, prepared, deadline)
                 if state.phase is not SlotPhase.STARTED:
-                    raise LifecycleConflict("new worker invocation exited before activation")
+                    raise _WorkerNotReady(
+                        f"{store.unit} stopped before activation; read its journal, then run "
+                        "recover. If its gate did not report ready and comes from a different "
+                        "install than the unit, reinstall the unit and the gate together"
+                    )
                 activated.append((store, state))
             except Exception as exc:
                 cleaned = await self._rollback_activated(activated, deadline)
@@ -545,9 +561,18 @@ class SystemdWorkerLifecycle:
     async def _reconcile_prepared(
         self, store: SlotStorage, state: SlotState, deadline: Deadline
     ) -> SlotState:
-        self._systemd_call(deadline, self._runtime.start, state.unit, deadline)
-        observation = self._systemd_call(deadline, self._runtime.observe, state.unit, deadline)
-        _require_prepared_observation(state, observation)
+        failure: CommandFailed | None = None
+        try:
+            self._systemd_call(deadline, self._runtime.start, state.unit, deadline)
+        except CommandFailed as exc:
+            failure = exc
+        observation = self._observe(state.unit, deadline)
+        # A gate that never reported ready fails the start job, and systemd then holds its exit
+        # facts. Without those facts the failed command itself is all that is known.
+        ended = isinstance(observation, UnitObservation) and observation.membership == "empty"
+        if failure is not None and not ended:
+            raise failure
+        observation = _require_prepared_observation(state, observation)
         gated = state.model_copy(
             update={
                 "phase": SlotPhase.GATED,
@@ -566,9 +591,7 @@ class SystemdWorkerLifecycle:
         *,
         observation: UnitObservation | None = None,
     ) -> SlotState:
-        observed = observation or self._systemd_call(
-            deadline, self._runtime.observe, state.unit, deadline
-        )
+        observed = observation or self._observe(state.unit, deadline)
         terminal = _terminal_observation(state, observed)
         await self._register(state, deadline)
         registered = state.model_copy(update={"phase": SlotPhase.REGISTERED})
@@ -580,15 +603,17 @@ class SystemdWorkerLifecycle:
     async def _reconcile_registered(
         self, store: SlotStorage, state: SlotState, deadline: Deadline
     ) -> SlotState:
-        observation = self._systemd_call(deadline, self._runtime.observe, state.unit, deadline)
+        observation = self._observe(state.unit, deadline)
         terminal = _terminal_observation(state, observation)
         if terminal is not None:
             return await self._publish_termination(store, state, terminal, deadline)
+        _require_active(state, observation)
         self._store_call(deadline, store.publish_release, state)
-        released = self._systemd_call(deadline, self._runtime.observe, state.unit, deadline)
+        released = self._observe(state.unit, deadline)
         terminal = _terminal_observation(state, released)
         if terminal is not None:
             return await self._publish_termination(store, state, terminal, deadline)
+        _require_active(state, released)
         started = state.model_copy(update={"phase": SlotPhase.STARTED})
         self._store_call(deadline, store.persist, started)
         return started
@@ -596,7 +621,7 @@ class SystemdWorkerLifecycle:
     async def _reconcile_started(
         self, store: SlotStorage, state: SlotState, deadline: Deadline
     ) -> SlotState:
-        observation = self._systemd_call(deadline, self._runtime.observe, state.unit, deadline)
+        observation = self._observe(state.unit, deadline)
         terminal = _terminal_observation(state, observation)
         if terminal is None:
             return state
@@ -613,7 +638,7 @@ class SystemdWorkerLifecycle:
     ) -> SlotState:
         if state.phase in {SlotPhase.PREPARED, SlotPhase.TERMINATED}:
             return state
-        observation = self._systemd_call(deadline, self._runtime.observe, state.unit, deadline)
+        observation = self._observe(state.unit, deadline)
         terminal = _terminal_observation(state, observation)
         if terminal is None:
             return state
@@ -641,9 +666,7 @@ class SystemdWorkerLifecycle:
             if state.phase is SlotPhase.TERMINATED:
                 terminated.append((store, state))
                 continue
-            observation = self._systemd_call(
-                stop_deadline, self._runtime.observe, state.unit, stop_deadline
-            )
+            observation = self._observe(state.unit, stop_deadline)
             outcome = _terminal_observation(state, observation)
             if outcome is not None:
                 state = await self._terminate_for_stop(store, state, outcome, deadline)
@@ -668,8 +691,8 @@ class SystemdWorkerLifecycle:
         else:
             self._store_call(deadline, store.discard_prepared, state)
             return None
-        observation = self._systemd_call(deadline, self._runtime.observe, state.unit, deadline)
-        _require_prepared_observation(state, observation)
+        observation = self._observe(state.unit, deadline)
+        observation = _require_prepared_observation(state, observation)
         gated = state.model_copy(
             update={
                 "phase": SlotPhase.GATED,
@@ -703,9 +726,7 @@ class SystemdWorkerLifecycle:
         seen_running = False
         try:
             while True:
-                observation = self._systemd_call(
-                    deadline, self._runtime.observe, state.unit, deadline
-                )
+                observation = self._observe(state.unit, deadline)
                 outcome = _terminal_observation(state, observation)
                 if outcome is not None:
                     return outcome
@@ -799,6 +820,20 @@ class SystemdWorkerLifecycle:
             raise LifecycleDeadlineExceeded("database operation exceeded request deadline") from exc
         _require_time(deadline)
         return result
+
+    def _observe(self, unit: str, deadline: Deadline) -> UnitObservation | BootObservation:
+        """Read one unit, and read it again while systemd has not recorded its exit.
+
+        The bound ends in ``UnsettledObservation``, never in an assumed outcome.
+        """
+        settle = _BudgetDeadline(deadline, _SETTLE_SECONDS)
+        while True:
+            try:
+                return self._systemd_call(deadline, self._runtime.observe, unit, deadline)
+            except UnsettledObservation:
+                if settle.remaining() <= 0:
+                    raise
+            self._wait(min(_POLL_SECONDS, settle.remaining()))
 
     @staticmethod
     def _systemd_call(deadline: Deadline, operation: Callable[..., Any], *args: object) -> Any:
@@ -899,13 +934,22 @@ def _require_time(deadline: Deadline) -> float:
 
 def _require_prepared_observation(
     state: SlotState, observation: UnitObservation | BootObservation
-) -> None:
+) -> UnitObservation:
     if observation.unit != state.unit:
         raise LifecycleConflict("systemd returned a foreign unit observation")
     if isinstance(observation, BootObservation):
         raise SystemdUnavailable("prepared worker has no exact systemd invocation")
     if observation.membership == "unknown":
         raise SystemdUnavailable("worker cgroup membership is unavailable")
+    return observation
+
+
+def _require_active(state: SlotState, observation: UnitObservation | BootObservation) -> None:
+    """Require the active state that a ``Type=notify`` unit reaches only when its gate is ready."""
+    if not isinstance(observation, UnitObservation) or observation.active_state != "active":
+        raise _WorkerNotReady(
+            f"{state.unit} is not active: its gate has not reported ready, or the unit is stopping"
+        )
 
 
 def _terminal_observation(
@@ -1084,6 +1128,8 @@ def _map_failure(error: Exception, *, diagnostic: bool) -> tuple[ResponseCode, R
         return "dependency_unavailable", "restore_database", "database authority is unavailable"
     if isinstance(error, SystemdUnavailable):
         return "dependency_unavailable", "restore_systemd", "systemd evidence is unavailable"
+    if isinstance(error, (_WorkerNotReady, WorkerUnitMismatch)):
+        return "conflict", "operator_recovery", str(error)
     if isinstance(error, LifecycleConflict):
         return (
             "conflict",

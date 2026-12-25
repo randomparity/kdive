@@ -18,6 +18,7 @@ from kdive.processes.lifecycle.systemd.systemd_worker_runtime import (
     BootObservation,
     CommandCleanupDeadlineExceeded,
     CommandDeadlineExceeded,
+    CommandFailed,
     CommandOutputTooLarge,
     MonotonicDeadline,
     SubprocessCommandRunner,
@@ -26,6 +27,8 @@ from kdive.processes.lifecycle.systemd.systemd_worker_runtime import (
     SystemdUnavailable,
     UnitObservation,
     UnmanagedWorker,
+    UnsettledObservation,
+    WorkerUnitMismatch,
 )
 
 _BOOT_ID = "01234567-89ab-cdef-0123-456789abcdef"
@@ -285,6 +288,22 @@ def test_observe_preserves_remain_after_exit_invocation_after_systemd_unlinks_cg
 
 
 @pytest.mark.parametrize(
+    ("active_state", "sub_state"),
+    [("active", "running"), ("activating", "start"), ("deactivating", "final-sigterm")],
+)
+def test_observe_refuses_an_empty_cgroup_before_systemd_settles_the_unit(
+    fake_host: tuple[Path, Path], active_state: str, sub_state: str
+) -> None:
+    (fake_host[1] / _CGROUP_EVENTS).unlink()
+    output = _PROPERTIES.replace("ActiveState=active", f"ActiveState={active_state}").replace(
+        "SubState=running", f"SubState={sub_state}"
+    )
+
+    with pytest.raises(UnsettledObservation):
+        _runtime(fake_host, FakeRunner(output)).observe(_WORKER_UNIT, FakeDeadline(120.0))
+
+
+@pytest.mark.parametrize(
     "output",
     [
         _INACTIVE_PROPERTIES.replace("ControlGroup=\n", f"ControlGroup={_CONTROL_GROUP}\n"),
@@ -345,8 +364,9 @@ def test_observe_reads_recursive_cgroup_membership(
     _, cgroup_root = fake_host
     path = cgroup_root / _CGROUP_EVENTS
     path.write_text(events, encoding="ascii")
+    exited = _PROPERTIES.replace("SubState=running", "SubState=exited")
 
-    observation = _runtime(fake_host, FakeRunner()).observe(
+    observation = _runtime(fake_host, FakeRunner(exited)).observe(
         "kdive-live-worker@1.service", FakeDeadline(120.0)
     )
     assert cast(UnitObservation, observation).membership == membership
@@ -714,6 +734,26 @@ def test_start_uses_only_the_exact_fixed_unit() -> None:
     runtime.start("kdive-live-worker@2.service", deadline=deadline)
     assert runner.calls == [("systemctl", "start", "kdive-live-worker@2.service")]
     assert runner.deadlines == [deadline]
+
+
+def test_require_notify_units_accepts_only_units_that_wait_for_the_gate() -> None:
+    units = ("kdive-live-worker@1.service", "kdive-live-worker@2.service")
+    runner = FakeRunner("Type=notify\n\nType=notify\n")
+    SystemdRuntime(runner).require_notify_units(units, FakeDeadline(120.0))
+    assert runner.calls == [("systemctl", "show", "--property=Type", *units)]
+
+    for output in ("Type=notify\n\nType=simple\n", "Type=notify\n", ""):
+        with pytest.raises(WorkerUnitMismatch, match="reinstall the unit and the gate together"):
+            SystemdRuntime(FakeRunner(output)).require_notify_units(units, FakeDeadline(120.0))
+
+
+def test_real_runner_separates_a_failed_command_from_an_unavailable_one() -> None:
+    runner = SubprocessCommandRunner(MonotonicDeadline.after(5))
+    with pytest.raises(CommandFailed, match="status 1"):
+        runner.run(("/bin/false",), byte_limit=64)
+    with pytest.raises(SystemdUnavailable) as raised:
+        runner.run(("/absent/command",), byte_limit=64)
+    assert not isinstance(raised.value, CommandFailed)
 
 
 def test_runtime_rejects_caller_selected_or_special_unit_names() -> None:

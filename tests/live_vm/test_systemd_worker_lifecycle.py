@@ -26,6 +26,14 @@ _INSTALLED_PYTHON = Path("/opt/kdive-live-worker-lifecycle/.venv/bin/python")
 _LIFECYCLE = support.ROOT / "scripts" / "live-stack" / "worker-lifecycle.sh"
 _STATE_ROOT = Path("/var/lib/kdive/live-workers/slots")
 _GATE_ENV = "KDIVE_RUN_SYSTEMD_WORKER_PROOF"
+# Units that must never be reported as started (#4008), and the outcome each one must record.
+_REFUSED_STARTS = (
+    ("ExecStart=\nExecStart=/bin/false", "failed"),
+    # The installed gate, refusing its own configuration check.
+    ("UnsetEnvironment=KDIVE_WORKER_PYTHON", "failed"),
+    # An old gate under a new unit: it runs, but never reports ready.
+    ("ExecStart=\nExecStart=/bin/sleep 300\nTimeoutStartSec=2", "killed"),
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -329,7 +337,10 @@ def test_real_systemd_workers_register_heartbeat_and_terminate(
         else:
             _lifecycle("stop")
     if count == 3:
-        _assert_partial_start_rollback_clears_released_first_slot(proof_context)
+        for override, outcome in _REFUSED_STARTS:
+            _assert_partial_start_rollback_clears_released_first_slot(
+                proof_context, override, outcome
+            )
 
 
 def _assert_retained_after_database_outage(
@@ -476,7 +487,9 @@ def _assert_slot_artifacts_absent(slot: int) -> None:
         assert result.returncode == 0, f"slot {slot} retained {name}"
 
 
-def _assert_partial_start_rollback_clears_released_first_slot(proof_context: ProofContext) -> None:
+def _assert_partial_start_rollback_clears_released_first_slot(
+    proof_context: ProofContext, override: str, outcome: str
+) -> None:
     """A rejected second slot must not leave the first slot's released cgroup retained."""
     unit = "kdive-live-worker@2.service"
     drop_in = Path(f"/run/systemd/system/{unit}.d/kdive-live-proof-2596.conf")
@@ -494,7 +507,8 @@ def _assert_partial_start_rollback_clears_released_first_slot(proof_context: Pro
         with psycopg.connect(proof_context.admin_dsn) as connection:
             previous = connection.execute(
                 "SELECT incarnation FROM worker_incarnations WHERE authority_kind = 'local' "
-                "AND authority_binding->>'unit' = 'kdive-live-worker@1.service'"
+                "AND authority_binding->>'unit' = ANY(%s)",
+                (["kdive-live-worker@1.service", unit],),
             ).fetchall()
         installed = subprocess.run(
             (
@@ -509,7 +523,7 @@ def _assert_partial_start_rollback_clears_released_first_slot(proof_context: Pro
             cwd=support.ROOT,
             check=False,
             capture_output=True,
-            input="[Service]\nExecStart=\nExecStart=/bin/false\n",
+            input=f"[Service]\n{override}\n",
             text=True,
             timeout=30,
         )
@@ -518,9 +532,10 @@ def _assert_partial_start_rollback_clears_released_first_slot(proof_context: Pro
         status, response = _lifecycle_result("start", 2)
         assert status == 4 and not response.ok
         assert response.code == "conflict" and response.retry_action == "operator_recovery"
-        assert [
-            (slot.slot, slot.unit, slot.phase) for slot in response.slots if slot.slot == 1
-        ] == [(1, "kdive-live-worker@1.service", SlotPhase.TERMINATED)]
+        assert [(slot.slot, slot.unit, slot.phase) for slot in response.slots] == [
+            (1, "kdive-live-worker@1.service", SlotPhase.TERMINATED),
+            (2, unit, SlotPhase.TERMINATED),
+        ]
         properties = _properties("kdive-live-worker@1.service")
         assert properties["ActiveState"] == "inactive"
         assert properties["ControlGroup"] == ""
@@ -529,13 +544,13 @@ def _assert_partial_start_rollback_clears_released_first_slot(proof_context: Pro
         with psycopg.connect(proof_context.admin_dsn) as connection:
             retired = connection.execute(
                 "SELECT state, outcome FROM worker_incarnations WHERE authority_kind = 'local' "
-                "AND authority_binding->>'unit' = 'kdive-live-worker@1.service' "
-                "AND NOT (incarnation = ANY(%s))",
-                ([row[0] for row in previous],),
+                "AND authority_binding->>'unit' = ANY(%s) AND NOT (incarnation = ANY(%s)) "
+                "ORDER BY authority_binding->>'unit'",
+                (["kdive-live-worker@1.service", unit], [row[0] for row in previous]),
             ).fetchall()
-        assert len(retired) == 1
-        assert retired[0][0] == "terminated"
+        assert [state for state, _ in retired] == ["terminated", "terminated"]
         assert retired[0][1] in {"succeeded", "failed", "killed"}
+        assert retired[1][1] == outcome
     finally:
         subprocess.run(
             ("sudo", "rm", "-f", str(drop_in)),

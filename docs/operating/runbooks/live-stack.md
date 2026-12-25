@@ -373,7 +373,10 @@ Stopping or restarting a `kdive-live-worker@N.service` unit outside the lifecycl
 still leave its slot needing [recovery](#recovering-a-wedged-worker-slot).
 
 An existing host has the new limit only after its units are reinstalled: provision it again, or
-copy the generic unit again and run `systemctl daemon-reload`. Check with
+copy the generic unit again and run `systemctl daemon-reload`. Never copy the
+`kdive-live-worker@.service` unit alone: it must come from the same install as its gate and the
+lifecycle service, so run the installer or the Ansible role again. `start` refuses a unit that is
+not `Type=notify`, and a gate that does not report ready fails after 20 seconds. Check with
 `systemctl show -p TimeoutStopUSec kdive-live-worker@1.service`.
 
 The long limit protects the wait for first boot. The stop signal also reaches the worker's child
