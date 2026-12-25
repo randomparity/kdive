@@ -34,6 +34,7 @@ from kdive.security.authz.rbac import Role, projects_with_role, require_role
 from kdive.services.allocation.admission.core import (
     AFFINITY_DENIAL_REASON,
     BUDGET_DENIAL_REASON,
+    UNSCHEDULABLE_DENIAL_REASON,
     AdmissionOutcome,
 )
 from kdive.services.allocation.admission.metrics import AdmissionMetrics
@@ -310,6 +311,8 @@ def _denial_detail(outcome: AdmissionOutcome, *, caller_is_admin: bool) -> str:
         return _funding_denial_detail(unmet, caller_is_admin=caller_is_admin)
     if outcome.reason == AFFINITY_DENIAL_REASON:
         return "the project is not permitted to place on the selected resource"
+    if outcome.reason == UNSCHEDULABLE_DENIAL_REASON:
+        return "the selected host stopped accepting new placement during the request"
     if outcome.reason == BUDGET_DENIAL_REASON:
         return (
             "project budget exhausted for the requested window; "
@@ -320,7 +323,12 @@ def _denial_detail(outcome: AdmissionOutcome, *, caller_is_admin: bool) -> str:
     if outcome.reason == "at_capacity":
         cap = "?" if outcome.cap is None else str(outcome.cap)
         in_use = "?" if outcome.in_use is None else str(outcome.in_use)
-        return f"host capacity exhausted (cap {cap}, in use {in_use} host-wide across all projects)"
+        held = outcome.details.get("in_use_held_only")
+        ended = f", {held} of them after their allocation ended" if held else ""
+        return (
+            f"host capacity exhausted (cap {cap}, in use {in_use} host-wide across all "
+            f"projects{ended})"
+        )
     return "allocation denied"
 
 

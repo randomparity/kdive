@@ -33,6 +33,7 @@ from kdive.domain.pcie import MatchOutcome, PCIeClaim, PCIeDescriptor, resolve_m
 from kdive.security import audit
 from kdive.services.accounting import ledger as accounting
 from kdive.services.allocation.admission.affinity import project_may_place
+from kdive.services.allocation.admission.placement import lock_schedulable_host
 from kdive.services.allocation.error_details import categorized_details
 from kdive.services.allocation.idempotency import (
     budget_snapshot,
@@ -58,6 +59,8 @@ _SECONDS_PER_HOUR = 3600
 _REQUEST_KIND = "allocations.request"
 BUDGET_DENIAL_REASON = "budget_exceeded"
 AFFINITY_DENIAL_REASON = "affinity_denied"
+# The host was cordoned, removed or lost its health after the request chose it.
+UNSCHEDULABLE_DENIAL_REASON = "host_unschedulable"
 
 # A queued row rests in this state; the pending-cap count predicate is literally this one
 # state, never the occupancy predicate (ADR-0069).
@@ -112,25 +115,10 @@ async def admit(
 ) -> AdmissionOutcome:
     """Validate and atomically grant or return a typed denial with no durable write."""
     try:
-        window_hours, estimate = await price_window_and_estimate(conn, request)
-    except CategorizedError as exc:
-        return AdmissionOutcome(
-            granted=False,
-            allocation=None,
-            category=exc.category,
-            details=categorized_details(exc),
-        )
-    try:
         async with conn.transaction(), advisory_xact_lock(conn, LockScope.PROJECT, request.project):
-            return await _admit_under_project_lock(
-                conn,
-                request,
-                window_hours=window_hours,
-                estimate=estimate,
-            )
+            return await _admit_under_project_lock(conn, request)
     except CategorizedError as exc:
-        # Host-cap resolution fails closed on an invalid cap; the transaction rolled back,
-        # so no durable write survived.
+        # The transaction rolled back, so no durable write survived.
         return AdmissionOutcome(
             granted=False,
             allocation=None,
@@ -238,11 +226,7 @@ async def admission_gate(
 
 
 async def _admit_under_project_lock(
-    conn: AsyncConnection,
-    request: AllocationRequest,
-    *,
-    window_hours: Decimal,
-    estimate: Decimal,
+    conn: AsyncConnection, request: AllocationRequest
 ) -> AdmissionOutcome:
     """Resolve idempotency, then check and debit while holding the PROJECT lock."""
     if request.idempotency_key is not None:
@@ -267,6 +251,16 @@ async def _admit_under_project_lock(
     # innermost. A queue-position enqueue holds no host, but running it under the already-held
     # RESOURCE lock is harmless and keeps the check-then-debit + insert in one locked scope.
     async with advisory_xact_lock(conn, LockScope.RESOURCE, request.resource.id):
+        resource = await lock_schedulable_host(conn, request.resource.id, request.arch)
+        if resource is None:
+            return AdmissionOutcome(
+                granted=False,
+                allocation=None,
+                category=ErrorCategory.CONFIGURATION_ERROR,
+                reason=UNSCHEDULABLE_DENIAL_REASON,
+            )
+        request = replace(request, resource=resource)
+        window_hours, estimate = await price_window_and_estimate(conn, request)
         gate = await admission_gate(conn, request, estimate=estimate)
         if gate.denial is not None:
             return await _deny_or_enqueue(conn, request, gate.denial, estimate=estimate)

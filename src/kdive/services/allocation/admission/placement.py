@@ -73,6 +73,26 @@ async def resolve_placement_candidates(
     return PlacementCandidates(resources=resources, capacity_candidate=capacity_candidate)
 
 
+async def lock_schedulable_host(
+    conn: AsyncConnection, resource_id: UUID, arch: str | None
+) -> Resource | None:
+    """Return the host as it is now, and keep it so until the transaction ends (ADR 0676).
+
+    The caller holds the host's RESOURCE lock and chose the host before it. The shared row lock
+    makes every change or removal of the host wait for this placement, and this placement for
+    them, whichever lock the writer takes. ``None`` means that nothing new may be placed there.
+    """
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            "SELECT * FROM resources WHERE id = %s AND status = 'available' "
+            "AND NOT cordoned FOR SHARE",
+            (resource_id,),
+        )
+        row = await cur.fetchone()
+    resource = None if row is None else Resource.model_validate(row)
+    return resource if resource is not None and _placeable(resource, None, arch) else None
+
+
 async def _schedulable_candidates(
     conn: AsyncConnection,
     resource_id: UUID | None,

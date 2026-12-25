@@ -484,25 +484,35 @@ def test_capacity_denial_breaks_down_in_use_across_two_projects(migrated_url: st
     # #2687: `in_use` counts every occupying allocation on the host across all projects, which
     # `allocations.list` cannot show for a project the caller cannot read. The denial breaks the
     # host-wide count into the caller's own vs every other project (never naming the other
-    # project) and into counts by occupying state.
+    # project) and into counts by occupying state. A slot that an ended allocation's System still
+    # holds is counted apart, without saying whose it is (#3941).
     async def _run() -> ToolResponse:
         async with _pool(migrated_url) as pool:
-            res_id = await _register(pool, cap=2)
+            res_id = await _register(pool, cap=3)
             await _seed_alloc(pool, res_id, AllocationState.GRANTED, project="proj")
             await _seed_alloc(pool, res_id, AllocationState.ACTIVE, project="other-team")
+            ended = await _seed_alloc(pool, res_id, AllocationState.RELEASED, project="other-team")
+            async with pool.connection() as conn:
+                await conn.execute(
+                    "INSERT INTO systems (allocation_id, state, provisioning_profile, principal, "
+                    "project) VALUES (%s, 'tearing_down', '{}', 'bob', 'other-team')",
+                    (ended,),
+                )
             return await _request(pool, _ctx(), project="proj")
 
     resp = asyncio.run(_run())
     assert resp.error_category == "allocation_denied"
     assert resp.data["reason"] == "at_capacity"
-    assert resp.data["in_use"] == "2"
+    assert resp.data["in_use"] == "3"
     assert resp.data["in_use_own_projects"] == 1
     assert resp.data["in_use_other_projects"] == 1
+    assert resp.data["in_use_held_only"] == 1
     assert resp.data["in_use_by_state"] == {"granted": 1, "active": 1, "releasing": 0}
     # No other project's name/id ever appears in the caller-facing envelope.
     assert "other-team" not in str(resp.data)
     assert resp.detail is not None
     assert "other-team" not in resp.detail
+    assert "1 of them after their allocation ended" in resp.detail
 
 
 def test_quota_denial_names_set_quota_remedy_for_admin(migrated_url: str) -> None:
