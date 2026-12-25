@@ -351,7 +351,8 @@ def register(app: FastMCP, pool: AsyncConnectionPool) -> None:
     ) -> ToolResponse:
         """Report fleet availability (headroom, free PCIe, fitting shapes, queue depth). Viewer.
 
-        A point-in-time hint, not a reservation; the admission path stays the authority.
+        A point-in-time hint, not a reservation; the admission path stays the authority. `in_use`
+        includes slots whose allocation ended but whose System is not confirmed gone yet.
         """
         payload = request or _ResourcesAvailabilityPayload()
         return await availability_tool(

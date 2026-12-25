@@ -272,6 +272,10 @@ def _register_allocations_release(app: FastMCP, pool: AsyncConnectionPool) -> No
     ) -> ToolResponse:
         """Release an allocation when done.
 
+        The host slot stays in use until the System's teardown is confirmed, so an immediate
+        `allocations.request` for the same host can return `at_capacity`; `on_capacity="queue"`
+        waits instead. The teardown deletes the System's disk, also that of a `failed` System.
+
         Idempotent on an already-released grant: releasing one returns `ok` (a no-op), so this
         is safe to call as a final cleanup step. A completed `systems.teardown` does not itself
         release the allocation, but the reconciler auto-releases the now-orphaned grant after a
