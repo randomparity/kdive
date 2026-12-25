@@ -2010,30 +2010,43 @@ volume.
 
 Only one export writes the file at a time. The server locks `.<file name>.lock` beside the file
 until the write ends, even if the caller cancels. Another export is refused with `conflict` and
-writes nothing. Leave the lock file in place. Every server that writes the file must run as a user
-that can write the lock file; if the user changes, stop the servers and correct its owner.
+writes nothing. An export without `document` reads the inventory after it gets the lock, so a delayed
+export cannot restore older content. With `document`, the server writes that text as given.
+
+Leave the empty lock file in place. It is created with mode 0600, so all servers that write the file
+must run as the same user. A server under another user is refused with `configuration_error` and
+writes nothing. If the user changes, stop the servers and correct the owner of the lock file.
 
 The lock covers the server processes and replicas that write the same path on a volume where
 `flock` works between them. It does not cover:
 
 - an editor or another program that changes the file;
-- a network mount that keeps `flock` local to each node, or replicas with separate copies;
-- the inventory read before the write, so an export that started earlier can write older content.
+- a network mount that keeps `flock` local to each node, or replicas with separate copies.
 
-If a write hangs, later exports are refused until it ends or that server restarts.
+If a write hangs, later exports are refused until it ends or that server restarts. The server waits
+at most 60 seconds for the database before the write, and at most 60 seconds after it. If the
+inventory and the audit entry are not ready in time, it writes nothing.
 
 The server saves an `attempted` audit entry before it changes the file, then `applied` or `failed`.
-The `scope` of each entry ends with the SHA-256 of the content:
+The `scope` of each entry is `all-inventory-writeback:<outcome>:sha256:<digest>`, where the digest is
+the SHA-256 of the content. ConfigMap exports, and requests refused before an attempt, keep the
+exact scope `all-inventory-writeback`. To find both, filter on `LIKE 'all-inventory-writeback%'`.
 
 ```sql
 SELECT ts, principal, scope FROM platform_audit_log
 WHERE scope LIKE 'all-inventory-writeback:%' ORDER BY ts DESC LIMIT 10;
 ```
 
-Exports to one file run one at a time, so an outcome belongs to the last `attempted` entry before
-it. An `attempted` entry with no outcome before the next one means that the write is still running,
-the server stopped, or the outcome could not be saved. Compare its digest with `sha256sum <file>`: if they match, the file holds that
-content. The server does not repeat the write. To write again, send a new request.
+An outcome belongs to the last earlier `attempted` entry with the same requester and digest. An
+`attempted` entry with no outcome has one of these causes:
+
+- the write is still running;
+- the server stopped;
+- the outcome could not be saved (the response then has `data.audit_outcome` set to `not_recorded`);
+- the server could not confirm in time that the entry was saved, and wrote nothing.
+
+Compare the digest with `sha256sum <file>`. If they match, the file holds that content. The server
+does not repeat the write. To write again, send a new request.
 
 ### Verify on the cluster
 
