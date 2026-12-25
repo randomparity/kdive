@@ -211,6 +211,14 @@ async def _unknown_teardown(fleet: Fleet) -> None:
     await release_hold(fleet.conn, change, result="unknown")
 
 
+async def _unknown_teardown_then_nothing(fleet: Fleet) -> None:
+    await _unknown_teardown(fleet)
+    (system,) = fleet.domains.values()
+    assert system is not None
+    change, _worker = await hold_system(fleet.conn, system)
+    await release_hold(fleet.conn, change, result="nothing")
+
+
 _NOT_EXACT = [
     pytest.param(_name_only, "no usable ownership tag", id="name-only"),
     pytest.param(_tag_of_another_gone_system, "another domain name", id="tag-of-another"),
@@ -221,6 +229,7 @@ _NOT_EXACT = [
     pytest.param(_failed_teardown, "teardown of its System is failed", id="failed-teardown"),
     pytest.param(_canceled_teardown, "teardown of its System is canceled", id="canceled-teardown"),
     pytest.param(_unknown_teardown, "is unknown", id="unknown-teardown"),
+    pytest.param(_unknown_teardown_then_nothing, "is unknown", id="unknown-then-nothing"),
 ]
 
 
