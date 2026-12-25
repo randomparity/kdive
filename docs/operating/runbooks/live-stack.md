@@ -432,8 +432,9 @@ ended, and the last command starts new ones. In the
 `examples/local-libvirt/demo-up.sh` as the last command instead.
 
 A teardown that the reboot interrupted may have to be requested again. After the workers have
-started, run `systems.teardown` if the teardown job is `canceled`, or if `jobs.get` shows
-`teardown_result_unknown` on it. KDIVE does not repeat either on its own.
+started, wait until `systems.get` no longer shows `data.recovery`. If the System is still
+`tearing_down` and its teardown job is `canceled` or `failed`, run `systems.teardown`. See
+[Ordinary teardown after automatic recovery stops](stuck-tearing-down-system.md#ordinary-teardown-after-automatic-recovery-stops).
 
 ### Recovering a wedged worker slot
 
