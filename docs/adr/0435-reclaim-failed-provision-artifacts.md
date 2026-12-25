@@ -369,6 +369,10 @@ also failed. The runbook lists these cases and says how to keep a disk: stop the
 disk, start it again. Console parts and SysRq output are not affected, because the
 reconciler already deleted those of `failed` Systems.
 
+**After an upgrade.** The first passes also delete the disks of old failed Systems that were once
+ready, if their Allocation has ended and they have no teardown job. The runbook says to copy such a
+disk before the upgrade.
+
 Rejected, by the operator on 2026-12-25: a fixed waiting time after the failure. Also rejected:
 waiting for the lease to expire. A host with one slot would stay blocked after every failed
 provision, which is what ADR-0109 removed.

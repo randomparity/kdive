@@ -106,8 +106,9 @@ To inspect the disk of a local-libvirt System:
    No lease expires and no request is promoted until the service runs again.
 2. Check with `jobs.list` that no teardown job of the System is queued or running. Cancel a queued one
    with `jobs.cancel`, as project `operator`. You must then tear the System down yourself later.
-3. On the host, copy `<system-id>-overlay.qcow2` from the directory in `KDIVE_LIBVIRT_ROOTFS_ROOT`
-   (default `/var/lib/kdive/rootfs`). It holds only the changes to its base image, which
-   `qemu-img info --backing-chain` names; copy that too, or merge both with `qemu-img convert`. If the
-   guest still runs, shut it down first with `virsh`.
-4. Start the reconciler again, and inspect the copy.
+3. On the host, check with `virsh` whether the guest still runs, and shut it down. A copy of a disk in
+   use is not consistent.
+4. Copy `<system-id>-overlay.qcow2` from the directory in `KDIVE_LIBVIRT_ROOTFS_ROOT` (default
+   `/var/lib/kdive/rootfs`). It holds only the changes to its base image, which
+   `qemu-img info --backing-chain` names; copy that too, or merge both with `qemu-img convert`.
+5. Start the reconciler again, and inspect the copy.
