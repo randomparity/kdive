@@ -395,8 +395,9 @@ held: libvirt may still be running the request, so no other job may change the S
    workers that are still busy show `recovery_refused`; the killed slot is recovered all the same.
 2. Read `data.recovery` in `systems.get`. An interrupted teardown whose domain is already gone is
    released by the next reconciler pass.
-3. Any other hold needs a reboot of the host that runs the domain, followed by a worker start. Do
-   not restart libvirt instead: that is not accepted as proof that the old request ended.
+3. Any other hold needs a reboot of the host that runs the domain, then the steps in
+   [After a host reboot](#after-a-host-reboot). Do not restart libvirt instead: that is not accepted
+   as proof that the old request ended.
 
 If you raise the boot window, or run emulated (TCG) guests, whose window is multiplied by
 `KDIVE_LIBVIRT_TCG_DEADLINE_MULTIPLIER` (default 10), raise the limit to at least the effective
@@ -413,6 +414,25 @@ A worker stuck for good holds `systemctl stop` for the whole limit. The limit do
 host shutdown: systemd's shutdown targets force it after their own job timeout (30 minutes by
 default), and a user unit is also bounded by the stop timeout of `user@.service`. Stop workers
 before you shut the host down.
+
+### After a host reboot
+
+A reboot ends every worker, but each slot still names the one it ran, and bring-up stops when
+`diagnostics` cannot read it (`withheld: acquisition_failed`). From the checkout, run:
+
+```bash
+scripts/live-stack/stack-services.sh --stage backends
+scripts/live-stack/worker-lifecycle.sh recover
+scripts/live-stack/stack-services.sh
+```
+
+The first command starts the database that `recover` needs. `recover` records that the old workers
+ended, and the last command starts new ones. In the
+[local-libvirt example](../../../examples/local-libvirt/README.md), run
+`examples/local-libvirt/demo-up.sh` as the last command instead.
+
+A teardown that the reboot interrupted may have to be requested again: if `jobs.get` shows
+`teardown_result_unknown` on its job, run `systems.teardown`. KDIVE does not repeat it on its own.
 
 ### Recovering a wedged worker slot
 
@@ -452,7 +472,7 @@ The command exits 4 when a slot was withheld; the pipe is what keeps the output 
 |---|---|---|
 | `state_unreadable` | the slot's retained state could not be read at all | check ownership and mode under `/var/lib/kdive/live-workers` |
 | `slot_unusable` | the slot holds no usable diagnostic state: no exact invocation, or redaction sources rejected as unsafe | run `recover` below; if it persists, check the count, per-value size, ownership, and mode of the slot's redaction sources under the same directory — more than 32 values, or any value over 4096 bytes, is rejected. Do not print their contents: those files hold the worker's database URL and object-store keys |
-| `acquisition_failed` | systemd, the journal, or the request deadline did not answer in time, or acquisition failed unexpectedly | check `systemctl status` and `journalctl` for the unit, then re-run `diagnostics` once; if the same reason returns, read the unit's journal on the host and check the witness log for the exception type |
+| `acquisition_failed` | systemd, the journal, or the request deadline did not answer in time, or acquisition failed unexpectedly | after a host reboot, follow [After a host reboot](#after-a-host-reboot). Otherwise check `systemctl status` and `journalctl` for the unit, then re-run `diagnostics` once; if the same reason returns, read the unit's journal on the host and check the witness log for the exception type |
 | `redaction_refused` | the report held a value the redactor may not emit, or no safe substitute could render it, so the whole report was dropped | read the unit's journal on the host directly; re-running `diagnostics` will not clear it |
 | `peer_redaction_refused` | the report held a value another slot registered, so it was dropped for the same reason | read the unit's journal on the host directly |
 | `internal_error` | the slot's redaction-source file could not be read, or a failure in the slot's diagnostic preconditions that is none of the above | check ownership and mode under `/var/lib/kdive/live-workers`; the witness log names the exception type |

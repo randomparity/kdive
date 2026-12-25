@@ -134,6 +134,9 @@ examples/local-libvirt/demo-down.sh --wipe   # ...or also drop the database, the
 - **Re-running replaces the fleet.** Bring-up asks the witness to retire any retained worker
   slots and stops its own daemons before starting again, so `demo-up.sh` is the restart command;
   anything foreign holding the MCP port fails it loudly instead of losing the bind race.
+- **After a host reboot.** Run the two commands that come before `demo-up.sh` in
+  [After a host reboot](../../docs/operating/runbooks/live-stack.md#after-a-host-reboot);
+  `demo-up.sh` alone stops at the workers' old slots.
 - **Session libvirt, not `qemu:///system`.** The installer publishes one operator-owned session
   daemon; `scripts/live-stack/env.sh` (sourced by this example's `env.sh`) exports it as
   `KDIVE_LIBVIRT_URI`, so `build-fs`, the preflight, the daemons, and the workers all see the

@@ -158,10 +158,13 @@ System to `torn_down`, a partial one can be repeated, and an unknown one fails i
 `systems.teardown`.
 
 Read the failed job with `jobs.get`. Its `teardown_recovery_reason` is
-`teardown_automatic_replay_exhausted` after consumed recovery fails, or
-`teardown_terminal_failure` for a permanent failure. Lease-expired rows without positive
+`teardown_automatic_replay_exhausted` after consumed recovery fails,
+`teardown_terminal_failure` for a permanent failure, or `teardown_result_unknown` when an
+interrupted teardown was closed with an unknown result. Lease-expired rows without positive
 reaper evidence require operator inspection. The reconciler warning names the stable
-reason and this runbook. Original provider diagnostics remain on the failed job.
+reason and this runbook. Original provider diagnostics remain on the failed job, except with
+`teardown_result_unknown`: recovery then writes its own `failure_message` and
+`failure_detail_reason` over any that the provider left.
 
 After correcting the cause, an admin invokes `systems.teardown` with a new or omitted
 `idempotency_key`, then polls `jobs.wait` and confirms `systems.get` reports `torn_down` before

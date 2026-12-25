@@ -321,6 +321,9 @@ ended (#3940).
   System becomes `failed` without a teardown; run `systems.teardown` on it.
 - **Local-libvirt must run on the worker's own host**, through `qemu:///system`, `qemu:///session`
   or a local socket. A `KDIVE_LIBVIRT_URI` that names another host is refused with the same reason.
+  A `?socket=` path must belong to a libvirt daemon on the worker's own host. KDIVE cannot check
+  where a socket leads, and with one forwarded from another host, a reboot of the worker's host
+  would wrongly count as proof that a request on the other host had ended.
 - **Local-libvirt workers must run as host services** that record a boot ID, as the
   [live-stack runbook](runbooks/live-stack.md) sets them up. Others are refused with
   `worker_boot_id_missing`.
