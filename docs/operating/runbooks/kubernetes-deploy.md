@@ -2011,7 +2011,9 @@ volume.
 Only one export writes the file at a time. The server locks `.<file name>.lock` beside the file
 until the write ends, even if the caller cancels. Another export is refused with `conflict` and
 writes nothing. An export without `document` reads the inventory after it gets the lock, so a delayed
-export cannot restore older content. With `document`, the server writes that text as given.
+export cannot restore older database rows. It still replaces a file that came from a supplied
+`document`, including fields that the export omits. With `document`, the server writes that text as
+given.
 
 Leave the empty lock file in place. It is created with mode 0600, so all servers that write the file
 must run as the same user. A server under another user is refused with `configuration_error` and
@@ -2042,7 +2044,9 @@ An outcome belongs to the last earlier `attempted` entry with the same requester
 
 - the write is still running;
 - the server stopped;
-- the outcome could not be saved (the response then has `data.audit_outcome` set to `not_recorded`);
+- the outcome could not be saved: after a successful write the response has `data.audit_outcome` set
+  to `not_recorded`; after a failed write the caller gets the write error, and the server log has the
+  unsaved entry;
 - the server could not confirm in time that the entry was saved, and wrote nothing.
 
 Compare the digest with `sha256sum <file>`. If they match, the file holds that content. The server
