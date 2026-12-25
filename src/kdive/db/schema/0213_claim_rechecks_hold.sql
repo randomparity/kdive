@@ -6,8 +6,8 @@
 -- the end of its call, so the System stayed held until that worker ended.
 --
 -- The job is now locked in one statement and claimed in the next, which sees the committed change.
--- If there is a hold, nothing is claimed; the next poll passes over this job. Otherwise this is the
--- function that 0211 left.
+-- If there is a hold, nothing is claimed; the next poll passes over this job. The rest is the
+-- function that 0211 left, but with the search_path that 0212 uses instead of an empty one.
 
 CREATE OR REPLACE FUNCTION public.claim_worker_job(
     p_worker_id text, p_credential_hash bytea, p_lease interval, p_accepted_lanes text[]
