@@ -32,7 +32,7 @@ recorded. If the request is canceled before a thread starts, nothing happens.
 | The replacement fails | today's error; the entry is `failed` |
 | The file was replaced but `applied` cannot be recorded | `infrastructure_failure` saying the file was replaced |
 
-If `failed` cannot be recorded, the caller still gets the write error. The server logs an outcome
+If `failed` cannot be recorded, the caller still gets the write error. The server logs an entry
 that it could not record, because a canceled request has no caller left to tell. The size and
 placeholder checks run before the lock, as today.
 
@@ -40,7 +40,8 @@ placeholder checks run before the lock, as today.
 `scope` text therefore holds the outcome and the plain SHA-256 of the UTF-8 content:
 `all-inventory-writeback:<attempted|applied|failed>:sha256:<hex>`. An operator compares it with
 `sha256sum`. The requester is in `principal`, as today. No schema change is needed. A request
-refused before step 2 keeps today's single `all-inventory-writeback` entry. If step 2 itself fails,
+refused before step 2 keeps today's single `all-inventory-writeback` entry, and as today a failure
+to save that entry is raised in place of the refusal. If step 2 itself fails,
 the server adds no second entry, because the database has just refused one.
 
 **After a crash** the kernel drops the lock. A server that stops during an export can also lose the

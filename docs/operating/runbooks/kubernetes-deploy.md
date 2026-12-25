@@ -2010,7 +2010,8 @@ volume.
 
 Only one export writes the file at a time. The server locks `.<file name>.lock` beside the file
 until the write ends, even if the caller cancels. Another export is refused with `conflict` and
-writes nothing. Leave the lock file in place.
+writes nothing. Leave the lock file in place. Every server that writes the file must run as a user
+that can write the lock file; if the user changes, stop the servers and correct its owner.
 
 The lock covers the server processes and replicas that write the same path on a volume where
 `flock` works between them. It does not cover:
@@ -2029,8 +2030,9 @@ SELECT ts, principal, scope FROM platform_audit_log
 WHERE scope LIKE 'all-inventory-writeback:%' ORDER BY ts DESC LIMIT 10;
 ```
 
-An `attempted` entry with no later outcome from the same export means the server stopped or could
-not save the outcome. Compare its digest with `sha256sum <file>`: if they match, the file holds that
+Exports to one file run one at a time, so an outcome belongs to the last `attempted` entry before
+it. An `attempted` entry with no outcome before the next one means that the write is still running,
+the server stopped, or the outcome could not be saved. Compare its digest with `sha256sum <file>`: if they match, the file holds that
 content. The server does not repeat the write. To write again, send a new request.
 
 ### Verify on the cluster
