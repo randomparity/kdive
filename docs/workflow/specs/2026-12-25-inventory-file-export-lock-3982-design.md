@@ -40,9 +40,11 @@ placeholder checks run before the lock, as today.
 `scope` text therefore holds the outcome and the plain SHA-256 of the UTF-8 content:
 `all-inventory-writeback:<attempted|applied|failed>:sha256:<hex>`. An operator compares it with
 `sha256sum`. The requester is in `principal`, as today. No schema change is needed. A request
-refused before `attempted` keeps today's single `all-inventory-writeback` entry.
+refused before step 2 keeps today's single `all-inventory-writeback` entry. If step 2 itself fails,
+the server adds no second entry, because the database has just refused one.
 
-**After a crash** the kernel drops the lock. An `attempted` entry with no later outcome means the
+**After a crash** the kernel drops the lock. A server that stops during an export can also lose the
+outcome entry, so it reads the same way. An `attempted` entry with no later outcome means the
 result is unknown. A matching digest means the file holds the intended content, although an earlier
 export may have written the same bytes. Nothing retries. A new request is a new write.
 
@@ -83,6 +85,7 @@ Each test must fail when the behavior it protects is removed.
 - The `attempted` entry is visible from another connection before the file changes.
 - A process killed just before and just after the replacement: only `attempted` exists, its digest
   tells the two apart, and a new request succeeds.
+- A failed replacement records `failed` and keeps its error, even if `failed` cannot be recorded.
 - Failure to record `attempted` leaves the file unchanged; failure to record `applied` says so.
 - An incomplete or oversized document is refused for the file target and gets no `attempted` entry.
 - The existing ConfigMap, fake-target and no-`persist` tests pass unchanged.
