@@ -11,6 +11,8 @@ Three layers, each at its own boundary, none touching a real cluster:
 from __future__ import annotations
 
 import asyncio
+import errno
+import fcntl
 import os
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -573,8 +575,8 @@ def test_file_adapter_writes_atomically(tmp_path: Path) -> None:
     assert adapter.target_kind == "file"
     _run(adapter.write('schema_version = 2\nname = "host-a"\n'))
     assert target.read_text() == 'schema_version = 2\nname = "host-a"\n'
-    # no temp files left behind
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["systems.toml"]
+    # no temp files left behind; the empty lock file stays
+    assert sorted(p.name for p in tmp_path.iterdir()) == [".systems.toml.lock", "systems.toml"]
 
 
 def test_file_adapter_creates_temp_in_target_parent(
@@ -632,6 +634,45 @@ def test_file_adapter_missing_parent_is_configuration_error(tmp_path: Path) -> N
     assert exc.value.category is ErrorCategory.CONFIGURATION_ERROR
     assert str(target) in str(exc.value)
     assert exc.value.details == {"path": str(target)}
+    assert not target.exists()
+
+
+def test_file_adapter_refuses_while_another_open_lock_file_is_locked(tmp_path: Path) -> None:
+    target = tmp_path / "systems.toml"
+    target.write_text("old = 1\n")
+    with (tmp_path / ".systems.toml.lock").open("w") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        with pytest.raises(CategorizedError) as exc:
+            _run(writeback.MountedFileWriteback(target).write("new = 2\n"))
+    assert exc.value.category is ErrorCategory.CONFLICT
+    assert str(target) in str(exc.value)
+    assert target.read_text() == "old = 1\n"
+    _run(writeback.MountedFileWriteback(target).write("new = 2\n"))
+    assert target.read_text() == "new = 2\n"
+
+
+def test_file_adapter_refuses_a_filesystem_that_cannot_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_locks(_fd: int, _operation: int) -> None:
+        raise OSError(errno.ENOLCK, "No locks available")
+
+    target = tmp_path / "systems.toml"
+    monkeypatch.setattr(writeback.fcntl, "flock", no_locks)
+    with pytest.raises(CategorizedError) as exc:
+        _run(writeback.MountedFileWriteback(target).write("x = 1\n"))
+    assert exc.value.category is ErrorCategory.CONFIGURATION_ERROR
+    assert not target.exists()
+
+
+def test_file_adapter_does_not_follow_a_symlinked_lock_file(tmp_path: Path) -> None:
+    target = tmp_path / "systems.toml"
+    elsewhere = tmp_path / "elsewhere"
+    (tmp_path / ".systems.toml.lock").symlink_to(elsewhere)
+    with pytest.raises(CategorizedError) as exc:
+        _run(writeback.MountedFileWriteback(target).write("x = 1\n"))
+    assert exc.value.category is ErrorCategory.CONFIGURATION_ERROR
+    assert not elsewhere.exists()
     assert not target.exists()
 
 

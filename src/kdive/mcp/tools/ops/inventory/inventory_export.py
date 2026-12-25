@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import logging
 from typing import TYPE_CHECKING, Annotated
 
 from fastmcp import FastMCP
@@ -14,6 +17,7 @@ from kdive.config.core_settings import INVENTORY_WRITEBACK, MAX_INVENTORY_EXPORT
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.inventory.serialize import read_inventory_snapshot, serialize_inventory
 from kdive.inventory.writeback import (
+    MountedFileWriteback,
     WritebackTarget,
     assert_persistable,
     resolve_writeback_target,
@@ -36,6 +40,12 @@ _EXPORT_SYSTEMS_OBJECT_ID = "systems_toml_export"
 _EXPORT_SYSTEMS_TOOL = "ops.export_systems_toml"
 _EXPORT_SYSTEMS_SCOPE = "all-inventory"
 _WRITEBACK_SYSTEMS_SCOPE = "all-inventory-writeback"
+
+# How long the write thread waits for the event loop to save one audit entry. It exceeds the
+# connection pool's own 30-second wait. A loop that has stopped cannot hold the thread for longer.
+_AUDIT_TIMEOUT_SECONDS = 60.0
+
+_log = logging.getLogger(__name__)
 
 
 async def export_systems_toml(
@@ -69,7 +79,10 @@ async def export_systems_toml(
             if not persist:
                 await _audit_inventory_read(conn, ctx)
                 return _export_ok(toml)
-            return await _persist_export(conn, ctx, toml, document, resolve_target)
+            target = resolve_target()
+            if not isinstance(target, MountedFileWriteback):
+                return await _persist_export(conn, ctx, toml, document, target)
+        return await _persist_file_export(pool, ctx, toml, document, target)
 
 
 async def _persist_export(
@@ -77,11 +90,10 @@ async def _persist_export(
     ctx: RequestContext,
     toml: str,
     document: str | None,
-    resolve_target: Callable[[], WritebackTarget | None],
+    target: WritebackTarget | None,
 ) -> ToolResponse:
     """Validate, write, and audit a ``persist=True`` export; return the outcome envelope."""
     to_write = document if document is not None else toml
-    target = resolve_target()
     if target is None:
         return _export_config_error(
             f"writeback is disabled; set {INVENTORY_WRITEBACK.name} to one of "
@@ -98,6 +110,90 @@ async def _persist_export(
         )
     await _audit_inventory_write(conn, ctx, target.target_kind, outcome="applied")
     return _export_ok(toml, persisted=True, target=target.target_kind)
+
+
+async def _persist_file_export(
+    pool: AsyncConnectionPool,
+    ctx: RequestContext,
+    toml: str,
+    document: str | None,
+    target: MountedFileWriteback,
+) -> ToolResponse:
+    """Write the inventory file under its lock, with an audit entry before and after (#3982)."""
+    to_write = document if document is not None else toml
+    recorder = _FileWriteAudit(pool, ctx, to_write)
+    try:
+        _bound_document(to_write)
+        assert_persistable(to_write)
+        await target.write(to_write, recorder=recorder)
+    except CategorizedError as exc:
+        if not recorder.started:
+            async with pool.connection() as conn:
+                await _audit_inventory_write(conn, ctx, target.target_kind, outcome="failed")
+        return ToolResponse.failure_from_error(
+            _EXPORT_SYSTEMS_OBJECT_ID, exc, suggested_next_actions=[_EXPORT_SYSTEMS_TOOL]
+        )
+    return _export_ok(toml, persisted=True, target=target.target_kind)
+
+
+class _FileWriteAudit:
+    """Save an audit entry before a file write and its outcome after, from the write thread.
+
+    The entries are saved on the event loop that created this object, not in the request's task, so
+    canceling the request does not lose the outcome.
+    """
+
+    def __init__(self, pool: AsyncConnectionPool, ctx: RequestContext, text: str) -> None:
+        self.started = False
+        self._pool = pool
+        self._ctx = ctx
+        self._digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        self._loop = asyncio.get_running_loop()
+
+    def __enter__(self) -> None:
+        self.started = True
+        try:
+            self._save("attempted")
+        except Exception as exc:
+            raise CategorizedError(
+                "the audit entry for this export could not be saved; nothing was written",
+                category=ErrorCategory.INFRASTRUCTURE_FAILURE,
+            ) from exc
+
+    def __exit__(self, exc_type: type[BaseException] | None, *_: object) -> None:
+        outcome = "applied" if exc_type is None else "failed"
+        try:
+            self._save(outcome)
+        except Exception as exc:
+            # A canceled request has no caller left, so the log may be the only report.
+            _log.exception(
+                "could not save the %s outcome of the inventory file export sha256:%s",
+                outcome,
+                self._digest,
+            )
+            if exc_type is None:
+                raise CategorizedError(
+                    f"the inventory file was replaced (sha256 {self._digest}), but its audit "
+                    f"outcome could not be saved",
+                    category=ErrorCategory.INFRASTRUCTURE_FAILURE,
+                ) from exc
+
+    def _save(self, outcome: str) -> None:
+        future = asyncio.run_coroutine_threadsafe(self._commit(outcome), self._loop)
+        try:
+            future.result(timeout=_AUDIT_TIMEOUT_SECONDS)
+        finally:
+            future.cancel()
+
+    async def _commit(self, outcome: str) -> None:
+        async with self._pool.connection() as conn:
+            await _audit_inventory_write(
+                conn,
+                self._ctx,
+                MountedFileWriteback.target_kind,
+                outcome=outcome,
+                scope=f"{_WRITEBACK_SYSTEMS_SCOPE}:{outcome}:sha256:{self._digest}",
+            )
 
 
 def _bound_document(text: str) -> None:
@@ -153,9 +249,14 @@ async def _audit_inventory_read(conn: AsyncConnection, ctx: RequestContext) -> N
 
 
 async def _audit_inventory_write(
-    conn: AsyncConnection, ctx: RequestContext, target: str, *, outcome: str
+    conn: AsyncConnection,
+    ctx: RequestContext,
+    target: str,
+    *,
+    outcome: str,
+    scope: str = _WRITEBACK_SYSTEMS_SCOPE,
 ) -> None:
-    """Audit a writeback attempt (applied or failed) to ``platform_audit_log``."""
+    """Audit a writeback attempt or its outcome to ``platform_audit_log``."""
     async with conn.transaction():
         await audit.record_platform(
             conn,
@@ -163,7 +264,7 @@ async def _audit_inventory_write(
             agent_session=ctx.agent_session,
             event=audit.PlatformAuditEvent(
                 tool=_EXPORT_SYSTEMS_TOOL,
-                scope=_WRITEBACK_SYSTEMS_SCOPE,
+                scope=scope,
                 args={
                     "tool": _EXPORT_SYSTEMS_TOOL,
                     "persist": True,
@@ -195,7 +296,9 @@ def register(app: FastMCP, pool: AsyncConnectionPool) -> None:
             Field(
                 description=(
                     "When true, also persist the inventory to the configured writeback target "
-                    "(KDIVE_INVENTORY_WRITEBACK; off by default). A skeleton export is refused."
+                    "(KDIVE_INVENTORY_WRITEBACK; off by default). A skeleton export is refused. "
+                    "For a file target, a request is refused with conflict, and writes nothing, "
+                    "while another export writes the file; send it again when that one ends."
                 )
             ),
         ] = False,
