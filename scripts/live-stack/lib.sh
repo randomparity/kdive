@@ -296,7 +296,13 @@ restart_host_processes() {
   # The witness owns the whole worker fleet, so bring-up asks it to sweep before starting anything:
   # `diagnostics` proves the control plane answers, then `stop` retires any retained slots so the
   # start below replaces the fleet instead of racing a survivor from a previous stack.
-  "${repo_root}/scripts/live-stack/worker-lifecycle.sh" diagnostics || return 1
+  "${repo_root}/scripts/live-stack/worker-lifecycle.sh" diagnostics || {
+    # Named, not run: recovery retires a dead worker's slot, and with it what diagnostics reads.
+    echo "worker diagnostics failed. After a host reboot, slots still name the old workers:" >&2
+    echo "run scripts/live-stack/worker-lifecycle.sh recover, then repeat this bring-up." >&2
+    echo "Otherwise see docs/operating/runbooks/live-stack.md, wedged worker slot." >&2
+    return 1
+  }
   "${repo_root}/scripts/live-stack/worker-lifecycle.sh" stop || return 1
   stop_daemons
   # Stopped our own daemons above; anything still on KDIVE_HTTP_PORT is foreign — fail loudly rather

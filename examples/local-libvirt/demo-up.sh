@@ -22,6 +22,8 @@ example_dir="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd -- "${example_dir}/../.." && pwd)"
 # shellcheck source=examples/local-libvirt/env.sh disable=SC1091
 source "${example_dir}/env.sh"
+# shellcheck source=scripts/live-stack/lib.sh disable=SC1091
+source "${repo_root}/scripts/live-stack/lib.sh"
 
 step() { printf '\n=== %s ===\n' "$1"; }
 
@@ -45,6 +47,11 @@ fi
   exit 1
 }
 echo "operator ${USER}; libvirt ${KDIVE_LIBVIRT_URI}"
+
+# The preflight below connects to the session daemon, which a host reboot leaves down unless the
+# host has a unit that starts it. stack-services.sh would start it, but only after the preflight.
+# A failed start is left for the preflight to report along with everything else.
+libvirt_ok || ensure_session_libvirtd || true
 
 # 2. Preflight — fail early with actionable fixes (KVM, libvirt, a writable install-staging
 #    directory). The checkout interpreter's drgn/libguestfs imports serve only its CLI
