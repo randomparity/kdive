@@ -2320,6 +2320,77 @@ def test_demo_up_guest_image_hint_names_the_shared_catalog_entry() -> None:
     assert "build-image.sh fedora-kdive-ready-44" not in text
 
 
+@pytest.mark.parametrize("daemon_up", [False, True], ids=["after-reboot", "running"])
+def test_demo_up_starts_a_down_session_daemon_before_the_preflight(
+    tmp_path: Path, daemon_up: bool
+) -> None:
+    """The preflight connects to the session daemon, which a host reboot leaves down (#4012)."""
+    events = tmp_path / "events"
+    example = tmp_path / "examples/local-libvirt"
+    live_stack = tmp_path / "scripts/live-stack"
+    operations = tmp_path / "scripts/operations"
+    for directory in (example, live_stack, operations, tmp_path / "bin"):
+        directory.mkdir(parents=True)
+    for name in ("demo-up.sh", "mcp.json"):
+        shutil.copy(ROOT / "examples/local-libvirt" / name, example / name)
+    (example / "env.sh").write_text(
+        'KDIVE_LIBVIRT_URI="qemu+unix:///session?socket=/run/kdive/live-libvirt/sock"\n'
+        "LIBVIRT_ENV=unused\n"
+        "guest_image_name=unused\n"
+        "KDIVE_PROJECT=demo\n"
+        f'KDIVE_DEMO_WORKSPACE="{tmp_path}"\nKDIVE_PYTHON="{sys.executable}"\n'
+        "KDIVE_STACK_BASE_URL=unused\nKDIVE_STACK_LOG_DIR=unused\n",
+        encoding="utf-8",
+    )
+    (live_stack / "lib.sh").write_text(
+        f"libvirt_ok() {{ return {0 if daemon_up else 1}; }}\n"
+        f'ensure_session_libvirtd() {{ echo ensure >>"{events}"; }}\n',
+        encoding="utf-8",
+    )
+    for script, event in (
+        (operations / "check-local-libvirt.sh", "preflight"),
+        (live_stack / "stack-services.sh", "stack"),
+        (live_stack / "onboard.sh", "onboard"),
+    ):
+        script.write_text(f'#!/bin/sh\necho {event} >>"{events}"\n', encoding="utf-8")
+        script.chmod(0o755)
+    fake_id = tmp_path / "bin/id"
+    fake_id.write_text("#!/bin/sh\necho kdive-live-control\n", encoding="utf-8")
+    fake_id.chmod(0o755)
+
+    result = subprocess.run(
+        ["bash", str(example / "demo-up.sh")],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "USER": "op"},
+    )
+
+    assert result.returncode == 0, result.stderr
+    expected = [] if daemon_up else ["ensure"]
+    assert events.read_text().splitlines() == [*expected, "preflight", "stack", "onboard"]
+
+
+def test_restart_host_processes_names_recover_when_diagnostics_fail(tmp_path: Path) -> None:
+    """A reboot leaves a slot that diagnostics cannot read; bring-up stops and says what to run."""
+    lifecycle = tmp_path / "scripts/live-stack/worker-lifecycle.sh"
+    lifecycle.parent.mkdir(parents=True)
+    events = tmp_path / "events"
+    lifecycle.write_text(f'#!/bin/sh\necho "$1" >>"{events}"\nexit 4\n', encoding="utf-8")
+    lifecycle.chmod(0o755)
+
+    result = _sourced(
+        ROOT / "scripts/live-stack/lib.sh",
+        f'repo_root="{tmp_path}"\npy=/bin/true\nlog_dir="{tmp_path / "logs"}"\n'
+        "restart_host_processes\n",
+        {**os.environ, "KDIVE_LIBVIRT_URI": "qemu:///system"},
+    )
+
+    assert result.returncode != 0
+    assert events.read_text().splitlines() == ["diagnostics"], "bring-up must not act on its own"
+    assert "scripts/live-stack/worker-lifecycle.sh recover" in result.stderr
+
+
 _DERIVED_URLS = (
     "KDIVE_HARNESS_DATABASE_URL",
     "KDIVE_MIGRATION_DATABASE_URL",
