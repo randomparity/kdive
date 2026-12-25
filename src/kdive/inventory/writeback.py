@@ -136,28 +136,26 @@ class MountedFileWriteback:
     def __init__(self, path: Path) -> None:
         self._path = path
 
-    async def write(
-        self, toml_text: str, *, recorder: AbstractContextManager[object] | None = None
-    ) -> None:
+    async def write(self, toml_text: str) -> None:
+        await self.write_from(contextlib.nullcontext(toml_text))
+
+    async def write_from(self, source: AbstractContextManager[str]) -> None:
         """Replace the file in a thread that holds the write lock until it ends.
 
         Canceling this call does not stop a thread that has started, so the thread owns the lock.
 
         Args:
-            toml_text: The document to write.
-            recorder: Entered under the lock before the replacement and exited after it, both on
-                the write thread. If entering raises, nothing is written.
+            source: Entered under the lock to give the document, and exited after the replacement,
+                both on the write thread. If entering raises, nothing is written.
 
         Raises:
             CategorizedError: ``CONFLICT`` if another export holds the lock;
                 ``CONFIGURATION_ERROR`` if the file cannot be locked or written.
         """
-        await asyncio.to_thread(self._write_locked, toml_text, recorder)
+        await asyncio.to_thread(self._write_locked, source)
 
-    def _write_locked(
-        self, toml_text: str, recorder: AbstractContextManager[object] | None
-    ) -> None:
-        with self._exclusive(), recorder or contextlib.nullcontext():
+    def _write_locked(self, source: AbstractContextManager[str]) -> None:
+        with self._exclusive(), source as toml_text:
             self._write_atomic(toml_text)
 
     @contextlib.contextmanager

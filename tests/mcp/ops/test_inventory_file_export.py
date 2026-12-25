@@ -13,7 +13,7 @@ import multiprocessing
 import os
 import threading
 from collections.abc import AsyncGenerator, Callable
-from contextlib import asynccontextmanager
+from contextlib import AbstractContextManager, asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +21,7 @@ import psycopg
 import pytest
 from psycopg_pool import AsyncConnectionPool
 
+from kdive.domain.errors import CategorizedError
 from kdive.inventory import writeback
 from kdive.mcp.auth import RequestContext
 from kdive.mcp.responses import ToolResponse
@@ -58,7 +59,7 @@ async def _pool(url: str) -> AsyncGenerator[AsyncConnectionPool]:
 
 
 async def _export(
-    pool: AsyncConnectionPool, path: Path, text: str, *, principal: str = "op-1"
+    pool: AsyncConnectionPool, path: Path, text: str | None, *, principal: str = "op-1"
 ) -> ToolResponse:
     return await inventory_export.export_systems_toml(
         pool,
@@ -260,14 +261,93 @@ def _export_once(url: str, path: Path, text: str) -> ToolResponse:
 
 
 def test_nothing_is_written_when_the_attempt_cannot_be_recorded(
-    migrated_url: str, target: Path, monkeypatch: pytest.MonkeyPatch
+    migrated_url: str,
+    target: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     _refuse_audit(monkeypatch, "attempted")
     response = _export_once(migrated_url, target, _NEW)
     assert response.error_category == "infrastructure_failure"
     assert "nothing was written" in str(response.detail)
+    assert "could not save the attempt" in caplog.text
     assert target.read_text() == _OLD
     assert _audit(migrated_url) == []
+
+
+def test_an_attempt_saved_after_the_wait_ends_does_not_lead_to_a_write(
+    migrated_url: str, target: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = audit.record_platform
+    late: list[asyncio.Task[None]] = []
+
+    async def commit_late(event: audit.PlatformAuditEvent, who: dict[str, Any]) -> None:
+        await asyncio.sleep(1)
+        async with await psycopg.AsyncConnection.connect(migrated_url) as conn:
+            await real(conn, event=event, **who)
+
+    async def record(_conn: Any, *, event: audit.PlatformAuditEvent, **who: Any) -> None:
+        late.append(asyncio.create_task(commit_late(event, who)))
+        await asyncio.shield(late[0])
+
+    async def run() -> ToolResponse:
+        async with _pool(migrated_url) as pool:
+            response = await _export(pool, target, _NEW)
+            await late[0]
+            return response
+
+    monkeypatch.setattr(audit, "record_platform", record)
+    monkeypatch.setattr(inventory_export, "_AUDIT_TIMEOUT_SECONDS", 0.2)
+    response = asyncio.run(run())
+    assert response.error_category == "infrastructure_failure"
+    assert target.read_text() == _OLD
+    assert _audit(migrated_url) == [("op-1", _scope("attempted", _NEW))]
+    asyncio.run(writeback.MountedFileWriteback(target).write(_OTHER))  # The lock is free.
+
+
+def test_nothing_is_written_when_the_event_loop_is_closed(migrated_url: str, target: Path) -> None:
+    async def prepare() -> Any:
+        pool = AsyncConnectionPool(migrated_url, open=False)
+        return inventory_export._AuditedFileExport(pool, _operator(), _NEW)
+
+    export = asyncio.run(prepare())
+    with pytest.raises(CategorizedError, match="nothing was written"):
+        asyncio.run(writeback.MountedFileWriteback(target).write_from(export))
+    assert target.read_text() == _OLD
+
+
+def test_a_delayed_export_writes_the_inventory_as_it_is_under_the_lock(
+    migrated_url: str, target: Path
+) -> None:
+    waiting, proceed = asyncio.Event(), asyncio.Event()
+
+    class Delayed(writeback.MountedFileWriteback):
+        async def write_from(self, source: AbstractContextManager[str]) -> None:
+            waiting.set()
+            await proceed.wait()
+            await super().write_from(source)
+
+    async def run() -> ToolResponse:
+        async with _pool(migrated_url) as pool:
+            slow = asyncio.create_task(
+                inventory_export.export_systems_toml(
+                    pool, _operator(), persist=True, resolve_target=lambda: Delayed(target)
+                )
+            )
+            await waiting.wait()
+            async with pool.connection() as conn:
+                await conn.execute(
+                    "INSERT INTO cost_class_coefficients (cost_class, coeff) VALUES ('added', 2)"
+                )
+            assert (await _export(pool, target, None)).status == "ok"
+            assert '"added"' in target.read_text()
+            proceed.set()
+            return await slow
+
+    response = asyncio.run(run())
+    assert response.status == "ok"
+    assert '"added"' in target.read_text()
+    assert response.data["toml"] == target.read_text()
 
 
 def test_a_replaced_file_with_no_recorded_outcome_is_reported(
@@ -278,16 +358,22 @@ def test_a_replaced_file_with_no_recorded_outcome_is_reported(
 ) -> None:
     _refuse_audit(monkeypatch, "applied")
     response = _export_once(migrated_url, target, _NEW)
-    assert response.error_category == "infrastructure_failure"
-    assert "was replaced" in str(response.detail)
+    assert response.status == "ok"
+    assert response.data["persisted"] is True
+    assert response.data["audit_outcome"] == "not_recorded"
+    assert response.suggested_next_actions == []
     assert target.read_text() == _NEW
     assert _audit(migrated_url) == [("op-1", _scope("attempted", _NEW))]
-    assert "applied" in caplog.text
+    assert _scope("applied", _NEW) in caplog.text
 
 
 @pytest.mark.parametrize("recordable", [True, False])
 def test_a_failed_replacement_is_recorded_and_keeps_its_error(
-    migrated_url: str, target: Path, monkeypatch: pytest.MonkeyPatch, recordable: bool
+    migrated_url: str,
+    target: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    recordable: bool,
 ) -> None:
     def full(_source: str, _target: Path) -> None:
         raise OSError(errno.ENOSPC, "No space left on device")
@@ -303,6 +389,7 @@ def test_a_failed_replacement_is_recorded_and_keeps_its_error(
     if recordable:
         expected.append(("op-1", _scope("failed", _NEW)))
     assert _audit(migrated_url) == expected
+    assert (_scope("failed", _NEW) in caplog.text) is not recordable
 
 
 @pytest.mark.parametrize("text", ['base_image = "REPLACE_ME_base_image"\n', "x = 1\n" * 100_000])

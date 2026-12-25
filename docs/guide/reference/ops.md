@@ -68,6 +68,9 @@ Export the cost-class coefficient table as a systems.toml fragment. Operator.
 
 Export the live inventory; optionally persist it to the writeback target. Operator.
 
+data.persisted is true when the target was written. If data.audit_outcome is not_recorded,
+the file was written but its audit outcome was not saved: do not repeat the export.
+
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `document` | string (nullable) | no | A completed systems.toml to persist verbatim instead of the live serialization; required for a fleet with remote_libvirt hosts whose export is a skeleton, and to keep a local_libvirt guest_egress, authority_instance or relocated_authority_instance, which the export omits. Requires persist=true. |

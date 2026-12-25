@@ -14,6 +14,7 @@ import asyncio
 import errno
 import fcntl
 import os
+import stat
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
@@ -649,6 +650,16 @@ def test_file_adapter_refuses_while_another_open_lock_file_is_locked(tmp_path: P
     assert target.read_text() == "old = 1\n"
     _run(writeback.MountedFileWriteback(target).write("new = 2\n"))
     assert target.read_text() == "new = 2\n"
+
+
+def test_file_adapter_leaves_the_lock_file_as_it_is(tmp_path: Path) -> None:
+    adapter = writeback.MountedFileWriteback(tmp_path / "systems.toml")
+    lock = tmp_path / ".systems.toml.lock"
+    _run(adapter.write("x = 1\n"))
+    assert stat.S_IMODE(lock.stat().st_mode) == 0o600
+    lock.write_text("kept")
+    _run(adapter.write("x = 2\n"))
+    assert lock.read_text() == "kept"
 
 
 def test_file_adapter_refuses_a_filesystem_that_cannot_lock(
