@@ -125,3 +125,62 @@ it lands it adopts the same enumeration + adapter rule.
   no longer lists it) and reaps nothing.
 - The build-VM domain form `kdive-build-<uuid>` is **not** matched by the System pattern, so
   this sweep never double-acts with the build-VM reaper.
+
+### Amendment (2026-12-25): a leaked domain is removed on an exact match only (#3941)
+
+The operator decided for #3941: without exact proof of the guest and its owner, KDIVE leaves the
+guest alone and blocks the affected capacity until an operator has inspected it
+([ADR-0902](0902-claim-begin-settle-and-recover-job-work.md)). This replaces Decision 2, the
+`destroy` part of Decision 3, and every statement in Context, Decision 1 and Consequences that a name
+is a strong enough signal to remove a domain, or that the sweep destroys one.
+
+**What stays.** The name fallback of Decision 1 still finds a `kdive-<uuid>` domain without a usable
+tag, and the enumeration of Decision 3 still lists it. A name only says which System to compare with.
+A domain that has neither a tag nor such a name is still ignored.
+
+**When a domain is leaked.** It is not leaked while the System that its tag, or else its name,
+identifies may still exist on that host under that name, by the rule of
+[ADR-0676](0676-at-capacity-denial-host-wide-breakdown.md). It is also not judged while a teardown
+job of the System is queued or running, or if the System, its teardown job or its last change was
+written after the listing began.
+
+**When it is removed.** All of these must agree: the tag is there and identifies a System in this
+database, the name is the one that this System uses, the System was on this host, it is gone, the
+result of its last change is not unknown, its teardown job did not fail and was not canceled, and no
+provider-host authority owns it. The reconciler then queues the ordinary teardown job of that System
+again, in one transaction with the record described below, under the lock on the System. The recorded
+teardown removes the guest, with the same checks as any other. The sweep has no other way to remove
+a domain: the reaper port only lists. It tries once. If the domain is still there after that job, it
+is left to the operator.
+
+**Everything else is left alone.** `resources.leaked_domains` (migration 0216) records each leaked
+domain of a host by name:
+
+| State | Set by | Blocks new placement | Ends |
+|---|---|---|---|
+| `removing` | the sweep, with the teardown job | yes | when a listing lacks the domain; `uninspected` if the job ended and the domain remains |
+| `uninspected` | the sweep, with one warning | yes | only by an operator, also if the domain disappears |
+| `inspected` | an operator, with `resources.set_scheduling(inspected_domains=[...])` | no | when a listing lacks the domain |
+
+The record is separate from the cordon, so neither overwrites the other. It is in the database, so a
+restart neither ends a block nor repeats a removal or a warning. A host that does not answer, or
+whose listing fails, is not in the answer at all, and changes nothing. A platform operator reads the
+names in `resources.describe`; everybody sees `needs_inspection` in `resources.availability`.
+
+**Consequences.**
+
+- The F5 orphan of Context, which has no System in this database, now closes its host instead of
+  disappearing. The [runbook](../operating/runbooks/leaked-domain.md) says how to inspect it.
+- An upgrade can close hosts that still have old leftovers.
+- Two databases cannot share one libvirt host: every guest of one closes the host for the other.
+  Before, each destroyed the guests of the other.
+- If several resources describe one host, a leaked domain closes all of them.
+- On remote-libvirt the teardown job is refused until #3934, so an exact match also ends as
+  `uninspected`.
+- The records belong to the resource. Removing an idle host from the inventory deletes them, and the
+  first pass after it is added again finds the domains anew.
+- A host that answers but has no resource is only named in the log.
+
+**Rejected.** Using the cordon for the block: an operator's own cordon would be lost when the block
+ends. Ending the block when the domain disappears: that proves neither whose it was nor that nothing
+else is left. A record per System: a domain without a System has none.

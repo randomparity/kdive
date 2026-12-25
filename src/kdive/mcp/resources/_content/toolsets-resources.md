@@ -9,7 +9,8 @@ health. Read each tool's schema for authorization and exact state values.
 - `resources.list` enumerates registered capacity and its current availability.
 - `resources.describe` reads the detailed capabilities and supported profiles for one resource.
 - `resources.availability` reports whether a resource can satisfy a prospective request; use it to
-  understand a shortage before changing an Allocation request.
+  understand a shortage before changing an Allocation request. `needs_inspection` means that a
+  libvirt domain without a known owner keeps the host closed until a platform operator inspected it.
 
 ## Platform management
 
@@ -17,7 +18,8 @@ health. Read each tool's schema for authorization and exact state values.
 - `resources.renew` renews a registered resource's platform lease.
 - `resources.deregister` removes a resource that is no longer offered.
 - `resources.set_status` records operational health without changing its scheduling policy.
-- `resources.set_scheduling` changes whether new allocations may be placed there.
+- `resources.set_scheduling` changes whether new allocations may be placed there. It also ends the
+  block of leaked domains that a platform operator inspected; `resources.describe` names them.
 - `resources.drain` stops new placement and coordinates existing allocations before maintenance.
 
 Platform-management operations do not replace the investigation workflow: use `allocations.request`

@@ -201,3 +201,16 @@ Three forces bound the implementation shapes, which the spec leaves open:
   multiple reconciler/worker processes with skewed clocks would disagree on whether a
   lease lapsed. Postgres `now()` is the single clock the queue already trusts; the
   reconciler reuses it.
+
+### Amendment (2026-12-25): the sweep no longer destroys a leaked domain (#3941)
+
+This replaces, in Decision and in the rejected alternative "Route leaked-domain reaping through a
+teardown job too", everything that says that the reconciler destroys a leaked domain directly. The
+port has no `destroy` any more; `list_owned` returns the domains of each host that answered.
+[ADR-0111](0111-orphaned-domain-name-fallback-reaping.md) now decides what happens to a leaked
+domain: the teardown job of its System removes it once, if everything matches, and otherwise its host
+is closed until an operator has inspected it.
+
+The reason for the rejection was that no live System row exists to key the job on. An exact match has
+one: the row of a System that is gone stays, and its teardown job can run again. A domain without a
+row is not removed at all.

@@ -9,7 +9,7 @@ names as the cancel lever. ``jobs.cancel`` lands inside that pause by setting a
 distinct, reconciler-visible inventory state per policy:
 
 - ``CLEAN_ROLLBACK`` -> the entry is removed; nothing leaks.
-- ``BEST_EFFORT`` -> the entry is left, unflagged; the leaked-domain reconciler pass reaps
+- ``BEST_EFFORT`` -> the entry is left, unflagged; the leaked-domain reconciler pass finds
   it later (tolerated residue, "swept later").
 - ``ORPHAN_FLAGGED`` -> the entry is left and flagged, so a reaper/operator can tell a
   deliberate cancel residue apart from best-effort residue.

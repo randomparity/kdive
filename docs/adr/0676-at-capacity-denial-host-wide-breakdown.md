@@ -157,3 +157,23 @@ upgrade can show slots in use that were counted as free; the
 
 **Rejected:** taking the RESOURCE lock in every writer. That is about ten places, and a new writer
 could forget it.
+
+### Amendment (2026-12-25): a leaked domain closes its host (#3941)
+
+A leaked domain, which [ADR-0111](0111-orphaned-domain-name-fallback-reaping.md) defines, holds no
+slot, because it is unknown how much of the host it uses. Instead the whole host takes no new
+placement while `resources.leaked_domains` names a domain that is being removed or that no operator
+inspected. Placement checks this together with the cordon: when it chooses a host, and again under
+the row lock. A host that closed in between is refused with `host_unschedulable`. `in_use` and the
+other counts do not change. `resources.availability` shows such a host with `schedulable` false.
+
+This replaces two statements of the previous amendment:
+
+- Finding the leftovers of an old provision that failed before its System was ever ready is now done,
+  as far as the leftover is a libvirt domain. It closes the host.
+- Diagnostic guests get no host and are not counted in `in_use_held_only`. No production code creates
+  one, and nothing removes one by itself any more
+  ([ADR-0091](0091-doctor-diagnostics-model.md)). Whoever adds such guests must also count them.
+
+It also corrects one: remote-libvirt refuses teardown until #3934 except of a System that a
+provider-host authority owns.
