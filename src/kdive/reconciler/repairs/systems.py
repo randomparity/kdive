@@ -43,6 +43,7 @@ from kdive.services.allocation.occupancy import REMAINING_SYSTEMS
 from kdive.services.debug.detach import detach_audit_event, detach_system_debug_sessions
 from kdive.services.effects import EffectOperation, EffectResult, is_held, last_change
 from kdive.services.systems.authority_owned import (
+    CANCELED_DURING_LEASE,
     enqueue_control_teardown,
 )
 
@@ -68,27 +69,31 @@ _ORPHANED_SYSTEM_TERMINAL_STATE_VALUES = tuple(
 # moves it on. A teardown queued here could wait out the reprovision's own teardown and then repeat
 # it after an unknown result, which only an explicit request may do (#3941). Once the System is
 # `ready` the lane enqueues, unless a `{uid}:teardown` row already exists. The
-# lane never recycles (`NEVER`): a failed or canceled row is left alone for an operator
-# `systems.teardown`, and `report_stranded_orphan_teardowns` warns about it once per write (#2978).
-# A failed System has its own conditions, in `_FAILED_ORPHANS_SQL`.
+# lane leaves a failed or canceled row alone for an operator `systems.teardown`, and
+# `report_stranded_orphan_teardowns` warns about it once per write (#2978). The exception, and a
+# failed System, have their own conditions, in `_ONE_TEARDOWN_SQL`.
 _ORPHAN_TEARDOWN_SKIPPED_STATE_VALUES = (
     *_ORPHANED_SYSTEM_TERMINAL_STATE_VALUES,
     SystemState.REPROVISIONING.value,
 )
 
-# The one automatic teardown of a failed System (#3941): its guest may still exist, nothing is
-# unfinished, no teardown was ever requested, and none has an unknown result, which only an explicit
-# request may repeat. A System leaves this list with its job, so each pass reaches further ones.
-_FAILED_ORPHAN_LIMIT = 100
-_FAILED_ORPHANS_SQL: LiteralString = f"""
+# The one automatic teardown of a failed System that never had one (#3941), and of any System whose
+# teardown was canceled while its Allocation was live (#4017): its guest may still exist, nothing is
+# unfinished, and no teardown has an unknown result, which only an explicit request may repeat. A
+# System leaves this list with its job, so each pass reaches further ones.
+_ONE_TEARDOWN_LIMIT = 100
+_ONE_TEARDOWN_SQL: LiteralString = f"""
 WITH {REMAINING_SYSTEMS}
 SELECT s.id FROM remaining r
 JOIN systems s ON s.id = r.system_id
 JOIN allocations a ON a.id = s.allocation_id
-WHERE s.state = 'failed' AND a.state = ANY(%(ended)s)
+LEFT JOIN jobs j ON j.dedup_key = s.id::text || ':teardown'
+WHERE a.state = ANY(%(ended)s) AND s.state <> 'reprovisioning'
+  AND ((s.state = 'failed' AND j.id IS NULL)
+       OR (j.state = 'canceled' AND j.failure_context ? %(canceled_during_lease)s
+           AND NOT j.payload ?| %(authority_markers)s))
   AND (r.operation, r.result) IS DISTINCT FROM ('teardown', 'unknown')
   AND NOT EXISTS (SELECT 1 FROM effects e WHERE e.system_id = s.id AND e.closed_at IS NULL)
-  AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.dedup_key = s.id::text || ':teardown')
 ORDER BY s.id LIMIT %(limit)s
 """
 
@@ -196,14 +201,16 @@ class SystemRepairProgress:
 StalledTeardownProgress = SystemRepairProgress
 
 
-async def _failed_orphans(conn: AsyncConnection, system_id: UUID | None = None) -> list[UUID]:
+async def _due_one_teardown(conn: AsyncConnection, system_id: UUID | None = None) -> list[UUID]:
     cursor = await conn.execute(
-        _FAILED_ORPHANS_SQL,
+        _ONE_TEARDOWN_SQL,
         {
             "ended": list(_TERMINAL_ALLOCATION_STATE_VALUES),
             "resource_id": None,
             "system_id": system_id,
-            "limit": _FAILED_ORPHAN_LIMIT,
+            "limit": _ONE_TEARDOWN_LIMIT,
+            "canceled_during_lease": CANCELED_DURING_LEASE,
+            "authority_markers": list(_AUTHORITY_TEARDOWN_PAYLOAD_KEYS),
         },
     )
     return [row[0] for row in await cursor.fetchall()]
@@ -213,7 +220,8 @@ async def repair_orphaned_systems(conn: AsyncConnection) -> int:
     """Enqueue an idempotent GC teardown for each System whose Allocation is gone.
 
     A failed System is torn down once, if its guest may still exist; it stays ``failed`` and keeps
-    its failure category (#3941).
+    its failure category (#3941). A teardown that was canceled while the Allocation was live runs
+    once more (#4017).
     """
     async with conn.transaction():
         cursor = await conn.execute(
@@ -227,9 +235,9 @@ async def repair_orphaned_systems(conn: AsyncConnection) -> int:
             ),
         )
         candidates: list[UUID] = [row[0] for row in await cursor.fetchall()]
-        candidates += await _failed_orphans(conn)
+        candidates += await _due_one_teardown(conn)
     enqueued = 0
-    for system_id in candidates:
+    for system_id in dict.fromkeys(candidates):
         try:
             async with conn.transaction(), advisory_xact_lock(conn, LockScope.SYSTEM, system_id):
                 queued = await _tear_down_orphan(conn, system_id)
@@ -250,22 +258,29 @@ async def _tear_down_orphan(conn: AsyncConnection, system_id: UUID) -> bool:
     system = await SYSTEMS.get(conn, system_id)
     if system is None:
         return False
+    prior = await queue.get_by_dedup_key(conn, f"{system_id}:teardown")
+    restart = (
+        prior is not None
+        and prior.state is JobState.CANCELED
+        and CANCELED_DURING_LEASE in prior.failure_context
+    )
     failed = system.state is SystemState.FAILED
-    if failed:
-        if not await _failed_orphans(conn, system_id):
+    if failed or restart:
+        if not await _due_one_teardown(conn, system_id):
             return False
     elif system.state in _ORPHAN_TEARDOWN_SKIPPED_STATE_VALUES:
         return False
-    prior = await queue.get_by_dedup_key(conn, f"{system_id}:teardown")
+    policy = queue.JobRecyclePolicy
     await enqueue_control_teardown(
         conn,
         system,
         Authorizing(
             principal=SYSTEM_RECONCILER_PRINCIPAL, agent_session=None, project=system.project
         ),
-        recycle=queue.JobRecyclePolicy.NEVER,
+        recycle=policy.FAILED_OR_CANCELED if restart else policy.NEVER,
+        replay_once=not restart,
     )
-    if failed:  # its teardown makes no transition that would be audited
+    if failed or restart:  # neither makes a transition here that would be audited
         await audit.record_system(
             conn,
             principal=SYSTEM_RECONCILER_PRINCIPAL,
@@ -273,12 +288,12 @@ async def _tear_down_orphan(conn: AsyncConnection, system_id: UUID) -> bool:
                 tool="systems.teardown",
                 object_kind="systems",
                 object_id=system_id,
-                transition="teardown:queued",
+                transition="teardown:recycled" if restart else "teardown:queued",
                 args={"system_id": str(system_id)},
                 project=system.project,
             ),
         )
-    return prior is None
+    return prior is None or restart
 
 
 async def report_stranded_orphan_teardowns(
@@ -286,12 +301,12 @@ async def report_stranded_orphan_teardowns(
 ) -> int:
     """Warn once per stop about an orphaned System whose teardown failed or was canceled (#2978).
 
-    `repair_orphaned_systems` never recycles a failed or canceled `{uid}:teardown` row, so without
-    this the System would sit with its Allocation gone and no log line. Read-only: the remedy is the
-    operator's `systems.teardown` (or `systems.get` for an authority-marked row, whose re-run
-    belongs to the authority path). Returns the number of new warnings, which the loop feeds to
-    the repairs counter. Repeated standalone callers supply their own warning history;
-    omitting it makes this a one-shot observation.
+    `repair_orphaned_systems` leaves a failed `{uid}:teardown` row alone, and a canceled one unless
+    the cancel came before the Allocation ended, so without this the System would sit with its
+    Allocation gone and no log line. Read-only: the remedy is the operator's `systems.teardown` (or
+    `systems.get` for an authority-marked row, whose re-run belongs to the authority path). Returns
+    the number of new warnings, which the loop feeds to the repairs counter. Repeated standalone
+    callers supply their own warning history; omitting it makes this a one-shot observation.
     """
     history = TeardownWarningHistory() if warnings is None else warnings
     async with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
@@ -605,7 +620,8 @@ async def repair_stalled_tearing_down_systems(
     current request, consuming its durable payload allowance with enqueue (ADR-0843). Only explicit
     worker retry exhaustion or reaper lease-expiry evidence permits a failed-job recycle; other
     outcomes need systems.teardown with a new or omitted idempotency key. A canceled
-    job is an operator stop, and queued/running jobs remain owned by the normal worker retry path.
+    job is an operator stop, which `repair_orphaned_systems` ends with the lease (#4017), and
+    queued/running jobs remain owned by the normal worker retry path.
 
     A System with an unsettled external-boot activation is skipped: the worker refuses its
     unmarked teardown as a terminal conflict, so recycling it would only produce another failed

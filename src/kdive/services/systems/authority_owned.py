@@ -30,6 +30,9 @@ from kdive.providers.system_authority.protocol import (
 )
 
 _AUTHORITY_MARKER_KEYS = frozenset({"authority_system_v1", EXTERNAL_BOOT_AUTHORITY_MARKER_KEY})
+# `jobs.cancel` leaves this key in a teardown job's ``failure_context`` if the Allocation was still
+# live, so that the reconciler runs the job once after the end (#4017). A restart clears it.
+CANCELED_DURING_LEASE = "canceled_during_lease"
 _BINDING_SQL = "SELECT * FROM resolve_authority_system_control_binding(%s)"
 _OWNERSHIP_STATES = frozenset(
     {"provisioning", "ready", "teardown-requested", "torn-down", "activated", "repair-required"}
@@ -350,12 +353,14 @@ async def enqueue_control_teardown(
     authorizing: Authorizing,
     *,
     recycle: queue.JobRecyclePolicy,
+    replay_once: bool = True,
 ) -> Job:
     """Route a System-locked control teardown through its current ownership contract.
 
     ``recycle`` governs the ordinary ``{uid}:teardown`` row only; each caller states its policy
     (ADR-0435). The preactivation-authority branch restarts a same-marker row only when the queue
     admits it under that policy; any other authority-marked prior row replays (#2917, ADR-0620).
+    Without ``replay_once`` the ordinary job gets no automatic replay (ADR-0843).
     """
     binding = await authority_system_binding(conn, system.id)
     if binding is not None and binding.ownership_state != "activated":
@@ -372,7 +377,10 @@ async def enqueue_control_teardown(
     return await queue.enqueue(
         conn,
         JobKind.TEARDOWN,
-        TeardownPayload(system_id=str(system.id)),
+        TeardownPayload(
+            system_id=str(system.id),
+            automatic_teardown_replay_v1=None if replay_once else "consumed",
+        ),
         authorizing,
         dedup_key,
         recycle=recycle,
