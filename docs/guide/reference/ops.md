@@ -68,10 +68,13 @@ Export the cost-class coefficient table as a systems.toml fragment. Operator.
 
 Export the live inventory; optionally persist it to the writeback target. Operator.
 
+data.persisted is true when the target was written. If data.audit_outcome is not_recorded,
+the file was written but its audit outcome was not saved: do not repeat the export.
+
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `document` | string (nullable) | no | A completed systems.toml to persist verbatim instead of the live serialization; required for a fleet with remote_libvirt hosts whose export is a skeleton, and to keep a local_libvirt guest_egress, authority_instance or relocated_authority_instance, which the export omits. Requires persist=true. |
-| `persist` | boolean | no | When true, also persist the inventory to the configured writeback target (KDIVE_INVENTORY_WRITEBACK; off by default). A skeleton export is refused. |
+| `persist` | boolean | no | When true, also persist the inventory to the configured writeback target (KDIVE_INVENTORY_WRITEBACK; off by default). A skeleton export is refused. For a file target, a request is refused with conflict, and writes nothing, while another export writes the file; send it again when that one ends. |
 
 ## `ops.force_release`
 
