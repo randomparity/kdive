@@ -482,12 +482,14 @@ def test_a_reply_is_saved_after_the_database_was_read_only(
         async with asyncio.TaskGroup() as tasks:
             tasks.create_task(world.work(delayed=True))
             await world.called()
-            await read_only(world, "on")
-            world.end_call()
-            async with asyncio.timeout(30):
-                while "read-only transaction" not in caplog.text:
-                    await asyncio.sleep(0.01)
-            await read_only(world, "off")
+            try:
+                await read_only(world, "on")
+                world.end_call()
+                async with asyncio.timeout(30):
+                    while "read-only transaction" not in caplog.text:
+                        await asyncio.sleep(0.01)
+            finally:  # Later tests use the same database.
+                await read_only(world, "off")
         assert await world.work() is not None
         await _settled(world, results=["completed"], calls=1)
 
