@@ -11,8 +11,11 @@ Cancel a queued or running job.
 A contributor may cancel leaseholder-lifecycle jobs (provision/reprovision/
 install/boot/power/authorize_ssh_key/…) in projects where they have contributor.
 Cancelling a destructive job (teardown/force_crash) or retired server-build job
-requires operator. An authority-owned preactivation teardown cannot be canceled; wait for
-it to finish.
+requires operator. Once the System's allocation has ended (released, expired or failed),
+cancelling its teardown requires admin, because the host slot stays in use until the
+System is gone. A teardown cancelled before that is queued once more when the allocation
+ends, unless the result of an earlier teardown is unknown. An authority-owned preactivation
+teardown cannot be canceled; wait for it to finish.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|

@@ -46,7 +46,9 @@ It records that state; it does not provide a universal rollback or wait for ever
 operation to stop. Inspect the System or Run and follow the operation's cleanup contract
 before assuming its resources can be reused or released.
 
-The required role depends on the job kind. Some safety operations cannot be canceled:
+The required role depends on the job kind and, for a teardown, on the allocation: once it has ended,
+only an admin can cancel, because the guest still occupies its host. A teardown canceled before that
+is queued once more after the end. Some safety operations cannot be canceled:
 an authority-owned preactivation teardown returns a conflict with `jobs.wait` and
 `systems.get` as next actions. To check an already terminal job, use `jobs.wait` instead
 of `jobs.cancel`. See the [jobs reference](reference/jobs.md#jobscancel) for the

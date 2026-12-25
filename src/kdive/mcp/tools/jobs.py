@@ -10,11 +10,11 @@ Every read/cancel is **project-scoped**: a job is visible only to a caller with
 ``viewer`` on the owning project (``authorizing->>'project'``). Cancellation requires
 ``contributor`` for leaseholder-lifecycle kinds — including the provision lane
 (provision/reprovision) — matching ``runs.cancel``, and ``operator`` for the destructive kinds
-(teardown/force_crash), keyed off the job's kind, not its enqueuing principal. A by-id read or
-cancel of a job in an ungranted
-project returns the same
-not-found-shaped error as a missing job, so existence is not leaked (matching the
-``systems``/``runs`` getters and ``allocations.wait``); ``list`` returns only readable jobs.
+(teardown/force_crash), keyed off the job's kind, not its enqueuing principal. A teardown needs
+``admin`` once the System's Allocation has ended, because it still holds a host slot (ADR-0676).
+A by-id read or cancel of a job in an ungranted project returns the same not-found-shaped error as
+a missing job, so existence is not leaked (matching the ``systems``/``runs`` getters and
+``allocations.wait``); ``list`` returns only readable jobs.
 """
 
 from __future__ import annotations
@@ -28,11 +28,12 @@ from uuid import UUID
 
 from fastmcp import FastMCP
 from psycopg import AsyncConnection
+from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 from pydantic import Field, field_validator
 
 from kdive.db.locks import LockScope, advisory_xact_lock
-from kdive.db.repositories import JOBS, SYSTEMS, ObjectNotFound
+from kdive.db.repositories import ALLOCATIONS, JOBS, SYSTEMS, ObjectNotFound
 from kdive.domain.capacity.state import IllegalTransition, JobState
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import (
@@ -67,8 +68,10 @@ from kdive.mcp.tools._common import paginate as _paginate
 from kdive.security import audit
 from kdive.security.authz.context import RequestContext
 from kdive.security.authz.rbac import AuthorizationError, Role, RoleDenied, require_role
+from kdive.services.allocation.occupancy import OCCUPYING_ALLOCATION_STATES
 from kdive.services.effects import read_job_hold
 from kdive.services.systems.authority_owned import (
+    CANCELED_DURING_LEASE,
     authority_owned_preactivation_teardown_system_id,
     authority_owned_provision_system_id,
     authority_system_binding,
@@ -243,6 +246,23 @@ async def _locked_job_state(conn: AsyncConnection, uid: UUID) -> str | None:
     return row[0] if row else None
 
 
+async def _teardown_lease_is_live(conn: AsyncConnection, job: Job, *, lock: bool = False) -> bool:
+    """Whether the Allocation of the System that ``job`` tears down is live; no if it is unknown.
+
+    With ``lock`` the answer stays true until the transaction ends: a release or an expiry takes
+    the same lock. The order is the Allocation, then the job row.
+    """
+    system_id = _as_uuid(str(job.payload.get("system_id")))
+    system = None if system_id is None else await SYSTEMS.get(conn, system_id)
+    if system is None:
+        return False
+    if lock:
+        async with advisory_xact_lock(conn, LockScope.ALLOCATION, system.allocation_id):
+            pass  # held until the transaction ends
+    allocation = await ALLOCATIONS.get(conn, system.allocation_id)
+    return allocation is not None and allocation.state in OCCUPYING_ALLOCATION_STATES
+
+
 async def _fence_authority_owned_provision_cancel(
     conn: AsyncConnection,
     job: Job,
@@ -274,6 +294,10 @@ async def _fence_authority_owned_provision_cancel(
 async def cancel_job(pool: AsyncConnectionPool, ctx: RequestContext, job_id: str) -> ToolResponse:
     """Transition the job to ``canceled`` (cooperative); error on a terminal job.
 
+    The role for a teardown depends on its Allocation, so it is checked again under the lock that a
+    release takes. A teardown canceled while the Allocation is live is marked, because the
+    reconciler runs it once after the end (#4017).
+
     An authority-owned preactivation teardown is a non-cancelable safety operation: canceling its
     stable dedup row would strand the System with no replacement teardown the queue can admit.
 
@@ -291,16 +315,20 @@ async def cancel_job(pool: AsyncConnectionPool, ctx: RequestContext, job_id: str
         # Authorize before mutating: a job in an ungranted project must look absent and
         # never be canceled. The owning project never changes, so the read→update gap is
         # not an authz TOCTOU (the cancel still races a concurrent transition, which
-        # update_state's IllegalTransition handles below).
+        # update_state's IllegalTransition handles below). A teardown's Allocation can end in that
+        # gap, so its role is checked again below.
         async with pool.connection() as conn:
             existing = await JOBS.get(conn, uid)
+            teardown = existing is not None and existing.kind is JobKind.TEARDOWN
+            ended = teardown and not await _teardown_lease_is_live(conn, existing)
         if (
             existing is None
             or existing.kind in PLATFORM_INTERNAL_JOB_KINDS
             or not _in_scope(existing, ctx)
         ):
             return _not_found(job_id)
-        denied = _require_job_role(existing, ctx, _cancel_role(existing.kind), job_id)
+        role = Role.ADMIN if ended else _cancel_role(existing.kind)
+        denied = _require_job_role(existing, ctx, role, job_id)
         if denied is not None:
             return denied
         try:
@@ -317,12 +345,20 @@ async def cancel_job(pool: AsyncConnectionPool, ctx: RequestContext, job_id: str
             )
         try:
             async with pool.connection() as conn, conn.transaction():
+                during_lease = teardown and await _teardown_lease_is_live(conn, existing, lock=True)
+                if teardown and not during_lease:
+                    require_role(ctx, _project(existing), Role.ADMIN)
                 await _fence_authority_owned_provision_cancel(conn, existing, ctx)
                 # Lock the row and read the true prior state before mutating, so the audited
                 # transition names the state we actually cancel from (not the stale pre-authz
                 # read — see _locked_job_state).
                 prior_state = await _locked_job_state(conn, uid)
                 job = await JOBS.update_state(conn, uid, JobState.CANCELED)
+                if during_lease:
+                    await conn.execute(
+                        "UPDATE jobs SET failure_context = failure_context || %s WHERE id = %s",
+                        (Jsonb({CANCELED_DURING_LEASE: True}), uid),
+                    )
                 # Audit the transition inside the mutation's transaction (ADR-0028): both commit
                 # or neither does. The job kind rides the readable `transition` column — args is
                 # stored one-way as args_digest, so a kind only there is not recoverable (#1083).
@@ -493,8 +529,11 @@ def register(app: FastMCP, pool: AsyncConnectionPool) -> None:
         A contributor may cancel leaseholder-lifecycle jobs (provision/reprovision/
         install/boot/power/authorize_ssh_key/…) in projects where they have contributor.
         Cancelling a destructive job (teardown/force_crash) or retired server-build job
-        requires operator. An authority-owned preactivation teardown cannot be canceled; wait for
-        it to finish.
+        requires operator. Once the System's allocation has ended (released, expired or failed),
+        cancelling its teardown requires admin, because the host slot stays in use until the
+        System is gone. A teardown cancelled before that is queued once more when the allocation
+        ends, unless the result of an earlier teardown is unknown. An authority-owned preactivation
+        teardown cannot be canceled; wait for it to finish.
         """
         return await cancel_job(pool, current_context(), job_id)
 

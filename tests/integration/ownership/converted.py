@@ -366,10 +366,8 @@ async def scene(
         await asyncio.to_thread(manager.shutdown)
 
 
-async def cancel(world: Scene) -> None:
-    response = await jobs_tools.cancel_job(
-        world.pool, request_context(Role.ADMIN), str(world.job.id)
-    )
+async def cancel(world: Scene, role: Role = Role.ADMIN) -> None:
+    response = await jobs_tools.cancel_job(world.pool, request_context(role), str(world.job.id))
     assert response.status == "canceled", response.data
 
 

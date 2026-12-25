@@ -16,9 +16,10 @@ import pytest
 from kdive.domain.operations.jobs import JobKind
 from kdive.mcp.tools.lifecycle.allocations.lifecycle import release_allocation
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
+from kdive.security.authz.rbac import Role, RoleDenied
 from tests.integration.conftest import request_context
 from tests.integration.ownership.cases import competing
-from tests.integration.ownership.converted import Scene, run_scene
+from tests.integration.ownership.converted import Scene, cancel, run_scene
 from tests.integration.ownership.evidence import require_held
 
 PLACEMENTS = pytest.mark.parametrize("queued", [False, True], ids=["direct", "promotion"])
@@ -151,6 +152,48 @@ def test_an_unknown_teardown_keeps_the_slot_until_an_administrator_repeats_it(
         await slot.retained()
         assert await world.work() is None, "an unknown teardown was repeated by itself"
         await world.restart_teardown()
+        assert await world.work() is not None
+        await slot.reused()
+
+    run_scene(migrated_url, authority_role_dsns, JobKind.TEARDOWN, drive)
+
+
+@PLACEMENTS
+def test_a_teardown_canceled_during_the_lease_runs_once_after_it(
+    migrated_url: str, authority_role_dsns: _Dsns, queued: bool
+) -> None:
+    """An operator cannot keep the slot by canceling the teardown before the release (#4017)."""
+
+    async def drive(world: Scene) -> None:
+        slot = await Slot.of(world, queued=queued)
+        await cancel(world, Role.OPERATOR)
+        await world.reconcile()
+        assert await world.work() is None, "restarted during the lease"
+        await slot.end_lease()
+        await slot.retained()
+        await world.reconcile()
+        with pytest.raises(RoleDenied):
+            await cancel(world, Role.OPERATOR)
+        assert await world.work() is not None
+        await slot.reused()
+
+    run_scene(migrated_url, authority_role_dsns, JobKind.TEARDOWN, drive)
+
+
+@PLACEMENTS
+def test_an_admin_can_still_stop_a_teardown_after_the_lease(
+    migrated_url: str, authority_role_dsns: _Dsns, queued: bool
+) -> None:
+    async def drive(world: Scene) -> None:
+        slot = await Slot.of(world, queued=queued)
+        await cancel(world, Role.OPERATOR)
+        await slot.end_lease()
+        await world.reconcile()
+        await cancel(world, Role.ADMIN)
+        await world.reconcile()
+        await slot.retained()
+        assert await world.work() is None, "restarted a second time"
+        await world.restart_teardown(force=True)
         assert await world.work() is not None
         await slot.reused()
 
