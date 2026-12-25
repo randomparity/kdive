@@ -53,8 +53,9 @@ still missing.
 
 1. If `data.recovery` is present, do what it says first. The slot stays held until that change is
    settled, and nothing else can change the System.
-2. Run `systems.teardown <system-id>`, which needs the project `admin` role. A platform operator
-   outside the project can use `kdivectl ops force-teardown` instead.
+2. Run `systems.teardown <system-id>`, which needs the project `admin` role. A `platform_admin`
+   outside the project can use
+   `kdivectl ops force-teardown <system-id> --reason "<why>" --force` instead.
 3. Wait for the job. If it fails, correct the cause that it reports and run the teardown again. A
    `failed` System stays `failed`, with its failure category, but no longer holds the slot.
 
@@ -95,12 +96,13 @@ A failed System of local-libvirt still has a disk after:
   could not remove what it had created. Normally it does, and no disk is left.
 
 A provision or reprovision that is interrupted during a change does not wait for the Allocation: the
-reconciler tears the System down when it marks it `failed`, unless the interrupted change was itself a
-teardown. That one is repeated only on request.
+reconciler tears the System down when it marks it `failed`. The exception is a teardown whose result is
+unknown, which is repeated only on request.
 
 To inspect the disk of a local-libvirt System:
 
-1. Stop the reconciler service. No lease expires and no request is promoted until it runs again.
+1. Stop the reconciler service, and let nobody call `ops.reconcile_now`, which does the same work once.
+   No lease expires and no request is promoted until the service runs again.
 2. Check with `jobs.list` that no teardown job of the System is queued or running. Cancel a queued one
    with `jobs.cancel`. You must then tear the System down yourself later.
 3. On the host, copy `<system-id>-overlay.qcow2` from the directory in `KDIVE_LIBVIRT_ROOTFS_ROOT`
