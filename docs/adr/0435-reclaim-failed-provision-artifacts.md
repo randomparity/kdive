@@ -385,3 +385,39 @@ disk before the upgrade.
 Rejected, by the operator on 2026-12-25: a fixed waiting time after the failure. Also rejected:
 waiting for the lease to expire. A host with one slot would stay blocked after every failed
 provision, which is what ADR-0109 removed.
+
+### Amendment (2026-12-25): a teardown canceled during the lease runs once after it (#4017)
+
+After the lease ended, only a project admin can cancel a teardown
+([ADR-0676](0676-at-capacity-denial-host-wide-breakdown.md), amendment for #4017). A cancel before the
+end would have got around that, because the reconciler left every canceled job alone. This replaces
+that rule, which the #2978 and #3940 amendments state, for one case. It also replaces, for the same
+case, two statements of the #3941 amendment "a guest does not outlive its investigation or its lease":
+that a `failed` System is torn down only if it has no teardown job, and that its one automatic job is
+never restarted by itself.
+
+`jobs.cancel` records in the job's `failure_context` that the Allocation was still live
+(`canceled_during_lease`), in the transaction that checks this. `repair_orphaned_systems` restarts the
+job if all of these are true:
+
+- the job is canceled and has that key;
+- the Allocation has ended, and the guest may still exist (ADR-0676);
+- no change to the System is unfinished, and the last one that did anything is not a teardown with an
+  unknown result ([ADR-0902](0902-claim-begin-settle-and-recover-job-work.md));
+- the System is not `reprovisioning`, and the provider-host authority does not own the job.
+
+If only a change or a rebuild is unfinished, a later pass restarts the job.
+
+**Once.** The restart removes the key, and a cancel after the end does not set it. So a restarted job
+that an admin cancels, or that fails, stays as it is. It carries the
+[ADR-0843](0843-bound-automatic-ordinary-teardown-replay.md) `consumed` marker, so the lane for stalled
+teardowns does not repeat it either. The restart is audited as `teardown:recycled`, as the reconciler,
+and the job keeps its first requester ([ADR-0447](0447-recycle-terminal-redates-created-at.md)).
+
+**What users see.** Canceling a teardown keeps the guest, and the disk of a `failed` System, only until
+the Allocation ends. Jobs canceled before this change have no key and are not restarted.
+
+Rejected: comparing the time of the cancel with the end of the Allocation. The clocks of two
+transactions do not show which one held the lock first. Also rejected: restarting the job in the
+release itself, because expiry and the reaper would need the same code, and a held System could not be
+restarted then.
