@@ -44,6 +44,7 @@ from kdive.security.secrets.system_bootstrap_key import (
     load_system_bootstrap_private_key,
     materialized_private_key,
 )
+from tests.integration.live_stack.cleanup import release_and_wait
 from tests.integration.live_stack.conftest import require_issuer, require_stack
 from tests.integration.live_stack.spine import (
     LOCAL_ALLOCATION_DISK_GB,
@@ -201,10 +202,7 @@ def test_first_boot_host_keys_survive_immediate_boot() -> None:
                     await asyncio.to_thread(_assert_host_keys, db_url, UUID(system_id))
             finally:
                 async with phase("release"):
-                    ok(
-                        await scalar(op, "allocations.release", allocation_id=allocation_id),
-                        "release",
-                    )
+                    await release_and_wait(op, allocation_id)
 
     asyncio.run(_run())
 
@@ -258,7 +256,7 @@ def test_provision_ready_implies_first_boot_marker() -> None:
                 assert b"kdive-ready" in console, "System reached ready before its readiness marker"
                 await asyncio.to_thread(_assert_host_keys, db_url, system_id, "cloud-init status")
             finally:
-                ok(await scalar(op, "allocations.release", allocation_id=allocation_id), "release")
+                await release_and_wait(op, allocation_id)
 
     asyncio.run(_run())
 

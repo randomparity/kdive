@@ -66,8 +66,8 @@ of a local-libvirt System:
 1. Stop the reconciler service. No lease expires and no request is promoted until it runs again.
 2. Check with `jobs.list` that no teardown job of the System is queued or running. Cancel a queued one
    with `jobs.cancel`. You must then tear the System down yourself later.
-3. On the host, copy `<system-id>-overlay.qcow2` from the directory in
-   `KDIVE_LIBVIRT_ROOTFS_ROOT` (default `/var/lib/kdive/rootfs`). It holds only the changes to its base image, which
+3. On the host, copy `<system-id>-overlay.qcow2` from the directory in `KDIVE_LIBVIRT_ROOTFS_ROOT`
+   (default `/var/lib/kdive/rootfs`). It holds only the changes to its base image, which
    `qemu-img info --backing-chain` names; copy that too, or merge both with `qemu-img convert`. If the
    guest still runs, shut it down first with `virsh`.
 4. Start the reconciler again, and inspect the copy.

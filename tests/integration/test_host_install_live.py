@@ -41,6 +41,7 @@ from scripts.host_install_proof import (
     package_digest,
     qemu_pid,
 )
+from tests.integration.live_stack.cleanup import release_and_wait
 from tests.integration.live_stack.evidence import os_identity, run_identity
 from tests.integration.live_stack.skew import repo_facts
 from tests.integration.live_stack.spine import (
@@ -284,7 +285,7 @@ async def _boot_phase(
             cleanup["domain-absent"] = _domain_absent(system_id)
         finally:
             if allocation_id and not released:
-                await scalar(client, "allocations.release", allocation_id=allocation_id)
+                await release_and_wait(client, allocation_id)
     return booted, cleanup
 
 
