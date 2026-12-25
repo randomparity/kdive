@@ -20,6 +20,9 @@ from kdive.domain.capacity.state import (
     InvestigationState,
     SystemState,
 )
+from kdive.domain.operations.jobs import JobKind
+from kdive.jobs import queue
+from kdive.jobs.payloads import Authorizing, TeardownPayload
 from kdive.mcp.auth import RequestContext
 from kdive.mcp.responses import ToolResponse
 from kdive.mcp.tools.lifecycle.investigations import registrar as inv_registered_tools
@@ -605,6 +608,34 @@ def test_close_force_does_not_deadlock_with_system_first_run_create(
     with monkeypatch.context() as patched:
         patched.setattr(run_admission, "advisory_xact_lock", pause_run_after_system_lock)
         asyncio.run(_run())
+
+
+@pytest.mark.parametrize("prior", ["failed", "canceled"])
+def test_close_force_restarts_an_ended_teardown_of_a_reprovisioning_system(
+    migrated_url: str, prior: str
+) -> None:
+    """Without a teardown, the rebuild would publish a System of a closed investigation (#3941)."""
+
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            inv_id = await _seed_investigation(pool, InvestigationState.OPEN)
+            system = await _seed_bound_system(pool, inv_id, SystemState.REPROVISIONING)
+            async with pool.connection() as conn:
+                job = await queue.enqueue(
+                    conn,
+                    JobKind.TEARDOWN,
+                    TeardownPayload(system_id=str(system)),
+                    Authorizing(principal="user-1", agent_session=None, project="proj"),
+                    f"{system}:teardown",
+                )
+                await conn.execute("UPDATE jobs SET state = %s WHERE id = %s", (prior, job.id))
+            resp = await close_investigation(pool, _ctx(Role.ADMIN), inv_id, _SUMMARY, force=True)
+            assert resp.status == "closed", resp
+            async with pool.connection() as conn:
+                found = await conn.execute("SELECT state FROM jobs WHERE id = %s", (job.id,))
+                assert await found.fetchone() == ("queued",)
+
+    asyncio.run(_run())
 
 
 def test_close_force_tears_down_a_reprovisioning_bound_system(migrated_url: str) -> None:

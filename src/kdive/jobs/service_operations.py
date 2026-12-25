@@ -9,6 +9,7 @@ from psycopg import AsyncConnection
 
 from kdive.db.locks import LockScope, advisory_xact_lock
 from kdive.db.repositories import SYSTEMS, ObjectNotFound
+from kdive.domain.capacity.state import SystemState
 from kdive.domain.operations.jobs import Job, JobKind
 from kdive.jobs import queue
 from kdive.jobs.context import authorizing
@@ -52,9 +53,15 @@ class JobOperations:
             system = await SYSTEMS.get(conn, system_id)
             if system is None:
                 raise ObjectNotFound("system", system_id)
-            # Investigation force-close replays a dead-lettered teardown by decision (#2978).
+            # Investigation force-close replays a dead-lettered teardown by decision (#2978). But a
+            # rebuild would become ready after the close if no teardown followed it (#3941).
+            recycle = (
+                queue.JobRecyclePolicy.FAILED_OR_CANCELED
+                if system.state is SystemState.REPROVISIONING
+                else queue.JobRecyclePolicy.NEVER
+            )
             return await enqueue_control_teardown(
-                conn, system, authorizing(ctx, project), recycle=queue.JobRecyclePolicy.NEVER
+                conn, system, authorizing(ctx, project), recycle=recycle
             )
 
     async def find_by_dedup_key(self, conn: AsyncConnection, dedup_key: str) -> Job | None:
