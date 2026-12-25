@@ -36,8 +36,12 @@ class Host:
         state: SystemState = SystemState.FAILED,
         during_lease: bool = False,
         payload: dict[str, str] | None = None,
+        repeated: bool = False,
     ) -> UUID:
-        """Seed a System with its recorded ``changes`` and its earlier teardown ``job``."""
+        """Seed a System with its recorded ``changes`` and its earlier teardown ``job``.
+
+        The job was requested before the changes, or after them if it is ``repeated``.
+        """
         system = await seed_system(self.conn, system_state=state, alloc_state=lease)
         await self.conn.execute(
             "UPDATE systems SET failure_category = 'provisioning_failure' WHERE id = %s", (system,)
@@ -55,13 +59,15 @@ class Host:
         if job is not None:
             await self.conn.execute(
                 "INSERT INTO jobs (kind, state, max_attempts, authorizing, dedup_key, payload, "
-                "failure_context) VALUES ('teardown', %s, 1, %s, %s, %s, %s)",
+                "failure_context, created_at) VALUES ('teardown', %s, 1, %s, %s, %s, %s, "
+                "clock_timestamp() - %s * interval '1 hour')",
                 (
                     job,
                     Jsonb({"principal": "user-1", "agent_session": None, "project": "proj"}),
                     f"{system}:teardown",
                     Jsonb({"system_id": str(system)} | (payload or {})),
                     Jsonb({CANCELED_DURING_LEASE: True} if during_lease else {}),
+                    0 if repeated else 1,
                 ),
             )
         return system
@@ -256,6 +262,18 @@ async def test_a_canceled_teardown_that_must_not_run_again_does_not(
     await host.failed(*changes, state=state, **given)
     assert await host.repair() == 0
     assert await host.teardowns() == [seed.get("job", "canceled")]
+
+
+@STATES
+async def test_a_requested_repeat_of_an_unknown_teardown_runs_after_a_cancel(
+    host: Host, state: SystemState
+) -> None:
+    """The request authorized the repeat, so a cancel during the lease cannot keep the slot."""
+    await host.failed(
+        ("teardown", "unknown"), state=state, job="canceled", during_lease=True, repeated=True
+    )
+    assert await host.repair() == 1
+    assert await host.teardowns() == ["queued"]
 
 
 async def test_a_canceled_teardown_waits_for_the_change_and_for_a_rebuild(host: Host) -> None:

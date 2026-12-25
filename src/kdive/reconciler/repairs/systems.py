@@ -80,7 +80,8 @@ _ORPHAN_TEARDOWN_SKIPPED_STATE_VALUES = (
 # The one automatic teardown of a failed System that never had one (#3941), and of any System whose
 # teardown was canceled while its Allocation was live (#4017): its guest may still exist, nothing is
 # unfinished, and no teardown has an unknown result, which only an explicit request may repeat. A
-# System leaves this list with its job, so each pass reaches further ones.
+# canceled request that came after the unknown result is such a request (ADR-0902). A System leaves
+# this list with its job, so each pass reaches further ones.
 _ONE_TEARDOWN_LIMIT = 100
 _ONE_TEARDOWN_SQL: LiteralString = f"""
 WITH {REMAINING_SYSTEMS}
@@ -92,7 +93,8 @@ WHERE a.state = ANY(%(ended)s) AND s.state <> 'reprovisioning'
   AND ((s.state = 'failed' AND j.id IS NULL)
        OR (j.state = 'canceled' AND j.failure_context ? %(canceled_during_lease)s
            AND NOT j.payload ?| %(authority_markers)s))
-  AND (r.operation, r.result) IS DISTINCT FROM ('teardown', 'unknown')
+  AND ((r.operation, r.result) IS DISTINCT FROM ('teardown', 'unknown')
+       OR (j.state = 'canceled' AND r.begun_at < j.created_at))
   AND NOT EXISTS (SELECT 1 FROM effects e WHERE e.system_id = s.id AND e.closed_at IS NULL)
 ORDER BY s.id LIMIT %(limit)s
 """
@@ -306,7 +308,8 @@ async def report_stranded_orphan_teardowns(
     Allocation gone and no log line. Read-only: the remedy is the operator's `systems.teardown` (or
     `systems.get` for an authority-marked row, whose re-run belongs to the authority path). Returns
     the number of new warnings, which the loop feeds to the repairs counter. Repeated standalone
-    callers supply their own warning history; omitting it makes this a one-shot observation.
+    callers supply their own warning history; omitting it makes this a one-shot observation. A
+    canceled job whose restart waits for an unfinished change is reported too.
     """
     history = TeardownWarningHistory() if warnings is None else warnings
     async with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:

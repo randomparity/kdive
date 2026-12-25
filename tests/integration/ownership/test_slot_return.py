@@ -180,6 +180,35 @@ def test_a_teardown_canceled_during_the_lease_runs_once_after_it(
     run_scene(migrated_url, authority_role_dsns, JobKind.TEARDOWN, drive)
 
 
+@pytest.mark.parametrize("repeated", [False, True])
+def test_a_canceled_unknown_teardown_runs_only_if_an_admin_asked_for_the_repeat(
+    migrated_url: str, authority_role_dsns: _Dsns, repeated: bool
+) -> None:
+    async def drive(world: Scene) -> None:
+        slot = await Slot.of(world, queued=False)
+        killed = await world.kill_worker_during_the_call()
+        if not repeated:
+            await cancel(world, Role.OPERATOR)
+        world.end_call(steps=0)
+        world.accepted.clear()  # the provider kept no record
+        await world.witness_end(killed)
+        await world.reboot()
+        await world.reconcile()
+        (change,) = await world.rows("SELECT result FROM effects")
+        assert change["result"] == "unknown"
+        if repeated:
+            await world.restart_teardown()
+            await cancel(world, Role.OPERATOR)
+        await slot.end_lease()
+        await world.reconcile()
+        await slot.retained()
+        assert (await world.work() is not None) == repeated
+        if repeated:
+            await slot.reused()
+
+    run_scene(migrated_url, authority_role_dsns, JobKind.TEARDOWN, drive)
+
+
 @PLACEMENTS
 def test_an_admin_can_still_stop_a_teardown_after_the_lease(
     migrated_url: str, authority_role_dsns: _Dsns, queued: bool

@@ -403,10 +403,16 @@ job if all of these are true:
 - the job is canceled and has that key;
 - the Allocation has ended, and the guest may still exist (ADR-0676);
 - no change to the System is unfinished, and the last one that did anything is not a teardown with an
-  unknown result ([ADR-0902](0902-claim-begin-settle-and-recover-job-work.md));
+  unknown result ([ADR-0902](0902-claim-begin-settle-and-recover-job-work.md)), unless the canceled
+  request came after that teardown began;
 - the System is not `reprovisioning`, and the provider-host authority does not own the job.
 
 If only a change or a rebuild is unfinished, a later pass restarts the job.
+
+The exception for an unknown result keeps to ADR-0902, which lets an authorized teardown follow one.
+Only a request by an administrator can come after the unknown teardown, because the reconciler makes
+none. Without the exception, an operator could cancel that request during the lease and so keep the
+slot. The restarted job may start one such teardown. If its result is unknown again, nothing repeats it.
 
 **Once.** The restart removes the key, and a cancel after the end does not set it. So a restarted job
 that an admin cancels, or that fails, stays as it is. It carries the
@@ -414,8 +420,8 @@ that an admin cancels, or that fails, stays as it is. It carries the
 teardowns does not repeat it either. The restart is audited as `teardown:recycled`, as the reconciler,
 and the job keeps its first requester ([ADR-0447](0447-recycle-terminal-redates-created-at.md)).
 
-**What users see.** Canceling a teardown keeps the guest, and the disk of a `failed` System, only until
-the Allocation ends. Jobs canceled before this change have no key and are not restarted.
+**What users see.** Canceling a teardown before it starts keeps the guest, and the disk of a `failed`
+System, only until the Allocation ends. Jobs canceled before this change have no key and are not restarted.
 
 Rejected: comparing the time of the cancel with the end of the Allocation. The clocks of two
 transactions do not show which one held the lock first. Also rejected: restarting the job in the
