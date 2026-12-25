@@ -28,6 +28,7 @@ from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.lifecycle.records import System
 from kdive.domain.operations.jobs import Job, JobKind
 from kdive.jobs import queue
+from kdive.jobs.handlers.change_guard import provider_cannot_recover
 from kdive.jobs.payloads import ReprovisionPayload, TeardownPayload
 from kdive.log import bind_context
 from kdive.mcp.responses import ToolResponse, validate_stored
@@ -54,6 +55,7 @@ from kdive.profiles.provider_policy import (
 from kdive.profiles.provisioning import ProvisioningProfile, dump_profile, profile_digest
 from kdive.profiles.types import ProvisioningProfileInput
 from kdive.providers.core.resolver import ProviderResolver
+from kdive.providers.core.runtime import ChangeRecovery
 from kdive.security import audit
 from kdive.security.authz.context import RequestContext
 from kdive.security.authz.rbac import Role, RoleDenied, require_role
@@ -110,6 +112,7 @@ class SystemAdminHandlers:
     profile_policy: ProfilePolicy
     component_sources: ComponentSourceCapabilities
     rootfs_validator: RootfsValidator
+    change_recovery: ChangeRecovery | None
 
     async def reprovision_system(
         self,
@@ -151,6 +154,7 @@ class SystemAdminHandlers:
                     parsed,
                     self.profile_policy,
                     self.rootfs_validator,
+                    self.change_recovery,
                     idempotency_key=idempotency_key,
                     idempotency_kind=kind,
                 )
@@ -168,6 +172,7 @@ async def _reprovision_locked(
     profile: ProvisioningProfile,
     profile_policy: ProfilePolicy,
     rootfs_validator: RootfsValidator,
+    change_recovery: ChangeRecovery | None,
     *,
     idempotency_key: str | None = None,
     idempotency_kind: str,
@@ -185,6 +190,7 @@ async def _reprovision_locked(
                 profile,
                 profile_policy,
                 rootfs_validator,
+                change_recovery,
                 idempotency_key,
                 idempotency_kind,
             )
@@ -210,6 +216,7 @@ async def _reprovision_in_lock(
     profile: ProvisioningProfile,
     profile_policy: ProfilePolicy,
     rootfs_validator: RootfsValidator,
+    change_recovery: ChangeRecovery | None,
     idempotency_key: str | None,
     idempotency_kind: str,
 ) -> ToolResponse:
@@ -276,6 +283,10 @@ async def _reprovision_in_lock(
         return _external_boot_denial(str(system_id), exc, ctx)
     if system.state is not SystemState.READY:
         return _config_error(str(system_id), data={"current_status": system.state.value})
+    if change_recovery is None:
+        # The worker would refuse too, but only after the System had left `ready` (#3941).
+        exc = provider_cannot_recover(profile.provider.kind, JobKind.REPROVISION)
+        return ToolResponse.failure_from_error(str(system_id), exc)
     # An ordinary teardown enqueue leaves the System `ready`, so only its job row shows it is
     # pending (#2979). A settled row is safe: the teardown handler re-checks state under this lock.
     # Below the READY check, so a System the teardown already moved keeps its `current_status`.

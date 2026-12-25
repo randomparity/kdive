@@ -48,6 +48,7 @@ from kdive.jobs.handlers.external_boot.operations import ExternalBootOperations
 from kdive.jobs.models import HandlerRegistry
 from kdive.jobs.payloads import ReprovisionPayload, TeardownPayload
 from kdive.mcp.auth import RequestContext
+from kdive.mcp.responses import ToolResponse
 from kdive.mcp.tools.lifecycle.systems import admin as systems_admin
 from kdive.mcp.tools.lifecycle.systems.admin import SystemAdminHandlers, teardown_system
 from kdive.mcp.tools.lifecycle.systems.provision import SystemProvisionHandlers
@@ -70,6 +71,7 @@ from tests.mcp import systems_support
 from tests.mcp.systems_support import (
     SYSTEM_ADMIN_HANDLERS,
     SYSTEM_PROVISION_HANDLERS,
+    TEST_CHANGE_RECOVERY,
     TEST_COMPONENT_SOURCES,
     TEST_DT,
     TEST_PROFILE_POLICY,
@@ -280,7 +282,9 @@ def _provision_handlers(
 def _admin_handlers(
     rootfs_validator: Callable[[RootfsSource], None] = _noop_rootfs_validator,
 ) -> SystemAdminHandlers:
-    return SystemAdminHandlers(TEST_PROFILE_POLICY, TEST_COMPONENT_SOURCES, rootfs_validator)
+    return SystemAdminHandlers(
+        TEST_PROFILE_POLICY, TEST_COMPONENT_SOURCES, rootfs_validator, TEST_CHANGE_RECOVERY
+    )
 
 
 def _artifact_rootfs_profile() -> dict[str, Any]:
@@ -2869,6 +2873,43 @@ def test_reprovision_recycles_settled_same_profile_job(migrated_url: str, job_st
         assert again.object_id == first.object_id
         assert row["state"] == "queued" and row["attempt"] == 0 and row["error_category"] is None
         assert state == "reprovisioning"
+
+    asyncio.run(_run())
+
+
+def test_reprovision_is_refused_when_the_provider_cannot_answer_about_a_change(
+    migrated_url: str,
+) -> None:
+    """#3941: the refusal comes before every write, so the System stays `ready`."""
+
+    async def _run() -> None:
+        async with systems_support.pool(migrated_url) as pool:
+            alloc_id = await _scoped_active_allocation(pool)
+            sys_id = await _seed_ready_system(pool, alloc_id)
+            handlers = replace(_admin_handlers(), change_recovery=None)
+
+            async def request() -> ToolResponse:
+                return await handlers.reprovision_system(
+                    pool, ctx(), system_id=sys_id, profile=_active_allocation_profile()
+                )
+
+            async with pool.connection() as conn:
+                before = await SYSTEMS.get(conn, UUID(sys_id))
+            refused = await request()
+            async with pool.connection() as conn:
+                assert await SYSTEMS.get(conn, UUID(sys_id)) == before
+                assert before is not None and before.state is SystemState.READY
+                counted = await conn.execute("SELECT count(*) FROM jobs")
+                assert await counted.fetchone() == (0,)
+            assert refused.status == "error"
+            assert refused.error_category == "configuration_error"
+            assert refused.object_id == sys_id
+            assert "reprovision" in (refused.detail or "")
+
+            # A repeated call for a running reprovision is still a poll.
+            first = await _reprovision(pool, ctx(), sys_id, _active_allocation_profile())
+            assert first.status == "queued"
+            assert (await request()).object_id == first.object_id
 
     asyncio.run(_run())
 

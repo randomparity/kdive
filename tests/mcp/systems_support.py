@@ -110,10 +110,12 @@ SYSTEM_PROVISION_HANDLERS = SystemProvisionHandlers(
     TEST_COMPONENT_SOURCES,
     lambda _: None,
 )
+TEST_CHANGE_RECOVERY = ChangeRecovery("qemu:///system", reply_lost)
 SYSTEM_ADMIN_HANDLERS = SystemAdminHandlers(
     TEST_PROFILE_POLICY,
     TEST_COMPONENT_SOURCES,
     lambda _: None,
+    TEST_CHANGE_RECOVERY,
 )
 
 PROVISIONING_PROFILE: dict[str, Any] = {
@@ -259,7 +261,7 @@ def provider_resolver(
             supports_diagnostic_sysrq=supports_diagnostic_sysrq,
             supports_crash_watch=supports_crash_watch,
         ),
-        change_recovery=ChangeRecovery("qemu:///system", reply_lost),
+        change_recovery=TEST_CHANGE_RECOVERY,
         rootfs=RootfsCapabilities(validator=lambda _: None),
         platform_root_cmdline=platform_root_cmdline,
         bootstrap_key=(

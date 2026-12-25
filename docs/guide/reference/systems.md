@@ -373,6 +373,10 @@ failed or was canceled.
 Re-applying a profile the System applied before runs a fresh attempt of that
 profile's job.
 
+Refused with `configuration_error` (`reason: provider_change_not_recoverable`), and the
+System stays `ready`, on a provider that cannot yet report whether an interrupted change
+has ended, such as remote-libvirt.
+
 If the job ends before the rebuild does, for example because it was canceled, the System
 becomes `failed` (`reprovision_incomplete` unless the job has a better reason). A teardown
 of what the rebuild left is queued, unless the rebuild had changed nothing or it is unknown
