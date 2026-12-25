@@ -23,6 +23,14 @@ class ResourceKind(StrEnum):
     BYO_HOST = "byo-host"
 
 
+class LeakedDomain(StrEnum):
+    """What KDIVE knows about a leaked domain; only an inspected one lets its host take new work."""
+
+    REMOVING = "removing"
+    UNINSPECTED = "uninspected"
+    INSPECTED = "inspected"
+
+
 class Resource(DomainModel):
     """A registered provider resource host."""
 
@@ -38,10 +46,20 @@ class Resource(DomainModel):
     owner_project: str | None = None
     affinity_allowlist: list[str] = Field(default_factory=list)
     lease_expires_at: datetime | None = None
+    leaked_domains: dict[str, LeakedDomain] = Field(default_factory=dict)
 
     @property
     def capability_view(self) -> ResourceCapabilities:
         return ResourceCapabilities.from_mapping(self.capabilities)
 
+    @property
+    def blocking_domains(self) -> dict[str, LeakedDomain]:
+        """The leaked domains that keep new work off this host (#3941)."""
+        return {
+            name: state
+            for name, state in self.leaked_domains.items()
+            if state is not LeakedDomain.INSPECTED
+        }
 
-__all__ = ["ManagedBy", "Resource", "ResourceKind"]
+
+__all__ = ["LeakedDomain", "ManagedBy", "Resource", "ResourceKind"]

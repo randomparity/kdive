@@ -13,7 +13,7 @@ from kdive.db import migrate
 def test_latest_migrations_are_discovered_in_order() -> None:
     migrations = migrate.discover_migrations()
 
-    assert [(item.version, item.filename) for item in migrations[-107:]] == [
+    assert [(item.version, item.filename) for item in migrations[-108:]] == [
         ("0103", "0103_worker_incarnations.sql"),
         ("0104", "0104_worker_fence_roles.sql"),
         ("0105", "0105_worker_fence_functions.sql"),
@@ -121,6 +121,7 @@ def test_latest_migrations_are_discovered_in_order() -> None:
         ("0213", "0213_claim_rechecks_hold.sql"),
         ("0214", "0214_reprovision_changes.sql"),
         ("0215", "0215_effects_system_begun_index.sql"),
+        ("0216", "0216_resource_leaked_domains.sql"),
     ]
 
 
