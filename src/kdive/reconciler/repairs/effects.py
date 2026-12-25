@@ -48,6 +48,12 @@ _log = logging.getLogger(__name__)
 
 _BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 _UNSETTLED_LIMIT = 100
+# The advice is read long after it was saved, so it must stay true whatever has run since.
+_UNKNOWN_ADVICE = {
+    EffectOperation.PROVISION: "recovery fails the System and queues a teardown of what is left, "
+    "unless one was already requested; call systems.teardown only if that job fails or is canceled",
+    EffectOperation.TEARDOWN: "call systems.teardown to repeat it",
+}
 
 
 async def recover_unfinished_effects(
@@ -147,25 +153,29 @@ async def _close(conn: AsyncConnection, effect: Effect, result: EffectResult) ->
 async def _fail_job(conn: AsyncConnection, effect: Effect) -> None:
     """Fail the job whose change has an unknown result, so that no attempt repeats the change.
 
-    A job that already failed keeps its category but gets the reason, so that its reader learns that
-    no retry follows. A canceled job, or one that a new request has restarted since, is left alone.
+    A job that already failed keeps its category and message but gets the reason, so that its reader
+    learns that no retry follows. A canceled job, or one that a new request has restarted since, is
+    left alone. A later claim is not: while the change is unfinished, none can be a new request.
     """
-    context: dict[str, str] = {
-        "failure_message": f"the {effect.operation} was interrupted and its result is unknown; "
-        "it is not repeated automatically; systems.teardown removes the System",
-        "failure_detail_reason": UNKNOWN_RESULT_REASON,
-    }
-    if effect.operation == EffectOperation.TEARDOWN:
+    operation = EffectOperation(effect.operation)
+    message = (
+        f"the {operation} was interrupted and its result is unknown; "
+        f"it is not repeated automatically; {_UNKNOWN_ADVICE[operation]}"
+    )
+    context: dict[str, str] = {"failure_detail_reason": UNKNOWN_RESULT_REASON}
+    if operation is EffectOperation.TEARDOWN:
         context["teardown_recovery_reason"] = "teardown_result_unknown"
     await conn.execute(
-        "UPDATE jobs SET state = 'failed', failure_context = failure_context || %s, "
+        "UPDATE jobs SET state = 'failed', failure_context = failure_context || %s "
+        "|| jsonb_build_object('failure_message', "
+        "concat_ws('; ', failure_context->>'failure_message', %s::text)), "
         "error_category = CASE state WHEN 'failed' THEN error_category ELSE %s END "
-        "WHERE id = %s AND claim_number = %s AND attempt > 0 AND state = ANY(%s)",
+        "WHERE id = %s AND attempt > 0 AND state = ANY(%s)",
         (
             Jsonb(context),
+            message,
             ErrorCategory.INFRASTRUCTURE_FAILURE.value,
             effect.job_id,
-            effect.claim_number,
             [JobState.QUEUED.value, JobState.RUNNING.value, JobState.FAILED.value],
         ),
     )

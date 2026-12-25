@@ -10,8 +10,10 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
+import libvirt
 import psycopg
 import pytest
 from psycopg.types.json import Jsonb
@@ -27,6 +29,7 @@ from kdive.jobs.handlers.systems import reprovision_handler, restore_handler, te
 from kdive.jobs.payloads import Authorizing, TeardownPayload
 from kdive.profiles.provisioning import ProvisioningProfile, profile_digest
 from kdive.providers.shared.runtime_paths import domain_name_for
+from kdive.services.effects import last_change
 from kdive.services.systems.reclaim import reclaim_system_core_after_provider_teardown
 from tests.conftest import _RoleDsns
 from tests.db.system_ledger_support import connect, seed_system
@@ -300,6 +303,50 @@ def test_teardown_releases_devices_and_deletes_every_row(
         assert row is not None and row.state is SystemState.TORN_DOWN
         assert await devices_for_system(owner, sid) == []
         assert events == [f"release_all:{domain_name_for(sid)}"]
+
+    _run(migrated_url, authority_role_dsns, scenario)
+
+
+class _LostReply(libvirt.libvirtError):
+    def __init__(self) -> None:
+        self.err = (libvirt.VIR_ERR_INTERNAL_ERROR, libvirt.VIR_FROM_RPC, "end of file", 2)
+
+
+@pytest.mark.parametrize("releasing", ["snapshots", "devices"])
+def test_a_connection_lost_while_releasing_stops_the_teardown_and_keeps_the_hold(
+    migrated_url: str, authority_role_dsns: _RoleDsns, releasing: str
+) -> None:
+    """The release may still be running, so the domain is not touched after it."""
+    provisioner = FakeProvisioning()
+
+    def lost(_domain_name: str) -> None:
+        error = CategorizedError("release failed", category=ErrorCategory.INFRASTRUCTURE_FAILURE)
+        raise error from _LostReply()
+
+    async def scenario(
+        owner: psycopg.AsyncConnection, pool: AsyncConnectionPool, sid: UUID
+    ) -> None:
+        rows = await _seed_rows(owner, sid)
+        snapshotter, hotplugger = _Snapshotter(), _Hotplug([])
+        broken = (
+            (snapshotter, "delete_all") if releasing == "snapshots" else (hotplugger, "release_all")
+        )
+        async with pool.connection() as conn:
+            with patch.object(*broken, lost), pytest.raises(CategorizedError):
+                await run_claimed(
+                    teardown_handler,
+                    conn,
+                    await _claimed_teardown(owner, sid),
+                    resolver=provider_resolver(
+                        provisioner=provisioner, snapshotter=snapshotter, hotplugger=hotplugger
+                    ),
+                    artifact_store=INERT_OBJECT_STORE,
+                )
+
+        change = await last_change(owner, sid)
+        assert change is not None and change.returned_at is not None and change.closed_at is None
+        assert provisioner.torn_down == []
+        assert set(await _states(owner, sid)) == set(rows.values())
 
     _run(migrated_url, authority_role_dsns, scenario)
 

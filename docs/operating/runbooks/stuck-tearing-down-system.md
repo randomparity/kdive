@@ -162,9 +162,9 @@ Read the failed job with `jobs.get`. Its `teardown_recovery_reason` is
 `teardown_terminal_failure` for a permanent failure, or `teardown_result_unknown` when an
 interrupted teardown was closed with an unknown result. Lease-expired rows without positive
 reaper evidence require operator inspection. The reconciler warning names the stable
-reason and this runbook. Original provider diagnostics remain on the failed job, except with
-`teardown_result_unknown`: recovery then writes its own `failure_message` and
-`failure_detail_reason` over any that the provider left.
+reason and this runbook. Original provider diagnostics remain on the failed job. With
+`teardown_result_unknown`, recovery adds its own advice after the provider's `failure_message` and
+sets `failure_detail_reason` to `change_result_unknown`, in place of any the provider left.
 
 After correcting the cause, an admin invokes `systems.teardown` with a new or omitted
 `idempotency_key`, then polls `jobs.wait` and confirms `systems.get` reports `torn_down` before

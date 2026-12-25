@@ -219,6 +219,15 @@ def test_other_systems_are_left_alone(
     _drive(migrated_url, dsn, body)
 
 
+_UNKNOWN_MESSAGE = {
+    "provision": "the provision was interrupted and its result is unknown; it is not repeated "
+    "automatically; recovery fails the System and queues a teardown of what is left, unless one "
+    "was already requested; call systems.teardown only if that job fails or is canceled",
+    "teardown": "the teardown was interrupted and its result is unknown; it is not repeated "
+    "automatically; call systems.teardown to repeat it",
+}
+
+
 async def _recover_as_unknown(
     owner: AsyncConnection, pool: AsyncConnectionPool, worker: str
 ) -> None:
@@ -260,15 +269,14 @@ def test_an_unknown_result_ends_the_job_and_says_that_no_retry_follows(
             owner,
             "SELECT state, error_category, failure_context->>'failure_detail_reason', "
             "failure_context->>'teardown_recovery_reason', "
-            "failure_context->>'failure_message' LIKE '%%systems.teardown%%' "
-            "FROM jobs WHERE id = %s",
+            "failure_context->>'failure_message' FROM jobs WHERE id = %s",
             job,
         ) == (
             "failed",
             category,
             "change_result_unknown",
             "teardown_result_unknown" if operation == "teardown" else None,
-            True,
+            _UNKNOWN_MESSAGE[operation],
         )
         async with pool.connection() as conn:
             if operation == "provision":
@@ -276,6 +284,27 @@ def test_an_unknown_result_ends_the_job_and_says_that_no_retry_follows(
                 return
             assert await repair_stalled_tearing_down_systems(conn) == 0
         assert await _row(owner, "SELECT state FROM jobs WHERE id = %s", job) == ("failed",)
+
+    _drive(migrated_url, dsn, body)
+
+
+@pytest.mark.parametrize("operation", ["provision", "teardown"])
+def test_an_unknown_result_keeps_what_the_provider_said(
+    migrated_url: str, dsn: str, operation: str
+) -> None:
+    async def body(owner: AsyncConnection, pool: AsyncConnectionPool) -> None:
+        _system, job, worker = await _seed(owner, operation, job_category="control_failure")
+        await owner.execute(
+            "UPDATE jobs SET failure_context = %s WHERE id = %s",
+            (Jsonb({"failure_message": "end of file", "failure_detail_step": "destroy"}), job),
+        )
+        await _recover_as_unknown(owner, pool, worker)
+        (category, context) = await _row(
+            owner, "SELECT error_category, failure_context FROM jobs WHERE id = %s", job
+        )
+        assert category == "control_failure"
+        assert context["failure_message"] == f"end of file; {_UNKNOWN_MESSAGE[operation]}"
+        assert context["failure_detail_step"] == "destroy"
 
     _drive(migrated_url, dsn, body)
 
@@ -336,15 +365,41 @@ def test_the_automatic_retry_of_a_teardown_needs_a_known_result(
     _drive(migrated_url, dsn, body)
 
 
+@pytest.mark.parametrize("operation", ["provision", "teardown"])
 @pytest.mark.parametrize(
-    "restarted", ["state = 'queued', attempt = 0", "state = 'running', claim_number = 2"]
+    ("job_state", "attempt"), [("queued", 1), ("running", 2)], ids=["returned", "running"]
 )
-def test_an_unknown_result_does_not_fail_a_restarted_job(
-    migrated_url: str, dsn: str, restarted: LiteralString
+def test_an_unknown_change_is_not_repeated_by_a_later_claim(
+    migrated_url: str, dsn: str, operation: str, job_state: str, attempt: int
 ) -> None:
     async def body(owner: AsyncConnection, pool: AsyncConnectionPool) -> None:
+        _system, job, worker = await _seed(owner, operation, job_state=job_state, attempt=attempt)
+        await owner.execute("UPDATE jobs SET claim_number = 2 WHERE id = %s", (job,))
+        await _recover_as_unknown(owner, pool, worker)
+        assert await _row(owner, "SELECT state FROM jobs WHERE id = %s", job) == ("failed",)
+
+    _drive(migrated_url, dsn, body)
+
+
+@pytest.mark.parametrize("operation", ["provision", "teardown"])
+@pytest.mark.parametrize("claim", [1, 2])
+def test_an_unknown_result_leaves_a_canceled_job_alone(
+    migrated_url: str, dsn: str, operation: str, claim: int
+) -> None:
+    async def body(owner: AsyncConnection, pool: AsyncConnectionPool) -> None:
+        _system, job, worker = await _seed(owner, operation, job_state="canceled", attempt=claim)
+        await owner.execute("UPDATE jobs SET claim_number = %s WHERE id = %s", (claim, job))
+        before = await _row(owner, "SELECT * FROM jobs WHERE id = %s", job)
+        await _recover_as_unknown(owner, pool, worker)
+        assert await _row(owner, "SELECT * FROM jobs WHERE id = %s", job) == before
+
+    _drive(migrated_url, dsn, body)
+
+
+def test_an_unknown_result_does_not_fail_a_restarted_job(migrated_url: str, dsn: str) -> None:
+    async def body(owner: AsyncConnection, pool: AsyncConnectionPool) -> None:
         _system, job, worker = await _seed(owner, "teardown", job_state="canceled")
-        await owner.execute("UPDATE jobs SET " + restarted + " WHERE id = %s", (job,))
+        await owner.execute("UPDATE jobs SET state = 'queued', attempt = 0 WHERE id = %s", (job,))
         before = await _row(owner, "SELECT * FROM jobs WHERE id = %s", job)
         await _recover_as_unknown(owner, pool, worker)
         assert await _row(owner, "SELECT * FROM jobs WHERE id = %s", job) == before

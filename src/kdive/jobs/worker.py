@@ -28,6 +28,7 @@ from uuid import UUID
 
 from psycopg import AsyncConnection, OperationalError
 from psycopg import Error as PsycopgError
+from psycopg.errors import ReadOnlySqlTransaction
 from psycopg_pool import AsyncConnectionPool, PoolTimeout
 from pydantic import SecretStr, ValidationError
 
@@ -635,7 +636,11 @@ class Worker:
             return False
         if isinstance(result_ref, Finalized):
             if result_ref.job is None:
-                _log.warning("job %s ended before its change finished; result dropped", job.id)
+                _log.warning(
+                    "job %s ended before its change finished; result dropped",
+                    job.id,
+                    exc_info=result_ref.failure,
+                )
             elif result_ref.failure is not None:
                 span.set_outcome("error")
                 category = failure_category(result_ref.failure)
@@ -669,8 +674,10 @@ class Worker:
                 async with self._pool.connection() as conn:
                     await unsaved.save(conn, credential=self._incarnation_credential)
                 break
-            except OperationalError as exc:
-                if stop.is_set():
+            except PsycopgError as exc:
+                # A standby refuses writes until it is promoted, which is not an OperationalError.
+                read_only = exc.sqlstate == ReadOnlySqlTransaction.sqlstate
+                if stop.is_set() or not (read_only or isinstance(exc, OperationalError)):
                     raise
                 _log.warning("%s; trying again: %s", unsaved, exc)
                 await _sleep_until_stop(stop, delay)

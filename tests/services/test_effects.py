@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from dataclasses import replace
 from datetime import timedelta
 from typing import cast
 from uuid import UUID, uuid4
@@ -24,7 +23,11 @@ from kdive.services.effects import EffectOperation, EffectResult
 from tests.conftest import _RoleDsns
 from tests.reconciler.conftest import connect, seed_system
 from tests.support.effects import add_incarnation, hold_system, local_binding, release_hold
-from tests.support.worker_fence import dequeue_as_current_worker, incarnation_credential
+from tests.support.worker_fence import (
+    dequeue_as_current_worker,
+    incarnation_credential,
+    register_worker,
+)
 
 _AUTH = Authorizing(principal="user-1", agent_session="s", project="proj")
 _CREDENTIAL = incarnation_credential("worker")
@@ -180,23 +183,118 @@ def test_a_worker_that_lost_its_job_cannot_start_a_change(
     _run(migrated_url, authority_role_dsns, check)
 
 
+@pytest.mark.parametrize("loss", ["lease", "claim", None])
+def test_only_a_current_claim_settles_a_change_that_was_already_completed(
+    migrated_url: str, authority_role_dsns: _RoleDsns, loss: str | None
+) -> None:
+    async def check(owner: AsyncConnection, worker: AsyncConnection, job: Job, system: UUID):
+        if loss == "lease":
+            await owner.execute(
+                "UPDATE jobs SET lease_expires_at = now() - interval '1 second' WHERE id = %s",
+                (job.id,),
+            )
+        elif loss == "claim":
+            await owner.execute("UPDATE jobs SET claim_number = 2 WHERE id = %s", (job.id,))
+        settled = await effects.finish_without_change(
+            worker, job, system, _make_ready(worker, system), credential=_CREDENTIAL
+        )
+        assert settled is (loss is None)
+        assert await _state(owner, system) == ("provisioning" if loss else "ready")
+
+    _run(migrated_url, authority_role_dsns, check)
+
+
 def test_a_later_claim_shuts_out_the_earlier_one(
     migrated_url: str, authority_role_dsns: _RoleDsns
 ) -> None:
     async def check(owner: AsyncConnection, worker: AsyncConnection, job: Job, system: UUID):
         effect = await _begin(worker, job, system)
-        await owner.execute("UPDATE jobs SET claim_number = 2 WHERE id = %s", (job.id,))
-        assert not await effects.record_return(
-            worker, effect, EffectResult.NOTHING, credential=_CREDENTIAL
+        current = await register_worker(owner, "second")
+        await owner.execute(
+            "UPDATE jobs SET claim_number = 2, worker_id = 'second' WHERE id = %s", (job.id,)
         )
-        assert await _row(owner, effect) == (False, None)
         # The current claim cannot write the earlier claim's row either.
-        later = replace(effect, claim_number=2)
+        for credential in (_CREDENTIAL, current):
+            assert not await effects.record_return(
+                worker, effect, EffectResult.NOTHING, credential=credential
+            )
+        later = job.model_copy(update={"claim_number": 2, "worker_id": "second"})
         with pytest.raises(effects.SystemHeld):
-            await _begin(worker, job.model_copy(update={"claim_number": 2}), system)
-        assert await _row(owner, later) == (False, None)
+            await _begin(worker, later, system, credential=current)
+        assert await _row(owner, effect) == (False, None)
 
     _run(migrated_url, authority_role_dsns, check)
+
+
+def test_a_claim_does_not_miss_a_change_saved_while_it_runs(migrated_url: str) -> None:
+    """The lease ends while the change is being saved, so the job looks free to a second claim."""
+
+    async def drive() -> None:
+        async with (
+            await connect(migrated_url) as first,
+            await connect(migrated_url) as second,
+            await connect(migrated_url) as owner,
+            await connect(migrated_url) as blocker,
+        ):
+            system = await seed_system(owner, system_state=SystemState.PROVISIONING)
+            job = await _claimed(owner, system, kind=JobKind.PROVISION)
+            # Reading this later job makes the claim wait, after it has looked at the first one.
+            slow = await queue.enqueue(
+                owner, JobKind.PROVISION, SystemPayload(system_id=str(system)), _AUTH, "slow"
+            )
+            await owner.execute("UPDATE jobs SET attempt = max_attempts WHERE id = %s", (slow.id,))
+            free = await queue.enqueue(
+                owner,
+                JobKind.PROVISION,
+                SystemPayload(system_id=str(await seed_system(owner))),
+                _AUTH,
+                "free",
+            )
+            await owner.execute(
+                "UPDATE jobs SET lease_expires_at = clock_timestamp() + interval '3 seconds' "
+                "WHERE id = %s",
+                (job.id,),
+            )
+            before = await _job(owner, job.id)
+            async with blocker.transaction():
+                await blocker.execute("LOCK TABLE external_boot_authorities")
+                async with first.transaction():
+                    effect = await _begin(first, job, system)
+                    await owner.execute(
+                        "SELECT pg_sleep(GREATEST(0, EXTRACT(EPOCH FROM lease_expires_at - "
+                        "clock_timestamp()) + 0.01)) FROM jobs WHERE id = %s",
+                        (job.id,),
+                    )
+                    claim = asyncio.create_task(dequeue_as_current_worker(second, "second"))
+                    await _wait_for_lock(owner, second)
+            assert await claim is None, "a held System's job was claimed"
+            assert await _job(owner, job.id) == before
+            following = await dequeue_as_current_worker(second, "second")
+            assert following is not None and following.id == free.id
+            await owner.execute("SELECT 1 FROM jobs FOR UPDATE NOWAIT")
+            assert await effects.record_return(
+                first, effect, EffectResult.COMPLETED, credential=_CREDENTIAL
+            )
+
+    asyncio.run(drive())
+
+
+async def _job(conn: AsyncConnection, job_id: UUID) -> tuple[object, ...] | None:
+    return await (await conn.execute("SELECT * FROM jobs WHERE id = %s", (job_id,))).fetchone()
+
+
+async def _wait_for_lock(conn: AsyncConnection, waiter: AsyncConnection) -> None:
+    async with asyncio.timeout(10):
+        while True:
+            row = await (
+                await conn.execute(
+                    "SELECT wait_event_type = 'Lock' FROM pg_stat_activity WHERE pid = %s",
+                    (waiter.info.backend_pid,),
+                )
+            ).fetchone()
+            if row == (True,):
+                return
+            await asyncio.sleep(0.01)
 
 
 def test_a_worker_cannot_write_a_change_that_is_not_its_own(
@@ -209,8 +307,12 @@ def test_a_worker_cannot_write_a_change_that_is_not_its_own(
         denied = pytest.raises(psycopg.errors.InsufficientPrivilege)
         with denied:
             await release_hold(worker, effect_id)
-        with denied:
-            await hold_system(worker, system)
+        with pytest.raises(psycopg.errors.InsufficientPrivilege, match="table effects"):
+            await worker.execute(
+                "INSERT INTO effects (system_id, job_id, claim_number, worker, operation, "
+                "domain_name) VALUES (%s, %s, %s, %s, 'provision', 'domain')",
+                (system, job.id, job.claim_number, job.worker_id),
+            )
         with denied:
             await _begin(worker, job, await seed_system(owner))
         with denied:
@@ -443,6 +545,7 @@ def test_the_change_functions_resolve_names_in_the_system_catalog_first(migrated
             "SELECT proname, proconfig FROM pg_proc WHERE proname = ANY(%s)",
             (
                 [
+                    "claim_worker_job",
                     "begin_effect",
                     "record_effect_return",
                     "effect_proofs",
@@ -451,5 +554,5 @@ def test_the_change_functions_resolve_names_in_the_system_catalog_first(migrated
                 ],
             ),
         ).fetchall()
-    assert len(rows) == 5
+    assert len(rows) == 6
     assert {tuple(config) for _, config in rows} == {("search_path=pg_catalog, pg_temp",)}
