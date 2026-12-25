@@ -349,6 +349,7 @@ def test_in_flight_register_is_reported_as_error(migrated_url: str) -> None:
             result = await _check("p", _FakeGuest(), registry).run()
         assert result.status is CheckStatus.ERROR
         assert "in flight" in result.detail
+        assert "heartbeat_at" in result.detail and "released_at" in result.detail
         assert result.fix is None
 
     asyncio.run(_run())
