@@ -290,9 +290,7 @@ This changes four earlier amendments:
   System. That also drops the #2978 amendment's refusal in `ops.force_teardown`. One part stays:
   `repair_orphaned_systems` still skips the System until it leaves `reprovisioning`, no longer for a
   missing edge but because a teardown queued there could repeat an unknown teardown, which only an
-  explicit request may do. So if the reprovision of an orphaned System ends in `failed`, nothing
-  tears it down unless the settlement below queued a teardown. The teardown of failed Systems when
-  their lease ends belongs to a later part of #3941.
+  explicit request may do. If the reprovision ends in `failed`, the next amendment applies.
 - **#2979 (reprovision refuses under a live teardown job):** the refusal stays. The teardown
   handler's terminal `conflict` behind it is gone, because the handler can now do the work.
 - **#2980 (the reconciler settles a stalled reprovision):** the lane and its 15-minute wait are
@@ -341,3 +339,31 @@ teardown job (`FAILED_OR_CANCELED`), whatever state the System is in. That repla
 restart is an explicit request by a project admin, as `systems.teardown` is, and is audited as
 `teardown:recycled` with the caller's name. A succeeded job still replays, and jobs marked for the
 provider-host authority keep their own rules.
+
+**Failed Systems.** `repair_orphaned_systems` now also tears down a `failed` System whose Allocation
+has ended. That replaces the statements in the #2908, #2978 and #3940 amendments that no reconciler
+lane does so. It queues one teardown job, as the reconciler, if all of these are true:
+
+- the guest may still exist, by the rule that decides whether the slot is held (ADR-0676);
+- no change to the System is unfinished, and the last one is not a teardown with an unknown result,
+  which only an explicit request may repeat;
+- the System has no teardown job, whatever became of it.
+
+So there is one automatic job for each System, and it is never restarted by itself. A pass queues at
+most 100, because an upgrade can find many at once. The System stays `failed`, with its failure
+category, jobs, recorded changes and audit rows, and the request is audited as `teardown:queued`.
+
+If that job fails or is canceled, or an earlier one did, the slot stays held. That includes a System
+whose domain the provider-host authority owns, because the worker refuses its ordinary teardown.
+`stranded_orphan_teardowns` then warns about the failed System too, and the
+[held-slot runbook](../operating/runbooks/held-host-slot.md) says what to do.
+
+**What is lost.** The teardown deletes the failed guest's disk, which used to stay until somebody
+asked. The Allocation of a failed System does not last until its lease expires: once its only System
+is terminal, the reconciler releases it ([ADR-0109](0109-reap-leaked-active-allocation.md)), on the next pass if the Allocation has
+not changed for two minutes. The disk is then usually gone within a few passes of the failure. The
+runbook says how to keep one. Console parts and SysRq output are not affected, because the
+reconciler already deleted those of `failed` Systems.
+
+Rejected: waiting for the lease to expire, or for a fixed time after the failure. A host with one
+slot would stay blocked after every failed provision, which is what ADR-0109 removed.

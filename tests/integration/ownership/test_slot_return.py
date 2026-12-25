@@ -15,6 +15,7 @@ import pytest
 
 from kdive.domain.operations.jobs import JobKind
 from kdive.mcp.tools.lifecycle.allocations.lifecycle import release_allocation
+from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from tests.integration.conftest import request_context
 from tests.integration.ownership.cases import competing
 from tests.integration.ownership.converted import Scene, run_scene
@@ -62,7 +63,7 @@ class Slot:
         require_held(response)
         assert response.data["in_use_held_only"] == held_only
 
-    async def reused(self) -> None:
+    async def reused(self, *, system: str = "torn_down") -> None:
         """The competitor holds the slot, and nobody else does."""
         if self.queued:
             await self.world.reconcile()
@@ -71,7 +72,7 @@ class Slot:
             assert response.status == "granted", response
         assert await self._competitor() == ["granted"], "the free slot was not reused"
         (row,) = await self.world.rows("SELECT state FROM systems WHERE id = %s", self.world.system)
-        assert row["state"] == "torn_down"
+        assert row["state"] == system
 
     async def _competitor(self) -> list[str]:
         rows = await self.world.rows("SELECT state FROM allocations WHERE project = 'competitor'")
@@ -154,3 +155,31 @@ def test_an_unknown_teardown_keeps_the_slot_until_an_administrator_repeats_it(
         await slot.reused()
 
     run_scene(migrated_url, authority_role_dsns, JobKind.TEARDOWN, drive)
+
+
+@PLACEMENTS
+def test_a_failed_system_is_removed_after_its_lease(
+    migrated_url: str, authority_role_dsns: _Dsns, queued: bool
+) -> None:
+    """Nobody has to ask for the teardown, and the failure stays visible (ADR 0435)."""
+
+    async def drive(world: Scene) -> None:
+        slot = await Slot.of(world, queued=queued)
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(world.work(delayed=True))
+            await world.called()
+            world.domains[domain_name(world.system)] = world.system  # what the failure leaves
+            world.end_call(steps=0)
+        failed = await world.rows("SELECT state, failure_category FROM systems")
+        assert failed[0]["state"] == "failed"
+        await world.reconcile()
+        assert await world.work() is None, "torn down during its lease"
+        await slot.end_lease()
+        await slot.retained()
+        await world.reconcile()
+        assert await world.work() is not None
+        assert not world.domains
+        await slot.reused(system="failed")
+        assert await world.rows("SELECT state, failure_category FROM systems") == failed
+
+    run_scene(migrated_url, authority_role_dsns, JobKind.PROVISION, drive)

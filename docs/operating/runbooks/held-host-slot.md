@@ -4,7 +4,8 @@ A host slot and its PCIe devices stay in use until the System that used them is 
 after the Allocation was released or expired
 ([ADR-0676](../../adr/0676-at-capacity-denial-host-wide-breakdown.md), #3941). Normally the
 reconciler tears the System down and the slot returns within a few passes. Use this runbook when it
-does not, or when an upgrade shows slots in use that used to be counted as free.
+does not, or when an upgrade shows slots in use that used to be counted as free. The
+[last section](#keep-the-disk-of-a-failed-system) says how to keep the disk of a failed System.
 
 ## Symptom
 
@@ -17,6 +18,10 @@ As platform auditor, run `inventory.list` with the host's `resource_id`. Look fo
 not `torn_down` and whose Allocation is `released`, `expired` or `failed`. A `failed` System holds
 the slot only if its guest may still exist; the listing does not show which, and repeating its
 teardown is safe.
+
+The reconciler tears down each System once by itself, a `failed` one included. If that teardown
+failed or was canceled, it logs one warning, `orphaned system ... has a ... teardown job`, which names
+the System and the job. It does not repeat a teardown whose result is unknown.
 
 `systems.get` returns `data.recovery` if a change to the System is unfinished. It names what is
 still missing.
@@ -42,5 +47,27 @@ after confirming on the host that the guest is gone.
 ## After an upgrade
 
 Systems from before provider changes were recorded are judged by their old records. A `failed`
-System that was once ready and has no successful teardown job holds its slot until you tear it down.
-One that failed before it was ever ready does not, even if part of its guest is left.
+System that was once ready and has no successful teardown job holds its slot. The reconciler tears
+it down if it has no teardown job at all, at most 100 Systems in a pass; otherwise you must. **This
+deletes the disks of old failed Systems.** Copy any that you need before the upgrade. A System that
+failed before it was ever ready holds no slot, even if part of its guest is left.
+
+## Keep the disk of a failed System
+
+The teardown deletes the System's disk. The failure category, job errors, recorded changes and audit
+rows stay.
+
+The time to act is short. When its only System has failed, an Allocation is released by the
+reconciler and not only by its lease: on the next pass, if the Allocation has not changed for two
+minutes. The teardown follows in the same pass or the next. A renewal only delays it. After a failed
+provision there is often no disk, because the provider removes what it created. To inspect the disk
+of a local-libvirt System:
+
+1. Stop the reconciler service. No lease expires and no request is promoted until it runs again.
+2. Check with `jobs.list` that no teardown job of the System is queued or running. Cancel a queued one
+   with `jobs.cancel`. You must then tear the System down yourself later.
+3. On the host, copy `<system-id>-overlay.qcow2` from the directory in
+   `KDIVE_LIBVIRT_ROOTFS_ROOT` (default `/var/lib/kdive/rootfs`). It holds only the changes to its base image, which
+   `qemu-img info --backing-chain` names; copy that too, or merge both with `qemu-img convert`. If the
+   guest still runs, shut it down first with `virsh`.
+4. Start the reconciler again, and inspect the copy.

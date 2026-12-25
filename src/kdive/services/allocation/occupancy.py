@@ -27,18 +27,19 @@ OCCUPYING_ALLOCATION_STATES = (
 )
 OCCUPYING_ALLOCATION_STATE_VALUES = [state.value for state in OCCUPYING_ALLOCATION_STATES]
 
-# ``remaining`` lists the Allocations with a System that may still exist. A change without a result
-# is unfinished. A failed System is gone after a completed teardown, whatever its provision did.
-# One without a change that did anything never had a guest if its Allocation never became active;
-# else it predates recorded changes, and only a successful teardown job shows that its guest went.
-_HOLDERS: LiteralString = """
-WITH last_change AS (
+# ``remaining`` lists the Systems that may still exist, with their last change that did anything. A
+# change without a result is unfinished. A failed System is gone after a completed teardown,
+# whatever its provision did. One without a change that did anything never had a guest if its
+# Allocation never became active; else it predates recorded changes, and only a successful teardown
+# job shows that its guest went.
+REMAINING_SYSTEMS: LiteralString = """
+last_change AS (
     SELECT DISTINCT ON (system_id) system_id, operation, result
     FROM effects
     WHERE result IS DISTINCT FROM 'nothing'
     ORDER BY system_id, begun_at DESC, id DESC
 ), remaining AS (
-    SELECT s.allocation_id
+    SELECT s.id AS system_id, s.allocation_id, c.operation, c.result
     FROM systems s
     JOIN allocations a ON a.id = s.allocation_id
     LEFT JOIN last_change c ON c.system_id = s.id
@@ -52,6 +53,10 @@ WITH last_change AS (
                WHERE j.dedup_key = s.id::text || ':teardown' AND j.state = 'succeeded'
            ))
 )
+"""
+
+_HOLDERS: LiteralString = f"""
+WITH {REMAINING_SYSTEMS}
 SELECT a.id AS allocation_id, a.resource_id, a.project, a.state,
        a.state = ANY(%(live)s) AS live, a.pcie_claim
 FROM allocations a
