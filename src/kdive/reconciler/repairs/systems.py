@@ -89,7 +89,6 @@ WHERE s.state = 'failed' AND a.state = ANY(%(ended)s)
   AND (r.operation, r.result) IS DISTINCT FROM ('teardown', 'unknown')
   AND NOT EXISTS (SELECT 1 FROM effects e WHERE e.system_id = s.id AND e.closed_at IS NULL)
   AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.dedup_key = s.id::text || ':teardown')
-  AND (%(system_id)s::uuid IS NULL OR s.id = %(system_id)s)
 ORDER BY s.id LIMIT %(limit)s
 """
 
@@ -102,12 +101,12 @@ _STRANDED_TEARDOWN_EXCLUDED_STATE_VALUES = (
 _STRANDED_TEARDOWN_SQL: LiteralString = (
     f"WITH {REMAINING_SYSTEMS} "
     "SELECT s.id, j.id AS job_id, j.state, j.error_category, j.updated_at, "
-    "       (j.payload ? 'authority_system_v1' OR j.payload ? %s) AS authority_marked "
+    "       (j.payload ? 'authority_system_v1' OR j.payload ? %(marker)s) AS authority_marked "
     "FROM systems s "
     "JOIN allocations a ON a.id = s.allocation_id "
     "JOIN jobs j ON j.dedup_key = s.id::text || ':teardown' "
-    "WHERE s.state <> ALL(%s) AND a.state = ANY(%s) AND j.state = ANY(%s) "
-    "  AND s.id IN (SELECT system_id FROM remaining)"
+    "WHERE s.state <> ALL(%(excluded)s) AND a.state = ANY(%(ended)s) "
+    "  AND j.state = ANY(%(stopped)s) AND s.id IN (SELECT system_id FROM remaining)"
 )
 _STUCK_TEARING_DOWN_RUNBOOK = "docs/operating/runbooks/stuck-tearing-down-system.md"
 _EXTERNAL_BOOT_ACTIVATIONS = ExternalBootActivationRepository()
@@ -202,6 +201,7 @@ async def _failed_orphans(conn: AsyncConnection, system_id: UUID | None = None) 
         _FAILED_ORPHANS_SQL,
         {
             "ended": list(_TERMINAL_ALLOCATION_STATE_VALUES),
+            "resource_id": None,
             "system_id": system_id,
             "limit": _FAILED_ORPHAN_LIMIT,
         },
@@ -297,12 +297,14 @@ async def report_stranded_orphan_teardowns(
     async with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
             _STRANDED_TEARDOWN_SQL,
-            (
-                EXTERNAL_BOOT_AUTHORITY_MARKER_KEY,
-                list(_STRANDED_TEARDOWN_EXCLUDED_STATE_VALUES),
-                list(_TERMINAL_ALLOCATION_STATE_VALUES),
-                [JobState.FAILED.value, JobState.CANCELED.value],
-            ),
+            {
+                "marker": EXTERNAL_BOOT_AUTHORITY_MARKER_KEY,
+                "excluded": list(_STRANDED_TEARDOWN_EXCLUDED_STATE_VALUES),
+                "ended": list(_TERMINAL_ALLOCATION_STATE_VALUES),
+                "stopped": [JobState.FAILED.value, JobState.CANCELED.value],
+                "resource_id": None,
+                "system_id": None,
+            },
         )
         rows = await cur.fetchall()
     new = [row for row in rows if history.stranded.get(row["id"]) != row["updated_at"]]

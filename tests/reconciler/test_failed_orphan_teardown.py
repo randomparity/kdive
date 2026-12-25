@@ -157,16 +157,20 @@ async def test_a_pass_queues_a_limited_number(host: Host, monkeypatch: pytest.Mo
 async def test_a_change_that_begins_before_the_lock_stops_it(
     host: Host, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The list is read without a lock, so the conditions are checked again under it."""
-    system = await host.failed(("provision", "partial"))
+    """The list is read without a lock, so each System is checked again under it."""
+    for _ in range(2):
+        await host.failed(("provision", "partial"))
     listed = repairs._failed_orphans
+    held: list[UUID] = []
 
     async def then_begin(conn: psycopg.AsyncConnection, only: UUID | None = None) -> list[UUID]:
         found = await listed(conn, only)
         if only is None:
-            await hold_system(host.conn, system)
+            held.append(found[0])
+            await hold_system(host.conn, found[0])
         return found
 
     monkeypatch.setattr(repairs, "_failed_orphans", then_begin)
-    assert await host.repair() == 0
-    assert await host.teardowns() == []
+    assert await host.repair() == 1
+    jobs = await host.conn.execute("SELECT dedup_key FROM jobs WHERE kind = 'teardown'")
+    assert f"{held[0]}:teardown" not in [row[0] for row in await jobs.fetchall()]

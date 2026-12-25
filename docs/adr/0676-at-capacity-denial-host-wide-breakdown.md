@@ -110,6 +110,10 @@ The host cap, the promotion of queued requests, PCIe claims, `resources.availabi
 this list, so they agree. The project's quota and billing still end with the Allocation, and
 `requested` still counts nowhere ([ADR-0069](0069-reservation-pending-queue-scheduler.md)).
 
+The list is read under the placement locks, and nothing deletes old Systems or changes. It therefore
+looks up only the last change of each System that may still exist on the host, with an index on
+`effects (system_id, begun_at)` (migration 0215).
+
 **The payload.** `in_use` is the number of occupied slots. The new integer `in_use_held_only` counts
 those without a live Allocation. The other three fields still count live Allocations only, so both
 equalities of Decision 2 become:

@@ -28,30 +28,36 @@ OCCUPYING_ALLOCATION_STATES = (
 OCCUPYING_ALLOCATION_STATE_VALUES = [state.value for state in OCCUPYING_ALLOCATION_STATES]
 
 # ``remaining`` lists the Systems that may still exist, with their last change that did anything. A
-# change without a result is unfinished. Only ``not_gone`` Systems are considered, so that torn-down
-# ones do not slow down every placement. A failed System is gone after a completed teardown,
+# change without a result is unfinished. A failed System is gone after a completed teardown,
 # whatever its provision did. One without a change that did anything never had a guest if its
 # Allocation never became active; else it predates recorded changes, and only a successful teardown
 # job shows that its guest went.
+# This runs under the placement locks and nothing deletes old rows, so ``not_gone`` first drops the
+# torn-down Systems and, unless ``resource_id`` or ``system_id`` is NULL, those of other hosts or
+# other Systems. Only then is the last change of each looked up, by index.
 REMAINING_SYSTEMS: LiteralString = """
 not_gone AS (
-    SELECT id, allocation_id, state
-    FROM systems
-    WHERE state <> 'torn_down' OR id IN (SELECT system_id FROM effects WHERE closed_at IS NULL)
-), last_change AS (
-    SELECT DISTINCT ON (system_id) system_id, operation, result
-    FROM effects
-    WHERE result IS DISTINCT FROM 'nothing' AND system_id IN (SELECT id FROM not_gone)
-    ORDER BY system_id, begun_at DESC, id DESC
+    SELECT s.id, s.allocation_id, s.state, a.active_started_at
+    FROM systems s
+    JOIN allocations a ON a.id = s.allocation_id
+    WHERE (s.state <> 'torn_down'
+           OR s.id IN (SELECT system_id FROM effects WHERE closed_at IS NULL))
+      AND (%(resource_id)s::uuid IS NULL OR a.resource_id = %(resource_id)s)
+      AND (%(system_id)s::uuid IS NULL OR s.id = %(system_id)s)
 ), remaining AS (
     SELECT s.id AS system_id, s.allocation_id, c.operation, c.result
     FROM not_gone s
-    JOIN allocations a ON a.id = s.allocation_id
-    LEFT JOIN last_change c ON c.system_id = s.id
+    LEFT JOIN LATERAL (
+        SELECT operation, result
+        FROM effects
+        WHERE system_id = s.id AND result IS DISTINCT FROM 'nothing'
+        ORDER BY begun_at DESC, id DESC
+        LIMIT 1
+    ) c ON true
     WHERE s.state <> 'failed'
-       OR (c.system_id IS NOT NULL
+       OR (c.operation IS NOT NULL
            AND (c.operation, c.result) IS DISTINCT FROM ('teardown', 'completed'))
-       OR (c.system_id IS NULL AND a.active_started_at IS NOT NULL
+       OR (c.operation IS NULL AND s.active_started_at IS NOT NULL
            AND NOT EXISTS (
                SELECT 1 FROM jobs j
                WHERE j.dedup_key = s.id::text || ':teardown' AND j.state = 'succeeded'
@@ -89,7 +95,12 @@ async def slot_holders(conn: AsyncConnection, resource_id: UUID | None = None) -
     """
     async with conn.cursor(row_factory=class_row(SlotHolder)) as cur:
         await cur.execute(
-            _HOLDERS, {"live": OCCUPYING_ALLOCATION_STATE_VALUES, "resource_id": resource_id}
+            _HOLDERS,
+            {
+                "live": OCCUPYING_ALLOCATION_STATE_VALUES,
+                "resource_id": resource_id,
+                "system_id": None,
+            },
         )
         return await cur.fetchall()
 
