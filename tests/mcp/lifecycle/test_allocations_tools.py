@@ -735,6 +735,19 @@ def test_denial_next_actions_host_capacity_leads_with_availability() -> None:
     ]
 
 
+def test_a_host_that_closed_during_the_request_says_what_to_do() -> None:
+    closed = AdmissionOutcome(
+        granted=False,
+        allocation=None,
+        category=ErrorCategory.CONFIGURATION_ERROR,
+        reason="host_unschedulable",
+    )
+    named = _denial_detail(closed, caller_is_admin=False, named_host=True)
+    chosen = _denial_detail(closed, caller_is_admin=False, named_host=False)
+    assert "name another host" in named and "repeat" not in named
+    assert "repeat the request" in chosen
+
+
 def test_quota_denial_detail_role_awareness() -> None:
     # #841: the quota denial prose names accounting.set_quota only for an admin caller.
     quota = AdmissionOutcome(

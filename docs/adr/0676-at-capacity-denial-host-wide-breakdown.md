@@ -126,17 +126,21 @@ unfinished cleanup only; giving them a host is part of PR 3.
 lock, and capacity, cordon and removal took other locks or none. After the RESOURCE lock, placement
 now locks the `resources` row with `FOR SHARE`, and decides, sizes and prices on what it reads there.
 Every writer of the row waits for it and the reverse, whichever lock of its own the writer takes. A
-host that stopped accepting placement during the request is refused with `host_unschedulable`.
+host that stopped accepting placement during the request is refused with `configuration_error` and
+the reason `host_unschedulable`. A request by kind or pool can be repeated, and the message says so.
+A queued request is not refused: it goes on to its next matching host, or stays queued.
 
-- The order is PROJECT, RESOURCE, the row, ALLOCATION. A promotion that tries several hosts gives up
-  each one before the next, so it never holds two rows and cannot deadlock with an inventory pass
-  that changes several in one transaction. `ops.set_host_capacity` now takes the identity lock before
-  the row, as pruning does.
-- Discovery keeps its row locked while it reads the local hypervisor. A grant already waited for that,
-  because the foreign key of the new Allocation needs the same row. Now a denial waits too.
-  That read has no time limit, so a hypervisor that does not answer blocks placement on its host, and
-  with it other requests of the waiting project, until the reconciler stops. It runs only when the
-  reconciler starts.
+- The order is PROJECT, RESOURCE, the row, ALLOCATION. `ops.set_host_capacity` now takes the identity
+  lock before the row, as pruning does.
+- An inventory pass changes several hosts in one transaction, in its own order, so a promotion must
+  not hold two. It tries each host in a savepoint and rolls it back if the request cannot be placed
+  there. PostgreSQL then releases the advisory and row locks taken since the savepoint. PROJECT stays
+  locked. The attempt had written nothing, and nothing it read or decided is used for the next host,
+  which is locked, read and priced anew.
+- Discovery kept its row locked while it read the local hypervisor, which has no time limit. It now
+  reads first, and then locks the row and merges into what is stored by then. So nobody waits for the
+  hypervisor, and a capacity set during the read stays
+  ([ADR-0384](0384-refresh-discovered-resource-capabilities.md)).
 
 **Consequences.** After a release, a new grant or promotion can wait until the teardown is saved. A
 teardown that failed, or whose result is unknown, keeps the slot until an administrator repeats it.

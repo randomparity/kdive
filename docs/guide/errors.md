@@ -80,8 +80,11 @@ allocation ended but whose guest is not confirmed gone. They return when the cle
 do not, ask the operator to follow the held-slot runbook. Request with `on_capacity="queue"` to wait
 for a slot.
 
-`host_unschedulable` means that the host was cordoned or removed, or became unavailable, during the
-request. Use `resources.availability` to choose another.
+`configuration_error` with `data.reason` `host_unschedulable` means that the host was cordoned or
+removed, or became unavailable, during the request. If you asked for a kind or a pool, repeat the
+request: it then chooses among the remaining hosts. If you named the host, use
+`resources.availability` to choose another. A queued request is not refused; it waits for a matching
+host.
 
 ## An incomplete reprovision
 

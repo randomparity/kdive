@@ -69,9 +69,10 @@ def classify(outcome: AdmissionOutcome) -> tuple[AdmissionDecision, _AdmissionRe
     A queueable denial that ``on_capacity=queue`` enqueues returns ``granted=True`` carrying a
     ``REQUESTED`` allocation, so ``queued`` vs ``granted`` is read from the allocation's state,
     never from ``granted`` alone. PCIe-busy is the only ``ALLOCATION_DENIED`` with no reason
-    string, so it is matched by elimination after the reason-bearing shapes; both validation
-    and PCIe-grammar denials fold into ``configuration``. An unmatched shape → ``unknown`` with
-    a warning so a new denial shape is visibly anomalous rather than silently mislabeled.
+    string, so it is matched by elimination after the reason-bearing shapes; validation,
+    PCIe-grammar and closed-host denials fold into ``configuration``. An unmatched shape →
+    ``unknown`` with a warning so a new denial shape is visibly anomalous rather than silently
+    mislabeled.
     """
     if outcome.granted:
         if outcome.allocation is not None and outcome.allocation.state is AllocationState.REQUESTED:

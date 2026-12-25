@@ -20,6 +20,7 @@ import pytest
 from psycopg_pool import AsyncConnectionPool
 
 from kdive.db.repositories import RESOURCES
+from kdive.domain.capacity.state import ResourceStatus
 from kdive.domain.catalog.discovery import ResourceRecord
 from kdive.domain.catalog.resource_capabilities import CONCURRENT_ALLOCATION_CAP_KEY
 from kdive.domain.catalog.resources import Resource
@@ -101,6 +102,12 @@ class Race:
             "SELECT count(*) FROM allocations WHERE state = 'granted'"
         )
         return await cursor.fetchone() == (1,)
+
+    async def request(self) -> tuple[Any, ...] | None:
+        cursor = await self.observer.execute(
+            "SELECT state, resource_id FROM allocations WHERE id = %s", (self.queued,)
+        )
+        return await cursor.fetchone()
 
 
 async def _lower_cap(race: Race) -> None:
@@ -221,6 +228,47 @@ async def test_a_change_waits_for_the_placement_before_it(
         assert await RESOURCES.get(race.observer, race.host.id), "removed a host in use"
 
 
+async def _take_offline(race: Race) -> None:
+    async with race.writer.connection() as conn, conn.transaction():
+        await RESOURCES.update_state(conn, race.host.id, ResourceStatus.OFFLINE)
+        await audit.record_platform(conn, principal="op", agent_session=None, event=_PRUNED)
+
+
+async def _add_spare(race: Race) -> Resource:
+    spare = await seed_resource(race.observer, cap=1)
+    await race.observer.execute(
+        "UPDATE resources SET created_at = created_at + interval '1 day' WHERE id = %s",
+        (spare.id,),
+    )
+    return spare
+
+
+@pytest.mark.parametrize("change_host", [_cordon, _take_offline, _delete])
+@pytest.mark.parametrize("same_pass", [True, False], ids=["same-pass", "next-pass"])
+async def test_a_queued_request_goes_to_another_host_when_its_host_closes(
+    migrated_url: str, change_host: Writer, same_pass: bool
+) -> None:
+    """A direct request is refused then, but a queued one waits and may use any matching host."""
+    async with (
+        _race(migrated_url, queued=True) as race,
+        _paused("record_platform") as change,
+        asyncio.timeout(30),
+        asyncio.TaskGroup() as tasks,
+    ):
+        spare = await _add_spare(race) if same_pass else None
+        tasks.create_task(change_host(race))
+        await change.reached.wait()
+        promoting = tasks.create_task(race.place())
+        await wait_until_backend_waiting(race.observer, race.placer.info.backend_pid)
+        change.go.set()
+        await promoting
+        if spare is None:
+            assert await race.request() == ("requested", None)
+            spare = await _add_spare(race)
+            await race.place()
+        assert await race.request() == ("granted", spare.id)
+
+
 async def test_a_promotion_holds_one_host_at_a_time(migrated_url: str) -> None:
     """An inventory pass that changes hosts in another order must not deadlock with it."""
     async with (
@@ -229,11 +277,7 @@ async def test_a_promotion_holds_one_host_at_a_time(migrated_url: str) -> None:
         asyncio.timeout(30),
         asyncio.TaskGroup() as tasks,
     ):
-        second = await seed_resource(race.observer, cap=1)
-        await race.observer.execute(
-            "UPDATE resources SET created_at = created_at + interval '1 day' WHERE id = %s",
-            (second.id,),
-        )
+        second = await _add_spare(race)
         await race.observer.execute(
             "UPDATE resources SET capabilities = capabilities || "
             "'{\"concurrent_allocation_cap\": 0}' WHERE id = %s",
