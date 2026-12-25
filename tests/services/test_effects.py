@@ -199,6 +199,57 @@ def test_a_later_claim_shuts_out_the_earlier_one(
     _run(migrated_url, authority_role_dsns, check)
 
 
+def test_a_claim_does_not_miss_a_change_saved_while_it_runs(migrated_url: str) -> None:
+    """The lease ends while the change is being saved, so the job looks free to a second claim."""
+
+    async def drive() -> None:
+        async with (
+            await connect(migrated_url) as first,
+            await connect(migrated_url) as second,
+            await connect(migrated_url) as owner,
+            await connect(migrated_url) as blocker,
+        ):
+            system = await seed_system(owner, system_state=SystemState.PROVISIONING)
+            job = await _claimed(owner, system, kind=JobKind.PROVISION)
+            # Reading this later job makes the claim wait, after it has looked at the first one.
+            slow = await queue.enqueue(
+                owner, JobKind.PROVISION, SystemPayload(system_id=str(system)), _AUTH, "slow"
+            )
+            await owner.execute("UPDATE jobs SET attempt = max_attempts WHERE id = %s", (slow.id,))
+            await owner.execute(
+                "UPDATE jobs SET lease_expires_at = clock_timestamp() + interval '1 second' "
+                "WHERE id = %s",
+                (job.id,),
+            )
+            async with blocker.transaction():
+                await blocker.execute("LOCK TABLE external_boot_authorities")
+                async with first.transaction():
+                    effect = await _begin(first, job, system)
+                    await owner.execute("SELECT pg_sleep(1.1)")
+                    claim = asyncio.create_task(dequeue_as_current_worker(second, "second"))
+                    await _wait_for_lock(owner, second)
+            assert await claim is None, "a held System's job was claimed"
+            assert await effects.record_return(
+                first, effect, EffectResult.COMPLETED, credential=_CREDENTIAL
+            )
+
+    asyncio.run(drive())
+
+
+async def _wait_for_lock(conn: AsyncConnection, waiter: AsyncConnection) -> None:
+    async with asyncio.timeout(10):
+        while True:
+            row = await (
+                await conn.execute(
+                    "SELECT wait_event_type = 'Lock' FROM pg_stat_activity WHERE pid = %s",
+                    (waiter.info.backend_pid,),
+                )
+            ).fetchone()
+            if row == (True,):
+                return
+            await asyncio.sleep(0.01)
+
+
 def test_a_worker_cannot_write_a_change_that_is_not_its_own(
     migrated_url: str, authority_role_dsns: _RoleDsns
 ) -> None:
@@ -443,6 +494,7 @@ def test_the_change_functions_resolve_names_in_the_system_catalog_first(migrated
             "SELECT proname, proconfig FROM pg_proc WHERE proname = ANY(%s)",
             (
                 [
+                    "claim_worker_job",
                     "begin_effect",
                     "record_effect_return",
                     "effect_proofs",
@@ -451,5 +503,5 @@ def test_the_change_functions_resolve_names_in_the_system_catalog_first(migrated
                 ],
             ),
         ).fetchall()
-    assert len(rows) == 5
+    assert len(rows) == 6
     assert {tuple(config) for _, config in rows} == {("search_path=pg_catalog, pg_temp",)}

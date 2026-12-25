@@ -78,18 +78,21 @@ def test_generic_finalizers_still_exclude_authority_marked_payloads(
 
 
 def test_rewritten_claim_functions_keep_their_security_attributes(migrated_url: str) -> None:
-    """The rewrite must not drop SECURITY DEFINER or the empty search_path.
+    """The rewrite must not drop SECURITY DEFINER or the safe search_path.
 
     0127 rebuilds both bodies from ``pg_get_functiondef`` and re-executes them. Losing
     ``SET search_path = ''`` on a SECURITY DEFINER function would be a search_path injection
-    hole, and it would be invisible to every behavioural test in this module.
+    hole, and it would be invisible to every behavioural test in this module. 0213 replaced the
+    claim itself, with a path that is just as safe because it names ``pg_temp`` last.
     """
     with psycopg.connect(migrated_url) as conn:
         for signature in _CLAIM_FUNCTIONS:
+            replaced = signature.startswith("public.claim_worker_job(")
+            path = "pg_catalog, pg_temp" if replaced else '""'
             assert conn.execute(
                 "SELECT prosecdef, proconfig FROM pg_proc WHERE oid = %s::regprocedure",
                 (signature,),
-            ).fetchone() == (True, ['search_path=""']), signature
+            ).fetchone() == (True, [f"search_path={path}"]), signature
 
 
 def test_claim_worker_job_authority_gate_survives_an_accidental_grant(
