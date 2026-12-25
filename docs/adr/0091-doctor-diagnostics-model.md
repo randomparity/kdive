@@ -178,9 +178,10 @@ for #3941 that a timer or a heartbeat never justifies a removal. The sweep
 
 - The run still removes its own guest at the end. If that fails, it logs the guest and releases the
   row.
-- If the run itself dies, its row in `egress_probe_guests` stays unreleased. The heartbeat and the
-  TTL stay in the row and tell an operator that the run is dead. Until the row is released, the
-  provider gets no other probe, and `guest_egress` reports `error`, that a probe is in flight.
+- If the run dies, or cannot release the row, its row in `egress_probe_guests` stays unreleased. An
+  old heartbeat or a passed TTL suggests to an operator that the run is dead. Until the row is
+  released, the provider gets no other probe, and `guest_egress` reports `error`, that a probe is in
+  flight.
 - An operator checks the host for the domain that the row names, removes it if it is there, and then
   sets `released_at` in the row.
 

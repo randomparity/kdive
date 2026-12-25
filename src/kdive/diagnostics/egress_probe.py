@@ -12,8 +12,9 @@ guards apply, all implemented here:
 
 * **Recorded, not assumed, cleanup.** Teardown is best-effort; the guest is registered in
   ``egress_probe_guests`` with an **active-run heartbeat** and a deadline before it boots. If this
-  process dies mid-check, nothing removes the guest by itself: its row stays, and the provider
-  gets no other probe until an operator has checked the guest (ADR-0091, amended by #3941).
+  process dies mid-check, nothing removes the guest by itself. Its row stays, as it does if the
+  release fails, and the provider gets no other probe until an operator has checked the host
+  (ADR-0091, amended by #3941).
 * **Single-flight per provider.** Concurrent callers do not each spin a guest: an in-process
   per-provider :class:`SingleFlight` shares one in-flight result, backstopped by the
   DB-level one-live-row-per-provider unique index.
@@ -56,8 +57,8 @@ EGRESS_FIX = (
 # An operator recognizes a probe guest on the host by this prefix.
 PROBE_DOMAIN_PREFIX = "kdive-egress-probe-"
 
-# Sized well above the probe's max runtime, so a row past it was left by a run that died. It says
-# where to look; nothing acts on it.
+# Meant to be well above a probe's runtime, so a row past it suggests that its run died. Nothing
+# acts on it.
 DEFAULT_PROBE_TTL = timedelta(minutes=10)
 
 # How often a live probe advances its heartbeat for its whole duration, so that a slow run can be

@@ -56,9 +56,10 @@ commit. The lane remains the sole repair owner and continues to return obligatio
 
 This replaces the statement in Context that `repair_orphaned_systems` does not enqueue teardown for
 a `failed` System. `failed` is still terminal as a state, but the reconciler enqueues one teardown
-after the lease of the System has ended and while its guest may still exist
+after the lease of the System has ended, under the conditions that
+[ADR-0634](0634-leaked-mutation-obligations-repaired-by-reconciler.md) now lists
 ([ADR-0435](0435-reclaim-failed-provision-artifacts.md)).
 
-The repair lane of this record stays necessary: that teardown can fail, can be canceled, and is not
-repeated by itself. While it is queued or running, or ended less than the settle window ago, the
-lane waits for it as before.
+The repair lane of this record stays necessary, because that teardown leaves the System `failed` and
+its obligation open even when it succeeds. While it is queued or running, or ended less than the
+settle window ago, the lane waits for it as before.

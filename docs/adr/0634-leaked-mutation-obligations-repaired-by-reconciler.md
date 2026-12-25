@@ -199,12 +199,13 @@ tune against, and it only decides how many passes a drain takes.
 ### Amendment (2026-12-25): the reconciler tears a failed System down (#3941)
 
 This replaces the statement in Consequences that `repair_orphaned_systems` treats `FAILED` as
-terminal and never enqueues a teardown for it. It enqueues one, once, after the lease of the failed
-System has ended and while its guest may still exist
+terminal and never enqueues a teardown for it. It enqueues one after the lease of the failed System
+has ended, if its guest may still exist, no change to it is unfinished, and it has neither a teardown
+job nor a last teardown with an unknown result
 ([ADR-0435](0435-reclaim-failed-provision-artifacts.md),
 [ADR-0676](0676-at-capacity-denial-host-wide-breakdown.md)). The System stays `failed`.
 
-The decision of this record does not change. An ordinary teardown discharges the open obligation of
-the System that it tore down. The repair lane, which
-[ADR-0652](0652-repair-failed-system-mutation-obligations.md) extended to `failed` Systems, handles
-what no teardown discharged.
+The decision of this record does not change. The teardown of a `failed` System discharges no
+obligation, because the System does not become `torn_down`. The repair lane, which
+[ADR-0652](0652-repair-failed-system-mutation-obligations.md) extended to `failed` Systems, still
+does that after the settle window.

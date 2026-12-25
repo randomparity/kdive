@@ -63,6 +63,7 @@ before either action. Power job success alone does not prove guest boot or SSH r
 For a CRASHED System, capture evidence before teardown. For other states,
 inspect `systems.get` and the failed job's recovery guidance. Reinstalling and booting is not
 a universal recovery path; state and external-boot gates still apply. A FAILED System can
-be torn down with `systems.teardown`, which deletes its disk, and stays FAILED. KDIVE also does it
-once by itself after the allocation ends. See
+be torn down with `systems.teardown`, which deletes its disk, and stays FAILED. After its allocation
+ends, KDIVE normally does this once by itself, but never after a teardown whose result is unknown.
+Remote-libvirt refuses every teardown for now. See
 resource://kdive/docs/guide/toolsets/systems.md for lifecycle operations.
