@@ -219,6 +219,15 @@ def test_other_systems_are_left_alone(
     _drive(migrated_url, dsn, body)
 
 
+_UNKNOWN_MESSAGE = {
+    "provision": "the provision was interrupted and its result is unknown; it is not repeated "
+    "automatically; recovery fails the System and queues a teardown of what is left, unless one "
+    "was already requested; call systems.teardown only if that job fails or is canceled",
+    "teardown": "the teardown was interrupted and its result is unknown; it is not repeated "
+    "automatically; call systems.teardown to repeat it",
+}
+
+
 async def _recover_as_unknown(
     owner: AsyncConnection, pool: AsyncConnectionPool, worker: str
 ) -> None:
@@ -268,7 +277,7 @@ def test_an_unknown_result_ends_the_job_and_says_that_no_retry_follows(
             category,
             "change_result_unknown",
             "teardown_result_unknown" if operation == "teardown" else None,
-            True,
+            _UNKNOWN_MESSAGE[operation],
         )
         async with pool.connection() as conn:
             if operation == "provision":
@@ -276,6 +285,27 @@ def test_an_unknown_result_ends_the_job_and_says_that_no_retry_follows(
                 return
             assert await repair_stalled_tearing_down_systems(conn) == 0
         assert await _row(owner, "SELECT state FROM jobs WHERE id = %s", job) == ("failed",)
+
+    _drive(migrated_url, dsn, body)
+
+
+@pytest.mark.parametrize("operation", ["provision", "teardown"])
+def test_an_unknown_result_keeps_what_the_provider_said(
+    migrated_url: str, dsn: str, operation: str
+) -> None:
+    async def body(owner: AsyncConnection, pool: AsyncConnectionPool) -> None:
+        _system, job, worker = await _seed(owner, operation, job_category="control_failure")
+        await owner.execute(
+            "UPDATE jobs SET failure_context = %s WHERE id = %s",
+            (Jsonb({"failure_message": "end of file", "failure_detail_step": "destroy"}), job),
+        )
+        await _recover_as_unknown(owner, pool, worker)
+        (category, context) = await _row(
+            owner, "SELECT error_category, failure_context FROM jobs WHERE id = %s", job
+        )
+        assert category == "control_failure"
+        assert context["failure_message"] == f"end of file; {_UNKNOWN_MESSAGE[operation]}"
+        assert context["failure_detail_step"] == "destroy"
 
     _drive(migrated_url, dsn, body)
 
