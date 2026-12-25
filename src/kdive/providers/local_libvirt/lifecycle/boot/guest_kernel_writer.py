@@ -122,7 +122,7 @@ def _resolve_depmod() -> str:
             f"is in one of those directories",
             category=ErrorCategory.MISSING_DEPENDENCY,
             # A single string, not a list: the worker's failure context keeps only scalar details
-            # (``_safe_detail`` in jobs/worker.py), so a list is dropped before it reaches the
+            # (``_safe_detail`` in jobs/failures.py), so a list is dropped before it reaches the
             # operator — which is exactly the diagnosability this failure exists to provide.
             details={"searched": searched},
         )

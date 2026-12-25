@@ -111,7 +111,7 @@ def _unreadable_base_fault(
     ``probed`` is the file the fault actually came from — the base, or the completion marker beside
     it (ADR-0451 §3). The two have different remedies and are owned by the same code, so naming the
     base while the marker is what failed sends an operator to inspect the wrong one; it is carried
-    in ``details`` as well as in the message, because ``_failure_context`` copies those scalars into
+    in ``details`` as well as in the message, because ``failure_context`` copies those scalars into
     the job row an operator triages from.
     """
     return CategorizedError(

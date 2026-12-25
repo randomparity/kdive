@@ -67,12 +67,14 @@ class JobRecyclePolicy(StrEnum):
     """Rows an enqueue may reset under an existing deduplication key.
 
     ``FAILED`` resets only a ``failed`` row, so a ``succeeded`` job still replays (#2929).
+    ``FAILED_OR_CANCELED`` lets a new admin request also restart a canceled job (#3940).
     ``FAILED_OR_LAPSED_EXHAUSTED`` resets a ``failed`` row, or requeues a ``running`` row whose
     final charged attempt's lease lapsed on the database clock (ADR-0620, #2889).
     """
 
     NEVER = "never"
     FAILED = "failed"
+    FAILED_OR_CANCELED = "failed_or_canceled"
     TERMINAL = "terminal"
     TERMINAL_OR_CANCELED = "terminal_or_canceled"
     FAILED_OR_LAPSED_EXHAUSTED = "failed_or_lapsed_exhausted"
@@ -82,6 +84,7 @@ class JobRecyclePolicy(StrEnum):
 _RECYCLED_STATES: dict[JobRecyclePolicy, frozenset[JobState]] = {
     JobRecyclePolicy.NEVER: frozenset(),
     JobRecyclePolicy.FAILED: frozenset({JobState.FAILED}),
+    JobRecyclePolicy.FAILED_OR_CANCELED: frozenset({JobState.FAILED, JobState.CANCELED}),
     JobRecyclePolicy.TERMINAL: frozenset({JobState.FAILED, JobState.SUCCEEDED}),
     JobRecyclePolicy.TERMINAL_OR_CANCELED: frozenset(
         {JobState.FAILED, JobState.SUCCEEDED, JobState.CANCELED}
@@ -555,6 +558,27 @@ async def fail(
         )
         row = await cur.fetchone()
     return job if row is None else Job.model_validate(row)
+
+
+async def requeue_held(
+    conn: AsyncConnection, job: Job, *, incarnation_credential: SecretStr
+) -> bool:
+    """Return a job to the queue because its System is held, giving its attempt back (#3940).
+
+    The claim query skips it until the hold is released. ``False`` means the claim was taken over.
+    """
+    async with conn.transaction(), conn.cursor() as cur:
+        await cur.execute(
+            "SELECT public.requeue_held_worker_job(%s, %s, sha256(convert_to(%s, 'UTF8')), %s)",
+            (
+                job.id,
+                job.worker_id or "",
+                incarnation_credential.get_secret_value(),
+                job.claim_number,
+            ),
+        )
+        row = await cur.fetchone()
+    return row == (True,)
 
 
 async def is_queue_paused(conn: AsyncConnection) -> bool:

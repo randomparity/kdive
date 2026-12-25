@@ -29,7 +29,7 @@ with committed inputs, for example
 For one failure select its function by path, for example
 
 ```sh
-just test-verbose --tb=short tests/integration/ownership/reproduce.py::test_stale_cleanup
+just test-verbose --tb=short tests/integration/ownership/reproduce.py::test_slot_released_during_teardown
 ```
 
 ## What the controller observes
@@ -51,12 +51,22 @@ refusal, retained owner, admin teardown action and same-slot denial. A separate
 teardown control checks admission after cleanup. This is a seeded one-slot fixture
 with a funded second project. It supplies no native or billing qualification.
 
+## Recorded changes: provision and teardown
+
+Provision and teardown record each provider call before they make it
+([ADR-0902](../adr/0902-claim-begin-settle-and-recover-job-work.md)). `test_converted.py` runs them
+on the fake with real workers, database roles and reconciler passes. In a call that the test ends
+when it chooses, the worker is killed, loses its lease, is canceled, loses its database sessions, or
+leaves no usable result. A real provider refuses an operation unless `PROVED_ON_FAKE` in
+`jobs/handlers/change_guard.py` lists all four required cases for it, and each listed case runs in
+this module. To convert another operation, add its cases there first.
+
 ## Observations for #3921
 
-The table below records historical failures at the named revision. The current explicit
-`reproduce.py` selection contains seven unsafe-replay, six unresolved-cleanup and one
-stale-cleanup case. The missing-fault family has moved to ordinary `test_faults.py`
-pre-effect controls; it is no longer a selector in `reproduce.py`.
+The table below records historical failures at the named revision. `reproduce.py` now holds two
+of them: a capture published while its predecessor could still write (#3943), and a slot released
+during a teardown (#3941). The missing-fault family moved to `test_faults.py`, and the create,
+destroy, duty and stale-cleanup cases to `test_converted.py`.
 
 On production revision `fd8173b37` with Linux arm64, Python 3.14 and Docker,
 the explicit selection exposed the following gaps. In the parameterized replay

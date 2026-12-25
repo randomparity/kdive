@@ -46,6 +46,7 @@ async def hold_system(
     *,
     operation: str = "teardown",
     domain_name: str | None = None,
+    local_endpoint: str | None = "qemu:///system",
 ) -> tuple[UUID, str]:
     """Save an unfinished change to the System; return its ID and its worker.
 
@@ -56,8 +57,8 @@ async def hold_system(
     cursor = await conn.execute(
         "WITH job AS (INSERT INTO jobs (kind, state, claim_number, max_attempts, worker_id, "
         "authorizing, dedup_key) VALUES (%s, 'failed', 1, 1, %s, '{}', %s) RETURNING id) "
-        "INSERT INTO effects (system_id, job_id, claim_number, worker, operation, domain_name) "
-        "SELECT %s, id, 1, %s, %s, %s FROM job RETURNING id",
+        "INSERT INTO effects (system_id, job_id, claim_number, worker, operation, domain_name, "
+        "local_endpoint) SELECT %s, id, 1, %s, %s, %s, %s FROM job RETURNING id",
         (
             operation,
             worker,
@@ -66,6 +67,7 @@ async def hold_system(
             worker,
             operation,
             domain_name or f"kdive-{system_id}",
+            local_endpoint,
         ),
     )
     row = await cursor.fetchone()

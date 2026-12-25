@@ -32,7 +32,7 @@ from kdive.providers.fault_inject.retrieve import FaultInjectRetrieve
 from kdive.providers.ports.retrieve import CaptureOutput
 from kdive.security.secrets.secret_registry import SecretRegistry
 from tests.integration.ownership.resources import Bucket
-from tests.support.worker_fence import register_worker
+from tests.support.worker_fence import incarnation_credential, register_worker
 
 SPAWN = mp.get_context("spawn")
 CONFIG = WorkerConfig(lease=timedelta(seconds=2), heartbeat_interval=timedelta(milliseconds=100))
@@ -124,16 +124,12 @@ class Inventory(FaultInjectInventory):
         self.run = run
 
     def record(self, system_id: UUID, domain_name: str) -> None:
-        self.run.hold("before-create")
         self.run.observe("create", system_id, domain_name)
         super().record(system_id, domain_name)
-        self.run.hold("after-create")
 
     def forget(self, domain_name: str) -> None:
-        self.run.hold("before-destroy")
         self.run.observe("destroy", self.system_id_of(domain_name), domain_name)
         super().forget(domain_name)
-        self.run.hold("after-destroy")
 
 
 async def dispatch(run: Attempt) -> None:
@@ -145,26 +141,35 @@ async def dispatch(run: Attempt) -> None:
             )
         }
     )
-    registry = HandlerRegistry()
+    registry, secrets = HandlerRegistry(), SecretRegistry()
+    credential = incarnation_credential(run.actor.worker)
     registry.register(
-        JobKind.PROVISION, lambda conn, job: systems.provision_handler(conn, job, resolver=resolver)
+        JobKind.PROVISION,
+        lambda conn, job: systems.provision_handler(
+            conn, job, resolver=resolver, secret_registry=secrets, credential=credential
+        ),
     )
     registry.register(
         JobKind.TEARDOWN,
         lambda conn, job: systems.teardown_handler(
-            conn, job, resolver=resolver, artifact_store=store
+            conn,
+            job,
+            resolver=resolver,
+            artifact_store=store,
+            secret_registry=secrets,
+            credential=credential,
         ),
     )
     vmcore.register_handlers(registry, resolver=resolver, artifact_store=store)
     async with AsyncConnectionPool(run.url, min_size=2, max_size=6, open=False) as pool:
         async with pool.connection() as conn:
-            credential = await register_worker(conn, run.actor.worker)
+            await register_worker(conn, run.actor.worker)
         worker = Worker(
             pool,
             registry,
             worker_id=run.actor.worker,
             incarnation_credential=credential,
-            secret_registry=SecretRegistry(),
+            secret_registry=secrets,
             config=CONFIG,
         )
         claimed = await worker.run_once(run.lane)
@@ -202,7 +207,6 @@ def run_worker(run: Attempt) -> None:
         return await heartbeat(conn, job, **kwargs)
 
     async def acknowledge(conn: Any, job: UUID, result: str | None, **kwargs: Any) -> Any:
-        await asyncio.to_thread(run.hold, "before-ack")
         settled = await complete(conn, job, result, **kwargs)
         run.shared.receipts.append(("ack", run.actor, settled is not None))
         return settled

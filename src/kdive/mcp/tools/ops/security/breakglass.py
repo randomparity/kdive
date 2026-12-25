@@ -207,7 +207,7 @@ async def force_teardown(
     authorizing context bound to the target's project; a System with external-boot activation
     history gets the authority-marked teardown, which needs ``resolver`` (#3007), unless its
     latest activation was settled, which gets the ordinary teardown (#3551). A terminal System
-    returns success idempotently. The enqueue keeps ``JobRecyclePolicy.FAILED``, so an exhausted
+    returns success idempotently. A failed or canceled ordinary teardown restarts, but an exhausted
     preactivation authority teardown comes back unchanged; ``systems.teardown`` restarts it
     (ADR-0620).
     """
@@ -309,12 +309,12 @@ async def _teardown_locked(
                 )
             except ExternalBootDenied as exc:
                 return teardown_routing_failure(str(uid), exc, ctx)
-        # A dead-lettered ordinary teardown is re-run, matching `systems.teardown` (#2978).
+        # A failed or canceled ordinary teardown is re-run, matching `systems.teardown` (#2978).
         job = await enqueue_control_teardown(
             conn,
             system,
             job_authorizing(ctx, system.project),
-            recycle=queue.JobRecyclePolicy.FAILED,
+            recycle=queue.JobRecyclePolicy.FAILED_OR_CANCELED,
         )
     return job_envelope(job, "system_id", uid)
 

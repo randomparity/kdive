@@ -86,7 +86,7 @@ from tests.mcp.systems_support import (
 )
 from tests.services.external_boot.conftest import seed_activation
 from tests.support.object_store import INERT_OBJECT_STORE
-from tests.support.worker_fence import claim_job, fail_claimed, run_claimed
+from tests.support.worker_fence import claim_job, fail_claimed, incarnation_credential, run_claimed
 
 
 def test_get_system_surfaces_resolved_cpu(migrated_url: str) -> None:
@@ -1109,10 +1109,9 @@ def test_provision_handler_failure_when_already_terminal_preserves_category(
     asyncio.run(_run())
 
 
-def test_provision_handler_terminal_system_reaps_without_provisioning(migrated_url: str) -> None:
-    # A provision job whose System is already terminal on entry does not re-provision, but it
-    # idempotently reaps the deterministic domain — the durable retry point for a compensation
-    # that failed on an earlier run (NULL domain_name -> deterministic name).
+def test_provision_handler_leaves_a_terminal_system_alone(migrated_url: str) -> None:
+    # A provision job whose System is already terminal on entry makes no provider call: only a
+    # teardown job, which records its change first, may remove a domain (#3940).
     async def _run() -> None:
         async with systems_support.pool(migrated_url) as pool:
             alloc_id = await granted_allocation(pool)
@@ -1128,69 +1127,7 @@ def test_provision_handler_terminal_system_reaps_without_provisioning(migrated_u
                 )
         assert result == sys_id
         assert prov.provisioned == []  # not re-provisioned
-        assert prov.torn_down == [f"kdive-{sys_id}"]  # but the domain is idempotently reaped
-
-    asyncio.run(_run())
-
-
-def test_provision_handler_failed_compensation_retries_reap_on_requeue(migrated_url: str) -> None:
-    # provision creates the domain, a concurrent teardown drives torn_down, and the finalize
-    # compensation teardown fails transiently (handler raises -> job requeues). The requeue must
-    # re-attempt the reap from the terminal-entry path rather than leaking the created domain.
-    class _RacingThenTeardownFails(FakeProvisioning):
-        def __init__(self, url: str) -> None:
-            super().__init__()
-            self._url = url
-            self._fail_next_teardown = True
-
-        def provision(
-            self,
-            system_id: UUID,
-            profile: Any,
-            *,
-            overlay_customizers: tuple[Any, ...] = (),
-            bootstrap_pubkey: str | None = None,
-            job_id: UUID | None = None,
-        ) -> str:
-            name = super().provision(system_id, profile, overlay_customizers=overlay_customizers)
-            with psycopg.connect(self._url, autocommit=True) as c:
-                c.execute("UPDATE systems SET state = 'torn_down' WHERE id = %s", (system_id,))
-            return name
-
-        def teardown(self, domain_name: str) -> None:
-            if self._fail_next_teardown:
-                self._fail_next_teardown = False
-                raise CategorizedError("transient", category=ErrorCategory.INFRASTRUCTURE_FAILURE)
-            super().teardown(domain_name)
-
-    async def _run() -> None:
-        async with systems_support.pool(migrated_url) as pool:
-            alloc_id = await granted_allocation(pool)
-            sys_id = await seed_system(pool, alloc_id, SystemState.PROVISIONING)
-            job = await _claimed_provision(pool, sys_id, alloc_id)
-            prov = _RacingThenTeardownFails(migrated_url)
-            async with pool.connection() as conn:
-                # finalize compensation teardown failed
-                with pytest.raises(CategorizedError) as failed:
-                    await run_claimed(
-                        systems_handlers.provision_handler,
-                        conn,
-                        job,
-                        resolver=provider_resolver(provisioner=prov),
-                    )
-            assert prov.torn_down == []  # nothing reaped yet — the domain is still leaked
-            async with pool.connection() as conn:  # requeue
-                job = await claim_job(conn, await fail_claimed(conn, job, failed.value))
-                assert job.attempt == 2
-                result = await run_claimed(
-                    systems_handlers.provision_handler,
-                    conn,
-                    job,
-                    resolver=provider_resolver(provisioner=prov),
-                )
-            assert result == sys_id
-            assert prov.provisioned == [UUID(sys_id)]  # provider NOT re-invoked on the requeue
-            assert prov.torn_down == [f"kdive-{sys_id}"]  # the created domain is finally reaped
+        assert prov.torn_down == []
 
     asyncio.run(_run())
 
@@ -1214,7 +1151,7 @@ def test_provision_handler_missing_row_is_infra_failure(migrated_url: str) -> No
     asyncio.run(_run())
 
 
-def test_provision_handler_superseded_midflight_tears_down_created_domain(
+def test_provision_handler_superseded_midflight_does_not_revive_the_system(
     migrated_url: str,
 ) -> None:
     class _RacingProvisioning(FakeProvisioning):
@@ -1252,7 +1189,7 @@ def test_provision_handler_superseded_midflight_tears_down_created_domain(
                     resolver=provider_resolver(provisioner=prov),
                 )
             assert result == sys_id
-            assert prov.torn_down == [f"kdive-{sys_id}"]  # the created domain was cleaned up
+            assert prov.torn_down == []  # provision never removes a domain (#3940)
             async with pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute("SELECT state FROM systems WHERE id = %s", (sys_id,))
                 row = await cur.fetchone()
@@ -1844,23 +1781,28 @@ async def _ordinary_teardown_job(pool: AsyncConnectionPool, state: SystemState) 
     return system_id, first.object_id
 
 
+@pytest.mark.parametrize("tool", ["systems.teardown", "ops.force_teardown"])
+@pytest.mark.parametrize("ended", ["failed", "canceled"])
 @pytest.mark.parametrize("state", [SystemState.FAILED, SystemState.READY, SystemState.TEARING_DOWN])
-def test_teardown_recycles_dead_lettered_ordinary_job(
-    migrated_url: str, state: SystemState
+def test_teardown_restarts_an_ended_ordinary_job(
+    migrated_url: str, state: SystemState, ended: str, tool: str
 ) -> None:
-    """#2929: a dead-lettered ordinary teardown, pre-#2913 category included, is re-run."""
+    """#2929, #3940: an admin restarts a dead-lettered or canceled ordinary teardown."""
 
     async def _run() -> None:
         async with systems_support.pool(migrated_url) as pool:
             system_id, job_id = await _ordinary_teardown_job(pool, state)
             async with pool.connection() as conn:
                 await conn.execute(
-                    "UPDATE jobs SET state = 'failed', attempt = max_attempts, "
-                    "error_category = 'infrastructure_failure' WHERE id = %s",
-                    (job_id,),
+                    "UPDATE jobs SET state = %s, attempt = max_attempts, error_category = "
+                    "CASE WHEN %s = 'failed' THEN 'infrastructure_failure' END WHERE id = %s",
+                    (ended, ended, job_id),
                 )
                 before = await (await conn.execute(_JOB_COLUMNS, (job_id,))).fetchone()
-            response = await _teardown(pool, ctx(Role.ADMIN), system_id)
+            if tool == "systems.teardown":
+                response = await _teardown(pool, ctx(Role.ADMIN), system_id)
+            else:
+                response, _audits = await _force_teardown(pool, system_id, None)
             async with pool.connection() as conn:
                 after = await (await conn.execute(_JOB_COLUMNS, (job_id,))).fetchone()
 
@@ -1906,9 +1848,9 @@ def test_ordinary_recycle_keeps_first_principal_and_audits_requester(migrated_ur
     asyncio.run(_run())
 
 
-@pytest.mark.parametrize("prior", ["queued", "running", "running-lapsed", "succeeded", "canceled"])
+@pytest.mark.parametrize("prior", ["queued", "running", "running-lapsed", "succeeded"])
 def test_teardown_replays_live_or_settled_ordinary_job(migrated_url: str, prior: str) -> None:
-    """#2929: only a failed ordinary teardown is re-run; live and settled jobs replay."""
+    """#2929, #3940: a failed or canceled ordinary teardown is re-run; other jobs replay."""
 
     async def _run() -> None:
         async with systems_support.pool(migrated_url) as pool:
@@ -1917,7 +1859,7 @@ def test_teardown_replays_live_or_settled_ordinary_job(migrated_url: str, prior:
                 lease = "-1 minute" if prior == "running-lapsed" else "5 minutes"
                 await _run_final_attempt(pool, job_id, lease=lease)
             async with pool.connection() as conn:
-                if prior in ("succeeded", "canceled"):
+                if prior == "succeeded":
                     await conn.execute("UPDATE jobs SET state = %s WHERE id = %s", (prior, job_id))
                 before = await (await conn.execute(_JOB_COLUMNS, (job_id,))).fetchone()
             response = await _teardown(pool, ctx(Role.ADMIN), system_id)
@@ -3567,6 +3509,7 @@ def test_register_handlers_binds_provision_teardown_and_reprovision() -> None:
         secret_registry=SecretRegistry(),
         artifact_store=INERT_OBJECT_STORE,
         external_boot=ExternalBootOperations(),
+        incarnation_credential=incarnation_credential("worker"),
     )
     assert registry.get(JobKind.PROVISION) is not None
     assert registry.get(JobKind.TEARDOWN) is not None

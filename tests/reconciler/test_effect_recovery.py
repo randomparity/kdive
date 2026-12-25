@@ -7,6 +7,8 @@ from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import cast
 from uuid import UUID
 
@@ -17,7 +19,7 @@ from psycopg_pool import AsyncConnectionPool
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
-from kdive.providers.core.runtime import ProviderRuntime
+from kdive.providers.core.runtime import ChangeRecovery, ProviderRuntime
 from kdive.providers.fault_inject.composition import build_runtime
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.providers.fault_inject.work import AcceptedWork, FaultInjectWork
@@ -58,6 +60,9 @@ class _Case:
     inventory: FaultInjectInventory = field(default_factory=FaultInjectInventory)
     accepted: dict[UUID, AcceptedWork] = field(default_factory=dict)
     presence: _Presence | None = None
+    # What the reconciler itself reaches, and the boot it runs in.
+    endpoint: str = "qemu:///system"
+    own_boot: str = "boot-1"
 
     async def end_worker(self) -> None:
         await end_incarnation(self.owner, self.worker)
@@ -73,7 +78,12 @@ class _Case:
             invocation=ProviderInvocation.synchronous(),
         )
         # Unbound, like local-libvirt, so that resolving the System keeps the presence port.
-        return replace(runtime, domain_presence=self.presence, binding=None)
+        return replace(
+            runtime,
+            domain_presence=self.presence,
+            binding=None,
+            change_recovery=ChangeRecovery(self.endpoint, lambda _exc: False),
+        )
 
     def accept(self, steps: int | None) -> None:
         """Let the fake accept the change; end it after ``steps``, or leave it running."""
@@ -104,31 +114,45 @@ def _recover(
     prepare: Prove,
     *,
     operation: str = "teardown",
-    kind: ResourceKind = ResourceKind.FAULT_INJECT,
+    local_endpoint: str | None = "qemu:///system",
 ) -> tuple[str | None, str | None]:
-    async def drive() -> tuple[str | None, str | None]:
+    kind = ResourceKind.FAULT_INJECT
+
+    async def drive(boot_id: Path) -> tuple[str | None, str | None]:
         async with (
             await connect(url) as owner,
             AsyncConnectionPool(reconciler_dsn, min_size=1, max_size=1) as pool,
         ):
             system = await seed_system(owner)
             await owner.execute("UPDATE resources SET kind = %s", (kind.value,))
-            effect, worker = await hold_system(owner, system, operation=operation)
+            effect, worker = await hold_system(
+                owner, system, operation=operation, local_endpoint=local_endpoint
+            )
             row = await (await owner.execute("SELECT job_id, domain_name FROM effects")).fetchone()
             assert row is not None
             change = RecordedChange(row[0], 1, operation)
             case = _Case(owner, system, effect, worker, change, row[1])
             await prepare(case)
+            boot_id.write_text(f"{case.own_boot}\n")
             resolver = ProviderResolver({kind: case.runtime()})
             async with pool.connection() as conn:
-                closed = await recover_unfinished_effects(conn, resolver)
+                closed = await recover_unfinished_effects(conn, resolver, boot_id_path=boot_id)
             result = await case.result()
             assert closed == (result[0] is not None)
+            audits = await (
+                await owner.execute(
+                    "SELECT principal, transition FROM audit_log WHERE object_id = %s", (system,)
+                )
+            ).fetchall()
+            recovered = [("system:reconciler", f"held->recovered:{result[0]}")]
+            assert audits == (recovered if closed else [])
             async with pool.connection() as conn:
-                assert await recover_unfinished_effects(conn, resolver) == 0
+                again = await recover_unfinished_effects(conn, resolver, boot_id_path=boot_id)
+            assert again == 0
             return result
 
-    return asyncio.run(drive())
+    with TemporaryDirectory() as directory:
+        return asyncio.run(drive(Path(directory, "boot_id")))
 
 
 @pytest.fixture
@@ -187,17 +211,18 @@ def test_a_reboot_does_not_overrule_a_provider_that_can_answer(
 
 
 @pytest.mark.parametrize(
-    ("kind", "expected"),
-    [
-        (ResourceKind.FAULT_INJECT, ("unknown", "recovery")),
-        (ResourceKind.LOCAL_LIBVIRT, ("unknown", "recovery")),
-        (ResourceKind.REMOTE_LIBVIRT, (None, None)),
-    ],
+    ("local_endpoint", "expected"),
+    [("qemu:///system", ("unknown", "recovery")), (None, (None, None))],
+    ids=["on-the-workers-host", "elsewhere"],
 )
 def test_a_reboot_proves_only_a_provider_on_the_workers_host_idle(
-    migrated_url: str, dsn: str, kind: ResourceKind, expected: tuple[str | None, str | None]
+    migrated_url: str,
+    dsn: str,
+    local_endpoint: str | None,
+    expected: tuple[str | None, str | None],
 ) -> None:
-    assert _recover(migrated_url, dsn, _Case.reboot, kind=kind) == expected
+    found = _recover(migrated_url, dsn, _Case.reboot, local_endpoint=local_endpoint)
+    assert found == expected
 
 
 @pytest.mark.parametrize(
@@ -222,6 +247,21 @@ def test_a_missing_domain_proves_only_a_teardown_idle(
     assert _recover(migrated_url, dsn, prepare, operation=operation) == expected
 
 
+@pytest.mark.parametrize(
+    "asked", [{"endpoint": "qemu:///session uid=1000"}, {"own_boot": "boot-of-another-host"}]
+)
+def test_a_missing_domain_proves_nothing_when_another_daemon_was_asked(
+    migrated_url: str, dsn: str, asked: dict[str, str]
+) -> None:
+    async def prepare(case: _Case) -> None:
+        await case.end_worker()
+        case.presence = _Presence(False)
+        for name, value in asked.items():
+            setattr(case, name, value)
+
+    assert _recover(migrated_url, dsn, prepare) == (None, None)
+
+
 def test_a_target_that_cannot_be_reached_stays_held(
     migrated_url: str, dsn: str, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -240,4 +280,5 @@ def test_recovery_runs_after_dead_jobs_are_settled_and_before_other_repairs() ->
     )
     names = [spec.name for spec in plan]
     at = names.index("recovered_effects")
-    assert names.index("abandoned_jobs") < at < names.index("stalled_tearing_down_systems")
+    assert names.index("abandoned_jobs") < at < names.index("settled_systems")
+    assert names.index("settled_systems") < names.index("stalled_tearing_down_systems")

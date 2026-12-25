@@ -1,15 +1,13 @@
 """Adversarial: a failed provision or teardown never moves `attached` device rows to `lost`.
 
 `devices_replaced` defaults to `False`; only `reprovision_handler` passes `True`, because only
-reprovision recreates the domain without the hot-plugged devices (ADR-0823). Provision reaches
-`_record_system_failure` through `_execute_system_lifecycle_call`, which passes its own default
-explicitly, so the provision case pins that default. The reprovision and restore failure cases
-live in `tests/jobs/handlers/test_device_ledger_hooks.py`; the restore case pins
+reprovision recreates the domain without the hot-plugged devices (ADR-0823). Provision saves its
+failure with its job's (#3940) and must leave the rows alone. The reprovision and restore failure
+cases live in `tests/jobs/handlers/test_device_ledger_hooks.py`; the restore case pins
 `_record_system_failure`'s own default.
 
 `teardown_handler` never reaches `_record_system_failure` (`tearing_down -> failed` is not an
-edge) and reclaims the device ledger itself before the provider call, so a failed teardown
-leaves no row to mark `lost`; that behavior is pinned here too.
+edge) and clears the device ledger only when it completes; that behavior is pinned here too.
 """
 
 from __future__ import annotations
@@ -161,7 +159,7 @@ def test_failed_provision_leaves_attached_devices_attached(migrated_url: str) ->
 
 
 def test_failed_teardown_never_marks_devices_lost(migrated_url: str) -> None:
-    """Teardown reclaims the ledger before the provider call, so no row survives to go `lost`."""
+    """A failed teardown keeps the ledger, which its retry deletes with the System's last state."""
 
     async def _run() -> None:
         async with _pool(migrated_url) as pool:
@@ -180,6 +178,6 @@ def test_failed_teardown_never_marks_devices_lost(migrated_url: str) -> None:
                         artifact_store=INERT_OBJECT_STORE,
                     )
             assert await _system_state(pool, sid) is SystemState.TEARING_DOWN
-            assert await _device_states(pool, sid) == []
+            assert await _device_states(pool, sid) == [SystemDeviceState.ATTACHED]
 
     asyncio.run(_run())

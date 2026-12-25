@@ -28,7 +28,7 @@ from kdive.jobs.external_boot_models import (
     ExternalBootAuthorityFailureV1,
     ExternalBootAuthoritySuccessV1,
 )
-from kdive.jobs.models import HandlerRegistry
+from kdive.jobs.models import Finalized, HandlerRegistry
 from kdive.jobs.payloads import (
     Authorizing,
     BootPayload,
@@ -50,6 +50,7 @@ from kdive.providers.system_authority.protocol import (
     AuthoritySystemOperation,
 )
 from kdive.security.secrets.secret_registry import SecretRegistry
+from kdive.services.effects import ClaimLost
 from kdive.worker_lifecycle.authority_store import CURRENT_WORKER_FENCE_PROTOCOL
 from tests.mcp.complete_build_support import seed_external_run
 from tests.providers.remote_libvirt.conftest import libvirt_error
@@ -715,6 +716,51 @@ def test_failed_job_persists_redacted_failure_context(
 
     caplog.set_level(logging.WARNING, logger="kdive.jobs.worker")
     asyncio.run(_run())
+
+
+@pytest.mark.parametrize("ending", ["saved", "not-saved", "not-started"])
+def test_worker_leaves_a_job_that_its_handler_ended_or_could_not_start(
+    migrated_url: str, ending: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _run() -> Job:
+        async with AsyncConnectionPool(migrated_url, min_size=2, max_size=10) as pool:
+
+            async def handler(conn: psycopg.AsyncConnection, job: Job) -> Finalized:
+                if ending == "not-started":
+                    raise ClaimLost(job.id)
+                if ending == "not-saved":
+                    return Finalized(None)
+                failed = await queue.fail(
+                    conn,
+                    job,
+                    ErrorCategory.PROVISIONING_FAILURE,
+                    incarnation_credential=_INCARNATION_CREDENTIAL,
+                    terminal=True,
+                )
+                return Finalized(failed, RuntimeError("saved by the handler"))
+
+            reg = HandlerRegistry()
+            reg.register(JobKind.INSTALL, handler)
+            worker = await _registered_worker(pool, reg, worker_id="w1")
+            async with pool.connection() as conn:
+                job = await queue.enqueue(
+                    conn, JobKind.INSTALL, _build_payload(), _AUTHORIZING, "dk-finalized"
+                )
+            written: list[str] = []
+            for name in ("complete", "fail"):
+                real = getattr(queue, name)
+
+                async def spy(*args: Any, _name: str = name, _real: Any = real, **kw: Any) -> Any:
+                    written.append(_name)
+                    return await _real(*args, **kw)
+
+                monkeypatch.setattr(queue, name, spy)
+            await worker.run_once(DEFAULT_JOB_DISPATCH_LANE)
+            assert written == (["fail"] if ending == "saved" else [])
+            return await _final_state(migrated_url, job.id)
+
+    final = asyncio.run(_run())
+    assert final.state is (JobState.FAILED if ending == "saved" else JobState.RUNNING)
 
 
 def test_failed_job_maps_insufficient_privilege_to_configuration_error(

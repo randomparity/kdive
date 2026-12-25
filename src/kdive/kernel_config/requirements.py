@@ -189,7 +189,7 @@ ROOTFS_MOUNT = "rootfs_mount"
 # The `kernel_config_hint` a kdump-family capture that found no core adds to its readiness
 # failure (ADR-0678). The retrieve providers hold no database connection, so this cannot say
 # whether the Run's config really lacks the set - only where to look. A single string because the
-# job worker keeps only scalar error details (`jobs.worker._safe_detail`); agent-facing prose.
+# job worker keeps only scalar error details (`jobs.failures._safe_detail`); agent-facing prose.
 EMPTY_CAPTURE_CONFIG_HINT: Final[str] = (
     "kdive found no kdump core. On a RHEL-family guest a likely cause is a kernel missing the "
     f"{CRASH_CAPTURE_RHEL_GUEST} symbols: the capture kernel boots, cannot mount the dracut "

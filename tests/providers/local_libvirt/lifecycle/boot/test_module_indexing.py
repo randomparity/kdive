@@ -216,7 +216,7 @@ def test_run_host_depmod_unresolvable_names_searched_directories(
         gkw._run_host_depmod(basedir=tmp_path, version=_VERSION)
     assert exc.value.category is ErrorCategory.MISSING_DEPENDENCY
     # The searched set is in the envelope so the failure is diagnosable without host access, and
-    # it is a scalar because jobs/worker.py::_safe_detail drops a list before the operator sees it.
+    # it is a scalar because jobs/failures.py drops a list before the operator sees it.
     searched = exc.value.details.get("searched")
     assert isinstance(searched, str)
     assert searched == "/usr/sbin:/usr/bin:/sbin:/bin"

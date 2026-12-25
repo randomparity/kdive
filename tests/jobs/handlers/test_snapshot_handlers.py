@@ -7,6 +7,7 @@ ledger/state transitions are exercised without a live guest.
 from __future__ import annotations
 
 import asyncio
+import functools
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -69,6 +70,7 @@ def _bind_worker_handler_calls(
     worker_dsn = authority_role_dsns("kdive_worker")
 
     def via_worker(handler: Any) -> Any:
+        @functools.wraps(handler)
         async def call(_owner: AsyncConnection, *args: Any, **kwargs: Any) -> Any:
             worker_pool = _pool(worker_dsn)
             await worker_pool.open()

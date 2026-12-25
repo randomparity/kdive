@@ -186,7 +186,7 @@ async def _attach_console_tail(
     Only a ``TRANSPORT_FAILURE`` gets the tail: a ``CONFIGURATION_ERROR`` (e.g. no bootstrap key) is
     not a "what was the guest doing" question. Best-effort — :func:`redacted_console_tail` never
     raises, so a missing or unreadable console cannot mask the transport failure. The tail rides
-    ``CategorizedError.details`` as ``console_tail``, which the worker's ``_failure_context``
+    ``CategorizedError.details`` as ``console_tail``, which the worker's ``failure_context``
     projects into ``failure_detail_console_tail`` on ``jobs.wait`` (beside #1008's
     ``reason``/``stderr_tail``).
     """

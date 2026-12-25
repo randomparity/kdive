@@ -172,6 +172,18 @@ class DomainPresence(Protocol):
     def is_defined(self, domain_name: str) -> bool: ...
 
 
+@dataclass(frozen=True, slots=True)
+class ChangeRecovery:
+    """What recovery may conclude about a change that this runtime was making (#3940)."""
+
+    # How the worker reaches a provider on its own host. A reboot of that host ends the change, and
+    # only the same endpoint can say what became of it.
+    local_endpoint: str
+    # Whether an error means that the provider's answer was lost, so the change may still run.
+    # Any other error is the provider's answer.
+    reply_lost: Callable[[BaseException], bool]
+
+
 def _require_capability_port_parity(
     *, advertised: bool, port: object | None, capability_name: str, port_name: str
 ) -> None:
@@ -234,6 +246,8 @@ class ProviderRuntime:
     fault_injection: FaultInjectionInspector | None = None
     # Reports whether earlier provider work has ended (#3987). Ask through ``check_work``.
     work_status: WorkStatusPort | None = None
+    # Absent where an interrupted change could never be proved finished, so none may start (#3940).
+    change_recovery: ChangeRecovery | None = None
 
     def __post_init__(self) -> None:
         if (self.support.supports_diagnostic_sysrq or self.support.supports_crash_watch) and (

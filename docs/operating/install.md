@@ -308,6 +308,26 @@ use. The preflight reports missing prerequisites:
 
 See [remote-libvirt](providers/remote-libvirt.md) for remote-provider requirements.
 
+### Provider limits while 0.6.0 is in development
+
+A provision or teardown now starts only if KDIVE could later prove that an interrupted one has
+ended (#3940).
+
+- **Remote-libvirt cannot prove that yet.** Provision and teardown there fail with
+  `provider_change_not_recoverable`, except for Systems that the provider-host authority owns.
+  **Before you upgrade, tear down every remote System**: after the upgrade KDIVE cannot do it.
+- **Let running provisions finish before you upgrade.** KDIVE has no record of a call that the old
+  version made. An interrupted provision runs again if it has attempts left. If it has none, the
+  System becomes `failed` without a teardown; run `systems.teardown` on it.
+- **Local-libvirt must run on the worker's own host**, through `qemu:///system`, `qemu:///session`
+  or a local socket. A `KDIVE_LIBVIRT_URI` that names another host is refused with the same reason.
+- **Local-libvirt workers must run as host services** that record a boot ID, as the
+  [live-stack runbook](runbooks/live-stack.md) sets them up. Others are refused with
+  `worker_boot_id_missing`.
+- **Expect more host reboots.** If a worker dies during a provision, or during a teardown that left
+  the domain in place, only a reboot of the host proves that libvirt has finished. Until then the
+  System is held; `systems.get` shows why in `data.recovery`.
+
 ### Local-libvirt host preparation
 
 From a complete KDIVE checkout, prepare a local-libvirt host with the canonical Ansible-backed

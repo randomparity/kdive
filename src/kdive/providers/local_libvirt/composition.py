@@ -45,6 +45,7 @@ from kdive.providers.external_boot_authority.settings import (
     AUTHORITY_STORE_IDENTITY,
 )
 from kdive.providers.infra.reaping import CaptureReaper, InfraReaper
+from kdive.providers.local_libvirt.change_recovery import build_change_recovery
 from kdive.providers.local_libvirt.config import local_guest_egress_for_resource
 from kdive.providers.local_libvirt.console import (
     LocalLibvirtConsoleReader,
@@ -506,6 +507,7 @@ def build_runtime(
         external_boot=external_boot,
         external_boot_preparation=external_boot,
         external_boot_recovery_objects=external_boot,
+        change_recovery=build_change_recovery(config.require(LIBVIRT_URI)),
         domain_presence=LibvirtDomainPresence(lambda: libvirt.open(config.require(LIBVIRT_URI))),
         # ADR-0208: advertise the core-producing capture methods local can actually fetch a vmcore
         # for — KDUMP (host-side overlay harvest, #115/ADR-0203), FADUMP (the pseries firmware-

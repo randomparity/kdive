@@ -16,6 +16,7 @@ from kdive.db.repositories import RUNS
 from kdive.domain.capacity.state import JobState
 from kdive.domain.errors import ErrorCategory
 from kdive.domain.operations.jobs import JobKind, run_failure_eligible_states
+from kdive.jobs.failures import teardown_replay_reason
 from kdive.jobs.payloads import PayloadValidationError, TeardownPayload, run_id_from_payload
 from kdive.services.systems.reclaim import (
     RetiredKeyBatchDeleter,
@@ -191,12 +192,7 @@ def _lease_expiry_evidence(kind: str, payload: object, dedup_key: str) -> dict[s
         return {}
     if dedup_key != f"{UUID(teardown.system_id)}:teardown":
         return {}
-    reason = (
-        "teardown_automatic_replay_exhausted"
-        if teardown.automatic_teardown_replay_v1 is not None
-        else "teardown_automatic_replay_available"
-    )
-    return {"teardown_recovery_reason": reason}
+    return {"teardown_recovery_reason": teardown_replay_reason(teardown.model_dump(by_alias=True))}
 
 
 async def repair_abandoned_jobs(conn: AsyncConnection) -> int:

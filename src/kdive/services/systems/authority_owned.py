@@ -359,6 +359,8 @@ async def enqueue_control_teardown(
     """
     binding = await authority_system_binding(conn, system.id)
     if binding is not None and binding.ownership_state != "activated":
+        if recycle is queue.JobRecyclePolicy.FAILED_OR_CANCELED:
+            recycle = queue.JobRecyclePolicy.FAILED  # only ordinary jobs restart after a cancel
         return await enqueue_preactivation_teardown(
             conn, system, binding, authorizing, recycle=recycle
         )

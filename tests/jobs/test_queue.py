@@ -1022,6 +1022,7 @@ def test_enqueue_recycle_failed_resets_only_a_failed_job(migrated_url: str) -> N
     [
         (queue.JobRecyclePolicy.NEVER, ()),
         (queue.JobRecyclePolicy.FAILED, (JobState.FAILED,)),
+        (queue.JobRecyclePolicy.FAILED_OR_CANCELED, (JobState.FAILED, JobState.CANCELED)),
         (queue.JobRecyclePolicy.TERMINAL, (JobState.FAILED, JobState.SUCCEEDED)),
         (
             queue.JobRecyclePolicy.TERMINAL_OR_CANCELED,

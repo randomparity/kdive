@@ -24,19 +24,17 @@ import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any
 from uuid import UUID
 
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, OperationalError
 from psycopg import Error as PsycopgError
-from psycopg.errors import InsufficientPrivilege
 from psycopg_pool import AsyncConnectionPool, PoolTimeout
 from pydantic import SecretStr, ValidationError
 
 from kdive.db.locks import LockScope, advisory_xact_lock
 from kdive.db.repositories import RUNS
 from kdive.domain.capacity.state import JobState
-from kdive.domain.errors import CategorizedError, ErrorCategory, retryable_category
+from kdive.domain.errors import ErrorCategory
 from kdive.domain.operations.jobs import (
     ACTIVE_JOB_KINDS,
     Job,
@@ -58,16 +56,16 @@ from kdive.jobs.external_boot_models import (
     ExternalBootDerivedReleaseCompletion,
     ExternalBootDerivedTeardownCompletion,
 )
-from kdive.jobs.models import HandlerRegistry, JobHandler, JobHandlerResult
+from kdive.jobs.failures import describe_failure, failure_category
+from kdive.jobs.models import Finalized, HandlerRegistry, JobHandler, JobHandlerResult
 from kdive.jobs.payloads import PayloadValidationError, run_id_from_payload
 from kdive.jobs.worker_telemetry import JobSpan, WorkerTelemetry
 from kdive.providers.system_authority.protocol import (
     AuthoritySystemMarkerV1,
     AuthoritySystemResponseV1,
 )
-from kdive.security.secrets.redaction import Redactor
 from kdive.security.secrets.secret_registry import SecretRegistry
-from kdive.services.effects import SystemHeld
+from kdive.services.effects import ClaimLost, SystemHeld, Unsaved
 
 _log = logging.getLogger(__name__)
 
@@ -79,8 +77,8 @@ _MARKED_JOB_LEFT_RUNNING = (
     "systems.teardown recycles a teardown job and the reconciler dead-letters a boot job with no "
     "allocating or current authority"
 )
-_CONTEXT_VALUE_MAX = 1000
-_CONTEXT_KEY = re.compile(r"[^a-zA-Z0-9_.-]+")
+_FIRST_SAVE_RETRY_SECONDS = 0.5
+_MAX_SAVE_RETRY_SECONDS = 5.0
 _CLAIM_LOOP_FAILURE_REASON = re.compile(
     r"(?:pool-timeout|timeout|postgres-(?:[A-Z0-9]{5}|unknown)|unexpected)"
 )
@@ -515,7 +513,8 @@ class Worker:
             try:
                 return await handler(conn, job)
             finally:
-                await conn.set_autocommit(False)
+                if not conn.closed:  # Restoring a lost session would hide the handler's error.
+                    await conn.set_autocommit(False)
 
     async def _run_handler(self, job: Job, handler: JobHandler, span: JobSpan) -> None:
         for continuation in range(2):
@@ -535,7 +534,10 @@ class Worker:
     ) -> bool:
         try:
             result_ref = await handler_task
-        except Exception as exc:  # noqa: BLE001 - the worker turns any handler failure into a dead-letter/requeue
+        except Exception as raised:  # noqa: BLE001 - the worker turns any handler failure into a dead-letter/requeue
+            exc = raised
+            if isinstance(raised, Unsaved):
+                exc = await self._save(raised)
             system_marker = _authority_system_marker(job)
             if system_marker is not None:
                 _log.warning(
@@ -566,33 +568,25 @@ class Worker:
                         exc_info=True,
                     )
                 return False
+            if isinstance(exc, SystemHeld):
+                await self._requeue_held(job)
+                return False
             span.set_outcome("error")
-            category = _failure_category(exc)
-            terminal = _is_terminal(exc, category)
-            failure_context = _failure_context(exc, self._secret_registry)
-            if job.kind is JobKind.TEARDOWN:
-                # Category alone loses terminal escalation; persist the actual decision (ADR-0843).
-                reason = "teardown_terminal_failure"
-                if not terminal:
-                    reason = (
-                        "teardown_automatic_replay_exhausted"
-                        if job.payload.get("automatic_teardown_replay_v1") is not None
-                        else "teardown_automatic_replay_available"
-                    )
-                failure_context["teardown_recovery_reason"] = reason
+            if isinstance(exc, ClaimLost):
+                # Nothing was started; whoever holds the job now settles it.
+                _log.warning("job %s started no change: %s", job.id, exc)
+                return False
+            failure = describe_failure(job, exc, self._secret_registry)
             async with self._pool.connection() as conn:
                 failed_job = await _fail_job_and_run(
                     conn,
                     job,
-                    category,
+                    failure.category,
                     incarnation_credential=self._incarnation_credential,
-                    terminal=terminal,
-                    failure_context=failure_context,
+                    terminal=failure.terminal,
+                    failure_context=failure.context,
                 )
-            self._telemetry.record_job_failure(failed_job, category)
-            if failed_job.state is JobState.QUEUED:
-                self._telemetry.record_job_retry(job.kind.value)
-            _log.warning("job %s failed: %s", job.id, category, exc_info=True)
+            self._report_failure(failed_job, failure.category, exc)
             return False
         system_marker = _authority_system_marker(job)
         if system_marker is not None:
@@ -639,6 +633,14 @@ class Worker:
         if isinstance(result_ref, AuthoritySystemResponseV1):
             _log.warning("ordinary job %s returned an authority System result", job.id)
             return False
+        if isinstance(result_ref, Finalized):
+            if result_ref.job is None:
+                _log.warning("job %s ended before its change finished; result dropped", job.id)
+            elif result_ref.failure is not None:
+                span.set_outcome("error")
+                category = failure_category(result_ref.failure)
+                self._report_failure(result_ref.job, category, result_ref.failure)
+            return False
         async with self._pool.connection() as conn:
             completed = await queue.complete(
                 conn,
@@ -650,6 +652,38 @@ class Worker:
         if completed is None:
             _log.warning("job %s completed but was reclaimed; result dropped", job.id)
         return False
+
+    def _report_failure(self, saved: Job, category: ErrorCategory, exc: Exception) -> None:
+        self._telemetry.record_job_failure(saved, category)
+        if saved.state is JobState.QUEUED:
+            self._telemetry.record_job_retry(saved.kind.value)
+        _log.warning("job %s failed: %s", saved.id, category, exc_info=exc)
+
+    async def _save(self, unsaved: Unsaved) -> Exception:
+        """Save what a handler could not, waiting for the database; return what stopped it."""
+        stop = self._stop_event or asyncio.Event()
+        delay = _FIRST_SAVE_RETRY_SECONDS
+        while True:
+            try:
+                await self._pool.check()  # The database may have dropped every open connection.
+                async with self._pool.connection() as conn:
+                    await unsaved.save(conn, credential=self._incarnation_credential)
+                break
+            except OperationalError as exc:
+                if stop.is_set():
+                    raise
+                _log.warning("%s; trying again: %s", unsaved, exc)
+                await _sleep_until_stop(stop, delay)
+                delay = min(delay * 2, _MAX_SAVE_RETRY_SECONDS)
+        cause = unsaved.__cause__
+        return cause if isinstance(cause, Exception) else unsaved
+
+    async def _requeue_held(self, job: Job) -> None:
+        async with self._pool.connection() as conn:
+            waiting = await queue.requeue_held(
+                conn, job, incarnation_credential=self._incarnation_credential
+            )
+        _log.info("job %s %s", job.id, "waits for a held System" if waiting else "was reclaimed")
 
     async def _commit_external_result(
         self, job: Job, result: ExternalBootAuthorityHandlerResult
@@ -746,19 +780,6 @@ class Worker:
                 job_id,
                 exc_info=True,
             )
-
-
-def _failure_category(exc: Exception) -> ErrorCategory:
-    if isinstance(exc, CategorizedError):
-        return exc.category
-    if isinstance(exc, PayloadValidationError):
-        return ErrorCategory.CONFIGURATION_ERROR
-    if isinstance(exc, InsufficientPrivilege):
-        # A missing role grant is operator-fixable, not a transient fault (#2329): retrying
-        # cannot succeed until the grant is added, so this must not fall through to the
-        # retryable INFRASTRUCTURE_FAILURE default below.
-        return ErrorCategory.CONFIGURATION_ERROR
-    return ErrorCategory.INFRASTRUCTURE_FAILURE
 
 
 def _classified_external_boot_failure(
@@ -869,15 +890,6 @@ def _authority_binding_matches(
     )
 
 
-def _is_terminal(exc: Exception, category: ErrorCategory) -> bool:
-    """Return whether to dead-letter; an explicit terminal flag overrides retryability."""
-    if isinstance(exc, SystemHeld):
-        return False  # It waits for the System, unless this was its last attempt.
-    if isinstance(exc, CategorizedError) and exc.terminal:
-        return True
-    return not retryable_category(category)
-
-
 async def _fail_job_and_run(
     conn: AsyncConnection,
     job: Job,
@@ -910,7 +922,7 @@ async def _fail_job_and_run(
         job: The claimed job as this worker last saw it; its ``worker_id`` is the fence.
         category: The failure's category, recorded on both rows.
         incarnation_credential: Authority for this worker incarnation.
-        terminal: Dead-letter now rather than requeue (see :func:`_is_terminal`).
+        terminal: Dead-letter now rather than requeue (see :func:`describe_failure`).
         failure_context: Redacted context for the job row; ignored on a requeue.
 
     Returns:
@@ -983,38 +995,3 @@ async def _mark_run_failed(
     )
     if changed:
         _log.info("job %s terminal failure compensated run %s", job.id, run_id)
-
-
-def _failure_context(exc: Exception, registry: SecretRegistry) -> dict[str, str]:
-    redactor = Redactor(registry=registry)
-    context = {"failure_message": _redacted(redactor, str(exc))}
-    if isinstance(exc, CategorizedError):
-        for key, value in exc.details.items():
-            if _safe_detail(value):
-                context[f"failure_detail_{_context_key(str(key))}"] = _redacted(
-                    redactor, "" if value is None else str(value)
-                )
-    elif isinstance(exc, InsufficientPrivilege):
-        # Postgres's own message — already in failure_message above — names the denied
-        # object (e.g. "permission denied for table jobs"); a bare ACL-check failure leaves
-        # diag.table_name/schema_name unset (verified against a live grant denial, #2329), so
-        # the fix stays generic rather than guessing a role or grant it cannot see.
-        context["failure_detail_fix"] = _redacted(
-            redactor,
-            "grant the missing privilege named above to the role this worker incarnation "
-            "runs as, then retry",
-        )
-    return context
-
-
-def _safe_detail(value: Any) -> bool:
-    return value is None or isinstance(value, str | int | float | bool | UUID)
-
-
-def _context_key(key: str) -> str:
-    cleaned = _CONTEXT_KEY.sub("_", key).strip("_.-")
-    return cleaned or "value"
-
-
-def _redacted(redactor: Redactor, value: str) -> str:
-    return redactor.redact_text(value)[:_CONTEXT_VALUE_MAX]

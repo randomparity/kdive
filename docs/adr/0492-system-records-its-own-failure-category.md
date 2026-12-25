@@ -210,6 +210,18 @@ architecture, not on effort:
   writer with a different owner and is deliberately not folded in here; it is disclosed rather
   than fixed.
 
+### Amendment (2026-12-24): provision saves both failures in one transaction (#3940)
+
+For provision, the System's failure and its job's failure are now saved in one transaction, together
+with the end of the recorded change
+([ADR-0902](0902-claim-begin-settle-and-recover-job-work.md)). The handler ends its own job after its
+claim has been checked again. This reverses section 5 for that operation: section 5 rejected a
+handler that writes queue state, and argued that the write could still be lost if the worker is
+killed. The recorded change now covers that case, because the next claim or the reconciler finds it.
+
+Reprovision and restore still save the two failures separately, so for them the System's own
+category is still needed. #3941 converts them.
+
 ## Considered & rejected
 
 - **Reuse the handler's connection for `queue.fail`, or span both writes in one transaction.**

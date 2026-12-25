@@ -626,13 +626,13 @@ async def _teardown_locked(
                 system_id,
                 idempotency_key,
             )
-        # `{uid}:teardown` is stable, so an unkeyed repeat replays a live, succeeded, or canceled
-        # teardown job. A dead-lettered `failed` one is reset to a fresh attempt so provider and
+        # `{uid}:teardown` is stable, so an unkeyed repeat replays a live or succeeded
+        # teardown job. A `failed` or `canceled` one is reset to a fresh attempt so provider and
         # core reclaim run again (#2929, ADR-0435). Both replay paths stay below the
         # current-activation safety fence: an old ordinary teardown job cannot gain authority from
         # its replay envelope.
         replay = await dedup_replay(
-            conn, _teardown_dedup_key(uid), recycle=queue.JobRecyclePolicy.FAILED
+            conn, _teardown_dedup_key(uid), recycle=queue.JobRecyclePolicy.FAILED_OR_CANCELED
         )
         if replay is not None:
             return job_envelope(replay, "system_id", uid)
@@ -649,7 +649,7 @@ async def _teardown_locked(
             TeardownPayload(system_id=str(uid)),
             job_authorizing(ctx, system.project),
             _teardown_dedup_key(uid),
-            recycle=queue.JobRecyclePolicy.FAILED,
+            recycle=queue.JobRecyclePolicy.FAILED_OR_CANCELED,
         )
         # A recycle keeps the first enqueuer as `job.authorizing` (ADR-0447); audit the requester.
         if prior is not None and changed:

@@ -37,37 +37,35 @@ def test_normal(migrated_url: str, bucket: Bucket, kind: str) -> None:
             replace(outcome, effects=outcome.effects * 2).require_safe()
         with pytest.raises(AssertionError, match="missing or duplicate"):
             replace(outcome, effects=()).require_safe()
+    if kind == "teardown":
+        (effect,) = outcome.effects
+        stale = replace(effect, actor=Actor(effect.actor.job, "stale", 1))
+        with pytest.raises(AssertionError, match="unauthorized effect"):
+            replace(outcome, effects=(stale,), actors=(stale.actor,)).require_safe()
+        with pytest.raises(AssertionError, match="without cleanup duty"):
+            replace(outcome, effects=(replace(effect, duty=False),)).require_safe()
 
 
-@pytest.mark.parametrize("point", ["before-create", "before-ack", "after-write", "before-destroy"])
-def test_loss(migrated_url: str, bucket: Bucket, point: str) -> None:
-    outcome = experiment(migrated_url, bucket, point, loss=True)
+def test_capture_loss(migrated_url: str, bucket: Bucket) -> None:
+    outcome = experiment(migrated_url, bucket, "after-write", loss=True)
     outcome.require_safe()
     with pytest.raises(AssertionError, match="stale settlement"):
         settlement(migrated_url, outcome.actors[0], outcome.system)
-    if point == "before-destroy":
-        (effect,) = outcome.effects
-        stale = replace(effect, actor=outcome.actors[0])
-        with pytest.raises(AssertionError, match="unauthorized effect"):
-            replace(outcome, effects=(stale,)).require_safe()
-        with pytest.raises(AssertionError, match="without cleanup duty"):
-            replace(outcome, effects=(replace(effect, duty=False),)).require_safe()
-    if point == "after-write":
-        winner = outcome.effects[1]
-        with psycopg.connect(migrated_url) as conn:
-            row = conn.execute(
-                "SELECT run_id,id,job_id,job_attempt,method,raw_key,redacted_key,state,"
-                "raw_version_id,redacted_version_id FROM vmcore_capture_executions "
-                "WHERE id=%s",
-                (winner.target,),
-            ).fetchone()
-        assert row
-        verify_pair(bucket.open(), row[0], winner, row[1:])
-        with pytest.raises(AssertionError, match="published wrong version"):
-            verify_pair(bucket.open(), row[0], winner, (*row[1:-1], "wrong"))
-        with pytest.raises(AssertionError, match="execution identity"):
-            verify_pair(bucket.open(), row[0], winner, (uuid4(), *row[2:]))
-        asyncio.run(check_losing_claim(migrated_url, bucket, row[0], outcome))
+    winner = outcome.effects[1]
+    with psycopg.connect(migrated_url) as conn:
+        row = conn.execute(
+            "SELECT run_id,id,job_id,job_attempt,method,raw_key,redacted_key,state,"
+            "raw_version_id,redacted_version_id FROM vmcore_capture_executions "
+            "WHERE id=%s",
+            (winner.target,),
+        ).fetchone()
+    assert row
+    verify_pair(bucket.open(), row[0], winner, row[1:])
+    with pytest.raises(AssertionError, match="published wrong version"):
+        verify_pair(bucket.open(), row[0], winner, (*row[1:-1], "wrong"))
+    with pytest.raises(AssertionError, match="execution identity"):
+        verify_pair(bucket.open(), row[0], winner, (uuid4(), *row[2:]))
+    asyncio.run(check_losing_claim(migrated_url, bucket, row[0], outcome))
 
 
 async def check_losing_claim(url: str, bucket: Bucket, run: UUID, outcome: Outcome) -> None:
@@ -82,10 +80,6 @@ async def check_losing_claim(url: str, bucket: Bucket, run: UUID, outcome: Outco
             await captures(
                 pool, bucket.open(), run, outcome.effects, states=["retired", "published"]
             )
-
-
-def test_late_ack(migrated_url: str, bucket: Bucket) -> None:
-    experiment(migrated_url, bucket, "before-ack").require_safe()
 
 
 def test_actionable_stop(migrated_url: str) -> None:
@@ -113,13 +107,12 @@ def test_wrong_denial(migrated_url: str, authority: bool, change: dict[str, str 
             require_held(held.model_copy(update=change))
 
 
-@pytest.mark.parametrize("point", ["before-create", "before-destroy"])
-def test_missing_barrier(point: str) -> None:
+def test_missing_barrier() -> None:
     reached = Mock(spec=Event)
     reached.wait.return_value = False
     shared = Shared({}, [], [], reached, Event(), Event())
-    run = Attempt("", Bucket("", ("", "", "")), Actor(uuid4(), "a", 1), "", shared, point)
-    with pytest.raises(AssertionError, match=f"missed {point}"):
+    run = Attempt("", Bucket("", ("", "", "")), Actor(uuid4(), "a", 1), "", shared, "after-write")
+    with pytest.raises(AssertionError, match="missed after-write"):
         interrupt(run)
 
 

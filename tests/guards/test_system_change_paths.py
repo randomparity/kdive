@@ -51,9 +51,8 @@ _CHECKED = {
     "jobs/handlers/devices.py": "_drive_plug _drive_unplug",
     "jobs/handlers/runs/boot.py": "_run_boot_and_capture_outcome",
     "jobs/handlers/runs/install.py": "_run_install_step",
-    "jobs/handlers/systems.py": "_execute_system_lifecycle_call _reclaim_devices "
-    "_reclaim_snapshots provision_handler reprovision_handler restore_handler "
-    "snapshot_delete_handler snapshot_handler teardown_handler",
+    "jobs/handlers/systems.py": "_execute_reprovision provision_handler reprovision_handler "
+    "restore_handler snapshot_delete_handler snapshot_handler teardown_handler",
     "mcp/tools/debug/faultinject.py": "reset_faults set_fault",
     "mcp/tools/debug/introspection/gate.py": "probe_symbol_resolution",
     "mcp/tools/debug/introspection/live.py": "_introspect_live_session _run_live_script",
