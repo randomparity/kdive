@@ -48,6 +48,7 @@ from kdive.mcp.tools.lifecycle.allocations.view import (
 from kdive.providers.core.resource_registration import register_discovered_resource
 from kdive.providers.local_libvirt.discovery import LocalLibvirtDiscovery
 from kdive.security.authz.rbac import AuthorizationError, Role
+from kdive.services.allocation.admission import core as admission_core
 from kdive.services.allocation.admission.core import (
     BUDGET_DENIAL_REASON,
     AdmissionOutcome,
@@ -140,10 +141,11 @@ async def _request(
     idempotency_key: str | None = None,
     kind: str = "local-libvirt",
     on_capacity: str = "deny",
+    resource: dict[str, str] | None = None,
 ) -> ToolResponse:
     request: dict[str, object] = {
         "window": window,
-        "resource": {"mode": "kind", "kind": kind},
+        "resource": resource or {"mode": "kind", "kind": kind},
         "on_capacity": on_capacity,
     }
     if shape is not None:
@@ -735,17 +737,27 @@ def test_denial_next_actions_host_capacity_leads_with_availability() -> None:
     ]
 
 
-def test_a_host_that_closed_during_the_request_says_what_to_do() -> None:
-    closed = AdmissionOutcome(
-        granted=False,
-        allocation=None,
-        category=ErrorCategory.CONFIGURATION_ERROR,
-        reason="host_unschedulable",
-    )
-    named = _denial_detail(closed, caller_is_admin=False, named_host=True)
-    chosen = _denial_detail(closed, caller_is_admin=False, named_host=False)
-    assert "name another host" in named and "repeat" not in named
-    assert "repeat the request" in chosen
+def test_a_host_that_closed_during_the_request_says_what_to_do(
+    migrated_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def closed(*_args: object) -> None:
+        return None
+
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            host = await _register(pool, cap=1)
+            by_kind = await _request(pool, _ctx())
+            by_id = await _request(pool, _ctx(), resource={"mode": "id", "resource_id": host})
+        for resp in (by_kind, by_id):
+            assert (resp.error_category, resp.data["reason"]) == (
+                "configuration_error",
+                "host_unschedulable",
+            )
+        assert by_kind.detail is not None and "repeat the request" in by_kind.detail
+        assert by_id.detail is not None and "name another host" in by_id.detail
+
+    monkeypatch.setattr(admission_core, "lock_schedulable_host", closed)
+    asyncio.run(_run())
 
 
 def test_quota_denial_detail_role_awareness() -> None:
