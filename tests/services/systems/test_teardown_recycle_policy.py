@@ -1,7 +1,7 @@
 """Each caller of the authority teardown admission states its own recycle policy (ADR-0435).
 
 Automatic callers pass ``NEVER`` so a ``failed`` authority teardown is not restarted every
-sweep (#3530); operator-initiated callers pass ``FAILED`` so a retry restarts it, and
+sweep (#3530); operator-initiated callers pass ``FAILED_OR_CANCELED`` so a request restarts it, and
 ``systems.teardown`` passes ``FAILED_OR_LAPSED_EXHAUSTED`` so it also restarts a final attempt
 whose lease lapsed without a receipt (#3617). The service applies whatever the caller passes, so
 only a per-caller assertion catches a flipped policy.
@@ -166,7 +166,7 @@ _CALL_SITES = [
         job_service_operations,
         "enqueue_control_teardown",
         _job_service_teardown,
-        _NEVER,
+        _FAILED_OR_CANCELED,
         id="job-service-teardown",
     ),
     pytest.param(

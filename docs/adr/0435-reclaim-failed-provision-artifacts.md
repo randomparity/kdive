@@ -287,9 +287,7 @@ This changes four earlier amendments:
 
 - **#2928 (teardown refuses a `reprovisioning` System):** replaced. `systems.teardown`,
   `ops.force_teardown`, `investigations.close(force=True)` and the teardown job now accept such a
-  System. That also drops the #2978 amendment's refusal in `ops.force_teardown`. For such a System a
-  forced close restarts a failed or canceled teardown job, because the rebuild would otherwise
-  become `ready` under a closed investigation; for other Systems it still replays it. One part stays:
+  System. That also drops the #2978 amendment's refusal in `ops.force_teardown`. One part stays:
   `repair_orphaned_systems` still skips the System until it leaves `reprovisioning`, no longer for a
   missing edge but because a teardown queued there could repeat an unknown teardown, which only an
   explicit request may do. So if the reprovision of an orphaned System ends in `failed`, nothing
@@ -330,3 +328,16 @@ whose latest external-boot activation was not ended by the stranded-activation s
 domain under the provider-host authority ([ADR-0620](0620-authority-owned-system-teardown.md),
 #2966). `systems.reprovision` therefore refuses it while it is still `ready`. Before, the job
 removed and recreated the domain through the worker's own libvirt connection.
+
+### Amendment (2026-12-25): a guest does not outlive its investigation or its lease (#3941)
+
+A host slot is now held until its System is gone
+([ADR-0676](0676-at-capacity-denial-host-wide-breakdown.md)), so a teardown that nobody repeats would
+hold it for good. The operator approved this change on 2026-12-25.
+
+**Forced close.** `investigations.close(force=True)` now restarts a failed or canceled ordinary
+teardown job (`FAILED_OR_CANCELED`), whatever state the System is in. That replaces `NEVER` in the
+#2978 amendment. Before, the close succeeded and left the guest running behind the ended job. The
+restart is an explicit request by a project admin, as `systems.teardown` is, and is audited as
+`teardown:recycled` with the caller's name. A succeeded job still replays, and jobs marked for the
+provider-host authority keep their own rules.

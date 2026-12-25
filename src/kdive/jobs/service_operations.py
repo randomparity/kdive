@@ -9,7 +9,7 @@ from psycopg import AsyncConnection
 
 from kdive.db.locks import LockScope, advisory_xact_lock
 from kdive.db.repositories import SYSTEMS, ObjectNotFound
-from kdive.domain.capacity.state import JobState, SystemState
+from kdive.domain.capacity.state import JobState
 from kdive.domain.operations.jobs import Job, JobKind
 from kdive.jobs import queue
 from kdive.jobs.context import authorizing
@@ -54,12 +54,8 @@ class JobOperations:
             system = await SYSTEMS.get(conn, system_id)
             if system is None:
                 raise ObjectNotFound("system", system_id)
-            if system.state is not SystemState.REPROVISIONING:
-                # Investigation force-close replays a dead-lettered teardown by decision (#2978).
-                return await enqueue_control_teardown(
-                    conn, system, authorizing(ctx, project), recycle=queue.JobRecyclePolicy.NEVER
-                )
-            # A rebuild would become ready after the close if no teardown followed it (#3941).
+            # The close has nothing else that removes the System: an ended teardown is not repeated
+            # by itself, and a rebuild would even become ready afterwards (#3941).
             prior = await queue.get_by_dedup_key(conn, f"{system_id}:teardown")
             job = await enqueue_control_teardown(
                 conn,
