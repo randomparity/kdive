@@ -18,7 +18,7 @@ import pytest
 from psycopg import AsyncConnection
 from pydantic import SecretStr
 
-from kdive.domain.operations.jobs import Job
+from kdive.domain.operations.jobs import Job, JobKind, dispatch_lane_for_kind
 from kdive.jobs import worker
 from kdive.jobs.handlers import systems
 from kdive.jobs.handlers.change_guard import PROVED_ON_FAKE, FakeCase
@@ -667,3 +667,35 @@ def test_an_unknown_teardown_after_the_last_attempt_waits_for_an_admin(
         await _settled(world, results=["unknown", "completed"], calls=1)
 
     _run(migrated_url, authority_role_dsns, TEARDOWN, drive, max_attempts=1)
+
+
+def test_a_provision_that_a_teardown_overtook_makes_no_call(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    """The provision job reads its System before the teardown, and its last change during it."""
+
+    async def drive(world: Scene) -> None:
+        original = systems.last_change
+
+        async def overtaken(*args: Any) -> Any:
+            await world.request_teardown()
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(
+                    world.work(delayed=True, lane=dispatch_lane_for_kind(JobKind.TEARDOWN))
+                )
+                await world.called()
+                last = await original(*args)
+                world.end_call()
+            assert last is not None and last.result is None
+            return last
+
+        with patch.object(systems, "last_change", overtaken):
+            await world.work()
+        assert await world.rows("SELECT kind, state FROM jobs ORDER BY kind") == [
+            {"kind": "provision", "state": "succeeded"},
+            {"kind": "teardown", "state": "succeeded"},
+        ]
+        assert await world.rows("SELECT state FROM systems") == [{"state": "torn_down"}]
+        assert len(world.accepted) == 1
+
+    _run(migrated_url, authority_role_dsns, PROVISION, drive)

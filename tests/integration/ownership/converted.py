@@ -129,10 +129,17 @@ class Scene:
         self.names.append(name)
         return name
 
-    async def work(self, *, delayed: bool = False, renew: bool = True) -> Job | None:
+    async def work(
+        self, *, delayed: bool = False, renew: bool = True, lane: str | None = None
+    ) -> Job | None:
         """Run a new worker for one job of this System; return what it claimed."""
         resolver = _resolver(self.domains, self.accepted, delayed=delayed)
-        args = (self.dsn("kdive_worker"), await self.register(), self.job.dispatch_lane, resolver)
+        args = (
+            self.dsn("kdive_worker"),
+            await self.register(),
+            lane or self.job.dispatch_lane,
+            resolver,
+        )
         if renew:
             return await run_worker(*args, DEFAULT_WORKER_CONFIG)
 
@@ -141,6 +148,26 @@ class Scene:
 
         with patch.object(queue, "heartbeat", lost):
             return await run_worker(*args, SHORT_LEASE)
+
+    async def request_teardown(self, *, force: bool = False) -> str:
+        """Ask for the teardown as an administrator does; return its job."""
+        if force:
+            response = await breakglass.force_teardown(
+                self.pool,
+                replace(request_context(), platform_roles=frozenset({PlatformRole.PLATFORM_ADMIN})),
+                system_id=str(self.system),
+                reason="stuck",
+                resolver=ProviderResolver({}),
+            )
+        else:
+            response = await admin.teardown_system(
+                self.pool,
+                request_context(Role.ADMIN),
+                str(self.system),
+                resolver=ProviderResolver({}),
+            )
+        assert response.status == "queued", response
+        return response.object_id
 
     async def called(self) -> None:
         """Wait until the provider has accepted a call that is still running."""

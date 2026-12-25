@@ -529,6 +529,8 @@ async def provision_handler(
         )
 
     last = await last_change(conn, system_id)
+    if last is not None and last.operation == EffectOperation.TEARDOWN:
+        last = None  # another job's teardown, which the check of the System's state sees
     if last is not None and last.result == EffectResult.COMPLETED:
         return await ready(system_id, last.domain_name)
     if last is not None and last.result != EffectResult.NOTHING:
