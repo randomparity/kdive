@@ -28,6 +28,7 @@ from uuid import UUID
 
 from psycopg import AsyncConnection, OperationalError
 from psycopg import Error as PsycopgError
+from psycopg.errors import ReadOnlySqlTransaction
 from psycopg_pool import AsyncConnectionPool, PoolTimeout
 from pydantic import SecretStr, ValidationError
 
@@ -673,8 +674,10 @@ class Worker:
                 async with self._pool.connection() as conn:
                     await unsaved.save(conn, credential=self._incarnation_credential)
                 break
-            except OperationalError as exc:
-                if stop.is_set():
+            except PsycopgError as exc:
+                # A standby refuses writes until it is promoted, which is not an OperationalError.
+                read_only = exc.sqlstate == ReadOnlySqlTransaction.sqlstate
+                if stop.is_set() or not (read_only or isinstance(exc, OperationalError)):
                     raise
                 _log.warning("%s; trying again: %s", unsaved, exc)
                 await _sleep_until_stop(stop, delay)

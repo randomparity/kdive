@@ -439,28 +439,99 @@ def test_a_worker_waits_for_the_database_to_save_a_reply(
     _run(migrated_url, authority_role_dsns, operation, drive)
 
 
-def test_a_worker_that_stops_during_an_outage_does_not_wait_for_the_database() -> None:
-    class Down(effects.Unsaved):
-        async def save(self, conn: AsyncConnection, *, credential: SecretStr) -> None:
-            raise psycopg.OperationalError("the database is down")
+@BOTH
+def test_a_reply_is_saved_after_the_database_was_read_only(
+    migrated_url: str,
+    authority_role_dsns: _Dsns,
+    operation: EffectOperation,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """As during a failover, every new session is refused writes until the standby is promoted."""
 
-    async def drive() -> None:
-        pool = MagicMock(check=AsyncMock(), max_size=8)
-        stopping = worker.Worker(
-            pool,
-            HandlerRegistry(),
-            worker_id="w",
-            incarnation_credential=SecretStr("c"),
-            secret_registry=SecretRegistry(),
+    async def read_only(world: Scene, value: str) -> None:
+        name = world.owner.info.dbname
+        await world.owner.execute(
+            f'ALTER DATABASE "{name}" SET default_transaction_read_only = {value}'.encode()
         )
-        stopping._stop_event = asyncio.Event()
+        await world.owner.execute(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+            "WHERE datname = current_database() AND pid <> pg_backend_pid()"
+        )
+
+    async def drive(world: Scene) -> None:
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(world.work(delayed=True))
+            await world.called()
+            await read_only(world, "on")
+            world.end_call()
+            async with asyncio.timeout(30):
+                while "read-only transaction" not in caplog.text:
+                    await asyncio.sleep(0.01)
+            await read_only(world, "off")
+        assert await world.work() is not None
+        await _settled(world, results=["completed"], calls=1)
+
+    _run(migrated_url, authority_role_dsns, operation, drive)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        psycopg.OperationalError("the database is down"),
+        psycopg.errors.ReadOnlySqlTransaction("cannot execute UPDATE in a read-only transaction"),
+    ],
+    ids=["down", "read-only"],
+)
+def test_a_worker_that_stops_during_an_outage_does_not_wait_for_the_database(
+    error: psycopg.Error,
+) -> None:
+    async def drive(stopping: worker.Worker) -> None:
+        assert stopping._stop_event is not None
         asyncio.get_running_loop().call_later(0.1, stopping._stop_event.set)
         with patch.object(worker, "_FIRST_SAVE_RETRY_SECONDS", 60):
             async with asyncio.timeout(5):
-                with pytest.raises(psycopg.OperationalError):
-                    await stopping._save(Down())
+                with pytest.raises(type(error)):
+                    await stopping._save(_Refused(error))
+        assert stopping._stop_event.is_set(), "the save was not tried again"
 
-    asyncio.run(drive())
+    asyncio.run(_with_worker(drive))
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        psycopg.errors.InsufficientPrivilege("permission denied"),
+        psycopg.errors.InFailedSqlTransaction("the transaction is aborted"),
+    ],
+)
+def test_a_permanent_database_error_ends_the_wait_for_a_save(error: psycopg.Error) -> None:
+    async def drive(running: worker.Worker) -> None:
+        async with asyncio.timeout(5):
+            with pytest.raises(type(error)):
+                await running._save(_Refused(error))
+
+    asyncio.run(_with_worker(drive))
+
+
+class _Refused(effects.Unsaved):
+    def __init__(self, error: psycopg.Error) -> None:
+        super().__init__("not saved")
+        self.error = error
+
+    async def save(self, conn: AsyncConnection, *, credential: SecretStr) -> None:
+        raise self.error
+
+
+async def _with_worker(drive: Callable[[worker.Worker], Awaitable[None]]) -> None:
+    built = worker.Worker(
+        MagicMock(check=AsyncMock(), max_size=8),
+        HandlerRegistry(),
+        worker_id="w",
+        incarnation_credential=SecretStr("c"),
+        secret_registry=SecretRegistry(),
+    )
+    built._stop_event = asyncio.Event()
+    await drive(built)
 
 
 @BOTH
