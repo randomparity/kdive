@@ -47,12 +47,15 @@ The warning names the reason:
 | `its System belongs to a provider-host authority` | That authority managed the guest. Look at its records for the System before you remove anything. |
 | `it was recorded before and is still there` | The queued teardown ended, but the domain remains or came back. Read the error of that job. On remote-libvirt the job is refused until #3934. |
 
+| `its teardown could not be queued` | An earlier teardown job of the System could not run again. Look at that job. |
+
 `systems.teardown` does not help for a System that is already `torn_down`: it only answers so.
 
 On the host, `virsh dominfo <name>`, `virsh dumpxml <name>` and `virsh domblklist <name>` show
 whether it runs, its tag and its disks. If nobody needs it, remove it yourself with `virsh destroy`
-and `virsh undefine`, and delete its disks if no other domain uses them. KDIVE does not do this for
-you, and you may also leave the domain where it is.
+and `virsh undefine`, and delete its disks if no other domain uses them. `virsh undefine` can ask for
+`--nvram` or `--snapshots-metadata`. KDIVE does not do this for you, and you may also leave the domain
+where it is.
 
 ## End the block
 
@@ -66,7 +69,7 @@ kdivectl tool call resources.set_scheduling --allow-mutating \
 The host opens when no `removing` or `uninspected` domain is left. This changes nothing on the host
 itself, and it does not change a cordon that you set. In the same way,
 `kdivectl resources set-scheduling <resource-id> schedulable` ends only the cordon.
-A name that is not `uninspected` is refused, and then nothing is changed.
+If one of the names is unknown or still `removing`, the call is refused and changes nothing.
 
 If two resources describe the same host, both are closed. End the block on each.
 

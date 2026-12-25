@@ -148,6 +148,25 @@ async def test_a_domain_that_survives_its_teardown_is_left_to_an_operator(
     assert await fleet.jobs() == [ended]
 
 
+async def test_a_failed_removal_of_a_failed_system_is_left_to_an_operator(
+    fleet: Fleet, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The failed teardown makes the System count as remaining, but its removal has ended."""
+    caplog.set_level(logging.WARNING, logger=sweep.__name__)
+    system = await fleet.leak(SystemState.FAILED)
+    assert await fleet.sweep() == 1
+    change, _worker = await hold_system(fleet.conn, system)
+    assert await fleet.sweep() == 0
+    assert await fleet.records() == {domain_name_for(system): "removing"}
+    await release_hold(fleet.conn, change, result="partial")
+    await fleet.end_job("failed")
+    assert [await fleet.sweep() for _ in range(2)] == [0, 0]
+    assert await fleet.records() == {domain_name_for(system): "uninspected"}
+    assert await fleet.jobs() == ["failed"]
+    (message,) = caplog.messages
+    assert "teardown of its System is failed" in message
+
+
 async def _name_only(fleet: Fleet) -> None:
     fleet.domains[domain_name_for(await fleet.system())] = None
 

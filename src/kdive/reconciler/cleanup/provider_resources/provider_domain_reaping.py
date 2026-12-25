@@ -127,7 +127,7 @@ async def _check(
     if not _undecided(records, domain.name):
         return False
     async with conn.transaction():
-        if await _problem(conn, resolver, host, list(records), domain, listed_at) is None:
+        if await _problem(conn, resolver, host, records, domain, listed_at) is None:
             return False
     system_id = _system_id(domain)
     async with conn.transaction():
@@ -138,7 +138,7 @@ async def _check(
             if system_id is None
             else advisory_xact_lock(conn, LockScope.SYSTEM, system_id)
         ):
-            problem = await _problem(conn, resolver, host, list(records), domain, listed_at)
+            problem = await _problem(conn, resolver, host, records, domain, listed_at)
             if problem is None or not rows:
                 return False
             queued = False
@@ -184,7 +184,7 @@ async def _problem(
     conn: AsyncConnection,
     resolver: ProviderResolver,
     host: HostDomains,
-    host_ids: list[UUID],
+    records: dict[UUID, dict[str, str]],
     domain: OwnedDomain,
     listed_at: datetime,
 ) -> str | None:
@@ -202,7 +202,7 @@ async def _problem(
             {
                 "system_id": system_id,
                 "resource_id": None,
-                "host_ids": host_ids,
+                "host_ids": list(records),
                 "listed_at": listed_at,
             },
         )
@@ -213,7 +213,14 @@ async def _problem(
         return "its System belongs to another host"
     if domain.name != resolver.resolve(host.kind).system_handle(system_id, system["domain_name"]):
         return "its System uses another domain name"
-    if system["may_exist"] or system["changed"]:
+    if system["changed"]:
+        return None
+    # A failed teardown makes a failed System count as remaining again, so a removal that this sweep
+    # queued is judged by its job.
+    removing = any(
+        recorded.get(domain.name) == LeakedDomain.REMOVING for recorded in records.values()
+    )
+    if system["may_exist"] and not removing:
         return None
     match system["job_state"]:
         case JobState.QUEUED | JobState.RUNNING:
