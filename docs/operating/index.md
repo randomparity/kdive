@@ -44,6 +44,7 @@ Step-by-step procedures for live runs and operational tasks.
 | [kdivectl](runbooks/kdivectl.md) | Operating the admin CLI |
 | [Build-use recovery](../guide/reference/ops.md#opsrecover_build_use) | Pin listing and recovery after durable worker termination |
 | [Diagnostic verification](runbooks/doctor-exit-criterion.md) | Seeded-fault evidence and the limits of doctor checks |
+| [Host slot held after its lease ended](runbooks/held-host-slot.md) | Finding and clearing a System that keeps a host slot after its Allocation ended |
 | [Stuck `tearing_down` System](runbooks/stuck-tearing-down-system.md) | Ending a `tearing_down` System with external-boot history through the authority teardown |
 | [Exhausted authority System provision](runbooks/exhausted-authority-system-provision.md) | Discharging a never-activated System whose final provision attempt lost its worker |
 | [Stranded activation recovery](runbooks/stranded-activation-recovery.md) | Releasing an Allocation stranded by a fixed-worker System routed to the external-boot authority |

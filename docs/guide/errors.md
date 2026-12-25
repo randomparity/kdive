@@ -71,6 +71,18 @@ cleaned up. Preserve needed evidence and ask an operator to triage residual reso
 do not assume they were reclaimed. Snapshots belong to the original System and cannot
 be restored onto its replacement. Create new snapshots after rebuilding the guest.
 
+## A host at capacity
+
+`allocation_denied` with `data.reason` `at_capacity` means that every slot of the host is in use.
+`in_use` counts them across all projects. `in_use_own_projects` and `in_use_other_projects`, and
+likewise `in_use_by_state`, count live allocations. `in_use_held_only` counts the other slots, whose
+allocation ended but whose guest is not confirmed gone. They return when the cleanup finishes; if they
+do not, ask the operator to follow the held-slot runbook. Request with `on_capacity="queue"` to wait
+for a slot.
+
+`host_unschedulable` means that the host was cordoned or removed, or became unavailable, during the
+request. Use `resources.availability` to choose another.
+
 ## An incomplete reprovision
 
 `reprovision_incomplete` means that a reprovision job ended before the rebuild did, and that no

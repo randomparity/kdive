@@ -29,7 +29,7 @@ with committed inputs, for example
 For one failure select its function by path, for example
 
 ```sh
-just test-verbose --tb=short tests/integration/ownership/reproduce.py::test_slot_released_during_teardown
+just test-verbose --tb=short tests/integration/ownership/reproduce.py::test_unsafe_capture_replay
 ```
 
 ## What the controller observes
@@ -66,10 +66,10 @@ each case during each call, and also ends the job between the calls.
 
 ## Observations for #3921
 
-The table below records historical failures at the named revision. `reproduce.py` now holds two
-of them: a capture published while its predecessor could still write (#3943), and a slot released
-during a teardown (#3941). The missing-fault family moved to `test_faults.py`, and the create,
-destroy, duty and stale-cleanup cases to `test_converted.py`.
+The table below records historical failures at the named revision. `reproduce.py` now holds one
+of them: a capture published while its predecessor could still write (#3943). The missing-fault
+family moved to `test_faults.py`, the create, destroy, duty and stale-cleanup cases to
+`test_converted.py`, and the slot released during a teardown to `test_slot_return.py`.
 
 On production revision `fd8173b37` with Linux arm64, Python 3.14 and Docker,
 the explicit selection exposed the following gaps. In the parameterized replay

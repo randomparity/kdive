@@ -77,3 +77,69 @@ unaffected: ADR-0132 decision 2 and ADR-0245's Decision continue to govern them 
 - **Also add queue-wait-time guidance to the breadcrumb.** Out of scope for #2687 (explicit
   exclusion): queue ETA / wait-time estimation is a separate, larger feature; the existing
   `on_capacity="queue"` documentation already covers the recourse this denial can offer today.
+
+### Amendment (2026-12-25): a slot is held until its System is gone (#3941)
+
+A slot was free as soon as its Allocation ended, although the guest, or a change that nobody had
+confirmed as finished, could still use the host. The operator decided to count the slot until then,
+and to report such slots apart, which partly supersedes Decision 2.
+
+**Which slots are occupied.** One module, `services/allocation/occupancy.py`, lists the
+Allocations that hold a slot, each once, however many Systems it has had. An Allocation holds its
+slot:
+
+- while it is `granted`, `active` or `releasing`; or
+- after it ended, while any of its Systems may still exist.
+
+| System | May still exist |
+|---|---|
+| has an unfinished change ([ADR-0902](0902-claim-begin-settle-and-recover-job-work.md)) | yes |
+| `torn_down` | no |
+| any other state except `failed`, also when its job has not started | yes |
+| `failed`, and its last change that did anything is a completed teardown | no |
+| `failed`, and its last change that did anything is another one | yes |
+| `failed`, no change did anything, and the Allocation never became active | no |
+| `failed`, no change did anything, and the Allocation became active | until a teardown job succeeds |
+
+The last two rows judge Systems from before changes were recorded. They have one limit: an old
+provision that failed before its System was ever ready counts as gone, as it does today, even if
+it left part of a guest. Finding such leftovers is the leaked-domain part of #3941 (PR 3).
+
+The host cap, the promotion of queued requests, PCIe claims, `resources.availability`
+([ADR-0070](0070-fleet-availability-system-reuse.md)) and the `kdive.host.capacity.used` gauge all read
+this list, so they agree. The project's quota and billing still end with the Allocation, and
+`requested` still counts nowhere ([ADR-0069](0069-reservation-pending-queue-scheduler.md)).
+
+**The payload.** `in_use` is the number of occupied slots. The new integer `in_use_held_only` counts
+those without a live Allocation. The other three fields still count live Allocations only, so both
+equalities of Decision 2 become:
+
+- `in_use_own_projects + in_use_other_projects + in_use_held_only == in_use`
+- `sum(in_use_by_state.values()) + in_use_held_only == in_use`
+
+The denial does not say whose the held slots are or why they are held. A cordon is not an
+Allocation and is not counted. The field is also meant for diagnostic guests, but no production code
+creates any, and their record names no host. Until such guests exist and carry a host, it contains
+unfinished cleanup only; giving them a host is part of PR 3.
+
+**Placement and changes to the host.** The gate used to decide on the host as it was read before the
+lock, and capacity, cordon and removal took other locks or none. After the RESOURCE lock, placement
+now locks the `resources` row with `FOR SHARE`, and decides, sizes and prices on what it reads there.
+Every writer of the row waits for it and the reverse, whichever lock of its own the writer takes. A
+host that stopped accepting placement during the request is refused with `host_unschedulable`.
+
+- The order is PROJECT, RESOURCE, the row, ALLOCATION. A promotion that tries several hosts gives up
+  each one before the next, so it never holds two rows and cannot deadlock with an inventory pass
+  that changes several in one transaction. `ops.set_host_capacity` now takes the identity lock before
+  the row, as pruning does.
+- Discovery keeps its row locked while it reads the local hypervisor. A grant already waited for that,
+  because the foreign key of the new Allocation needs the same row. Now a denial waits too.
+
+**Consequences.** After a release, a new grant or promotion can wait until the teardown is saved. A
+teardown that failed, or whose result is unknown, keeps the slot until an administrator repeats it.
+Remote-libvirt refuses teardown until #3934, so a remote System keeps its slot after its lease. An
+upgrade can show slots in use that were counted as free; the
+[held-slot runbook](../operating/runbooks/held-host-slot.md) says how to find and clear them.
+
+**Rejected:** taking the RESOURCE lock in every writer. That is about ten places, and a new writer
+could forget it.

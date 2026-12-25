@@ -56,6 +56,8 @@ attachment before continuing. See the [debug reference](reference/debug.md).
 An Allocation's lease governs use of its capacity. Expiry and physical cleanup are separate:
 reconciliation is periodic, and provider failures or safety gates can delay reclamation.
 A released or expired allocation is not proof that its guest and provider data are gone.
+Billing and the project's quota end with the lease, but the host slot and its PCIe devices stay in
+use until the guest is confirmed gone, so the next grant on a full host can wait for the teardown.
 Follow the returned state and recovery guidance; the [errors guide](errors.md) covers failed
 Systems and the current limits of their cleanup path.
 
