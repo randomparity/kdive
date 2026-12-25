@@ -80,8 +80,9 @@ _ORPHAN_TEARDOWN_SKIPPED_STATE_VALUES = (
 # The one automatic teardown of a failed System that never had one (#3941), and of any System whose
 # teardown was canceled while its Allocation was live (#4017): its guest may still exist, nothing is
 # unfinished, and no teardown has an unknown result, which only an explicit request may repeat. A
-# canceled request that came after the unknown result is such a request (ADR-0902). A System leaves
-# this list with its job, so each pass reaches further ones.
+# canceled request that came after the unknown result is such a request (ADR-0902). If the teardown
+# completed after its job was canceled, `settle_systems_of_ended_jobs` saves that instead. A System
+# leaves this list with its job, so each pass reaches further ones.
 _ONE_TEARDOWN_LIMIT = 100
 _ONE_TEARDOWN_SQL: LiteralString = f"""
 WITH {REMAINING_SYSTEMS}
@@ -93,6 +94,7 @@ WHERE a.state = ANY(%(ended)s) AND s.state <> 'reprovisioning'
   AND ((s.state = 'failed' AND j.id IS NULL)
        OR (j.state = 'canceled' AND j.failure_context ? %(canceled_during_lease)s
            AND NOT j.payload ?| %(authority_markers)s))
+  AND (r.operation, r.result) IS DISTINCT FROM ('teardown', 'completed')
   AND ((r.operation, r.result) IS DISTINCT FROM ('teardown', 'unknown')
        OR (j.state = 'canceled' AND r.begun_at < j.created_at))
   AND NOT EXISTS (SELECT 1 FROM effects e WHERE e.system_id = s.id AND e.closed_at IS NULL)

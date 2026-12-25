@@ -244,6 +244,7 @@ async def test_a_teardown_canceled_during_the_lease_runs_once_after_it(
         pytest.param([("provision", "completed")], {"job": "failed"}, id="failed"),
         pytest.param([("provision", "completed")], {"lease": AllocationState.ACTIVE}, id="live"),
         pytest.param([("teardown", None)], {}, id="unfinished"),
+        pytest.param([("teardown", "completed")], {}, id="gone-but-not-saved"),
         pytest.param([("teardown", "unknown")], {}, id="unknown"),
         pytest.param(
             [("teardown", "unknown"), ("teardown", "nothing")], {}, id="unknown-then-nothing"
@@ -271,6 +272,23 @@ async def test_a_requested_repeat_of_an_unknown_teardown_runs_after_a_cancel(
     """The request authorized the repeat, so a cancel during the lease cannot keep the slot."""
     await host.failed(
         ("teardown", "unknown"), state=state, job="canceled", during_lease=True, repeated=True
+    )
+    assert await host.repair() == 1
+    assert await host.teardowns() == ["queued"]
+
+
+@STATES
+@pytest.mark.parametrize("result", ["partial", "unknown"])
+async def test_only_an_unknown_teardown_stops_the_restart(
+    host: Host, state: SystemState, result: str
+) -> None:
+    """The last change counts, and an unknown provision leaves a guest that must be removed."""
+    await host.failed(
+        ("teardown", "unknown"),
+        ("provision", result),
+        state=state,
+        job="canceled",
+        during_lease=True,
     )
     assert await host.repair() == 1
     assert await host.teardowns() == ["queued"]
