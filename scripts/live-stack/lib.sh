@@ -298,9 +298,9 @@ restart_host_processes() {
   # start below replaces the fleet instead of racing a survivor from a previous stack.
   "${repo_root}/scripts/live-stack/worker-lifecycle.sh" diagnostics || {
     # Named, not run: recovery retires a dead worker's slot, and with it what diagnostics reads.
-    echo "worker diagnostics failed. After a host reboot a slot still names a worker from before it:" >&2
-    echo "run scripts/live-stack/worker-lifecycle.sh recover, then this bring-up again. Otherwise read" >&2
-    echo "'Recovering a wedged worker slot' in docs/operating/runbooks/live-stack.md first." >&2
+    echo "worker diagnostics failed. After a host reboot, slots still name the old workers:" >&2
+    echo "run scripts/live-stack/worker-lifecycle.sh recover, then repeat this bring-up." >&2
+    echo "Otherwise see docs/operating/runbooks/live-stack.md, wedged worker slot." >&2
     return 1
   }
   "${repo_root}/scripts/live-stack/worker-lifecycle.sh" stop || return 1
