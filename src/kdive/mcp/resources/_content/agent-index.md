@@ -66,9 +66,9 @@ are optional; select them for the question you are investigating.
    See the control and postmortem guides.
 10. **Wind down** — `systems.teardown`, wait for successful cleanup, then
     `allocations.release`, then `investigations.close`. Teardown does not release the
-    Allocation. A FAILED System currently cannot take the ordinary teardown transition:
-    use the returned recovery guidance and involve the operator to confirm provider cleanup.
-    Releasing capacity alone does not prove the guest is gone.
+    Allocation. A FAILED System can be torn down too and stays FAILED.
+    Releasing capacity alone does not prove the guest is gone, and the host slot stays in use
+    until the teardown is confirmed.
 
 For a returned job handle, poll with `jobs.wait` and check its terminal status before
 starting dependent work. Observation jobs are different: run the reproducer while the

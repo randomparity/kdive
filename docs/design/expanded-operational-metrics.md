@@ -115,7 +115,8 @@ Prometheus renderer (`health/metrics_text.py`) maps to `kdive_<area>_<name>`.
     input-validation denial (`price_window_and_estimate`: bad window/size/over-caps) and the
     PCIe-grammar denial (`MatchOutcome.CONFIG`) raise `CONFIGURATION_ERROR` with no
     distinguishing reason, so they fold into one operator-fixable `configuration` reason —
-    they are **not** labeled `pcie`.
+    they are **not** labeled `pcie`. So does a host that was cordoned, removed or lost during the
+    request, although that denial carries `reason == host_unschedulable`.
   - queue-timeout reaper → (`rejected`, `queue_timeout`).
   - Any unmatched `(category, reason)` → (`rejected`, `unknown`) with a one-line `warning`
     log, so a new denial shape is visibly anomalous (a distinct sentinel, never sharing

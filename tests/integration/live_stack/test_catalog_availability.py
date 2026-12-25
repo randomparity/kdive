@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping
 from copy import deepcopy
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -44,6 +45,7 @@ class Boundary:
             }
         ]
         self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.held_slots = 0
         self.fail_release: str | None = None
         self.lost_response = False
         self.corrupt_queue = False
@@ -68,9 +70,6 @@ class Boundary:
         if "FROM quotas" in query:
             return [self.quota.copy()]
         assert "FROM allocations" in query, query
-        if "GROUP BY resource_id" in query:
-            n = sum(a["state"] == "granted" for a in self.allocations)
-            return [{"resource_id": "host", "n": n}] if n else []
         queued = [a for a in self.allocations if a["state"] == "requested"]
         if "GROUP BY requested_kind" in query:
             return [
@@ -85,7 +84,14 @@ class Boundary:
             return deepcopy([a for a in self.allocations if a["principal"] == params[1]])
         if "WHERE id" in query:
             return deepcopy([a for a in self.allocations if a["id"] == params[0]])
-        return deepcopy([a for a in self.allocations if a["state"] in cast(list[str], params[0])])
+        return deepcopy([a for a in self.allocations if a["state"] == params[0]])
+
+    @property
+    def occupied(self) -> int:
+        return self.held_slots + sum(a["state"] == "granted" for a in self.allocations)
+
+    async def holders(self, db_url: str) -> list[SimpleNamespace]:
+        return [SimpleNamespace(resource_id="host")] * self.occupied
 
     async def call(
         self, tool: str, args: Mapping[str, object], token: str, *, discover: bool = False
@@ -135,7 +141,7 @@ class Boundary:
             row["state"] = "released"
             return ToolResponse.success(aid, "released")
         assert tool == "resources.availability"
-        occupied = sum(a["state"] == "granted" for a in self.allocations)
+        occupied = self.occupied
         queued = [a for a in self.allocations if a["state"] == "requested"]
         if self.fail_held and occupied:
             raise RuntimeError("held observation failed")
@@ -172,6 +178,7 @@ def boundary(monkeypatch: pytest.MonkeyPatch) -> Boundary:
     b = Boundary()
     monkeypatch.setenv("KDIVE_PROJECT", "funded")
     monkeypatch.setattr(carrier, "_rows", b.rows)
+    monkeypatch.setattr(carrier, "_holders", b.holders)
     monkeypatch.setattr(carrier.HttpCaller, "token", lambda self, grants: b.token(grants))
     monkeypatch.setattr(carrier.HttpCaller, "call", lambda self, *a, **kw: b.call(*a, **kw))
     return b
@@ -249,6 +256,13 @@ def test_unsuitable_topology_blocks_before_mutation(boundary: Boundary) -> None:
     with pytest.raises(ScenarioStop):
         run(boundary)
     assert all(t == "resources.availability" for t, _ in boundary.calls)
+
+
+def test_a_slot_held_after_its_allocation_ended_blocks_before_mutation(boundary: Boundary) -> None:
+    boundary.held_slots = 1
+    with pytest.raises(ScenarioStop):
+        run(boundary)
+    assert [t for t, _ in boundary.calls] == ["resources.availability"]
 
 
 @pytest.mark.parametrize("fault", ["late_response", "fail_owned"])

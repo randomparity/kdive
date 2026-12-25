@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -10,7 +11,6 @@ from uuid import UUID, uuid4
 
 from psycopg import AsyncConnection
 
-import kdive.services.allocation.admission.pcie_claim as pcie_claim
 from kdive.db.locks import LockScope, advisory_xact_lock
 from kdive.db.repositories import ALLOCATIONS
 from kdive.domain.accounting.cost import (
@@ -33,6 +33,7 @@ from kdive.domain.pcie import MatchOutcome, PCIeClaim, PCIeDescriptor, resolve_m
 from kdive.security import audit
 from kdive.services.accounting import ledger as accounting
 from kdive.services.allocation.admission.affinity import project_may_place
+from kdive.services.allocation.admission.placement import lock_schedulable_host
 from kdive.services.allocation.error_details import categorized_details
 from kdive.services.allocation.idempotency import (
     budget_snapshot,
@@ -41,6 +42,12 @@ from kdive.services.allocation.idempotency import (
     within_budget,
 )
 from kdive.services.allocation.lease_bounds import configured_lease_bounds
+from kdive.services.allocation.occupancy import (
+    OCCUPYING_ALLOCATION_STATE_VALUES,
+    SlotHolder,
+    claimed_devices,
+    slot_holders,
+)
 
 if TYPE_CHECKING:
     from kdive.security.authz.context import RequestContext
@@ -52,22 +59,8 @@ _SECONDS_PER_HOUR = 3600
 _REQUEST_KIND = "allocations.request"
 BUDGET_DENIAL_REASON = "budget_exceeded"
 AFFINITY_DENIAL_REASON = "affinity_denied"
-
-# States that occupy a host-cap / grant-quota slot (ADR-0069, the load-bearing change). A
-# DEDICATED occupancy predicate that EXCLUDES ``requested``: a queued row holds only a queue
-# position, so it must occupy neither a host slot nor a grant-quota slot — otherwise it would
-# block other grants and self-block its own promotion (the promotion's capacity replay would
-# count the candidate against itself). This is not a redefinition of
-# ``NON_TERMINAL_ALLOCATION_STATES``: ``requested`` stays non-terminal/live for lease expiry
-# and reconciler logic, which reason about liveness, not occupancy. PCIe occupancy
-# (``pcie_claim.active_claims``) keeps using the domain liveness rule; a queued row has an empty
-# ``pcie_claim`` (resolve happens only at grant), so it contributes no device either way.
-OCCUPYING_ALLOCATION_STATES = (
-    AllocationState.GRANTED,
-    AllocationState.ACTIVE,
-    AllocationState.RELEASING,
-)
-OCCUPYING_ALLOCATION_STATE_VALUES = [state.value for state in OCCUPYING_ALLOCATION_STATES]
+# The host was cordoned, removed or lost its health after the request chose it.
+UNSCHEDULABLE_DENIAL_REASON = "host_unschedulable"
 
 # A queued row rests in this state; the pending-cap count predicate is literally this one
 # state, never the occupancy predicate (ADR-0069).
@@ -122,25 +115,10 @@ async def admit(
 ) -> AdmissionOutcome:
     """Validate and atomically grant or return a typed denial with no durable write."""
     try:
-        window_hours, estimate = await price_window_and_estimate(conn, request)
-    except CategorizedError as exc:
-        return AdmissionOutcome(
-            granted=False,
-            allocation=None,
-            category=exc.category,
-            details=categorized_details(exc),
-        )
-    try:
         async with conn.transaction(), advisory_xact_lock(conn, LockScope.PROJECT, request.project):
-            return await _admit_under_project_lock(
-                conn,
-                request,
-                window_hours=window_hours,
-                estimate=estimate,
-            )
+            return await _admit_under_project_lock(conn, request)
     except CategorizedError as exc:
-        # Host-cap resolution fails closed on an invalid cap; the transaction rolled back,
-        # so no durable write survived.
+        # The transaction rolled back, so no durable write survived.
         return AdmissionOutcome(
             granted=False,
             allocation=None,
@@ -237,21 +215,18 @@ async def admission_gate(
             ),
             devices=[],
         )
-    host = await _host_cap_check(conn, request.resource, request.project)
+    holders = await slot_holders(conn, request.resource.id)
+    host = _host_cap_check(request.resource, request.project, holders)
     if host is not None:
         return _GateResult(denial=host, devices=[])
-    claim = await _resolve_pcie_claim(conn, request)
+    claim = _resolve_pcie_claim(request, claimed_devices(holders))
     if claim.denial is not None:
         return _GateResult(denial=claim.denial, devices=[])
     return _GateResult(denial=None, devices=claim.devices)
 
 
 async def _admit_under_project_lock(
-    conn: AsyncConnection,
-    request: AllocationRequest,
-    *,
-    window_hours: Decimal,
-    estimate: Decimal,
+    conn: AsyncConnection, request: AllocationRequest
 ) -> AdmissionOutcome:
     """Resolve idempotency, then check and debit while holding the PROJECT lock."""
     if request.idempotency_key is not None:
@@ -276,6 +251,16 @@ async def _admit_under_project_lock(
     # innermost. A queue-position enqueue holds no host, but running it under the already-held
     # RESOURCE lock is harmless and keeps the check-then-debit + insert in one locked scope.
     async with advisory_xact_lock(conn, LockScope.RESOURCE, request.resource.id):
+        resource = await lock_schedulable_host(conn, request.resource.id, request.arch)
+        if resource is None:
+            return AdmissionOutcome(
+                granted=False,
+                allocation=None,
+                category=ErrorCategory.CONFIGURATION_ERROR,
+                reason=UNSCHEDULABLE_DENIAL_REASON,
+            )
+        request = replace(request, resource=resource)
+        window_hours, estimate = await price_window_and_estimate(conn, request)
         gate = await admission_gate(conn, request, estimate=estimate)
         if gate.denial is not None:
             return await _deny_or_enqueue(conn, request, gate.denial, estimate=estimate)
@@ -326,9 +311,7 @@ class _PCIeClaimResult:
     devices: list[PCIeClaim]
 
 
-async def _resolve_pcie_claim(
-    conn: AsyncConnection, request: AllocationRequest
-) -> _PCIeClaimResult:
+def _resolve_pcie_claim(request: AllocationRequest, claims: list[PCIeClaim]) -> _PCIeClaimResult:
     """Resolve distinct free devices under the already-held Resource lock.
 
     Raises:
@@ -337,7 +320,6 @@ async def _resolve_pcie_claim(
     if not request.pcie_specs:
         return _PCIeClaimResult(denial=None, devices=[])
     descriptors = request.resource.capability_view.pcie_descriptors()
-    claims = await pcie_claim.active_claims(conn, request.resource.id)
     resolution = resolve_multiset(list(request.pcie_specs), descriptors, claims=claims)
     if resolution.outcome is MatchOutcome.MATCHED:
         return _PCIeClaimResult(denial=None, devices=_claims_from(resolution.devices))
@@ -421,98 +403,51 @@ async def _grant(
     return AdmissionOutcome(granted=True, allocation=allocation)
 
 
-async def _host_cap_check(
-    conn: AsyncConnection, resource: Resource, project: str
+def _host_cap_check(
+    resource: Resource, project: str, holders: list[SlotHolder]
 ) -> AdmissionOutcome | None:
     """The per-host capacity check; return a denial outcome, or ``None`` if under cap.
 
-    ``in_use`` counts every occupying allocation on the host across all projects (host-wide),
-    which the caller's own ``allocations.list`` cannot show in full — so a denial carries the
-    disclosure-safe :class:`_OccupancyBreakdown` split in ``details`` (ADR-0676): the caller's own
-    vs every other project's count (never naming another project) and the same total split by
-    occupying state.
+    ``holders`` are the host's occupied slots across all projects, which the caller's own
+    ``allocations.list`` cannot show in full, so a denial carries a disclosure-safe split
+    (ADR-0676). Live Allocations are split by project and by state, never naming another project.
+    ``in_use_held_only`` counts the slots that only an unfinished cleanup holds; adding it to
+    either split gives ``in_use``.
 
     Raises:
         CategorizedError: ``CONFIGURATION_ERROR`` if the resource has no valid cap.
     """
     cap = _resolve_cap(resource)
-    occupancy = await _count_occupying(conn, resource.id, project)
-    if occupancy.in_use >= cap:
-        # A host-cap denial is a CAPACITY denial — a freed slot admits it — so it is
-        # queueable. It shares ``allocation_denied`` with the budget denial; the
-        # ``queueable`` flag (not the category) is what routes the enqueue (ADR-0069).
-        return AdmissionOutcome(
-            granted=False,
-            allocation=None,
-            category=ErrorCategory.ALLOCATION_DENIED,
-            reason="at_capacity",
-            cap=cap,
-            in_use=occupancy.in_use,
-            queueable=True,
-            details={
-                "in_use_own_projects": occupancy.own_projects,
-                "in_use_other_projects": occupancy.other_projects,
-                "in_use_by_state": occupancy.by_state,
+    if len(holders) < cap:
+        return None
+    live = [holder for holder in holders if holder.live]
+    own_projects = sum(holder.project == project for holder in live)
+    states = Counter(holder.state for holder in live)
+    # A host-cap denial is a CAPACITY denial — a freed slot admits it — so it is
+    # queueable. It shares ``allocation_denied`` with the budget denial; the
+    # ``queueable`` flag (not the category) is what routes the enqueue (ADR-0069).
+    return AdmissionOutcome(
+        granted=False,
+        allocation=None,
+        category=ErrorCategory.ALLOCATION_DENIED,
+        reason="at_capacity",
+        cap=cap,
+        in_use=len(holders),
+        queueable=True,
+        details={
+            "in_use_own_projects": own_projects,
+            "in_use_other_projects": len(live) - own_projects,
+            "in_use_held_only": len(holders) - len(live),
+            "in_use_by_state": {
+                state: states[state] for state in OCCUPYING_ALLOCATION_STATE_VALUES
             },
-        )
-    return None
+        },
+    )
 
 
 def _resolve_cap(resource: Resource) -> int:
     """Read and validate the per-host cap; fail closed on anything invalid."""
     return resource.capability_view.require_allocation_cap(resource_id=resource.id)
-
-
-@dataclass(frozen=True)
-class _OccupancyBreakdown:
-    """A host's occupancy split by project membership and by state (ADR-0676).
-
-    ``in_use`` is the existing host-wide total; ``own_projects``/``other_projects`` split it by
-    whether the occupying row belongs to the checked ``project`` without ever naming another
-    project, and ``by_state`` splits the same total across :data:`OCCUPYING_ALLOCATION_STATES`.
-    """
-
-    in_use: int
-    own_projects: int
-    other_projects: int
-    by_state: dict[str, int]
-
-
-async def _count_occupying(
-    conn: AsyncConnection, resource_id: object, project: str
-) -> _OccupancyBreakdown:
-    """Count and break down the host's occupying allocations (GRANTED/ACTIVE/RELEASING).
-
-    Uses the dedicated occupancy predicate (ADR-0069): a queued ``requested`` row holds only
-    a queue position and is excluded, so it never consumes the host cap it is waiting for. One
-    query groups by state and by whether the row's project matches ``project`` (ADR-0676), so the
-    breakdown can never disagree with the plain total.
-    """
-    async with conn.cursor() as cur:
-        await cur.execute(
-            "SELECT state, project = %s AS is_own, count(*) FROM allocations "
-            "WHERE resource_id = %s AND state = ANY(%s) GROUP BY state, is_own",
-            (project, resource_id, OCCUPYING_ALLOCATION_STATE_VALUES),
-        )
-        rows = await cur.fetchall()
-    by_state: dict[str, int] = dict.fromkeys(OCCUPYING_ALLOCATION_STATE_VALUES, 0)
-    own_projects = 0
-    other_projects = 0
-    for state, is_own, count in rows:
-        n = int(count)
-        # The WHERE clause already constrains `state` to OCCUPYING_ALLOCATION_STATE_VALUES, so
-        # every key is pre-seeded above; a bare `+=` is safe (no fallback default needed).
-        by_state[str(state)] += n
-        if is_own:
-            own_projects += n
-        else:
-            other_projects += n
-    return _OccupancyBreakdown(
-        in_use=own_projects + other_projects,
-        own_projects=own_projects,
-        other_projects=other_projects,
-        by_state=by_state,
-    )
 
 
 async def _within_alloc_quota(conn: AsyncConnection, project: str) -> bool:

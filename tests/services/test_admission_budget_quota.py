@@ -875,7 +875,11 @@ def test_bad_host_cap_fails_closed_no_row(migrated_url: str) -> None:
     async def _run() -> None:
         async with _conn(migrated_url) as conn:
             res = await _seed_resource(conn)
-            res.capabilities[CONCURRENT_ALLOCATION_CAP_KEY] = "not-an-int"
+            await conn.execute(
+                "UPDATE resources SET capabilities = capabilities || "
+                "jsonb_build_object(%s::text, 'not-an-int') WHERE id = %s",
+                (CONCURRENT_ALLOCATION_CAP_KEY, res.id),
+            )
             await _seed_budget(conn, limit="100")
             await _seed_quota(conn)
             outcome = await _admit(conn, resource=res)

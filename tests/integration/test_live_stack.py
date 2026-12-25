@@ -53,6 +53,7 @@ from kdive.mcp.responses import ToolResponse
 from kdive.profiles.provisioning import ProvisioningProfile, reconcile_profile_sizing
 from kdive.providers.local_libvirt.profile_policy import LocalLibvirtProfilePolicy
 from tests.integration.live_stack.baseline_observation import BaselineObserver
+from tests.integration.live_stack.cleanup import release_and_wait
 from tests.integration.live_stack.conftest import (
     expected_accel,
     require_guest_arch,
@@ -541,10 +542,7 @@ def test_spine_over_the_wire() -> None:
                         "secret leaked (#3)"
                     )
                 async with phase("release"):
-                    ok(
-                        await scalar(op, "allocations.release", allocation_id=allocation_id),
-                        "release",
-                    )
+                    await release_and_wait(op, allocation_id)
                     released = True
                 async with phase("teardown"):  # reconciler-driven (≥30s) → torn_down
                     await await_system_state(op, "teardown", system_id, "torn_down")
@@ -560,7 +558,7 @@ def test_spine_over_the_wire() -> None:
             finally:
                 # Failure-path net (#2520) — the "release" phase is the success-path assertion.
                 if allocation_id and not released:
-                    await scalar(op, "allocations.release", allocation_id=allocation_id)
+                    await release_and_wait(op, allocation_id)
 
         await assert_audit(
             db_url, project=_PROJECT, allocation_id=allocation_id, system_id=system_id
@@ -664,15 +662,12 @@ def test_install_cmdline_sweep_two_boots_one_build_over_the_wire() -> None:
                     assert steps["build"] == "succeeded"
 
                 async with phase("release"):
-                    ok(
-                        await scalar(op, "allocations.release", allocation_id=allocation_id),
-                        "release",
-                    )
+                    await release_and_wait(op, allocation_id)
                     released = True
             finally:
                 # Failure-path net (#2520) — the "release" phase is the success-path assertion.
                 if allocation_id and not released:
-                    await scalar(op, "allocations.release", allocation_id=allocation_id)
+                    await release_and_wait(op, allocation_id)
 
     asyncio.run(_run())
 
@@ -1081,7 +1076,7 @@ def test_family_guest_is_ssh_reachable_over_the_wire(family: str) -> None:
                     await drain_job(op, f"{family}:authorize_ssh_key", env.object_id)
             finally:
                 if allocation_id:
-                    await scalar(op, "allocations.release", allocation_id=allocation_id)
+                    await release_and_wait(op, allocation_id)
 
     asyncio.run(_run())
 
@@ -1526,7 +1521,7 @@ def test_suse_current_kernel_reports_incomplete_kdump_core(family: str) -> None:
                     _assert_incomplete_core_failure(terminal)
             finally:
                 if allocation_id:
-                    await scalar(op, "allocations.release", allocation_id=allocation_id)
+                    await release_and_wait(op, allocation_id)
 
     asyncio.run(_run())
 
@@ -1694,7 +1689,7 @@ def test_ppc64le_guest_is_ssh_reachable_over_the_wire() -> None:
                         await asyncio.sleep(_PPC64LE_REACHABLE_POLL_S)
             finally:
                 if allocation_id:
-                    await scalar(op, "allocations.release", allocation_id=allocation_id)
+                    await release_and_wait(op, allocation_id)
 
     asyncio.run(_run())
 
@@ -1867,7 +1862,7 @@ def test_ppc64le_uploaded_kernel_bundle_boots_over_the_wire() -> None:
                     assert "pseries" in xml, "domain is not a pseries machine"
             finally:
                 if allocation_id:
-                    await scalar(op, "allocations.release", allocation_id=allocation_id)
+                    await release_and_wait(op, allocation_id)
 
     asyncio.run(_run())
 
@@ -2141,7 +2136,7 @@ def test_ppc64le_fadump_captures_a_vmcore_under_tcg() -> None:
                     )
             finally:
                 if allocation_id:
-                    await scalar(op, "allocations.release", allocation_id=allocation_id)
+                    await release_and_wait(op, allocation_id)
 
     asyncio.run(_run())
 
@@ -2331,7 +2326,7 @@ def test_ppc64le_kdump_captures_a_vmcore_under_tcg() -> None:
                     )
             finally:
                 if allocation_id:
-                    await scalar(op, "allocations.release", allocation_id=allocation_id)
+                    await release_and_wait(op, allocation_id)
 
     asyncio.run(_run())
 

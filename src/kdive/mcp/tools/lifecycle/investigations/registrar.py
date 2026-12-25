@@ -175,10 +175,10 @@ def _register_investigations_close(app: FastMCP, pool: AsyncConnectionPool) -> N
         If any System bound to this Investigation is still live, a default close is refused and
         lists the blocking Systems. Tear those Systems down first, then close; or pass
         `force=true` to tear them down and close together — the forced teardown is admin-only, so
-        `force` requires admin on the project. A forced close is refused with `conflict` (reason
-        `external_boot_system_teardown_required`) while a bound System has external-boot history;
-        `data.external_boot_systems` lists those Systems. Tear each down with `systems.teardown`,
-        then close.
+        `force` requires admin on the project. It also restarts a failed or canceled teardown. A
+        forced close is refused with `conflict` (reason `external_boot_system_teardown_required`)
+        while a bound System has external-boot history; `data.external_boot_systems` lists those
+        Systems. Tear each down with `systems.teardown`, then close.
         """
         return await close_investigation(
             pool, current_context(), investigation_id, summary, force=force

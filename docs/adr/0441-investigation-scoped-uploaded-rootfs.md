@@ -390,6 +390,10 @@ defers one pass); keeping the object+row and file on one gate means a bound Syst
 re-materialize (reprovision, or a host base lost to a disk fault) always finds the object present to
 re-download.
 
+> *Amended (2026-12-25, #3941, [ADR-0435](0435-reclaim-failed-provision-artifacts.md)).* The
+> reconciler's orphan teardown now includes a `failed` System whose Allocation has ended. The System
+> stays `failed`, so its row still persists indefinitely and the decision above does not change.
+
 The per-System teardown rootfs reclaim (ADR-0434 §4) is **removed**, and so is ADR-0435's
 provision-failure reclaim of the (now shared) base (decision 5). #1501's *failed-provision* orphan was
 already closed by ADR-0435; what this removes is the residual **committed-object** exemption. The

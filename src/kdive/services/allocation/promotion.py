@@ -36,6 +36,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
 
+import psycopg
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
@@ -61,6 +62,7 @@ from kdive.services.allocation.admission.core import (
 from kdive.services.allocation.admission.metrics import AdmissionMetrics
 from kdive.services.allocation.admission.placement import (
     PlacementRequest,
+    lock_schedulable_host,
     resolve_placement_candidates,
 )
 
@@ -171,10 +173,18 @@ async def _place_or_terminate(conn: AsyncConnection, alloc: Allocation) -> bool:
     replays the shared :func:`admission_gate`: on success grants; on a non-queueable budget
     denial terminates and stops (waiting frees no budget); on any other denial tries the
     next host. After all hosts: leave ``requested`` (a wait).
+
+    A wait wrote nothing, so its savepoint is rolled back, which releases that host's locks. A
+    placement therefore holds one host at a time, and cannot deadlock with an inventory pass that
+    changes several hosts in one transaction, in its own order.
     """
     candidates = await _candidate_hosts(conn, alloc)
     for resource in candidates:
-        terminated, granted = await _try_one_host(conn, alloc, resource)
+        terminated = granted = False
+        async with conn.transaction() as attempt:
+            terminated, granted = await _try_one_host(conn, alloc, resource)
+            if not (terminated or granted):
+                raise psycopg.Rollback(attempt)
         if granted:
             return True
         if terminated:
@@ -194,12 +204,15 @@ async def _try_one_host(
     concurrent synchronous admit on the same host serialize on it (no double-grant), and
     ALLOCATION fences the released-while-queued race.
     """
-    request = _request_from_queued(alloc, resource)
-    window_hours, estimate = await price_window_and_estimate(conn, request)
     async with (
         advisory_xact_lock(conn, LockScope.RESOURCE, resource.id),
         advisory_xact_lock(conn, LockScope.ALLOCATION, alloc.id),
     ):
+        current = await lock_schedulable_host(conn, resource.id, alloc.requested_arch)
+        if current is None:
+            return False, False
+        request = _request_from_queued(alloc, current)
+        window_hours, estimate = await price_window_and_estimate(conn, request)
         gate = await admission_gate(conn, request, estimate=estimate)
         if gate.denial is None:
             granted = await _grant_queued(

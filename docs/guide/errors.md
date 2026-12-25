@@ -66,10 +66,26 @@ leaves it `failed`. Failed-System responses suggest `allocations.release` and `a
 follow their [preconditions and returned state](reference/allocations.md) before provisioning
 a replacement. A terminal allocation may already be unavailable for release.
 
-Releasing the allocation does not establish that the failed guest or provider data was
-cleaned up. Preserve needed evidence and ask an operator to triage residual resources;
-do not assume they were reclaimed. Snapshots belong to the original System and cannot
+After the allocation ends, KDIVE tears the failed System down once, which deletes its disk. The
+allocation of a failed System can end within minutes, without a release. Ask an operator at once if
+you need the disk. Do not assume that the teardown succeeded either: while it has not, the slot stays
+in use. Snapshots belong to the original System and cannot
 be restored onto its replacement. Create new snapshots after rebuilding the guest.
+
+## A host at capacity
+
+`allocation_denied` with `data.reason` `at_capacity` means that every slot of the host is in use.
+`in_use` counts them across all projects. `in_use_own_projects` and `in_use_other_projects`, and
+likewise `in_use_by_state`, count live allocations. `in_use_held_only` counts the other slots, whose
+allocation ended but whose guest is not confirmed gone. They return when the cleanup finishes; if they
+do not, ask the operator to follow the held-slot runbook. Request with `on_capacity="queue"` to wait
+for a slot.
+
+`configuration_error` with `data.reason` `host_unschedulable` means that the host was cordoned or
+removed, or became unavailable, during the request. If you asked for a kind or a pool, repeat the
+request: it then chooses among the remaining hosts. If you named the host, use
+`resources.availability` to choose another. A queued request is not refused; it waits for a matching
+host.
 
 ## An incomplete reprovision
 
@@ -88,8 +104,8 @@ KDIVE queues a teardown of what the rebuild left, except in these cases:
 - It is unknown whether the old guest was removed. KDIVE never repeats such a call by itself.
 - The System already has a teardown job, for example one that was canceled earlier.
 
-In these cases, if the queued teardown fails, and after a reprovision that failed with another
-category, call `systems.teardown`. It reclaims the System's provider resources and leaves it
-`failed`. To rebuild, use `allocations.release` and
+When the allocation ends, KDIVE tears down what is left, except in the last two cases. In those, if
+an automatic teardown fails, or to remove the guest earlier, call `systems.teardown`. It reclaims the
+System's provider resources, including its disk, and leaves it `failed`. To rebuild, use `allocations.release` and
 `allocations.request`, following their [preconditions and returned
 state](reference/allocations.md).

@@ -34,6 +34,7 @@ from kdive.security.authz.rbac import Role, projects_with_role, require_role
 from kdive.services.allocation.admission.core import (
     AFFINITY_DENIAL_REASON,
     BUDGET_DENIAL_REASON,
+    UNSCHEDULABLE_DENIAL_REASON,
     AdmissionOutcome,
 )
 from kdive.services.allocation.admission.metrics import AdmissionMetrics
@@ -179,7 +180,11 @@ def _request_response(
     if result.denial is not None:
         caller_is_admin = result.project in projects_with_role(ctx, Role.ADMIN)
         return _denial_response(
-            result.resource.id, result.project, result.denial, caller_is_admin=caller_is_admin
+            result.resource.id,
+            result.project,
+            result.denial,
+            caller_is_admin=caller_is_admin,
+            named_host=result.selector == "id",
         )
     return ToolResponse.failure(result.object_id, ErrorCategory.INFRASTRUCTURE_FAILURE)
 
@@ -233,7 +238,12 @@ def _grant_or_enqueue_response(
 
 
 def _denial_response(
-    resource_id: UUID, project: str, outcome: AdmissionOutcome, *, caller_is_admin: bool
+    resource_id: UUID,
+    project: str,
+    outcome: AdmissionOutcome,
+    *,
+    caller_is_admin: bool,
+    named_host: bool,
 ) -> ToolResponse:
     category = outcome.category or ErrorCategory.ALLOCATION_DENIED
     data = denial_details(outcome)
@@ -243,7 +253,7 @@ def _denial_response(
     return ToolResponse.failure(
         str(resource_id),
         category,
-        detail=_denial_detail(outcome, caller_is_admin=caller_is_admin),
+        detail=_denial_detail(outcome, caller_is_admin=caller_is_admin, named_host=named_host),
         suggested_next_actions=_denial_next_actions(outcome, caller_is_admin=caller_is_admin),
         data=data,
     )
@@ -298,7 +308,9 @@ def _denial_next_actions(outcome: AdmissionOutcome, *, caller_is_admin: bool) ->
     return list(base)
 
 
-def _denial_detail(outcome: AdmissionOutcome, *, caller_is_admin: bool) -> str:
+def _denial_detail(
+    outcome: AdmissionOutcome, *, caller_is_admin: bool, named_host: bool = True
+) -> str:
     """Compose the human-readable denial detail (ADR-0255).
 
     A funding denial (carrying ``unmet``) enumerates every unmet gate + its remedy; the other
@@ -310,6 +322,11 @@ def _denial_detail(outcome: AdmissionOutcome, *, caller_is_admin: bool) -> str:
         return _funding_denial_detail(unmet, caller_is_admin=caller_is_admin)
     if outcome.reason == AFFINITY_DENIAL_REASON:
         return "the project is not permitted to place on the selected resource"
+    if outcome.reason == UNSCHEDULABLE_DENIAL_REASON:
+        stopped = "the selected host stopped accepting new placement during the request"
+        if named_host:
+            return f"{stopped}; name another host"
+        return f"{stopped}; repeat the request, which then chooses among the remaining hosts"
     if outcome.reason == BUDGET_DENIAL_REASON:
         return (
             "project budget exhausted for the requested window; "
@@ -320,7 +337,12 @@ def _denial_detail(outcome: AdmissionOutcome, *, caller_is_admin: bool) -> str:
     if outcome.reason == "at_capacity":
         cap = "?" if outcome.cap is None else str(outcome.cap)
         in_use = "?" if outcome.in_use is None else str(outcome.in_use)
-        return f"host capacity exhausted (cap {cap}, in use {in_use} host-wide across all projects)"
+        held = outcome.details.get("in_use_held_only")
+        ended = f", {held} of them after their allocation ended" if held else ""
+        return (
+            f"host capacity exhausted (cap {cap}, in use {in_use} host-wide across all "
+            f"projects{ended})"
+        )
     return "allocation denied"
 
 

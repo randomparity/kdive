@@ -21,7 +21,6 @@ from uuid import UUID, uuid4
 import psycopg
 from psycopg_pool import AsyncConnectionPool
 
-import kdive.services.allocation.admission.pcie_claim as pcie_claim
 from kdive.db.repositories import ALLOCATIONS, BUDGETS, QUOTAS, RESOURCES
 from kdive.domain.accounting.cost import Selector
 from kdive.domain.accounting.records import Budget, Quota
@@ -36,6 +35,7 @@ from kdive.reconciler import loop
 from kdive.security import audit
 from kdive.security.audit import args_digest
 from kdive.services.allocation.admission.core import AllocationRequest, admit
+from kdive.services.allocation.occupancy import claimed_devices, slot_holders
 from kdive.services.allocation.release import release_with_backstops, system_audit_writer
 from tests.reconcile_helpers import make_reconcile_config
 
@@ -109,7 +109,7 @@ async def _admit_claim(conn: psycopg.AsyncConnection, res: Resource) -> UUID:
 
 
 async def _assert_free_and_reclaimable(conn: psycopg.AsyncConnection, res: Resource) -> None:
-    assert await pcie_claim.active_claims(conn, res.id) == []
+    assert claimed_devices(await slot_holders(conn, res.id)) == []
     again = await admit(
         conn,
         AllocationRequest(
@@ -170,7 +170,7 @@ def test_release_frees_the_claim(migrated_url: str) -> None:
         ):
             res = await _seed(conn)
             alloc_id = await _admit_claim(conn, res)
-            assert [c["bdf"] for c in await pcie_claim.active_claims(conn, res.id)] == [
+            assert [c["bdf"] for c in claimed_devices(await slot_holders(conn, res.id))] == [
                 "0000:3b:00.0"
             ]
             outcome = await release_with_backstops(

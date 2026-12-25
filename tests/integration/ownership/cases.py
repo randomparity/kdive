@@ -4,7 +4,7 @@ import asyncio
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from psycopg import AsyncConnection
@@ -66,7 +66,9 @@ OPERATIONS = {
 }
 
 
-async def competing(pool: AsyncConnectionPool, resource: UUID) -> ToolResponse:
+async def competing(
+    pool: AsyncConnectionPool, resource: UUID, *, on_capacity: Literal["deny", "queue"] = "deny"
+) -> ToolResponse:
     now = datetime.now(UTC)
     project = "competitor"
     async with pool.connection() as conn:
@@ -79,6 +81,7 @@ async def competing(pool: AsyncConnectionPool, resource: UUID) -> ToolResponse:
                 project=project,
                 max_concurrent_allocations=5,
                 max_concurrent_systems=5,
+                max_pending_allocations=1,
                 updated_at=now,
             ),
         )
@@ -91,6 +94,7 @@ async def competing(pool: AsyncConnectionPool, resource: UUID) -> ToolResponse:
             memory_gb=0,
             disk_gb=10,
             resource=ResourceById(mode="id", resource_id=str(resource)),
+            on_capacity=on_capacity,
         ),
     )
     async with pool.connection() as conn:
@@ -106,15 +110,15 @@ async def competing(pool: AsyncConnectionPool, resource: UUID) -> ToolResponse:
         assert allocations == [(UUID(response.object_id), resource, "granted")], (
             "competitor grant mismatch"
         )
+    elif response.status == "requested":
+        assert allocations == [(UUID(response.object_id), None, "requested")]
     else:
         assert response.object_id == str(resource), "competitor denied on wrong Resource"
         assert not allocations, "competitor gained capacity despite denial"
     return response
 
 
-async def capacity(
-    pool: AsyncConnectionPool, system: UUID, *, release: bool = False
-) -> ToolResponse:
+async def capacity_after_release(pool: AsyncConnectionPool, system: UUID) -> ToolResponse:
     async with pool.connection() as conn:
         row = await (
             await conn.execute(
@@ -124,9 +128,8 @@ async def capacity(
             )
         ).fetchone()
     assert row
-    if release:
-        result = await release_allocation(pool, request_context(), str(row[0]))
-        assert result.status == "released", result.data
+    result = await release_allocation(pool, request_context(), str(row[0]))
+    assert result.status == "released", result.data
     return await competing(pool, row[1])
 
 
@@ -174,7 +177,7 @@ class Case:
             assert row[4] == str(self.system)
         if self.protected_run:
             await protected(self.pool, self.store, self.protected_run, pending=False)
-            assert (await capacity(self.pool, self.system, release=True)).status == "granted"
+            assert (await capacity_after_release(self.pool, self.system)).status == "granted"
         async with self.pool.connection() as conn:
             assert await repair_orphaned_systems(conn) == 0
 

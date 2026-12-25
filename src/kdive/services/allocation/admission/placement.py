@@ -10,7 +10,6 @@ from uuid import UUID
 from psycopg import AsyncConnection, sql
 from psycopg.rows import dict_row
 
-import kdive.services.allocation.admission.pcie_claim as pcie_claim
 from kdive.db.repositories import RESOURCES
 from kdive.domain.capacity.state import ResourceStatus
 from kdive.domain.catalog.resources import Resource, ResourceKind
@@ -18,6 +17,7 @@ from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.pcie import MatchOutcome, resolve_multiset
 from kdive.providers.fault_inject.capabilities import validate_capabilities
 from kdive.services.allocation.admission.affinity import project_may_place, resource_supports_arch
+from kdive.services.allocation.occupancy import claimed_devices, slot_holders
 
 _log = logging.getLogger(__name__)
 
@@ -64,13 +64,33 @@ async def resolve_placement_candidates(
     specs = list(request.pcie_specs)
     for candidate in candidates:
         descriptors = candidate.capability_view.pcie_descriptors()
-        claims = await pcie_claim.active_claims(conn, candidate.id)
+        claims = claimed_devices(await slot_holders(conn, candidate.id))
         resolution = resolve_multiset(specs, descriptors, claims=claims)
         if resolution.outcome is MatchOutcome.MATCHED:
             resources.append(candidate)
         elif resolution.outcome is MatchOutcome.CAPACITY and capacity_candidate is None:
             capacity_candidate = candidate
     return PlacementCandidates(resources=resources, capacity_candidate=capacity_candidate)
+
+
+async def lock_schedulable_host(
+    conn: AsyncConnection, resource_id: UUID, arch: str | None
+) -> Resource | None:
+    """Return the host as it is now, and keep it so until the transaction ends (ADR 0676).
+
+    The caller holds the host's RESOURCE lock and chose the host before it. The shared row lock
+    makes every change or removal of the host wait for this placement, and this placement for
+    them, whichever lock the writer takes. ``None`` means that nothing new may be placed there.
+    """
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            "SELECT * FROM resources WHERE id = %s AND status = 'available' "
+            "AND NOT cordoned FOR SHARE",
+            (resource_id,),
+        )
+        row = await cur.fetchone()
+    resource = None if row is None else Resource.model_validate(row)
+    return resource if resource is not None and _placeable(resource, None, arch) else None
 
 
 async def _schedulable_candidates(

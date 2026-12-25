@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import secrets
+from collections import Counter
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -28,6 +29,7 @@ from kdive.inventory.model import ImageEntry, StagedPathSource
 from kdive.inventory.path import systems_toml_path
 from kdive.mcp.dev_harness import OidcIssuer
 from kdive.mcp.responses import ToolResponse
+from kdive.services.allocation.occupancy import SlotHolder, slot_holders
 from scripts.coverage_campaign.evidence import Outcome
 from tests.integration.live_stack.scenario import ScenarioStop
 from tests.integration.live_stack.tool_cells import (
@@ -41,9 +43,6 @@ from tests.integration.live_stack.tool_cells import (
 Rows = list[dict[str, Any]]
 
 
-_OCCUPYING = ["granted", "active", "releasing"]
-
-
 _REQUESTED = "requested"
 
 
@@ -54,6 +53,13 @@ async def _rows(db_url: str, query: LiteralString, params: tuple[object, ...] = 
         async with conn.cursor(row_factory=dict_row) as cursor:
             await cursor.execute(query, params)
             return list(await cursor.fetchall())
+
+
+async def _holders(db_url: str) -> list[SlotHolder]:
+    """The occupied slots of every host, including those of ended Allocations (ADR 0676)."""
+    async with await psycopg.AsyncConnection.connect(db_url) as conn:
+        await conn.set_read_only(True)
+        return await slot_holders(conn)
 
 
 Removal = Callable[[], Awaitable[list[str]]]
@@ -103,15 +109,7 @@ def _cap(value: object) -> int | None:
 
 async def _availability_expected(db_url: str, projects: tuple[str, ...]) -> dict[str, object]:
     """Per-host availability and queue depth derived from the database alone."""
-    occupancy = {
-        str(r["resource_id"]): int(r["n"])
-        for r in await _rows(
-            db_url,
-            "SELECT resource_id, count(*) AS n FROM allocations "
-            "WHERE resource_id IS NOT NULL AND state = ANY(%s) GROUP BY resource_id",
-            (_OCCUPYING,),
-        )
-    }
+    occupancy = Counter(str(holder.resource_id) for holder in await _holders(db_url))
     groups = await _rows(
         db_url,
         "SELECT requested_kind, count(*) AS n FROM allocations WHERE state = %s "
@@ -141,7 +139,7 @@ async def _availability_expected(db_url: str, projects: tuple[str, ...]) -> dict
             and row["status"] == "available"
             and not row["cordoned"]
         )
-        in_use = occupancy.get(str(row["id"]), 0)
+        in_use = occupancy[str(row["id"])]
         headroom = max(cap - in_use, 0) if cap is not None else 0
         fits = {
             str(s["name"])
@@ -220,10 +218,8 @@ async def _queue_host(db_url: str, project: str) -> str:
         for r in resources
         if r["kind"] == "local-libvirt" and r["status"] == "available" and not r["cordoned"]
     ]
-    occupied = await _rows(
-        db_url, "SELECT * FROM allocations WHERE state = ANY(%s)", (_OCCUPYING + [_REQUESTED],)
-    )
-    if len(eligible) != 1 or occupied:
+    queued = await _rows(db_url, "SELECT * FROM allocations WHERE state = %s", (_REQUESTED,))
+    if len(eligible) != 1 or queued or await _holders(db_url):
         raise ScenarioStop(
             Outcome.BLOCKED, "queue proof needs one available local host and idle fleet"
         )

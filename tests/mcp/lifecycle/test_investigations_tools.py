@@ -23,6 +23,7 @@ from kdive.domain.capacity.state import (
 from kdive.domain.operations.jobs import JobKind
 from kdive.jobs import queue
 from kdive.jobs.payloads import Authorizing, TeardownPayload
+from kdive.jobs.service_operations import JobOperations
 from kdive.mcp.auth import RequestContext
 from kdive.mcp.responses import ToolResponse
 from kdive.mcp.tools.lifecycle.investigations import registrar as inv_registered_tools
@@ -611,15 +612,18 @@ def test_close_force_does_not_deadlock_with_system_first_run_create(
 
 
 @pytest.mark.parametrize("prior", ["failed", "canceled"])
-def test_close_force_restarts_an_ended_teardown_of_a_reprovisioning_system(
-    migrated_url: str, prior: str
+@pytest.mark.parametrize(
+    "state", [SystemState.READY, SystemState.TEARING_DOWN, SystemState.REPROVISIONING]
+)
+def test_close_force_restarts_an_ended_teardown(
+    migrated_url: str, state: SystemState, prior: str
 ) -> None:
-    """Without a teardown, the rebuild would publish a System of a closed investigation (#3941)."""
+    """Without a teardown, the closed investigation would leave its System on the host (#3941)."""
 
     async def _run() -> None:
         async with _pool(migrated_url) as pool:
             inv_id = await _seed_investigation(pool, InvestigationState.OPEN)
-            system = await _seed_bound_system(pool, inv_id, SystemState.REPROVISIONING)
+            system = await _seed_bound_system(pool, inv_id, state)
             async with pool.connection() as conn:
                 job = await queue.enqueue(
                     conn,
@@ -643,6 +647,59 @@ def test_close_force_restarts_an_ended_teardown_of_a_reprovisioning_system(
                 assert await audited.fetchall() == [
                     (_ctx(Role.ADMIN).principal, "investigations.close")
                 ]
+
+    asyncio.run(_run())
+
+
+def test_close_force_leaves_a_failed_authority_teardown(migrated_url: str) -> None:
+    """A forced close may not spend another budget of the provider-host authority (ADR-0620)."""
+
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            inv_id = await _seed_investigation(pool, InvestigationState.OPEN)
+            system = await _seed_bound_system(pool, inv_id, SystemState.READY)
+            await _mark_authority_owned(pool, system)
+            async with pool.connection() as conn:
+                job = await JobOperations().enqueue_teardown(
+                    conn, _ctx(Role.ADMIN), project="proj", system_id=system
+                )
+                await conn.execute("UPDATE jobs SET state = 'failed' WHERE id = %s", (job.id,))
+            resp = await close_investigation(pool, _ctx(Role.ADMIN), inv_id, _SUMMARY, force=True)
+            assert resp.status == "closed", resp
+            async with pool.connection() as conn:
+                found = await conn.execute(
+                    "SELECT (SELECT array_agg(state) FROM jobs), "
+                    "(SELECT count(*) FROM audit_log WHERE transition = 'teardown:recycled')"
+                )
+                assert await found.fetchone() == (["failed"], 0)
+
+    asyncio.run(_run())
+
+
+def test_close_force_leaves_an_authority_marked_teardown(migrated_url: str) -> None:
+    """Its re-run belongs to the authority path, which a forced close does not take (#2917)."""
+
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            inv_id = await _seed_investigation(pool, InvestigationState.OPEN)
+            system = await _seed_bound_system(pool, inv_id, SystemState.READY)
+            async with pool.connection() as conn:
+                await conn.execute(
+                    "INSERT INTO jobs (kind, state, max_attempts, authorizing, dedup_key, payload) "
+                    "VALUES ('teardown', 'failed', 1, "
+                    '\'{"principal": "a", "agent_session": null, "project": "proj"}\', %s, '
+                    "jsonb_build_object('system_id', %s::text, 'authority_system_v1', "
+                    "'{}'::jsonb))",
+                    (f"{system}:teardown", system),
+                )
+            resp = await close_investigation(pool, _ctx(Role.ADMIN), inv_id, _SUMMARY, force=True)
+            assert resp.status == "closed", resp
+            async with pool.connection() as conn:
+                found = await conn.execute(
+                    "SELECT (SELECT array_agg(state) FROM jobs), "
+                    "(SELECT count(*) FROM audit_log WHERE transition = 'teardown:recycled')"
+                )
+                assert await found.fetchone() == (["failed"], 0)
 
     asyncio.run(_run())
 

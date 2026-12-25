@@ -77,3 +77,83 @@ unaffected: ADR-0132 decision 2 and ADR-0245's Decision continue to govern them 
 - **Also add queue-wait-time guidance to the breadcrumb.** Out of scope for #2687 (explicit
   exclusion): queue ETA / wait-time estimation is a separate, larger feature; the existing
   `on_capacity="queue"` documentation already covers the recourse this denial can offer today.
+
+### Amendment (2026-12-25): a slot is held until its System is gone (#3941)
+
+A slot was free as soon as its Allocation ended, although the guest, or a change that nobody had
+confirmed as finished, could still use the host. The operator decided to count the slot until then,
+and to report such slots apart, which partly supersedes Decision 2.
+
+**Which slots are occupied.** One module, `services/allocation/occupancy.py`, lists the
+Allocations that hold a slot, each once, however many Systems it has had. An Allocation holds its
+slot:
+
+- while it is `granted`, `active` or `releasing`; or
+- after it ended, while any of its Systems may still exist.
+
+| System | May still exist |
+|---|---|
+| has an unfinished change ([ADR-0902](0902-claim-begin-settle-and-recover-job-work.md)) | yes |
+| `torn_down` | no |
+| any other state except `failed`, also when its job has not started | yes |
+| `failed`, and its last change that did anything is a completed teardown | no |
+| `failed`, and its last change that did anything is another one | yes |
+| `failed`, no change did anything, and no System of its Allocation was ever `ready` | no |
+| `failed`, no change did anything, and a System of its Allocation was once `ready` | until a teardown job succeeds |
+
+The last two rows judge Systems from before changes were recorded. They have one limit: an old
+provision that failed before its System was ever ready counts as gone, as it does today, even if
+it left part of a guest. Finding such leftovers is the leaked-domain part of #3941 (PR 3).
+
+The host cap, the promotion of queued requests, PCIe claims, `resources.availability`
+([ADR-0070](0070-fleet-availability-system-reuse.md)) and the `kdive.host.capacity.used` gauge all read
+this list, so they agree. The project's quota and billing still end with the Allocation, and
+`requested` still counts nowhere ([ADR-0069](0069-reservation-pending-queue-scheduler.md)).
+
+The list is read under the placement locks, and nothing deletes old Systems or changes. It therefore
+looks up only the last change of each System that may still exist on the host, with an index on
+`effects (system_id, begun_at)` (migration 0215).
+
+**The payload.** `in_use` is the number of occupied slots. The new integer `in_use_held_only` counts
+those without a live Allocation. The other three fields still count live Allocations only, so both
+equalities of Decision 2 become:
+
+- `in_use_own_projects + in_use_other_projects + in_use_held_only == in_use`
+- `sum(in_use_by_state.values()) + in_use_held_only == in_use`
+
+The denial does not say whose the held slots are or why they are held. A cordon is not an
+Allocation and is not counted. The field is also meant for diagnostic guests, but no production code
+creates any, and their record names no host. Until such guests exist and carry a host, it contains
+unfinished cleanup only; giving them a host is part of PR 3.
+
+**Placement and changes to the host.** The gate used to decide on the host as it was read before the
+lock, and capacity, cordon and removal took other locks or none. After the RESOURCE lock, placement
+now locks the `resources` row with `FOR SHARE`, and decides, sizes and prices on what it reads there.
+Every writer of the row waits for it and the reverse, whichever lock of its own the writer takes. A
+host that stopped accepting placement during the request is refused with `configuration_error` and
+the reason `host_unschedulable`. A request by kind or pool can be repeated, and the message says so.
+A queued request is not refused: it goes on to its next matching host, or stays queued.
+
+- The order is PROJECT, RESOURCE, the row, ALLOCATION. `ops.set_host_capacity` now takes the identity
+  lock before the row, as pruning does.
+- An inventory pass changes several hosts in one transaction, in its own order, so a promotion must
+  not hold two. It tries each host in a savepoint and rolls it back if the request cannot be placed
+  there. PostgreSQL then releases the advisory and row locks taken since the savepoint. PROJECT stays
+  locked. The attempt had written nothing, and nothing it read or decided is used for the next host,
+  which is locked, read and priced anew.
+- Discovery kept its row locked while it read the local hypervisor, which has no time limit. It now
+  reads first, and then locks the row and merges into what is stored by then. So nobody waits for the
+  hypervisor, and a capacity set during the read stays
+  ([ADR-0384](0384-refresh-discovered-resource-capabilities.md)).
+
+**Consequences.** After a release, a new grant or promotion can wait until the teardown is saved. A
+teardown that failed or was canceled, or whose result is unknown, keeps the slot until an administrator
+repeats it. No quota limits such slots: the Allocation quota is free again, and a `failed` System
+counts against no quota. A project operator can therefore keep slots of a shared host in use by
+canceling teardowns. That is audited, and `ops.force_teardown` clears them.
+Remote-libvirt refuses teardown until #3934, so a remote System keeps its slot after its lease. An
+upgrade can show slots in use that were counted as free; the
+[held-slot runbook](../operating/runbooks/held-host-slot.md) says how to find and clear them.
+
+**Rejected:** taking the RESOURCE lock in every writer. That is about ten places, and a new writer
+could forget it.

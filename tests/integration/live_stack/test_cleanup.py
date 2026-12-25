@@ -19,6 +19,7 @@ from tests.integration.live_stack.cleanup import (
     disk_absent,
     domain_disks,
     release_and_verify,
+    release_and_wait,
     system_failed,
 )
 
@@ -141,9 +142,9 @@ def test_a_body_released_allocation_still_proves_absence(tmp_path: Path) -> None
         _verify(_Client(1, released_before=True), [])
 
 
-def test_a_failed_system_is_released_without_a_teardown() -> None:
-    # `failed` is terminal: the release frees the Allocation and capacity, the System stays put.
-    result = _verify(_Client(1, 0, system="failed"), [], from_failed=True)
+def test_a_failed_system_is_proven_once_its_capacity_returns() -> None:
+    # `failed` is terminal: the teardown frees the capacity later, and the System stays put.
+    result = _verify(_Client(1, 1, 1, 0, system="failed"), [], from_failed=True)
     assert (result["system"], result["allocation"], result["in_use"]) == (
         "failed",
         "released",
@@ -185,6 +186,23 @@ def test_capacity_that_never_counted_the_allocation_fails() -> None:
 
 def test_capacity_sums_every_resource() -> None:
     assert asyncio.run(capacity_in_use(cast(LiveStackClient, _Client(3)))) == 3
+
+
+def _release(client: _Client) -> None:
+    released = release_and_wait(cast(LiveStackClient, client), "a", deadline_s=1.0, poll_s=0.0)
+    asyncio.run(released)
+
+
+def test_a_release_waits_for_the_slot() -> None:
+    client = _Client(2, 2, 2, 1)
+    _release(client)
+    assert client.calls == [
+        "resources.availability",
+        "allocations.release",
+        *["resources.availability"] * 3,
+    ]
+    with pytest.raises(AssertionError, match="did not return"):
+        _release(_Client(2))
 
 
 @pytest.fixture

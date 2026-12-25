@@ -50,8 +50,9 @@ from kdive.security.authz.rbac import AuthorizationError, PlatformRole, require_
 
 _log = logging.getLogger(__name__)
 
-# Allocation states that hold a slot on the host (a deregister of a host carrying these is
-# destructive). `requested` is queued, not holding the host, so it does not gate deregister.
+# States of a live Allocation (a deregister of a host carrying these is destructive; an ended one
+# can still hold a slot, #3941). `requested` is queued, not holding the host, so it does not gate
+# deregister.
 _LIVE = (AllocationState.GRANTED, AllocationState.ACTIVE, AllocationState.RELEASING)
 
 

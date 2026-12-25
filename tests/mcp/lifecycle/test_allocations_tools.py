@@ -48,6 +48,7 @@ from kdive.mcp.tools.lifecycle.allocations.view import (
 from kdive.providers.core.resource_registration import register_discovered_resource
 from kdive.providers.local_libvirt.discovery import LocalLibvirtDiscovery
 from kdive.security.authz.rbac import AuthorizationError, Role
+from kdive.services.allocation.admission import core as admission_core
 from kdive.services.allocation.admission.core import (
     BUDGET_DENIAL_REASON,
     AdmissionOutcome,
@@ -140,10 +141,11 @@ async def _request(
     idempotency_key: str | None = None,
     kind: str = "local-libvirt",
     on_capacity: str = "deny",
+    resource: dict[str, str] | None = None,
 ) -> ToolResponse:
     request: dict[str, object] = {
         "window": window,
-        "resource": {"mode": "kind", "kind": kind},
+        "resource": resource or {"mode": "kind", "kind": kind},
         "on_capacity": on_capacity,
     }
     if shape is not None:
@@ -484,25 +486,35 @@ def test_capacity_denial_breaks_down_in_use_across_two_projects(migrated_url: st
     # #2687: `in_use` counts every occupying allocation on the host across all projects, which
     # `allocations.list` cannot show for a project the caller cannot read. The denial breaks the
     # host-wide count into the caller's own vs every other project (never naming the other
-    # project) and into counts by occupying state.
+    # project) and into counts by occupying state. A slot that an ended allocation's System still
+    # holds is counted apart, without saying whose it is (#3941).
     async def _run() -> ToolResponse:
         async with _pool(migrated_url) as pool:
-            res_id = await _register(pool, cap=2)
+            res_id = await _register(pool, cap=3)
             await _seed_alloc(pool, res_id, AllocationState.GRANTED, project="proj")
             await _seed_alloc(pool, res_id, AllocationState.ACTIVE, project="other-team")
+            ended = await _seed_alloc(pool, res_id, AllocationState.RELEASED, project="other-team")
+            async with pool.connection() as conn:
+                await conn.execute(
+                    "INSERT INTO systems (allocation_id, state, provisioning_profile, principal, "
+                    "project) VALUES (%s, 'tearing_down', '{}', 'bob', 'other-team')",
+                    (ended,),
+                )
             return await _request(pool, _ctx(), project="proj")
 
     resp = asyncio.run(_run())
     assert resp.error_category == "allocation_denied"
     assert resp.data["reason"] == "at_capacity"
-    assert resp.data["in_use"] == "2"
+    assert resp.data["in_use"] == "3"
     assert resp.data["in_use_own_projects"] == 1
     assert resp.data["in_use_other_projects"] == 1
+    assert resp.data["in_use_held_only"] == 1
     assert resp.data["in_use_by_state"] == {"granted": 1, "active": 1, "releasing": 0}
     # No other project's name/id ever appears in the caller-facing envelope.
     assert "other-team" not in str(resp.data)
     assert resp.detail is not None
     assert "other-team" not in resp.detail
+    assert "1 of them after their allocation ended" in resp.detail
 
 
 def test_quota_denial_names_set_quota_remedy_for_admin(migrated_url: str) -> None:
@@ -723,6 +735,29 @@ def test_denial_next_actions_host_capacity_leads_with_availability() -> None:
         "resources.availability",
         "allocations.list",
     ]
+
+
+def test_a_host_that_closed_during_the_request_says_what_to_do(
+    migrated_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def closed(*_args: object) -> None:
+        return None
+
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            host = await _register(pool, cap=1)
+            by_kind = await _request(pool, _ctx())
+            by_id = await _request(pool, _ctx(), resource={"mode": "id", "resource_id": host})
+        for resp in (by_kind, by_id):
+            assert (resp.error_category, resp.data["reason"]) == (
+                "configuration_error",
+                "host_unschedulable",
+            )
+        assert by_kind.detail is not None and "repeat the request" in by_kind.detail
+        assert by_id.detail is not None and "name another host" in by_id.detail
+
+    monkeypatch.setattr(admission_core, "lock_schedulable_host", closed)
+    asyncio.run(_run())
 
 
 def test_quota_denial_detail_role_awareness() -> None:

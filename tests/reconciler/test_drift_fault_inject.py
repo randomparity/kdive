@@ -157,8 +157,8 @@ def test_orphaned_system_after_successful_fault_inject_provision(migrated_url: s
 
 def test_fail_drawn_system_is_failed_not_orphan_reaped(migrated_url: str) -> None:
     async def _run() -> None:
-        # A provision FAIL draw drives System -> failed, which the orphan reaper EXCLUDES
-        # (_ORPHANED_SYSTEM_TERMINAL_STATES includes FAILED). Locks ADR-0074's decoupling:
+        # A provision FAIL draw drives System -> failed. Without a recorded change it left no guest,
+        # so the orphan lane has nothing to remove. Locks ADR-0074's decoupling:
         # a fail draw is the wrong trigger for the orphaned-System case.
         async with await connect(migrated_url) as seed:
             system_id = await seed_system(
@@ -166,7 +166,7 @@ def test_fail_drawn_system_is_failed_not_orphan_reaped(migrated_url: str) -> Non
             )
         async with AsyncConnectionPool(migrated_url, min_size=1, max_size=4) as pool:
             count = await run_repair(pool, repair_orphaned_systems)
-        assert count == 0  # a failed System is not orphan-reaped
+        assert count == 0  # there was never a guest
         async with await connect(migrated_url) as check:
             cur = await check.execute(
                 "SELECT count(*) FROM jobs WHERE dedup_key = %s", (f"{system_id}:teardown",)

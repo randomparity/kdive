@@ -10,12 +10,12 @@ from uuid import UUID, uuid4
 
 import psycopg
 
-import kdive.services.allocation.admission.pcie_claim as pcie_claim
 from kdive.db.repositories import ALLOCATIONS, RESOURCES
 from kdive.domain.capacity.state import AllocationState, ResourceStatus
 from kdive.domain.catalog.resources import Resource, ResourceKind
 from kdive.domain.lifecycle.records import Allocation
 from kdive.domain.pcie import PCIE_DEVICES_KEY, PCIeClaim, PCIeDescriptor
+from kdive.services.allocation.occupancy import claimed_devices, slot_holders
 
 _DT = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -85,7 +85,7 @@ def test_active_claims_unions_non_terminal(migrated_url: str) -> None:
                 AllocationState.GRANTED,
                 [PCIeClaim(bdf="0000:3b:00.0", vendor_id="8086", device_id="1572")],
             )
-            claims = await pcie_claim.active_claims(conn, host.id)
+            claims = claimed_devices(await slot_holders(conn, host.id))
             # Assert the full claim identity, not just the bdf: the matcher subtracts by bdf,
             # but vendor_id/device_id must round-trip intact from the persisted snapshot.
             assert claims == [PCIeClaim(bdf="0000:3b:00.0", vendor_id="8086", device_id="1572")]
@@ -108,7 +108,7 @@ def test_active_claims_excludes_terminal(migrated_url: str) -> None:
                     state,
                     [PCIeClaim(bdf="0000:3b:00.0", vendor_id="8086", device_id="1572")],
                 )
-            assert await pcie_claim.active_claims(conn, host.id) == []
+            assert claimed_devices(await slot_holders(conn, host.id)) == []
 
     asyncio.run(_run())
 
@@ -124,7 +124,7 @@ def test_active_claims_counts_releasing(migrated_url: str) -> None:
                 AllocationState.RELEASING,
                 [PCIeClaim(bdf="0000:3b:00.1", vendor_id="8086", device_id="1572")],
             )
-            claims = await pcie_claim.active_claims(conn, host.id)
+            claims = claimed_devices(await slot_holders(conn, host.id))
             assert [c["bdf"] for c in claims] == ["0000:3b:00.1"]
 
     asyncio.run(_run())
@@ -141,6 +141,6 @@ def test_active_claims_is_host_scoped(migrated_url: str) -> None:
                 AllocationState.GRANTED,
                 [PCIeClaim(bdf="0000:3b:00.0", vendor_id="8086", device_id="1572")],
             )
-            assert await pcie_claim.active_claims(conn, host.id) == []
+            assert claimed_devices(await slot_holders(conn, host.id)) == []
 
     asyncio.run(_run())

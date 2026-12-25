@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from typing import LiteralString
 from uuid import UUID
 
 from psycopg import AsyncConnection
@@ -38,6 +39,7 @@ from kdive.jobs.payloads import (
 )
 from kdive.reconciler.repairs.allocations import SYSTEM_RECONCILER_PRINCIPAL
 from kdive.security import audit
+from kdive.services.allocation.occupancy import REMAINING_SYSTEMS
 from kdive.services.debug.detach import detach_audit_event, detach_system_debug_sessions
 from kdive.services.effects import EffectOperation, EffectResult, is_held, last_change
 from kdive.services.systems.authority_owned import (
@@ -68,23 +70,43 @@ _ORPHANED_SYSTEM_TERMINAL_STATE_VALUES = tuple(
 # `ready` the lane enqueues, unless a `{uid}:teardown` row already exists. The
 # lane never recycles (`NEVER`): a failed or canceled row is left alone for an operator
 # `systems.teardown`, and `report_stranded_orphan_teardowns` warns about it once per write (#2978).
+# A failed System has its own conditions, in `_FAILED_ORPHANS_SQL`.
 _ORPHAN_TEARDOWN_SKIPPED_STATE_VALUES = (
     *_ORPHANED_SYSTEM_TERMINAL_STATE_VALUES,
     SystemState.REPROVISIONING.value,
 )
 
+# The one automatic teardown of a failed System (#3941): its guest may still exist, nothing is
+# unfinished, no teardown was ever requested, and none has an unknown result, which only an explicit
+# request may repeat. A System leaves this list with its job, so each pass reaches further ones.
+_FAILED_ORPHAN_LIMIT = 100
+_FAILED_ORPHANS_SQL: LiteralString = f"""
+WITH {REMAINING_SYSTEMS}
+SELECT s.id FROM remaining r
+JOIN systems s ON s.id = r.system_id
+JOIN allocations a ON a.id = s.allocation_id
+WHERE s.state = 'failed' AND a.state = ANY(%(ended)s)
+  AND (r.operation, r.result) IS DISTINCT FROM ('teardown', 'unknown')
+  AND NOT EXISTS (SELECT 1 FROM effects e WHERE e.system_id = s.id AND e.closed_at IS NULL)
+  AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.dedup_key = s.id::text || ':teardown')
+ORDER BY s.id LIMIT %(limit)s
+"""
+
 # `tearing_down` is left to `repair_stalled_tearing_down_systems`, which recycles its failed row.
 _STRANDED_TEARDOWN_EXCLUDED_STATE_VALUES = (
-    *_ORPHAN_TEARDOWN_SKIPPED_STATE_VALUES,
+    SystemState.TORN_DOWN.value,
+    SystemState.REPROVISIONING.value,
     SystemState.TEARING_DOWN.value,
 )
-_STRANDED_TEARDOWN_SQL = (
+_STRANDED_TEARDOWN_SQL: LiteralString = (
+    f"WITH {REMAINING_SYSTEMS} "
     "SELECT s.id, j.id AS job_id, j.state, j.error_category, j.updated_at, "
-    "       (j.payload ? 'authority_system_v1' OR j.payload ? %s) AS authority_marked "
+    "       (j.payload ? 'authority_system_v1' OR j.payload ? %(marker)s) AS authority_marked "
     "FROM systems s "
     "JOIN allocations a ON a.id = s.allocation_id "
     "JOIN jobs j ON j.dedup_key = s.id::text || ':teardown' "
-    "WHERE s.state <> ALL(%s) AND a.state = ANY(%s) AND j.state = ANY(%s)"
+    "WHERE s.state <> ALL(%(excluded)s) AND a.state = ANY(%(ended)s) "
+    "  AND j.state = ANY(%(stopped)s) AND s.id IN (SELECT system_id FROM remaining)"
 )
 _STUCK_TEARING_DOWN_RUNBOOK = "docs/operating/runbooks/stuck-tearing-down-system.md"
 _EXTERNAL_BOOT_ACTIVATIONS = ExternalBootActivationRepository()
@@ -174,11 +196,28 @@ class SystemRepairProgress:
 StalledTeardownProgress = SystemRepairProgress
 
 
+async def _failed_orphans(conn: AsyncConnection, system_id: UUID | None = None) -> list[UUID]:
+    cursor = await conn.execute(
+        _FAILED_ORPHANS_SQL,
+        {
+            "ended": list(_TERMINAL_ALLOCATION_STATE_VALUES),
+            "resource_id": None,
+            "system_id": system_id,
+            "limit": _FAILED_ORPHAN_LIMIT,
+        },
+    )
+    return [row[0] for row in await cursor.fetchall()]
+
+
 async def repair_orphaned_systems(conn: AsyncConnection) -> int:
-    """Enqueue an idempotent GC teardown for each System whose Allocation is gone."""
-    async with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
-        await cur.execute(
-            "SELECT s.id, s.project FROM systems s "
+    """Enqueue an idempotent GC teardown for each System whose Allocation is gone.
+
+    A failed System is torn down once, if its guest may still exist; it stays ``failed`` and keeps
+    its failure category (#3941).
+    """
+    async with conn.transaction():
+        cursor = await conn.execute(
+            "SELECT s.id FROM systems s "
             "JOIN allocations a ON a.id = s.allocation_id "
             "WHERE s.state <> ALL(%s) "
             "  AND a.state = ANY(%s)",
@@ -187,30 +226,13 @@ async def repair_orphaned_systems(conn: AsyncConnection) -> int:
                 list(_TERMINAL_ALLOCATION_STATE_VALUES),
             ),
         )
-        candidates = await cur.fetchall()
+        candidates: list[UUID] = [row[0] for row in await cursor.fetchall()]
+        candidates += await _failed_orphans(conn)
     enqueued = 0
-    for candidate in candidates:
-        system_id: UUID = candidate["id"]
-        dedup_key = f"{system_id}:teardown"
+    for system_id in candidates:
         try:
             async with conn.transaction(), advisory_xact_lock(conn, LockScope.SYSTEM, system_id):
-                async with conn.cursor(row_factory=dict_row) as cur:
-                    await cur.execute("SELECT state FROM systems WHERE id = %s", (system_id,))
-                    fresh = await cur.fetchone()
-                    if fresh is None or fresh["state"] in _ORPHAN_TEARDOWN_SKIPPED_STATE_VALUES:
-                        continue
-                    await cur.execute("SELECT 1 FROM jobs WHERE dedup_key = %s", (dedup_key,))
-                    already_queued = await cur.fetchone() is not None
-                authorizing = Authorizing(
-                    principal=SYSTEM_RECONCILER_PRINCIPAL,
-                    agent_session=None,
-                    project=candidate["project"],
-                )
-                system = await SYSTEMS.get(conn, system_id)
-                if system is not None:
-                    await enqueue_control_teardown(
-                        conn, system, authorizing, recycle=queue.JobRecyclePolicy.NEVER
-                    )
+                queued = await _tear_down_orphan(conn, system_id)
         except Exception:  # noqa: BLE001 - one malformed System must not starve sibling cleanup
             _log.warning(
                 "reconciler: orphaned system teardown admission failed",
@@ -218,10 +240,45 @@ async def repair_orphaned_systems(conn: AsyncConnection) -> int:
                 exc_info=True,
             )
             continue
-        if not already_queued:
+        if queued:
             enqueued += 1
             _log.info("reconciler: orphaned system %s -> teardown job enqueued", system_id)
     return enqueued
+
+
+async def _tear_down_orphan(conn: AsyncConnection, system_id: UUID) -> bool:
+    system = await SYSTEMS.get(conn, system_id)
+    if system is None:
+        return False
+    failed = system.state is SystemState.FAILED
+    if failed:
+        if not await _failed_orphans(conn, system_id):
+            return False
+    elif system.state in _ORPHAN_TEARDOWN_SKIPPED_STATE_VALUES:
+        return False
+    prior = await queue.get_by_dedup_key(conn, f"{system_id}:teardown")
+    await enqueue_control_teardown(
+        conn,
+        system,
+        Authorizing(
+            principal=SYSTEM_RECONCILER_PRINCIPAL, agent_session=None, project=system.project
+        ),
+        recycle=queue.JobRecyclePolicy.NEVER,
+    )
+    if failed:  # its teardown makes no transition that would be audited
+        await audit.record_system(
+            conn,
+            principal=SYSTEM_RECONCILER_PRINCIPAL,
+            event=audit.AuditEvent(
+                tool="systems.teardown",
+                object_kind="systems",
+                object_id=system_id,
+                transition="teardown:queued",
+                args={"system_id": str(system_id)},
+                project=system.project,
+            ),
+        )
+    return prior is None
 
 
 async def report_stranded_orphan_teardowns(
@@ -240,12 +297,14 @@ async def report_stranded_orphan_teardowns(
     async with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
             _STRANDED_TEARDOWN_SQL,
-            (
-                EXTERNAL_BOOT_AUTHORITY_MARKER_KEY,
-                list(_STRANDED_TEARDOWN_EXCLUDED_STATE_VALUES),
-                list(_TERMINAL_ALLOCATION_STATE_VALUES),
-                [JobState.FAILED.value, JobState.CANCELED.value],
-            ),
+            {
+                "marker": EXTERNAL_BOOT_AUTHORITY_MARKER_KEY,
+                "excluded": list(_STRANDED_TEARDOWN_EXCLUDED_STATE_VALUES),
+                "ended": list(_TERMINAL_ALLOCATION_STATE_VALUES),
+                "stopped": [JobState.FAILED.value, JobState.CANCELED.value],
+                "resource_id": None,
+                "system_id": None,
+            },
         )
         rows = await cur.fetchall()
     new = [row for row in rows if history.stranded.get(row["id"]) != row["updated_at"]]

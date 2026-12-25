@@ -105,6 +105,33 @@ async def _await_released(
         await asyncio.sleep(poll_s)
 
 
+async def _await_capacity(
+    client: LiveStackClient, at_most: int, deadline_s: float, poll_s: float
+) -> int:
+    """Wait until no more than ``at_most`` slots are in use; return the last count seen."""
+    deadline = time.monotonic() + deadline_s
+    while (in_use := await capacity_in_use(client)) > at_most and time.monotonic() < deadline:
+        await asyncio.sleep(poll_s)
+    return in_use
+
+
+async def release_and_wait(
+    client: LiveStackClient,
+    allocation_id: str,
+    *,
+    deadline_s: float = DRAIN_DEADLINE_S,
+    poll_s: float = POLL_INTERVAL_S,
+) -> None:
+    """Release the Allocation, and wait until the next test can have its slot.
+
+    The slot is held until the reconciler's teardown is saved, also for a failed System (#3941).
+    """
+    held = await capacity_in_use(client)
+    ok(await scalar(client, "allocations.release", allocation_id=allocation_id), "release")
+    in_use = await _await_capacity(client, held - 1, deadline_s, poll_s)
+    assert in_use < held, f"the slot of allocation {allocation_id} did not return: {in_use} in use"
+
+
 async def release_and_verify(
     client: LiveStackClient,
     *,
@@ -122,8 +149,8 @@ async def release_and_verify(
     """Release the Allocation and prove its owned domain, disks and capacity were reclaimed.
 
     ``from_failed`` releases the Allocation of a System that already failed. ``failed`` is
-    terminal and such a System has no domain left to tear down, so it stays ``failed`` rather
-    than reaching ``torn_down``; everything else is proven the same way.
+    terminal, so its teardown leaves it ``failed`` rather than ``torn_down``, and only the capacity
+    shows that it is done; everything else is proven the same way.
 
     An Allocation the cell's body already released (the ``allocations.release`` cell, #3098)
     skips the release and the held-capacity precondition; ``released_by`` says which happened.
@@ -146,6 +173,7 @@ async def release_and_verify(
     else:
         await await_system_state(client, "cleanup", system_id, "torn_down", deadline_s=deadline_s)
     await _await_released(client, allocation_id, deadline_s, poll_s)
+    in_use_after = await _await_capacity(client, in_use_before, deadline_s, poll_s)
     conn = connect()
     try:
         conn.lookupByName(domain)
@@ -158,7 +186,6 @@ async def release_and_verify(
         conn.close()
     surviving = [path for path in disks if not absent(path)]
     assert not surviving, f"owned disk(s) survived teardown: {surviving}"
-    in_use_after = await capacity_in_use(client)
     assert in_use_after == in_use_before, (
         f"capacity in use is {in_use_after}, not the {in_use_before} held before the allocation"
     )

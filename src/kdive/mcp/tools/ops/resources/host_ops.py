@@ -52,8 +52,8 @@ _DRAIN_TOOL = "resources.drain"
 # one writes. Separate from the `status` health triad by ADR-0062 §3 / ADR-0460.
 _SCHEDULING_STATES: dict[str, bool] = {"cordoned": True, "schedulable": False}
 
-# Allocations that hold a slot on the host. `requested` allocations are waiting for
-# placement, not holding the host, and are not releasable (ADR-0062).
+# Live Allocations on the host; an ended one can still hold a slot (#3941). `requested` allocations
+# are waiting for placement, not holding the host, and are not releasable (ADR-0062).
 _DRAINABLE = (AllocationState.GRANTED, AllocationState.ACTIVE, AllocationState.RELEASING)
 _DRAIN_MODES = ("passive", "force_release")
 

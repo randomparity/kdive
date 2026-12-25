@@ -236,6 +236,37 @@ def test_absent_branch_discovery_failure_raises(migrated_url: str) -> None:
     asyncio.run(_run())
 
 
+@pytest.mark.parametrize("registered", [False, True])
+def test_the_provider_read_has_no_transaction(migrated_url: str, registered: bool) -> None:
+    """The read can take any time, so it must keep neither a lock nor a connection (#3941)."""
+
+    class _Probe(_Discovery):
+        def list_resources(self) -> list[ResourceRecord]:
+            asyncio.run_coroutine_threadsafe(self.use_the_only_connection(), loop).result(5)
+            return super().list_resources()
+
+        async def use_the_only_connection(self) -> None:
+            async with pool.connection(timeout=2):
+                pass
+
+    async def _run() -> None:
+        nonlocal pool, loop
+        loop = asyncio.get_running_loop()
+        async with AsyncConnectionPool(migrated_url, min_size=1, max_size=1) as pool:
+            if registered:
+                await _ensure(pool, _Discovery())
+            await _ensure(pool, _Probe(extra={"pseries_fadump": True}))
+            async with pool.connection() as conn:
+                row = await (
+                    await conn.execute("SELECT capabilities->>'pseries_fadump' FROM resources")
+                ).fetchone()
+        assert row == ("true",)
+
+    pool: AsyncConnectionPool
+    loop: asyncio.AbstractEventLoop
+    asyncio.run(_run())
+
+
 _REFRESH_LOGGER = "kdive.providers.core.resource_registration"
 
 

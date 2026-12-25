@@ -81,25 +81,43 @@ async def register_or_refresh_discovered_resource(
 
     On an existing row the refresh is discovery-authoritative except for operator-owned keys
     (``OPERATOR_OWNED_CAP_KEYS``), best-effort (a discovery-read failure keeps the stored
-    capabilities), and change-guarded. The existence probe is ``SELECT ... FOR UPDATE`` so the
-    read-modify-write serializes against ``ops.set_host_capacity`` on the row lock (ADR-0384).
+    capabilities), and change-guarded. The provider read can take any time, so it runs before the
+    transaction and holds up nobody. The stored row is read after it, under ``FOR UPDATE``, so an
+    ``ops.set_host_capacity`` from during the read still wins (ADR-0384).
     """
+    found = await _read_record(discovery, kind=kind, resource_id=resource_id)
     async with (
         pool.connection() as conn,
         conn.transaction(),
         advisory_xact_lock(conn, LockScope.RESOURCE, _resource_key(kind, resource_id)),
     ):
         stored = await _locked_capabilities(conn, kind, resource_id)
-        if stored is not None:
-            await _refresh_capabilities(
-                conn, discovery, kind=kind, resource_id=resource_id, stored=stored
+        if isinstance(found, Exception):
+            if stored is None:
+                raise found
+            _log.warning(
+                "capability refresh skipped for %s:%s; keeping existing capabilities",
+                kind.value,
+                resource_id,
+                exc_info=found,
             )
-            return
+        elif stored is not None:
+            await _refresh_capabilities(conn, found, stored=stored)
+        else:
+            resource = _resource_from_record(found, pool=pool_name, cost_class=cost_class)
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await _insert_resource(cur, resource)
+
+
+async def _read_record(
+    discovery: DiscoverySource, *, kind: ResourceKind, resource_id: str
+) -> ResourceRecord | Exception:
+    """Return the provider's record, or why there is none: the caller knows if that is fatal."""
+    try:
         records = await asyncio.to_thread(discovery.list_resources)
-        record = _select_record(records, kind=kind, resource_id=resource_id)
-        resource = _resource_from_record(record, pool=pool_name, cost_class=cost_class)
-        async with conn.cursor(row_factory=dict_row) as cur:
-            await _insert_resource(cur, resource)
+        return _select_record(records, kind=kind, resource_id=resource_id)
+    except Exception as exc:  # noqa: BLE001 - the caller raises or logs it
+        return exc
 
 
 async def _locked_capabilities(
@@ -116,30 +134,10 @@ async def _locked_capabilities(
 
 
 async def _refresh_capabilities(
-    conn: AsyncConnection,
-    discovery: DiscoverySource,
-    *,
-    kind: ResourceKind,
-    resource_id: str,
-    stored: dict[str, Any],
+    conn: AsyncConnection, record: ResourceRecord, *, stored: dict[str, Any]
 ) -> None:
-    """Best-effort refresh of an existing (already ``FOR UPDATE``-locked) row's capabilities.
-
-    The ``try`` wraps only the discovery read + record selection; a failure logs and keeps the
-    stored capabilities. The change-guarded ``UPDATE`` runs outside the catch, so a genuine DB
-    write error propagates rather than poisoning the outer transaction.
-    """
-    try:
-        records = await asyncio.to_thread(discovery.list_resources)
-        record = _select_record(records, kind=kind, resource_id=resource_id)
-    except Exception:  # noqa: BLE001 - best-effort refresh keeps the existing row on any read fault
-        _log.warning(
-            "capability refresh skipped for %s:%s; keeping existing capabilities",
-            kind.value,
-            resource_id,
-            exc_info=True,
-        )
-        return
+    """Merge a discovery ``record`` into its existing (already ``FOR UPDATE``-locked) row."""
+    kind, resource_id = record["kind"], record["resource_id"]
     merged = _merge_capabilities(record["capabilities"], stored)
     if merged == stored:
         return

@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, LiteralString
 from uuid import UUID
 
 from fastmcp import FastMCP
@@ -155,22 +155,29 @@ async def set_host_capacity(
                 suggested_next_actions=[_SET_CAPACITY_TOOL],
             )
         async with pool.connection() as conn, conn.transaction():
-            host = await _lock_host_for_cap(conn, target)
-            if host is None:
-                return ToolResponse.failure(
-                    _CAPACITY_OBJECT_ID,
-                    ErrorCategory.CONFIGURATION_ERROR,
-                    suggested_next_actions=["resources.list"],
-                )
-            if host.kind is ResourceKind.BYO_HOST and (cap != 1 or isinstance(cap, bool)):
-                return ToolResponse.failure(
-                    _CAPACITY_OBJECT_ID,
-                    ErrorCategory.CONFIGURATION_ERROR,
-                    detail="BYO hosts require concurrent_allocation_cap=1; use "
-                    "resources.set_scheduling(state='cordoned') to freeze new placement",
-                    suggested_next_actions=["resources.set_scheduling"],
-                )
-            async with resource_identity_lock(conn, host.kind, host.name):
+            named = await _host_for_cap(conn, target)
+            if named is None:
+                return _no_host_for_cap()
+            # The identity lock comes before the row, as in every other writer of a host.
+            async with resource_identity_lock(conn, named.kind, named.name):
+                host = await _host_for_cap(conn, target, lock=True)
+                if host is None:
+                    return _no_host_for_cap()
+                if host != named:
+                    return ToolResponse.failure(
+                        _CAPACITY_OBJECT_ID,
+                        ErrorCategory.CONFLICT,
+                        detail="the host was renamed or changed owner during the call; repeat it",
+                        suggested_next_actions=[_SET_CAPACITY_TOOL],
+                    )
+                if host.kind is ResourceKind.BYO_HOST and (cap != 1 or isinstance(cap, bool)):
+                    return ToolResponse.failure(
+                        _CAPACITY_OBJECT_ID,
+                        ErrorCategory.CONFIGURATION_ERROR,
+                        detail="BYO hosts require concurrent_allocation_cap=1; use "
+                        "resources.set_scheduling(state='cordoned') to freeze new placement",
+                        suggested_next_actions=["resources.set_scheduling"],
+                    )
                 await _merge_host_cap(conn, target, cap)
                 if host.managed_by == ManagedBy.CONFIG.value:
                     await set_override(
@@ -265,20 +272,27 @@ class _CapHostRow:
     managed_by: str
 
 
-async def _lock_host_for_cap(conn: AsyncConnection, resource_id: UUID) -> _CapHostRow | None:
-    """SELECT … FOR UPDATE the host's ``(kind, name, managed_by)``; ``None`` when the id is absent.
+def _no_host_for_cap() -> ToolResponse:
+    return ToolResponse.failure(
+        _CAPACITY_OBJECT_ID,
+        ErrorCategory.CONFIGURATION_ERROR,
+        suggested_next_actions=["resources.list"],
+    )
 
-    Read under ``FOR UPDATE`` before the cap merge so the lock key (``(kind, name)``) and the
-    ledger PK are available and the row cannot change ownership underneath the detach decision. A
-    config host with no ``name`` cannot be detached (the ledger is keyed by name); that is
-    impossible for a config-declared identity (reconcile always names it), so a missing name is
-    treated as a non-detachable row and the cap merge still applies.
+
+async def _host_for_cap(
+    conn: AsyncConnection, resource_id: UUID, *, lock: bool = False
+) -> _CapHostRow | None:
+    """Return the host's ``(kind, name, managed_by)``; ``None`` when the id is absent.
+
+    The first read, without ``lock``, only names the identity lock. The second one, under it, locks
+    the row so that its ownership cannot change underneath the detach decision. A config host with
+    no ``name`` cannot be detached (the ledger is keyed by name); reconcile always names one, so a
+    missing name is treated as a non-detachable row and the cap merge still applies.
     """
+    query: LiteralString = "SELECT kind, name, managed_by FROM resources WHERE id = %s"
     async with conn.cursor(row_factory=dict_row) as cur:
-        await cur.execute(
-            "SELECT kind, name, managed_by FROM resources WHERE id = %s FOR UPDATE",
-            (resource_id,),
-        )
+        await cur.execute(query + (" FOR UPDATE" if lock else ""), (resource_id,))
         row = await cur.fetchone()
     if row is None:
         return None
@@ -295,7 +309,7 @@ async def _merge_host_cap(conn: AsyncConnection, resource_id: UUID, cap: int) ->
 
     A targeted ``jsonb ||`` merge (not a whole-model upsert) so a concurrent status/health
     write cannot be clobbered by a stale read, and the rest of the host's capabilities are
-    preserved. The row was already locked ``FOR UPDATE`` by :func:`_lock_host_for_cap`.
+    preserved. The row was already locked ``FOR UPDATE`` by :func:`_host_for_cap`.
     """
     await conn.execute(
         "UPDATE resources "

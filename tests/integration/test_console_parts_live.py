@@ -43,6 +43,7 @@ from kdive.security.secrets.system_bootstrap_key import (
     load_system_bootstrap_private_key,
     materialized_private_key,
 )
+from tests.integration.live_stack.cleanup import release_and_wait
 from tests.integration.live_stack.conftest import require_issuer, require_stack
 from tests.integration.live_stack.spine import (
     LOCAL_ALLOCATION_DISK_GB,
@@ -362,9 +363,6 @@ def test_post_readiness_console_parts_grow_beyond_run_evidence() -> None:
 
             # Release the allocation; the reconciler tears down the System.
             async with phase("release"):
-                ok(
-                    await scalar(op, "allocations.release", allocation_id=allocation_id),
-                    "release",
-                )
+                await release_and_wait(op, allocation_id)
 
     asyncio.run(_run())
