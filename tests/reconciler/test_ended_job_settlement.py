@@ -515,6 +515,36 @@ def test_a_reprovision_canceled_before_its_first_change_queues_no_teardown(
     _drive(migrated_url, dsn, body)
 
 
+@pytest.mark.parametrize(
+    ("operation", "earlier", "queued"),
+    [
+        ("teardown", "partial", 1),
+        ("teardown", "nothing", 0),
+        ("provision", "completed", 0),
+    ],
+)
+def test_a_last_call_that_did_nothing_does_not_hide_an_earlier_one(
+    migrated_url: str, dsn: str, operation: str, earlier: str, queued: int
+) -> None:
+    """The earlier call is a teardown, which may be repeated and may have removed a part."""
+
+    async def body(owner: AsyncConnection, pool: AsyncConnectionPool) -> None:
+        system, job, worker = await _seed(owner, operation, result="nothing", reprovision=True)
+        await owner.execute(
+            "INSERT INTO effects (system_id, job_id, claim_number, worker, operation, domain_name, "
+            "begun_at, closed_at, closed_by, result) "
+            "SELECT %s, %s, 1, %s, 'teardown', domain_name, j.created_at + (e.begun_at - "
+            "j.created_at) / 2, e.closed_at, 'recovery', %s FROM effects e "
+            "JOIN jobs j ON j.id = e.job_id WHERE j.id = %s",
+            (system, job, worker, earlier, job),
+        )
+        async with pool.connection() as conn:
+            assert await settle_systems_of_ended_jobs(conn, _Store()) == 1
+        assert await _teardown_jobs(owner) == queued
+
+    _drive(migrated_url, dsn, body)
+
+
 def test_no_repair_repeats_the_unknown_teardown_of_an_orphaned_system(
     migrated_url: str, authority_role_dsns: Callable[[str], str]
 ) -> None:

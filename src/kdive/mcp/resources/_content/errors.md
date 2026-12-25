@@ -84,7 +84,7 @@ ended. Until then `data.recovery` on `systems.get` names what is missing.
 
 KDIVE queues a teardown of what the rebuild left, except in two cases:
 
-- The rebuild changed nothing, so the old guest should still be there.
+- No call of the rebuild changed anything, so the old guest should still be there.
 - It is unknown whether the old guest was removed. KDIVE never repeats such a call by itself.
 
 In both cases, and if the queued teardown fails, call `systems.teardown`. It reclaims the System's

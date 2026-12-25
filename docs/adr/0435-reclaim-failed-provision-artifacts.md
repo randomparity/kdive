@@ -302,14 +302,12 @@ This changes four earlier amendments:
 
 The #3940 amendment queues a teardown when a provision job ends early. The same now applies to a
 reprovision, at the move from `reprovisioning` to `failed` and under the same limits. What follows
-depends on the last call that the current request made:
+depends on the last call of the current request that is not known to have done nothing:
 
-| Last call | Result | Teardown queued |
+| Last such call | Result | Teardown queued |
 |---|---|---|
 | none | | no: the old guest was not touched |
-| teardown | nothing happened | no: the old guest was not touched |
 | teardown | partly done | yes |
 | teardown | completed | no: nothing is left |
 | teardown | unknown | no: an unknown change is repeated only on request |
-| provision | nothing happened | no: nothing is left |
 | provision | completed, partly done or unknown | yes |

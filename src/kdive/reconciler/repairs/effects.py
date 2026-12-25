@@ -292,7 +292,7 @@ async def _fail_build(conn: AsyncConnection, system: System) -> bool:
     job = await _ended_job(conn, system.id, kind)
     if job is None:
         return False
-    last = await last_change_of_request(conn, job["id"])
+    last = await last_change_of_request(conn, job["id"], skip_nothing=True)
     category = _build_failure(kind, job["error_category"], last)
     await SYSTEMS.update_state(conn, system.id, SystemState.FAILED)
     await record_system_failure_category(conn, system.id, category)
@@ -319,14 +319,11 @@ def _build_failure(kind: JobKind, recorded: str | None, last: Effect | None) -> 
 
 
 def _needs_teardown(last: Effect) -> bool:
-    """Return whether the ended job's last change left something that may be removed unasked.
+    """Return whether the last change that did something left what may be removed unasked.
 
-    A teardown that did nothing left the old guest intact, and an unknown one is repeated only on
-    request (#3941).
+    A completed teardown left nothing, and an unknown one is repeated only on request (#3941).
     """
-    if last.operation == EffectOperation.TEARDOWN:
-        return last.result == EffectResult.PARTIAL
-    return last.result != EffectResult.NOTHING
+    return last.operation == EffectOperation.PROVISION or last.result == EffectResult.PARTIAL
 
 
 async def _queue_teardown(conn: AsyncConnection, system: System, job: dict[str, Any]) -> None:

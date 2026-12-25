@@ -236,17 +236,21 @@ async def last_change(conn: AsyncConnection, system_id: UUID) -> Effect | None:
     )
 
 
-async def last_change_of_request(conn: AsyncConnection, job_id: UUID) -> Effect | None:
+async def last_change_of_request(
+    conn: AsyncConnection, job_id: UUID, *, skip_nothing: bool = False
+) -> Effect | None:
     """Return the latest change that the job made since it was last requested, finished or not.
 
     A repeated request reuses its job's row but resets ``created_at``, on the same clock.
+    ``skip_nothing`` leaves out changes that are known to have done nothing.
     """
     return await _effect(
         conn,
         "SELECT e.* FROM effects e JOIN jobs j ON j.id = e.job_id "
         "WHERE j.id = %s AND e.begun_at > j.created_at "
+        "AND NOT (%s AND e.result IS NOT DISTINCT FROM 'nothing') "
         "ORDER BY e.begun_at DESC, e.id DESC LIMIT 1",
-        (job_id,),
+        (job_id, skip_nothing),
     )
 
 
