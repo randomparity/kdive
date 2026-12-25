@@ -1,0 +1,156 @@
+"""A slot is retained while the guest may exist, and reused once its teardown is saved (#3941).
+
+Real workers, database roles and reconciler passes race the end of the lease against the teardown,
+for a direct grant and for a queued request that only a reconciler pass can promote.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+import pytest
+
+from kdive.domain.operations.jobs import JobKind
+from kdive.mcp.tools.lifecycle.allocations.lifecycle import release_allocation
+from tests.integration.conftest import request_context
+from tests.integration.ownership.cases import competing
+from tests.integration.ownership.converted import Scene, run_scene
+from tests.integration.ownership.evidence import require_held
+
+PLACEMENTS = pytest.mark.parametrize("queued", [False, True], ids=["direct", "promotion"])
+type _Dsns = Callable[[str], str]
+
+
+@dataclass
+class Slot:
+    """The only slot of the System's host, which another project wants."""
+
+    world: Scene
+    allocation: Any
+    resource: Any
+    queued: bool
+
+    @classmethod
+    async def of(cls, world: Scene, *, queued: bool) -> Slot:
+        (row,) = await world.rows(
+            "SELECT a.id, a.resource_id FROM allocations a JOIN systems s "
+            "ON s.allocation_id = a.id WHERE s.id = %s",
+            world.system,
+        )
+        slot = cls(world, row["id"], row["resource_id"], queued)
+        if queued:
+            response = await competing(world.pool, slot.resource, on_capacity="queue")
+            assert response.status == "requested", response
+        return slot
+
+    async def end_lease(self) -> None:
+        response = await release_allocation(
+            self.world.pool, request_context(), str(self.allocation)
+        )
+        assert response.status == "released", response.data
+
+    async def retained(self, *, held_only: int = 1) -> None:
+        """The competitor gets nothing."""
+        if self.queued:
+            await self.world.reconcile()
+            assert await self._competitor() == ["requested"], "early promotion"
+            return
+        response = await competing(self.world.pool, self.resource)
+        require_held(response)
+        assert response.data["in_use_held_only"] == held_only
+
+    async def reused(self) -> None:
+        """The competitor holds the slot, and nobody else does."""
+        if self.queued:
+            await self.world.reconcile()
+        else:
+            response = await competing(self.world.pool, self.resource)
+            assert response.status == "granted", response
+        assert await self._competitor() == ["granted"], "the free slot was not reused"
+        (row,) = await self.world.rows("SELECT state FROM systems WHERE id = %s", self.world.system)
+        assert row["state"] == "torn_down"
+
+    async def _competitor(self) -> list[str]:
+        rows = await self.world.rows("SELECT state FROM allocations WHERE project = 'competitor'")
+        return [row["state"] for row in rows]
+
+
+@PLACEMENTS
+def test_the_slot_outlives_the_lease_until_the_teardown_is_saved(
+    migrated_url: str, authority_role_dsns: _Dsns, queued: bool
+) -> None:
+    async def drive(world: Scene) -> None:
+        slot = await Slot.of(world, queued=queued)
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(world.work(delayed=True))
+            await world.called()
+            await slot.end_lease()
+            await slot.retained()
+            world.end_call()
+        await slot.reused()
+
+    run_scene(migrated_url, authority_role_dsns, JobKind.TEARDOWN, drive)
+
+
+@PLACEMENTS
+def test_the_slot_outlives_the_teardown_until_the_lease_ends(
+    migrated_url: str, authority_role_dsns: _Dsns, queued: bool
+) -> None:
+    async def drive(world: Scene) -> None:
+        slot = await Slot.of(world, queued=queued)
+        assert await world.work() is not None
+        await slot.retained(held_only=0)
+        await slot.end_lease()
+        await slot.reused()
+
+    run_scene(migrated_url, authority_role_dsns, JobKind.TEARDOWN, drive)
+
+
+@PLACEMENTS
+def test_a_lost_worker_keeps_the_slot_until_another_saves_the_teardown(
+    migrated_url: str, authority_role_dsns: _Dsns, queued: bool
+) -> None:
+    async def drive(world: Scene) -> None:
+        slot = await Slot.of(world, queued=queued)
+        killed = await world.kill_worker_during_the_call()
+        await slot.end_lease()
+        await world.lease_expired()
+        await world.reconcile()
+        await slot.retained()
+        await world.witness_end(killed)
+        await world.reconcile()
+        await slot.retained()  # the worker is dead, but the provider is not done
+        world.end_call()
+        await world.reconcile()
+        await slot.retained()  # the guest is gone, but its teardown is not saved
+        assert await world.work() is not None
+        await slot.reused()
+
+    run_scene(migrated_url, authority_role_dsns, JobKind.TEARDOWN, drive)
+
+
+@PLACEMENTS
+def test_an_unknown_teardown_keeps_the_slot_until_an_administrator_repeats_it(
+    migrated_url: str, authority_role_dsns: _Dsns, queued: bool
+) -> None:
+    async def drive(world: Scene) -> None:
+        slot = await Slot.of(world, queued=queued)
+        killed = await world.kill_worker_during_the_call()
+        world.end_call(steps=0)
+        world.accepted.clear()  # the provider kept no record
+        await slot.end_lease()
+        await world.witness_end(killed)
+        await world.reboot()
+        await world.reconcile()
+        (change,) = await world.rows("SELECT result FROM effects")
+        assert change["result"] == "unknown"
+        await slot.retained()
+        assert await world.work() is None, "an unknown teardown was repeated by itself"
+        await world.restart_teardown()
+        assert await world.work() is not None
+        await slot.reused()
+
+    run_scene(migrated_url, authority_role_dsns, JobKind.TEARDOWN, drive)
