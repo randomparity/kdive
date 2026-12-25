@@ -12,8 +12,9 @@ The seam is a port (:class:`WritebackTarget`) with two real implementations and 
   the in-cluster service-account token + CA (needs an RBAC Role granting ``patch`` on that one
   ConfigMap). The ConfigMap mount is read-only in the pod, so the API patch is the only write path;
   kubelet propagates the change to the mount.
-* :class:`MountedFileWriteback` — writes the ``KDIVE_SYSTEMS_TOML`` file directly (atomic replace).
-  Only usable where that path is a writable volume shared with the reconciler.
+* :class:`MountedFileWriteback` — writes the ``KDIVE_SYSTEMS_TOML`` file directly (atomic replace),
+  under a lock that lasts as long as the write thread (#3982). Only usable where that path is a
+  writable volume shared with the reconciler.
 * :class:`FakeWriteback` — records the last write for the tool tests.
 
 :func:`assert_persistable` is the skeleton guard: a document still carrying a ``REPLACE_ME_*``
@@ -27,8 +28,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import fcntl
 import os
 import tempfile
+from collections.abc import Generator
+from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Protocol
 
@@ -125,7 +129,7 @@ class FakeWriteback:
 
 
 class MountedFileWriteback:
-    """Write the inventory file directly via an atomic temp-file + replace."""
+    """Write the inventory file directly via an atomic temp-file + replace, one writer at a time."""
 
     target_kind = "file"
 
@@ -133,18 +137,76 @@ class MountedFileWriteback:
         self._path = path
 
     async def write(self, toml_text: str) -> None:
-        await asyncio.to_thread(self._write_atomic, toml_text)
+        await self.write_from(contextlib.nullcontext(toml_text))
+
+    async def write_from(self, source: AbstractContextManager[str]) -> None:
+        """Replace the file in a thread that holds the write lock until it ends.
+
+        Canceling this call does not stop a thread that has started, so the thread owns the lock.
+
+        Args:
+            source: Entered under the lock to give the document, and exited after the replacement,
+                both on the write thread. If entering raises, nothing is written.
+
+        Raises:
+            CategorizedError: ``CONFLICT`` if another export holds the lock;
+                ``CONFIGURATION_ERROR`` if the file cannot be locked or written.
+        """
+        await asyncio.to_thread(self._write_locked, source)
+
+    def _write_locked(self, source: AbstractContextManager[str]) -> None:
+        with self._exclusive(), source as toml_text:
+            self._write_atomic(toml_text)
+
+    @contextlib.contextmanager
+    def _exclusive(self) -> Generator[None]:
+        """Hold the kernel lock on the file beside the inventory file, without waiting for it.
+
+        The inventory file itself cannot carry the lock, because each write replaces it. The lock
+        file is never deleted: two exports could then lock different files.
+        """
+        lock_path = self._path.with_name(f".{self._path.name}.lock")
+        flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC
+        try:
+            fd = os.open(lock_path, flags, 0o600)
+        except OSError as exc:
+            raise self._unlockable(lock_path, exc) from exc
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise CategorizedError(
+                    f"another export is still writing the inventory file at {self._path}; "
+                    f"nothing was written for this request",
+                    category=ErrorCategory.CONFLICT,
+                    details={"path": str(self._path)},
+                ) from exc
+            except OSError as exc:
+                raise self._unlockable(lock_path, exc) from exc
+            yield
+        finally:
+            os.close(fd)
+
+    def _unlockable(self, lock_path: Path, exc: OSError) -> CategorizedError:
+        return CategorizedError(
+            f"cannot lock {lock_path} to write the inventory file at {self._path}: {exc.strerror}",
+            category=ErrorCategory.CONFIGURATION_ERROR,
+            details={"path": str(self._path)},
+        )
+
+    def _unwritable(self, exc: OSError) -> CategorizedError:
+        return CategorizedError(
+            f"cannot write the inventory file at {self._path}: {exc.strerror}",
+            category=ErrorCategory.CONFIGURATION_ERROR,
+            details={"path": str(self._path)},
+        )
 
     def _write_atomic(self, toml_text: str) -> None:
         directory = self._path.parent
         try:
             fd, tmp_name = tempfile.mkstemp(dir=directory, prefix=".systems-", suffix=".tmp")
         except OSError as exc:
-            raise CategorizedError(
-                f"cannot write the inventory file at {self._path}: {exc.strerror}",
-                category=ErrorCategory.CONFIGURATION_ERROR,
-                details={"path": str(self._path)},
-            ) from exc
+            raise self._unwritable(exc) from exc
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 handle.write(toml_text)
@@ -153,11 +215,7 @@ class MountedFileWriteback:
             os.replace(tmp_name, self._path)
         except OSError as exc:
             _unlink_quietly(tmp_name)
-            raise CategorizedError(
-                f"cannot write the inventory file at {self._path}: {exc.strerror}",
-                category=ErrorCategory.CONFIGURATION_ERROR,
-                details={"path": str(self._path)},
-            ) from exc
+            raise self._unwritable(exc) from exc
 
 
 class ConfigMapWriteback:
