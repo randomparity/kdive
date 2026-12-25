@@ -51,3 +51,14 @@ commit. The lane remains the sole repair owner and continues to return obligatio
   record, so filtering its read would release storage while leaving the obligation open.
 - **Transition failed Systems to `torn_down` before repair.** verified: the authority teardown
   guard rejects that transition while the mutation obligation remains open.
+
+### Amendment (2026-12-25): the reconciler tears a failed System down (#3941)
+
+This replaces the statement in Context that `repair_orphaned_systems` does not enqueue teardown for
+a `failed` System. `failed` is still terminal as a state, but the reconciler enqueues one teardown
+after the lease of the System has ended and while its guest may still exist
+([ADR-0435](0435-reclaim-failed-provision-artifacts.md)).
+
+The repair lane of this record stays necessary: that teardown can fail, can be canceled, and is not
+repeated by itself. While it is queued or running, or ended less than the settle window ago, the
+lane waits for it as before.

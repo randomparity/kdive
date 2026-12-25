@@ -62,6 +62,7 @@ before either action. Power job success alone does not prove guest boot or SSH r
 
 For a CRASHED System, capture evidence before teardown. For other states,
 inspect `systems.get` and the failed job's recovery guidance. Reinstalling and booting is not
-a universal recovery path; state and external-boot gates still apply. A FAILED System cannot
-use ordinary teardown today and needs operator confirmation of provider cleanup. See
+a universal recovery path; state and external-boot gates still apply. A FAILED System can
+be torn down with `systems.teardown`, which deletes its disk, and stays FAILED. KDIVE also does it
+once by itself after the allocation ends. See
 resource://kdive/docs/guide/toolsets/systems.md for lifecycle operations.

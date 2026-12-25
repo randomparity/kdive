@@ -72,9 +72,11 @@ that is available. Keep the host cordoned. Or, after confirming on the host that
 claimed either way.
 
 Set the old capacity again *before* the teardown that frees the slot. After it, the host can take one
-guest too many first. If the host is declared in `systems.toml`, a `platform_admin` must then run
-`inventory.clear_override` for it. Until then the reconciler does not apply the file's settings to
-this host.
+guest too many first. If the host is declared in `systems.toml` and any of its settings still differs
+from the file, a `platform_admin` must then run `inventory.clear_override` for it. Until then the
+reconciler does not apply the file's settings to this host. If the host is as the file declares it,
+the next reconciler pass clears the override by itself, and `not_found` from
+`inventory.clear_override` means that there is nothing to clear.
 
 ## After an upgrade
 
