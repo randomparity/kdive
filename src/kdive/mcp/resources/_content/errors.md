@@ -73,20 +73,21 @@ be restored onto its replacement. Create new snapshots after rebuilding the gues
 
 ## An incomplete reprovision
 
-`reprovision_incomplete` means the reconciler found a System stuck reprovisioning with no
-reprovision job able to finish it and no more specific retained failure category. The
-System becomes `failed`; its disk may be indeterminate, partly rebuilt from the new
-profile. The category is non-retryable. Other failed reprovisions can retain their
-original job category.
+`reprovision_incomplete` means that a reprovision job ended before the rebuild did, and that no
+better reason was recorded. The job was canceled, lost its last attempt, or was interrupted in a
+way that left the result unknown. The System becomes `failed`, and its guest and disk may be
+missing or only partly rebuilt. The category is non-retryable. Other failed reprovisions keep
+their original job category.
 
-The reconciler waits at least 15 minutes after a reprovision job was canceled, lost its
-worker lease, or failed on a retried attempt before it settles the System, because the
-job's handler can still be running.
-One known cause is `systems.reprovision` with a profile the System already applied earlier:
-that call replays the earlier job instead of running a new one, and the System settles to
-`failed` although its guest may be healthy.
+The System stays `reprovisioning` until KDIVE has proved that an interrupted provider call has
+ended. Until then `data.recovery` on `systems.get` names what is missing.
 
-Inspect `systems.get` and any cited job. `systems.teardown` reclaims the System's provider
-resources and leaves it `failed`. To rebuild, use `allocations.release` and
+KDIVE queues a teardown of what the rebuild left, except in two cases:
+
+- The rebuild changed nothing, so the old guest should still be there.
+- It is unknown whether the old guest was removed. KDIVE never repeats such a call by itself.
+
+In both cases, and if the queued teardown fails, call `systems.teardown`. It reclaims the System's
+provider resources and leaves it `failed`. To rebuild, use `allocations.release` and
 `allocations.request`, following their [preconditions and returned
 state](reference/allocations.md).

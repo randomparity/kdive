@@ -51,15 +51,18 @@ refusal, retained owner, admin teardown action and same-slot denial. A separate
 teardown control checks admission after cleanup. This is a seeded one-slot fixture
 with a funded second project. It supplies no native or billing qualification.
 
-## Recorded changes: provision and teardown
+## Recorded changes: provision, reprovision and teardown
 
-Provision and teardown record each provider call before they make it
+Provision, reprovision and teardown record each provider call before they make it
 ([ADR-0902](../adr/0902-claim-begin-settle-and-recover-job-work.md)). `test_converted.py` runs them
 on the fake with real workers, database roles and reconciler passes. In a call that the test ends
 when it chooses, the worker is killed, loses its lease, is canceled, loses its database sessions, or
 leaves no usable result. A real provider refuses an operation unless `PROVED_ON_FAKE` in
 `jobs/handlers/change_guard.py` lists all four required cases for it, and each listed case runs in
-this module. To convert another operation, add its cases there first.
+one of these modules. To convert another operation, add its cases there first.
+
+A reprovision makes two calls, a teardown and then a provision. `test_converted_reprovision.py` runs
+each case during each call, and also ends the job between the calls.
 
 ## Observations for #3921
 

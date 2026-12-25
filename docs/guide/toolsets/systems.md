@@ -106,6 +106,11 @@ when package mirrors are unavailable.
 
 `systems.reprovision` rebuilds a READY System with a replacement profile and requires contributor.
 Preserve evidence first; this resets the guest and is not admitted on a CRASHED or FAILED System.
+The job removes the old guest and then provisions the new one. If it cannot finish, the System
+becomes FAILED; see resource://kdive/docs/guide/errors.md for what is left and what to do. To give
+up on a rebuild that is still running, call `systems.teardown`: its job waits for a provider call
+that has already started. Remote-libvirt refuses `systems.reprovision` for now
+(`provider_change_not_recoverable`), and the System stays READY.
 
 `systems.teardown` requires the project's admin role. Poll its job to success before releasing
 the Allocation with `allocations.release`: teardown does not itself release the Allocation.
