@@ -410,16 +410,14 @@ async def seed_system(
 
 
 class FakeProvisioning:
-    """Records provision/teardown/reprovision calls; provision returns a name or raises."""
+    """Records provision and teardown calls; provision returns a name or raises."""
 
-    def __init__(self, *, provision_error: bool = False, reprovision_error: bool = False) -> None:
+    def __init__(self, *, provision_error: bool = False) -> None:
         self.provisioned: list[UUID] = []
         self.torn_down: list[str] = []
-        self.reprovisioned: list[UUID] = []
         self.overlay_customizers: list[tuple[Any, ...]] = []
         self.bootstrap_pubkeys: list[str | None] = []
         self._provision_error = provision_error
-        self._reprovision_error = reprovision_error
 
     def provision(
         self,
@@ -445,22 +443,6 @@ class FakeProvisioning:
         return self.resolved_cpu
 
     resolved_cpu: dict[str, Any] | None = None
-
-    def reprovision(
-        self,
-        system_id: UUID,
-        profile: Any,
-        *,
-        overlay_customizers: tuple[Any, ...] = (),
-        bootstrap_pubkey: str | None = None,
-        job_id: UUID | None = None,
-    ) -> str:
-        self.reprovisioned.append(system_id)
-        self.overlay_customizers.append(overlay_customizers)
-        self.bootstrap_pubkeys.append(bootstrap_pubkey)
-        if self._reprovision_error:
-            raise CategorizedError("boom", category=ErrorCategory.PROVISIONING_FAILURE)
-        return f"kdive-{system_id}"
 
 
 async def enqueue_provision(conn_pool: AsyncConnectionPool, system_id: str, alloc_id: str) -> Job:

@@ -44,7 +44,7 @@ from kdive.jobs.handlers.systems import (
     snapshot_handler,
     teardown_handler,
 )
-from kdive.jobs.payloads import Authorizing, TeardownPayload
+from kdive.jobs.payloads import Authorizing, ReprovisionPayload, TeardownPayload
 from kdive.jobs.provider_context import clear_provider_kind, take_provider_kind
 from kdive.profiles.provisioning import ProvisioningProfile, profile_digest
 from kdive.providers.core.resolver import ProviderResolver
@@ -579,9 +579,15 @@ def test_reprovision_deletes_snapshot_ledger_rows(migrated_url: str) -> None:
             await _seed_snapshot(pool, sid, "stale-cp", SnapshotState.AVAILABLE)
             fingerprint = profile_digest(ProvisioningProfile.parse(PROVISIONING_PROFILE))
             resolver = provider_resolver(provisioner=FakeProvisioning())
-            job = _job(JobKind.REPROVISION, sid, {"profile_digest": fingerprint})
             async with pool.connection() as conn:
-                await reprovision_handler(conn, job, resolver=resolver)
+                job = await enqueue_and_claim(
+                    conn,
+                    JobKind.REPROVISION,
+                    ReprovisionPayload(system_id=str(sid), profile_digest=fingerprint),
+                    Authorizing(principal="user-1", project="proj"),
+                    f"{sid}:reprovision",
+                )
+                await run_claimed(reprovision_handler, conn, job, resolver=resolver)
                 assert await _sys_state(conn, sid) is SystemState.READY
                 assert await snapshot_by_name(conn, sid, "stale-cp") is None
         finally:

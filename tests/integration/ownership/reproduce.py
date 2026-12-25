@@ -2,7 +2,7 @@
 
 import asyncio
 
-from kdive.services.effects import EffectOperation
+from kdive.domain.operations.jobs import JobKind
 from tests.integration.ownership.cases import capacity, experiment
 from tests.integration.ownership.converted import scene
 from tests.integration.ownership.evidence import require_held
@@ -19,7 +19,7 @@ def test_slot_released_during_teardown(migrated_url: str, authority_role_dsns) -
 
     async def drive() -> None:
         async with (
-            scene(migrated_url, authority_role_dsns, EffectOperation.TEARDOWN) as world,
+            scene(migrated_url, authority_role_dsns, JobKind.TEARDOWN) as world,
             asyncio.TaskGroup() as tasks,
         ):
             tasks.create_task(world.work(delayed=True))

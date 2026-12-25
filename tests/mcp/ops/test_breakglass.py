@@ -699,8 +699,8 @@ def test_force_teardown_keeps_failed_authority_marked_row(migrated_url: str, mar
 
 
 @pytest.mark.parametrize("prior", [None, "failed"])
-def test_force_teardown_refuses_reprovisioning(migrated_url: str, prior: str | None) -> None:
-    """#2978: no teardown is enqueued, and no failed one recycled, while a reprovision runs."""
+def test_force_teardown_of_a_reprovisioning_system(migrated_url: str, prior: str | None) -> None:
+    """#3941: the teardown is queued, or a failed one restarted, and waits for a running call."""
 
     async def _run() -> None:
         async with _pool(migrated_url) as pool:
@@ -711,16 +711,13 @@ def test_force_teardown_refuses_reprovisioning(migrated_url: str, prior: str | N
                 await conn.execute(
                     "UPDATE systems SET state = 'reprovisioning' WHERE id = %s", (sys_id,)
                 )
-            before = await _teardown_row(pool, sys_id)
             resp = await breakglass.force_teardown(
                 pool, _admin_ctx(), system_id=str(sys_id), reason="stuck"
             )
-            after = await _teardown_row(pool, sys_id)
-        assert resp.status == "error"
-        assert resp.error_category == "conflict"
-        assert resp.data["current_status"] == "reprovisioning"
-        assert resp.suggested_next_actions == ["systems.get"]
-        assert after == before
+            assert resp.status == "queued", resp
+            async with pool.connection() as conn:
+                rows = await conn.execute("SELECT state FROM jobs WHERE kind = 'teardown'")
+                assert await rows.fetchall() == [("queued",)]
 
     asyncio.run(_run())
 

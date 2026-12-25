@@ -63,8 +63,10 @@ _TERMINAL_ALLOCATION_STATE_VALUES = tuple(state.value for state in _TERMINAL_ALL
 _ORPHANED_SYSTEM_TERMINAL_STATE_VALUES = tuple(
     state.value for state in _ORPHANED_SYSTEM_TERMINAL_STATES
 )
-# A reprovisioning System has no teardown edge (#2928), so the lane leaves it to a later pass.
-# Once it settles to `ready` the lane enqueues, unless a `{uid}:teardown` row already exists. The
+# A reprovisioning System is left to a later pass: its job or `settle_systems_of_ended_jobs` always
+# moves it on. A teardown queued here could wait out the reprovision's own teardown and then repeat
+# it after an unknown result, which only an explicit request may do (#3941). Once the System is
+# `ready` the lane enqueues, unless a `{uid}:teardown` row already exists. The
 # lane never recycles (`NEVER`): a failed or canceled row is left alone for an operator
 # `systems.teardown`, and `report_stranded_orphan_teardowns` warns about it once per write (#2978).
 _ORPHAN_TEARDOWN_SKIPPED_STATE_VALUES = (
@@ -206,6 +208,7 @@ class SystemRepairProgress:
     after: UUID | None = None
     leaked_mutation_after: UUID | None = None
     stalled_reprovision_after: UUID | None = None
+    unsettled_after: UUID | None = None
 
 
 # Preserve the existing standalone progress import and constructor identity.

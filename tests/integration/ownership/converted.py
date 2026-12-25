@@ -26,10 +26,11 @@ from kdive.jobs import queue
 from kdive.jobs.handlers import systems
 from kdive.jobs.handlers.external_boot.operations import ExternalBootOperations
 from kdive.jobs.models import HandlerRegistry
-from kdive.jobs.payloads import Authorizing, SystemPayload, TeardownPayload
+from kdive.jobs.payloads import Authorizing, ReprovisionPayload, SystemPayload, TeardownPayload
 from kdive.jobs.worker import DEFAULT_WORKER_CONFIG, Worker, WorkerConfig
 from kdive.mcp.tools.lifecycle.systems import admin
 from kdive.mcp.tools.ops.security import breakglass
+from kdive.profiles.provisioning import ProvisioningProfile, profile_digest
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.fault_inject.composition import build_runtime
@@ -112,7 +113,7 @@ def _child(dsn: str, name: str, lane: str, domains: Any, accepted: Any) -> None:
 class Scene:
     """One System with one queued job, and the calls that the provider accepted for it."""
 
-    operation: EffectOperation
+    operation: JobKind
     owner: psycopg.AsyncConnection
     pool: AsyncConnectionPool
     dsn: Callable[[str], str]
@@ -149,6 +150,34 @@ class Scene:
         with patch.object(queue, "heartbeat", lost):
             return await run_worker(*args, SHORT_LEASE)
 
+    async def called(self) -> None:
+        """Wait until the provider has accepted a call that is still running."""
+        async with asyncio.timeout(30):
+            while not any(work.found is None for work in self.accepted.values()):
+                await asyncio.sleep(0.01)
+
+    async def reached(self, call: EffectOperation) -> None:
+        """Wait until a reprovision is making ``call``, ending the call before it."""
+        await self.called()
+        if call is EffectOperation.PROVISION:
+            self.end_call()
+            await self.called()
+
+    async def kill_worker_during_the_call(self, call: EffectOperation | None = None) -> str:
+        name = await self.register()
+        with _process(self, name) as child:
+            await (self.called() if call is None else self.reached(call))
+            child.kill()
+            child.join(10)
+            assert not child.is_alive(), "the worker survived"
+        return name
+
+    def end_call(self, *, steps: int | None = None) -> None:
+        inventory = FaultInjectInventory()
+        inventory._domains = self.domains
+        (change,) = [work.change for work in self.accepted.values() if work.found is None]
+        FaultInjectWork(inventory, accepted=self.accepted).finish(change, steps=steps)
+
     async def request_teardown(self, *, force: bool = False) -> str:
         """Ask for the teardown as an administrator does; return its job."""
         if force:
@@ -169,45 +198,8 @@ class Scene:
         assert response.status == "queued", response
         return response.object_id
 
-    async def called(self) -> None:
-        """Wait until the provider has accepted a call that is still running."""
-        async with asyncio.timeout(30):
-            while not any(work.found is None for work in self.accepted.values()):
-                await asyncio.sleep(0.01)
-
-    async def kill_worker_during_the_call(self) -> str:
-        name = await self.register()
-        with _process(self, name) as child:
-            await self.called()
-            child.kill()
-            child.join(10)
-            assert not child.is_alive(), "the worker survived"
-        return name
-
-    def end_call(self, *, steps: int | None = None) -> None:
-        inventory = FaultInjectInventory()
-        inventory._domains = self.domains
-        (change,) = [work.change for work in self.accepted.values() if work.found is None]
-        FaultInjectWork(inventory, accepted=self.accepted).finish(change, steps=steps)
-
     async def restart_teardown(self, *, force: bool = False) -> None:
-        """Ask for the teardown again as an administrator does."""
-        if force:
-            response = await breakglass.force_teardown(
-                self.pool,
-                replace(request_context(), platform_roles=frozenset({PlatformRole.PLATFORM_ADMIN})),
-                system_id=str(self.system),
-                reason="stuck",
-                resolver=ProviderResolver({}),
-            )
-        else:
-            response = await admin.teardown_system(
-                self.pool,
-                request_context(Role.ADMIN),
-                str(self.system),
-                resolver=ProviderResolver({}),
-            )
-        assert (response.status, response.object_id) == ("queued", str(self.job.id))
+        assert await self.request_teardown(force=force) == str(self.job.id)
 
     async def witness_end(self, name: str) -> None:
         await end_incarnation(self.owner, name)
@@ -257,8 +249,9 @@ class Scene:
         assert len(self.accepted) == calls, "a call was repeated or never made"
         name = domain_name(self.system)
         assert dict(self.domains) == ({name: self.system} if domain else {})
-        if self.operation is EffectOperation.PROVISION:
-            assert row["billed"] == (system == "ready"), "billing does not match the System"
+        if self.operation is not JobKind.TEARDOWN:
+            published = self.operation is JobKind.PROVISION and system == "ready"
+            assert row["billed"] == published, "only a provision starts billing"
         if self.duty is not None:
             (left,) = await self.rows(
                 "SELECT count(*) AS n FROM remote_module_attempt_obligations "
@@ -268,13 +261,18 @@ class Scene:
 
     async def held(self, *, job: str = "running") -> None:
         """Expect one unfinished call that keeps every other worker away."""
-        waiting = {"provision": "provisioning", "teardown": "tearing_down"}[self.operation]
-        (effect,) = await self.rows("SELECT result, closed_at FROM effects")
-        assert effect["closed_at"] is None
+        waiting = {
+            JobKind.PROVISION: "provisioning",
+            JobKind.TEARDOWN: "tearing_down",
+            JobKind.REPROVISION: "reprovisioning",
+        }[self.operation]
+        effects = await self.rows("SELECT result, closed_at FROM effects ORDER BY begun_at")
+        assert [effect["closed_at"] is None for effect in effects].count(True) == 1
+        assert effects[-1]["closed_at"] is None
         await self.expect(
             job=job,
             system=waiting,
-            results=[None],
+            results=[effect["result"] for effect in effects],
             calls=len(self.accepted),
             domain=domain_name(self.system) in self.domains,
         )
@@ -310,11 +308,28 @@ async def _obligation(owner: psycopg.AsyncConnection, system: UUID) -> ModuleAtt
     return duty
 
 
+async def _replace(owner: psycopg.AsyncConnection, system: UUID) -> ReprovisionPayload:
+    """Leave the System as ``systems.reprovision`` does, with a device in the old guest."""
+    await owner.execute(
+        "INSERT INTO system_devices (system_id, kind, state) VALUES (%s, 'nic', 'attached')",
+        (system,),
+    )
+    cursor = await owner.execute(
+        "UPDATE systems SET state = 'reprovisioning', target_fingerprint = NULL WHERE id = %s "
+        "RETURNING provisioning_profile",
+        (system,),
+    )
+    row = await cursor.fetchone()
+    assert row is not None
+    digest = profile_digest(ProvisioningProfile.parse(row[0]))
+    return ReprovisionPayload(system_id=str(system), profile_digest=digest)
+
+
 @asynccontextmanager
 async def scene(
     url: str,
     dsn: Callable[[str], str],
-    operation: EffectOperation,
+    operation: JobKind,
     *,
     max_attempts: int = queue.DEFAULT_MAX_ATTEMPTS,
 ) -> AsyncGenerator[Scene]:
@@ -327,10 +342,13 @@ async def scene(
         ):
             system = await seed_system(pool)
             domains, duty = manager.dict(), None
-            if operation is EffectOperation.TEARDOWN:
+            if operation is JobKind.TEARDOWN:
                 domains[domain_name(system)] = system
                 duty = await _obligation(owner, system)
                 kind, payload = JobKind.TEARDOWN, TeardownPayload(system_id=str(system))
+            elif operation is JobKind.REPROVISION:
+                domains[domain_name(system)] = system
+                kind, payload = operation, await _replace(owner, system)
             else:
                 await owner.execute(
                     "UPDATE systems SET state = 'provisioning', domain_name = NULL WHERE id = %s",

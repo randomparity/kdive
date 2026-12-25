@@ -228,7 +228,9 @@ def _provision_handlers(runtime: ProviderRuntime) -> _SystemProvisionHandlers:
 
 def _admin_handlers(runtime: ProviderRuntime) -> _SystemAdminHandlers:
     return _SystemAdminHandlers(
-        runtime.profile_policy, runtime.support.component_sources, _rootfs_validator(runtime)
+        runtime.profile_policy,
+        runtime.support.component_sources,
+        _rootfs_validator(runtime),
     )
 
 
@@ -572,8 +574,8 @@ def _register_systems_teardown(
         job is authority-marked and the authority destroys its private artifacts before the
         durable terminal record commits. The authority route must remain configured; otherwise the
         tool returns `configuration_error` and enqueues no ordinary teardown job. A System without
-        external-boot history that is mid-reprovision is refused with `conflict`
-        (`current_status: reprovisioning`) and nothing is enqueued; retry once it settles.
+        external-boot history may be torn down while it is `reprovisioning`: the job waits for a
+        provider call that is already running, and then ends the reprovision.
 
         Ordinary teardown permits one automatic recovery admission per current request after
         worker-confirmed retryable exhaustion or reaper-confirmed lease exhaustion, using the
@@ -629,9 +631,12 @@ def _register_systems_reprovision(
         failed or was canceled.
 
         Re-applying a profile the System applied before runs a fresh attempt of that
-        profile's job. While that job is queued or running, or for 15 minutes after it ended
-        canceled, lease-lapsed, or on a retried attempt, the call is refused with `conflict`
-        (`reason: reprovision_job_settling`, `job_id`) and the System stays `ready`.
+        profile's job.
+
+        If the job ends before the rebuild does, for example because it was canceled, the System
+        becomes `failed` (`reprovision_incomplete` unless the job has a better reason). A teardown
+        of what the rebuild left is queued, unless the rebuild had changed nothing or it is unknown
+        whether the old guest was removed; then call `systems.teardown`.
         """
         ctx = current_context()
         try:

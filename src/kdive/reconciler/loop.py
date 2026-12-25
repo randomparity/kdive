@@ -689,8 +689,10 @@ _REPAIR_CATALOG: tuple[_RepairCatalogEntry, ...] = (
     # Before the teardown replay, so that a teardown that did complete is not repeated.
     _RepairCatalogEntry(
         "settled_systems",
-        lambda _r, c, _g, _state: (
-            lambda conn: effect_repairs.settle_systems_of_ended_jobs(conn, c.upload_store)
+        lambda _r, c, _g, state: (
+            lambda conn: effect_repairs.settle_systems_of_ended_jobs(
+                conn, c.upload_store, progress=state.system_repair_progress
+            )
         ),
     ),
     # After abandoned_jobs, which may dead-letter an orphan's teardown this pass (#2978). The count

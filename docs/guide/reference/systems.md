@@ -371,9 +371,12 @@ System; reprovision only if `systems.get` shows it still `ready` after the teard
 failed or was canceled.
 
 Re-applying a profile the System applied before runs a fresh attempt of that
-profile's job. While that job is queued or running, or for 15 minutes after it ended
-canceled, lease-lapsed, or on a retried attempt, the call is refused with `conflict`
-(`reason: reprovision_job_settling`, `job_id`) and the System stays `ready`.
+profile's job.
+
+If the job ends before the rebuild does, for example because it was canceled, the System
+becomes `failed` (`reprovision_incomplete` unless the job has a better reason). A teardown
+of what the rebuild left is queued, unless the rebuild had changed nothing or it is unknown
+whether the old guest was removed; then call `systems.teardown`.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
@@ -558,8 +561,8 @@ completed job and the already-`torn_down` replay both name it in
 job is authority-marked and the authority destroys its private artifacts before the
 durable terminal record commits. The authority route must remain configured; otherwise the
 tool returns `configuration_error` and enqueues no ordinary teardown job. A System without
-external-boot history that is mid-reprovision is refused with `conflict`
-(`current_status: reprovisioning`) and nothing is enqueued; retry once it settles.
+external-boot history may be torn down while it is `reprovisioning`: the job waits for a
+provider call that is already running, and then ends the reprovision.
 
 Ordinary teardown permits one automatic recovery admission per current request after
 worker-confirmed retryable exhaustion or reaper-confirmed lease exhaustion, using the

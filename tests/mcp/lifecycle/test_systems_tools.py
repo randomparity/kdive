@@ -8,7 +8,7 @@ import threading
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 from uuid import UUID, uuid4
@@ -35,7 +35,6 @@ from kdive.domain.capacity.state import (
     AllocationState,
     ExternalBootActivationState,
     InvestigationState,
-    JobState,
     RunState,
     SystemState,
 )
@@ -86,7 +85,12 @@ from tests.mcp.systems_support import (
 )
 from tests.services.external_boot.conftest import seed_activation
 from tests.support.object_store import INERT_OBJECT_STORE
-from tests.support.worker_fence import claim_job, fail_claimed, incarnation_credential, run_claimed
+from tests.support.worker_fence import (
+    claim_job,
+    enqueue_and_claim,
+    incarnation_credential,
+    run_claimed,
+)
 
 
 def test_get_system_surfaces_resolved_cpu(migrated_url: str) -> None:
@@ -2797,37 +2801,15 @@ def test_reprovision_different_profile_is_new_job(migrated_url: str) -> None:
     asyncio.run(_run())
 
 
-async def _settle_reprovision_job(
-    pool: AsyncConnectionPool,
-    job_id: str,
-    state: str,
-    *,
-    error_category: str | None = None,
-    attempt: int = 1,
-    ago: timedelta | None = None,
-) -> None:
-    """Leave the System `ready` behind its reprovision job in ``state``, as a worker would."""
-    if state == "running":
-        await _run_final_attempt(pool, job_id, lease="5 minutes")
+async def _settle_reprovision_job(pool: AsyncConnectionPool, job_id: str, state: str) -> None:
+    """End a reprovision job in ``state`` and leave its System `ready`."""
     async with pool.connection() as conn:
-        if state != "running":
-            await conn.execute(
-                "UPDATE jobs SET state = %s, error_category = %s, attempt = %s WHERE id = %s",
-                (state, error_category, attempt, job_id),
-            )
+        await conn.execute("UPDATE jobs SET state = %s, attempt = 1 WHERE id = %s", (state, job_id))
         await conn.execute(
             "UPDATE systems SET state = 'ready' WHERE id = "
             "(SELECT (payload->>'system_id')::uuid FROM jobs WHERE id = %s)",
             (job_id,),
         )
-        if ago is not None:
-            await conn.execute("ALTER TABLE jobs DISABLE TRIGGER jobs_set_updated_at")
-            try:
-                await conn.execute(
-                    "UPDATE jobs SET updated_at = now() - %s WHERE id = %s", (ago, job_id)
-                )
-            finally:
-                await conn.execute("ALTER TABLE jobs ENABLE TRIGGER jobs_set_updated_at")
 
 
 async def _job_row(pool: AsyncConnectionPool, job_id: str) -> dict[str, Any]:
@@ -2856,38 +2838,22 @@ def test_reprovision_back_to_applied_profile_runs_fresh_attempt(migrated_url: st
                 row = await _job_row(pool, resp.object_id)
                 assert row["state"] == "queued" and row["attempt"] == 0  # a fresh attempt
                 async with pool.connection() as conn:
-                    await systems_handlers.reprovision_handler(
-                        conn, Job.model_validate(row), resolver=resolver
+                    job = await claim_job(conn, Job.model_validate(row))
+                    await run_claimed(
+                        systems_handlers.reprovision_handler, conn, job, resolver=resolver
                     )
-                await _settle_reprovision_job(pool, resp.object_id, "succeeded")
                 job_ids.append(resp.object_id)
             state = await _system_state(pool, sys_id)
-        assert prov.reprovisioned == [UUID(sys_id)] * 3  # the third handler ran
+        assert prov.provisioned == [UUID(sys_id)] * 3  # the third handler ran
         assert job_ids[2] == job_ids[0]  # A's dedup row, recycled
         assert state == "ready"
 
     asyncio.run(_run())
 
 
-@pytest.mark.parametrize(
-    ("job_state", "error_category", "attempt", "ago"),
-    [
-        ("succeeded", None, 1, None),
-        ("failed", None, 1, None),  # the only handler returned before this write
-        ("canceled", None, 1, timedelta(minutes=16)),
-        ("failed", "lease_expired", 1, timedelta(minutes=16)),
-        ("failed", None, 2, timedelta(minutes=16)),
-        ("succeeded", None, 2, timedelta(minutes=16)),
-    ],
-)
-def test_reprovision_recycles_settled_same_profile_job(
-    migrated_url: str,
-    job_state: str,
-    error_category: str | None,
-    attempt: int,
-    ago: timedelta | None,
-) -> None:
-    """#3008: a same-profile row with no handler left behind it is reset to a fresh attempt."""
+@pytest.mark.parametrize("job_state", ["succeeded", "failed", "canceled"])
+def test_reprovision_recycles_settled_same_profile_job(migrated_url: str, job_state: str) -> None:
+    """#3008: a settled row of the same profile is reset to a fresh attempt."""
 
     async def _run() -> None:
         async with systems_support.pool(migrated_url) as pool:
@@ -2895,14 +2861,7 @@ def test_reprovision_recycles_settled_same_profile_job(
             sys_id = await _seed_ready_system(pool, alloc_id)
             profile = _active_allocation_profile()
             first = await _reprovision(pool, ctx(), sys_id, profile)
-            await _settle_reprovision_job(
-                pool,
-                first.object_id,
-                job_state,
-                error_category=error_category,
-                attempt=attempt,
-                ago=ago,
-            )
+            await _settle_reprovision_job(pool, first.object_id, job_state)
             again = await _reprovision(pool, ctx(), sys_id, profile)
             row = await _job_row(pool, first.object_id)
             state = await _system_state(pool, sys_id)
@@ -2910,45 +2869,6 @@ def test_reprovision_recycles_settled_same_profile_job(
         assert again.object_id == first.object_id
         assert row["state"] == "queued" and row["attempt"] == 0 and row["error_category"] is None
         assert state == "reprovisioning"
-
-    asyncio.run(_run())
-
-
-@pytest.mark.parametrize(
-    ("job_state", "error_category", "attempt"),
-    [
-        ("queued", None, 0),
-        ("running", None, 3),
-        ("canceled", None, 1),  # `jobs.cancel` leaves the handler running
-        ("failed", "lease_expired", 1),  # written over a lapsed attempt
-        ("failed", None, 2),  # a reclaimed attempt; the lapsed one may still run
-        ("succeeded", None, 2),
-    ],
-)
-def test_reprovision_refuses_while_same_profile_handler_may_run(
-    migrated_url: str, job_state: str, error_category: str | None, attempt: int
-) -> None:
-    """#3008: a recycle resets the attempt counter, so a row that may hide a handler blocks."""
-
-    async def _run() -> None:
-        async with systems_support.pool(migrated_url) as pool:
-            alloc_id = await _scoped_active_allocation(pool)
-            sys_id = await _seed_ready_system(pool, alloc_id)
-            profile = _active_allocation_profile()
-            first = await _reprovision(pool, ctx(), sys_id, profile)
-            await _settle_reprovision_job(
-                pool, first.object_id, job_state, error_category=error_category, attempt=attempt
-            )
-            before = await _job_row(pool, first.object_id)
-            resp = await _reprovision(pool, ctx(), sys_id, profile)
-            after = await _job_row(pool, first.object_id)
-            state = await _system_state(pool, sys_id)
-        assert resp.status == "error"
-        assert resp.error_category == "conflict"
-        assert resp.data == {"reason": "reprovision_job_settling", "job_id": first.object_id}
-        assert resp.suggested_next_actions == ["systems.get"]
-        assert state == "ready"
-        assert after == before  # the job row is untouched
 
     asyncio.run(_run())
 
@@ -3341,9 +3261,15 @@ def test_reprovision_rejects_local_rootfs_outside_allowed_root_before_mutating_r
     asyncio.run(_run())
 
 
-async def _enqueue_reprovision(pool: AsyncConnectionPool, system_id: str) -> Job:
+async def _claimed_reprovision(
+    pool: AsyncConnectionPool,
+    system_id: str,
+    *,
+    state: SystemState = SystemState.REPROVISIONING,
+) -> Job:
     async with pool.connection() as conn:
-        return await queue.enqueue(
+        await conn.execute("UPDATE systems SET state = %s WHERE id = %s", (state, system_id))
+        return await enqueue_and_claim(
             conn,
             JobKind.REPROVISION,
             ReprovisionPayload(system_id=system_id, profile_digest="deadbeef"),
@@ -3357,18 +3283,18 @@ def test_reprovision_handler_drives_reprovisioning_to_ready(migrated_url: str) -
         async with systems_support.pool(migrated_url) as pool:
             alloc_id = await _scoped_active_allocation(pool)
             sys_id = await _seed_ready_system(pool, alloc_id)
-            async with pool.connection() as conn:
-                await conn.execute(
-                    "UPDATE systems SET state = 'reprovisioning' WHERE id = %s", (sys_id,)
-                )
-            job = await _enqueue_reprovision(pool, sys_id)
+            job = await _claimed_reprovision(pool, sys_id)
             prov = FakeProvisioning()
             async with pool.connection() as conn:
-                result = await systems_handlers.reprovision_handler(
-                    conn, job, resolver=provider_resolver(provisioner=prov)
+                result = await run_claimed(
+                    systems_handlers.reprovision_handler,
+                    conn,
+                    job,
+                    resolver=provider_resolver(provisioner=prov),
                 )
             assert result == sys_id
-            assert prov.reprovisioned == [UUID(sys_id)]
+            assert prov.torn_down == [f"kdive-{sys_id}"]
+            assert prov.provisioned == [UUID(sys_id)]
             async with pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute(
                     "SELECT state, target_fingerprint FROM systems WHERE id = %s", (sys_id,)
@@ -3385,16 +3311,15 @@ def test_reprovision_handler_provider_failure_sets_failed(migrated_url: str) -> 
         async with systems_support.pool(migrated_url) as pool:
             alloc_id = await _scoped_active_allocation(pool)
             sys_id = await _seed_ready_system(pool, alloc_id)
-            async with pool.connection() as conn:
-                await conn.execute(
-                    "UPDATE systems SET state = 'reprovisioning' WHERE id = %s", (sys_id,)
-                )
-            job = await _enqueue_reprovision(pool, sys_id)
-            prov = FakeProvisioning(reprovision_error=True)
+            job = await _claimed_reprovision(pool, sys_id)
+            prov = FakeProvisioning(provision_error=True)
             async with pool.connection() as conn:
                 with pytest.raises(CategorizedError):
-                    await systems_handlers.reprovision_handler(
-                        conn, job, resolver=provider_resolver(provisioner=prov)
+                    await run_claimed(
+                        systems_handlers.reprovision_handler,
+                        conn,
+                        job,
+                        resolver=provider_resolver(provisioner=prov),
                     )
             async with pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute("SELECT state FROM systems WHERE id = %s", (sys_id,))
@@ -3404,96 +3329,21 @@ def test_reprovision_handler_provider_failure_sets_failed(migrated_url: str) -> 
     asyncio.run(_run())
 
 
-def test_reprovision_handler_recording_failure_preserves_provider_error(
-    migrated_url: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async def _run() -> None:
-        async with systems_support.pool(migrated_url) as pool:
-            alloc_id = await _scoped_active_allocation(pool)
-            sys_id = await _seed_ready_system(pool, alloc_id)
-            async with pool.connection() as conn:
-                await conn.execute(
-                    "UPDATE systems SET state = 'reprovisioning' WHERE id = %s", (sys_id,)
-                )
-            job = await _enqueue_reprovision(pool, sys_id)
-            prov = FakeProvisioning(reprovision_error=True)
-
-            async def _fail_audit(*args: object, **kwargs: object) -> None:
-                del args, kwargs
-                raise RuntimeError("audit store unavailable")
-
-            monkeypatch.setattr(systems_handlers, "audit_transition", _fail_audit)
-            async with pool.connection() as conn:
-                with pytest.raises(CategorizedError) as caught:
-                    await systems_handlers.reprovision_handler(
-                        conn, job, resolver=provider_resolver(provisioner=prov)
-                    )
-
-        assert caught.value.category is ErrorCategory.PROVISIONING_FAILURE
-
-    asyncio.run(_run())
-
-
 def test_reprovision_handler_retry_on_ready_is_noop(migrated_url: str) -> None:
     async def _run() -> None:
         async with systems_support.pool(migrated_url) as pool:
             alloc_id = await _scoped_active_allocation(pool)
             sys_id = await _seed_ready_system(pool, alloc_id)  # already ready (finalized)
-            job = await _enqueue_reprovision(pool, sys_id)
+            job = await _claimed_reprovision(pool, sys_id, state=SystemState.READY)
             prov = FakeProvisioning()
             async with pool.connection() as conn:
-                await systems_handlers.reprovision_handler(
-                    conn, job, resolver=provider_resolver(provisioner=prov)
+                await run_claimed(
+                    systems_handlers.reprovision_handler,
+                    conn,
+                    job,
+                    resolver=provider_resolver(provisioner=prov),
                 )
-            assert prov.reprovisioned == []  # not re-applied to a finalized System
-
-    asyncio.run(_run())
-
-
-def test_reprovision_handler_superseded_midflight_tears_down_domain(
-    migrated_url: str,
-) -> None:
-    class _RacingProvisioning(FakeProvisioning):
-        """Drives the System torn_down before returning — a deterministic mid-flight race."""
-
-        def __init__(self, url: str) -> None:
-            super().__init__()
-            self._url = url
-
-        def reprovision(
-            self,
-            system_id: UUID,
-            profile: Any,
-            *,
-            overlay_customizers: tuple[Any, ...] = (),
-            bootstrap_pubkey: str | None = None,
-            job_id: UUID | None = None,
-        ) -> str:
-            name = super().reprovision(system_id, profile, overlay_customizers=overlay_customizers)
-            with psycopg.connect(self._url, autocommit=True) as c:
-                c.execute("UPDATE systems SET state = 'torn_down' WHERE id = %s", (system_id,))
-            return name
-
-    async def _run() -> None:
-        async with systems_support.pool(migrated_url) as pool:
-            alloc_id = await _scoped_active_allocation(pool)
-            sys_id = await _seed_ready_system(pool, alloc_id)
-            async with pool.connection() as conn:
-                await conn.execute(
-                    "UPDATE systems SET state = 'reprovisioning' WHERE id = %s", (sys_id,)
-                )
-            job = await _enqueue_reprovision(pool, sys_id)
-            prov = _RacingProvisioning(migrated_url)
-            async with pool.connection() as conn:
-                result = await systems_handlers.reprovision_handler(
-                    conn, job, resolver=provider_resolver(provisioner=prov)
-                )
-            assert result == sys_id
-            assert prov.torn_down == [f"kdive-{sys_id}"]
-            async with pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
-                await cur.execute("SELECT state FROM systems WHERE id = %s", (sys_id,))
-                row = await cur.fetchone()
-        assert row is not None and row["state"] == "torn_down"
+            assert (prov.torn_down, prov.provisioned) == ([], [])  # the System is already final
 
     asyncio.run(_run())
 
@@ -3637,7 +3487,7 @@ def test_reconciler_gc_tears_down_pre_ready_orphan(migrated_url: str) -> None:
     asyncio.run(_run())
 
 
-# --- teardown of a reprovisioning System (#2928) --------------------------------------------
+# --- teardown of a reprovisioning System ----------------------------------------------------
 
 
 async def _teardown_job_row(pool: AsyncConnectionPool, system_id: str) -> tuple[Any, ...] | None:
@@ -3665,8 +3515,8 @@ async def _dead_letter(pool: AsyncConnectionPool, job_id: UUID, category: str) -
 
 
 @pytest.mark.parametrize("prior", [None, "queued", "conflict", "infrastructure_failure"])
-def test_teardown_refuses_reprovisioning_system(migrated_url: str, prior: str | None) -> None:
-    """#2928: no teardown is enqueued, and no failed one recycled, while a reprovision runs."""
+def test_teardown_of_a_reprovisioning_system(migrated_url: str, prior: str | None) -> None:
+    """#3941: a request queues or reuses the teardown job, and the job takes the System."""
 
     async def _run() -> None:
         async with systems_support.pool(migrated_url) as pool:
@@ -3676,55 +3526,31 @@ def test_teardown_refuses_reprovisioning_system(migrated_url: str, prior: str | 
                 job = await _enqueue_teardown(pool, sys_id)
                 if prior != "queued":
                     await _dead_letter(pool, job.id, prior)
-            before = await _teardown_job_row(pool, sys_id)
             resp = await _teardown(pool, ctx(Role.ADMIN), sys_id)
-            after = await _teardown_job_row(pool, sys_id)
-            state = await _system_state(pool, sys_id)
-        assert resp.status == "error"
-        assert resp.error_category == "conflict"
-        assert resp.data["current_status"] == "reprovisioning"
-        assert "systems.get" in resp.suggested_next_actions
-        assert after == before
-        assert state == "reprovisioning"
-
-    asyncio.run(_run())
-
-
-def test_teardown_handler_refuses_reprovisioning_system_terminally(migrated_url: str) -> None:
-    """#2928: a teardown that races a reprovision fails once as a terminal conflict.
-
-    ``reprovisioning -> tearing_down`` is not a legal edge; the handler must not attempt it and
-    raise ``IllegalTransition``, which the worker would classify as retryable
-    ``infrastructure_failure`` and re-run until attempts ran out.
-    """
-
-    async def _run() -> None:
-        async with systems_support.pool(migrated_url) as pool:
-            alloc_id = await granted_allocation(pool)
-            sys_id = await seed_system(pool, alloc_id, SystemState.REPROVISIONING)
-            job = await _claimed_teardown(pool, sys_id)
+            assert resp.status == "queued", resp.model_dump()
+            assert await _system_state(pool, sys_id) == "reprovisioning"
             prov = FakeProvisioning()
             async with pool.connection() as conn:
-                with pytest.raises(CategorizedError) as excinfo:
-                    await run_claimed(
-                        systems_handlers.teardown_handler,
-                        conn,
-                        job,
-                        resolver=provider_resolver(provisioner=prov),
-                        artifact_store=INERT_OBJECT_STORE,
-                    )
+                queued = await queue.get_by_dedup_key(conn, f"{sys_id}:teardown")
+                assert queued is not None
+                claimed = await claim_job(conn, queued)
+            async with pool.connection() as conn:
+                await run_claimed(
+                    systems_handlers.teardown_handler,
+                    conn,
+                    claimed,
+                    resolver=provider_resolver(provisioner=prov),
+                    artifact_store=INERT_OBJECT_STORE,
+                )
             state = await _system_state(pool, sys_id)
-        assert excinfo.value.category is ErrorCategory.CONFLICT
-        assert excinfo.value.terminal is True
-        assert excinfo.value.details["current_status"] == "reprovisioning"
-        assert state == "reprovisioning"
-        assert prov.torn_down == []
+        assert state == "torn_down"
+        assert prov.torn_down == [f"kdive-{sys_id}"]
 
     asyncio.run(_run())
 
 
 def test_reconciler_orphan_lane_skips_reprovisioning_system(migrated_url: str) -> None:
-    """#2928: the orphan lane waits for a reprovision to settle instead of queueing a teardown."""
+    """#3941: only recovery or an operator tears down a System whose last change may be unknown."""
     from kdive.reconciler.loop import _repair_orphaned_systems
 
     async def _run() -> None:
@@ -3747,7 +3573,7 @@ def test_reconciler_orphan_lane_skips_reprovisioning_system(migrated_url: str) -
 def test_reconciler_orphan_recheck_skips_system_that_began_reprovisioning(
     migrated_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#2928: a reprovision admitted between the candidate read and the System lock is skipped."""
+    """A reprovision admitted between the candidate read and the System lock is skipped."""
     from kdive.reconciler.loop import _repair_orphaned_systems
     from kdive.reconciler.repairs import systems as system_repairs
 
@@ -3773,101 +3599,6 @@ def test_reconciler_orphan_recheck_skips_system_that_began_reprovisioning(
             assert enqueued == 0
             assert await _teardown_job_row(pool, sys_id) is None
             assert await _system_state(pool, sys_id) == "reprovisioning"
-
-    asyncio.run(_run())
-
-
-def test_teardown_rerun_after_reprovision_settles_recycles_refused_job(
-    migrated_url: str,
-) -> None:
-    """#2928: the operator's re-run recycles the conflict-failed row (#2929) and tears down."""
-
-    async def _run() -> None:
-        async with systems_support.pool(migrated_url) as pool:
-            alloc_id = await granted_allocation(pool)
-            sys_id = await _seed_teardown_system(pool, alloc_id, SystemState.REPROVISIONING)
-            raced = await _claimed_teardown(pool, sys_id)
-            prov = FakeProvisioning()
-            resolver = provider_resolver(provisioner=prov)
-            async with pool.connection() as conn:
-                with pytest.raises(CategorizedError) as refused:
-                    await run_claimed(
-                        systems_handlers.teardown_handler,
-                        conn,
-                        raced,
-                        resolver=resolver,
-                        artifact_store=INERT_OBJECT_STORE,
-                    )
-                failed = await fail_claimed(conn, raced, refused.value)
-                assert (failed.state, failed.error_category) == (
-                    JobState.FAILED,
-                    ErrorCategory.CONFLICT,
-                )
-                await SYSTEMS.update_state(conn, UUID(sys_id), SystemState.READY)
-            resp = await _teardown(pool, ctx(Role.ADMIN), sys_id)
-            assert resp.status == "queued", resp.model_dump()
-            assert resp.object_id == str(raced.id)
-            async with pool.connection() as conn:
-                job = await queue.get_by_dedup_key(conn, f"{sys_id}:teardown")
-                assert job is not None
-                job = await claim_job(conn, job)
-            async with pool.connection() as conn:
-                await run_claimed(
-                    systems_handlers.teardown_handler,
-                    conn,
-                    job,
-                    resolver=resolver,
-                    artifact_store=INERT_OBJECT_STORE,
-                )
-            state = await _system_state(pool, sys_id)
-        assert state == "torn_down"
-        assert prov.torn_down == [f"kdive-{sys_id}"]
-
-    asyncio.run(_run())
-
-
-def test_teardown_after_stalled_reprovision_settles(migrated_url: str) -> None:
-    """#2980: the reconciler settles a stranded reprovision to `failed`; teardown then works."""
-    from kdive.reconciler.repairs.systems import repair_stalled_reprovisioning_systems
-
-    async def _run() -> None:
-        async with systems_support.pool(migrated_url) as pool:
-            alloc_id = await granted_allocation(pool)
-            sys_id = await _seed_teardown_system(pool, alloc_id, SystemState.REPROVISIONING)
-            async with pool.connection() as conn:
-                await conn.execute(
-                    "INSERT INTO jobs (kind, payload, state, attempt, max_attempts, authorizing, "
-                    "    dedup_key, error_category) "
-                    "VALUES ('reprovision', %s, 'failed', 1, 3, %s, %s, NULL)",
-                    (
-                        Jsonb({"system_id": sys_id, "profile_digest": "d"}),
-                        Jsonb({"principal": "alice", "agent_session": None, "project": "proj"}),
-                        f"{sys_id}:reprovision:d",
-                    ),
-                )
-            refused = await _teardown(pool, ctx(Role.ADMIN), sys_id)
-            assert refused.error_category == "conflict"
-            async with pool.connection() as conn:
-                assert await repair_stalled_reprovisioning_systems(conn) == 1
-            assert await _system_state(pool, sys_id) == "failed"
-            resp = await _teardown(pool, ctx(Role.ADMIN), sys_id)
-            assert resp.status == "queued", resp.model_dump()
-            prov = FakeProvisioning()
-            async with pool.connection() as conn:
-                job = await queue.get_by_dedup_key(conn, f"{sys_id}:teardown")
-                assert job is not None
-                job = await claim_job(conn, job)
-            async with pool.connection() as conn:
-                await run_claimed(
-                    systems_handlers.teardown_handler,
-                    conn,
-                    job,
-                    resolver=provider_resolver(provisioner=prov),
-                    artifact_store=INERT_OBJECT_STORE,
-                )
-            state = await _system_state(pool, sys_id)
-        assert state == "failed"
-        assert prov.torn_down == [f"kdive-{sys_id}"]
 
     asyncio.run(_run())
 

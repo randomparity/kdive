@@ -10,9 +10,10 @@ from pydantic import SecretStr
 
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.domain.operations.jobs import JobKind
 from kdive.providers.core.resolver import ProviderBinding
 from kdive.providers.core.runtime import ChangeRecovery
-from kdive.services.effects import EffectOperation, worker_has_boot_id
+from kdive.services.effects import worker_has_boot_id
 
 
 class FakeCase(StrEnum):
@@ -24,17 +25,19 @@ class FakeCase(StrEnum):
     UNKNOWN_RESULT = "unknown_result"
 
 
-# An entry needs its test in tests/integration/ownership/test_converted.py; a guard compares them.
-PROVED_ON_FAKE: Mapping[EffectOperation, frozenset[FakeCase]] = {
-    EffectOperation.PROVISION: frozenset(FakeCase),
-    EffectOperation.TEARDOWN: frozenset(FakeCase),
+# An entry needs its test in tests/integration/ownership/test_converted*.py; a guard checks.
+# A reprovision proves each case for both of its calls.
+PROVED_ON_FAKE: Mapping[JobKind, frozenset[FakeCase]] = {
+    JobKind.PROVISION: frozenset(FakeCase),
+    JobKind.TEARDOWN: frozenset(FakeCase),
+    JobKind.REPROVISION: frozenset(FakeCase),
 }
 
 
 async def require_recoverable(
     conn: AsyncConnection,
     binding: ProviderBinding,
-    operation: EffectOperation,
+    operation: JobKind,
     *,
     credential: SecretStr,
 ) -> ChangeRecovery:
@@ -47,25 +50,19 @@ async def require_recoverable(
         missing = frozenset(FakeCase) - PROVED_ON_FAKE.get(operation, frozenset())
         if missing:
             raise _refusal(
-                binding,
+                binding.kind,
                 operation,
                 "operation_not_proved_on_fake",
                 f"it has not passed these cases on the fault-inject provider: {sorted(missing)}",
             )
     recovery = binding.runtime.change_recovery
     if recovery is None:
-        raise _refusal(
-            binding,
-            operation,
-            "provider_change_not_recoverable",
-            "its provider runs on another host and cannot yet report whether an interrupted "
-            "change has ended",
-        )
+        raise provider_cannot_recover(binding.kind, operation)
     if binding.kind is ResourceKind.LOCAL_LIBVIRT and not await worker_has_boot_id(
         conn, credential=credential
     ):
         raise _refusal(
-            binding,
+            binding.kind,
             operation,
             "worker_boot_id_missing",
             "its worker has no recorded boot ID, so a reboot could not prove that an interrupted "
@@ -74,12 +71,21 @@ async def require_recoverable(
     return recovery
 
 
-def _refusal(
-    binding: ProviderBinding, operation: EffectOperation, reason: str, why: str
-) -> CategorizedError:
+def provider_cannot_recover(kind: ResourceKind, operation: JobKind) -> CategorizedError:
+    """The refusal for a provider whose runtime has no ``change_recovery``."""
+    return _refusal(
+        kind,
+        operation,
+        "provider_change_not_recoverable",
+        "its provider runs on another host and cannot yet report whether an interrupted "
+        "change has ended",
+    )
+
+
+def _refusal(kind: ResourceKind, operation: JobKind, reason: str, why: str) -> CategorizedError:
     return CategorizedError(
-        f"{operation.value} on {binding.kind.value} is refused: {why}",
+        f"{operation.value} on {kind.value} is refused: {why}",
         category=ErrorCategory.CONFIGURATION_ERROR,
-        details={"reason": reason, "provider": binding.kind.value, "operation": operation.value},
+        details={"reason": reason, "provider": kind.value, "operation": operation.value},
         terminal=True,
     )

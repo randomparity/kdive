@@ -13,7 +13,11 @@ from psycopg.rows import class_row, dict_row
 from psycopg.types.json import Jsonb
 
 from kdive.db.locks import LockScope, advisory_xact_lock
-from kdive.db.repositories import SYSTEMS, record_system_failure_category
+from kdive.db.repositories import (
+    SYSTEMS,
+    mark_attached_devices_lost,
+    record_system_failure_category,
+)
 from kdive.domain.capacity.state import JobState, SystemState
 from kdive.domain.errors import ErrorCategory
 from kdive.domain.lifecycle.records import System
@@ -25,6 +29,7 @@ from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import ProviderRuntime
 from kdive.providers.ports.work_status import ChangeTarget, RecordedChange, WorkState
 from kdive.reconciler.repairs.allocations import SYSTEM_RECONCILER_PRINCIPAL
+from kdive.reconciler.repairs.systems import SystemRepairProgress
 from kdive.security import audit
 from kdive.services.effects import (
     UNKNOWN_RESULT_REASON,
@@ -33,7 +38,7 @@ from kdive.services.effects import (
     EffectResult,
     Hold,
     is_held,
-    last_change,
+    last_change_of_request,
     made_in_boot,
     with_proofs,
 )
@@ -48,12 +53,19 @@ _log = logging.getLogger(__name__)
 
 _BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 _UNSETTLED_LIMIT = 100
+_BUILDS = {
+    SystemState.PROVISIONING: JobKind.PROVISION,
+    SystemState.REPROVISIONING: JobKind.REPROVISION,
+}
 # The advice is read long after it was saved, so it must stay true whatever has run since.
 _UNKNOWN_ADVICE = {
     EffectOperation.PROVISION: "recovery fails the System and queues a teardown of what is left, "
     "unless one was already requested; call systems.teardown only if that job fails or is canceled",
     EffectOperation.TEARDOWN: "call systems.teardown to repeat it",
 }
+_UNKNOWN_REPLACEMENT_ADVICE = (
+    "recovery fails the System and queues no teardown; call systems.teardown to remove it"
+)
 
 
 async def recover_unfinished_effects(
@@ -158,13 +170,18 @@ async def _fail_job(conn: AsyncConnection, effect: Effect) -> None:
     left alone. A later claim is not: while the change is unfinished, none can be a new request.
     """
     operation = EffectOperation(effect.operation)
-    message = (
-        f"the {operation} was interrupted and its result is unknown; "
-        f"it is not repeated automatically; {_UNKNOWN_ADVICE[operation]}"
-    )
+    advice = _UNKNOWN_ADVICE[operation]
     context: dict[str, str] = {"failure_detail_reason": UNKNOWN_RESULT_REASON}
     if operation is EffectOperation.TEARDOWN:
-        context["teardown_recovery_reason"] = "teardown_result_unknown"
+        job = await _one(conn, "SELECT kind FROM jobs WHERE id = %s", (effect.job_id,))
+        if job["kind"] == JobKind.REPROVISION.value:
+            advice = _UNKNOWN_REPLACEMENT_ADVICE
+        else:
+            context["teardown_recovery_reason"] = "teardown_result_unknown"
+    message = (
+        f"the {operation} was interrupted and its result is unknown; "
+        f"it is not repeated automatically; {advice}"
+    )
     await conn.execute(
         "UPDATE jobs SET state = 'failed', failure_context = failure_context || %s "
         "|| jsonb_build_object('failure_message', "
@@ -182,40 +199,60 @@ async def _fail_job(conn: AsyncConnection, effect: Effect) -> None:
 
 
 async def settle_systems_of_ended_jobs(
-    conn: AsyncConnection, artifact_store: RetiredKeyBatchDeleter
+    conn: AsyncConnection,
+    artifact_store: RetiredKeyBatchDeleter,
+    *,
+    progress: SystemRepairProgress | None = None,
 ) -> int:
-    """Settle each System whose provision or teardown job ended before it could; return how many.
+    """Settle each System whose job ended before it could; return how many.
 
-    That happens when a job is canceled, or loses its last attempt, while its change is running.
-    An on-demand pass has the server role, which may settle a provision but not a teardown; the
-    next scheduled pass settles that.
+    That happens when a provision, reprovision or teardown job is canceled, or loses its last
+    attempt, while its change is running or between its changes. An on-demand pass has the server
+    role, which may settle all but a teardown; the next scheduled pass settles that.
+
+    Each pass inspects at most 100 Systems and the next pass goes on after them, so that Systems
+    which cannot be settled do not hide the others (ADR-0852).
     """
+    if progress is None:
+        progress = SystemRepairProgress()
+    candidates = await _unsettled_systems(conn, after=progress.unsettled_after)
+    if not candidates and progress.unsettled_after is not None:
+        candidates = await _unsettled_systems(conn)
+        progress.unsettled_after = None
+    settled = 0
+    for system_id in candidates:
+        try:
+            settled += await _settle(conn, system_id, artifact_store)
+        except Exception:  # noqa: BLE001 - one stuck System must not block the others
+            _log.warning(
+                "reconciler: system %s could not be settled after its job ended",
+                system_id,
+                exc_info=True,
+            )
+        progress.unsettled_after = system_id
+    return settled
+
+
+async def _unsettled_systems(conn: AsyncConnection, *, after: UUID | None = None) -> list[UUID]:
     rows = await _all(
         conn,
         "SELECT s.id FROM systems s WHERE s.state = ANY(%s) "
         "AND NOT EXISTS (SELECT 1 FROM effects e WHERE e.system_id = s.id AND e.closed_at IS NULL) "
         "AND EXISTS (SELECT 1 FROM jobs j WHERE j.payload->>'system_id' = s.id::text "
-        "  AND j.kind = CASE s.state WHEN 'provisioning' THEN 'provision' ELSE 'teardown' END "
+        "  AND j.kind = CASE s.state WHEN 'provisioning' THEN 'provision' "
+        "    WHEN 'reprovisioning' THEN 'reprovision' ELSE 'teardown' END "
         "  AND j.state IN ('failed', 'canceled') AND NOT (j.payload ? 'authority_system_v1')) "
-        "AND (s.state = 'provisioning' OR EXISTS (SELECT 1 FROM effects e "
+        "AND (s.state <> 'tearing_down' OR EXISTS (SELECT 1 FROM effects e "
         "  WHERE e.system_id = s.id AND e.operation = 'teardown' AND e.result = 'completed')) "
-        "ORDER BY s.updated_at LIMIT %s",
+        "AND (%s::uuid IS NULL OR s.id > %s) ORDER BY s.id LIMIT %s",
         (
-            [SystemState.PROVISIONING.value, SystemState.TEARING_DOWN.value],
+            [*(state.value for state in _BUILDS), SystemState.TEARING_DOWN.value],
+            after,
+            after,
             _UNSETTLED_LIMIT,
         ),
     )
-    settled = 0
-    for row in rows:
-        try:
-            settled += await _settle(conn, row["id"], artifact_store)
-        except Exception:  # noqa: BLE001 - one stuck System must not block the others
-            _log.warning(
-                "reconciler: system %s could not be settled after its job ended",
-                row["id"],
-                exc_info=True,
-            )
-    return settled
+    return [row["id"] for row in rows]
 
 
 async def _settle(
@@ -225,8 +262,8 @@ async def _settle(
         system = await SYSTEMS.get(conn, system_id)
         if system is None or await is_held(conn, system_id):
             return False
-        if system.state is SystemState.PROVISIONING:
-            return await _fail_provision(conn, system)
+        if system.state in _BUILDS:
+            return await _fail_build(conn, system)
         if (
             await _ended_job(conn, system_id, JobKind.TEARDOWN) is None
             or not await teardown_completed(conn, system)
@@ -245,36 +282,71 @@ async def _settle(
     return True
 
 
-async def _fail_provision(conn: AsyncConnection, system: System) -> bool:
-    """Fail a System whose provision ended, and queue the teardown of anything it may have left.
+async def _fail_build(conn: AsyncConnection, system: System) -> bool:
+    """Fail a System whose provision or reprovision ended, and queue the teardown it may need.
 
-    The teardown belongs to the provision's own request. Repair admits it, so it has no automatic
+    The teardown belongs to the ended job's own request. Repair admits it, so it has no automatic
     retry (ADR-0843). An existing teardown job, whatever its state, is left as it is.
     """
-    job = await _ended_job(conn, system.id, JobKind.PROVISION)
+    kind = _BUILDS[system.state]
+    job = await _ended_job(conn, system.id, kind)
     if job is None:
         return False
-    recorded = job["error_category"]
-    category = (
-        ErrorCategory.INFRASTRUCTURE_FAILURE
-        if recorded in (None, ErrorCategory.LEASE_EXPIRED.value)
-        else ErrorCategory(recorded)
-    )
+    last = await last_change_of_request(conn, job["id"])
+    category = _build_failure(kind, job["error_category"], last)
     await SYSTEMS.update_state(conn, system.id, SystemState.FAILED)
     await record_system_failure_category(conn, system.id, category)
-    await _audit(conn, system, "provision", "provisioning->failed")
-    last = await last_change(conn, system.id)
-    if last is not None and last.result != EffectResult.NOTHING:
-        _, queued = await queue.enqueue_with_status(
-            conn,
-            JobKind.TEARDOWN,
-            TeardownPayload(system_id=str(system.id), automatic_teardown_replay_v1="consumed"),
-            Authorizing.model_validate(job["authorizing"]),
-            f"{system.id}:teardown",
-        )
-        if queued:
-            await _audit(conn, system, "teardown", "teardown:queued")
+    if kind is JobKind.REPROVISION:
+        await mark_attached_devices_lost(conn, system.id)
+    await _audit(conn, system, kind.value, f"{system.state.value}->failed")
+    if last is not None and _needs_teardown(last):
+        await _queue_teardown(conn, system, job)
     return True
+
+
+def _build_failure(kind: JobKind, recorded: str | None, last: Effect | None) -> ErrorCategory:
+    unexplained = recorded in (None, ErrorCategory.LEASE_EXPIRED.value)
+    if kind is JobKind.REPROVISION and (
+        unexplained
+        or (
+            recorded == ErrorCategory.INFRASTRUCTURE_FAILURE.value
+            and last is not None
+            and last.result == EffectResult.UNKNOWN
+        )
+    ):
+        return ErrorCategory.REPROVISION_INCOMPLETE
+    return ErrorCategory.INFRASTRUCTURE_FAILURE if unexplained else ErrorCategory(recorded)
+
+
+def _needs_teardown(last: Effect) -> bool:
+    """Return whether the ended job's last change left something that may be removed unasked.
+
+    A teardown that did nothing left the old guest intact, and an unknown one is repeated only on
+    request (#3941).
+    """
+    if last.operation == EffectOperation.TEARDOWN:
+        return last.result == EffectResult.PARTIAL
+    return last.result != EffectResult.NOTHING
+
+
+async def _queue_teardown(conn: AsyncConnection, system: System, job: dict[str, Any]) -> None:
+    teardown, queued = await queue.enqueue_with_status(
+        conn,
+        JobKind.TEARDOWN,
+        TeardownPayload(system_id=str(system.id), automatic_teardown_replay_v1="consumed"),
+        Authorizing.model_validate(job["authorizing"]),
+        f"{system.id}:teardown",
+    )
+    if queued:
+        await _audit(conn, system, "teardown", "teardown:queued")
+    elif teardown.state in (JobState.FAILED, JobState.CANCELED):
+        _log.warning(
+            "reconciler: failed system %s was not torn down, because its teardown job %s had "
+            "already ended as %s; run systems.teardown to remove what is left",
+            system.id,
+            teardown.id,
+            teardown.state.value,
+        )
 
 
 async def _ended_job(
@@ -283,7 +355,7 @@ async def _ended_job(
     """Return the System's latest ``kind`` job if it failed or was canceled."""
     job = await _one(
         conn,
-        "SELECT state, error_category, authorizing, payload ? 'authority_system_v1' AS marked "
+        "SELECT id, state, error_category, authorizing, payload ? 'authority_system_v1' AS marked "
         "FROM jobs WHERE kind = %s AND payload->>'system_id' = %s "
         "ORDER BY created_at DESC, id DESC LIMIT 1",
         (kind.value, str(system_id)),
