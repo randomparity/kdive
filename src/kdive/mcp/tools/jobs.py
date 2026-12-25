@@ -348,7 +348,9 @@ async def cancel_job(pool: AsyncConnectionPool, ctx: RequestContext, job_id: str
             async with pool.connection() as conn, conn.transaction():
                 during_lease = teardown and await _teardown_lease_is_live(conn, existing, lock=True)
                 if teardown and not during_lease:
-                    require_role(ctx, _project(existing), Role.ADMIN)
+                    denied = _require_job_role(existing, ctx, Role.ADMIN, job_id)
+                    if denied is not None:
+                        return denied
                 await _fence_authority_owned_provision_cancel(conn, existing, ctx)
                 # Lock the row and read the true prior state before mutating, so the audited
                 # transition names the state we actually cancel from (not the stale pre-authz
