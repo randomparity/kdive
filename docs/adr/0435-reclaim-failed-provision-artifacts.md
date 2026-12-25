@@ -311,3 +311,9 @@ depends on the last call of the current request that is not known to have done n
 | teardown | completed | no: nothing is left |
 | teardown | unknown | no: an unknown change is repeated only on request |
 | provision | completed, partly done or unknown | yes |
+
+The teardown inside a reprovision follows the same authority rule as the ordinary one. A System
+whose latest external-boot activation was not ended by the stranded-activation settlement keeps its
+domain under the provider-host authority ([ADR-0620](0620-authority-owned-system-teardown.md),
+#2966). `systems.reprovision` therefore refuses it while it is still `ready`. Before, the job
+removed and recreated the domain through the worker's own libvirt connection.

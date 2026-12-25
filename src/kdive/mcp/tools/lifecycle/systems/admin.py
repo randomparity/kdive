@@ -287,6 +287,19 @@ async def _reprovision_in_lock(
         # The worker would refuse too, but only after the System had left `ready` (#3941).
         exc = provider_cannot_recover(profile.provider.kind, JobKind.REPROVISION)
         return ToolResponse.failure_from_error(str(system_id), exc)
+    activation = await _EXTERNAL_BOOT_ACTIVATIONS.get_latest_for_system(conn, system_id)
+    if activation is not None and not await _EXTERNAL_BOOT_ACTIVATIONS.is_settled(
+        conn, activation.id
+    ):
+        # The authority still owns the host domain, so the worker refuses to remove it (ADR-0620).
+        return ToolResponse.failure(
+            str(system_id),
+            ErrorCategory.CONFLICT,
+            detail="a System with external-boot history cannot be reprovisioned in place; "
+            "tear it down and provision another",
+            suggested_next_actions=["systems.teardown", "systems.get"],
+            data={"reason": "external_boot_reprovision_not_supported"},
+        )
     # An ordinary teardown enqueue leaves the System `ready`, so only its job row shows it is
     # pending (#2979). A settled row is safe: the teardown handler re-checks state under this lock.
     # Below the READY check, so a System the teardown already moved keeps its `current_status`.

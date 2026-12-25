@@ -327,7 +327,8 @@ interrupted one has ended (#3940, #3941).
   would wrongly count as proof that a request on the other host had ended.
 - **Local-libvirt workers must run as host services** that record a boot ID, as the
   [live-stack runbook](runbooks/live-stack.md) sets them up. Others are refused with
-  `worker_boot_id_missing`.
+  `worker_boot_id_missing`. The worker finds this out only when it starts the job, so a refused
+  reprovision leaves its System `failed`, although the guest is untouched.
 - **Expect more host reboots.** If a worker dies while it creates a guest, or during a teardown that
   left the domain in place, only a reboot of the host proves that libvirt has finished. Until then the
   System is held; `systems.get` shows why in `data.recovery`.

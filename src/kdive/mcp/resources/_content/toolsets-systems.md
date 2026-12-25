@@ -110,7 +110,8 @@ The job removes the old guest and then provisions the new one. If it cannot fini
 becomes FAILED; see resource://kdive/docs/guide/errors.md for what is left and what to do. To give
 up on a rebuild that is still running, call `systems.teardown`: its job waits for a provider call
 that has already started. Remote-libvirt refuses `systems.reprovision` for now
-(`provider_change_not_recoverable`), and the System stays READY.
+(`provider_change_not_recoverable`), and so does any System that has had an external boot
+(`external_boot_reprovision_not_supported`). In both cases the System stays READY.
 
 `systems.teardown` requires the project's admin role. Poll its job to success before releasing
 the Allocation with `allocations.release`: teardown does not itself release the Allocation.

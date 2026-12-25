@@ -636,7 +636,9 @@ def _register_systems_reprovision(
 
         Refused with `configuration_error` (`reason: provider_change_not_recoverable`), and the
         System stays `ready`, on a provider that cannot yet report whether an interrupted change
-        has ended, such as remote-libvirt.
+        has ended, such as remote-libvirt. Also refused, with `conflict` (`reason:
+        external_boot_reprovision_not_supported`), if the System was ever booted externally: the
+        provider-host authority owns its domain. Tear it down and provision another.
 
         If the job ends before the rebuild does, for example because it was canceled, the System
         becomes `failed` (`reprovision_incomplete` unless the job has a better reason). A teardown

@@ -3030,6 +3030,37 @@ def test_reprovision_rejects_current_teardown_authority_before_mutation(
     asyncio.run(_run())
 
 
+def test_reprovision_is_refused_after_an_external_boot(migrated_url: str) -> None:
+    """#3941: the worker may not remove the authority's domain (ADR-0620), so ask no worker."""
+
+    async def _run() -> None:
+        async with systems_support.pool(migrated_url) as pool:
+            alloc_id = await _scoped_active_allocation(pool)
+            sys_id = await _seed_ready_system(pool, alloc_id)
+            run_id = await _seed_run(pool, sys_id, RunState.SUCCEEDED)
+            async with pool.connection() as conn:
+                await seed_activation(
+                    conn,
+                    state=ExternalBootActivationState.RECOVERED,
+                    cleanup_complete=True,
+                    ready_reservation=False,
+                    system_id=UUID(sys_id),
+                    run_id=UUID(run_id),
+                )
+                before = await SYSTEMS.get(conn, UUID(sys_id))
+            response = await _reprovision(pool, ctx(), sys_id, _active_allocation_profile())
+            async with pool.connection() as conn:
+                assert await SYSTEMS.get(conn, UUID(sys_id)) == before
+                assert before is not None and before.state is SystemState.READY
+                counted = await conn.execute("SELECT count(*) FROM jobs WHERE kind = 'reprovision'")
+                assert await counted.fetchone() == (0,)
+        assert response.status == "error"
+        assert response.error_category == "conflict"
+        assert response.data["reason"] == "external_boot_reprovision_not_supported"
+
+    asyncio.run(_run())
+
+
 async def _seed_teardown_in_state(pool: AsyncConnectionPool, sys_id: str, state: str) -> None:
     job = await _enqueue_teardown(pool, sys_id)
     if state == "running":
