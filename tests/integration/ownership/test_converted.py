@@ -263,6 +263,28 @@ def test_an_admin_restarts_a_canceled_teardown(
     _run(migrated_url, authority_role_dsns, TEARDOWN, drive)
 
 
+def test_a_teardown_restarted_during_its_hold_runs_after_an_unknown_result(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        killed = await world.kill_worker_during_the_call()
+        await _cancel(world)
+        await world.restart_teardown()
+        await world.held(job="queued")
+        world.end_call(steps=0)
+        world.accepted.clear()  # the provider kept no record
+        await world.witness_end(killed)
+        await world.reboot()
+        await world.reconcile()
+        await world.expect(
+            job="queued", system="tearing_down", results=["unknown"], calls=0, domain=True
+        )
+        assert await world.work() is not None
+        await _settled(world, results=["unknown", "completed"], calls=1)
+
+    _run(migrated_url, authority_role_dsns, TEARDOWN, drive)
+
+
 def test_a_forced_teardown_does_not_skip_a_hold(
     migrated_url: str, authority_role_dsns: _Dsns
 ) -> None:

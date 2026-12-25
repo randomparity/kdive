@@ -365,17 +365,33 @@ def test_the_automatic_retry_of_a_teardown_needs_a_known_result(
     _drive(migrated_url, dsn, body)
 
 
+@pytest.mark.parametrize("operation", ["provision", "teardown"])
 @pytest.mark.parametrize(
     ("job_state", "attempt"), [("queued", 1), ("running", 2)], ids=["returned", "running"]
 )
-def test_an_unknown_teardown_is_not_repeated_by_a_later_claim(
-    migrated_url: str, dsn: str, job_state: str, attempt: int
+def test_an_unknown_change_is_not_repeated_by_a_later_claim(
+    migrated_url: str, dsn: str, operation: str, job_state: str, attempt: int
 ) -> None:
     async def body(owner: AsyncConnection, pool: AsyncConnectionPool) -> None:
-        _system, job, worker = await _seed(owner, "teardown", job_state=job_state, attempt=attempt)
+        _system, job, worker = await _seed(owner, operation, job_state=job_state, attempt=attempt)
         await owner.execute("UPDATE jobs SET claim_number = 2 WHERE id = %s", (job,))
         await _recover_as_unknown(owner, pool, worker)
         assert await _row(owner, "SELECT state FROM jobs WHERE id = %s", job) == ("failed",)
+
+    _drive(migrated_url, dsn, body)
+
+
+@pytest.mark.parametrize("operation", ["provision", "teardown"])
+@pytest.mark.parametrize("claim", [1, 2])
+def test_an_unknown_result_leaves_a_canceled_job_alone(
+    migrated_url: str, dsn: str, operation: str, claim: int
+) -> None:
+    async def body(owner: AsyncConnection, pool: AsyncConnectionPool) -> None:
+        _system, job, worker = await _seed(owner, operation, job_state="canceled", attempt=claim)
+        await owner.execute("UPDATE jobs SET claim_number = %s WHERE id = %s", (claim, job))
+        before = await _row(owner, "SELECT * FROM jobs WHERE id = %s", job)
+        await _recover_as_unknown(owner, pool, worker)
+        assert await _row(owner, "SELECT * FROM jobs WHERE id = %s", job) == before
 
     _drive(migrated_url, dsn, body)
 
