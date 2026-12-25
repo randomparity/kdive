@@ -208,7 +208,19 @@ class Scene:
         await end_incarnation(self.owner, name)
 
     async def reboot(self) -> None:
-        await add_incarnation(self.owner, "after-reboot", local_binding(boot_id="boot-2"))
+        boot = f"boot-{uuid4()}"
+        await add_incarnation(self.owner, f"after-{boot}", local_binding(boot_id=boot))
+
+    async def lose_call(self) -> None:
+        """End the job's next call so that nobody can tell what it did."""
+        killed = await self.kill_worker_during_the_call()
+        self.end_call(steps=0)
+        self.accepted.clear()  # the provider kept no record
+        await self.witness_end(killed)
+        await self.reboot()
+        await self.reconcile()
+        change = (await self.rows("SELECT result FROM effects ORDER BY begun_at"))[-1]
+        assert change["result"] == "unknown"
 
     async def lease_expired(self) -> None:
         await self.owner.execute(

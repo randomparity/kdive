@@ -16,14 +16,17 @@ from psycopg_pool import AsyncConnectionPool
 
 from kdive.db.repositories import JOBS
 from kdive.domain.capacity.state import AllocationState, SystemState
+from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import Job, JobKind
 from kdive.jobs import queue
+from kdive.jobs.failures import failure_context
 from kdive.jobs.payloads import Authorizing, TeardownPayload
 from kdive.mcp.tools import jobs as jobs_tools
 from kdive.mcp.tools.lifecycle.allocations.lifecycle import release_allocation
 from kdive.reconciler.repairs.allocations import SYSTEM_RECONCILER_PRINCIPAL
 from kdive.security import audit
 from kdive.security.authz.rbac import Role, RoleDenied, role_satisfies
+from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.services.systems.authority_owned import CANCELED_DURING_LEASE
 from tests.db_waits import wait_until_backend_waiting
 from tests.integration.conftest import request_context
@@ -110,8 +113,8 @@ async def test_a_teardown_of_an_unknown_system_needs_admin(host: Host) -> None:
     assert await host.cancel(job, Role.ADMIN) == "canceled"
 
 
-async def test_the_lease_is_that_of_the_system_of_the_job(host: Host) -> None:
-    """An Allocation can have had several Systems, and a project several Allocations."""
+async def _systems_of_one_allocation(host: Host) -> tuple[UUID, UUID]:
+    """An Allocation can have had several Systems: one that is gone, and a later one."""
     first = await seed_system(host.conn, system_state=SystemState.TORN_DOWN)
     second = uuid4()
     await host.conn.execute(
@@ -120,12 +123,49 @@ async def test_the_lease_is_that_of_the_system_of_the_job(host: Host) -> None:
         "FROM systems WHERE id = %s",
         (second, first),
     )
-    other = await host.teardown(await seed_system(host.conn))
-    job = await host.teardown(second)
-    assert await host.release(second) == "released"
+    return first, second
+
+
+async def test_the_lease_is_that_of_the_system_of_the_job(host: Host) -> None:
+    """Also for the teardown of an older System; another Allocation of the project is no matter."""
+    systems = await _systems_of_one_allocation(host)
+    other = await seed_system(host.conn, alloc_state=AllocationState.RELEASED)
+    jobs = [await host.teardown(system) for system in systems]
+    assert await host.cancel(jobs[0], Role.OPERATOR) == "canceled"
     with pytest.raises(RoleDenied):
-        await host.cancel(job, Role.OPERATOR)
+        await host.cancel(await host.teardown(other), Role.OPERATOR)
+    assert await host.saved(jobs[0]) == ("canceled", True)
+    assert await host.saved(jobs[1]) == ("queued", False)
+
+
+async def test_the_end_of_the_lease_covers_every_system_of_the_allocation(host: Host) -> None:
+    systems = await _systems_of_one_allocation(host)
+    other = await host.teardown(await seed_system(host.conn))
+    jobs = [await host.teardown(system) for system in systems]
+    assert await host.release(systems[1]) == "released"
+    for job in jobs:
+        with pytest.raises(RoleDenied):
+            await host.cancel(job, Role.OPERATOR)
     assert await host.cancel(other, Role.OPERATOR) == "canceled"
+
+
+async def test_the_mark_of_a_cancel_during_the_lease_is_internal(host: Host) -> None:
+    """No answer shows it, and nothing that a provider reports can set it."""
+    job = await host.teardown(await seed_system(host.conn))
+    assert await host.cancel(job, Role.OPERATOR) == "canceled"
+    assert await host.saved(job) == ("canceled", True)
+    ctx = request_context(Role.VIEWER)
+    shown = await jobs_tools.wait_job(host.canceler, ctx, str(job.id), timeout_s=0)
+    listed = await jobs_tools.list_jobs(host.canceler, ctx, jobs_tools.JobsListRequest())
+    assert str(job.id) in listed.model_dump_json()
+    for answer in (shown, listed):
+        assert CANCELED_DURING_LEASE not in answer.model_dump_json()
+    reported = CategorizedError(
+        CANCELED_DURING_LEASE,
+        category=ErrorCategory.INFRASTRUCTURE_FAILURE,
+        details={CANCELED_DURING_LEASE: True},
+    )
+    assert CANCELED_DURING_LEASE not in failure_context(reported, SecretRegistry())
 
 
 @asynccontextmanager
