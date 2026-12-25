@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass, field
@@ -20,6 +21,7 @@ from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.infra.reaping import HostDomains, OwnedDomain
 from kdive.providers.shared.runtime_paths import domain_name_for, libvirt_system_handle
 from kdive.reconciler.cleanup.provider_resources import provider_domain_reaping as sweep
+from tests.db_waits import wait_until_any_backend_waiting
 from tests.reconciler.conftest import connect, seed_system
 from tests.support.effects import hold_system, release_hold
 
@@ -323,6 +325,22 @@ async def test_a_host_that_does_not_answer_proves_nothing(fleet: Fleet) -> None:
     fleet.answers = True
     await fleet.sweep()
     assert await fleet.records() == {"renamed-guest": "uninspected"}
+
+
+async def test_two_passes_at_once_do_not_lose_a_block(fleet: Fleet) -> None:
+    """``ops.reconcile_now`` runs beside the reconciler; one of them can have an older listing."""
+    await fleet.leak()
+    await fleet.sweep()
+    (name,) = await fleet.records()
+    fleet.domains = {}
+    async with asyncio.timeout(30), asyncio.TaskGroup() as tasks, fleet.conn.transaction():
+        await fleet.conn.execute(
+            "UPDATE resources SET leaked_domains = jsonb_build_object(%s::text, 'uninspected')",
+            (name,),
+        )
+        tasks.create_task(fleet.sweep())
+        await wait_until_any_backend_waiting(fleet.conn)
+    assert await fleet.records() == {name: "uninspected"}
 
 
 async def test_an_inspected_domain_stays_quiet_until_it_is_gone(fleet: Fleet) -> None:
