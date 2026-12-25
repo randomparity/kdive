@@ -31,10 +31,10 @@ _INCARNATION = f"local-systemd:kdive-live-worker@1.service:{_GENERATION}"
 
 
 @pytest.fixture
-def notify_socket(tmp_path: Path) -> Iterator[socket.socket]:
-    """Stand in for systemd's notification socket at the address ``_gate_env`` names."""
+def notify_socket(short_socket_dir: Path) -> Iterator[socket.socket]:
+    """Stand in for systemd's notification socket; pass its address to ``_gate_env``."""
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as listener:
-        listener.bind(str(tmp_path / "notify"))
+        listener.bind(str(short_socket_dir / "notify"))
         listener.settimeout(5)
         yield listener
 
@@ -58,7 +58,9 @@ def _write_fake_python(path: Path, capture: Path) -> tuple[Path, Path]:
     return arguments, environment
 
 
-def _gate_env(tmp_path: Path, python: Path) -> tuple[dict[str, str], Path]:
+def _gate_env(
+    tmp_path: Path, python: Path, notify: str = "/absent/notify"
+) -> tuple[dict[str, str], Path]:
     root = tmp_path / "state"
     slot = root / "slots/1"
     slot.mkdir(parents=True)
@@ -104,7 +106,7 @@ def _gate_env(tmp_path: Path, python: Path) -> tuple[dict[str, str], Path]:
         "KDIVE_WORKER_INCARNATION_ID": _INCARNATION,
         "KDIVE_WORKER_INCARNATION_KIND": "local",
         "KDIVE_WORKER_PYTHON": str(python),
-        "NOTIFY_SOCKET": str(tmp_path / "notify"),
+        "NOTIFY_SOCKET": notify,
     }
     return env, slot
 
@@ -125,7 +127,7 @@ def test_gate_reports_ready_and_waits_while_release_marker_is_absent(
 ) -> None:
     python = tmp_path / "fake-python"
     _write_fake_python(python, tmp_path / "capture.json")
-    env, _slot = _gate_env(tmp_path, python)
+    env, _slot = _gate_env(tmp_path, python, notify_socket.getsockname())
     process = subprocess.Popen(
         [sys.executable, str(GATE), "1"],
         env=env,
@@ -147,7 +149,7 @@ def test_gate_reports_ready_and_waits_while_release_marker_is_absent(
 def test_gate_does_not_report_ready_when_its_configuration_check_fails(
     tmp_path: Path, notify_socket: socket.socket
 ) -> None:
-    env, _slot = _gate_env(tmp_path, tmp_path / "absent-python")
+    env, _slot = _gate_env(tmp_path, tmp_path / "absent-python", notify_socket.getsockname())
 
     result = _run_gate(env)
 
@@ -181,7 +183,7 @@ def test_gate_reports_deadline_when_release_marker_stays_absent(
 ) -> None:
     namespace = runpy.run_path(str(GATE), run_name="kdive_gate_test")
     monkeypatch.setattr(namespace["time"], "monotonic", lambda: 120.0)
-    monkeypatch.setenv("NOTIFY_SOCKET", str(tmp_path / "notify"))
+    monkeypatch.setenv("NOTIFY_SOCKET", notify_socket.getsockname())
 
     with pytest.raises(SystemExit):
         namespace["_wait_for_release"](
@@ -213,7 +215,7 @@ def test_gate_refuses_malformed_or_stale_release_marker(
     python = tmp_path / "fake-python"
     capture = tmp_path / "capture.json"
     _write_fake_python(python, capture)
-    env, slot = _gate_env(tmp_path, python)
+    env, slot = _gate_env(tmp_path, python, notify_socket.getsockname())
     (slot / "release").write_text(marker, encoding="ascii")
 
     monkeypatch.setattr(os, "environ", env)
@@ -289,7 +291,7 @@ def test_gate_execs_exact_worker_with_allowlisted_environment(
     python = tmp_path / "fake-python"
     capture = tmp_path / "capture.json"
     _write_fake_python(python, capture)
-    env, slot = _gate_env(tmp_path, python)
+    env, slot = _gate_env(tmp_path, python, notify_socket.getsockname())
     (slot / "release").write_text(f"{_GENERATION}\n{_INVOCATION}\n", encoding="ascii")
     # What the unit or a caller supplies must not reach the worker: the gate owns the value.
     env["PATH"] = "/caller/bin"
