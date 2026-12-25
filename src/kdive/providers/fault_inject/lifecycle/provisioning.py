@@ -64,18 +64,3 @@ class FaultInjectProvisioning:
         """A synthetic domain has no live CPU to read (ADR-0369)."""
         del system_id
         return None
-
-    def reprovision(
-        self,
-        system_id: UUID,
-        profile: ProvisioningProfile,
-        *,
-        overlay_customizers: tuple[Callable[[str], None], ...] = (),
-        bootstrap_pubkey: str | None = None,
-        job_id: UUID | None = None,
-    ) -> str:
-        del profile, overlay_customizers, bootstrap_pubkey, job_id
-        domain = domain_name(system_id)
-        steps = ("destroy", "create")
-        self._work.run(self._change("reprovision"), system_id, domain, steps)
-        return domain

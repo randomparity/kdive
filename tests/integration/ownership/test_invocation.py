@@ -130,7 +130,6 @@ def test_wrong_invocation_identity_is_rejected(
     "method",
     [
         "provision",
-        "reprovision",
         "install",
         "boot",
         "gdbstub",

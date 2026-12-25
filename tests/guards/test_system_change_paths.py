@@ -35,7 +35,7 @@ _CHANGES = _names(
     "attach boot capture close_transport create delete delete_all delete_dump_volume destroy "
     "detach diagnostic_sysrq force_crash force_unplug install introspect_live open_transport plug "
     "power prepare prove_absent provision reap_module_volumes reclaim reclaim_capture release_all "
-    "reprovision reset revert run_script set_knob teardown unplug"
+    "reset revert run_script set_knob teardown unplug"
 )
 # Other objects with a method of the same name.
 _OTHER_RECEIVERS = _names(

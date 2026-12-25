@@ -140,29 +140,6 @@ class Provisioner(Protocol):
         """
         ...
 
-    def reprovision(
-        self,
-        system_id: UUID,
-        profile: ProvisioningProfile,
-        *,
-        overlay_customizers: tuple[Callable[[str], None], ...] = (),
-        bootstrap_pubkey: str | None = None,
-        job_id: UUID | None = None,
-    ) -> str:
-        """Replace a System's provider state, returning the new provider domain name.
-
-        ``overlay_customizers`` (ADR-0289, #963), ``bootstrap_pubkey`` (ADR-0291, #966) and
-        ``job_id`` (ADR-0522, #1740) are forwarded the same as :meth:`provision`.
-
-        Provision can fail after the prior domain has been removed; replacement is not atomic.
-
-        Raises:
-            CategorizedError: as :meth:`teardown` and :meth:`provision`, including
-                ``MISSING_DEPENDENCY`` for unavailable provider tools or materialization seams
-                and ``CONFIGURATION_ERROR`` for invalid provider-specific profile data.
-        """
-        ...
-
     def read_resolved_cpu(self, system_id: UUID) -> dict[str, JsonValue] | None:
         """The running domain's live-verified guest CPU baseline, or ``None`` (ADR-0369).
 

@@ -5,7 +5,7 @@ import pytest
 from tests.integration.ownership.faults import MISSING, exercise
 from tests.integration.ownership.resources import Bucket
 
-WIRED = ("provision", "reprovision", "install", "boot")
+WIRED = ("provision", "install", "boot")
 
 
 @pytest.mark.parametrize("method", WIRED + MISSING)
@@ -40,7 +40,7 @@ def test_silent_success_rejected(
 
 
 @pytest.mark.parametrize("fault", [True, False])
-def test_replacement_effects(
+def test_provision_effects(
     migrated_url: str, bucket: Bucket, monkeypatch: pytest.MonkeyPatch, fault: bool
 ) -> None:
     from uuid import UUID
@@ -52,24 +52,24 @@ def test_replacement_effects(
         domain_name,
     )
 
-    reprovision = FaultedProvisioning.reprovision
+    provision = FaultedProvisioning.provision
 
     def early_create(
         provider: FaultedProvisioning, system: UUID, profile: ProvisioningProfile
     ) -> str:
         provider._inner.provision(system, profile)
-        return reprovision(provider, system, profile)
+        return provision(provider, system, profile)
 
     if fault:
-        monkeypatch.setattr(FaultedProvisioning, "reprovision", early_create)
+        monkeypatch.setattr(FaultedProvisioning, "provision", early_create)
     else:
         monkeypatch.setattr(
             FaultInjectProvisioning,
-            "reprovision",
+            "provision",
             lambda self, system, *a, **kw: domain_name(system),
         )
     with pytest.raises(AssertionError, match="inventory changes"):
-        exercise(migrated_url, bucket, "reprovision", fault=fault)
+        exercise(migrated_url, bucket, "provision", fault=fault)
 
 
 @pytest.mark.parametrize("method", ["install", "power", "gdbstub"])

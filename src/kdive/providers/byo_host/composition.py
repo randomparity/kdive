@@ -23,7 +23,6 @@ class _RefusingPorts:
 
     system_handle = _unavailable
     provision = _unavailable
-    reprovision = _unavailable
     teardown = _unavailable
     read_resolved_cpu = _unavailable
     install = _unavailable

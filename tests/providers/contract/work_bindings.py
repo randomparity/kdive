@@ -10,10 +10,9 @@ import signal
 from collections.abc import Callable, Generator
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
-from typing import Any, Protocol, cast
+from typing import Any, Protocol
 from uuid import uuid4
 
-from kdive.profiles.provisioning import ProvisioningProfile
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.runtime import ProviderRuntime
 from kdive.providers.fault_inject.composition import build_runtime
@@ -63,11 +62,10 @@ def _fake_runtime(
 
 
 def _fake_worker(domains: Any, accepted: Any, case: tuple[RecordedChange, ChangeTarget]) -> None:
+    """Make a call of two steps, because each fake method has one and cannot end part way."""
     change, target = case
-    template, _, _ = _fake_runtime(domains, accepted, ProviderInvocation.synchronous())
-    invocation = ProviderInvocation(change.job_id, 1, change.claim_number, "queued")
-    runtime = template.for_resource("fake", invocation=invocation)
-    runtime.provisioner.reprovision(target.system_id, cast(ProvisioningProfile, object()))
+    _, _, work = _fake_runtime(domains, accepted, ProviderInvocation.synchronous())
+    work.run(change, target.system_id, target.domain_name, ("destroy", "create"))
 
 
 class _FakeCase:
@@ -76,7 +74,7 @@ class _FakeCase:
     def __init__(self, domains: Any, accepted: Any) -> None:
         system = uuid4()
         self.target = ChangeTarget(system, domain_name(system))
-        self.change = RecordedChange(uuid4(), 2, "reprovision")
+        self.change = RecordedChange(uuid4(), 2, "provision")
         self._shared = (domains, accepted)
         self.runtime, self._inventory, self._work = _fake_runtime(
             domains, accepted, ProviderInvocation.synchronous()

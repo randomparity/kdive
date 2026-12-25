@@ -58,7 +58,6 @@ class _SpyEngine:
 class _SpyProvisioningInner:
     def __init__(self) -> None:
         self.provision_calls: list[tuple[UUID, object, UUID | None]] = []
-        self.reprovision_calls: list[tuple[UUID, object, UUID | None]] = []
         self.teardown_calls: list[str] = []
 
     def provision(
@@ -77,19 +76,6 @@ class _SpyProvisioningInner:
     def read_resolved_cpu(self, system_id: object) -> None:
         del system_id
         return None
-
-    def reprovision(
-        self,
-        system_id: UUID,
-        profile: object,
-        *,
-        overlay_customizers: tuple[object, ...] = (),
-        bootstrap_pubkey: str | None = None,
-        job_id: UUID | None = None,
-    ) -> str:
-        del overlay_customizers, bootstrap_pubkey
-        self.reprovision_calls.append((system_id, profile, job_id))
-        return "spy-domain"
 
     def teardown(self, domain_name: str) -> None:
         self.teardown_calls.append(domain_name)
@@ -211,7 +197,7 @@ def test_zero_latency_does_not_call_sleep() -> None:
     assert recorded == []
 
 
-def test_teardown_and_reprovision_delegate_unchanged() -> None:
+def test_teardown_draws_no_fault() -> None:
     engine = _seed_that_fails(FaultPlane.PROVISION)
     inventory = FaultInjectInventory()
     inner = FaultInjectProvisioning(inventory)
@@ -220,25 +206,6 @@ def test_teardown_and_reprovision_delegate_unchanged() -> None:
     )
     # teardown never draws a fault (it is a compensation, not a perturbed op).
     wrapper.teardown("fault-inject-x")
-    # reprovision draws on the provision plane; a fail-certain engine raises.
-    with pytest.raises(CategorizedError):
-        wrapper.reprovision(_SYSTEM, _PROFILE)
-
-
-def test_inner_reprovision_reaps_existing_domain_and_re_mints_same_name() -> None:
-    inventory = FaultInjectInventory()
-    inner = FaultInjectProvisioning(inventory)
-    expected = f"fault-inject-{_SYSTEM}"
-    inner.provision(_SYSTEM, _PROFILE)
-    # A mid-op cancel left the prior domain orphan-flagged; reprovision must clear it by
-    # forgetting the existing domain keyed on this system before re-minting.
-    inventory.flag_orphan(expected)
-    assert inventory.is_orphaned(expected) is True
-
-    domain = inner.reprovision(_SYSTEM, _PROFILE)
-
-    assert domain == expected
-    assert inventory.is_orphaned(expected) is False
 
 
 def test_install_fail_draw_raises_categorized_error() -> None:
@@ -329,22 +296,6 @@ def test_provision_threads_exact_args_to_engine_and_inner() -> None:
     # the holder here would unfence the wrapped provider's rootfs fetch lease under fault injection
     # — the pin would still be recorded, with nothing to test its liveness against.
     assert inner.provision_calls == [(_SYSTEM, _PROFILE, _JOB)]
-    assert engine.calls == [{"system_id": _SYSTEM, "plane": FaultPlane.PROVISION, "attempt": 4}]
-
-
-def test_reprovision_threads_exact_args_to_engine_and_inner() -> None:
-    engine = _SpyEngine()
-    inner = _SpyProvisioningInner()
-    wrapper = FaultedProvisioning(
-        cast(FaultInjectProvisioning, inner),
-        cast(FaultEngine, engine),
-        invocation=_job_invocation(4),
-        sleep_s=_noop_sleep,
-    )
-
-    wrapper.reprovision(_SYSTEM, _PROFILE, job_id=_JOB)
-
-    assert inner.reprovision_calls == [(_SYSTEM, _PROFILE, _JOB)]
     assert engine.calls == [{"system_id": _SYSTEM, "plane": FaultPlane.PROVISION, "attempt": 4}]
 
 

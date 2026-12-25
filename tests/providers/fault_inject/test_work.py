@@ -45,7 +45,7 @@ def _call(runtime: ProviderRuntime, operation: str) -> None:
         getattr(runtime.provisioner, operation)(_SYSTEM, _PROFILE)
 
 
-@pytest.mark.parametrize("operation", ["provision", "reprovision", "teardown"])
+@pytest.mark.parametrize("operation", ["provision", "teardown"])
 def test_an_ordinary_call_has_finished_when_it_returns(operation: str) -> None:
     template = build_runtime(invocation=ProviderInvocation.synchronous())
     claim = _claim()
