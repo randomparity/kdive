@@ -17,7 +17,10 @@ from kdive.jobs.payloads import SystemPayload
 from kdive.providers.system_authority.protocol import AuthoritySystemMarkerV1
 from kdive.security import audit
 from kdive.security.authz.context import RequestContext
-from kdive.services.systems.authority_owned import enqueue_control_teardown
+from kdive.services.systems.authority_owned import (
+    authority_system_binding,
+    enqueue_control_teardown,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,13 +58,18 @@ class JobOperations:
             if system is None:
                 raise ObjectNotFound("system", system_id)
             # The close has nothing else that removes the System: an ended teardown is not repeated
-            # by itself, and a rebuild would even become ready afterwards (#3941).
+            # by itself, and a rebuild would even become ready afterwards (#3941). A teardown that
+            # the provider-host authority owns is restarted only by a teardown tool (ADR-0620).
+            binding = await authority_system_binding(conn, system_id)
+            authority_owned = binding is not None and binding.ownership_state != "activated"
             prior = await queue.get_by_dedup_key(conn, f"{system_id}:teardown")
             job = await enqueue_control_teardown(
                 conn,
                 system,
                 authorizing(ctx, project),
-                recycle=queue.JobRecyclePolicy.FAILED_OR_CANCELED,
+                recycle=queue.JobRecyclePolicy.NEVER
+                if authority_owned
+                else queue.JobRecyclePolicy.FAILED_OR_CANCELED,
             )
             if prior is not None and job.state is JobState.QUEUED and prior.state is not job.state:
                 # A restarted job keeps its first requester (ADR-0447), so record this one.
