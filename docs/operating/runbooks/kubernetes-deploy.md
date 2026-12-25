@@ -2008,6 +2008,31 @@ volume shared by the server and the reconciler (a single host running all proces
 operator-provisioned `ReadWriteMany` PVC mounted on both). The chart does not provision such a
 volume.
 
+Only one export writes the file at a time. The server locks `.<file name>.lock` beside the file
+until the write ends, even if the caller cancels. Another export is refused with `conflict` and
+writes nothing. Leave the lock file in place.
+
+The lock covers the server processes and replicas that write the same path on a volume where
+`flock` works between them. It does not cover:
+
+- an editor or another program that changes the file;
+- a network mount that keeps `flock` local to each node, or replicas with separate copies;
+- the inventory read before the write, so an export that started earlier can write older content.
+
+If a write hangs, later exports are refused until it ends or that server restarts.
+
+The server saves an `attempted` audit entry before it changes the file, then `applied` or `failed`.
+The `scope` of each entry ends with the SHA-256 of the content:
+
+```sql
+SELECT ts, principal, scope FROM platform_audit_log
+WHERE scope LIKE 'all-inventory-writeback:%' ORDER BY ts DESC LIMIT 10;
+```
+
+An `attempted` entry with no later outcome from the same export means the server stopped or could
+not save the outcome. Compare its digest with `sha256sum <file>`: if they match, the file holds that
+content. The server does not repeat the write. To write again, send a new request.
+
 ### Verify on the cluster
 
 ```bash

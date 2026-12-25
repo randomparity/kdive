@@ -71,7 +71,7 @@ Export the live inventory; optionally persist it to the writeback target. Operat
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `document` | string (nullable) | no | A completed systems.toml to persist verbatim instead of the live serialization; required for a fleet with remote_libvirt hosts whose export is a skeleton, and to keep a local_libvirt guest_egress, authority_instance or relocated_authority_instance, which the export omits. Requires persist=true. |
-| `persist` | boolean | no | When true, also persist the inventory to the configured writeback target (KDIVE_INVENTORY_WRITEBACK; off by default). A skeleton export is refused. |
+| `persist` | boolean | no | When true, also persist the inventory to the configured writeback target (KDIVE_INVENTORY_WRITEBACK; off by default). A skeleton export is refused. For a file target, a request is refused with conflict, and writes nothing, while another export writes the file; send it again when that one ends. |
 
 ## `ops.force_release`
 
