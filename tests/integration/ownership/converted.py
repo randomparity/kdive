@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, Callable, Generator
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
@@ -28,6 +28,7 @@ from kdive.jobs.handlers.external_boot.operations import ExternalBootOperations
 from kdive.jobs.models import HandlerRegistry
 from kdive.jobs.payloads import Authorizing, ReprovisionPayload, SystemPayload, TeardownPayload
 from kdive.jobs.worker import DEFAULT_WORKER_CONFIG, Worker, WorkerConfig
+from kdive.mcp.tools import jobs as jobs_tools
 from kdive.mcp.tools.lifecycle.systems import admin
 from kdive.mcp.tools.ops.security import breakglass
 from kdive.profiles.provisioning import ProvisioningProfile, profile_digest
@@ -363,3 +364,28 @@ async def scene(
             yield Scene(operation, owner, pool, dsn, system, job, domains, manager.dict(), duty)
     finally:
         await asyncio.to_thread(manager.shutdown)
+
+
+async def cancel(world: Scene) -> None:
+    response = await jobs_tools.cancel_job(
+        world.pool, request_context(Role.ADMIN), str(world.job.id)
+    )
+    assert response.status == "canceled", response.data
+
+
+def run_scene(
+    url: str,
+    dsns: Callable[[str], str],
+    operation: JobKind,
+    drive: Callable[[Scene], Awaitable[None]],
+    *,
+    max_attempts: int = 3,
+) -> None:
+    async def run() -> None:
+        async with (
+            asyncio.timeout(120),
+            scene(url, dsns, operation, max_attempts=max_attempts) as world,
+        ):
+            await drive(world)
+
+    asyncio.run(run())

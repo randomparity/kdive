@@ -19,9 +19,7 @@ from kdive.jobs.handlers import change_guard, systems
 from kdive.jobs.handlers.change_guard import PROVED_ON_FAKE, FakeCase
 from kdive.jobs.payloads import ReprovisionPayload
 from kdive.services.effects import EffectOperation
-from tests.integration.ownership.converted import AUTH, Scene
-from tests.integration.ownership.test_converted import _cancel
-from tests.integration.ownership.test_converted import _run as _run_scene
+from tests.integration.ownership.converted import AUTH, Scene, cancel, run_scene
 
 PROVISION, TEARDOWN = EffectOperation.PROVISION, EffectOperation.TEARDOWN
 EACH_CALL = pytest.mark.parametrize("call", [TEARDOWN, PROVISION])
@@ -32,7 +30,7 @@ type _Dsns = Callable[[str], str]
 def _run(
     url: str, dsns: _Dsns, drive: Callable[[Scene], Awaitable[None]], *, max_attempts: int = 3
 ) -> None:
-    _run_scene(url, dsns, JobKind.REPROVISION, drive, max_attempts=max_attempts)
+    run_scene(url, dsns, JobKind.REPROVISION, drive, max_attempts=max_attempts)
 
 
 def _before(call: EffectOperation) -> list[str | None]:
@@ -122,7 +120,7 @@ async def _canceled(world: Scene, call: EffectOperation) -> None:
     async with asyncio.TaskGroup() as tasks:
         tasks.create_task(world.work(delayed=True))
         await world.reached(call)
-        await _cancel(world)
+        await cancel(world)
         await world.reconcile()
         await world.held(job="canceled")
         world.end_call()
@@ -270,7 +268,7 @@ def test_a_job_that_ends_between_the_calls_fails_the_system_and_queues_nothing(
 ) -> None:
     async def drive(world: Scene) -> None:
         async def end() -> None:
-            await (_cancel(world) if ended == "canceled" else world.lease_expired())
+            await (cancel(world) if ended == "canceled" else world.lease_expired())
             await world.reconcile()
 
         with _between_the_calls(end):
@@ -447,7 +445,7 @@ def test_a_repeated_request_canceled_before_its_first_call_leaves_the_guest(
     async def drive(world: Scene) -> None:
         assert await world.work() is not None
         await _request_again(world)
-        await _cancel(world)
+        await cancel(world)
         await world.reconcile()
         await world.expect(
             job="canceled",

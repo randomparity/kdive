@@ -24,14 +24,13 @@ from kdive.jobs import worker
 from kdive.jobs.handlers import systems
 from kdive.jobs.handlers.change_guard import PROVED_ON_FAKE, FakeCase
 from kdive.jobs.models import HandlerRegistry
-from kdive.mcp.tools import jobs as jobs_tools
 from kdive.providers.fault_inject import work
-from kdive.security.authz.rbac import Role
 from kdive.security.secrets.redaction import SecretRedactionFilter
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.services import effects
-from tests.integration.conftest import request_context
-from tests.integration.ownership.converted import Scene, scene
+from tests.integration.ownership.converted import Scene
+from tests.integration.ownership.converted import cancel as _cancel
+from tests.integration.ownership.converted import run_scene as _run
 from tests.support.worker_fence import claim_job
 
 PROVISION, TEARDOWN = JobKind.PROVISION, JobKind.TEARDOWN
@@ -92,13 +91,6 @@ async def _late_completion(world: Scene) -> None:
     await _settled(world, results=["completed"], calls=1)
 
 
-async def _cancel(world: Scene) -> None:
-    response = await jobs_tools.cancel_job(
-        world.pool, request_context(Role.ADMIN), str(world.job.id)
-    )
-    assert response.status == "canceled", response.data
-
-
 async def _canceled(world: Scene) -> None:
     async with asyncio.TaskGroup() as tasks:
         tasks.create_task(world.work(delayed=True))
@@ -140,24 +132,6 @@ _CASES: dict[FakeCase, Callable[[Scene], Awaitable[None]]] = {
     FakeCase.CANCELED: _canceled,
     FakeCase.UNKNOWN_RESULT: _unknown_result,
 }
-
-
-def _run(
-    url: str,
-    dsns: _Dsns,
-    operation: JobKind,
-    drive: Callable[[Scene], Awaitable[None]],
-    *,
-    max_attempts: int = 3,
-) -> None:
-    async def run() -> None:
-        async with (
-            asyncio.timeout(120),
-            scene(url, dsns, operation, max_attempts=max_attempts) as world,
-        ):
-            await drive(world)
-
-    asyncio.run(run())
 
 
 @pytest.mark.parametrize(
