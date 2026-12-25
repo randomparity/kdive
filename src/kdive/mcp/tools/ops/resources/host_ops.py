@@ -7,6 +7,7 @@ stay in `kdive.mcp.tools.ops.resources.registrar`.
 
 from __future__ import annotations
 
+import json
 from collections import Counter
 from collections.abc import Sequence
 from typing import Annotated
@@ -183,9 +184,10 @@ async def set_resource_scheduling(
         return resource_config_error(resource_id)
     if state is not None and state not in _SCHEDULING_STATES:
         return resource_config_error(state)
-    detail = ",".join(
-        [f"state={state}"] * (state is not None) + [f"inspected={n}" for n in inspected_domains]
-    )
+    detail = f"state={state}" if state is not None else ""
+    if inspected_domains:  # quoted, because a host chooses the names
+        detail += f" inspected={json.dumps(sorted(set(inspected_domains)))}"
+    detail = detail.strip()
     try:
         require_platform_role(ctx, PlatformRole.PLATFORM_OPERATOR)
     except AuthorizationError:
@@ -372,7 +374,7 @@ def register(app: FastMCP, pool: AsyncConnectionPool) -> None:
             str | None,
             Field(
                 description="Schedulability: 'cordoned' (no new placement) or 'schedulable'. "
-                "Omit it to leave the cordon as it is."
+                "Optional only together with inspected_domains; the cordon then stays as it is."
             ),
         ] = None,
         inspected_domains: Annotated[

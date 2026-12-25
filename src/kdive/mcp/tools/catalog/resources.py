@@ -28,6 +28,7 @@ from kdive.domain.catalog.resources import Resource, ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.log import bind_context
 from kdive.mcp.auth import current_context
+from kdive.mcp.platform_auth import actor_for, held_platform_roles
 from kdive.mcp.responses import JsonValue, ToolResponse
 from kdive.mcp.schema.tool_payloads import ToolPayload
 from kdive.mcp.tools import _docmeta
@@ -43,6 +44,7 @@ from kdive.mcp.tools._resource_envelopes import leaked_domain_data, resource_env
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import ProviderRuntime
+from kdive.security import audit
 from kdive.security.authz.context import RequestContext
 from kdive.security.authz.rbac import (
     PlatformRole,
@@ -193,7 +195,8 @@ async def describe_resource(
 
     Provider-specific adornments are owned by the bound runtime's optional
     ``resource_detail_projector`` and merged after the shared fields. A platform operator sees every
-    host, as in ``resources.set_scheduling``, and its leaked domains by name (#3941).
+    host, as in ``resources.set_scheduling``, and its leaked domains by name (#3941). That read is
+    audited if no project role allows it.
     """
     try:
         uid = UUID(resource_id)
@@ -204,10 +207,12 @@ async def describe_resource(
         async with pool.connection() as conn:
             resource = await RESOURCES.get(conn, uid)
             operator = platform_role_satisfies(ctx.platform_roles, PlatformRole.PLATFORM_OPERATOR)
-            if resource is None or not (
-                operator or resource_visible_to_projects(resource, viewer_projects)
-            ):
+            if resource is None:
                 return _not_found(resource_id)
+            if not resource_visible_to_projects(resource, viewer_projects):
+                if not operator:
+                    return _not_found(resource_id)
+                await _audit_operator_read(conn, ctx, uid)
         try:
             runtime = _runtime_for_resource(resolver, resource.kind, resource.name)
         except CategorizedError as exc:
@@ -222,6 +227,22 @@ async def describe_resource(
         if operator:
             envelope.data["leaked_domains"] = leaked_domain_data(resource)
         return envelope
+
+
+async def _audit_operator_read(conn: AsyncConnection, ctx: RequestContext, uid: UUID) -> None:
+    async with conn.transaction():
+        await audit.record_platform(
+            conn,
+            principal=ctx.principal,
+            agent_session=ctx.agent_session,
+            event=audit.PlatformAuditEvent(
+                tool="resources.describe",
+                scope=f"resource:{uid}",
+                args={"resource_id": str(uid)},
+                platform_role=held_platform_roles(ctx),
+                actor=actor_for(ctx),
+            ),
+        )
 
 
 def _runtime_for_resource(

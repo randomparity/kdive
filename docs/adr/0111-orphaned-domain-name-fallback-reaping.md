@@ -165,7 +165,7 @@ domain of a host by name:
 The record is separate from the cordon, so neither overwrites the other. It is in the database, so a
 restart neither ends a block nor repeats a removal or a warning. A host that does not answer, or
 whose listing fails, is not in the answer at all, and changes nothing. A platform operator reads the
-names in `resources.describe`; everybody sees `needs_inspection` in `resources.availability`.
+names in `resources.describe`, which is audited if no project role allows it; everybody sees `needs_inspection` in `resources.availability`.
 
 **Consequences.**
 

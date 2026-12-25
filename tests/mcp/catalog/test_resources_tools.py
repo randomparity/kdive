@@ -856,6 +856,23 @@ def test_an_inspected_domain_stops_blocking_and_the_cordon_stays(
     asyncio.run(_run())
 
 
+def test_a_domain_name_cannot_forge_the_audit_record(migrated_url: str) -> None:
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            res_id = await _register(pool)
+            name = 'x",state=schedulable'
+            await _leak(pool, res_id, **{name: "uninspected"})
+            await resources_tools.set_resource_scheduling(
+                pool, _OPERATOR, resource_id=res_id, inspected_domains=[name, name]
+            )
+            async with pool.connection() as conn:
+                cursor = await conn.execute("SELECT scope FROM platform_audit_log")
+                (row,) = await cursor.fetchall()
+            assert row[0] == f"resource:{res_id}:inspected={json.dumps([name])}"
+
+    asyncio.run(_run())
+
+
 def test_a_cordon_and_its_end_leave_the_leaked_domains(migrated_url: str) -> None:
     async def _run() -> None:
         async with _pool(migrated_url) as pool:
@@ -931,9 +948,11 @@ def test_only_an_operator_reads_the_leaked_domains(migrated_url: str) -> None:
             for ctx in (VIEWER_CTX, _AUDITOR):
                 resp = await catalog_resources_tools.describe_resource(pool, ctx, res_id)
                 assert "leaked_domains" not in resp.data
+            assert await _platform_audit_count(pool, "resources.describe") == 0
             await _set_affinity(pool, res_id, owner_project="other")
             resp = await catalog_resources_tools.describe_resource(pool, _OPERATOR, res_id)
             assert resp.data["leaked_domains"] == {"a": "uninspected"}
+            assert await _platform_audit_count(pool, "resources.describe") == 1
 
     asyncio.run(_run())
 
