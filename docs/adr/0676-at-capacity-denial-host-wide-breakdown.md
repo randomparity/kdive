@@ -134,6 +134,9 @@ host that stopped accepting placement during the request is refused with `host_u
   the row, as pruning does.
 - Discovery keeps its row locked while it reads the local hypervisor. A grant already waited for that,
   because the foreign key of the new Allocation needs the same row. Now a denial waits too.
+  That read has no time limit, so a hypervisor that does not answer blocks placement on its host, and
+  with it other requests of the waiting project, until the reconciler stops. It runs only when the
+  reconciler starts.
 
 **Consequences.** After a release, a new grant or promotion can wait until the teardown is saved. A
 teardown that failed, or whose result is unknown, keeps the slot until an administrator repeats it.
