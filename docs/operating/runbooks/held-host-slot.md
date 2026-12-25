@@ -33,15 +33,17 @@ ORDER BY s.created_at;
 
 The reconciler tears down each System by itself, a `failed` one included. If the teardown was canceled
 while the Allocation was live, the reconciler queues it once more after the Allocation ended, but not
-while a change to the System is unfinished. If that does not work, the slot stays in use:
+while a change to the System is unfinished, and not if that teardown had started and its result is
+unknown. If the reconciler does not get the System torn down, the slot stays in use:
 
 | What happened | Reconciler log |
 |---|---|
-| The teardown of a `failed` System failed or was canceled, or that of another System did before the System became `tearing_down`, for example because the worker refused it | one warning, `orphaned system ... has a ... teardown job`, with the System and the job; the teardown is not repeated |
+| The teardown of a `failed` System failed or was canceled, or that of another System did before the System became `tearing_down`, for example because the worker refused it | one warning, `orphaned system ... has a ... teardown job`, with the System and the job; the teardown is not repeated, except as described above. The warning can come before that, while a change is unfinished |
 | The teardown of another System failed after that | `stuck in tearing_down behind teardown job`; it may be repeated once |
 | The teardown of another System was canceled after the System became `tearing_down`, and is not queued again | none |
 
-It never repeats a teardown whose result is unknown.
+It never repeats a teardown whose result is unknown, unless an admin had asked for the repeat and that
+request was canceled while the Allocation was live.
 
 After the Allocation ended, only a project `admin` can cancel the teardown job, also the one that the
 reconciler queued. A canceled one is then not queued again. The slot stays in use, although neither

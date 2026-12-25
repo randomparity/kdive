@@ -105,7 +105,8 @@ KDIVE queues a teardown of what the rebuild left, except in these cases:
 - The System already has a teardown job, for example one that was canceled earlier.
 
 When the allocation ends, KDIVE tears down what is left, except in the last two cases. A teardown that
-was canceled while the allocation was live still runs once then. In the other cases, if
+was canceled while the allocation was live still runs once then, unless it had already started and its
+result is unknown. In the other cases, if
 an automatic teardown fails, or to remove the guest earlier, call `systems.teardown`. It reclaims the
 System's provider resources, including its disk, and leaves it `failed`. To rebuild, use `allocations.release` and
 `allocations.request`, following their [preconditions and returned

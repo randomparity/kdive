@@ -161,6 +161,7 @@ def _cancel_role(kind: JobKind) -> Role:
 
     A contributor may cancel a leaseholder-lifecycle job it can itself start
     (``CONTRIBUTOR_CANCELABLE_JOB_KINDS``); every other kind keeps the fail-closed operator gate.
+    ``cancel_job`` raises it to admin for a teardown whose Allocation has ended.
     """
     return Role.CONTRIBUTOR if kind in CONTRIBUTOR_CANCELABLE_JOB_KINDS else Role.OPERATOR
 
@@ -532,8 +533,8 @@ def register(app: FastMCP, pool: AsyncConnectionPool) -> None:
         requires operator. Once the System's allocation has ended (released, expired or failed),
         cancelling its teardown requires admin, because the host slot stays in use until the
         System is gone. A teardown cancelled before that is queued once more when the allocation
-        ends, unless the result of an earlier teardown is unknown. An authority-owned preactivation
-        teardown cannot be canceled; wait for it to finish.
+        ends, unless it had already started a change whose result is unknown. An authority-owned
+        preactivation teardown cannot be canceled; wait for it to finish.
         """
         return await cancel_job(pool, current_context(), job_id)
 

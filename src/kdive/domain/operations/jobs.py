@@ -178,7 +178,8 @@ Retired server-build kinds are intentionally absent: historical rows remain read
 active handler is registered for ``build`` or ``build_install_boot``.
 ``jobs.cancel`` requires operator for every other kind: the destructive kinds
 (``teardown``/``force_crash``) and the platform/internal kinds
-(image_build/diagnostics_worker_check/console_rotate/reclaim_investigation_rootfs). The gate fails
+(image_build/diagnostics_worker_check/console_rotate/reclaim_investigation_rootfs), and admin for a
+``teardown`` whose Allocation has ended (ADR-0676). The gate fails
 closed — a kind absent
 here requires operator — so a newly added privileged kind is never silently
 contributor-cancellable.
