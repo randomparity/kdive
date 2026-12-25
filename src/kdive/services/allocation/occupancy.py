@@ -28,26 +28,30 @@ OCCUPYING_ALLOCATION_STATES = (
 OCCUPYING_ALLOCATION_STATE_VALUES = [state.value for state in OCCUPYING_ALLOCATION_STATES]
 
 # ``remaining`` lists the Systems that may still exist, with their last change that did anything. A
-# change without a result is unfinished. A failed System is gone after a completed teardown,
+# change without a result is unfinished. Only ``not_gone`` Systems are considered, so that torn-down
+# ones do not slow down every placement. A failed System is gone after a completed teardown,
 # whatever its provision did. One without a change that did anything never had a guest if its
 # Allocation never became active; else it predates recorded changes, and only a successful teardown
 # job shows that its guest went.
 REMAINING_SYSTEMS: LiteralString = """
-last_change AS (
+not_gone AS (
+    SELECT id, allocation_id, state
+    FROM systems
+    WHERE state <> 'torn_down' OR id IN (SELECT system_id FROM effects WHERE closed_at IS NULL)
+), last_change AS (
     SELECT DISTINCT ON (system_id) system_id, operation, result
     FROM effects
-    WHERE result IS DISTINCT FROM 'nothing'
+    WHERE result IS DISTINCT FROM 'nothing' AND system_id IN (SELECT id FROM not_gone)
     ORDER BY system_id, begun_at DESC, id DESC
 ), remaining AS (
     SELECT s.id AS system_id, s.allocation_id, c.operation, c.result
-    FROM systems s
+    FROM not_gone s
     JOIN allocations a ON a.id = s.allocation_id
     LEFT JOIN last_change c ON c.system_id = s.id
-    WHERE s.state NOT IN ('torn_down', 'failed')
-       OR (c.system_id IS NOT NULL AND c.result IS NULL)
-       OR (s.state = 'failed' AND c.system_id IS NOT NULL
-           AND (c.operation, c.result) <> ('teardown', 'completed'))
-       OR (s.state = 'failed' AND c.system_id IS NULL AND a.active_started_at IS NOT NULL
+    WHERE s.state <> 'failed'
+       OR (c.system_id IS NOT NULL
+           AND (c.operation, c.result) IS DISTINCT FROM ('teardown', 'completed'))
+       OR (c.system_id IS NULL AND a.active_started_at IS NOT NULL
            AND NOT EXISTS (
                SELECT 1 FROM jobs j
                WHERE j.dedup_key = s.id::text || ':teardown' AND j.state = 'succeeded'

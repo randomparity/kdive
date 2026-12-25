@@ -149,6 +149,7 @@ async def host(migrated_url: str) -> AsyncIterator[Host]:
         ("tearing_down", [("teardown", "unknown")], True),
         ("torn_down", [("teardown", "completed")], False),
         ("torn_down", [], False),
+        ("torn_down", [("teardown", None)], True),
         ("failed", [("provision", None)], True),
         ("failed", [("provision", "nothing")], False),
         ("failed", [("provision", "partial")], True),
