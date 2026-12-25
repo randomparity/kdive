@@ -635,7 +635,11 @@ class Worker:
             return False
         if isinstance(result_ref, Finalized):
             if result_ref.job is None:
-                _log.warning("job %s ended before its change finished; result dropped", job.id)
+                _log.warning(
+                    "job %s ended before its change finished; result dropped",
+                    job.id,
+                    exc_info=result_ref.failure,
+                )
             elif result_ref.failure is not None:
                 span.set_outcome("error")
                 category = failure_category(result_ref.failure)

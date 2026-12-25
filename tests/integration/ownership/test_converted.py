@@ -26,6 +26,7 @@ from kdive.jobs.models import HandlerRegistry
 from kdive.mcp.tools import jobs as jobs_tools
 from kdive.providers.fault_inject import work
 from kdive.security.authz.rbac import Role
+from kdive.security.secrets.redaction import SecretRedactionFilter
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.services import effects
 from kdive.services.effects import EffectOperation
@@ -257,6 +258,32 @@ def test_a_forced_teardown_does_not_skip_a_hold(
         await _settled(world, results=["completed"], calls=1)
 
     _run(migrated_url, authority_role_dsns, TEARDOWN, drive)
+
+
+@BOTH
+def test_a_provider_error_is_logged_although_its_job_has_ended(
+    migrated_url: str,
+    authority_role_dsns: _Dsns,
+    operation: EffectOperation,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def drive(world: Scene) -> None:
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(world.work(delayed=True))
+            await world.called()
+            await _cancel(world)
+            world.end_call(steps=0)
+
+    secrets = SecretRegistry()
+    secrets.register("ended early", scope=None)
+    caplog.handler.addFilter(redaction := SecretRedactionFilter(secrets))
+    try:
+        _run(migrated_url, authority_role_dsns, operation, drive)
+    finally:
+        caplog.handler.removeFilter(redaction)
+    (record,) = [r for r in caplog.records if "result dropped" in r.getMessage()]
+    assert record.exc_text is not None
+    assert f"fault-inject {operation} [REDACTED] on" in record.exc_text
 
 
 @BOTH

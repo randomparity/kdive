@@ -435,7 +435,7 @@ async def _save(
                 await record_return(conn, change, result, credential=credential)
         except Exception as exc:
             raise ReturnUnsaved(change, result) from exc
-    return Finalized(saved, None if saved is None else failure)
+    return Finalized(saved, failure)
 
 
 async def _fail_job(

@@ -26,7 +26,7 @@ class Finalized:
     """The handler saved its job's end together with its change, so the worker must not (#3940).
 
     ``job`` is the row as saved, or ``None`` when the claim had already ended and nothing was saved
-    but the call's own result.
+    but the call's own result. ``failure`` is what the handler's work raised, saved or not.
     """
 
     job: Job | None
