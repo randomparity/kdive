@@ -32,6 +32,10 @@ recorded. If the request is canceled before a thread starts, nothing happens.
 | The replacement fails | today's error; the entry is `failed` |
 | The file was replaced but `applied` cannot be recorded | `infrastructure_failure` saying the file was replaced |
 
+If `failed` cannot be recorded, the caller still gets the write error. The server logs an outcome
+that it could not record, because a canceled request has no caller left to tell. The size and
+placeholder checks run before the lock, as today.
+
 **Audit format.** `args_digest` hashes all arguments, so it cannot be compared with a file. The
 `scope` text therefore holds the outcome and the plain SHA-256 of the UTF-8 content:
 `all-inventory-writeback:<attempted|applied|failed>:sha256:<hex>`. An operator compares it with
@@ -39,8 +43,8 @@ recorded. If the request is canceled before a thread starts, nothing happens.
 refused before `attempted` keeps today's single `all-inventory-writeback` entry.
 
 **After a crash** the kernel drops the lock. An `attempted` entry with no later outcome means the
-result is unknown: a matching digest means the file was replaced. Nothing retries. A new request is
-a new write.
+result is unknown. A matching digest means the file holds the intended content, although an earlier
+export may have written the same bytes. Nothing retries. A new request is a new write.
 
 **Why not a database lock.** It belongs to a pooled connection, which can close or return to the
 pool while the thread still runs. It would also miss a server that uses another database but the
@@ -57,6 +61,8 @@ ConfigMap exports and exports without `persist` do not change.
   - An editor or other program that ignores the lock can still change the file.
   - Some network mounts keep `flock` local to one node, and separate copies of the file have
     separate locks. The server cannot detect either, so the runbook states it.
+  - The lock covers the write, not the inventory read before it. An export that read earlier can
+    write later, and then holds the older inventory. Its digest identifies it.
   - A write that hangs keeps the lock, so later exports are refused until it ends or the server
     restarts. Releasing it earlier would allow the overlap this work removes.
   - If the host loses power, the file may return to its old content after an `applied` entry. The
@@ -78,4 +84,5 @@ Each test must fail when the behavior it protects is removed.
 - A process killed just before and just after the replacement: only `attempted` exists, its digest
   tells the two apart, and a new request succeeds.
 - Failure to record `attempted` leaves the file unchanged; failure to record `applied` says so.
+- An incomplete or oversized document is refused for the file target and gets no `attempted` entry.
 - The existing ConfigMap, fake-target and no-`persist` tests pass unchanged.
