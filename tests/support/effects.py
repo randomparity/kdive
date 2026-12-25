@@ -75,9 +75,11 @@ async def hold_system(
     return row[0], worker
 
 
-async def release_hold(conn: psycopg.AsyncConnection[Any], effect_id: UUID) -> None:
+async def release_hold(
+    conn: psycopg.AsyncConnection[Any], effect_id: UUID, *, result: str = "nothing"
+) -> None:
     await conn.execute(
-        "UPDATE effects SET closed_at = clock_timestamp(), result = 'nothing', "
+        "UPDATE effects SET closed_at = clock_timestamp(), result = %s, "
         "closed_by = 'recovery' WHERE id = %s",
-        (effect_id,),
+        (result, effect_id),
     )

@@ -15,6 +15,7 @@ family). No per-object / per-tenant label travels (ADR-0090 §4).
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -29,6 +30,7 @@ from kdive.domain.capacity.state import (
     SystemState,
 )
 from kdive.domain.catalog.resource_capabilities import ResourceCapabilities
+from kdive.services.allocation.occupancy import slot_holders
 
 if TYPE_CHECKING:
     from opentelemetry.metrics import CallbackOptions, Meter, Observation
@@ -42,14 +44,6 @@ _INVENTORY: tuple[tuple[str, type[StrEnum]], ...] = (
     ("systems", SystemState),
     ("runs", RunState),
     ("debug_sessions", DebugSessionState),
-)
-
-#: Allocation states that occupy a host-cap slot (ADR-0069). A queued ``requested`` row holds
-#: only a queue position and is excluded. Mirrors ``OCCUPYING_ALLOCATION_STATES``.
-_OCCUPYING_VALUES: tuple[str, ...] = (
-    AllocationState.GRANTED.value,
-    AllocationState.ACTIVE.value,
-    AllocationState.RELEASING.value,
 )
 
 
@@ -77,9 +71,9 @@ async def read_fleet_snapshot(conn: AsyncConnection) -> FleetSnapshot:
 
     Each object's counts are zero-filled across its full state enum so a state that drops to
     zero still emits a ``0`` series (a grouped ``COUNT(*)`` only returns states with rows).
-    Capacity ``used`` is occupying allocations per provider; ``total`` sums the advertised
-    ``concurrent_allocation_cap`` per provider, read through the typed capability view and
-    skipping (with a one-line warn) any resource whose cap is absent/invalid.
+    Capacity ``used`` is the occupied slots per provider, as admission counts them; ``total`` sums
+    the advertised ``concurrent_allocation_cap`` per provider, read through the typed capability
+    view and skipping (with a one-line warn) any resource whose cap is absent/invalid.
     """
     inventory: dict[str, Mapping[str, int]] = {}
     for table, enum in _INVENTORY:
@@ -104,16 +98,9 @@ async def _count_by_state(conn: AsyncConnection, table: str, enum: type[StrEnum]
 
 
 async def _capacity_used(conn: AsyncConnection) -> dict[str, int]:
-    used: dict[str, int] = {}
-    async with conn.cursor() as cur:
-        await cur.execute(
-            "SELECT r.kind, count(*) FROM allocations a JOIN resources r ON a.resource_id = r.id "
-            "WHERE a.state = ANY(%s) GROUP BY r.kind",
-            (list(_OCCUPYING_VALUES),),
-        )
-        for provider, count in await cur.fetchall():
-            used[str(provider)] = int(count)
-    return used
+    holders = await slot_holders(conn)
+    kinds = dict(await (await conn.execute("SELECT id, kind FROM resources")).fetchall())
+    return Counter(kinds[holder.resource_id] for holder in holders)
 
 
 async def _capacity_total(conn: AsyncConnection) -> dict[str, int]:

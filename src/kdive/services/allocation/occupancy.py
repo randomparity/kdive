@@ -1,0 +1,90 @@
+"""Decide which Allocations hold a slot, and its PCIe devices, on a host (ADR 0676).
+
+An Allocation holds its slot while it is live. It also holds it after it ended, while one of its
+Systems may still exist on the host: billing and the project's quota end with the lease, but the
+slot returns only when the teardown is confirmed or an inspection showed that nothing was left.
+Admission, promotion, ``resources.availability`` and the capacity gauge all count these rows.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import LiteralString
+from uuid import UUID
+
+from psycopg import AsyncConnection
+from psycopg.rows import class_row
+
+from kdive.domain.capacity.state import AllocationState
+from kdive.domain.pcie import PCIeClaim
+
+# A queued ``requested`` row holds only a queue position (ADR-0069). Counting it would block other
+# grants and its own promotion, so this is not the set of non-terminal states.
+OCCUPYING_ALLOCATION_STATES = (
+    AllocationState.GRANTED,
+    AllocationState.ACTIVE,
+    AllocationState.RELEASING,
+)
+OCCUPYING_ALLOCATION_STATE_VALUES = [state.value for state in OCCUPYING_ALLOCATION_STATES]
+
+# ``remaining`` lists the Allocations with a System that may still exist. A change without a result
+# is unfinished. A failed System is gone after a completed teardown, whatever its provision did.
+# One without a change that did anything never had a guest if its Allocation never became active;
+# else it predates recorded changes, and only a successful teardown job shows that its guest went.
+_HOLDERS: LiteralString = """
+WITH last_change AS (
+    SELECT DISTINCT ON (system_id) system_id, operation, result
+    FROM effects
+    WHERE result IS DISTINCT FROM 'nothing'
+    ORDER BY system_id, begun_at DESC, id DESC
+), remaining AS (
+    SELECT s.allocation_id
+    FROM systems s
+    JOIN allocations a ON a.id = s.allocation_id
+    LEFT JOIN last_change c ON c.system_id = s.id
+    WHERE s.state NOT IN ('torn_down', 'failed')
+       OR (c.system_id IS NOT NULL AND c.result IS NULL)
+       OR (s.state = 'failed' AND c.system_id IS NOT NULL
+           AND (c.operation, c.result) <> ('teardown', 'completed'))
+       OR (s.state = 'failed' AND c.system_id IS NULL AND a.active_started_at IS NOT NULL
+           AND NOT EXISTS (
+               SELECT 1 FROM jobs j
+               WHERE j.dedup_key = s.id::text || ':teardown' AND j.state = 'succeeded'
+           ))
+)
+SELECT a.id AS allocation_id, a.resource_id, a.project, a.state,
+       a.state = ANY(%(live)s) AS live, a.pcie_claim
+FROM allocations a
+WHERE a.resource_id IS NOT NULL
+  AND (%(resource_id)s::uuid IS NULL OR a.resource_id = %(resource_id)s)
+  AND (a.state = ANY(%(live)s) OR a.id IN (SELECT allocation_id FROM remaining))
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class SlotHolder:
+    """One occupied slot; ``live`` is false when only an unfinished cleanup holds it."""
+
+    allocation_id: UUID
+    resource_id: UUID
+    project: str
+    state: str
+    live: bool
+    pcie_claim: list[PCIeClaim]
+
+
+async def slot_holders(conn: AsyncConnection, resource_id: UUID | None = None) -> list[SlotHolder]:
+    """Return the occupied slots of one host, or of every host, each exactly once.
+
+    The answer decides a grant only while the caller holds the host's RESOURCE lock.
+    """
+    async with conn.cursor(row_factory=class_row(SlotHolder)) as cur:
+        await cur.execute(
+            _HOLDERS, {"live": OCCUPYING_ALLOCATION_STATE_VALUES, "resource_id": resource_id}
+        )
+        return await cur.fetchall()
+
+
+def claimed_devices(holders: list[SlotHolder]) -> list[PCIeClaim]:
+    """Return every PCIe device that ``holders`` keep from other Allocations."""
+    return [device for holder in holders for device in holder.pcie_claim]

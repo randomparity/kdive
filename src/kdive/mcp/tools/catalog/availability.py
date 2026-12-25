@@ -6,11 +6,10 @@ the pending-queue depth. It is a **point-in-time hint, never a reservation** —
 free can be taken by a concurrent grant before the agent requests it; the admission/
 scheduler path stays the authority (ADR-0070).
 
-Headroom uses the **same occupancy predicate as admission** —
-:data:`OCCUPYING_ALLOCATION_STATES` (the
-`GRANTED/ACTIVE/RELEASING` states, ADR-0069), imported from
-:mod:`kdive.services.allocation.admission.core` so the two reads can never disagree; a queued
-`requested` row holds only a queue position and is excluded. Availability is
+Headroom and free devices come from the slot holders that admission counts
+(:func:`kdive.services.allocation.occupancy.slot_holders`), so the two reads can never disagree: a
+slot whose Allocation ended stays in use until its System is gone, and a queued `requested` row
+holds only a queue position and is excluded. Availability is
 **schedulability-aware**: a `cordoned`, non-`available`, or invalid-cap host is flagged
 non-schedulable and never counts as "fits now", so the view never points the agent at a
 host every request would refuse.
@@ -24,6 +23,7 @@ host-derived PCIe labels are not returned (only the portable `bdf/vendor/device`
 from __future__ import annotations
 
 import logging
+from collections import defaultdict
 from typing import TYPE_CHECKING, Annotated, NamedTuple
 from uuid import UUID
 
@@ -38,7 +38,6 @@ from kdive.domain.capacity.state import AllocationState, ResourceStatus
 from kdive.domain.catalog.resources import Resource
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.lifecycle.records import SystemShape
-from kdive.domain.lifecycle.rules import NON_TERMINAL_ALLOCATION_STATE_VALUES
 from kdive.domain.pcie import (
     MatchOutcome,
     PCIeClaim,
@@ -53,9 +52,7 @@ from kdive.mcp.schema.tool_payloads import ToolPayload
 from kdive.mcp.tools import _docmeta
 from kdive.security.authz.rbac import Role, projects_with_role
 from kdive.services.allocation.admission.affinity import resource_visible_to_projects
-from kdive.services.allocation.admission.core import (
-    OCCUPYING_ALLOCATION_STATE_VALUES,
-)
+from kdive.services.allocation.occupancy import SlotHolder, claimed_devices, slot_holders
 
 if TYPE_CHECKING:
     from kdive.security.authz.context import RequestContext
@@ -110,31 +107,6 @@ def _size_ceiling(resource: Resource) -> tuple[int | None, int | None]:
     return ceiling
 
 
-def _resource_id(value: object) -> UUID:
-    if isinstance(value, UUID):
-        return value
-    if isinstance(value, str):
-        return UUID(value)
-    raise TypeError(f"expected UUID resource_id from allocations query, got {type(value).__name__}")
-
-
-async def _occupancy_by_resource(conn: AsyncConnection) -> dict[UUID, int]:
-    """Fleet-wide occupancy count per host (one query, no N+1).
-
-    Counts the host's allocations in the shared :data:`OCCUPYING_ALLOCATION_STATES` predicate
-    (GRANTED/ACTIVE/RELEASING), the same set admission's host-cap check counts; a queued
-    ``requested`` row is excluded. Hosts with zero occupancy are simply absent from the map.
-    """
-    async with conn.cursor() as cur:
-        await cur.execute(
-            "SELECT resource_id, count(*) FROM allocations "
-            "WHERE resource_id IS NOT NULL AND state = ANY(%s) GROUP BY resource_id",
-            (OCCUPYING_ALLOCATION_STATE_VALUES,),
-        )
-        rows = await cur.fetchall()
-    return {_resource_id(row[0]): int(row[1]) for row in rows}
-
-
 async def _queue_depth(conn: AsyncConnection) -> dict[str, JsonValue]:
     """Report pending-queue depth at fleet/kind granularity (ADR-0070).
 
@@ -162,32 +134,6 @@ async def _queue_depth(conn: AsyncConnection) -> dict[str, JsonValue]:
         else:
             by_kind[str(kind)] = int(count)
     return {"total": total, "by_kind": by_kind, "by_id": by_id}
-
-
-async def _claims_by_resource(conn: AsyncConnection) -> dict[UUID, list[PCIeClaim]]:
-    """Fleet-wide active PCIe claims grouped by host (one query, no per-host N+1).
-
-    Unions the ``pcie_claim`` snapshots of every allocation in the shared non-terminal
-    occupancy set read per host by
-    :func:`kdive.services.allocation.admission.pcie_claim.active_claims`, keyed by
-    ``resource_id``. Availability is an unlocked read — unlike the in-lock claim path, it
-    needs the whole fleet's occupancy in one round-trip, not one host under a held lock.
-    """
-    by_resource: dict[UUID, list[PCIeClaim]] = {}
-    async with conn.cursor() as cur:
-        await cur.execute(
-            "SELECT resource_id, pcie_claim FROM allocations "
-            "WHERE resource_id IS NOT NULL AND state = ANY(%s) AND pcie_claim <> '[]'::jsonb",
-            (list(NON_TERMINAL_ALLOCATION_STATE_VALUES),),
-        )
-        rows = await cur.fetchall()
-    for resource_id, held_list in rows:
-        bucket = by_resource.setdefault(_resource_id(resource_id), [])
-        for held in held_list:
-            bucket.append(
-                PCIeClaim(bdf=held["bdf"], vendor_id=held["vendor_id"], device_id=held["device_id"])
-            )
-    return by_resource
 
 
 def _free_descriptors(resource: Resource, claims: list[PCIeClaim]) -> list[PCIeDescriptor]:
@@ -356,18 +302,19 @@ async def availability_tool(
             except CategorizedError as exc:
                 return ToolResponse.failure_from_error(_TOOL, exc, suggested_next_actions=[_TOOL])
             resources = await _fetch_resources(conn, tuple(projects_with_role(ctx, Role.VIEWER)))
-            occupancy = await _occupancy_by_resource(conn)
-            claims = await _claims_by_resource(conn)
+            holders: defaultdict[UUID, list[SlotHolder]] = defaultdict(list)
+            for holder in await slot_holders(conn):
+                holders[holder.resource_id].append(holder)
             queue = await _queue_depth(conn)
         items: list[ToolResponse] = []
         global_fits: set[str] = set()
         for resource in resources:
-            free = _free_descriptors(resource, claims.get(resource.id, []))
+            free = _free_descriptors(resource, claimed_devices(holders[resource.id]))
             if not _passes_pcie_filter(free, pcie):
                 continue
             item = _host_item(
                 resource,
-                occupancy=occupancy.get(resource.id, 0),
+                occupancy=len(holders[resource.id]),
                 free=free,
                 shapes=shapes,
                 include_devices=include_devices,

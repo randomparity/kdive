@@ -52,7 +52,7 @@ class PCIeDescriptor(TypedDict):
 
 
 class PCIeClaim(TypedDict):
-    """A snapshot of a device held by an active (non-terminal) allocation.
+    """A snapshot of a device that an Allocation claimed, kept while it holds its slot.
 
     The matcher subtracts claims **by ``bdf``** — a claim names a resolved host-local device.
     """
