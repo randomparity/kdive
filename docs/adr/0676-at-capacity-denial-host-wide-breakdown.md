@@ -98,8 +98,8 @@ slot:
 | any other state except `failed`, also when its job has not started | yes |
 | `failed`, and its last change that did anything is a completed teardown | no |
 | `failed`, and its last change that did anything is another one | yes |
-| `failed`, no change did anything, and the Allocation never became active | no |
-| `failed`, no change did anything, and the Allocation became active | until a teardown job succeeds |
+| `failed`, no change did anything, and no System of its Allocation was ever `ready` | no |
+| `failed`, no change did anything, and a System of its Allocation was once `ready` | until a teardown job succeeds |
 
 The last two rows judge Systems from before changes were recorded. They have one limit: an old
 provision that failed before its System was ever ready counts as gone, as it does today, even if

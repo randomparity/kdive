@@ -36,8 +36,8 @@ slot stays in use:
 
 | What happened | Reconciler log |
 |---|---|
-| The teardown of a `failed` System failed or was canceled, or that of another System was canceled before it started | one warning, `orphaned system ... has a ... teardown job`, with the System and the job |
-| The teardown of another System failed | `stuck in tearing_down behind teardown job`; it may be repeated once |
+| The teardown of a `failed` System failed or was canceled, or that of another System did before the System became `tearing_down`, for example because the worker refused it | one warning, `orphaned system ... has a ... teardown job`, with the System and the job; the teardown is not repeated |
+| The teardown of another System failed after that | `stuck in tearing_down behind teardown job`; it may be repeated once |
 | The teardown of another System was canceled after the System became `tearing_down` | none |
 
 It never repeats a teardown whose result is unknown.
@@ -66,8 +66,13 @@ runbook](stuck-tearing-down-system.md).
 
 Remote-libvirt refuses teardown until #3934. A remote System whose lease ended keeps its slot until
 that is available. Keep the host cordoned. Or, after confirming on the host that the guest is gone, a
-`platform_operator` can raise its capacity with `ops.set_host_capacity`. Lower it again as soon as the
-System is torn down, or the host takes one guest too many. PCIe devices stay claimed either way.
+`platform_operator` can raise its capacity by one with `ops.set_host_capacity`. PCIe devices stay
+claimed either way.
+
+Set the old capacity again *before* the teardown that frees the slot. After it, the host can take one
+guest too many first. If the host is declared in `systems.toml`, a `platform_admin` must then run
+`inventory.clear_override` for it. Until then the reconciler does not apply the file's settings to
+this host.
 
 ## After an upgrade
 

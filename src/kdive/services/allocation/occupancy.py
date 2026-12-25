@@ -29,9 +29,9 @@ OCCUPYING_ALLOCATION_STATE_VALUES = [state.value for state in OCCUPYING_ALLOCATI
 
 # ``remaining`` lists the Systems that may still exist, with their last change that did anything. A
 # change without a result is unfinished. A failed System is gone after a completed teardown,
-# whatever its provision did. One without a change that did anything never had a guest if its
-# Allocation never became active; else it predates recorded changes, and only a successful teardown
-# job shows that its guest went.
+# whatever its provision did. One without a change that did anything never had a guest if no
+# System of its Allocation was ever ``ready`` (``active_started_at`` is not set); else it predates
+# recorded changes, and only a successful teardown job shows that its guest went.
 # This runs under the placement locks and nothing deletes old rows, so ``not_gone`` first drops the
 # torn-down Systems and, unless ``resource_id`` or ``system_id`` is NULL, those of other hosts or
 # other Systems. Only then is the last change of each looked up, by index.
