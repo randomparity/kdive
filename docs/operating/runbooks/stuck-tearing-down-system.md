@@ -155,7 +155,8 @@ and no repair or restart can begin. `missing_evidence` names what is not proved 
 what to do. When both proofs exist, the reconciler closes the change: a completed teardown moves the
 System to `torn_down`, a partial one can be repeated, and an unknown one fails its job
 (`change_result_unknown`). An unknown teardown is never repeated automatically: restart it with
-`systems.teardown`.
+`systems.teardown`. If that request is canceled while the Allocation is live, the reconciler runs it
+once after the Allocation ended (#4017).
 
 Read the failed job with `jobs.get`. Its `teardown_recovery_reason` is
 `teardown_automatic_replay_exhausted` after consumed recovery fails,

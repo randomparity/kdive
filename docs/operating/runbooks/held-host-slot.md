@@ -33,8 +33,8 @@ ORDER BY s.created_at;
 
 The reconciler tears down each System by itself, a `failed` one included. If the teardown was canceled
 while the Allocation was live, the reconciler queues it once more after the Allocation ended, but not
-while a change to the System is unfinished, and not if that teardown had started and its result is
-unknown. If the reconciler does not get the System torn down, the slot stays in use:
+while a change to the System is unfinished, and not if a removal of the guest that began
+after the teardown was requested has an unknown result. If the reconciler does not get the System torn down, the slot stays in use:
 
 | What happened | Reconciler log |
 |---|---|

@@ -623,8 +623,9 @@ async def repair_stalled_tearing_down_systems(
     current request, consuming its durable payload allowance with enqueue (ADR-0843). Only explicit
     worker retry exhaustion or reaper lease-expiry evidence permits a failed-job recycle; other
     outcomes need systems.teardown with a new or omitted idempotency key. A canceled
-    job is an operator stop, which `repair_orphaned_systems` ends with the lease (#4017), and
-    queued/running jobs remain owned by the normal worker retry path.
+    job is an operator stop. If the cancel came before the Allocation ended,
+    `repair_orphaned_systems` may restart the job after that (#4017). Queued/running jobs remain
+    owned by the normal worker retry path.
 
     A System with an unsettled external-boot activation is skipped: the worker refuses its
     unmarked teardown as a terminal conflict, so recycling it would only produce another failed

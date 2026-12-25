@@ -130,7 +130,7 @@ async def test_the_lease_is_that_of_the_system_of_the_job(host: Host) -> None:
 
 @asynccontextmanager
 async def _stopped_before_commit(transition: str) -> AsyncGenerator[tuple[asyncio.Event, ...]]:
-    """Stop the side that audits ``transition``, which is its last write."""
+    """Stop the side that audits ``transition``, after it changed the Allocation or the job."""
     reached, go, record = asyncio.Event(), asyncio.Event(), audit.record
 
     async def stopping(conn: Any, ctx: Any, event: audit.AuditEvent) -> None:
