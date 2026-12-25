@@ -285,8 +285,9 @@ async def _settle(
 async def _fail_build(conn: AsyncConnection, system: System) -> bool:
     """Fail a System whose provision or reprovision ended, and queue the teardown it may need.
 
-    The teardown belongs to the ended job's own request. Repair admits it, so it has no automatic
-    retry (ADR-0843). An existing teardown job, whatever its state, is left as it is.
+    The teardown carries the ended job's authorization, which for a repeated reprovision names its
+    first requester (ADR-0447). Repair admits it, so it has no automatic retry (ADR-0843). An
+    existing teardown job, whatever its state, is left as it is.
     """
     kind = _BUILDS[system.state]
     job = await _ended_job(conn, system.id, kind)

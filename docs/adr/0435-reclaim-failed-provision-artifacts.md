@@ -316,7 +316,10 @@ depends on the last call of the current request that is not known to have done n
 | provision | completed, partly done or unknown | yes |
 
 This applies when the reconciler settles the System. When a call returns an error, the job itself
-fails the System and queues nothing, as a provision does.
+fails the System and queues nothing, as a provision does. The queued teardown carries the
+reprovision job's authorization. A repeated request for the same profile reuses the job, which keeps
+its first requester ([ADR-0447](0447-recycle-terminal-redates-created-at.md)); the audit row of each
+`systems.reprovision` call names its own caller.
 
 The teardown inside a reprovision follows the same authority rule as the ordinary one. A System
 whose latest external-boot activation was not ended by the stranded-activation settlement keeps its
