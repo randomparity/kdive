@@ -66,10 +66,10 @@ runbook](stuck-tearing-down-system.md).
 
 ## Remote-libvirt
 
-Remote-libvirt refuses teardown until #3934. A remote System whose lease ended keeps its slot until
-that is available. Keep the host cordoned. Or, after confirming on the host that the guest is gone, a
-`platform_operator` can raise its capacity by one with `ops.set_host_capacity`. PCIe devices stay
-claimed either way.
+Remote-libvirt refuses teardown until #3934, except of a System that a provider-host authority owns.
+Any other remote System whose lease ended keeps its slot until that is available. Keep the host
+cordoned. Or, after confirming on the host that the guest is gone, a `platform_operator` can raise
+its capacity by one with `ops.set_host_capacity`. PCIe devices stay claimed either way.
 
 Set the old capacity again *before* the teardown that frees the slot. After it, the host can take one
 guest too many first. If the host is declared in `systems.toml` and any of its settings still differs

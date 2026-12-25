@@ -244,7 +244,10 @@ class GuestEgressCheck(Check):
             # The cross-process single-flight fence fired: another doctor run already holds the
             # live probe for this provider. Report it as error (the check could not be run to a
             # verdict here), never a contract fail — the egress path itself is unjudged.
-            return self._error("a probe is already in flight for this provider; retry shortly")
+            return self._error(
+                "a probe is already in flight for this provider; retry shortly. If this stays, a "
+                "dead run left its row in egress_probe_guests: check the host, then release the row"
+            )
         except Exception as exc:  # noqa: BLE001 - the secret/marker backend is down
             _log.error(
                 "guest egress probe marker registration failed for provider=%r domain=%s: %s",

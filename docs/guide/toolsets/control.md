@@ -65,5 +65,6 @@ inspect `systems.get` and the failed job's recovery guidance. Reinstalling and b
 a universal recovery path; state and external-boot gates still apply. A FAILED System can
 be torn down with `systems.teardown`, which deletes its disk, and stays FAILED. After its allocation
 ends, KDIVE normally does this once by itself, but never after a teardown whose result is unknown.
-Remote-libvirt refuses every teardown for now. See
+The teardown job can be refused, and its error then says why: remote-libvirt refuses it for now,
+unless a provider-host authority owns the System. See
 resource://kdive/docs/guide/toolsets/systems.md for lifecycle operations.
