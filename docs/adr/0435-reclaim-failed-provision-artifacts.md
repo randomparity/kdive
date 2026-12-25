@@ -337,8 +337,9 @@ hold it for good. The operator approved this change on 2026-12-25.
 teardown job (`FAILED_OR_CANCELED`), whatever state the System is in. That replaces `NEVER` in the
 #2978 amendment. Before, the close succeeded and left the guest running behind the ended job. The
 restart is an explicit request by a project admin, as `systems.teardown` is, and is audited as
-`teardown:recycled` with the caller's name. A succeeded job still replays, and jobs marked for the
-provider-host authority keep their own rules.
+`teardown:recycled` with the caller's name. A succeeded job still replays, and a teardown that the
+provider-host authority owns is not restarted
+([ADR-0620](0620-authority-owned-system-teardown.md)).
 
 **Failed Systems.** `repair_orphaned_systems` now also tears down a `failed` System whose Allocation
 has ended. That replaces the statements in the #2908, #2978 and #3940 amendments that no reconciler

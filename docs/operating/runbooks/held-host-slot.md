@@ -17,11 +17,34 @@ does not, or when an upgrade shows slots in use that used to be counted as free.
 As platform auditor, run `inventory.list` with the host's `resource_id`. Look for a System that is
 not `torn_down` and whose Allocation is `released`, `expired` or `failed`. A `failed` System holds
 the slot only if its guest may still exist; the listing does not show which, and repeating its
-teardown is safe.
+teardown is safe. `resources.drain` and `resources.deregister` report live Allocations only, not
+these Systems.
 
-The reconciler tears down each System once by itself, a `failed` one included. If that teardown
-failed or was canceled, it logs one warning, `orphaned system ... has a ... teardown job`, which names
-the System and the job. It does not repeat a teardown whose result is unknown.
+The listing starts with the newest System and stops at 200. If `data.truncated` is true, filter by
+project too, or read the oldest ones from the database:
+
+```sql
+SELECT s.id, s.project, s.state, a.state AS allocation_state, s.created_at
+FROM systems s JOIN allocations a ON a.id = s.allocation_id
+WHERE a.resource_id = '<resource-id>' AND s.state <> 'torn_down'
+  AND a.state IN ('released', 'expired', 'failed')
+ORDER BY s.created_at;
+```
+
+The reconciler tears down each System by itself, a `failed` one included. If that does not work, the
+slot stays in use:
+
+| What happened | Reconciler log |
+|---|---|
+| The teardown of a `failed` System failed or was canceled, or that of another System was canceled before it started | one warning, `orphaned system ... has a ... teardown job`, with the System and the job |
+| The teardown of another System failed | `stuck in tearing_down behind teardown job`; it may be repeated once |
+| The teardown of another System was canceled after the System became `tearing_down` | none |
+
+It never repeats a teardown whose result is unknown.
+
+A project operator can cancel a teardown job. The slot then stays in use, although neither the
+project's Allocation quota nor, for a `failed` System, its System quota counts it any more. Watch
+`in_use_held_only` and the warnings above on hosts that several projects share.
 
 `systems.get` returns `data.recovery` if a change to the System is unfinished. It names what is
 still missing.

@@ -143,7 +143,10 @@ A queued request is not refused: it goes on to its next matching host, or stays 
   ([ADR-0384](0384-refresh-discovered-resource-capabilities.md)).
 
 **Consequences.** After a release, a new grant or promotion can wait until the teardown is saved. A
-teardown that failed, or whose result is unknown, keeps the slot until an administrator repeats it.
+teardown that failed or was canceled, or whose result is unknown, keeps the slot until an administrator
+repeats it. No quota limits such slots: the Allocation quota is free again, and a `failed` System
+counts against no quota. A project operator can therefore keep slots of a shared host in use by
+canceling teardowns. That is audited, and `ops.force_teardown` clears them.
 Remote-libvirt refuses teardown until #3934, so a remote System keeps its slot after its lease. An
 upgrade can show slots in use that were counted as free; the
 [held-slot runbook](../operating/runbooks/held-host-slot.md) says how to find and clear them.
