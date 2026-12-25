@@ -243,24 +243,44 @@ def test_a_claim_does_not_miss_a_change_saved_while_it_runs(migrated_url: str) -
                 owner, JobKind.PROVISION, SystemPayload(system_id=str(system)), _AUTH, "slow"
             )
             await owner.execute("UPDATE jobs SET attempt = max_attempts WHERE id = %s", (slow.id,))
+            free = await queue.enqueue(
+                owner,
+                JobKind.PROVISION,
+                SystemPayload(system_id=str(await seed_system(owner))),
+                _AUTH,
+                "free",
+            )
             await owner.execute(
-                "UPDATE jobs SET lease_expires_at = clock_timestamp() + interval '1 second' "
+                "UPDATE jobs SET lease_expires_at = clock_timestamp() + interval '3 seconds' "
                 "WHERE id = %s",
                 (job.id,),
             )
+            before = await _job(owner, job.id)
             async with blocker.transaction():
                 await blocker.execute("LOCK TABLE external_boot_authorities")
                 async with first.transaction():
                     effect = await _begin(first, job, system)
-                    await owner.execute("SELECT pg_sleep(1.1)")
+                    await owner.execute(
+                        "SELECT pg_sleep(GREATEST(0, EXTRACT(EPOCH FROM lease_expires_at - "
+                        "clock_timestamp()) + 0.01)) FROM jobs WHERE id = %s",
+                        (job.id,),
+                    )
                     claim = asyncio.create_task(dequeue_as_current_worker(second, "second"))
                     await _wait_for_lock(owner, second)
             assert await claim is None, "a held System's job was claimed"
+            assert await _job(owner, job.id) == before
+            following = await dequeue_as_current_worker(second, "second")
+            assert following is not None and following.id == free.id
+            await owner.execute("SELECT 1 FROM jobs FOR UPDATE NOWAIT")
             assert await effects.record_return(
                 first, effect, EffectResult.COMPLETED, credential=_CREDENTIAL
             )
 
     asyncio.run(drive())
+
+
+async def _job(conn: AsyncConnection, job_id: UUID) -> tuple[object, ...] | None:
+    return await (await conn.execute("SELECT * FROM jobs WHERE id = %s", (job_id,))).fetchone()
 
 
 async def _wait_for_lock(conn: AsyncConnection, waiter: AsyncConnection) -> None:
