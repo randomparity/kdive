@@ -290,7 +290,11 @@ This changes four earlier amendments:
   System. That also drops the #2978 amendment's refusal in `ops.force_teardown`. For such a System a
   forced close restarts a failed or canceled teardown job, because the rebuild would otherwise
   become `ready` under a closed investigation; for other Systems it still replays it. One part stays:
-  `repair_orphaned_systems` still skips the System until it leaves `reprovisioning`.
+  `repair_orphaned_systems` still skips the System until it leaves `reprovisioning`, no longer for a
+  missing edge but because a teardown queued there could repeat an unknown teardown, which only an
+  explicit request may do. So if the reprovision of an orphaned System ends in `failed`, nothing
+  tears it down unless the settlement below queued a teardown. The teardown of failed Systems when
+  their lease ends belongs to a later part of #3941.
 - **#2979 (reprovision refuses under a live teardown job):** the refusal stays. The teardown
   handler's terminal `conflict` behind it is gone, because the handler can now do the work.
 - **#2980 (the reconciler settles a stalled reprovision):** the lane and its 15-minute wait are
