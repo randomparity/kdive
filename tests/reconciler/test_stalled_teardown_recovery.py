@@ -19,6 +19,7 @@ from tests.reconciler.recovery_support import (
 )
 from tests.reconciler.recovery_support import seed_teardown_job as _seed_teardown_job
 from tests.reconciler.recovery_support import teardown_job as _teardown_job
+from tests.support.effects import hold_system, release_hold
 
 
 @pytest.mark.parametrize("state", [JobState.FAILED, JobState.SUCCEEDED])
@@ -75,6 +76,31 @@ def test_creates_missing_teardown_job(migrated_url: str) -> None:
             await pool.open()
             assert await run_repair(pool, repair_stalled_tearing_down_systems) == 1
         assert await _teardown_job(conn, system_id) == (JobState.QUEUED.value, 0)
+        await conn.close()
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize(
+    ("results", "queued"), [(["unknown"], 0), (["unknown", "nothing"], 1)], ids=["last", "earlier"]
+)
+def test_an_unknown_teardown_is_replayed_only_for_a_later_request(
+    migrated_url: str, results: list[str], queued: int
+) -> None:
+    """Only a new request can follow an unknown result, and it has its own replay (ADR 0843)."""
+
+    async def _run() -> None:
+        conn = await connect(migrated_url)
+        system_id = await seed_system(conn, system_state=SystemState.TEARING_DOWN)
+        await _seed_teardown_job(conn, system_id, state=JobState.FAILED)
+        for result in results:
+            change, _worker = await hold_system(conn, system_id)
+            await release_hold(conn, change, result=result)
+        async with AsyncConnectionPool(migrated_url, min_size=1, open=False) as pool:
+            await pool.open()
+            assert await run_repair(pool, repair_stalled_tearing_down_systems) == queued
+        expected = (JobState.QUEUED.value, 0) if queued else (JobState.FAILED.value, 3)
+        assert await _teardown_job(conn, system_id) == expected
         await conn.close()
 
     asyncio.run(_run())
