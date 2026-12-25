@@ -33,8 +33,9 @@ ORDER BY s.created_at;
 
 The reconciler tears down each System by itself, a `failed` one included. If the teardown was canceled
 while the Allocation was live, the reconciler queues it once more after the Allocation ended, but not
-while a change to the System is unfinished, and not if a removal of the guest that began
-after the teardown was requested has an unknown result. If the reconciler does not get the System torn down, the slot stays in use:
+while a change to the System is unfinished, and not if a removal of the guest that began after the
+teardown was requested has an unknown result. If the reconciler does not get the System torn down, the
+slot stays in use:
 
 | What happened | Reconciler log |
 |---|---|
@@ -88,7 +89,9 @@ deletes the disks of old failed Systems.** Copy any that you need before the upg
 failed before it was ever ready holds no slot, even if part of its guest is left.
 
 A teardown that was canceled before the upgrade to the version with #4017 is not queued again, because
-the job does not say whether the Allocation was live then. Tear such a System down yourself.
+the job does not say whether the Allocation was live then. As project `admin`, request
+`systems.teardown` for such a System, which also works after its Allocation ended. A platform admin can
+use `ops.force_teardown` instead.
 
 ## Keep the disk of a failed System
 

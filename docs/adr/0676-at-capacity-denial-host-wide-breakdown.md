@@ -170,6 +170,10 @@ is `released`, `expired` or `failed`, whoever requested the teardown. That is th
 is live, `operator` is enough, as before. Other job kinds keep their rules. A job whose System cannot
 be found needs `admin`.
 
+The check asks whether the Allocation is `granted`, `active` or `releasing`, so any other state, also
+one that is added later, needs `admin`. `releasing` is only set and left within the transaction of a
+release, so no cancel sees it, and a crash leaves the state from before.
+
 **The check.** Release and expiry change the Allocation under the PROJECT and ALLOCATION locks. The
 cancel takes the ALLOCATION lock, reads the state, checks the role, and only then locks and cancels
 the job, in one transaction. A cancel that waited for a release therefore needs `admin`, and a release

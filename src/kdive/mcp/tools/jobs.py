@@ -534,7 +534,8 @@ def register(app: FastMCP, pool: AsyncConnectionPool) -> None:
         cancelling its teardown requires admin, because the host slot stays in use until the
         System is gone. A teardown cancelled before that is queued once more when the allocation
         ends, unless a removal of the guest that began after the teardown was requested has an
-        unknown result. An authority-owned preactivation teardown cannot be canceled; wait for it
+        unknown result. That also deletes the disk of a failed System, so copy the disk before the
+        allocation ends. An authority-owned preactivation teardown cannot be canceled; wait for it
         to finish.
         """
         return await cancel_job(pool, current_context(), job_id)

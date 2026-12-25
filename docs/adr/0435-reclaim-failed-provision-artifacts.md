@@ -401,13 +401,23 @@ never restarted by itself.
 job if all of these are true:
 
 - the job is canceled and has that key;
-- the Allocation has ended, and the guest may still exist (ADR-0676);
+- the Allocation has ended, and the guest may still exist (ADR-0676). If the canceled job's own call
+  completed the removal, the reconciler only saves that;
 - no change to the System is unfinished, and the last one that did anything is not a teardown with an
   unknown result ([ADR-0902](0902-claim-begin-settle-and-recover-job-work.md)), unless the canceled
   request came after that teardown began;
 - the System is not `reprovisioning`, and the provider-host authority does not own the job.
 
 If only a change or a rebuild is unfinished, a later pass restarts the job.
+
+The last change to the System counts, not only its last teardown. An unknown result of another
+operation, such as a provision, does not stop the restart, because the guest it may have left must be
+removed.
+
+`jobs.cancel` is the only way to cancel a teardown job. The other code that cancels jobs acts only on
+provision, build and capture jobs, so it has no key to set. Nothing else writes the key: details that
+a provider reports are saved under other names, and a worker or a repair that comes back to a canceled
+job changes nothing in it.
 
 The exception for an unknown result keeps to ADR-0902, which lets an authorized teardown follow one.
 Only a request by an administrator can come after the unknown teardown, because the reconciler makes
