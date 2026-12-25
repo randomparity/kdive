@@ -625,7 +625,7 @@ def test_close_force_restarts_an_ended_teardown_of_a_reprovisioning_system(
                     conn,
                     JobKind.TEARDOWN,
                     TeardownPayload(system_id=str(system)),
-                    Authorizing(principal="user-1", agent_session=None, project="proj"),
+                    Authorizing(principal="someone-else", agent_session=None, project="proj"),
                     f"{system}:teardown",
                 )
                 await conn.execute("UPDATE jobs SET state = %s WHERE id = %s", (prior, job.id))
@@ -634,6 +634,15 @@ def test_close_force_restarts_an_ended_teardown_of_a_reprovisioning_system(
             async with pool.connection() as conn:
                 found = await conn.execute("SELECT state FROM jobs WHERE id = %s", (job.id,))
                 assert await found.fetchone() == ("queued",)
+                # The job keeps its first requester, so the audit names this one (ADR-0447).
+                audited = await conn.execute(
+                    "SELECT principal, tool FROM audit_log "
+                    "WHERE object_id = %s AND transition = 'teardown:recycled'",
+                    (system,),
+                )
+                assert await audited.fetchall() == [
+                    (_ctx(Role.ADMIN).principal, "investigations.close")
+                ]
 
     asyncio.run(_run())
 
