@@ -13,7 +13,7 @@ each host's kdive-owned domains — ownership is the kdive metadata tag when pre
 exactly what local would. ``destroy`` fans out with :func:`find_over_fleet` to the one host that
 holds the named domain and runs the same destroy+undefine+overlay-reclaim teardown provisioning
 does (ADR-0080 §4), idempotent over an already-absent domain/volume/pool — the contract the
-composite's egress-probe fan-out relies on. The fleet helpers isolate an unreachable host (log +
+composite's fan-out relies on. The fleet helpers isolate an unreachable host (log +
 skip), so one down host never aborts the fleet-wide sweep; a genuine libvirt error on a
 *reachable* host still surfaces. The blocking libvirt calls run only under the ``live_vm`` gate;
 the ownership predicate and per-host teardown are unit-tested directly with fakes.

@@ -5,7 +5,7 @@ Coverage maps to the #270 acceptance bullets:
 * a blocked guest->object-store path -> ``fail`` with the open-the-``FORWARD`` fix;
 * a healthy path -> ``pass``; a provider/host unreachable -> ``error`` (never a ``fail``);
 * concurrent invocations spin **exactly one** guest (single-flight per provider);
-* teardown failure does not change the verdict (the reaper is the backstop);
+* teardown failure does not change the verdict (it is logged);
 * a presigned URL is never returned/logged in the clear (``redact_presigned``).
 
 The DB-backed marker lifecycle (register/heartbeat/release + the one-live-row-per-provider
@@ -202,7 +202,7 @@ def test_teardown_failure_does_not_change_verdict(migrated_url: str, caplog) -> 
         async with _pool(migrated_url) as pool:
             with caplog.at_level(logging.WARNING, logger="kdive.diagnostics.egress_probe"):
                 result = await _check("p", guest, EgressProbeRegistry(pool)).run()
-        # teardown raised but the verdict stands (the reaper is the backstop).
+        # teardown raised but the verdict stands.
         assert result.status is CheckStatus.PASS
 
     asyncio.run(_run())
@@ -233,8 +233,8 @@ def test_release_failure_does_not_change_verdict(migrated_url: str, caplog) -> N
 
 def test_heartbeat_keeps_beating_for_a_slow_probe(migrated_url: str) -> None:
     # A probe whose boot+exec exceeds the beat interval must keep advancing its heartbeat, or
-    # the reaper would reap a live (slow) probe mid-check (ADR-0091 §3). Assert the heartbeat
-    # advances more than once during a probe that runs across several beat intervals.
+    # it looks like a dead run (ADR-0091 §3). Assert the heartbeat advances
+    # more than once during a probe that runs across several beat intervals.
     async def _run() -> None:
         guest = _FakeGuest(outcome=EgressOutcome.REACHABLE, provision_delay=0.15)
         async with _pool(migrated_url) as pool:
@@ -263,7 +263,7 @@ def test_heartbeat_keeps_beating_for_a_slow_probe(migrated_url: str) -> None:
     asyncio.run(_run())
 
 
-def test_probe_domain_carries_the_reaper_marker_prefix(migrated_url: str) -> None:
+def test_probe_domain_carries_the_marker_prefix(migrated_url: str) -> None:
     async def _run() -> None:
         guest = _FakeGuest()
         async with _pool(migrated_url) as pool:

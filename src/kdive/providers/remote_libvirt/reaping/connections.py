@@ -120,8 +120,8 @@ def open_libvirt_reaper[ConnT: ClosableConn](uri: str) -> ConnT:
     tune — libvirt honours no connect-timeout URI parameter). :func:`_enter_host` already isolates
     that raise as the unreachable-host case it logs and skips, so no caller changes.
 
-    Every fleet-fan-out reaper shares this opener — the dump-volume sweep, the leaked-domain and
-    leaked-probe sweeps through :class:`RemoteLibvirtInfraReaper`, and #1947's capture reaper when
+    Every fleet-fan-out reaper shares this opener — the dump-volume sweep, the leaked-domain
+    sweep through :class:`RemoteLibvirtInfraReaper`, and #1947's capture reaper when
     it lands — which is what makes one gate cover them all. It runs inside ``remote_connection``'s
     materialized pkipath, so an unreachable host still costs one materialize-and-delete cycle; the
     gate reads none of that material.
