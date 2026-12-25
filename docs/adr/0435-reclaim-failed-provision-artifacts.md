@@ -287,10 +287,14 @@ This changes four earlier amendments:
 
 - **#2928 (teardown refuses a `reprovisioning` System):** replaced. `systems.teardown`,
   `ops.force_teardown`, `investigations.close(force=True)` and the teardown job now accept such a
-  System. That also drops the #2978 amendment's refusal in `ops.force_teardown`. One part stays:
+  System. That also drops the #2978 amendment's refusal in `ops.force_teardown`. For such a System a
+  forced close restarts a failed or canceled teardown job, because the rebuild would otherwise
+  become `ready` under a closed investigation; for other Systems it still replays it. One part stays:
   `repair_orphaned_systems` still skips the System until it leaves `reprovisioning`, no longer for a
   missing edge but because a teardown queued there could repeat an unknown teardown, which only an
-  explicit request may do. If the reprovision ends in `failed`, the next amendment applies.
+  explicit request may do. So if the reprovision of an orphaned System ends in `failed`, nothing
+  tears it down unless the settlement below queued a teardown. The teardown of failed Systems when
+  their lease ends belongs to a later part of #3941.
 - **#2979 (reprovision refuses under a live teardown job):** the refusal stays. The teardown
   handler's terminal `conflict` behind it is gone, because the handler can now do the work.
 - **#2980 (the reconciler settles a stalled reprovision):** the lane and its 15-minute wait are
@@ -335,15 +339,20 @@ hold it for good. The operator approved this change on 2026-12-25.
 
 **Forced close.** `investigations.close(force=True)` now restarts a failed or canceled ordinary
 teardown job (`FAILED_OR_CANCELED`), whatever state the System is in. That replaces `NEVER` in the
-#2978 amendment. Before, the close succeeded and left the guest running behind the ended job. The
-restart is an explicit request by a project admin, as `systems.teardown` is, and is audited as
-`teardown:recycled` with the caller's name. A succeeded job still replays, and a teardown that the
-provider-host authority owns is not restarted
+#2978 amendment. It also replaces the rule in the earlier #3941 amendment of 2026-12-25 ("a
+reprovision records its two calls and can be torn down") that only a `reprovisioning` System gets
+this restart and other Systems still replay the job. Before, the close succeeded and left the guest
+running behind the ended job. The restart is an explicit request by a project admin, as
+`systems.teardown` is, and is audited as `teardown:recycled` with the caller's name. A succeeded job
+still replays, and a teardown that the provider-host authority owns is not restarted
 ([ADR-0620](0620-authority-owned-system-teardown.md)).
 
 **Failed Systems.** `repair_orphaned_systems` now also tears down a `failed` System whose Allocation
-has ended. That replaces the statements in the #2908, #2978 and #3940 amendments that no reconciler
-lane does so. It queues one teardown job, as the reconciler, if all of these are true:
+has ended. That replaces the statements in the #2908, #2929, #2978 and #3940 amendments that no
+reconciler lane does so. It also replaces two sentences of the earlier #3941 amendment: that nothing
+tears down an orphaned System whose reprovision ended in `failed`, unless the settlement queued a
+teardown, and that this belongs to a later part of #3941. It queues one teardown job, as the
+reconciler, if all of these are true:
 
 - the guest may still exist, by the rule that decides whether the slot is held (ADR-0676);
 - no change to the System is unfinished, and the last one is not a teardown with an unknown result,

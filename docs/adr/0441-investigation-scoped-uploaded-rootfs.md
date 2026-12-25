@@ -378,9 +378,9 @@ a startup co-location gate:
 
 The **backing** hazard keys on overlay-file absence, **not** System state, because the overlay *is* the
 exact thing that holds the base open as a qcow2 backing file (ADR-0060) — no state value is a faithful
-proxy. In particular a `failed` System is terminal but per ADR-0435 can never become `torn_down`
-(`failed -> torn_down` is not a legal edge), and the reconciler's orphan teardown leaves it `failed`
-(ADR-0435, amended 2026-12-25, #3941), so its row persists indefinitely; keying the
+proxy. In particular a `failed` System is terminal but per ADR-0435 can never run teardown
+(`failed -> torn_down` is not a legal edge) and is excluded from the reconciler's orphan teardown
+(`repair_orphaned_systems` treats `failed` as terminal), so its row persists indefinitely; keying the
 backing hazard on state would let a single `failed` System pin the SENSITIVE base **forever**, defeating
 even the TTL backstop. Overlay-absence lets the base drain the moment ADR-0435's provision-failure
 reclaim removes the `failed` System's overlay. The narrow state read in condition (b) is only the
@@ -389,6 +389,10 @@ the failed-System pin. The gate is a point-in-time probe, not a persistent refco
 defers one pass); keeping the object+row and file on one gate means a bound System that must
 re-materialize (reprovision, or a host base lost to a disk fault) always finds the object present to
 re-download.
+
+> *Amended (2026-12-25, #3941, [ADR-0435](0435-reclaim-failed-provision-artifacts.md)).* The
+> reconciler's orphan teardown now includes a `failed` System whose Allocation has ended. The System
+> stays `failed`, so its row still persists indefinitely and the decision above does not change.
 
 The per-System teardown rootfs reclaim (ADR-0434 §4) is **removed**, and so is ADR-0435's
 provision-failure reclaim of the (now shared) base (decision 5). #1501's *failed-provision* orphan was
