@@ -30,6 +30,13 @@ uses the normal job attempt limit. The global error taxonomy keeps lease expiry 
 Old rows without evidence require operator inspection. Persistent failures still emit the
 existing warning. An admin can correct the cause and submit a new explicit teardown key.
 
+### Amendment (2026-12-24): An expired lease is not enough on its own (#3940)
+
+"Lease expiry alone cannot prove a worker stopped" was a stated limit of this record. Under
+[ADR-0902](0902-claim-begin-settle-and-recover-job-work.md), a teardown whose worker disappeared
+during the provider call now holds its System. The reaper still records the evidence described
+above, but the replay is admitted only after that hold is closed with both proofs.
+
 ## Considered & rejected
 
 - Leave the reaper unchanged. Verified by the three-claim PostgreSQL reproduction above.

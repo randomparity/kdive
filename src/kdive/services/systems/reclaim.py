@@ -14,9 +14,12 @@ from psycopg.rows import dict_row
 from kdive.artifacts.console.sidecar import sidecar_object_name
 from kdive.db.locks import LockScope, advisory_xact_lock
 from kdive.db.remote_module_attempt_obligations import RemoteModuleAttemptObligationRepository
-from kdive.db.repositories import delete_devices_for_system, delete_snapshots_for_system
+from kdive.db.repositories import SYSTEMS, delete_devices_for_system, delete_snapshots_for_system
+from kdive.domain.capacity.state import SystemState
+from kdive.domain.lifecycle.records import System
 from kdive.providers.shared.runtime_paths import pcap_dir
 from kdive.security.secrets.system_bootstrap_key import delete_system_bootstrap_key
+from kdive.services.effects import EffectOperation, EffectResult, last_change
 from kdive.store.objectstore import artifact_key
 
 _log = logging.getLogger(__name__)
@@ -95,6 +98,36 @@ async def _reclaim_sysrq_artifacts(
     await _reclaim_system_artifact_rows(conn, store, system_id, _SYSRQ_DIAGNOSTIC_LIKE)
 
 
+async def teardown_completed(conn: AsyncConnection, system: System) -> bool:
+    """Return whether the System's last change already tore it down and only its state is behind."""
+    if system.state is not SystemState.TEARING_DOWN:
+        return False
+    last = await last_change(conn, system.id)
+    return (
+        last is not None
+        and last.operation == EffectOperation.TEARDOWN
+        and last.result == EffectResult.COMPLETED
+    )
+
+
+async def settle_torn_down(conn: AsyncConnection, system_id: UUID) -> bool:
+    """Record that a System's domain, snapshots and devices are gone (#3940).
+
+    Runs in the caller's transaction, under the System lock. Returns whether the System moved to
+    ``torn_down``, which the caller must audit; a System that is already terminal keeps its state.
+    """
+    await delete_snapshots_for_system(conn, system_id)
+    await delete_devices_for_system(conn, system_id)
+    await delete_system_bootstrap_key(conn, system_id)
+    system = await SYSTEMS.get(conn, system_id)
+    if system is None or system.state is not SystemState.TEARING_DOWN:
+        return False
+    obligations = RemoteModuleAttemptObligationRepository()
+    await obligations.worker_discharge_system_mutation_obligations(conn, system_id)
+    await SYSTEMS.update_state(conn, system_id, SystemState.TORN_DOWN)
+    return True
+
+
 async def reclaim_system_core_after_provider_teardown(
     conn: AsyncConnection,
     artifact_store: RetiredKeyBatchDeleter,
@@ -131,4 +164,9 @@ async def reclaim_system_core_after_provider_teardown(
         )
 
 
-__all__ = ["RetiredKeyBatchDeleter", "reclaim_system_core_after_provider_teardown"]
+__all__ = [
+    "RetiredKeyBatchDeleter",
+    "reclaim_system_core_after_provider_teardown",
+    "settle_torn_down",
+    "teardown_completed",
+]

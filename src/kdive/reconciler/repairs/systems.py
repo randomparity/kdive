@@ -40,7 +40,7 @@ from kdive.jobs.payloads import (
 from kdive.reconciler.repairs.allocations import SYSTEM_RECONCILER_PRINCIPAL
 from kdive.security import audit
 from kdive.services.debug.detach import detach_audit_event, detach_system_debug_sessions
-from kdive.services.effects import is_held
+from kdive.services.effects import EffectOperation, EffectResult, is_held, last_change
 from kdive.services.systems.authority_owned import (
     enqueue_control_teardown,
 )
@@ -533,10 +533,15 @@ async def _repair_stalled_teardown_candidate(
                 _STUCK_TEARING_DOWN_RUNBOOK,
             )
             return False
+        reason = None if existing is None else _stalled_teardown_replay_denial(existing, system_id)
+        last = await last_change(conn, system_id)
         if (
-            existing is not None
-            and (reason := _stalled_teardown_replay_denial(existing, system_id)) is not None
+            last is not None
+            and last.operation == EffectOperation.TEARDOWN
+            and last.result == EffectResult.UNKNOWN
         ):
+            reason = "teardown_result_unknown"  # Only an admin may repeat it (#3940).
+        if existing is not None and reason is not None:
             _warn_stalled_teardown_once(
                 history,
                 system_id,

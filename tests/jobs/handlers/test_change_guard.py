@@ -1,0 +1,147 @@
+"""A change that could not be recovered is refused before it starts (#3940)."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from dataclasses import replace
+from typing import Any
+
+import pytest
+from psycopg import AsyncConnection
+
+from kdive.domain.capacity.state import SystemState
+from kdive.domain.catalog.resources import ResourceKind
+from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.domain.operations.jobs import JobKind
+from kdive.jobs.handlers import change_guard, systems
+from kdive.jobs.handlers.change_guard import FakeCase
+from kdive.jobs.payloads import Authorizing, SystemPayload, TeardownPayload
+from kdive.providers.core.invocation import ProviderInvocation
+from kdive.providers.core.resolver import ProviderResolver
+from kdive.providers.core.runtime import ChangeRecovery, ProviderRuntime
+from kdive.providers.fault_inject.composition import build_runtime
+from kdive.providers.fault_inject.inventory import FaultInjectInventory
+from kdive.services.effects import EffectOperation
+from tests.reconciler.conftest import seed_system
+from tests.support.worker_fence import enqueue_and_claim, run_claimed
+
+_LOCAL = ChangeRecovery("qemu:///system", lambda _exc: False)
+_OPERATIONS = pytest.mark.parametrize("operation", list(EffectOperation))
+
+
+class _NoProvider(FaultInjectInventory):
+    def record(self, system_id: Any, domain_name: str) -> None:
+        raise AssertionError("a refused provision reached the provider")
+
+    def forget(self, domain_name: str) -> None:
+        raise AssertionError("a refused teardown reached the provider")
+
+
+def _runtime(recovery: ChangeRecovery | None) -> ProviderRuntime:
+    runtime = build_runtime(inventory=_NoProvider(), invocation=ProviderInvocation.synchronous())
+    return replace(runtime, binding=None, change_recovery=recovery)
+
+
+def _refusal(
+    url: str,
+    worker_dsn: str,
+    operation: EffectOperation,
+    kind: ResourceKind,
+    recovery: ChangeRecovery | None,
+    *,
+    boot_id: bool = True,
+) -> CategorizedError:
+    """Run the operation's job as a worker and return why it was refused."""
+
+    async def run() -> CategorizedError:
+        async with (
+            await AsyncConnection.connect(url, autocommit=True) as owner,
+            await AsyncConnection.connect(worker_dsn, autocommit=True) as worker,
+        ):
+            provision = operation is EffectOperation.PROVISION
+            state = SystemState.PROVISIONING if provision else SystemState.READY
+            system = await seed_system(owner, system_state=state)
+            await owner.execute("UPDATE resources SET kind = %s", (kind.value,))
+            payload = SystemPayload if provision else TeardownPayload
+            job = await enqueue_and_claim(
+                owner,
+                JobKind(operation.value),
+                payload(system_id=str(system)),
+                Authorizing(principal="alice", agent_session=None, project="proj"),
+                f"{system}:{operation.value}",
+            )
+            if not boot_id:
+                await owner.execute(
+                    "UPDATE worker_incarnations SET authority_kind = 'docker', "
+                    "authority_binding = authority_binding - 'boot_id'"
+                )
+            handler: Callable[..., Any] = getattr(systems, f"{operation.value}_handler")
+            ports = {} if provision else {"artifact_store": object()}
+            resolver = ProviderResolver({kind: _runtime(recovery)})
+            with pytest.raises(CategorizedError) as refused:
+                await run_claimed(handler, worker, job, resolver=resolver, **ports)
+            row = await (
+                await owner.execute("SELECT s.state, (SELECT count(*) FROM effects) FROM systems s")
+            ).fetchone()
+            assert row == (state.value, 0), "a refused operation left a trace"
+            return refused.value
+
+    return asyncio.run(run())
+
+
+@pytest.fixture
+def worker_dsn(authority_role_dsns: Callable[[str], str]) -> str:
+    return authority_role_dsns("kdive_worker")
+
+
+def _expect(error: CategorizedError, reason: str) -> None:
+    assert (error.category, error.terminal) == (ErrorCategory.CONFIGURATION_ERROR, True)
+    assert error.details["reason"] == reason
+
+
+@_OPERATIONS
+@pytest.mark.parametrize("missing", list(FakeCase))
+def test_a_real_provider_waits_for_every_case_on_the_fake(
+    migrated_url: str,
+    worker_dsn: str,
+    monkeypatch: pytest.MonkeyPatch,
+    operation: EffectOperation,
+    missing: FakeCase,
+) -> None:
+    proved = {operation: frozenset(FakeCase) - {missing}}
+    monkeypatch.setattr(change_guard, "PROVED_ON_FAKE", proved)
+    error = _refusal(migrated_url, worker_dsn, operation, ResourceKind.LOCAL_LIBVIRT, _LOCAL)
+    _expect(error, "operation_not_proved_on_fake")
+    assert missing.value in str(error)
+
+
+@_OPERATIONS
+def test_an_operation_that_claims_no_case_is_refused(
+    migrated_url: str,
+    worker_dsn: str,
+    monkeypatch: pytest.MonkeyPatch,
+    operation: EffectOperation,
+) -> None:
+    monkeypatch.setattr(change_guard, "PROVED_ON_FAKE", {})
+    error = _refusal(migrated_url, worker_dsn, operation, ResourceKind.LOCAL_LIBVIRT, _LOCAL)
+    _expect(error, "operation_not_proved_on_fake")
+
+
+@_OPERATIONS
+@pytest.mark.parametrize("kind", [ResourceKind.LOCAL_LIBVIRT, ResourceKind.REMOTE_LIBVIRT])
+def test_a_provider_on_another_host_is_refused(
+    migrated_url: str, worker_dsn: str, operation: EffectOperation, kind: ResourceKind
+) -> None:
+    error = _refusal(migrated_url, worker_dsn, operation, kind, None)
+    _expect(error, "provider_change_not_recoverable")
+
+
+@_OPERATIONS
+def test_a_local_worker_without_a_boot_id_is_refused(
+    migrated_url: str, worker_dsn: str, operation: EffectOperation
+) -> None:
+    error = _refusal(
+        migrated_url, worker_dsn, operation, ResourceKind.LOCAL_LIBVIRT, _LOCAL, boot_id=False
+    )
+    _expect(error, "worker_boot_id_missing")

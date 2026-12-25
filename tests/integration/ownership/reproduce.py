@@ -1,34 +1,31 @@
 """Run explicitly by path. Move each recovered invariant into ordinary CI with #3921."""
 
-import pytest
+import asyncio
 
-from tests.integration.ownership.cases import experiment
+from kdive.services.effects import EffectOperation
+from tests.integration.ownership.cases import capacity, experiment
+from tests.integration.ownership.converted import scene
+from tests.integration.ownership.evidence import require_held
 from tests.integration.ownership.resources import Bucket
 
 
-@pytest.mark.parametrize(
-    ("point", "loss"),
-    [
-        ("before-create", False),
-        ("after-create", False),
-        ("after-create", True),
-        ("after-write", False),
-        ("before-destroy", False),
-        ("after-destroy", False),
-        ("after-destroy", True),
-    ],
-)
-def test_unsafe_replay(migrated_url: str, bucket: Bucket, point: str, loss: bool) -> None:
-    experiment(migrated_url, bucket, point, loss=loss).require_safe()
+def test_unsafe_capture_replay(migrated_url: str, bucket: Bucket) -> None:
+    """Owned by #3943."""
+    experiment(migrated_url, bucket, "after-write").require_safe()
 
 
-@pytest.mark.parametrize("point", ["before-destroy", "after-destroy"])
-@pytest.mark.parametrize("probe", ["early", "late", "duty"])
-def test_unresolved_cleanup(migrated_url: str, bucket: Bucket, point: str, probe: str) -> None:
-    experiment(migrated_url, bucket, point, probe=probe)
+def test_slot_released_during_teardown(migrated_url: str, authority_role_dsns) -> None:
+    """Owned by #3941."""
 
+    async def drive() -> None:
+        async with (
+            scene(migrated_url, authority_role_dsns, EffectOperation.TEARDOWN) as world,
+            asyncio.TaskGroup() as tasks,
+        ):
+            tasks.create_task(world.work(delayed=True))
+            await world.called()
+            response = await capacity(world.pool, world.system, release=True)
+            world.end_call()
+            require_held(response)
 
-def test_stale_cleanup(migrated_url: str, bucket: Bucket) -> None:
-    outcome = experiment(migrated_url, bucket, "before-destroy")
-    for effect in outcome.effects:
-        outcome.require_authority(effect)
+    asyncio.run(drive())

@@ -26,7 +26,7 @@ from kdive.artifacts.storage import FetchedArtifact, StreamedArtifact
 from kdive.domain.capture import CaptureMethod
 from kdive.domain.catalog.artifacts import Sensitivity
 from kdive.domain.errors import CategorizedError, ErrorCategory, retryable_category
-from kdive.jobs.worker import _failure_context
+from kdive.jobs.failures import failure_context
 from kdive.mcp.responses import ToolResponse
 from kdive.providers.local_libvirt.lifecycle.boot import readiness as readiness_mod
 from kdive.providers.local_libvirt.lifecycle.boot.guest_kernel_writer import (
@@ -1204,7 +1204,7 @@ def test_boot_readiness_failure_carries_crash_signature(tmp_path: Path) -> None:
         inst.boot(_SYS)
     assert caught.value.category is ErrorCategory.READINESS_FAILURE
     assert caught.value.details["crash_signature"] == "UBSAN:"
-    context = _failure_context(caught.value, SecretRegistry())
+    context = failure_context(caught.value, SecretRegistry())
     assert context["failure_detail_crash_signature"] == "UBSAN:"
 
 
@@ -1216,7 +1216,7 @@ def test_crash_signature_survives_worker_persistence_to_the_runs_read() -> None:
         category=ErrorCategory.READINESS_FAILURE,
         details=readiness_failure_details(_SYS, None, "UBSAN:"),
     )
-    context = _failure_context(error, SecretRegistry())
+    context = failure_context(error, SecretRegistry())
     assert observed_crash_signature(context) == "UBSAN:"
 
 
@@ -2162,7 +2162,7 @@ def test_nonzero_domstate_exit_keeps_transport_text_out_of_the_worker_payload(
         category=ErrorCategory.BOOT_TIMEOUT,
         details=readiness_failure_details(_SYS, probe.error),
     )
-    context = _failure_context(error, SecretRegistry())
+    context = failure_context(error, SecretRegistry())
 
     assert context["failure_detail_probe_error"] == "virsh_nonzero_exit"
     rendered = repr(context)

@@ -1,0 +1,318 @@
+"""Run a recorded change with real workers, whose calls the test ends when it chooses (#3940)."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncGenerator, Callable, Generator
+from contextlib import asynccontextmanager, contextmanager
+from dataclasses import dataclass, field, replace
+from datetime import timedelta
+from typing import Any
+from unittest.mock import patch
+from uuid import UUID, uuid4
+
+import psycopg
+from psycopg.rows import dict_row
+from psycopg_pool import AsyncConnectionPool
+
+from kdive.db.remote_module_attempt_obligations import (
+    ModuleAttempt,
+    RemoteModuleAttemptObligationRepository,
+)
+from kdive.domain.capacity.state import RunState
+from kdive.domain.catalog.resources import ResourceKind
+from kdive.domain.operations.jobs import Job, JobKind
+from kdive.jobs import queue
+from kdive.jobs.handlers import systems
+from kdive.jobs.handlers.external_boot.operations import ExternalBootOperations
+from kdive.jobs.models import HandlerRegistry
+from kdive.jobs.payloads import Authorizing, SystemPayload, TeardownPayload
+from kdive.jobs.worker import DEFAULT_WORKER_CONFIG, Worker, WorkerConfig
+from kdive.mcp.tools.lifecycle.systems import admin
+from kdive.mcp.tools.ops.security import breakglass
+from kdive.providers.core.invocation import ProviderInvocation
+from kdive.providers.core.resolver import ProviderResolver
+from kdive.providers.fault_inject.composition import build_runtime
+from kdive.providers.fault_inject.inventory import FaultInjectInventory
+from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
+from kdive.providers.fault_inject.work import FaultInjectWork
+from kdive.providers.infra.reaping import NullReaper
+from kdive.reconciler.loop import reconcile_once
+from kdive.security.authz.rbac import PlatformRole, Role
+from kdive.security.secrets.secret_registry import SecretRegistry
+from kdive.services.effects import EffectOperation
+from tests.integration.conftest import open_pool, request_context
+from tests.integration.ownership.resources import seed_system
+from tests.integration.ownership.workers import SPAWN
+from tests.reconcile_helpers import make_reconcile_config
+from tests.reconciler.conftest import seed_run
+from tests.support.effects import add_incarnation, end_incarnation, local_binding
+from tests.support.worker_fence import incarnation_credential, register_worker
+
+AUTH = Authorizing(principal="user-1", agent_session="s", project="proj")
+SHORT_LEASE = WorkerConfig(
+    lease=timedelta(seconds=2), heartbeat_interval=timedelta(milliseconds=100)
+)
+
+
+class Store:
+    """The object store of Systems that saved no object."""
+
+    def delete_retired_key_batch(self, key: str, limit: int) -> bool:
+        return True
+
+
+def _resolver(domains: Any, accepted: Any, *, delayed: bool) -> ProviderResolver:
+    inventory = FaultInjectInventory()
+    inventory._domains = domains
+    work = FaultInjectWork(inventory, accepted=accepted, delayed=delayed)
+    runtime = build_runtime(
+        inventory=inventory, work=work, invocation=ProviderInvocation.synchronous()
+    )
+    return ProviderResolver({ResourceKind.FAULT_INJECT: runtime})
+
+
+async def run_worker(
+    dsn: str, name: str, lane: str, resolver: ProviderResolver, config: WorkerConfig
+) -> Job | None:
+    """Run one registered worker, as its own database role, for one job."""
+    registry, secrets, credential = (
+        HandlerRegistry(),
+        SecretRegistry(),
+        incarnation_credential(name),
+    )
+    systems.register_handlers(
+        registry,
+        resolver=resolver,
+        secret_registry=secrets,
+        artifact_store=Store(),
+        external_boot=ExternalBootOperations(),
+        incarnation_credential=credential,
+    )
+    async with AsyncConnectionPool(
+        dsn, min_size=0, max_size=8, open=False, check=AsyncConnectionPool.check_connection
+    ) as pool:
+        worker = Worker(
+            pool,
+            registry,
+            worker_id=name,
+            incarnation_credential=credential,
+            secret_registry=secrets,
+            config=config,
+        )
+        return await worker.run_once(lane)
+
+
+def _child(dsn: str, name: str, lane: str, domains: Any, accepted: Any) -> None:
+    resolver = _resolver(domains, accepted, delayed=True)
+    asyncio.run(run_worker(dsn, name, lane, resolver, SHORT_LEASE))
+
+
+@dataclass
+class Scene:
+    """One System with one queued job, and the calls that the provider accepted for it."""
+
+    operation: EffectOperation
+    owner: psycopg.AsyncConnection
+    pool: AsyncConnectionPool
+    dsn: Callable[[str], str]
+    system: UUID
+    job: Job
+    domains: Any
+    accepted: Any
+    duty: ModuleAttempt | None
+    names: list[str] = field(default_factory=list)
+
+    async def register(self) -> str:
+        name = f"worker-{len(self.names)}-{uuid4()}"
+        await register_worker(self.owner, name)
+        self.names.append(name)
+        return name
+
+    async def work(self, *, delayed: bool = False, renew: bool = True) -> Job | None:
+        """Run a new worker for one job of this System; return what it claimed."""
+        resolver = _resolver(self.domains, self.accepted, delayed=delayed)
+        args = (self.dsn("kdive_worker"), await self.register(), self.job.dispatch_lane, resolver)
+        if renew:
+            return await run_worker(*args, DEFAULT_WORKER_CONFIG)
+
+        async def lost(*_args: Any, **_kwargs: Any) -> bool:
+            return False
+
+        with patch.object(queue, "heartbeat", lost):
+            return await run_worker(*args, SHORT_LEASE)
+
+    async def called(self) -> None:
+        """Wait until the provider has accepted a call that is still running."""
+        async with asyncio.timeout(30):
+            while not any(work.found is None for work in self.accepted.values()):
+                await asyncio.sleep(0.01)
+
+    async def kill_worker_during_the_call(self) -> str:
+        name = await self.register()
+        with _process(self, name) as child:
+            await self.called()
+            child.kill()
+            child.join(10)
+            assert not child.is_alive(), "the worker survived"
+        return name
+
+    def end_call(self, *, steps: int | None = None) -> None:
+        inventory = FaultInjectInventory()
+        inventory._domains = self.domains
+        (change,) = [work.change for work in self.accepted.values() if work.found is None]
+        FaultInjectWork(inventory, accepted=self.accepted).finish(change, steps=steps)
+
+    async def restart_teardown(self, *, force: bool = False) -> None:
+        """Ask for the teardown again as an administrator does."""
+        if force:
+            response = await breakglass.force_teardown(
+                self.pool,
+                replace(request_context(), platform_roles=frozenset({PlatformRole.PLATFORM_ADMIN})),
+                system_id=str(self.system),
+                reason="stuck",
+                resolver=ProviderResolver({}),
+            )
+        else:
+            response = await admin.teardown_system(
+                self.pool,
+                request_context(Role.ADMIN),
+                str(self.system),
+                resolver=ProviderResolver({}),
+            )
+        assert (response.status, response.object_id) == ("queued", str(self.job.id))
+
+    async def witness_end(self, name: str) -> None:
+        await end_incarnation(self.owner, name)
+
+    async def reboot(self) -> None:
+        await add_incarnation(self.owner, "after-reboot", local_binding(boot_id="boot-2"))
+
+    async def lease_expired(self) -> None:
+        await self.owner.execute(
+            "SELECT pg_sleep(GREATEST(0, EXTRACT(EPOCH FROM lease_expires_at - "
+            "clock_timestamp()) + 0.01)) FROM jobs WHERE id = %s",
+            (self.job.id,),
+        )
+
+    async def reconcile(self) -> None:
+        """Run one whole reconciler pass, as its own database role."""
+        resolver = _resolver(self.domains, self.accepted, delayed=False)
+        async with AsyncConnectionPool(self.dsn("kdive_reconciler"), min_size=1) as pool:
+            report = await reconcile_once(
+                pool, NullReaper(), config=make_reconcile_config(provider_resolver=resolver)
+            )
+        assert report.failures == ()
+        # A pass also queues this host-wide sweep, which concerns no System here.
+        await self.owner.execute(
+            "DELETE FROM jobs WHERE kind = %s", (JobKind.REMOTE_MODULE_VOLUME_REAP.value,)
+        )
+
+    async def rows(self, query: Any, *params: Any) -> list[dict[str, Any]]:
+        async with self.owner.cursor(row_factory=dict_row) as cur:
+            await cur.execute(query, params)
+            return await cur.fetchall()
+
+    async def expect(
+        self, *, job: str, system: str, results: list[str | None], calls: int, domain: bool
+    ) -> None:
+        """Compare the saved state with what the provider itself did."""
+        (row,) = await self.rows(
+            "SELECT j.state AS job, s.state AS system, a.active_started_at IS NOT NULL AS billed "
+            "FROM jobs j, systems s JOIN allocations a ON a.id = s.allocation_id "
+            "WHERE j.id = %s AND s.id = %s",
+            self.job.id,
+            self.system,
+        )
+        effects = await self.rows("SELECT result FROM effects ORDER BY begun_at")
+        assert (row["job"], row["system"]) == (job, system)
+        assert [effect["result"] for effect in effects] == results
+        assert len(self.accepted) == calls, "a call was repeated or never made"
+        name = domain_name(self.system)
+        assert dict(self.domains) == ({name: self.system} if domain else {})
+        if self.operation is EffectOperation.PROVISION:
+            assert row["billed"] == (system == "ready"), "billing does not match the System"
+        if self.duty is not None:
+            (left,) = await self.rows(
+                "SELECT count(*) AS n FROM remote_module_attempt_obligations "
+                "WHERE mutation_discharged_at IS NULL"
+            )
+            assert left["n"] == (system != "torn_down"), "cleanup duty ended at the wrong time"
+
+    async def held(self, *, job: str = "running") -> None:
+        """Expect one unfinished call that keeps every other worker away."""
+        waiting = {"provision": "provisioning", "teardown": "tearing_down"}[self.operation]
+        (effect,) = await self.rows("SELECT result, closed_at FROM effects")
+        assert effect["closed_at"] is None
+        await self.expect(
+            job=job,
+            system=waiting,
+            results=[None],
+            calls=len(self.accepted),
+            domain=domain_name(self.system) in self.domains,
+        )
+        assert await self.work() is None, "a held System's job was claimed"
+
+
+@contextmanager
+def _process(scene: Scene, name: str) -> Generator[Any]:
+    child = SPAWN.Process(
+        target=_child,
+        args=(
+            scene.dsn("kdive_worker"),
+            name,
+            scene.job.dispatch_lane,
+            scene.domains,
+            scene.accepted,
+        ),
+    )
+    child.start()
+    try:
+        yield child
+    finally:
+        if child.is_alive():
+            child.kill()
+        child.join(10)
+        child.close()
+
+
+async def _obligation(owner: psycopg.AsyncConnection, system: UUID) -> ModuleAttempt:
+    run = await seed_run(owner, system, run_state=RunState.CREATED)
+    duty = ModuleAttempt(system, run, uuid4().hex)
+    assert await RemoteModuleAttemptObligationRepository().open_mutation_obligation(owner, duty)
+    return duty
+
+
+@asynccontextmanager
+async def scene(
+    url: str,
+    dsn: Callable[[str], str],
+    operation: EffectOperation,
+    *,
+    max_attempts: int = queue.DEFAULT_MAX_ATTEMPTS,
+) -> AsyncGenerator[Scene]:
+    """Seed one System and enqueue its job."""
+    manager = await asyncio.to_thread(SPAWN.Manager)
+    try:
+        async with (
+            open_pool(url) as pool,
+            await psycopg.AsyncConnection.connect(url, autocommit=True) as owner,
+        ):
+            system = await seed_system(pool)
+            domains, duty = manager.dict(), None
+            if operation is EffectOperation.TEARDOWN:
+                domains[domain_name(system)] = system
+                duty = await _obligation(owner, system)
+                kind, payload = JobKind.TEARDOWN, TeardownPayload(system_id=str(system))
+            else:
+                await owner.execute(
+                    "UPDATE systems SET state = 'provisioning', domain_name = NULL WHERE id = %s",
+                    (system,),
+                )
+                kind, payload = JobKind.PROVISION, SystemPayload(system_id=str(system))
+            job = await queue.enqueue(
+                owner, kind, payload, AUTH, f"{system}:{kind.value}", max_attempts=max_attempts
+            )
+            yield Scene(operation, owner, pool, dsn, system, job, domains, manager.dict(), duty)
+    finally:
+        await asyncio.to_thread(manager.shutdown)

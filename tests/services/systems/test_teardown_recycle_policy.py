@@ -33,7 +33,7 @@ from tests.mcp import systems_support
 from tests.reconciler.conftest import connect, seed_system
 
 _NEVER = queue.JobRecyclePolicy.NEVER
-_FAILED = queue.JobRecyclePolicy.FAILED
+_FAILED_OR_CANCELED = queue.JobRecyclePolicy.FAILED_OR_CANCELED
 _FAILED_OR_LAPSED = queue.JobRecyclePolicy.FAILED_OR_LAPSED_EXHAUSTED
 _DIGEST = "sha256:" + "a" * 64
 _ROOT = {
@@ -180,7 +180,7 @@ _CALL_SITES = [
         breakglass,
         "enqueue_control_teardown",
         _breakglass_teardown,
-        _FAILED,
+        _FAILED_OR_CANCELED,
         id="breakglass-force-teardown",
     ),
     pytest.param(

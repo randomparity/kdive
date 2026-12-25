@@ -6,11 +6,13 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import timedelta
+from typing import cast
 from uuid import UUID, uuid4
 
 import psycopg
 import pytest
 from psycopg import AsyncConnection
+from pydantic import SecretStr
 
 from kdive.domain.capacity.state import SystemState
 from kdive.domain.errors import CategorizedError
@@ -36,9 +38,16 @@ async def _claimed(conn: AsyncConnection, system: UUID, *, kind: JobKind) -> Job
     return job
 
 
-async def _begin(conn: AsyncConnection, job: Job, system: UUID) -> effects.Effect:
+async def _begin(
+    conn: AsyncConnection,
+    job: Job,
+    system: UUID,
+    *,
+    operation: EffectOperation = EffectOperation.PROVISION,
+    credential: SecretStr = _CREDENTIAL,
+) -> effects.Effect:
     return await effects.begin(
-        conn, job, system, "domain", EffectOperation.PROVISION, credential=_CREDENTIAL
+        conn, job, system, "domain", operation, local_endpoint=None, credential=credential
     )
 
 
@@ -165,9 +174,7 @@ def test_a_worker_that_lost_its_job_cannot_start_a_change(
         else:
             credential = incarnation_credential("another worker")
         with pytest.raises(effects.ClaimLost):
-            await effects.begin(
-                worker, job, system, "domain", EffectOperation.PROVISION, credential=credential
-            )
+            await _begin(worker, job, system, credential=credential)
         assert not await effects.is_held(owner, system)
 
     _run(migrated_url, authority_role_dsns, check)
@@ -190,6 +197,68 @@ def test_a_later_claim_shuts_out_the_earlier_one(
         assert await _row(owner, later) == (False, None)
 
     _run(migrated_url, authority_role_dsns, check)
+
+
+def test_a_worker_cannot_write_a_change_that_is_not_its_own(
+    migrated_url: str, authority_role_dsns: _RoleDsns
+) -> None:
+    async def check(owner: AsyncConnection, worker: AsyncConnection, job: Job, system: UUID):
+        await worker.set_autocommit(True)
+        other = await seed_system(owner)
+        effect_id, _ = await hold_system(owner, other)
+        denied = pytest.raises(psycopg.errors.InsufficientPrivilege)
+        with denied:
+            await release_hold(worker, effect_id)
+        with denied:
+            await hold_system(worker, system)
+        with denied:
+            await _begin(worker, job, await seed_system(owner))
+        with denied:
+            await _begin(worker, job, system, operation=EffectOperation.TEARDOWN)
+        hold = await effects.last_change(worker, other)
+        assert hold is not None
+        assert not await effects.record_return(
+            worker, hold, EffectResult.NOTHING, credential=_CREDENTIAL
+        )
+        assert await effects.is_held(owner, other)
+        assert not await effects.is_held(owner, system)
+
+    _run(migrated_url, authority_role_dsns, check)
+
+
+@pytest.mark.parametrize("ordinary", [True, False])
+def test_a_running_change_is_not_a_stalled_one(
+    migrated_url: str, authority_role_dsns: _RoleDsns, ordinary: bool
+) -> None:
+    async def check(owner: AsyncConnection, worker: AsyncConnection, job: Job, system: UUID):
+        await _begin(worker, job, system)
+        if not ordinary:
+            await owner.execute(
+                "UPDATE jobs SET lease_expires_at = now() - interval '1 second' WHERE id = %s",
+                (job.id,),
+            )
+        assert (await effects.read_stalled_hold(owner, system) is None) is ordinary
+        assert await effects.read_hold(owner, system) is not None
+
+    _run(migrated_url, authority_role_dsns, check)
+
+
+def test_a_change_is_tied_to_the_boot_it_was_made_in(
+    migrated_url: str, authority_role_dsns: _RoleDsns
+) -> None:
+    async def drive() -> None:
+        async with (
+            await connect(migrated_url) as owner,
+            await AsyncConnection.connect(authority_role_dsns("kdive_reconciler")) as reconciler,
+        ):
+            system = await seed_system(owner)
+            await hold_system(owner, system)
+            change = await effects.last_change(reconciler, system)
+            assert change is not None
+            assert await effects.made_in_boot(reconciler, change, "boot-1")
+            assert not await effects.made_in_boot(reconciler, change, "boot-2")
+
+    asyncio.run(drive())
 
 
 def test_only_one_unfinished_change_fits_a_system(migrated_url: str) -> None:
@@ -315,8 +384,72 @@ def test_a_reboot_is_proved_only_by_a_later_worker_on_the_same_host(
     asyncio.run(drive())
 
 
+def test_a_reboot_proves_nothing_about_a_provider_elsewhere(migrated_url: str) -> None:
+    async def drive() -> None:
+        async with await connect(migrated_url) as owner:
+            system = await seed_system(owner)
+            await hold_system(owner, system, local_endpoint=None)
+            await add_incarnation(owner, "later", local_binding(boot_id="boot-2"))
+            hold = await effects.read_hold(owner, system)
+            assert hold is not None and not hold.host_rebooted
+            assert "provider_idle" in cast(list[str], hold.recovery()["missing_evidence"])
+
+    asyncio.run(drive())
+
+
 def test_a_hold_is_a_conflict_that_names_only_the_system() -> None:
     system = uuid4()
     error: CategorizedError = effects.SystemHeld(system)
     assert error.category.value == "conflict"
     assert error.details == {"reason": "system_held", "system_id": str(system)}
+
+
+def test_a_database_error_while_beginning_is_not_taken_as_a_refusal(migrated_url: str) -> None:
+    async def drive() -> None:
+        async with await connect(migrated_url) as conn:
+            system = await seed_system(conn, system_state=SystemState.PROVISIONING)
+            job = await _claimed(conn, system, kind=JobKind.PROVISION)
+            with pytest.raises(effects.BeginUnconfirmed) as raised:
+                async with effects.before_call(conn, job, system):
+                    raise psycopg.OperationalError("reply lost")
+            assert isinstance(raised.value.__cause__, psycopg.OperationalError)
+            with pytest.raises(effects.SystemHeld):
+                async with effects.before_call(conn, job, system):
+                    raise effects.SystemHeld(system)
+
+    asyncio.run(drive())
+
+
+def test_an_unconfirmed_begin_waits_for_a_commit_that_is_still_running(migrated_url: str) -> None:
+    async def drive() -> None:
+        async with await connect(migrated_url) as late, await connect(migrated_url) as conn:
+            system = await seed_system(late, system_state=SystemState.PROVISIONING)
+            job = await _claimed(late, system, kind=JobKind.PROVISION)
+            unsure = effects.BeginUnconfirmed(job, system)
+            async with effects.before_call(late, job, system):
+                effect = await _begin(late, job, system)
+                check = asyncio.create_task(unsure.save(conn, credential=_CREDENTIAL))
+                done, _ = await asyncio.wait({check}, timeout=0.5)
+                assert not done, "the check did not wait for the commit"
+            await check
+            assert await _row(late, effect) == (True, "nothing")
+
+    asyncio.run(drive())
+
+
+def test_the_change_functions_resolve_names_in_the_system_catalog_first(migrated_url: str) -> None:
+    with psycopg.connect(migrated_url) as conn:
+        rows = conn.execute(
+            "SELECT proname, proconfig FROM pg_proc WHERE proname = ANY(%s)",
+            (
+                [
+                    "begin_effect",
+                    "record_effect_return",
+                    "effect_proofs",
+                    "effect_made_in_boot",
+                    "requeue_held_worker_job",
+                ],
+            ),
+        ).fetchall()
+    assert len(rows) == 5
+    assert {tuple(config) for _, config in rows} == {("search_path=pg_catalog, pg_temp",)}

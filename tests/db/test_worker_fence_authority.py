@@ -322,7 +322,6 @@ _WORKER_MUTATIONS = {
     "INSERT": {
         "artifacts",
         "component_uploads",
-        "effects",
         "egress_probe_guests",
         "host_dump_volume_leases",
         "image_catalog",

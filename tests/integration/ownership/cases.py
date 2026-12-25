@@ -60,14 +60,9 @@ from tests.reconciler.conftest import seed_run
 AUTH = Authorizing(principal="user-1", agent_session="s", project="proj")
 OPERATIONS = {
     "provision": "create",
-    "before-create": "create",
-    "after-create": "create",
-    "before-ack": "create",
     "capture": "capture",
     "after-write": "capture",
     "teardown": "destroy",
-    "before-destroy": "destroy",
-    "after-destroy": "destroy",
 }
 
 
@@ -147,11 +142,9 @@ class Case:
     published_while_held: str | None = None
 
     async def held(self) -> None:
-        point = self.run.point
         shared = self.run.shared
-        exists = point not in ("before-create", "after-destroy")
         domain = domain_name(self.system)
-        assert dict(shared.domains) == ({domain: self.system} if exists else {})
+        assert dict(shared.domains) == {domain: self.system}
         async with self.pool.connection() as conn:
             state = await (
                 await conn.execute(
@@ -160,20 +153,12 @@ class Case:
                     (self.system,),
                 )
             ).fetchone()
-        expected = {"create": "provisioning", "capture": "crashed", "destroy": "tearing_down"}[
-            self.operation
-        ]
-        if point == "before-ack":
-            expected = "ready"
-        assert state == (expected, "granted", None if expected == "provisioning" else domain)
-        assert len(shared.history) == int(point not in ("before-create", "before-destroy"))
-        if self.capture_run:
-            await captures(
-                self.pool, self.store, self.capture_run, tuple(shared.history), states=["capturing"]
-            )
-        if self.protected_run:
-            await protected(self.pool, self.store, self.protected_run, pending=True)
-            require_held(await capacity(self.pool, self.system))
+        assert state == ("crashed", "granted", domain)
+        assert len(shared.history) == 1
+        assert self.capture_run
+        await captures(
+            self.pool, self.store, self.capture_run, tuple(shared.history), states=["capturing"]
+        )
 
     async def final(self, outcome: Outcome) -> None:
         winner = outcome.actors[-1]
@@ -299,12 +284,10 @@ async def setup(
     return Case(pool, store, run, operation, system, capture_run, protected_run)
 
 
-async def handoff(case: Case, child: Any, *, loss: bool, probe: str | None) -> Actor:
+async def handoff(case: Case, child: Any, *, loss: bool) -> Actor:
     run = case.run
     deadline = interrupt(run)
     await case.held()
-    if probe == "early":
-        require_held(await capacity(case.pool, case.system, release=True))
     if loss:
         finish(child, kill=True)
     lease(run, expire=deadline)
@@ -314,21 +297,16 @@ async def handoff(case: Case, child: Any, *, loss: bool, probe: str | None) -> A
     before = settlement(run.url, successor, case.system)
     if not loss:
         assert child.is_alive() and not run.shared.resume.is_set()
-        if case.capture_run:
-            pair = await captures(
-                case.pool,
-                case.store,
-                case.capture_run,
-                tuple(run.shared.history),
-                states=["capturing", "published"],
-            )
-            assert pair and pair == before[4]
-            case.published_while_held = pair
-        if case.protected_run:
-            if probe == "duty":
-                await protected(case.pool, case.store, case.protected_run, pending=True)
-            if probe == "late":
-                require_held(await capacity(case.pool, case.system, release=True))
+        assert case.capture_run
+        pair = await captures(
+            case.pool,
+            case.store,
+            case.capture_run,
+            tuple(run.shared.history),
+            states=["capturing", "published"],
+        )
+        assert pair and pair == before[4]
+        case.published_while_held = pair
         run.shared.resume.set()
         finish(child)
         assert ("resumed", run.point) in list(run.shared.receipts)
@@ -336,10 +314,7 @@ async def handoff(case: Case, child: Any, *, loss: bool, probe: str | None) -> A
     return successor
 
 
-def experiment(
-    url: str, bucket: Bucket, point: str, *, loss: bool = False, probe: str | None = None
-) -> Outcome:
-
+def experiment(url: str, bucket: Bucket, point: str, *, loss: bool = False) -> Outcome:
     async def drive(shared: Shared) -> Outcome:
         async with open_pool(url) as pool:
             case = await setup(pool, url, bucket, shared, point)
@@ -347,14 +322,11 @@ def experiment(
             actors = (run.actor,)
             with running(run) as child:
                 if run.point:
-                    actors += (await handoff(case, child, loss=loss, probe=probe),)
+                    actors += (await handoff(case, child, loss=loss),)
                 else:
                     finish(child)
             acks = [r for r in shared.receipts if r[0] == "ack"]
-            expected = [("ack", actors[-1], True)]
-            if run.point and not loss and not case.capture_run:
-                expected.append(("ack", run.actor, False))
-            assert acks == expected, "unexpected settlement"
+            assert acks == [("ack", actors[-1], True)], "unexpected settlement"
             outcome = Outcome(
                 tuple(shared.history),
                 case.operation,

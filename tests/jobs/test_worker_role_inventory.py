@@ -15,6 +15,8 @@ _ROOT = Path(__file__).resolve().parents[2]
 _INVENTORY = _ROOT / "tests/jobs/handlers/worker_role_inventory.json"
 _CLASSES = {"worker-act", "owner-only"}
 _APPROVED_DEFINERS = {
+    "public.begin_effect(uuid,text,bytea,integer,uuid,text,text,text)",
+    "public.record_effect_return(uuid,bytea,text)",
     "public.discharge_system_mutation_obligations(uuid)",
     "public.record_stranded_activation_worker_ownership(bytea,uuid,integer,uuid,text)",
 }

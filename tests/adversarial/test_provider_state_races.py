@@ -1,9 +1,7 @@
 """Adversarial: provision and teardown racing on one System must not leak a domain.
 
-`provision_handler` runs the slow `provision()` **without** the SYSTEM advisory lock,
-then re-reads the state under the lock and *compensates* — reaping the domain it created
-— if a concurrent teardown drove the System terminal first (systems.py, ADR-0025 §8).
-`teardown_handler` commits `torn_down` under the lock, then destroys unlocked.
+Each handler makes its slow provider call **without** the SYSTEM advisory lock, but records the
+change first (#3940). That holds the System, so the other handler's job waits in the queue.
 
 The invariant under attack: for every interleaving of a concurrent provision + teardown
 of the same System, the System ends `torn_down` and **no provisioned domain is left
@@ -17,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import threading
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
@@ -29,8 +27,8 @@ from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
 from kdive.db.locks import LockScope, try_advisory_xact_lock
-from kdive.db.repositories import SYSTEMS
-from kdive.domain.capacity.state import AllocationState, SystemState
+from kdive.db.repositories import JOBS, SYSTEMS
+from kdive.domain.capacity.state import AllocationState, JobState, SystemState
 from kdive.domain.errors import CategorizedError, ErrorCategory, retryable_category
 from kdive.domain.lifecycle.records import System
 from kdive.domain.operations.jobs import Job, JobKind, PowerAction
@@ -39,13 +37,17 @@ from kdive.jobs.handlers import systems as systems_handlers
 from kdive.jobs.handlers.control import control as control_plane
 from kdive.jobs.payloads import PowerPayload, SystemPayload, TeardownPayload
 from kdive.jobs.provider_context import take_provider_kind
-from kdive.services.effects import SystemHeld
+from kdive.security.secrets.secret_registry import SecretRegistry
+from kdive.services.effects import ClaimLost, SystemHeld
 from tests.adversarial.conftest import seed_allocation, seed_resource
 from tests.mcp.systems_support import provider_resolver
-from tests.reconciler.conftest import connect
-from tests.support.effects import hold_system
 from tests.support.object_store import INERT_OBJECT_STORE
-from tests.support.worker_fence import claim_job, fail_claimed, run_claimed
+from tests.support.worker_fence import (
+    claim_job,
+    fail_claimed,
+    incarnation_credential,
+    run_claimed,
+)
 
 _DT = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -252,6 +254,18 @@ async def _enqueue_power(
         )
 
 
+async def _run_when_free(
+    handler: Callable[..., Awaitable[Any]], conn: AsyncConnection, job: Job, **ports: Any
+) -> Any:
+    """Run ``handler`` again while another change holds the System, as the queue does."""
+    async with asyncio.timeout(10):
+        while True:
+            try:
+                return await run_claimed(handler, conn, job, **ports)
+            except SystemHeld:
+                await asyncio.sleep(0.01)
+
+
 async def _race_once(pool: AsyncConnectionPool, *, provision_first: bool) -> tuple[str, set[str]]:
     system_id = await _seed_system(pool, SystemState.PROVISIONING)
     prov = _TrackingProvisioner()
@@ -262,12 +276,12 @@ async def _race_once(pool: AsyncConnectionPool, *, provision_first: bool) -> tup
     async def run_provision() -> None:
         async with pool.connection() as conn:
             await conn.set_autocommit(True)  # the worker runs handlers in autocommit
-            await run_claimed(systems_handlers.provision_handler, conn, pjob, resolver=resolver)
+            await _run_when_free(systems_handlers.provision_handler, conn, pjob, resolver=resolver)
 
     async def run_teardown() -> None:
         async with pool.connection() as conn:
             await conn.set_autocommit(True)  # the worker runs handlers in autocommit
-            await run_claimed(
+            await _run_when_free(
                 systems_handlers.teardown_handler,
                 conn,
                 tjob,
@@ -285,8 +299,8 @@ async def _race_once(pool: AsyncConnectionPool, *, provision_first: bool) -> tup
 def test_provision_failure_marks_system_failed_and_raises_terminally(migrated_url: str) -> None:
     # A provision failure drives the System to a terminal `failed` state, so the job must NOT be
     # retryable: a retry re-enters a terminal System and would report success, masking the failure
-    # (job `succeeded` while the System is `failed`). The handler re-raises the categorized error
-    # marked `terminal` so the worker dead-letters at once and the real reason reaches the agent.
+    # (job `succeeded` while the System is `failed`). The handler ends the job in the
+    # transaction that fails the System, so the real reason reaches the agent.
     class _FailingProvisioner(_TrackingProvisioner):
         def provision(
             self,
@@ -316,7 +330,9 @@ def test_provision_failure_marks_system_failed_and_raises_terminally(migrated_ur
                     await run_claimed(
                         systems_handlers.provision_handler, conn, pjob, resolver=resolver
                     )
-            assert excinfo.value.terminal is True
+                failed = await JOBS.get(conn, pjob.id)
+            assert failed is not None and failed.state is JobState.FAILED
+            assert failed.attempt < failed.max_attempts, "the job had attempts left"
             assert excinfo.value.category is ErrorCategory.CONFIGURATION_ERROR
             assert await _system_state(pool, system_id) == SystemState.FAILED.value
 
@@ -336,46 +352,10 @@ def test_concurrent_provision_teardown_never_leaks_a_domain(migrated_url: str) -
     asyncio.run(_run())
 
 
-def test_a_superseded_provision_leaves_cleanup_to_the_change_that_holds_the_system(
-    migrated_url: str,
-) -> None:
-    class _HeldMeanwhile(_TrackingProvisioner):
-        def provision(self, system_id: UUID, *args: Any, **kwargs: Any) -> str:
-            name = super().provision(system_id, *args, **kwargs)
-
-            async def hold() -> None:
-                async with await connect(migrated_url) as conn:
-                    await conn.execute("UPDATE systems SET state = 'tearing_down'")
-                    await hold_system(conn, system_id)
-
-            asyncio.run(hold())
-            return name
-
-    async def _run() -> None:
-        async with _pool(migrated_url) as pool:
-            system_id = await _seed_system(pool, SystemState.PROVISIONING)
-            prov = _HeldMeanwhile()
-            pjob = await _enqueue_and_claim(
-                pool, JobKind.PROVISION, system_id, f"{system_id}:provision"
-            )
-            async with pool.connection() as conn:
-                await conn.set_autocommit(True)
-                with pytest.raises(SystemHeld):
-                    await run_claimed(
-                        systems_handlers.provision_handler,
-                        conn,
-                        pjob,
-                        resolver=provider_resolver(provisioner=prov),
-                    )
-            assert prov.live, "the domain was torn down under another change"
-
-    asyncio.run(_run())
-
-
 def test_teardown_terminal_admission_fences_concurrent_provision(
     migrated_url: str,
 ) -> None:
-    """The terminal state fences a provision that starts during provider teardown."""
+    """A running teardown holds the System, so a provision that starts meanwhile waits."""
 
     async def _run() -> None:
         async with _pool(migrated_url) as pool:
@@ -416,9 +396,12 @@ def test_teardown_terminal_admission_fences_concurrent_provision(
                 except TimeoutError:
                     pytest.fail("provider teardown did not start within two seconds")
                 assert started, "provider teardown did not start within two seconds"
-                await run_provision()
+                with pytest.raises(SystemHeld):
+                    await run_provision()
+                assert prov.provisioned == []
                 prov.allow_teardown_commit.set()
                 await teardown
+                await run_provision()
             finally:
                 prov.allow_teardown_commit.set()
                 await asyncio.gather(teardown, return_exceptions=True)
@@ -457,7 +440,7 @@ def test_concurrent_force_crash_and_teardown_end_torn_down_no_stale_nmi(migrated
                 ) -> None:
                     del ctrl
                     async with pool.connection() as conn:
-                        await run_claimed(
+                        await _run_when_free(
                             control_plane.force_crash_handler, conn, job, resolver=resolver
                         )
 
@@ -468,7 +451,7 @@ def test_concurrent_force_crash_and_teardown_end_torn_down_no_stale_nmi(migrated
                 ) -> None:
                     del prov
                     async with pool.connection() as conn:
-                        await run_claimed(
+                        await _run_when_free(
                             systems_handlers.teardown_handler,
                             conn,
                             job,
@@ -487,8 +470,8 @@ def test_concurrent_force_crash_and_teardown_end_torn_down_no_stale_nmi(migrated
 
 
 def test_concurrent_double_teardown_is_idempotent(migrated_url: str) -> None:
-    # A single teardown job double-dispatched (lease lapse -> two handler runs) must converge:
-    # both runs succeed, the System ends torn_down exactly once, and the domain is reaped.
+    # A single teardown job double-dispatched (lease lapse -> two handler runs) must converge: the
+    # stale run may not call the provider, the System ends torn_down once, and the domain is reaped.
     async def _run() -> None:
         async with _pool(migrated_url) as pool:
             for i in range(10):
@@ -509,11 +492,18 @@ def test_concurrent_double_teardown_is_idempotent(migrated_url: str) -> None:
                 current = await _claim(pool, stale)
                 assert (stale.claim_number, current.claim_number) == (1, 2)
 
-                async def run_stale(job: Job = stale, ports: dict[str, Any] = ports) -> str | None:
+                async def run_stale(job: Job = stale, ports: dict[str, Any] = ports) -> None:
                     async with pool.connection() as conn:
                         await conn.set_autocommit(True)
                         # Not run_claimed, which refuses a lapsed claim.
-                        return await systems_handlers.teardown_handler(conn, job, **ports)
+                        with pytest.raises((ClaimLost, SystemHeld)):
+                            await systems_handlers.teardown_handler(
+                                conn,
+                                job,
+                                **ports,
+                                secret_registry=SecretRegistry(),
+                                credential=incarnation_credential(job.worker_id or ""),
+                            )
 
                 async def run_current(
                     job: Job = current, ports: dict[str, Any] = ports
@@ -523,8 +513,9 @@ def test_concurrent_double_teardown_is_idempotent(migrated_url: str) -> None:
                             systems_handlers.teardown_handler, conn, job, **ports
                         )
 
-                results = await asyncio.gather(run_stale(), run_current())
-                assert all(r == system_id for r in results)
+                _, result = await asyncio.gather(run_stale(), run_current())
+                assert result == system_id
+                assert prov.torn_down == [f"kdive-{system_id}"]
                 assert await _system_state(pool, system_id) == "torn_down"
                 assert prov.live == set(), f"iteration {i}: leaked domain {prov.live}"
                 # Exactly one terminal transition despite two teardown runs.

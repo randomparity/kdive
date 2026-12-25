@@ -15,6 +15,7 @@ kwargs (mirrors `tests/adversarial/test_provider_state_races.py`'s `_TrackingPro
 from __future__ import annotations
 
 import asyncio
+import functools
 from collections.abc import AsyncGenerator, Callable, Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -29,7 +30,7 @@ from kdive.db.remote_module_attempt_obligations import (
     RemoteModuleAttemptObligationRepository,
 )
 from kdive.db.repositories import ALLOCATIONS, RESOURCES, SYSTEMS
-from kdive.domain.capacity.state import AllocationState, ResourceStatus, SystemState
+from kdive.domain.capacity.state import AllocationState, JobState, ResourceStatus, SystemState
 from kdive.domain.catalog.resources import Resource, ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.lifecycle.records import Allocation, System
@@ -67,6 +68,7 @@ def _bind_worker_handler_calls(
     worker_dsn = authority_role_dsns("kdive_worker")
 
     def via_worker(handler: Any) -> Any:
+        @functools.wraps(handler)
         async def call(_owner: Any, *args: Any, **kwargs: Any) -> Any:
             async with _pool(worker_dsn) as worker_pool, worker_pool.connection() as worker:
                 await worker.set_autocommit(True)  # the worker runs handlers in autocommit
@@ -500,19 +502,21 @@ def test_provision_failure_marks_system_failed_and_audits(migrated_url: str) -> 
                     f"{system_id}:provision",
                 )
             async with pool.connection() as conn:
-                with pytest.raises(CategorizedError) as excinfo:
+                with pytest.raises(CategorizedError):
                     await run_claimed(
                         systems_handlers.provision_handler, conn, job, resolver=resolver
                     )
+                failed = await queue.get_by_dedup_key(conn, f"{system_id}:provision")
             return {
-                "terminal": excinfo.value.terminal,
+                "job": failed,
                 "system": await _system(pool, system_id),
                 "audit": await _audit_rows(pool, system_id),
                 "system_id": system_id,
             }
 
     out = asyncio.run(_run())
-    assert out["terminal"] is True  # a failed provision dead-letters at once
+    assert out["job"].state is JobState.FAILED
+    assert out["job"].attempt < out["job"].max_attempts  # dead-lettered with attempts left
     assert out["system"].state is SystemState.FAILED
     assert out["audit"] == [
         (

@@ -346,7 +346,7 @@ async def dispatch(
     registry.register(
         JobKind.PROVISION,
         lambda conn, job: systems.provision_handler(
-            conn, job, resolver=resolver, secret_registry=secrets
+            conn, job, resolver=resolver, secret_registry=secrets, credential=credential
         ),
     )
     registry.register(

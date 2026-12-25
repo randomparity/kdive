@@ -259,7 +259,10 @@ def test_provision(migrated_url: str, monkeypatch: pytest.MonkeyPatch, interrupt
         registry = HandlerRegistry()
         registry.register(
             JobKind.PROVISION,
-            lambda conn, job: systems.provision_handler(conn, job, resolver=resolver),
+            # Replayed at its own revision (see README.md), where the handler took no credential.
+            lambda conn, job: systems.provision_handler(  # ty: ignore[missing-argument]
+                conn, job, resolver=resolver
+            ),
         )
         async with AsyncConnectionPool(migrated_url, min_size=2, max_size=12) as pool:
             system = await seed_crashed_system(pool)
@@ -548,7 +551,7 @@ def test_teardown(
         registry = HandlerRegistry()
         registry.register(
             JobKind.TEARDOWN,
-            lambda conn, job: systems.teardown_handler(
+            lambda conn, job: systems.teardown_handler(  # ty: ignore[missing-argument]
                 conn, job, resolver=resolver, artifact_store=minio_store
             ),
         )

@@ -4,6 +4,11 @@ The remote-libvirt provider runs QEMU/KVM guests on a separate Linux host. The K
 connects over mutually authenticated libvirt TLS; it needs no local KVM. Remote-libvirt is
 opt-in through a `[[remote_libvirt]]` instance in the `systems.toml` inventory.
 
+> **Provision and teardown are refused for now.** Except for Systems that the provider-host
+> authority owns, they fail with `provider_change_not_recoverable`, because KDIVE cannot yet prove
+> that an interrupted request on another host has ended (#3940). Before you upgrade to this version,
+> tear down every remote System.
+
 ## Setup path
 
 1. [Prepare the target host](../runbooks/remote-libvirt-host-setup.md): configure virtualization,

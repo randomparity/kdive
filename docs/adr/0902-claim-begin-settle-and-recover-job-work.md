@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed
+Accepted (2026-12-24)
 
 Follows the [recovery rule](../workflow/specs/2026-12-20-minimum-architecture-3920-design.md#recovery-rule)
 in the approved 0.6.0 design, with one exception stated below, and
@@ -61,6 +61,7 @@ Recovery then looks at the target and closes the row with one of these results:
   the job fails and the change is never repeated automatically. An authorized teardown may follow.
 
 If a proof is missing, or the target cannot be reached or is not the recorded one, the hold stays.
+A reboot of the recorded host is proof whatever address the target has now.
 Job and status responses gain a `data.recovery` field that names the missing evidence and the next
 step: stop the old service, restore the witness or the target, or reboot the host. If that gives no
 proof, the host operator takes over, as the recovery rule says.

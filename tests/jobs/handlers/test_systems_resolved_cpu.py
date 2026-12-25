@@ -1,8 +1,8 @@
 """The post-provision resolved_cpu write is local-only and state-guarded (#1227, ADR-0369).
 
-``_persist_local_resolved_cpu`` reads the running local domain's CPU and persists it at the READY
-boundary. Remote/fault provisioners are skipped (they keep the ADR-0368 mint snapshot / have no
-domain); a local write lands only while the System is in ``{PROVISIONING, READY}``.
+Provision and reprovision read the running local domain's CPU and save it at the READY boundary.
+Remote/fault provisioners are skipped (they keep the ADR-0368 mint snapshot / have no domain); a
+local write lands only while the System is ``ready``.
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any, cast
 from uuid import UUID, uuid4
 
@@ -19,9 +20,7 @@ from kdive.db.repositories import ALLOCATIONS, RESOURCES, SYSTEMS
 from kdive.domain.capacity.state import AllocationState, ResourceStatus, SystemState
 from kdive.domain.catalog.resources import Resource, ResourceKind
 from kdive.domain.lifecycle.records import Allocation, System
-from kdive.jobs.handlers.systems import _persist_local_resolved_cpu
-from kdive.providers.core.runtime import ProviderRuntime
-from kdive.providers.shared.runtime_paths import libvirt_system_handle
+from kdive.jobs.handlers.systems import _read_local_resolved_cpu, _save_local_resolved_cpu
 from kdive.serialization import JsonValue
 
 _DT = datetime(2026, 1, 1, tzinfo=UTC)
@@ -43,21 +42,13 @@ class _StubProvisioner:
         return self._resolved
 
 
-def _runtime(provisioner: object) -> ProviderRuntime:
-    unused = cast(Any, object())
-    return ProviderRuntime(
-        system_handle=libvirt_system_handle,
-        profile_policy=unused,
-        provisioner=cast(Any, provisioner),
-        installer=unused,
-        booter=unused,
-        connector=unused,
-        controller=unused,
-        retriever=unused,
-        crash_postmortem=unused,
-        vmcore_introspector=unused,
-        live_introspector=unused,
-    )
+async def _persist(
+    conn: psycopg.AsyncConnection, system: System, stub: _StubProvisioner, kind: ResourceKind
+) -> None:
+    """Read and save the CPU as provision and reprovision do."""
+    binding = cast(Any, SimpleNamespace(kind=kind, runtime=SimpleNamespace(provisioner=stub)))
+    resolved = await _read_local_resolved_cpu(binding, system.id)
+    await _save_local_resolved_cpu(conn, kind, system.id, resolved)
 
 
 async def _connect(url: str) -> psycopg.AsyncConnection:
@@ -117,9 +108,7 @@ def test_local_provisioner_persists_resolved_cpu(
         async with await _connect(migrated_url) as conn:
             sysm = await _seed_ready_system(conn)
         async with await _connect(authority_role_dsns("kdive_worker")) as conn:
-            await _persist_local_resolved_cpu(
-                conn, sysm, _runtime(_StubProvisioner(_RESOLVED)), ResourceKind.LOCAL_LIBVIRT
-            )
+            await _persist(conn, sysm, _StubProvisioner(_RESOLVED), ResourceKind.LOCAL_LIBVIRT)
         async with await _connect(migrated_url) as conn:
             reloaded = await SYSTEMS.get(conn, sysm.id)
             assert reloaded is not None
@@ -135,9 +124,7 @@ def test_local_read_failure_persists_null(
         async with await _connect(migrated_url) as conn:
             sysm = await _seed_ready_system(conn)
         async with await _connect(authority_role_dsns("kdive_worker")) as conn:
-            await _persist_local_resolved_cpu(
-                conn, sysm, _runtime(_StubProvisioner(None)), ResourceKind.LOCAL_LIBVIRT
-            )
+            await _persist(conn, sysm, _StubProvisioner(None), ResourceKind.LOCAL_LIBVIRT)
         async with await _connect(migrated_url) as conn:
             reloaded = await SYSTEMS.get(conn, sysm.id)
             assert reloaded is not None
@@ -155,9 +142,7 @@ def test_remote_binding_writes_nothing(
         async with await _connect(authority_role_dsns("kdive_worker")) as conn:
             # A remote binding must not write (it would clobber the mint snapshot with NULL); the
             # stub returns a value but the kind gate skips the write entirely.
-            await _persist_local_resolved_cpu(
-                conn, sysm, _runtime(_StubProvisioner(_RESOLVED)), ResourceKind.REMOTE_LIBVIRT
-            )
+            await _persist(conn, sysm, _StubProvisioner(_RESOLVED), ResourceKind.REMOTE_LIBVIRT)
         async with await _connect(migrated_url) as conn:
             reloaded = await SYSTEMS.get(conn, sysm.id)
             assert reloaded is not None
