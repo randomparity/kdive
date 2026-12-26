@@ -239,7 +239,9 @@ uses neither. A System that belongs to another row of the same machine is not a 
   under another address, the sweep finds the guest there and closes that resource. If not, nothing
   finds it.
 - The provision job of an authority-owned System is refused before it asks the authority, but does
-  not fail the System at once. It is repeated like any attempt without a receipt.
+  not fail the System at once. It is repeated like any attempt without a receipt, up to the attempt
+  limit of the job. Then the System stays `provisioning` and keeps its slot, until somebody calls
+  `systems.teardown` or the allocation ends and the reconciler queues that teardown (ADR-0754).
 - If one pass finds that an address leads to another machine, and also reads a new row for the old
   machine, the new row can become a `duplicate`, because the other one still had the ID when it was
   read. An operator then accepts it. Two known rows that exchange their machines both become
