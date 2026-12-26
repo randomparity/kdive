@@ -183,8 +183,8 @@ end that: name the domain in `inspected_domains`, which changes nothing on the h
 A host that lost its KDIVE host ID, has another one now, or has that of another resource is
 closed, and only `accept_host_id` opens it again. The ID must be the one that KDIVE read
 last. If another resource already takes the work of the same machine, cordon that one first;
-it then gives up the machine. A host that still holds slots of another machine refuses a new
-ID.
+it then gives up the machine. A host that still holds slots or uninspected domains of
+another machine refuses a new ID.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|

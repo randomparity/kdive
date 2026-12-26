@@ -25,7 +25,9 @@ each domain with its state:
 | `inspected` | An operator looked at it. | no |
 
 KDIVE deletes a `removing` or `inspected` record when a listing of the host no longer shows the
-domain. A host that does not answer changes nothing.
+domain. A host that does not answer changes nothing. Nor does one that reports another
+[KDIVE host ID](host-id.md) than the resource was accepted with. If that ID is `missing` or
+`changed`, you can therefore also inspect a `removing` domain.
 
 ## Which domains count
 

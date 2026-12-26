@@ -5,6 +5,9 @@ machine, or that an address now leads to another machine. The reasons are in
 [ADR-0903](../../adr/0903-physical-host-id.md).
 
 A host without a valid ID takes no new work. Its running work and the teardown of its Systems go on.
+If it had an ID, `systems.provision` and `systems.reprovision` are refused as well, also for an
+allocation that was granted before, because the guest could start on another machine. A job that
+finds the host closed fails its System. Tear that System down and request another allocation.
 Only `byo-host` resources are exempt, because KDIVE cannot ask them for an ID.
 
 ## Install it
@@ -61,7 +64,8 @@ three ends on its own.
 | `changed` | The address leads to another machine, the operating system was installed again, or somebody ran `renew`. | Check the address and the machine. The guests that KDIVE knows may be on the old one. Then accept the ID. |
 | `duplicate` | Another resource with the same ID takes the work of this machine. | See "Two resources for one machine" below. |
 
-The reconciler warns once about each problem of a host:
+The reconciler warns once about a `not_read` resource to which no host in its listing belongs, and
+once about each problem of a host:
 `KDIVE host ID of <host>: <problem>, so the resource takes no new work`. It also warns about
 `unreadable`: the read failed, for example because the storage daemon (`virtstoraged`) is not
 installed. That proves nothing, so an open host stays open. The reconciler logs the error at level
@@ -88,9 +92,13 @@ KDIVE refuses the call and changes nothing if
   is held after its allocation ended returns when the teardown is confirmed. If the old machine is
   gone for good, register a new remote host under another name. A local host keeps its resource:
   see [held host slot](held-host-slot.md) for the slots that do not return.
+- the resource still has [leaked domains](leaked-domain.md) of the machine that it had before, which
+  nobody inspected. `data.leaked_domains` names them. Look at them on the old machine, and name them
+  in `inspected_domains` in a call of its own first. This also works for one in the state `removing`.
 
-Records of leaked domains stay with the resource. Those of the old machine disappear or can be
-[inspected](leaked-domain.md) after the ID was accepted.
+A guest can still run on the old machine although its System was torn down after the address changed:
+the teardown asked the new machine and found nothing. Look for `kdive-` domains on the old machine
+before you accept the new ID.
 
 ## Two resources for one machine
 
@@ -118,6 +126,11 @@ machine ID was reset. Make sure that this is the machine you think it is. Then r
 
 The Ansible role stops for the same reason, and its later steps have not run then. After `renew`, run
 the playbook again.
+
+On a host with running work, `renew` has a price. The host then has another ID than the resource was
+accepted with. It takes no new work, and creates no guest for the allocations that it has, until all
+of them are released and their slots returned. Only then does KDIVE accept the new ID. So release the
+work first if you can.
 
 `renew` deletes the old ID before it creates the new one. If it stops in between, the host has no
 ID, and the reconciler reports it as `missing`. Run `renew` again.
