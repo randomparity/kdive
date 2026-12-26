@@ -235,6 +235,9 @@ if [[ "$skip_libvirt" != "1" ]]; then
     echo "libvirt reachable but provision prerequisites are missing (see MISSING lines)" >&2
     exit 1
   }
+  # Only an operator can judge a refusal (a copied system), so it does not stop the bring-up.
+  "$here/../operations/host-id.sh" --connect "$KDIVE_LIBVIRT_URI" ensure ||
+    echo "WARNING: no valid KDIVE host ID; see docs/operating/runbooks/host-id.md" >&2
 else
   banner "libvirt (skipped)"
 fi

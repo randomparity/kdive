@@ -54,6 +54,9 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now kdive-server kdive-reconciler
 ```
 
+Create the [host ID](runbooks/host-id.md) in the libvirt that `KDIVE_LIBVIRT_URI` names, for example
+`sudo scripts/operations/host-id.sh --connect qemu:///system ensure`.
+
 Follow the logs:
 
 ```bash

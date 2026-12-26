@@ -1,0 +1,55 @@
+# KDIVE host ID
+
+Every physical host carries one KDIVE host ID. With it KDIVE sees that two resources are the same
+machine, or that an address now leads to another machine. The reasons are in
+[ADR-0903](../../adr/0903-physical-host-id.md).
+
+Today KDIVE only reads and shows the ID. It closes no host. A later release will give no new work to a
+host without a valid ID, so install the ID on every host now.
+
+## Install it
+
+The ID is created on the libvirt host itself, once. Repeating the step is harmless.
+
+| Host | What to do |
+|---|---|
+| Local, with the live-stack scripts | Nothing. `scripts/live-stack/stack-services.sh` does it. |
+| Local, with systemd units | `scripts/operations/host-id.sh --connect "$KDIVE_LIBVIRT_URI" ensure`, as a user who may define a storage pool there |
+| Remote, with Ansible | Run `site.yml` again. |
+| Remote, without Ansible | `ssh <host> sudo bash -s -- ensure < scripts/operations/host-id.sh` |
+
+Use the libvirt that KDIVE uses. The system daemon and a session daemon keep separate pools. The host
+needs `systemd-id128` and the storage driver of libvirt.
+
+The ID is the UUID of a storage pool named `kdive-host-id`. The pool is only a label: it is inactive,
+holds nothing, and its directory need not exist. Do not start or delete it. If it is deleted, `ensure`
+creates it again with the same ID.
+
+## Look at it
+
+`host-id.sh show` prints the ID on the host. A platform operator sees the last one that KDIVE read in
+`data.host_id` of `resources.describe`. The reconciler reads it in every pass.
+
+The ID is not a secret and proves nothing about a caller. The machine ID cannot be computed back from
+it. But on many virtual machines the machine ID comes from the UUID that the hypervisor gave the
+machine. Who knows that UUID can compute the ID and confirm a guess.
+
+## Warnings
+
+The reconciler warns once about each problem of a host:
+`the KDIVE host ID of <host> is <problem>`.
+
+| Problem | Meaning | What to do |
+|---|---|---|
+| `missing` | libvirt answered that there is no ID. | Install it, as above. |
+| `copied` | The ID was made for another machine. This system was cloned, or its machine ID was reset. Found by the reconciler on its own machine only. For a remote host `ensure` finds it. | Make sure that this is the machine you think it is. Then run `host-id.sh renew` on it. |
+| `not the one that it reported before` | The address leads to another machine, the operating system was installed again, or somebody ran `renew`. | Check the address and the machine. The guests that KDIVE knows may be on the old one. |
+| `unreadable` | The read failed, for example because the storage daemon (`virtstoraged`) is not installed. This says nothing about the ID, and KDIVE keeps the last one. | The reconciler logs the error at level `INFO`. Test with `virsh -c <uri> pool-list --all`. |
+
+`data.host_id` is empty for `missing` and `copied`, and before the first good read.
+
+Two resources with the same ID are one physical host, and each offers its own capacity. Remove one of
+them, or cordon it.
+
+A clone that keeps the machine ID of the original has the same host ID. Give every clone its own
+machine ID before you install KDIVE on it.

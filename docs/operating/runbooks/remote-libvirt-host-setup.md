@@ -23,6 +23,8 @@ The resulting host needs:
   `libvirt-qemu.d` drop-in on an AppArmor host. The provider pre-creates each capture file for the
   domain's QEMU user
   ([ADR-0432](../../adr/0432-remote-libvirt-traffic-capturer.md) amendment).
+- An inactive pool named `kdive-host-id`, whose UUID is the [KDIVE host ID](host-id.md). It is only a
+  label. Do not start or delete it.
 - Firewall rules admitting the worker to TLS and the gdbstub range. The gdbstub uses raw TCP;
   the libvirt TLS connection does not protect it. Verify both an allowed worker connection and
   refusal from outside the configured worker network.
