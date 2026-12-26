@@ -28,12 +28,18 @@ class HostDomains:
 
     A host that could not be listed has no entry, which says nothing about its domains.
     ``resource_name`` or ``host_uri``, whichever the provider knows, finds its ``resources`` rows.
+    ``label`` names the host in a log when ``host_uri`` must not be shown whole.
     """
 
     kind: ResourceKind
     domains: tuple[OwnedDomain, ...]
     resource_name: str | None = None
     host_uri: str | None = None
+    label: str | None = None
+
+    @property
+    def shown_as(self) -> str | None:
+        return self.label or self.resource_name or self.host_uri
 
 
 @runtime_checkable

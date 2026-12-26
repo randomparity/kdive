@@ -25,6 +25,7 @@ from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.providers.infra.reaping import HostDomains, OwnedDomain
 from kdive.providers.remote_libvirt.config import RemoteLibvirtConfig
 from kdive.providers.remote_libvirt.connection.transport import RemoteLibvirtConnections
+from kdive.providers.remote_libvirt.connection.uri_validation import reportable_remote_uri
 from kdive.providers.remote_libvirt.reaping.connections import (
     map_over_fleet,
     open_libvirt_reaper,
@@ -133,12 +134,13 @@ class RemoteLibvirtInfraReaper:
 
 def _host_domains(conn: _ReaperConn, config: RemoteLibvirtConfig) -> HostDomains | None:
     """List one host, or return ``None``, so that its fault does not hide the other hosts."""
+    label = reportable_remote_uri(config.uri)
     try:
         domains = tuple(list_host_owned(conn))
     except CategorizedError, libvirt.libvirtError:
-        _log.warning("reconciler: could not list the domains of %s", config.uri, exc_info=True)
+        _log.warning("reconciler: could not list the domains of %s", label, exc_info=True)
         return None
-    return HostDomains(ResourceKind.REMOTE_LIBVIRT, domains, host_uri=config.uri)
+    return HostDomains(ResourceKind.REMOTE_LIBVIRT, domains, host_uri=config.uri, label=label)
 
 
 def _infra(verb: str, **details: str) -> CategorizedError:

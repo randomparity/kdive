@@ -77,7 +77,7 @@ async def repair_leaked_domains(
     warned = set() if unregistered is None else unregistered
     queued = 0
     for host in await reaper.list_owned():
-        label = f"{host.kind.value} {host.resource_name or host.host_uri}"
+        label = f"{host.kind.value} {host.shown_as}"
         async with conn.transaction():
             records = await _records(conn, host)
         if records:
@@ -155,7 +155,7 @@ async def _check(
                 "|| jsonb_build_object(%s::text, %s::text) WHERE id = ANY(%s)",
                 (domain.name, state.value, rows),
             )
-    where = host.resource_name or host.host_uri
+    where = host.shown_as
     if queued:
         _log.info("reconciler: leaked domain %s on %s -> teardown queued", domain.name, where)
     else:

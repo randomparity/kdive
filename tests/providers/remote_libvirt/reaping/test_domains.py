@@ -178,6 +178,24 @@ def test_list_owned_isolates_a_host_whose_listing_fails(tmp_path: Path, fault: s
     ]
 
 
+def test_the_reportable_uri_names_a_host_in_the_log(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    broken = _FakeConn()
+    broken.list_error = libvirt_error(libvirt.VIR_ERR_INTERNAL_ERROR)
+    configured = "qemu+tls://someone@host-b.example/system?keepalive_interval=5"
+    reaper = _fleet_reaper(
+        {"qemu+tls://someone@host-a.example/system": broken, configured: _FakeConn()}, tmp_path
+    )
+
+    (listed,) = asyncio.run(reaper.list_owned())
+
+    assert "qemu+tls://host-a.example/system" in caplog.text
+    assert "someone" not in caplog.text
+    # The configured URI still finds the host's row; the label is what the sweep logs.
+    assert (listed.host_uri, listed.label) == (configured, "qemu+tls://host-b.example/system")
+
+
 # --- fakes --------------------------------------------------------------------------------
 
 

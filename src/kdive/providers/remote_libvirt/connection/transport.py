@@ -28,7 +28,10 @@ import libvirt
 
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.providers.remote_libvirt.config import RemoteLibvirtConfig
-from kdive.providers.remote_libvirt.connection.uri_validation import validate_remote_uri
+from kdive.providers.remote_libvirt.connection.uri_validation import (
+    reportable_remote_uri,
+    validate_remote_uri,
+)
 from kdive.security.secrets.paths import PathSafetyError
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.security.secrets.secrets import SecretBackend, secret_backend_from_env
@@ -176,15 +179,16 @@ def remote_connection[C: ClosableConn](
             secret refs, or ``TRANSPORT_FAILURE`` when the TLS connect or close fails.
     """
     validate_remote_uri(config.uri)
+    reportable = reportable_remote_uri(config.uri)
     with materialized_pkipath(secret_backend, config.cert_refs, base_dir=pki_base_dir) as pki:
         uri = compose_pkipath_uri(config.uri, pki)
         try:
             conn = open_connection(uri)
         except libvirt.libvirtError as exc:
             raise CategorizedError(
-                f"qemu+tls connect to {config.uri!r} failed",
+                f"qemu+tls connect to {reportable!r} failed",
                 category=ErrorCategory.TRANSPORT_FAILURE,
-                details={"uri": config.uri},
+                details={"uri": reportable},
             ) from exc
         try:
             yield conn
@@ -194,9 +198,9 @@ def remote_connection[C: ClosableConn](
                     conn.close()
                 except libvirt.libvirtError as exc:
                     raise CategorizedError(
-                        f"qemu+tls connection close for {config.uri!r} failed",
+                        f"qemu+tls connection close for {reportable!r} failed",
                         category=ErrorCategory.TRANSPORT_FAILURE,
-                        details={"uri": config.uri},
+                        details={"uri": reportable},
                     ) from exc
             else:
                 _close_best_effort(conn)

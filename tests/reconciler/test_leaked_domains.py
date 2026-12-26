@@ -468,3 +468,20 @@ async def test_a_host_without_a_row_is_reported_once(
         assert await fleet.sweep() == 0
     (message,) = caplog.messages
     assert "is not a registered host" in message
+
+
+async def test_the_log_names_a_host_by_its_label(
+    fleet: Fleet, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def list_owned() -> list[HostDomains]:
+        domains = (OwnedDomain("renamed-guest", None),)
+        return [HostDomains(ResourceKind.LOCAL_LIBVIRT, domains, host_uri=_URI, label="host-a")]
+
+    monkeypatch.setattr(fleet, "list_owned", list_owned)
+    caplog.set_level(logging.INFO, logger=sweep.__name__)
+    await fleet.sweep()
+    await fleet.system()
+    await fleet.sweep()
+    unregistered, uninspected = caplog.messages
+    assert "host-a" in unregistered and "host-a" in uninspected
+    assert _URI not in caplog.text
