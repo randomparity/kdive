@@ -36,6 +36,7 @@ from kdive.jobs.payloads import (
     TeardownPayload,
 )
 from kdive.jobs.worker import DEFAULT_WORKER_CONFIG, Worker, WorkerConfig
+from kdive.mcp.responses import ToolResponse
 from kdive.mcp.tools import jobs as jobs_tools
 from kdive.mcp.tools.lifecycle.systems import admin, ssh_access
 from kdive.mcp.tools.ops.security import breakglass
@@ -209,9 +210,12 @@ class Scene:
         (change,) = [work.change for work in self.accepted.values() if work.found is None]
         FaultInjectWork(inventory, accepted=self.accepted).finish(change, steps=steps)
 
-    async def request_key(self, principal: str = "user-1") -> Job:
-        """Ask again for the key change; return its job."""
-        return await _request_key(self.pool, self.system, self.resolver(), principal)
+    async def request_key(self, principal: str = "user-1", *, key: str = AGENT_KEY) -> Job:
+        """Ask for a key change, by default the first one again; return its job."""
+        return await _request_key(self.pool, self.system, self.resolver(), principal, key)
+
+    async def ask_for_key(self, key: str) -> ToolResponse:
+        return await _ask_for_key(self.pool, self.system, self.resolver(), "user-1", key)
 
     async def request_teardown(self, *, force: bool = False) -> str:
         """Ask for the teardown as an administrator does; return its job."""
@@ -378,14 +382,22 @@ def worker_process(scene: Scene, name: str) -> Generator[Any]:
         child.close()
 
 
-async def _request_key(
-    pool: AsyncConnectionPool, system: UUID, resolver: ProviderResolver, principal: str = "user-1"
-) -> Job:
+async def _ask_for_key(
+    pool: AsyncConnectionPool, system: UUID, resolver: ProviderResolver, principal: str, key: str
+) -> ToolResponse:
     """Ask for a key change as a contributor does."""
     ctx = request_context(Role.CONTRIBUTOR, principal=principal)
-    response = await ssh_access.authorize_ssh_key(
-        pool, ctx, str(system), AGENT_KEY, resolver=resolver
-    )
+    return await ssh_access.authorize_ssh_key(pool, ctx, str(system), key, resolver=resolver)
+
+
+async def _request_key(
+    pool: AsyncConnectionPool,
+    system: UUID,
+    resolver: ProviderResolver,
+    principal: str = "user-1",
+    key: str = AGENT_KEY,
+) -> Job:
+    response = await _ask_for_key(pool, system, resolver, principal, key)
     assert response.error_category is None, response
     async with pool.connection() as conn:
         job = await JOBS.get(conn, UUID(response.object_id))

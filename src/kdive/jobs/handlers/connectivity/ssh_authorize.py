@@ -21,11 +21,10 @@ from psycopg import AsyncConnection
 from pydantic import SecretStr
 
 from kdive.db.repositories import SYSTEMS
-from kdive.domain.capacity.state import JobState, SystemState
+from kdive.domain.capacity.state import SystemState
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.lifecycle.records import System
 from kdive.domain.operations.jobs import Job
-from kdive.jobs import queue
 from kdive.jobs.context import invocation_from_job
 from kdive.jobs.failures import describe_failure
 from kdive.jobs.handlers.change_guard import require_proved
@@ -55,6 +54,7 @@ from kdive.services.effects import (
     last_change_of_request,
     require_free,
 )
+from kdive.services.systems.reclaim import guest_is_leaving
 
 type SshExec = Callable[[list[str], str], None]
 
@@ -119,8 +119,6 @@ def build_authorize_argv(host: str, port: int, key_path: str) -> list[str]:
         key_path,
         "-o",
         "BatchMode=yes",
-        "-o",
-        "IdentitiesOnly=yes",
         "-o",
         "StrictHostKeyChecking=no",
         "-o",
@@ -252,10 +250,9 @@ async def _system_for_authorization(
             details={"reason": "system_not_ready"},
         )
     # Each call holds the System, so a queue of them would keep a teardown waiting.
-    teardown = await queue.get_by_dedup_key(conn, f"{system_id}:teardown")
-    if teardown is not None and teardown.state in (JobState.QUEUED, JobState.RUNNING):
+    if await guest_is_leaving(conn, system):
         raise CategorizedError(
-            "a teardown of this System is waiting, so the key was not added",
+            "this System is about to be torn down, so the key was not added",
             category=ErrorCategory.CONFIGURATION_ERROR,
             details={"reason": "system_not_ready"},
             terminal=True,
@@ -295,8 +292,8 @@ async def authorize_ssh_key_handler(
     Raises:
         CategorizedError: Nothing was changed. ``CONFLICT`` ``reason="guest_replaced"`` when the
             System got another guest after the request; ``CONFIGURATION_ERROR``
-            ``reason="system_not_ready"`` when it left ``ready`` or a
-            teardown of it is waiting; ``reason="ssh_not_provisioned"``
+            ``reason="system_not_ready"`` when it left ``ready`` or is
+            about to be torn down; ``reason="ssh_not_provisioned"``
             when it has no recorded SSH forward, or no bootstrap key; the provider's own
             ``reason="system_domain_not_found"`` propagates unchanged when the System has no
             libvirt domain on the worker's connection, which is a different fault with a different

@@ -157,12 +157,13 @@ in the guest, started over one SSH connection:
 While the worker may still be alive, the hold stays, so no reprovision can put a new guest of the
 System behind the address of a call that has not connected yet. A guest of another System that gets
 this address does not accept this System's login key, so the call ends there without effect. A guest
-that its owner has changed to accept every key learns only the public key that was to be added, and
-the job then reports a key that nobody can use. That also covers a System that belongs to a
+that its owner has changed to accept every key can take the call. It learns only the public key that
+was to be added, and the job then reports a success that is not true. That also covers a System that belongs to a
 provider-host authority: its teardown does not wait for holds, and it cannot be reprovisioned.
 
-A key change is refused as soon as a teardown of its System is waiting. So a queue of key changes
-delays the teardown by one call at most.
+A key change is refused as soon as a teardown of its System is waiting, or its Allocation has given
+up its slot. This holds for the request and for a job that is already queued. So a queue of key
+changes delays the teardown by one call at most.
 
 `ENDS_WITH_ITS_WORKER` in `kdive.services.effects` names this one operation, and a test fails if
 recovery treats any other in this way. The reasons above do not hold for a change that a provider

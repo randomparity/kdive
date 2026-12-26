@@ -482,8 +482,8 @@ def _register_systems_authorize_ssh_key(
         canceled, or the System was reprovisioned since; then it starts a new attempt. A
         reprovisioned guest has none of the keys that were added before. While the key is being
         added, other changes to the System wait or are refused. The job fails ``guest_replaced`` if
-        the System was reprovisioned after the call, and ``system_not_ready`` if a teardown is
-        waiting.
+        the System was reprovisioned after the call, and ``system_not_ready`` if a teardown
+        of the System is waiting or its allocation has ended. A new request is then refused.
 
         Each authorization job gives guest sshd up to {authorize_preflight_deadline_s} seconds on
         the worker's monotonic clock to answer its preflight, including reconnecting a forward

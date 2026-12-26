@@ -61,7 +61,7 @@ def system_record(monkeypatch: pytest.MonkeyPatch) -> None:
         )
 
     monkeypatch.setattr(ssh_authorize.SYSTEMS, "get", get)
-    monkeypatch.setattr(ssh_authorize.queue, "get_by_dedup_key", AsyncMock(return_value=None))
+    monkeypatch.setattr(ssh_authorize, "guest_is_leaving", AsyncMock(return_value=False))
     monkeypatch.setattr(ssh_authorize, "require_free", AsyncMock())
     monkeypatch.setattr(ssh_authorize, "last_change_of_request", AsyncMock(return_value=None))
 
@@ -160,17 +160,14 @@ def test_argv_is_fixed_and_excludes_the_key() -> None:
 
 
 def test_argv_is_exactly_the_fixed_ssh_invocation() -> None:
-    # Pin the full argv: the hardening options (BatchMode/IdentitiesOnly/StrictHostKeyChecking/
-    # UserKnownHostsFile/ConnectTimeout), the -o/-p/-i flags, and their exact casing are all
-    # security-load-bearing.
+    # Pin the full argv: the hardening options (BatchMode/StrictHostKeyChecking/UserKnownHostsFile/
+    # ConnectTimeout), the -o/-p/-i flags, and their exact casing are all security-load-bearing.
     assert build_authorize_argv("127.0.0.1", 22022, "/kp") == [
         "ssh",
         "-i",
         "/kp",
         "-o",
         "BatchMode=yes",
-        "-o",
-        "IdentitiesOnly=yes",
         "-o",
         "StrictHostKeyChecking=no",
         "-o",

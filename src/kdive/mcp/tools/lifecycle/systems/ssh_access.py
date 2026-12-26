@@ -47,10 +47,12 @@ from kdive.services.systems.authority_owned import (
     authority_ssh_forward_port,
     ordinary_mutation_is_fenced,
 )
+from kdive.services.systems.reclaim import guest_is_leaving
 
 _SSH_USER = "root"
 _REPEAT = queue.JobRecyclePolicy.FAILED_OR_CANCELED
 _NOT_READY_DETAIL = "System is not ready; SSH is available only on a ready System."
+_LEAVING_DETAIL = "System is about to be torn down; no SSH key is added to it any more."
 # The local-libvirt forward is rendered on every domain now (ADR-0281, #937), so a None endpoint
 # on a ready System means the provider exposes no SSH forward — a remote-libvirt instance without
 # SSH parity — not a missing per-profile credential.
@@ -216,6 +218,10 @@ async def authorize_ssh_key(
                     )
                 except ExternalBootDenied as exc:
                     return _external_boot_denial(system_id, exc, ctx)
+                if await guest_is_leaving(conn, system):
+                    return ToolResponse.failure(
+                        system_id, ErrorCategory.READINESS_FAILURE, detail=_LEAVING_DETAIL
+                    )
                 job = await queue.enqueue(
                     conn,
                     JobKind.AUTHORIZE_SSH_KEY,

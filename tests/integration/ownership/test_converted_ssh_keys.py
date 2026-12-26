@@ -230,19 +230,50 @@ def test_a_job_that_replaces_or_removes_the_guest_waits_for_the_key_change(
     run(drive)
 
 
-def test_a_queued_key_change_does_not_delay_a_teardown(run: _Run, guests: Guests) -> None:
+def test_queued_key_changes_delay_a_teardown_by_one_call(run: _Run, guests: Guests) -> None:
     async def drive(world: Scene) -> None:
-        await world.request_teardown()
-        assert await world.work() is not None
-        (job,) = await world.rows(
-            "SELECT state, attempt, failure_context->>'failure_detail_reason' AS reason FROM jobs "
-            "WHERE id = %s",
-            world.job.id,
-        )
-        assert job == {"state": "failed", "attempt": 1, "reason": "system_not_ready"}
-        assert guests.count("calls") == 0
+        for number in range(3):  # another comment is another key
+            await world.request_key(key=f"{AGENT_KEY}-{number}")
+        guests.block("script")
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(world.work())
+            await guests.wait("connected")
+            await world.request_teardown()
+            assert await world.work() is None, "the hold was skipped"
+            guests.unblock("script")
+        for _ in range(3):
+            done = await world.work()
+            assert done is not None and done.kind is JobKind.AUTHORIZE_SSH_KEY
         done = await world.work()
         assert done is not None and done.kind is JobKind.TEARDOWN
+        jobs = await world.rows(
+            "SELECT state, attempt, failure_context->>'failure_detail_reason' AS reason FROM jobs "
+            "ORDER BY created_at"
+        )
+        refused = {"state": "failed", "attempt": 1, "reason": "system_not_ready"}
+        succeeded = {"state": "succeeded", "attempt": 1, "reason": None}
+        assert jobs == [succeeded, refused, refused, refused, succeeded]
+        assert guests.count("calls") == 1
+
+    run(drive)
+
+
+@pytest.mark.parametrize("cause", ["teardown", "allocation"])
+def test_no_key_is_added_to_a_system_that_is_leaving(run: _Run, guests: Guests, cause: str) -> None:
+    async def drive(world: Scene) -> None:
+        if cause == "teardown":
+            await world.request_teardown()
+        else:
+            await world.owner.execute("UPDATE allocations SET state = 'expired'")
+        refused = await world.ask_for_key(f"{AGENT_KEY}-2")
+        assert refused.error_category == "readiness_failure"
+        assert (await world.rows("SELECT count(*) AS n FROM jobs WHERE kind <> 'teardown'")) == [
+            {"n": 1}
+        ]
+        assert await world.work() is not None
+        (job,) = await world.rows("SELECT state FROM jobs WHERE id = %s", world.job.id)
+        assert job["state"] == "failed"
+        assert guests.count("calls") == 0
 
     run(drive)
 
