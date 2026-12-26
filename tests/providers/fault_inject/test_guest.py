@@ -32,6 +32,7 @@ _SYSTEM = uuid4()
 _NAME = domain_name(_SYSTEM)
 _FIRST = InstallRequest(_SYSTEM, uuid4(), "first", "quiet")
 _SECOND = replace(_FIRST, run_id=uuid4(), kernel_ref="second")
+_OTHER = replace(_FIRST, run_id=uuid4(), kernel_ref="other")
 
 
 class _Fake:
@@ -174,16 +175,55 @@ def test_a_boot_that_never_becomes_ready_started_but_is_not_completed(fake: _Fak
     assert fake.found("boot") == WorkAnswer(WorkState.FINISHED, WorkFound.PARTIAL)
 
 
-def test_a_guest_can_come_up_with_its_previous_kernel(fake: _Fake) -> None:
+@pytest.mark.parametrize(
+    ("script", "running"),
+    [(BootScript(kernel="previous"), _FIRST), (BootScript(kernel=_OTHER), _OTHER)],
+    ids=["previous", "other"],
+)
+def test_a_guest_can_come_up_with_an_unexpected_kernel(
+    fake: _Fake, script: BootScript, running: InstallRequest
+) -> None:
     fake.install()
     fake.boot()
     fake.install(_SECOND)
-    fake.inventory.script_boot(_NAME, BootScript(new_kernel=False))
+    fake.inventory.script_boot(_NAME, script)
     fake.boot()
 
     guest = fake.inventory.guest(_NAME)
-    assert (guest.installed, guest.running) == (_SECOND, _FIRST)
+    assert (guest.installed, guest.running) == (_SECOND, running)
     assert guest.generation == 3
+
+
+def test_a_restart_outside_a_boot_job_is_a_boot_too(fake: _Fake) -> None:
+    fake.install()
+    fake.boot()
+    fake.install(_SECOND)
+    fake.inventory.script_boot(_NAME, BootScript(console=b"again\n"))
+    before = fake.inventory.guest(_NAME)
+    fake.inventory.restart(_NAME)
+
+    guest = fake.inventory.guest(_NAME)
+    assert (guest.generation, guest.running) == (before.generation + 1, _SECOND)
+    assert guest.logs == (*before.logs, (guest.generation, b"again\n"))
+
+    fake.runtime.provisioner.teardown(_NAME)
+    fake.inventory.restart(_NAME)
+    assert fake.inventory.guest(_NAME) == FakeGuest(generation=guest.generation, gone=True)
+
+
+@pytest.mark.parametrize("teardown_first", [True, False])
+def test_a_reprovision_makes_a_new_guest_for_the_same_system(
+    fake: _Fake, teardown_first: bool
+) -> None:
+    fake.install()
+    fake.boot()
+    before = fake.inventory.guest(_NAME)
+    if teardown_first:
+        fake.runtime.provisioner.teardown(_NAME)
+    fake.runtime.provisioner.provision(_SYSTEM, cast(ProvisioningProfile, object()))
+
+    assert fake.inventory.system_id_of(_NAME) == _SYSTEM
+    assert fake.inventory.guest(_NAME) == FakeGuest(generation=before.generation + 1)
 
 
 def test_a_script_lasts_until_the_next_script_or_guest(fake: _Fake) -> None:

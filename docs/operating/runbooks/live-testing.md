@@ -1636,18 +1636,19 @@ incarnation row that the systemd lifecycle witness publishes, not on any Docker 
 [design](../../workflow/specs/2026-10-14-build-use-recovery-cells-design.md) gives the details.
 
 The 12 rejection cells (`authentication`, `authorization`, `validation`) need nothing beyond the
-operator cells' environment. Each of the four functional cells strands a real pin:
+operator cells' environment. Installs no longer write a pin (#3942), so each of the four functional
+cells leaves one as an older version would have:
 
-1. It provisions the lane image in a fresh project and uploads the verified `longterm` fixture
-   (`KDIVE_FIXTURE_ROOT/longterm`) with its `vmlinux`.
-2. It calls `runs.install`.
-3. It freezes the holder's `kdive-live-worker@N` unit with `sudo -n systemctl freeze` once the pin
-   row appears.
-4. Later it kills that unit with `sudo -n systemctl kill --signal=SIGKILL`, and has
-   `scripts/live-stack/worker-lifecycle.sh status` publish the termination.
+1. It provisions the lane image in a fresh project, uploads the verified `longterm` fixture
+   (`KDIVE_FIXTURE_ROOT/longterm`) and installs it with `runs.install`.
+2. It writes a pin of that install, held by the worker that ran it. The harness login needs
+   `INSERT` on `investigation_build_uses`, which the role bootstrap grants.
+3. Later it kills that worker's `kdive-live-worker@N` unit with
+   `sudo -n systemctl kill --signal=SIGKILL`, and has `scripts/live-stack/worker-lifecycle.sh status`
+   publish the termination.
 
-So the operator needs non-interactive `sudo -n` for `systemctl` (`freeze`, `thaw`, `kill`); the
-cell checks it first, and a refused `sudo` stops the cell `blocked`. What each cell proves:
+So the operator needs non-interactive `sudo -n` for `systemctl kill`; the cell checks `sudo -n`
+first, and a refusal stops the cell `blocked`. What each cell proves:
 
 - The `ops.build_uses_list` cell compares the listing with the project's pin rows twice, once
   while the holder is alive and once after it is killed. It then recovers the orphan as cleanup.
@@ -1655,16 +1656,9 @@ cell checks it first, and a refused `sudo` stops the cell `blocked`. What each c
   After the kill it recovers exactly that pin, with one matching recovery row, and every other
   pin is unchanged.
 
-A pin released before the freeze, or a holder frozen inside its release transaction, thaws the
-holder and stops the cell `blocked`; rerun it.
-
-Every cell restores the lane before its System teardown:
-
-- A live holder is thawed and finishes its install.
-- For a killed holder, any pin the cell left is recovered through the tool. The install job is
-  then canceled, and the fleet is replaced with `worker-lifecycle.sh stop`, `recover` and
-  `start <the started slot count>`.
-- The cell then requires that no pin is left.
+Every cell restores the lane before its System teardown. A pin that is left is recovered through the
+tool, after its holder was killed. The fleet is replaced with `worker-lifecycle.sh stop`, `recover`
+and `start <the started slot count>`, and no pin may be left.
 
 Run these cells serially on an otherwise idle stack: the restart replaces every worker slot.
 
@@ -1678,7 +1672,12 @@ pin. The cell fails naming the use id and holder: run `worker-lifecycle.sh statu
 `ops.recover_build_use` with that holder. Recovery rows, audit rows and the terminated
 incarnation stay as history.
 
-Last run: candidate `21250f083` (server, worker and reconciler at that SHA) on a disposable
+Last run: candidate `26c999d5e` (server, worker and reconciler at the same source tree) on a
+disposable Ubuntu 26.04 x86_64 lab guest with one worker slot. All 16 cells passed. `qualify` was
+not run.
+
+An earlier run, when a real install still wrote the pin and the holder was frozen during it:
+candidate `21250f083` (server, worker and reconciler at that SHA) on a disposable
 Fedora 44 x86_64 lab guest with one worker slot. The server's `TMPDIR` pointed at an on-disk
 directory, because Fedora's `/tmp` is a small tmpfs. `qualify` reported all 16 cells qualified:
 4 `success` and 12 `rejection`.

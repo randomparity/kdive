@@ -34,6 +34,7 @@ _WRITES = {
     ("allocations", "INSERT"),
     ("budgets", "INSERT"),
     ("budgets", "UPDATE"),
+    ("investigation_build_uses", "INSERT"),
     ("quotas", "INSERT"),
     ("quotas", "UPDATE"),
     ("resources", "INSERT"),

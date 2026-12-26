@@ -55,3 +55,8 @@ migration creates or grants the role. `scripts/live-stack/env.sh` exports its DS
 - **`ALTER DEFAULT PRIVILEGES` for the migration owner's new tables.** judgment: cost. It leaves
   a persistent ACL object outside the per-run revoke-and-grant convergence, which needs its own
   revocation on rollback. The rerun bootstrap already covers new tables.
+
+### Amendment (2026-12-26): one more seeding write (#3942)
+
+The login also gets `INSERT` on `investigation_build_uses`. Installs no longer write such rows, so
+the live cells of the build-use tools write the one that an older version would have left.

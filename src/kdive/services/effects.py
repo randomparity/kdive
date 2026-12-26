@@ -36,10 +36,11 @@ class EffectOperation(StrEnum):
     PROVISION = "provision"
     TEARDOWN = "teardown"
     AUTHORIZE_SSH_KEY = "authorize_ssh_key"
+    INSTALL = "install"
 
 
 # The changes that create or remove a guest. Only they say whether a System still has one; a key
-# change happens inside the guest that is there.
+# change or an install happens to the guest that is there.
 GUEST_CHANGES: LiteralString = "operation IN ('provision', 'teardown')"
 
 # The one operation whose hold ends with the proof that its worker ended (ADR 0902, amendment of
@@ -179,6 +180,22 @@ class BeginUnconfirmed(Unsaved):
             )
             if effect is not None:
                 await _record_return(conn, effect, EffectResult.NOTHING, credential)
+
+
+@asynccontextmanager
+async def locked_target(
+    conn: AsyncConnection, system_id: UUID, run_id: UUID | None
+) -> AsyncGenerator[None]:
+    """Hold the System lock, then that of the Run if there is one, in one transaction.
+
+    Every writer of a Run takes its lock before it locks a job row.
+    """
+    async with conn.transaction(), advisory_xact_lock(conn, LockScope.SYSTEM, system_id):
+        if run_id is None:
+            yield
+        else:
+            async with advisory_xact_lock(conn, LockScope.RUN, run_id):
+                yield
 
 
 @asynccontextmanager
@@ -388,13 +405,14 @@ async def finish(
     settle: Callable[[], Awaitable[None]],
     *,
     credential: SecretStr,
+    run_id: UUID | None = None,
 ) -> bool:
     """Close the change and run ``settle`` in one transaction, if the claim is still current.
 
-    ``settle`` saves the System, job, billing and audit on ``conn``. Returns ``False``, with nothing
-    saved, when the claim has ended or the change is already closed.
+    ``settle`` saves the System, Run ``run_id``, job, billing and audit on ``conn``. Returns
+    ``False``, with nothing saved, when the claim has ended or the change is already closed.
     """
-    async with conn.transaction(), advisory_xact_lock(conn, LockScope.SYSTEM, effect.system_id):
+    async with locked_target(conn, effect.system_id, run_id):
         claim = await _claim(conn, effect.job_id, effect.worker, effect.claim_number, credential)
         if claim != "current" or not await _record_return(conn, effect, result, credential):
             return False
@@ -409,9 +427,10 @@ async def finish_without_change(
     settle: Callable[[], Awaitable[None]],
     *,
     credential: SecretStr,
+    run_id: UUID | None = None,
 ) -> bool:
     """Run ``settle`` as :func:`finish` does, for a job whose change was already completed."""
-    async with conn.transaction(), advisory_xact_lock(conn, LockScope.SYSTEM, system_id):
+    async with locked_target(conn, system_id, run_id):
         await require_free(conn, system_id)
         claim = await _claim(conn, job.id, job.worker_id or "", job.claim_number, credential)
         if claim != "current":

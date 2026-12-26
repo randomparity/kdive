@@ -177,6 +177,7 @@ def _ports() -> runs.RunHandlerPorts:
     return runs.RunHandlerPorts(
         resolver=cast(ProviderResolver, object()),
         incarnation_credential=SecretStr("worker-test-incarnation-credential"),
+        secret_registry=SecretRegistry(),
     )
 
 
@@ -236,6 +237,7 @@ def test_register_handlers_binds_each_run_kind_to_its_handler(
     assert calls["install"][2] == {
         "resolver": ports.resolver,
         "incarnation_credential": ports.incarnation_credential,
+        "secret_registry": ports.secret_registry,
     }
     assert calls["boot"][0] is conn and calls["boot"][1] is job
     assert calls["boot"][2] == {

@@ -1,15 +1,16 @@
-"""Durable per-attempt lifetime fences for reusable build artifacts."""
+"""Uses of a reusable build that installs of an older version recorded (#3942).
+
+An install now records its change in ``effects``, which keeps the build while it is open. The rows
+listed and recovered here were left by workers that died before that upgrade.
+"""
 
 from dataclasses import dataclass
 from datetime import datetime
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from psycopg import AsyncConnection
-from pydantic import SecretStr
 
-from kdive.db.locks import LockScope, advisory_xact_lock, require_top_level_transaction
-from kdive.db.repositories import RUNS
-from kdive.services.runs.build_catalog import resolve_build
+from kdive.db.locks import require_top_level_transaction
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,69 +54,6 @@ async def list_build_uses_page(
     ).fetchall()
     rows = tuple(BuildUseDiagnostic(*row[:7]) for row in raw_rows)
     return BuildUseDiagnosticPage(rows=rows, truncated=bool(raw_rows[0][7]) if raw_rows else False)
-
-
-async def acquire_build_use(
-    conn: AsyncConnection,
-    run_id: UUID,
-    *,
-    job_id: UUID,
-    attempt: int,
-    incarnation_credential: SecretStr,
-) -> UUID | None:
-    """Fence a reusable generation for this exact executing job attempt."""
-    require_top_level_transaction(conn, "acquire_build_use")
-    use_id = uuid4()
-    async with conn.transaction():
-        run = await RUNS.get(conn, run_id)
-        if run is None or run.build_ref is None:
-            return None
-        async with advisory_xact_lock(conn, LockScope.INVESTIGATION, run.investigation_id):
-            locked_run = await RUNS.get(conn, run_id)
-            if locked_run is None or locked_run.build_ref != run.build_ref:
-                raise RuntimeError("reusable build selection changed before install execution")
-        build = await resolve_build(conn, run.investigation_id, run.build_ref)
-        if build is None or build.state != "active":
-            raise RuntimeError("reusable build became unavailable before install execution")
-        acquired = await (
-            await conn.execute(
-                "SELECT public.acquire_investigation_build_use(%s, %s, %s, %s, %s, "
-                "sha256(convert_to(%s, 'UTF8')))",
-                (
-                    use_id,
-                    run.investigation_id,
-                    build.generation,
-                    job_id,
-                    attempt,
-                    incarnation_credential.get_secret_value(),
-                ),
-            )
-        ).fetchone()
-        assert acquired is not None
-        if not acquired[0]:
-            raise RuntimeError("install job has no credential-owned executing claim")
-    return use_id
-
-
-async def release_build_use(
-    conn: AsyncConnection,
-    use_id: UUID | None,
-    *,
-    incarnation_credential: SecretStr,
-) -> bool:
-    """Release a settled running/canceled exact-owner attempt; denial retains its pin."""
-    if use_id is None:
-        return True
-    require_top_level_transaction(conn, "release_build_use")
-    async with conn.transaction():
-        row = await (
-            await conn.execute(
-                "SELECT public.release_investigation_build_use(%s, sha256(convert_to(%s, 'UTF8')))",
-                (use_id, incarnation_credential.get_secret_value()),
-            )
-        ).fetchone()
-    assert row is not None
-    return bool(row[0])
 
 
 async def recover_build_use_after_confirmed_worker_death(

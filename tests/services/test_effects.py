@@ -12,9 +12,10 @@ from uuid import UUID, uuid4
 import psycopg
 import pytest
 from psycopg import AsyncConnection
+from psycopg.types.json import Jsonb
 from pydantic import SecretStr
 
-from kdive.domain.capacity.state import SystemState
+from kdive.domain.capacity.state import RunState, SystemState
 from kdive.domain.errors import CategorizedError
 from kdive.domain.operations.jobs import Job, JobKind
 from kdive.jobs import queue
@@ -22,7 +23,7 @@ from kdive.jobs.payloads import Authorizing, SystemPayload, TeardownPayload
 from kdive.services import effects
 from kdive.services.effects import EffectOperation, EffectResult
 from tests.conftest import _RoleDsns
-from tests.reconciler.conftest import connect, seed_system
+from tests.reconciler.conftest import connect, seed_run, seed_system
 from tests.support.effects import (
     add_incarnation,
     end_incarnation,
@@ -593,6 +594,10 @@ def test_a_job_starts_only_its_own_changes_on_its_own_system(
 
     async def check(owner: AsyncConnection, worker: AsyncConnection, job: Job, system: UUID):
         other = await seed_system(owner)
+        run = await seed_run(owner, system, run_state=RunState.SUCCEEDED)
+        await owner.execute(
+            "UPDATE jobs SET payload = payload || %s", (Jsonb({"run_id": str(run)}),)
+        )
         allowed = set()
         for kind, operation, target in product(JobKind, EffectOperation, (system, other)):
             await owner.execute("UPDATE jobs SET kind = %s WHERE id = %s", (kind.value, job.id))
@@ -609,6 +614,7 @@ def test_a_job_starts_only_its_own_changes_on_its_own_system(
             (JobKind.REPROVISION, EffectOperation.PROVISION, True),
             (JobKind.REPROVISION, EffectOperation.TEARDOWN, True),
             (JobKind.AUTHORIZE_SSH_KEY, EffectOperation.AUTHORIZE_SSH_KEY, True),
+            (JobKind.INSTALL, EffectOperation.INSTALL, True),
         }
 
     _run(migrated_url, authority_role_dsns, check)

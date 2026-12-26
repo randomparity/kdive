@@ -483,6 +483,25 @@ def test_install_failure_leaves_no_orphaned_staging_artifacts(tmp_path: Path) ->
     assert not (staged_dir / "initrd").exists()  # no orphaned initrd
 
 
+def test_a_failed_repeat_keeps_the_kernel_that_the_domain_boots(tmp_path: Path) -> None:
+    events: list[str] = []
+    writer = _FakeKernelWriter(events)
+    inst = _install(
+        conn=_conn_with_existing(events=events), staging_root=tmp_path, kernel_writer=writer
+    )
+    request = _request(method=CaptureMethod.KDUMP, initrd_ref=_INITRD_REF)
+    inst.install(request)
+    staged = {p.name: p.read_bytes() for p in (tmp_path / str(_SYS) / str(_RUN)).iterdir()}
+    assert set(staged) == {"kernel", "initrd"}
+
+    writer.fail = True
+    with pytest.raises(CategorizedError):
+        inst.install(request)
+
+    after = {p.name: p.read_bytes() for p in (tmp_path / str(_SYS) / str(_RUN)).iterdir()}
+    assert after == staged
+
+
 def test_install_kdump_reclaims_the_repacked_modules_tar(tmp_path: Path) -> None:
     # The repacked modules tar is injected in-guest during install and is unused afterward.
     events: list[str] = []

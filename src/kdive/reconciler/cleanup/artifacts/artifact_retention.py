@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import timedelta
-from typing import Protocol, cast
+from typing import LiteralString, Protocol, cast
 from uuid import UUID
 
 from psycopg import AsyncConnection
@@ -36,14 +36,20 @@ _BUILD_GENERATION_SCAN_PER_PASS = 200
 _MAX_BUILD_GENERATION_PASS_ROWS = 1_000
 BUILD_GENERATION_RETRY_BACKOFF = timedelta(minutes=5)
 
-_UNPINNED_GENERATION_SQL = (
+# Job ``j`` still needs the build of its Run. The call of a canceled or failed install may still be
+# reading it, so that job counts until its recorded change is closed (#3942).
+_INSTALL_NEEDS_BUILD: LiteralString = (
+    "j.kind = 'install' AND (j.state IN ('queued', 'running') OR EXISTS "
+    "(SELECT 1 FROM effects e WHERE e.job_id = j.id AND e.closed_at IS NULL))"
+)
+_UNPINNED_GENERATION_SQL: LiteralString = (
     "((ib.state = 'reclaiming' OR (ib.state = 'active' "
     "AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.investigation_id = ib.investigation_id "
     "AND r.build_ref = ib.build_ref AND r.state IN ('created', 'running')) "
     "AND NOT EXISTS (SELECT 1 FROM jobs j JOIN runs r "
     "ON r.id::text = j.payload->>'run_id' "
     "WHERE r.investigation_id = ib.investigation_id AND r.build_ref = ib.build_ref "
-    "AND j.kind = 'install' AND j.state IN ('queued', 'running')))) "
+    f"AND {_INSTALL_NEEDS_BUILD}))) "
     "AND NOT EXISTS (SELECT 1 FROM investigation_build_uses u "
     "WHERE u.investigation_id = ib.investigation_id AND u.generation = ib.generation))"
 )
@@ -133,7 +139,7 @@ async def _mark_generation_reclaiming(
                     "UNION ALL SELECT 1 FROM jobs j JOIN runs r "
                     "ON r.id::text = j.payload->>'run_id' "
                     "WHERE r.investigation_id = %s AND r.build_ref = %s "
-                    "AND j.kind = 'install' AND j.state IN ('queued', 'running'))",
+                    f"AND {_INSTALL_NEEDS_BUILD})",
                     (
                         investigation_id,
                         build_ref,

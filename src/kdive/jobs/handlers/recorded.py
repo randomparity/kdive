@@ -10,7 +10,7 @@ from pydantic import SecretStr
 
 from kdive.domain.operations.jobs import Job
 from kdive.jobs import queue
-from kdive.jobs.failures import JobFailure
+from kdive.jobs.failures import JobFailure, fail_job_and_run
 from kdive.jobs.models import Finalized
 from kdive.services.effects import (
     Effect,
@@ -33,8 +33,11 @@ async def save_end(
     *,
     credential: SecretStr,
     failure: Exception | None = None,
+    run_id: UUID | None = None,
 ) -> Finalized:
     """Run ``save`` with the end of ``change``, or of the job if its System needed no new change.
+
+    ``run_id`` names the Run that ``save`` writes, which is then locked first.
 
     If the job has already ended, only the change's own result is saved, which releases its hold;
     the reconciler then settles the System.
@@ -49,10 +52,10 @@ async def save_end(
         saved = await save()
 
     if isinstance(change, UUID):
-        await finish_without_change(conn, job, change, settle, credential=credential)
+        await finish_without_change(conn, job, change, settle, credential=credential, run_id=run_id)
     else:
         try:
-            if not await finish(conn, change, result, settle, credential=credential):
+            if not await finish(conn, change, result, settle, credential=credential, run_id=run_id):
                 await record_return(conn, change, result, credential=credential)
         except Exception as exc:
             raise ReturnUnsaved(change, result) from exc
@@ -62,14 +65,7 @@ async def save_end(
 async def fail_job(
     conn: AsyncConnection, job: Job, failure: JobFailure, *, credential: SecretStr
 ) -> Job:
-    return await queue.fail(
-        conn,
-        job,
-        failure.category,
-        incarnation_credential=credential,
-        terminal=failure.terminal,
-        failure_context=failure.context,
-    )
+    return await fail_job_and_run(conn, job, failure, incarnation_credential=credential)
 
 
 async def complete_job(

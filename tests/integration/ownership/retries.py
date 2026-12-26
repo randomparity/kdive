@@ -368,7 +368,11 @@ async def dispatch(
     registry.register(
         JobKind.INSTALL,
         lambda conn, job: install.install_handler(
-            conn, job, resolver=resolver, incarnation_credential=credential
+            conn,
+            job,
+            resolver=resolver,
+            secret_registry=secrets,
+            incarnation_credential=credential,
         ),
     )
     registry.register(

@@ -50,7 +50,7 @@ _CHECKED = {
     "jobs/handlers/control/diagnostic_sysrq.py": "diagnostic_sysrq_handler",
     "jobs/handlers/devices.py": "_drive_plug _drive_unplug",
     "jobs/handlers/runs/boot.py": "_run_boot_and_capture_outcome",
-    "jobs/handlers/runs/install.py": "_run_install_step",
+    "jobs/handlers/runs/install.py": "install_handler",
     "jobs/handlers/systems.py": "_destroy_guest create_guest restore_handler "
     "snapshot_delete_handler snapshot_handler",
     "mcp/tools/debug/faultinject.py": "reset_faults set_fault",

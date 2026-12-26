@@ -15,6 +15,7 @@ from uuid import UUID, uuid4
 
 import psycopg
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
 from kdive.db.remote_module_attempt_obligations import (
@@ -28,6 +29,7 @@ from kdive.domain.operations.jobs import Job, JobKind
 from kdive.jobs import queue
 from kdive.jobs.handlers import systems
 from kdive.jobs.handlers.external_boot.operations import ExternalBootOperations
+from kdive.jobs.handlers.runs import registrar as runs
 from kdive.jobs.models import HandlerRegistry
 from kdive.jobs.payloads import (
     Authorizing,
@@ -38,6 +40,7 @@ from kdive.jobs.payloads import (
 from kdive.jobs.worker import DEFAULT_WORKER_CONFIG, Worker, WorkerConfig
 from kdive.mcp.responses import ToolResponse
 from kdive.mcp.tools import jobs as jobs_tools
+from kdive.mcp.tools.lifecycle.runs.steps import install_run
 from kdive.mcp.tools.lifecycle.systems import admin, ssh_access
 from kdive.mcp.tools.ops.security import breakglass
 from kdive.profiles.provisioning import ProvisioningProfile, profile_digest
@@ -55,6 +58,7 @@ from kdive.services.effects import EffectOperation
 from tests.integration.conftest import open_pool, request_context
 from tests.integration.ownership.resources import seed_system
 from tests.integration.ownership.workers import SPAWN
+from tests.mcp.lifecycle.runs_support import seed_investigation_build
 from tests.reconcile_helpers import make_reconcile_config
 from tests.reconciler.conftest import seed_run
 from tests.support.effects import add_incarnation, end_incarnation, local_binding
@@ -84,11 +88,16 @@ class _Endpoint:
         return "127.0.0.1", self._port
 
 
-def _resolver(
-    domains: Any, accepted: Any, *, delayed: bool, ssh_port: int | None = None
-) -> ProviderResolver:
+def _shared_inventory(domains: Any, guests: Any) -> FaultInjectInventory:
     inventory = FaultInjectInventory()
-    inventory._domains = domains
+    inventory._domains, inventory._guests = domains, guests
+    return inventory
+
+
+def _resolver(
+    domains: Any, guests: Any, accepted: Any, *, delayed: bool, ssh_port: int | None = None
+) -> ProviderResolver:
+    inventory = _shared_inventory(domains, guests)
     work = FaultInjectWork(inventory, accepted=accepted, delayed=delayed)
     runtime = build_runtime(
         inventory=inventory, work=work, invocation=ProviderInvocation.synchronous()
@@ -117,6 +126,13 @@ async def run_worker(
         external_boot=ExternalBootOperations(),
         incarnation_credential=credential,
     )
+    runs.register_handlers(
+        registry,
+        ports=runs.RunHandlerPorts(
+            resolver=resolver, incarnation_credential=credential, secret_registry=secrets
+        ),
+        external_boot=ExternalBootOperations(),
+    )
     async with AsyncConnectionPool(
         dsn, min_size=0, max_size=8, open=False, check=AsyncConnectionPool.check_connection
     ) as pool:
@@ -132,10 +148,16 @@ async def run_worker(
 
 
 def _child(
-    dsn: str, name: str, lane: str, domains: Any, accepted: Any, ssh_port: int | None
+    dsn: str,
+    name: str,
+    lane: str,
+    domains: Any,
+    guests: Any,
+    accepted: Any,
+    ssh_port: int | None,
 ) -> None:
     os.setsid()  # as its service does, so that a kill ends the programs that it started too
-    resolver = _resolver(domains, accepted, delayed=True, ssh_port=ssh_port)
+    resolver = _resolver(domains, guests, accepted, delayed=True, ssh_port=ssh_port)
     asyncio.run(run_worker(dsn, name, lane, resolver, SHORT_LEASE))
 
 
@@ -150,13 +172,16 @@ class Scene:
     system: UUID
     job: Job
     domains: Any
+    guests: Any
     accepted: Any
     duty: ModuleAttempt | None
     ssh_port: int | None = None
     names: list[str] = field(default_factory=list)
 
     def resolver(self, *, delayed: bool = False) -> ProviderResolver:
-        return _resolver(self.domains, self.accepted, delayed=delayed, ssh_port=self.ssh_port)
+        return _resolver(
+            self.domains, self.guests, self.accepted, delayed=delayed, ssh_port=self.ssh_port
+        )
 
     async def register(self) -> str:
         name = f"worker-{len(self.names)}-{uuid4()}"
@@ -205,8 +230,7 @@ class Scene:
         return name
 
     def end_call(self, *, steps: int | None = None) -> None:
-        inventory = FaultInjectInventory()
-        inventory._domains = self.domains
+        inventory = _shared_inventory(self.domains, self.guests)
         (change,) = [work.change for work in self.accepted.values() if work.found is None]
         FaultInjectWork(inventory, accepted=self.accepted).finish(change, steps=steps)
 
@@ -272,8 +296,7 @@ class Scene:
         their IDs, as the periodic one does.
         """
         resolver = self.resolver()
-        inventory = FaultInjectInventory()
-        inventory._domains = self.domains
+        inventory = _shared_inventory(self.domains, self.guests)
         inventory.place(domain_name(self.system), "ownership")
         if seen is not None:
             seen(inventory)
@@ -338,6 +361,7 @@ class Scene:
             JobKind.TEARDOWN: "tearing_down",
             JobKind.REPROVISION: "reprovisioning",
             JobKind.AUTHORIZE_SSH_KEY: "ready",
+            JobKind.INSTALL: "ready",
         }[self.operation]
         effects = await self.rows("SELECT result, closed_at FROM effects ORDER BY begun_at")
         assert [effect["closed_at"] is None for effect in effects].count(True) == 1
@@ -368,6 +392,7 @@ def worker_process(scene: Scene, name: str) -> Generator[Any]:
             name,
             scene.job.dispatch_lane,
             scene.domains,
+            scene.guests,
             scene.accepted,
             scene.ssh_port,
         ),
@@ -398,6 +423,40 @@ async def _request_key(
     key: str = AGENT_KEY,
 ) -> Job:
     response = await _ask_for_key(pool, system, resolver, principal, key)
+    assert response.error_category is None, response
+    async with pool.connection() as conn:
+        job = await JOBS.get(conn, UUID(response.object_id))
+    assert job is not None
+    return job
+
+
+async def seed_built_run(
+    pool: AsyncConnectionPool, owner: psycopg.AsyncConnection, system: UUID
+) -> UUID:
+    """Seed a Run on ``system`` whose reusable build is finished."""
+    run = await seed_run(owner, system, run_state=RunState.SUCCEEDED)
+    (row,) = await (
+        await owner.execute("SELECT investigation_id FROM runs WHERE id = %s", (run,))
+    ).fetchall()
+    build = await seed_investigation_build(pool, str(row[0]))
+    kernel = f"builds/{run}/kernel"
+    await owner.execute(
+        "UPDATE runs SET build_ref = %s, kernel_ref = %s WHERE id = %s", (build, kernel, run)
+    )
+    result = {"kernel_ref": kernel, "artifact_versions": {"kernel": "v1"}}
+    await owner.execute(
+        "INSERT INTO run_steps (run_id, step, state, result) VALUES (%s, 'build', 'succeeded', %s)",
+        (run, Jsonb(result)),
+    )
+    return run
+
+
+async def request_install(
+    pool: AsyncConnectionPool, run: UUID, resolver: ProviderResolver, **options: Any
+) -> Job:
+    """Ask for an install as a contributor does."""
+    ctx = request_context(Role.CONTRIBUTOR)
+    response = await install_run(pool, ctx, str(run), resolver=resolver, **options)
     assert response.error_category is None, response
     async with pool.connection() as conn:
         job = await JOBS.get(conn, UUID(response.object_id))
@@ -446,7 +505,7 @@ async def scene(
             await psycopg.AsyncConnection.connect(url, autocommit=True) as owner,
         ):
             system = await seed_system(pool)
-            domains, duty, job = manager.dict(), None, None
+            domains, guests, duty, job = manager.dict(), manager.dict(), None, None
             payload = SystemPayload(system_id=str(system))
             if operation is JobKind.TEARDOWN:
                 domains[domain_name(system)] = system
@@ -459,8 +518,17 @@ async def scene(
                 domains[domain_name(system)] = system
                 await owner.execute("UPDATE systems SET state = 'ready' WHERE id = %s", (system,))
                 await ensure_system_bootstrap_key(owner, system, secret_registry=SecretRegistry())
-                resolver = _resolver(domains, {}, delayed=False, ssh_port=ssh_port)
+                resolver = _resolver(domains, guests, {}, delayed=False, ssh_port=ssh_port)
                 job = await _request_key(pool, system, resolver)
+            elif operation is JobKind.INSTALL:
+                domains[domain_name(system)] = system
+                await owner.execute("UPDATE systems SET state = 'ready' WHERE id = %s", (system,))
+                run = await seed_built_run(pool, owner, system)
+                resolver = _resolver(domains, guests, {}, delayed=False)
+                job = await request_install(pool, run, resolver)
+                await owner.execute(
+                    "UPDATE jobs SET max_attempts = %s WHERE id = %s", (max_attempts, job.id)
+                )
             else:
                 await owner.execute(
                     "UPDATE systems SET state = 'provisioning', domain_name = NULL WHERE id = %s",
@@ -476,7 +544,17 @@ async def scene(
                     max_attempts=max_attempts,
                 )
             yield Scene(
-                operation, owner, pool, dsn, system, job, domains, manager.dict(), duty, ssh_port
+                operation,
+                owner,
+                pool,
+                dsn,
+                system,
+                job,
+                domains,
+                guests,
+                manager.dict(),
+                duty,
+                ssh_port,
             )
     finally:
         await asyncio.to_thread(manager.shutdown)

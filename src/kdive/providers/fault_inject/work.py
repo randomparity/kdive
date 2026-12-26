@@ -9,7 +9,6 @@ from typing import Literal
 from uuid import UUID, uuid4
 
 from kdive.domain.errors import CategorizedError, ErrorCategory
-from kdive.providers.fault_inject.guest import FakeGuest
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.providers.ports.lifecycle import InstallRequest
 from kdive.providers.ports.work_status import (
@@ -145,7 +144,7 @@ class FaultInjectWork:
                     name, lambda guest: replace(guest, installed=guest.staged)
                 )
             case "start":
-                self._inventory.change_guest(name, FakeGuest.started)
+                self._inventory.restart(name)
 
     def check_work(self, change: RecordedChange, target: ChangeTarget) -> WorkAnswer:
         # Copy first: another thread may accept a call meanwhile.

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -16,7 +15,6 @@ from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
-from pydantic import SecretStr
 
 import kdive.config as config_registry
 from kdive.db.repositories import JOBS, RUNS
@@ -35,6 +33,7 @@ from kdive.domain.lifecycle.run_steps import BootOutcome
 from kdive.domain.operations.jobs import Job, JobKind
 from kdive.jobs.handlers.external_boot.operations import ExternalBootOperations
 from kdive.jobs.handlers.runs import common as run_handler_common
+from kdive.jobs.handlers.runs import install as install_handlers
 from kdive.jobs.handlers.runs import registrar as runs_handlers
 from kdive.jobs.service_operations import JobOperations
 from kdive.mcp.auth import RequestContext
@@ -68,6 +67,7 @@ from kdive.providers.shared import console_evidence
 from kdive.security.authz.rbac import AuthorizationError, Role
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.services.artifacts.listing import CONSOLE_MANIFEST_MAX, ConsoleManifest
+from kdive.services.effects import SystemHeld
 from kdive.services.runs import steps as run_steps
 from kdive.services.runs.admission import RunCreateResult
 from kdive.services.runs.liveness import Liveness
@@ -87,12 +87,15 @@ from tests.mcp.lifecycle.runs_support import (
 )
 from tests.mcp.systems_support import provider_resolver
 from tests.services.external_boot.conftest import seed_activation
+from tests.support.effects import hold_system
 from tests.support.object_store import INERT_OBJECT_STORE
-from tests.support.worker_fence import dequeue_as_current_worker, incarnation_credential
+from tests.support.worker_fence import (
+    dequeue_as_current_worker,
+    incarnation_credential,
+    run_claimed,
+)
 
 pytestmark = pytest.mark.usefixtures("resource_routed_to_server_authority")
-
-_INSTALL_CREDENTIAL = incarnation_credential("runs-install-handler")
 
 
 @pytest.fixture(autouse=True)
@@ -3587,7 +3590,7 @@ def test_create_second_run_on_live_system_conflicts(migrated_url: str) -> None:
 # BUILD-kind jobs) --------------------------------------------------------------------
 
 from kdive.jobs import queue  # noqa: E402
-from kdive.jobs.models import HandlerRegistry  # noqa: E402
+from kdive.jobs.models import Finalized, HandlerRegistry  # noqa: E402
 from kdive.jobs.payloads import (  # noqa: E402
     BootPayload,
     BuildPayload,
@@ -5043,23 +5046,8 @@ async def _install_step_crashkernel(pool: AsyncConnectionPool, run_id: str) -> o
         return row[0].get("crashkernel")
 
 
-async def _install_handler(
-    conn: AsyncConnection,
-    job: Job,
-    *,
-    resolver: Any,
-    incarnation_credential: SecretStr = _INSTALL_CREDENTIAL,
-) -> str | None:
-    await conn.set_autocommit(True)
-    try:
-        return await runs_handlers.install_handler(
-            conn,
-            job,
-            resolver=resolver,
-            incarnation_credential=incarnation_credential,
-        )
-    finally:
-        await conn.set_autocommit(False)
+async def _install_handler(conn: AsyncConnection, job: Job, *, resolver: Any) -> str | None:
+    return await run_claimed(runs_handlers.install_handler, conn, job, resolver=resolver)
 
 
 def test_authority_staging_worker_uses_payload_without_root_table_access(
@@ -5112,6 +5100,61 @@ def test_authority_staging_worker_uses_payload_without_root_table_access(
         assert step is not None
         assert step[0] == "succeeded"
         assert "root=UUID=authority-root rootfstype=xfs" in step[1]["exact_cmdline"]
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("meanwhile", ["replaced", "held"])
+def test_authority_staging_saves_nothing_after_its_claim_or_system_was_taken(
+    migrated_url: str, monkeypatch: pytest.MonkeyPatch, meanwhile: str
+) -> None:
+    async def _run() -> None:
+        _configure_install_authority()
+        async with runs_support.pool(migrated_url) as pool:
+            run_id = await _seed_succeeded_run(pool)
+            await _insert_root_provenance(pool, run_id)
+            resolver = provider_resolver(
+                profile_policy=LOCAL_PROFILE_POLICY, authority_sender=object()
+            )
+            job = await _install_job(
+                pool, await install_run(pool, ctx(), run_id, resolver=resolver)
+            )
+            plan = install_handlers._resolve_install_plan
+
+            async def planned(*args: Any, **kwargs: Any) -> Any:
+                result = await plan(*args, **kwargs)
+                async with pool.connection() as other:
+                    if meanwhile == "held":
+                        await hold_system(other, result.system.id)
+                    else:
+                        await other.execute("UPDATE jobs SET lease_expires_at = now()")
+                        taken = await dequeue_as_current_worker(
+                            other, "successor", accepted_lanes=(job.dispatch_lane,)
+                        )
+                        assert taken is not None and taken.id == job.id
+                return result
+
+            monkeypatch.setattr(install_handlers, "_resolve_install_plan", planned)
+            async with pool.connection() as conn:
+                await conn.set_autocommit(True)
+                attempt = install_handlers.install_handler(
+                    conn,
+                    job,
+                    resolver=resolver,
+                    secret_registry=SecretRegistry(),
+                    incarnation_credential=incarnation_credential(job.worker_id or ""),
+                )
+                if meanwhile == "held":
+                    with pytest.raises(SystemHeld):
+                        await attempt
+                else:
+                    assert await attempt == Finalized(None)
+                await conn.set_autocommit(False)
+            assert not await _run_step_row_exists(pool, run_id, "install")
+            audited = await _count(
+                pool, "SELECT count(*) AS n FROM audit_log WHERE transition = 'install'", ()
+            )
+        assert audited == 1, "only the request may be in the audit log"
 
     asyncio.run(_run())
 
@@ -5447,7 +5490,6 @@ def test_queued_install_admitted_before_expiry_runs_after_expiry(migrated_url: s
                         installer=installer,
                         profile_policy=LOCAL_PROFILE_POLICY,
                     ),
-                    incarnation_credential=incarnation_credential("test-worker"),
                 )
         assert result == run_id
         assert len(installer.calls) == 1
@@ -5455,86 +5497,25 @@ def test_queued_install_admitted_before_expiry_runs_after_expiry(migrated_url: s
     asyncio.run(_run())
 
 
-def test_install_handler_replay_does_not_restage(migrated_url: str) -> None:
+def test_a_second_install_job_does_not_restage(migrated_url: str) -> None:
     async def _run() -> None:
         async with runs_support.pool(migrated_url) as pool:
             run_id = await _seed_succeeded_run(pool)
-            job = await _enqueue_job(pool, JobKind.INSTALL, run_id, "install")
             installer = _FakeInstaller()
-            async with pool.connection() as conn:
-                await _install_handler(
-                    conn,
-                    job,
-                    resolver=provider_resolver(
-                        installer=installer,
-                        profile_policy=LOCAL_PROFILE_POLICY,
-                    ),
-                )
-            async with pool.connection() as conn:
-                await _install_handler(
-                    conn,
-                    job,
-                    resolver=provider_resolver(
-                        installer=installer,
-                        profile_policy=LOCAL_PROFILE_POLICY,
-                    ),
-                )
-        assert len(installer.calls) == 1  # built once
-
-    asyncio.run(_run())
-
-
-class _SlowInstaller:
-    """An installer blocked by the test while the first dispatch owns the step claim."""
-
-    def __init__(self) -> None:
-        self.calls: list[UUID] = []
-        self.entered = threading.Event()
-        self.release = threading.Event()
-
-    def install(self, request: InstallRequest) -> None:
-        self.calls.append(request.run_id)
-        self.entered.set()
-        assert self.release.wait(timeout=5), "test did not release the installer"
-
-
-def test_install_handler_concurrent_dispatch_invokes_once(migrated_url: str) -> None:
-    # Two concurrent dispatches of the SAME install job (the queue's at-least-once delivery)
-    # on distinct connections: the run_steps running claim serializes them, so the installer
-    # runs once and exactly one ledger row is written.
-    async def _run() -> None:
-        async with runs_support.pool(migrated_url) as pool:
-            run_id = await _seed_succeeded_run(pool)
-            job = await _enqueue_job(pool, JobKind.INSTALL, run_id, "install")
-            installer = _SlowInstaller()
-
-            async def _dispatch() -> None:
+            resolver = provider_resolver(installer=installer, profile_policy=LOCAL_PROFILE_POLICY)
+            for key in ("install", "install-again"):
+                job = await _enqueue_job(pool, JobKind.INSTALL, run_id, key)
                 async with pool.connection() as conn:
-                    await _install_handler(
-                        conn,
-                        job,
-                        resolver=provider_resolver(
-                            installer=installer, profile_policy=LOCAL_PROFILE_POLICY
-                        ),
-                    )
-
-            first = asyncio.create_task(_dispatch())
-            assert await asyncio.to_thread(installer.entered.wait, 5)
-            second = asyncio.create_task(_dispatch())
-            installer.release.set()
-            await asyncio.gather(first, second)
-            nsteps = await _count(
-                pool,
-                "SELECT count(*) AS n FROM run_steps WHERE run_id=%s AND step='install'",
-                (run_id,),
+                    assert await _install_handler(conn, job, resolver=resolver) == run_id
+            audited = await _count(
+                pool, "SELECT count(*) AS n FROM audit_log WHERE tool = 'runs.install'", ()
             )
-        assert len(installer.calls) == 1  # the running claim prevents a double redefine
-        assert nsteps == 1
+        assert (len(installer.calls), audited) == (1, 1)
 
     asyncio.run(_run())
 
 
-def test_install_handler_failure_records_no_step(migrated_url: str) -> None:
+def test_install_handler_failure_fails_the_run_and_records_no_step(migrated_url: str) -> None:
     async def _run() -> None:
         async with runs_support.pool(migrated_url) as pool:
             run_id = await _seed_succeeded_run(pool)
@@ -5556,37 +5537,10 @@ def test_install_handler_failure_records_no_step(migrated_url: str) -> None:
                 (run_id,),
             )
             nstate = await _count(
-                pool, "SELECT count(*) AS n FROM runs WHERE id=%s AND state='succeeded'", (run_id,)
+                pool, "SELECT count(*) AS n FROM runs WHERE id=%s AND state='failed'", (run_id,)
             )
         assert nsteps == 0  # no install ledger row on failure (the build row is expected)
-        assert nstate == 1  # Run still succeeded
-
-    asyncio.run(_run())
-
-
-def test_install_handler_cleanup_failure_preserves_provider_category(
-    migrated_url: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async def _fail_cleanup(*_args: object) -> None:
-        raise RuntimeError("cleanup failed")
-
-    async def _run() -> None:
-        async with runs_support.pool(migrated_url) as pool:
-            run_id = await _seed_succeeded_run(pool)
-            job = await _enqueue_job(pool, JobKind.INSTALL, run_id, "install")
-            installer = _FakeInstaller(error=ErrorCategory.INSTALL_FAILURE)
-            monkeypatch.setattr(run_handler_common, "abandon_run_step", _fail_cleanup)
-            async with pool.connection() as conn:
-                with pytest.raises(CategorizedError) as caught:
-                    await _install_handler(
-                        conn,
-                        job,
-                        resolver=provider_resolver(
-                            installer=installer, profile_policy=LOCAL_PROFILE_POLICY
-                        ),
-                    )
-
-        assert caught.value.category is ErrorCategory.INSTALL_FAILURE
+        assert nstate == 1  # with its job, because an install failure is not repeated
 
     asyncio.run(_run())
 
@@ -5753,7 +5707,8 @@ def test_register_handlers_binds_install_and_boot() -> None:
                 booter=_FakeBooter(),
                 profile_policy=LOCAL_PROFILE_POLICY,
             ),
-            incarnation_credential=_INSTALL_CREDENTIAL,
+            incarnation_credential=incarnation_credential("runs-handler"),
+            secret_registry=SecretRegistry(),
         ),
         external_boot=ExternalBootOperations(),
     )
@@ -6557,12 +6512,14 @@ def test_install_handler_rejects_retired_composite_phase_job(migrated_url: str) 
                     PayloadValidationError,
                     match="build_install_boot payload contract is retired",
                 ):
-                    await _install_handler(
+                    await runs_handlers.install_handler(
                         conn,
                         phase_job,
                         resolver=provider_resolver(
                             installer=_FakeInstaller(), profile_policy=LOCAL_PROFILE_POLICY
                         ),
+                        secret_registry=SecretRegistry(),
+                        incarnation_credential=incarnation_credential("test-worker"),
                     )
 
     asyncio.run(_run())

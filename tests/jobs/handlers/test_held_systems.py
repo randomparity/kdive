@@ -170,7 +170,7 @@ _CASES = (
         _K.INSTALL,
         install.install_handler,
         _P.InstallPayload,
-        args={"incarnation_credential": _CREDENTIAL},
+        args={"incarnation_credential": _CREDENTIAL, "secret_registry": _SECRETS},
     ),
     _Case(_K.BOOT, boot.boot_handler, _P.BootPayload),
     _Case(

@@ -149,6 +149,6 @@ SELECT format('REVOKE ALL ON DATABASE %I FROM "kdive-harness"', current_database
 GRANT USAGE ON SCHEMA public TO "kdive-harness";
 GRANT SELECT ON ALL TABLES IN SCHEMA public TO "kdive-harness";
 GRANT INSERT, UPDATE ON TABLE public.budgets, public.quotas, public.resources TO "kdive-harness";
-GRANT INSERT ON TABLE public.allocations TO "kdive-harness";
+GRANT INSERT ON TABLE public.allocations, public.investigation_build_uses TO "kdive-harness";
 COMMIT;
 SQL

@@ -9,16 +9,20 @@ from typing import Any
 
 import pytest
 from psycopg import AsyncConnection
+from psycopg.types.json import Jsonb
 
-from kdive.domain.capacity.state import SystemState
+from kdive.domain.capacity.state import RunState, SystemState
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import JobKind
 from kdive.jobs.handlers import change_guard, systems
 from kdive.jobs.handlers.change_guard import PROVED_ON_FAKE, FakeCase
+from kdive.jobs.handlers.runs import install
 from kdive.jobs.payloads import (
+    ActivePayloadModel,
     AuthorizeSshKeyPayload,
     Authorizing,
+    InstallPayload,
     ReprovisionPayload,
     SystemPayload,
     TeardownPayload,
@@ -28,7 +32,8 @@ from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import ChangeRecovery, ProviderRuntime
 from kdive.providers.fault_inject.composition import build_runtime
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
-from tests.reconciler.conftest import seed_system
+from tests.mcp.systems_support import TEST_PROFILE_POLICY, provisioning_profile
+from tests.reconciler.conftest import seed_run, seed_system
 from tests.support.worker_fence import enqueue_and_claim, run_claimed
 
 _LOCAL = ChangeRecovery("qemu:///system", lambda _exc: False)
@@ -38,7 +43,7 @@ _PROVIDER_CALLS = pytest.mark.parametrize(
     "operation", [kind for kind in PROVED_ON_FAKE if kind is not JobKind.AUTHORIZE_SSH_KEY]
 )
 
-_JOBS: dict[JobKind, tuple[SystemState, type[SystemPayload], dict[str, Any]]] = {
+_JOBS: dict[JobKind, tuple[SystemState, Callable[..., ActivePayloadModel], dict[str, Any]]] = {
     JobKind.PROVISION: (SystemState.PROVISIONING, SystemPayload, {}),
     JobKind.TEARDOWN: (SystemState.READY, TeardownPayload, {}),
     JobKind.REPROVISION: (
@@ -47,6 +52,7 @@ _JOBS: dict[JobKind, tuple[SystemState, type[SystemPayload], dict[str, Any]]] = 
         {"profile_digest": "d"},
     ),
     JobKind.AUTHORIZE_SSH_KEY: (SystemState.READY, AuthorizeSshKeyPayload, {"public_key": "k"}),
+    JobKind.INSTALL: (SystemState.READY, InstallPayload, {}),
 }
 
 
@@ -60,7 +66,9 @@ class _NoProvider(FaultInjectInventory):
 
 def _runtime(recovery: ChangeRecovery | None) -> ProviderRuntime:
     runtime = build_runtime(inventory=_NoProvider(), invocation=ProviderInvocation.synchronous())
-    return replace(runtime, binding=None, change_recovery=recovery)
+    return replace(
+        runtime, binding=None, change_recovery=recovery, profile_policy=TEST_PROFILE_POLICY
+    )
 
 
 def _refusal(
@@ -82,10 +90,18 @@ def _refusal(
             state, payload, fields = _JOBS[operation]
             system = await seed_system(owner, system_state=state)
             await owner.execute("UPDATE resources SET kind = %s", (kind.value,))
+            target = {"system_id": str(system)}
+            if operation is JobKind.INSTALL:
+                run = await seed_run(owner, system, run_state=RunState.SUCCEEDED)
+                await owner.execute("UPDATE runs SET kernel_ref = 'kernel'")
+                await owner.execute(
+                    "UPDATE systems SET provisioning_profile = %s", (Jsonb(provisioning_profile()),)
+                )
+                target = {"run_id": str(run)}
             job = await enqueue_and_claim(
                 owner,
                 operation,
-                payload(system_id=str(system), **fields),
+                payload(**target, **fields),
                 Authorizing(principal="alice", agent_session=None, project="proj"),
                 f"{system}:{operation.value}",
             )
@@ -94,7 +110,8 @@ def _refusal(
                     "UPDATE worker_incarnations SET authority_kind = 'docker', "
                     "authority_binding = authority_binding - 'boot_id'"
                 )
-            handler: Callable[..., Any] = getattr(systems, f"{operation.value}_handler")
+            module = install if operation is JobKind.INSTALL else systems
+            handler: Callable[..., Any] = getattr(module, f"{operation.value}_handler")
             ports = {"artifact_store": object()} if operation is JobKind.TEARDOWN else {}
             resolver = ProviderResolver({kind: _runtime(recovery)})
             with pytest.raises(CategorizedError) as refused:

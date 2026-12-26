@@ -139,6 +139,21 @@ async def resolve_build(
     return await INVESTIGATION_BUILDS.get(conn, investigation_id, build_ref)
 
 
+async def keep_active_build(conn: AsyncConnection, investigation_id: UUID, build_ref: str) -> bool:
+    """Return whether the build is active, and let nothing retire it before this transaction ends.
+
+    The retirement locks the same row before it looks for users of the build. So it either comes
+    first and this sees its result, or it comes later and sees what this transaction saved.
+    """
+    cursor = await conn.execute(
+        "SELECT state FROM investigation_builds "
+        "WHERE investigation_id = %s AND build_ref = %s FOR SHARE",
+        (investigation_id, build_ref),
+    )
+    row = await cursor.fetchone()
+    return row is not None and row[0] == "active"
+
+
 async def resolve_build_expiry(
     conn: AsyncConnection,
     *,

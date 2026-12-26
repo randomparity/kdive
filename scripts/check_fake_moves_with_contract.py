@@ -37,9 +37,9 @@ REFERENCE = (
     "tests/providers/contract/",
 )
 # Code that decides who holds a job, or acts on a job, its System or its leftovers once that work
-# is judged over. systems.py is the one handler here: it publishes System results and discharges
-# teardown cleanup. The other handlers are uncovered until their finishing code is converted
-# (#3940). Payloads, telemetry, enqueueing and object-store retention are left out.
+# is judged over. Two handlers are here, runs/install.py and systems.py, which also publishes System
+# results and discharges teardown cleanup. The others are uncovered until their finishing code is
+# converted (#3940). Payloads, telemetry, enqueueing and object-store retention are left out.
 OWNERSHIP = (
     "src/kdive/jobs/queue.py",
     "src/kdive/jobs/worker.py",
@@ -47,6 +47,7 @@ OWNERSHIP = (
     "src/kdive/jobs/capture_operations/supervisor.py",
     "src/kdive/jobs/capture_operations/storage/publication.py",
     "src/kdive/jobs/capture_operations/storage/repository.py",
+    "src/kdive/jobs/handlers/runs/install.py",
     "src/kdive/jobs/handlers/systems.py",
     "src/kdive/reconciler/repairs/",
     "src/kdive/services/effects.py",

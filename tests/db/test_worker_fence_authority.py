@@ -24,11 +24,8 @@ from pydantic import SecretStr
 
 from kdive.db import migrate
 from kdive.jobs import queue
-from kdive.jobs.handlers.runs import install as runs_install
 from kdive.mcp.auth import RequestContext
-from kdive.mcp.tools.jobs import cancel_job
 from kdive.mcp.tools.ops import build_uses
-from kdive.providers.ports.lifecycle import InstallRequest
 from kdive.reconciler.cleanup.artifacts.artifact_retention import gc_expired_build_artifacts
 from kdive.security import audit
 from kdive.security.authz.rbac import PlatformRole, Role
@@ -710,22 +707,21 @@ def _seed_queued_job(conn: psycopg.Connection) -> UUID:
     return job_id
 
 
-def _acquire(
-    role_dsn: RoleDsns,
+def _old_install_keeps_build(
+    pg_conn: psycopg.Connection,
     use_id: UUID,
     investigation_id: UUID,
     generation: UUID,
     job_id: UUID,
-    attempt: int,
-    credential_hash: bytes,
-) -> bool:
-    with psycopg.connect(role_dsn("kdive_worker"), autocommit=True) as conn:
-        row = conn.execute(
-            "SELECT public.acquire_investigation_build_use(%s, %s, %s, %s, %s, %s)",
-            (use_id, investigation_id, generation, job_id, attempt, credential_hash),
-        ).fetchone()
-    assert row is not None
-    return bool(row[0])
+    holder: str,
+) -> None:
+    """Leave the row that an install of an older version wrote to keep its build."""
+    pg_conn.execute(
+        "INSERT INTO investigation_build_uses (use_id, investigation_id, generation, job_id, "
+        "attempt, holder_worker_id, lease_expires_at) VALUES "
+        "(%s, %s, %s, %s, 1, %s, now() + interval '5 minutes')",
+        (use_id, investigation_id, generation, job_id, holder),
+    )
 
 
 def _seed_paginated_uses(pg_conn: psycopg.Connection, role_dsn: RoleDsns) -> _PaginatedUses:
@@ -813,23 +809,9 @@ def test_server_role_lists_build_uses_through_the_operator_tool(
         pg_conn, holder=foreign_holder, project="project-b"
     )
     use_id, foreign_use = uuid4(), uuid4()
-    assert _acquire(
-        role_dsn,
-        use_id,
-        investigation_id,
-        generation,
-        job_id,
-        1,
-        credential,
-    )
-    assert _acquire(
-        role_dsn,
-        foreign_use,
-        foreign_investigation,
-        foreign_generation,
-        foreign_job,
-        1,
-        foreign_credential,
+    _old_install_keeps_build(pg_conn, use_id, investigation_id, generation, job_id, holder)
+    _old_install_keeps_build(
+        pg_conn, foreign_use, foreign_investigation, foreign_generation, foreign_job, foreign_holder
     )
 
     async def exercise() -> None:
@@ -939,15 +921,7 @@ def test_server_role_recovers_one_exact_build_use_through_the_operator_tool(
     _register(role_dsn, holder, credential)
     investigation_id, generation, job_id = _seed_claim(pg_conn, holder=holder, project="project-b")
     use_id = uuid4()
-    assert _acquire(
-        role_dsn,
-        use_id,
-        investigation_id,
-        generation,
-        job_id,
-        1,
-        credential,
-    )
+    _old_install_keeps_build(pg_conn, use_id, investigation_id, generation, job_id, holder)
     with psycopg.connect(role_dsn("kdive_lifecycle_witness"), autocommit=True) as witness:
         assert witness.execute(
             "SELECT public.terminate_worker_incarnation(%s, 'docker', %s, 'killed')",
@@ -1038,15 +1012,7 @@ def test_reconciler_cannot_delete_job_while_build_use_is_pinned(
     _register(role_dsn, holder, credential)
     investigation_id, generation, job_id = _seed_claim(pg_conn, holder=holder)
     use_id = uuid4()
-    assert _acquire(
-        role_dsn,
-        use_id,
-        investigation_id,
-        generation,
-        job_id,
-        1,
-        credential,
-    )
+    _old_install_keeps_build(pg_conn, use_id, investigation_id, generation, job_id, holder)
 
     with (
         psycopg.connect(role_dsn("kdive_reconciler"), autocommit=True) as reconciler,
@@ -1065,39 +1031,6 @@ def test_reconciler_cannot_delete_job_while_build_use_is_pinned(
     ).fetchone() == (0,)
 
 
-def test_reconciler_can_delete_job_after_worker_releases_build_use(
-    pg_conn: psycopg.Connection, role_dsn: RoleDsns
-) -> None:
-    """An ordinary worker release removes the pin before routine job cleanup."""
-    holder, credential = "docker:job-delete-released", b"r" * 32
-    _register(role_dsn, holder, credential)
-    investigation_id, generation, job_id = _seed_claim(pg_conn, holder=holder)
-    use_id = uuid4()
-    assert _acquire(
-        role_dsn,
-        use_id,
-        investigation_id,
-        generation,
-        job_id,
-        1,
-        credential,
-    )
-
-    with psycopg.connect(role_dsn("kdive_worker"), autocommit=True) as worker:
-        released = worker.execute(
-            "SELECT public.release_investigation_build_use(%s, %s)",
-            (use_id, credential),
-        ).fetchone()
-    assert released == (True,)
-    with psycopg.connect(role_dsn("kdive_reconciler"), autocommit=True) as reconciler:
-        reconciler.execute("DELETE FROM jobs WHERE id = %s", (job_id,))
-
-    assert pg_conn.execute("SELECT count(*) FROM jobs WHERE id = %s", (job_id,)).fetchone() == (0,)
-    assert pg_conn.execute(
-        "SELECT count(*) FROM investigation_build_uses WHERE use_id = %s", (use_id,)
-    ).fetchone() == (0,)
-
-
 def test_reconciler_can_delete_job_after_evidence_recovery(
     pg_conn: psycopg.Connection, role_dsn: RoleDsns
 ) -> None:
@@ -1106,15 +1039,7 @@ def test_reconciler_can_delete_job_after_evidence_recovery(
     _register(role_dsn, holder, credential)
     investigation_id, generation, job_id = _seed_claim(pg_conn, holder=holder)
     use_id = uuid4()
-    assert _acquire(
-        role_dsn,
-        use_id,
-        investigation_id,
-        generation,
-        job_id,
-        1,
-        credential,
-    )
+    _old_install_keeps_build(pg_conn, use_id, investigation_id, generation, job_id, holder)
     with psycopg.connect(role_dsn("kdive_lifecycle_witness"), autocommit=True) as witness:
         assert witness.execute(
             "SELECT public.terminate_worker_incarnation(%s, 'docker', %s, 'killed')",
@@ -2096,8 +2021,6 @@ def test_migration_upgrade_resets_guarded_function_matrix(
         "register_worker_incarnation(text,text,jsonb,bytea,integer)": {"kdive_lifecycle_witness"},
         "authenticate_worker_incarnation(bytea)": {"kdive_worker"},
         "terminate_worker_incarnation(text,text,jsonb,text)": {"kdive_lifecycle_witness"},
-        "acquire_investigation_build_use(uuid,uuid,uuid,uuid,integer,bytea)": {"kdive_worker"},
-        "release_investigation_build_use(uuid,bytea)": {"kdive_worker"},
         "list_investigation_build_uses(text[],timestamptz,uuid,integer)": {"kdive_server"},
         "recover_investigation_build_use(uuid,text[],text,text,text)": {
             "kdive_server",
@@ -2694,237 +2617,6 @@ def _wait_for_cluster_role_lock(
         time.sleep(0.02)
 
 
-def test_acquire_derives_exact_locked_job_claim(
-    pg_conn: psycopg.Connection, role_dsn: RoleDsns
-) -> None:
-    """A supplied job and attempt are only accepted when the credential owns that claim."""
-    holder_a, holder_b = "docker:holder-a", "docker:holder-b"
-    credential_a = b"a" * 32
-    _register(role_dsn, holder_a, credential_a)
-    investigation_id, generation, job_id = _seed_claim(pg_conn, holder=holder_b, attempt=2)
-
-    use_id = uuid4()
-    assert not _acquire(
-        role_dsn,
-        use_id,
-        investigation_id,
-        generation,
-        job_id,
-        2,
-        credential_a,
-    )
-    assert pg_conn.execute(
-        "SELECT count(*) FROM investigation_build_uses WHERE use_id = %s", (use_id,)
-    ).fetchone() == (0,)
-
-
-def test_acquire_persists_attempt_and_lease_from_locked_claim(
-    pg_conn: psycopg.Connection, role_dsn: RoleDsns
-) -> None:
-    """The durable use copies claim facts from the locked jobs row."""
-    holder, credential = "docker:exact-holder", b"e" * 32
-    _register(role_dsn, holder, credential)
-    investigation_id, generation, job_id = _seed_claim(pg_conn, holder=holder, attempt=3)
-    lease = pg_conn.execute("SELECT lease_expires_at FROM jobs WHERE id = %s", (job_id,)).fetchone()
-    assert lease is not None
-
-    use_id = uuid4()
-    assert _acquire(
-        role_dsn,
-        use_id,
-        investigation_id,
-        generation,
-        job_id,
-        3,
-        credential,
-    )
-    row = pg_conn.execute(
-        "SELECT job_id, attempt, holder_worker_id, lease_expires_at "
-        "FROM investigation_build_uses WHERE use_id = %s",
-        (use_id,),
-    ).fetchone()
-    assert row == (job_id, 3, holder, lease[0])
-
-
-def test_acquire_refuses_generation_outside_claimed_run(
-    pg_conn: psycopg.Connection, role_dsn: RoleDsns
-) -> None:
-    """A valid worker claim cannot pin a different Run's generation."""
-    holder, credential = "docker:wrong-generation", b"g" * 32
-    _register(role_dsn, holder, credential)
-    _claimed_investigation, _claimed_generation, job_id = _seed_claim(pg_conn, holder=holder)
-    other_investigation, other_generation, _other_job = _seed_claim(pg_conn, holder=holder)
-
-    assert not _acquire(
-        role_dsn,
-        uuid4(),
-        other_investigation,
-        other_generation,
-        job_id,
-        1,
-        credential,
-    )
-
-
-def test_acquire_refuses_claim_with_mismatched_authorizing_project(
-    pg_conn: psycopg.Connection, role_dsn: RoleDsns
-) -> None:
-    """The job, Run, and Investigation must retain one authoritative project."""
-    holder, credential = "docker:wrong-project", b"p" * 32
-    _register(role_dsn, holder, credential)
-    investigation_id, generation, job_id = _seed_claim(pg_conn, holder=holder, project="project-a")
-    pg_conn.execute(
-        "UPDATE jobs SET authorizing = %s WHERE id = %s",
-        (Jsonb({"principal": "principal", "project": "project-b"}), job_id),
-    )
-
-    assert not _acquire(
-        role_dsn,
-        uuid4(),
-        investigation_id,
-        generation,
-        job_id,
-        1,
-        credential,
-    )
-
-
-def test_reclaiming_generation_serializes_before_acquisition(
-    pg_conn: psycopg.Connection, postgres_url: str, role_dsn: RoleDsns
-) -> None:
-    """Acquisition waits for the generation lock and then refuses reclaiming state."""
-    holder, credential = "docker:reclaim-race", b"q" * 32
-    _register(role_dsn, holder, credential)
-    investigation_id, generation, job_id = _seed_claim(pg_conn, holder=holder)
-    use_id = uuid4()
-    connected = Event()
-    worker_pid: list[int] = []
-
-    def acquire() -> bool:
-        with psycopg.connect(role_dsn("kdive_worker"), autocommit=True) as worker:
-            worker_pid.append(worker.info.backend_pid)
-            connected.set()
-            row = worker.execute(
-                "SELECT public.acquire_investigation_build_use(%s, %s, %s, %s, %s, %s)",
-                (use_id, investigation_id, generation, job_id, 1, credential),
-            ).fetchone()
-        assert row is not None
-        return bool(row[0])
-
-    with (
-        psycopg.connect(postgres_url) as reclaim,
-        ThreadPoolExecutor(max_workers=1) as executor,
-    ):
-        reclaim.execute(
-            "UPDATE investigation_builds SET state = 'reclaiming' "
-            "WHERE investigation_id = %s AND generation = %s",
-            (investigation_id, generation),
-        )
-        future = executor.submit(acquire)
-        assert connected.wait(timeout=DEFAULT_WAIT_TIMEOUT_S)
-        wait_until_blocked_by(
-            pg_conn,
-            waiter_pid=worker_pid[0],
-            blocker_pid=reclaim.info.backend_pid,
-            future=future,
-            expectation="acquisition did not block on the reclaiming generation row",
-        )
-        with pytest.raises(TimeoutError):
-            future.result(timeout=0.5)
-        reclaim.commit()
-        assert future.result(timeout=DEFAULT_WAIT_TIMEOUT_S) is False
-
-    assert pg_conn.execute(
-        "SELECT count(*) FROM investigation_build_uses WHERE use_id = %s", (use_id,)
-    ).fetchone() == (0,)
-
-
-def test_acquire_refuses_replaced_attempt(pg_conn: psycopg.Connection, role_dsn: RoleDsns) -> None:
-    """A stale provider cannot pin bytes after its job claim has been replaced."""
-    holder, replacement = "docker:stale", "docker:replacement"
-    credential = b"s" * 32
-    _register(role_dsn, holder, credential)
-    _register(role_dsn, replacement, b"t" * 32)
-    investigation_id, generation, job_id = _seed_claim(pg_conn, holder=holder, attempt=1)
-    pg_conn.execute(
-        "UPDATE jobs SET worker_id = %s, attempt = 2 WHERE id = %s", (replacement, job_id)
-    )
-
-    assert not _acquire(
-        role_dsn,
-        uuid4(),
-        investigation_id,
-        generation,
-        job_id,
-        1,
-        credential,
-    )
-
-
-def test_release_refuses_replaced_attempt(pg_conn: psycopg.Connection, role_dsn: RoleDsns) -> None:
-    """A credential cannot release a use after the job advances to another attempt."""
-    holder, credential = "docker:release-holder", b"r" * 32
-    _register(role_dsn, holder, credential)
-    investigation_id, generation, job_id = _seed_claim(pg_conn, holder=holder, attempt=1)
-    use_id = uuid4()
-    pg_conn.execute(
-        "INSERT INTO investigation_build_uses (use_id, investigation_id, generation, job_id, "
-        "attempt, holder_worker_id, lease_expires_at) VALUES "
-        "(%s, %s, %s, %s, 1, %s, now() + interval '5 minutes')",
-        (use_id, investigation_id, generation, job_id, holder),
-    )
-    pg_conn.execute("UPDATE jobs SET attempt = 2 WHERE id = %s", (job_id,))
-
-    with psycopg.connect(role_dsn("kdive_worker"), autocommit=True) as worker:
-        released = worker.execute(
-            "SELECT public.release_investigation_build_use(%s, %s)", (use_id, credential)
-        ).fetchone()
-    assert released == (False,)
-    assert pg_conn.execute(
-        "SELECT count(*) FROM investigation_build_uses WHERE use_id = %s", (use_id,)
-    ).fetchone() == (1,)
-
-
-def test_termination_serializes_before_acquisition(
-    pg_conn: psycopg.Connection, role_dsn: RoleDsns
-) -> None:
-    """Acquisition blocks on termination's incarnation lock and then observes terminal state."""
-    holder, credential = "docker:termination-race", b"t" * 32
-    _register(role_dsn, holder, credential)
-    investigation_id, generation, job_id = _seed_claim(pg_conn, holder=holder, attempt=1)
-    use_id = uuid4()
-    started = Event()
-
-    def acquire() -> bool:
-        with psycopg.connect(role_dsn("kdive_worker"), autocommit=True) as worker:
-            started.set()
-            row = worker.execute(
-                "SELECT public.acquire_investigation_build_use(%s, %s, %s, %s, %s, %s)",
-                (use_id, investigation_id, generation, job_id, 1, credential),
-            ).fetchone()
-        assert row is not None
-        return bool(row[0])
-
-    with (
-        psycopg.connect(role_dsn("kdive_lifecycle_witness")) as witness,
-        ThreadPoolExecutor(max_workers=1) as executor,
-    ):
-        assert witness.execute(
-            "SELECT public.terminate_worker_incarnation(%s, 'docker', %s, 'killed')",
-            (holder, Jsonb({"container_id": "a" * 64})),
-        ).fetchone() == (True,)
-        future = executor.submit(acquire)
-        assert started.wait(timeout=DEFAULT_WAIT_TIMEOUT_S)
-        with pytest.raises(TimeoutError):
-            future.result(timeout=0.5)
-        witness.commit()
-        assert future.result(timeout=DEFAULT_WAIT_TIMEOUT_S) is False
-
-    assert pg_conn.execute(
-        "SELECT count(*) FROM investigation_build_uses WHERE use_id = %s", (use_id,)
-    ).fetchone() == (0,)
-
-
 def test_recovery_joins_and_persists_authoritative_project(
     pg_conn: psycopg.Connection, role_dsn: RoleDsns
 ) -> None:
@@ -2935,15 +2627,7 @@ def test_recovery_joins_and_persists_authoritative_project(
         pg_conn, holder=holder, project="project-a", attempt=1
     )
     use_id = uuid4()
-    assert _acquire(
-        role_dsn,
-        use_id,
-        investigation_id,
-        generation,
-        job_id,
-        1,
-        credential,
-    )
+    _old_install_keeps_build(pg_conn, use_id, investigation_id, generation, job_id, holder)
     with psycopg.connect(role_dsn("kdive_lifecycle_witness"), autocommit=True) as witness:
         assert witness.execute(
             "SELECT public.terminate_worker_incarnation(%s, 'docker', %s, 'killed')",
@@ -3087,177 +2771,3 @@ def test_kubernetes_registration_requires_a_bounded_matching_uid_binding(
                 b"controller-key-encrypted-envelope",
             ),
         )
-
-
-@pytest.mark.parametrize("provider_fails", [False, True])
-def test_cancelled_install_releases_only_after_provider_settles(
-    pg_conn: psycopg.Connection,
-    role_dsn: RoleDsns,
-    provider_fails: bool,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Actual cancel and LOGIN roles retain bytes until the real provider thread exits."""
-    holder = "docker:cancel-settlement"
-    secret = "cancel-settlement-credential"  # pragma: allowlist secret — synthetic test credential
-    _register(role_dsn, holder, hashlib.sha256(secret.encode()).digest())
-    investigation, generation, job_id = _seed_claim(pg_conn, holder=holder)
-    pg_conn.execute(
-        "UPDATE jobs SET authorizing = authorizing || '{\"agent_session\": null}'::jsonb "
-        "WHERE id = %s",
-        (job_id,),
-    )
-    row = pg_conn.execute(
-        "SELECT id FROM runs WHERE investigation_id = %s", (investigation,)
-    ).fetchone()
-    assert row is not None
-    run_id = row[0]
-    entered, finish, exited = Event(), Event(), Event()
-    release_results: list[bool] = []
-    real_release = runs_install.release_build_use
-
-    async def observed_release(
-        conn: psycopg.AsyncConnection, use_id: UUID | None, *, incarnation_credential: SecretStr
-    ) -> bool:
-        assert exited.is_set(), "release invoked before provider thread exited"
-        result = await real_release(conn, use_id, incarnation_credential=incarnation_credential)
-        release_results.append(result)
-        return result
-
-    monkeypatch.setattr(runs_install, "release_build_use", observed_release)
-
-    class BlockingInstaller:
-        def install(self, request: InstallRequest) -> None:
-            entered.set()
-            try:
-                assert finish.wait(DEFAULT_WAIT_TIMEOUT_S), "provider was not unblocked"
-                if provider_fails:
-                    raise RuntimeError("provider failure after cancellation")
-            finally:
-                exited.set()
-
-    def pin_count() -> int:
-        row = pg_conn.execute(
-            "SELECT count(*) FROM investigation_build_uses WHERE job_id = %s", (job_id,)
-        ).fetchone()
-        assert row is not None
-        return row[0]
-
-    async def exercise() -> None:
-        async with (
-            await psycopg.AsyncConnection.connect(
-                role_dsn("kdive_worker"), autocommit=True
-            ) as worker,
-            AsyncConnectionPool(
-                role_dsn("kdive_server"), min_size=1, max_size=1, open=False
-            ) as server,
-        ):
-            await server.wait()
-            task = asyncio.create_task(
-                runs_install._run_install_step(
-                    worker,
-                    run_id,
-                    BlockingInstaller(),
-                    InstallRequest(
-                        system_id=uuid4(), run_id=run_id, kernel_ref="kernel", cmdline=""
-                    ),
-                    job_id=job_id,
-                    attempt=1,
-                    incarnation_credential=SecretStr(secret),
-                )
-            )
-            try:
-                assert await asyncio.to_thread(entered.wait, DEFAULT_WAIT_TIMEOUT_S)
-                assert pin_count() == 1
-                ctx = RequestContext(
-                    principal="principal",
-                    agent_session="session",
-                    projects=("project-a",),
-                    roles={"project-a": Role.CONTRIBUTOR},
-                )
-                response = await cancel_job(server, ctx, str(job_id))
-                assert response.status == "canceled"
-                assert pg_conn.execute(
-                    "SELECT state, worker_id, attempt FROM jobs WHERE id = %s", (job_id,)
-                ).fetchone() == ("canceled", holder, 1)
-                repeated = await cancel_job(server, ctx, str(job_id))
-                assert repeated.status == "error"
-                assert repeated.data["current_status"] == "canceled"
-                for _ in range(2):
-                    task.cancel()
-                    # A scheduled loop turn delivers cancellation while the thread stays blocked.
-                    await asyncio.sleep(0)
-                    assert not task.done()
-                    assert not exited.is_set()
-                    assert pin_count() == 1
-                finish.set()
-                with pytest.raises(asyncio.CancelledError):
-                    await asyncio.wait_for(asyncio.shield(task), DEFAULT_WAIT_TIMEOUT_S)
-                assert exited.is_set()
-                assert pin_count() == 0
-                assert release_results == [True]
-            finally:
-                finish.set()
-                if not task.done():
-                    task.cancel()
-                    await asyncio.gather(task, return_exceptions=True)
-
-    asyncio.run(exercise())
-
-
-@pytest.mark.parametrize(
-    "fence", ["attempt", "holder", "terminated", "credential", "failed", "succeeded"]
-)
-def test_canceled_release_preserves_other_fences(
-    pg_conn: psycopg.Connection, role_dsn: RoleDsns, fence: str
-) -> None:
-    holder, credential = "docker:canceled-fence", b"c" * 32
-    _register(role_dsn, holder, credential)
-    investigation, generation, job_id = _seed_claim(pg_conn, holder=holder)
-    use_id = uuid4()
-    assert _acquire(role_dsn, use_id, investigation, generation, job_id, 1, credential)
-    pg_conn.execute("UPDATE jobs SET state = 'canceled' WHERE id = %s", (job_id,))
-    if fence == "attempt":
-        pg_conn.execute("UPDATE jobs SET attempt = 2 WHERE id = %s", (job_id,))
-    elif fence == "holder":
-        pg_conn.execute("UPDATE jobs SET worker_id = 'replacement' WHERE id = %s", (job_id,))
-    elif fence == "terminated":
-        pg_conn.execute(
-            "UPDATE worker_incarnations SET state = 'terminated', terminated_at = now(), "
-            "outcome = 'killed' WHERE incarnation = %s",
-            (holder,),
-        )
-    elif fence == "credential":
-        _register(role_dsn, "docker:other-owner", b"o" * 32)
-        credential = b"o" * 32
-    else:
-        pg_conn.execute("UPDATE jobs SET state = %s WHERE id = %s", (fence, job_id))
-    with psycopg.connect(role_dsn("kdive_worker"), autocommit=True) as worker:
-        assert worker.execute(
-            "SELECT public.release_investigation_build_use(%s, %s)", (use_id, credential)
-        ).fetchone() == (False,)
-    assert pg_conn.execute(
-        "SELECT count(*) FROM investigation_build_uses WHERE use_id = %s", (use_id,)
-    ).fetchone() == (1,)
-
-
-def test_settled_release_preserves_function_authority(
-    pg_conn: psycopg.Connection, role_dsn: RoleDsns
-) -> None:
-    row = pg_conn.execute(
-        "SELECT prosecdef, proconfig FROM pg_proc "
-        "WHERE oid = 'release_investigation_build_use(uuid,bytea)'::regprocedure"
-    ).fetchone()
-    assert row == (True, ['search_path=""'])
-    for role in role_dsn.logins:
-        with psycopg.connect(role_dsn(role), autocommit=True) as login:
-            if role == "kdive_worker":
-                assert login.execute(
-                    "SELECT public.release_investigation_build_use(%s, %s)",
-                    (uuid4(), b"x" * 32),
-                ).fetchone() == (False,)
-            else:
-                with pytest.raises(psycopg.errors.InsufficientPrivilege):
-                    login.execute(
-                        "SELECT public.release_investigation_build_use(%s, %s)",
-                        (uuid4(), b"x" * 32),
-                    )
