@@ -2,7 +2,7 @@
 
 The libvirt I/O is ``live_vm``-gated; these cover the ownership predicate directly
 (synchronous, fully hermetic) plus the fleet fan-out over fakes — an unreachable host must be
-isolated and a genuine libvirt error must surface.
+isolated, and so must one whose listing fails.
 """
 
 from __future__ import annotations
@@ -159,6 +159,25 @@ def test_list_owned_isolates_an_unreachable_host(tmp_path: Path) -> None:
     ]
 
 
+@pytest.mark.parametrize("fault", ["domains", "metadata"])
+def test_list_owned_isolates_a_host_whose_listing_fails(tmp_path: Path, fault: str) -> None:
+    error = libvirt_error(libvirt.VIR_ERR_INTERNAL_ERROR)
+    broken = _FakeConn(domains=[_FakeDomain(_DOMAIN, metadata_error=error)])
+    if fault == "domains":
+        broken.list_error = error
+    healthy = _FakeConn(domains=[_FakeDomain(_DOMAIN, metadata_error=_METADATA_ERROR)])
+    reaper = _fleet_reaper(
+        {"qemu+tls://host-a.example/system": broken, "qemu+tls://host-b.example/system": healthy},
+        tmp_path,
+    )
+
+    owned = asyncio.run(reaper.list_owned())
+
+    assert [(host.host_uri, [d.name for d in host.domains]) for host in owned] == [
+        ("qemu+tls://host-b.example/system", [_DOMAIN])
+    ]
+
+
 # --- fakes --------------------------------------------------------------------------------
 
 
@@ -199,9 +218,12 @@ class _FakeConn:
     ) -> None:
         self.domains = {d.name(): d for d in (domains or [])}
         self.closed = False
+        self.list_error: libvirt.libvirtError | None = None
 
     def listAllDomains(self, flags: int = 0) -> list[_FakeDomain]:  # noqa: N802
         del flags
+        if self.list_error is not None:
+            raise self.list_error
         return list(self.domains.values())
 
     def close(self) -> None:

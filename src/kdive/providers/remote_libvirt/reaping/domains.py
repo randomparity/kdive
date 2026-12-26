@@ -5,14 +5,15 @@ Realizes the reconciler's :class:`~kdive.providers.infra.reaping.InfraReaper` po
 
 ``list_owned`` fans out over the whole declared fleet with :func:`map_over_fleet`. A domain is
 KDIVE's by its metadata tag, else by its ``kdive-<uuid>`` name: the same predicate that
-:class:`~kdive.providers.local_libvirt.discovery.LocalLibvirtDiscovery` applies. An unreachable host
-is logged and has no entry; a genuine libvirt error on a *reachable* host surfaces. The ownership
-predicate is unit-tested directly with fakes.
+:class:`~kdive.providers.local_libvirt.discovery.LocalLibvirtDiscovery` applies. A host that
+cannot be reached or listed is logged and has no entry. The ownership predicate is unit-tested
+directly with fakes.
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Callable
 from typing import Protocol
 from uuid import UUID
@@ -22,6 +23,7 @@ import libvirt
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.providers.infra.reaping import HostDomains, OwnedDomain
+from kdive.providers.remote_libvirt.config import RemoteLibvirtConfig
 from kdive.providers.remote_libvirt.connection.transport import RemoteLibvirtConnections
 from kdive.providers.remote_libvirt.reaping.connections import (
     map_over_fleet,
@@ -31,6 +33,8 @@ from kdive.providers.remote_libvirt.reaping.connections import (
 from kdive.providers.shared.libvirt_xml import KDIVE_METADATA_NS, parse_metadata_system_id
 from kdive.providers.shared.runtime_paths import system_id_from_domain_name
 from kdive.security.secrets.secret_registry import SecretRegistry
+
+_log = logging.getLogger(__name__)
 
 
 class _Domain(Protocol):
@@ -123,13 +127,18 @@ class RemoteLibvirtInfraReaper:
         return await asyncio.to_thread(self._list_blocking)
 
     def _list_blocking(self) -> list[HostDomains]:  # pragma: no cover - live_vm thread body
-        return map_over_fleet(
-            self._connections,
-            lambda conn, config: HostDomains(
-                ResourceKind.REMOTE_LIBVIRT, tuple(list_host_owned(conn)), host_uri=config.uri
-            ),
-            operation="leaked-domain list",
-        )
+        listed = map_over_fleet(self._connections, _host_domains, operation="leaked-domain list")
+        return [host for host in listed if host is not None]
+
+
+def _host_domains(conn: _ReaperConn, config: RemoteLibvirtConfig) -> HostDomains | None:
+    """List one host, or return ``None``, so that its fault does not hide the other hosts."""
+    try:
+        domains = tuple(list_host_owned(conn))
+    except CategorizedError, libvirt.libvirtError:
+        _log.warning("reconciler: could not list the domains of %s", config.uri, exc_info=True)
+        return None
+    return HostDomains(ResourceKind.REMOTE_LIBVIRT, domains, host_uri=config.uri)
 
 
 def _infra(verb: str, **details: str) -> CategorizedError:
