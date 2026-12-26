@@ -13,8 +13,8 @@ The ID is created on the libvirt host itself, once. Repeating the step is harmle
 
 | How KDIVE is installed | Libvirt that it uses | Command |
 |---|---|---|
-| Local, started by `scripts/live-stack/stack-services.sh` | `KDIVE_LIBVIRT_URI`, or the one in `/etc/kdive/live-worker-libvirt.env`, or `qemu:///system` | None. The start script creates the ID. |
-| Local, systemd units | `KDIVE_LIBVIRT_URI` in `/etc/kdive/kdive.env`, or `qemu:///system` if it is not set | `sudo scripts/operations/host-id.sh --connect qemu:///system ensure`. For a session daemon, use its URI and run it as the owner of that daemon, without `sudo`. |
+| Local, started by `scripts/live-stack/stack-services.sh` | `KDIVE_LIBVIRT_URI`, or the one in `/etc/kdive/live-worker-libvirt.env`, or `qemu:///system` | None. The start script creates the ID, but not with `--skip-libvirt`: then use the command of the next row. |
+| Local, systemd units | `KDIVE_LIBVIRT_URI` in `/etc/kdive/kdive.env`, or for units in user scope in `~/.config/kdive/kdive.env`, or `qemu:///system` if it is not set | `sudo scripts/operations/host-id.sh --connect qemu:///system ensure`. For a session daemon, use its URI and run it as the owner of that daemon, without `sudo`. |
 | Remote host, with Ansible | `qemu:///system` on that host | Run `site.yml` again. |
 | Remote host, without Ansible | `qemu:///system` on that host | `ssh <host> sudo bash -s -- ensure < scripts/operations/host-id.sh` |
 
@@ -46,7 +46,7 @@ Each reconciler process warns once about each problem of a host:
 | Problem | Meaning | What to do |
 |---|---|---|
 | `missing` | libvirt answered that there is no ID. After an upgrade this is normal. On a host that had an ID, the pool was deleted, the operating system was installed again, or the address leads to another machine. | If the host had an ID, check the address and the machine first. Then install it, as above. KDIVE does not warn again when the new ID is another one. |
-| `not the one that it reported before` | The address leads to another machine, or somebody ran `renew`. | Check the address and the machine. The guests that KDIVE knows may be on the old one. |
+| `not the one that it reported before` | The address leads to another machine, the operating system was installed again, or somebody ran `renew`. | Check the address and the machine. The guests that KDIVE knows may be on the old one. |
 | `unreadable` | The read failed, for example because the storage daemon (`virtstoraged`) is not installed. This says nothing about the ID, and KDIVE keeps the last one. | The reconciler logs the error at level `INFO`. Test with `virsh -c <uri> pool-list --all`. |
 
 `data.host_id` is empty for `missing`, and before the first good read.
