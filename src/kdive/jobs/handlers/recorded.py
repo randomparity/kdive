@@ -10,7 +10,7 @@ from pydantic import SecretStr
 
 from kdive.domain.operations.jobs import Job
 from kdive.jobs import queue
-from kdive.jobs.failures import JobFailure
+from kdive.jobs.failures import JobFailure, fail_job_and_run
 from kdive.jobs.models import Finalized
 from kdive.services.effects import (
     Effect,
@@ -62,14 +62,7 @@ async def save_end(
 async def fail_job(
     conn: AsyncConnection, job: Job, failure: JobFailure, *, credential: SecretStr
 ) -> Job:
-    return await queue.fail(
-        conn,
-        job,
-        failure.category,
-        incarnation_credential=credential,
-        terminal=failure.terminal,
-        failure_context=failure.context,
-    )
+    return await fail_job_and_run(conn, job, failure, incarnation_credential=credential)
 
 
 async def complete_job(

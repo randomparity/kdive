@@ -21,19 +21,17 @@ import contextlib
 import json
 import logging
 import re
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from uuid import UUID
 
-from psycopg import AsyncConnection, OperationalError
 from psycopg import Error as PsycopgError
+from psycopg import OperationalError
 from psycopg.errors import ReadOnlySqlTransaction
 from psycopg_pool import AsyncConnectionPool, PoolTimeout
 from pydantic import SecretStr, ValidationError
 
-from kdive.db.locks import LockScope, advisory_xact_lock
-from kdive.db.repositories import RUNS
 from kdive.domain.capacity.state import JobState
 from kdive.domain.errors import ErrorCategory
 from kdive.domain.operations.jobs import (
@@ -41,7 +39,6 @@ from kdive.domain.operations.jobs import (
     Job,
     JobKind,
     dispatch_lane_for_kind,
-    run_failure_eligible_states,
 )
 from kdive.health.heartbeat import Heartbeat, tick_until_stop
 from kdive.jobs import queue
@@ -57,9 +54,8 @@ from kdive.jobs.external_boot_models import (
     ExternalBootDerivedReleaseCompletion,
     ExternalBootDerivedTeardownCompletion,
 )
-from kdive.jobs.failures import describe_failure, failure_category
+from kdive.jobs.failures import JobFailure, describe_failure, fail_job_and_run, failure_category
 from kdive.jobs.models import Finalized, HandlerRegistry, JobHandler, JobHandlerResult
-from kdive.jobs.payloads import PayloadValidationError, run_id_from_payload
 from kdive.jobs.worker_telemetry import JobSpan, WorkerTelemetry
 from kdive.providers.system_authority.protocol import (
     AuthoritySystemMarkerV1,
@@ -329,12 +325,11 @@ class Worker:
         handler = self._registry.get(job.kind)
         if handler is None:
             async with self._pool.connection() as conn:
-                failed_job = await _fail_job_and_run(
+                failed_job = await fail_job_and_run(
                     conn,
                     job,
-                    ErrorCategory.NOT_IMPLEMENTED,
+                    JobFailure(ErrorCategory.NOT_IMPLEMENTED, terminal=True, context={}),
                     incarnation_credential=self._incarnation_credential,
-                    terminal=True,
                 )
             self._telemetry.record_job_failure(failed_job, ErrorCategory.NOT_IMPLEMENTED)
             _log.warning("no handler for job %s kind %s; dead-lettered", job.id, job.kind)
@@ -579,13 +574,8 @@ class Worker:
                 return False
             failure = describe_failure(job, exc, self._secret_registry)
             async with self._pool.connection() as conn:
-                failed_job = await _fail_job_and_run(
-                    conn,
-                    job,
-                    failure.category,
-                    incarnation_credential=self._incarnation_credential,
-                    terminal=failure.terminal,
-                    failure_context=failure.context,
+                failed_job = await fail_job_and_run(
+                    conn, job, failure, incarnation_credential=self._incarnation_credential
                 )
             self._report_failure(failed_job, failure.category, exc)
             return False
@@ -895,110 +885,3 @@ def _authority_binding_matches(
         and marker.operation == result.admitted_operation
         and marker.operation_identity == result.operation_identity
     )
-
-
-async def _fail_job_and_run(
-    conn: AsyncConnection,
-    job: Job,
-    category: ErrorCategory,
-    *,
-    incarnation_credential: SecretStr,
-    terminal: bool,
-    failure_context: Mapping[str, str] | None = None,
-) -> Job:
-    """Finalize a failed ``job`` and its owning Run as one transaction (ADR-0500).
-
-    ``queue.fail`` dead-letters or requeues the job; :func:`_mark_run_failed` transitions the
-    Run the payload names. Splitting those across two transactions is the #1684 defect: a
-    dead-lettered job whose Run transition never landed leaves the Run in ``created``/
-    ``running`` **permanently**, because the worker is the only writer of ``RunState.FAILED``
-    besides ``repair_abandoned_jobs``, and that sweep selects on ``jobs.state = 'running'`` —
-    which an already-``failed`` job can never satisfy. Committing them together means a
-    torn-down worker or a faulting statement rolls **both** back, leaving the job ``running``
-    with its lease still set: the state ``dequeue`` reclaims and the reconciler sweeps.
-
-    The Run's advisory lock is taken **before** ``queue.fail``, not after it, because
-    ``runs.boot``/``runs.install`` hold ``LockScope.RUN`` and then row-lock this very job
-    (``queue.enqueue``'s terminal recycle on ``dedup_key = f"{run_id}:{step}"``).
-    Row-locking the job first and then waiting on that lock would be an ABBA deadlock; this
-    order matches every other RUN-scoped writer. Non-run-bearing kinds take no lock and open no
-    outer transaction — ``queue.fail`` self-commits as it does for every other caller.
-
-    Args:
-        conn: A fresh finalize connection, not the handler's (ADR-0018 decision 7).
-        job: The claimed job as this worker last saw it; its ``worker_id`` is the fence.
-        category: The failure's category, recorded on both rows.
-        incarnation_credential: Authority for this worker incarnation.
-        terminal: Dead-letter now rather than requeue (see :func:`describe_failure`).
-        failure_context: Redacted context for the job row; ignored on a requeue.
-
-    Returns:
-        The job's post-write state, or the unchanged ``job`` when ``queue.fail``'s
-        ``worker_id`` fence missed — in which case the Run is left alone, because a worker
-        that lost its lease must not fail the Run another worker now owns.
-    """
-    run_id = _compensation_run_id(job)
-    if run_id is None:
-        return await queue.fail(
-            conn,
-            job,
-            category,
-            incarnation_credential=incarnation_credential,
-            terminal=terminal,
-            failure_context=failure_context,
-        )
-    async with conn.transaction(), advisory_xact_lock(conn, LockScope.RUN, run_id):
-        failed_job = await queue.fail(
-            conn,
-            job,
-            category,
-            incarnation_credential=incarnation_credential,
-            terminal=terminal,
-            failure_context=failure_context,
-        )
-        await _mark_run_failed(conn, failed_job, category, run_id)
-        return failed_job
-
-
-def _compensation_run_id(job: Job) -> UUID | None:
-    """Return the Run this job's failure transitions, or ``None`` when there is none.
-
-    ``None`` covers both a kind that carries no ``run_id`` and a persisted payload that no
-    longer validates — the latter is logged rather than raised, so a malformed payload
-    degrades to "the job is finalized, the Run is not reached" instead of escaping the
-    ``except`` block and leaving the job unfinalized too.
-    """
-    try:
-        return run_id_from_payload(job.kind, job.payload)
-    except PayloadValidationError as exc:
-        _log.warning(
-            "job %s has invalid payload; skipping Run compensation: %s",
-            job.id,
-            exc,
-        )
-        return None
-
-
-async def _mark_run_failed(
-    conn: AsyncConnection, job: Job, category: ErrorCategory, run_id: UUID
-) -> None:
-    """Transition ``run_id`` to ``failed`` with ``category``, if ``job`` dead-lettered.
-
-    Assumes the caller holds the transaction and the Run's advisory lock
-    (:func:`_fail_job_and_run`). A requeued job — or one whose ``worker_id`` fence missed, which
-    ``queue.fail`` reports by returning it still ``running`` — leaves the Run untouched. The
-    repository guard keeps an already-terminal Run terminal. A terminal install may
-    transition a build-succeeded Run, while a terminal boot preserves that Run for ADR-0230's
-    boot-readiness read path.
-    """
-    if job.state is not JobState.FAILED:
-        return
-    changed = await RUNS.record_terminal_failure(
-        conn,
-        run_id,
-        category,
-        job.id,
-        eligible_states=run_failure_eligible_states(job.kind),
-    )
-    if changed:
-        _log.info("job %s terminal failure compensated run %s", job.id, run_id)
