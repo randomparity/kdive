@@ -35,6 +35,7 @@ from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.pcie import PCIE_DEVICES_KEY, PCIeDescriptor
 from kdive.domain.platform.arch_traits import SUPPORTED_ARCHES, arch_traits
 from kdive.providers.infra.reaping import HostIdProblem
+from kdive.providers.local_libvirt.change_recovery import is_on_this_host
 from kdive.providers.local_libvirt.lifecycle.storage import rootfs_dir
 from kdive.providers.local_libvirt.settings import LIBVIRT_ALLOCATION_CAP, LIBVIRT_URI
 from kdive.providers.ports.handles import OwnedInfra
@@ -347,14 +348,15 @@ class LocalLibvirtDiscovery:
         return descriptors
 
     def read_host_id(self) -> UUID | HostIdProblem:
-        """Read this machine's KDIVE host ID, and check that it was made for it (ADR-0903)."""
+        """Read the KDIVE host ID; on this machine, check that it was made for it (ADR-0903)."""
         try:
             found = read_host_id(self._connect())
         except libvirt.libvirtError:
             return HostIdProblem.UNREADABLE
-        if isinstance(found, UUID) and found != (host_id_of_this_machine() or found):
-            return HostIdProblem.COPIED
-        return found
+        if not isinstance(found, UUID) or not is_on_this_host(self.host_uri):
+            return found
+        expected = host_id_of_this_machine()
+        return HostIdProblem.COPIED if expected not in (None, found) else found
 
     def list_owned(self) -> list[OwnedInfra]:
         """Return ``{system_id, domain_name}`` for each kdive-owned domain.

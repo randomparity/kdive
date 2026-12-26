@@ -46,7 +46,9 @@ it as proof of anything. Only a platform operator sees it. Logs and replies to o
 ### Who creates it (part 1)
 
 `scripts/operations/host-id.sh ensure` does, as root or as the owner of the libvirt daemon. The
-live-stack scripts and the Ansible playbooks run it. It does nothing if the right ID exists. If the
+live-stack scripts and the Ansible playbooks run it. Each libvirt daemon keeps its own pools, so the
+ID must be created in the daemon that KDIVE uses. The playbooks do that for the system daemon, and
+the live-stack scripts for the one that they start. It does nothing if the right ID exists. If the
 stored ID does not fit this machine, it changes nothing and asks for `renew`, because then the
 system was copied or its machine ID was changed.
 
@@ -74,9 +76,10 @@ A read has one of these results:
 - *Unreadable:* any other error, such as a host that is down or a storage daemon that is not
   installed. It proves nothing and changes nothing.
 
-A missing or copied ID empties the column. The reconciler warns once about each problem and does not
-print the ID. A failed read never hides the list of domains. `ops.reconcile_now` stores no ID. It
-runs in the server, which may be on another machine, where a local URI means another host.
+A missing or copied ID empties the column. Each reconciler process warns once about each problem,
+and again if a repaired ID is lost. It does not print the ID. A failed read never hides the list of
+domains. `ops.reconcile_now` stores no ID. It runs in the server, which may be on another machine,
+where a local URI means another host.
 
 A synthetic host reports an ID made from its name. No file or daemon is involved.
 
@@ -129,16 +132,17 @@ the operator confirms a reading, and cannot set one.
 
 ### Upgrade
 
-Part 1 changes no placement. The reconciler names every host that has no ID yet. Run the playbook
-again, or the script once on each host. The live-stack scripts do it themselves. After part 2, a host
-without an ID takes no new work until that is done.
+Part 1 changes no placement. The reconciler names every host that has no ID yet. Run the script once
+on each host, or for the system daemon the playbook again. The live-stack scripts do it themselves.
+After part 2, a host without an ID takes no new work until that is done.
 
 ## Consequences
 
 - KDIVE needs the storage driver of libvirt on every host. Remote hosts need it already.
-- Somebody who deletes the pool closes the host. `ensure` creates it again with the same ID.
-- Removing a host from the inventory deletes its row, and with it the accepted ID. If it is added
-  again, it opens at the first good read.
+- After part 2, somebody who deletes the pool closes the host. `ensure` creates it again with the
+  same ID.
+- Removing a host from the inventory deletes its row, and with it the ID. After part 2, a host that
+  is added again opens at the first good read.
 - Two machines with the same machine ID behind one address are not told apart.
 - A worker on another machine can still act for the row of a host. The worker does not check the ID.
 

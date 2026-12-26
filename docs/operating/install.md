@@ -59,9 +59,10 @@ because it rejects a job row with the new column. Both procedures above stop all
 ### Every host needs a KDIVE host ID
 
 After the upgrade to the release carrying migration 0217 (#3941), create the
-[host ID](runbooks/host-id.md) on every libvirt host: run the playbook again, or one command for each
-host. The live-stack scripts do it themselves. The reconciler names the hosts that have none. This
-release still gives them work, but a later one will not.
+[host ID](runbooks/host-id.md) in the libvirt that KDIVE uses on every host. For a remote host, run
+`site.yml` again. For a local host, `stack-services.sh` does it, and with systemd units it is one
+command. The reconciler names the hosts that have none. This release still gives them work, but a
+later one will not.
 
 ### Worker-host `depmod` is resolved without `PATH`
 

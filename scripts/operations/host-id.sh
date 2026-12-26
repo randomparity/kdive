@@ -52,11 +52,11 @@ main() {
 
   if [[ "$1" != renew && -n "$stored" && "$stored" != "$own" ]]; then
     fail "the stored ID belongs to another machine: this system was copied, or its machine ID" \
-      "was reset. Check that, then run: host-id.sh renew"
+      "was reset. Check that, then run: host-id.sh --connect '$uri' renew"
   fi
   case "$1" in
   show)
-    [[ -n "$stored" ]] || fail "this host has no KDIVE host ID; run: host-id.sh ensure"
+    [[ -n "$stored" ]] || fail "$uri has no KDIVE host ID; run: host-id.sh --connect '$uri' ensure"
     echo "$stored"
     ;;
   *)

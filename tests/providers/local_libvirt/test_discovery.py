@@ -527,3 +527,15 @@ def test_the_host_id_of_an_unreachable_libvirt_is_unreadable() -> None:
         host_uri="qemu:///system", connect=refuse, concurrent_allocation_cap=1
     )
     assert unreachable.read_host_id() is HostIdProblem.UNREADABLE
+
+
+def test_the_id_of_another_host_is_not_compared_with_this_machine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(discovery_module, "host_id_of_this_machine", lambda: UUID(int=1))
+    elsewhere = LocalLibvirtDiscovery(
+        host_uri="qemu+ssh://host-b.example/system",
+        connect=lambda: FakeLibvirtConn(pools=HostIdPools(_THIS)),
+        concurrent_allocation_cap=1,
+    )
+    assert elsewhere.read_host_id() == _THIS

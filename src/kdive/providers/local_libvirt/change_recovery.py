@@ -10,12 +10,18 @@ import libvirt
 from kdive.providers.core.runtime import ChangeRecovery
 
 
-def build_change_recovery(uri: str) -> ChangeRecovery | None:
-    """Return the recovery facts for ``uri``, or ``None`` if its daemon runs on another host."""
+def is_on_this_host(uri: str) -> bool:
+    """Whether the libvirt daemon of ``uri`` runs on the host of this process."""
     parts = urlsplit(uri)
     transport = parts.scheme.partition("+")[2]
-    if not parts.scheme or parts.netloc or transport not in ("", "unix"):
+    return bool(parts.scheme) and not parts.netloc and transport in ("", "unix")
+
+
+def build_change_recovery(uri: str) -> ChangeRecovery | None:
+    """Return the recovery facts for ``uri``, or ``None`` if its daemon runs on another host."""
+    if not is_on_this_host(uri):
         return None
+    parts = urlsplit(uri)
     endpoint = uri
     if parts.path == "/session" and "socket" not in parse_qs(parts.query):
         endpoint = f"{uri} uid={os.getuid()}"  # Each user has a session daemon of their own.

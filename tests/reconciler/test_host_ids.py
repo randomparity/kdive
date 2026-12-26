@@ -126,8 +126,12 @@ async def test_an_unreadable_id_changes_nothing(
     hosts.inventory.set_host_id(_A, HostIdProblem.UNREADABLE)
     for _ in range(2):
         await hosts.sweep()
-    assert await hosts.ids() == before
-    (message,) = caplog.messages
+        assert await hosts.ids() == before
+    hosts.inventory.set_host_id(_A, synthetic_host_id(_A))
+    await hosts.sweep()
+    hosts.inventory.set_host_id(_A, HostIdProblem.UNREADABLE)
+    await hosts.sweep()
+    (message,) = caplog.messages  # a storage daemon that comes and goes is one problem
     assert "unreadable" in message
 
 
@@ -137,7 +141,8 @@ async def test_a_changed_id_is_stored_and_warned_about_without_naming_it(
     caplog.set_level(logging.DEBUG)
     await hosts.sweep()
     first, second = synthetic_host_id(_A), uuid4()
-    for host_id in (second, first, second):  # two machines take turns behind one address
+    # Two machines take turns behind one address.
+    for host_id in (second, second, first, first, second):
         hosts.inventory.set_host_id(_A, host_id)
         await hosts.sweep()
         assert (await hosts.ids())[_A] == host_id

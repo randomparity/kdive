@@ -97,6 +97,7 @@ def test_an_unreachable_libvirt_is_not_a_missing_id(host: Host, action: str) -> 
 
 
 def test_connect_names_the_libvirt(host: Host) -> None:
+    assert "--connect 'test:///x' ensure" in host.run("--connect", "test:///x", "show").stderr
     assert host.run("--connect", "test:///x", "ensure").returncode == 0
     calls = Path(f"{host.pool}.calls").read_text().splitlines()
     assert calls and all(call.startswith("-q -c test:///x ") for call in calls)
