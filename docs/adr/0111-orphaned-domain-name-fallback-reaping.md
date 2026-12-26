@@ -140,18 +140,20 @@ A domain that has neither a tag nor such a name is still ignored.
 
 **When a domain is leaked.** It is not leaked while the System that its tag, or else its name,
 identifies may still exist on that host under that name, by the rule of
-[ADR-0676](0676-at-capacity-denial-host-wide-breakdown.md). It is also not judged while a teardown
-job of the System is queued or running, or if the System, its teardown job or its last change was
-written after the listing began.
+[ADR-0676](0676-at-capacity-denial-host-wide-breakdown.md). If the name
+and the host agree, it is also not judged while a teardown job of the System is queued or running, or
+if the System, its teardown job or its last change was written after the listing began.
 
 **When it is removed.** All of these must agree: the tag is there and identifies a System in this
 database, the name is the one that this System uses, the System was on this host, it is gone, the
-result of its last change is not unknown, its teardown job did not fail and was not canceled, and no
-provider-host authority owns it. The reconciler then queues the ordinary teardown job of that System
+result of its last change is not unknown, its teardown job did not fail and was not canceled, no
+provider-host authority owns it, and its provider can run the teardown job. The reconciler then queues the ordinary teardown job of that System
 again, in one transaction with the record described below, under the lock on the System. The recorded
 teardown removes the guest, with the same checks as any other. The sweep has no other way to remove
-a domain: the reaper port only lists. It tries once. If the domain is still there after that job, it
-is left to the operator.
+a domain: the reaper port only lists. It tries once: the job carries the mark of
+an automatic teardown ([ADR-0843](0843-bound-automatic-ordinary-teardown-replay.md)), and a System
+whose last teardown job has that mark is not torn down by the sweep again. If the domain is still
+there after the job, or comes back later, it is left to the operator.
 
 **Everything else is left alone.** `resources.leaked_domains` (migration 0216) records each leaked
 domain of a host by name:
@@ -165,7 +167,8 @@ domain of a host by name:
 The record is separate from the cordon, so neither overwrites the other. It is in the database, so a
 restart neither ends a block nor repeats a removal or a warning. A host that does not answer, or
 whose listing fails, is not in the answer at all, and changes nothing. A platform operator reads the
-names in `resources.describe`, which is audited if no project role allows it; everybody sees `needs_inspection` in `resources.availability`.
+names in `resources.describe`, which is audited if no project role allows it; everybody sees
+`needs_inspection` in `resources.availability`.
 
 **Consequences.**
 
@@ -175,8 +178,8 @@ names in `resources.describe`, which is audited if no project role allows it; ev
 - Two databases cannot share one libvirt host: every guest of one closes the host for the other.
   Before, each destroyed the guests of the other.
 - If several resources describe one host, a leaked domain closes all of them.
-- On remote-libvirt the teardown job is refused until #3934, so an exact match also ends as
-  `uninspected`.
+- Remote-libvirt refuses teardown jobs until #3934, so the sweep queues none there, and an exact
+  match is `uninspected` at once.
 - The records belong to the resource. Removing an idle host from the inventory deletes them, and the
   first pass after it is added again finds the domains anew.
 - A host that answers but has no resource is only named in the log.

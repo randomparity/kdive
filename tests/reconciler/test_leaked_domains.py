@@ -31,7 +31,11 @@ _URI = "qemu:///system"
 _OWNER = {"principal": "alice", "agent_session": None, "project": "proj"}
 _RESOLVER = cast(
     ProviderResolver,
-    SimpleNamespace(resolve=lambda _: SimpleNamespace(system_handle=libvirt_system_handle)),
+    SimpleNamespace(
+        resolve=lambda _: SimpleNamespace(
+            system_handle=libvirt_system_handle, change_recovery=object()
+        )
+    ),
 )
 type _Then = Callable[[], Awaitable[Any]]
 
@@ -146,6 +150,29 @@ async def test_a_domain_that_survives_its_teardown_is_left_to_an_operator(
     assert [await fleet.sweep() for _ in range(2)] == [0, 0]
     assert await fleet.records() == {name: "uninspected"}
     assert await fleet.jobs() == [ended]
+
+
+async def test_a_domain_that_returns_after_its_removal_is_left_to_an_operator(fleet: Fleet) -> None:
+    system = await fleet.leak()
+    name = domain_name_for(system)
+    assert await fleet.sweep() == 1
+    await fleet.end_job("succeeded")
+    fleet.domains.clear()
+    await fleet.sweep()
+    assert await fleet.records() == {}
+    fleet.domains[name] = system
+    assert [await fleet.sweep() for _ in range(2)] == [0, 0]
+    assert (await fleet.records(), await fleet.jobs()) == ({name: "uninspected"}, ["succeeded"])
+
+
+async def test_a_provider_that_refuses_teardown_gets_no_job(
+    fleet: Fleet, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime = SimpleNamespace(system_handle=libvirt_system_handle, change_recovery=None)
+    monkeypatch.setattr(_RESOLVER, "resolve", lambda _: runtime)
+    name = domain_name_for(await fleet.leak())
+    assert await fleet.sweep() == 0
+    assert (await fleet.records(), await fleet.jobs()) == ({name: "uninspected"}, ["succeeded"])
 
 
 async def test_a_failed_removal_of_a_failed_system_is_left_to_an_operator(

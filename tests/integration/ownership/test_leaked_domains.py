@@ -76,14 +76,18 @@ def test_an_exact_match_is_removed_once_and_then_the_host_opens(
     run_scene(migrated_url, authority_role_dsns, JobKind.TEARDOWN, drive)
 
 
+@pytest.mark.parametrize("seen_gone", [False, True])
 def test_a_domain_that_comes_back_is_not_removed_again(
-    migrated_url: str, authority_role_dsns: _Dsns
+    migrated_url: str, authority_role_dsns: _Dsns, seen_gone: bool
 ) -> None:
     async def drive(world: Scene) -> None:
         name = await _torn_down_and_released(world)
         world.domains[name] = world.system
         await world.reconcile()
         assert await world.work() is not None
+        if seen_gone:
+            await world.reconcile()
+            assert await _records(world) == {}
         world.domains[name] = world.system
         for _ in range(2):
             await world.reconcile()

@@ -7,9 +7,10 @@ host takes no new allocations. The existing ones go on.
 
 ## Symptom
 
-- `resources.availability` shows the host with `schedulable` false and `needs_inspection` true.
-- The reconciler log has one warning for the domain: `leaked domain <name> on <host> needs an
-  operator: <reason>`.
+- `resources.availability` shows the host with `schedulable` false and `needs_inspection` true. While
+  KDIVE removes a domain by itself, `needs_inspection` is still false.
+- The reconciler log has one warning for a domain that you must inspect:
+  `leaked domain <name> on <host> needs an operator: <reason>`.
 - A request that names the host is refused with `configuration_error`, `no schedulable resource`. A
   request for a kind or a pool uses another host, or finds none.
 
@@ -43,13 +44,16 @@ The warning names the reason:
 | `this database has no such System` | Another KDIVE database uses the same host, the database was reset, or a test left the domain. |
 | `it has no usable ownership tag`, `its System uses another domain name`, `neither its tag nor its name identifies a System` | Somebody created, copied or renamed the domain by hand. |
 | `its System belongs to another host` | The guest was moved or copied, or the host was registered again under another address. |
-| `the teardown of its System is failed` or `canceled`, `the result of the last change to its System is unknown` | The System itself is recorded as gone. Read the error of its teardown job. |
+| `the teardown of its System is failed` or `canceled`, `the result of the last change to its System is unknown` | Read the error of the System's teardown job. |
 | `its System belongs to a provider-host authority` | That authority managed the guest. Look at its records for the System before you remove anything. |
-| `it was recorded before and is still there` | The queued teardown ended, but the domain remains or came back. Read the error of that job. On remote-libvirt the job is refused until #3934. |
-
+| `its provider cannot tear it down yet` | Remote-libvirt, until #3934. The domain matches its System in everything. |
+| `KDIVE already repeated the teardown of its System once by itself` | The domain came back, or stayed after that teardown. Find out who defines it again. |
+| `it was recorded before and is still there` | The queued teardown ended, but the domain remains or came back. Read the error of that job. |
 | `its teardown could not be queued` | An earlier teardown job of the System could not run again. Look at that job. |
 
-`systems.teardown` does not help for a System that is already `torn_down`: it only answers so.
+`systems.teardown` does not help for a System that is already `torn_down`: it only answers so. If the
+System is `failed` and its teardown failed, the System can hold its slot as well, also after you end
+the block. Then run `systems.teardown`, and see [Held host slot](held-host-slot.md).
 
 On the host, `virsh dominfo <name>`, `virsh dumpxml <name>` and `virsh domblklist <name>` show
 whether it runs, its tag and its disks. If nobody needs it, remove it yourself with `virsh destroy`

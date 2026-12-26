@@ -43,6 +43,7 @@ _SYSTEM_SQL: LiteralString = f"""
 WITH {REMAINING_SYSTEMS}
 SELECT s.domain_name, a.resource_id = ANY(%(host_ids)s) AS on_host,
        EXISTS (SELECT 1 FROM remaining) AS may_exist, j.state AS job_state, c.result,
+       j.payload ? 'automatic_teardown_replay_v1' AS automatic,
        GREATEST(s.updated_at, j.updated_at, c.closed_at) >= %(listed_at)s AS changed
 FROM systems s
 JOIN allocations a ON a.id = s.allocation_id
@@ -212,7 +213,8 @@ async def _problem(
         return "this database has no such System"
     if not system["on_host"]:
         return "its System belongs to another host"
-    if domain.name != resolver.resolve(host.kind).system_handle(system_id, system["domain_name"]):
+    runtime = resolver.resolve(host.kind)
+    if domain.name != runtime.system_handle(system_id, system["domain_name"]):
         return "its System uses another domain name"
     if system["changed"]:
         return None
@@ -228,6 +230,8 @@ async def _problem(
             return None
         case JobState.FAILED | JobState.CANCELED:
             return f"the teardown of its System is {system['job_state']}"
+    if system["automatic"]:  # as `_queue_teardown` marks it, also after the record is gone
+        return "KDIVE already repeated the teardown of its System once by itself"
     if domain.system_id is None:
         return "it has no usable ownership tag"
     if system["result"] == EffectResult.UNKNOWN:
@@ -236,7 +240,9 @@ async def _problem(
         owned = await authority_system_binding(conn, system_id) is not None
     except CategorizedError:
         owned = True
-    return "its System belongs to a provider-host authority" if owned else _EXACT
+    if owned:
+        return "its System belongs to a provider-host authority"
+    return _EXACT if runtime.change_recovery is not None else "its provider cannot tear it down yet"
 
 
 async def _queue_teardown(conn: AsyncConnection, system_id: UUID) -> bool:
@@ -251,6 +257,7 @@ async def _queue_teardown(conn: AsyncConnection, system_id: UUID) -> bool:
             principal=SYSTEM_RECONCILER_PRINCIPAL, agent_session=None, project=system.project
         ),
         recycle=queue.JobRecyclePolicy.TERMINAL,
+        replay_once=False,
     )
     if job.state is not JobState.QUEUED:
         return False
