@@ -76,6 +76,10 @@ class FaultInjectInventory:
         """Say what the domain's later boots do."""
         self.change_guest(domain_name, lambda guest: replace(guest, script=script))
 
+    def restart(self, domain_name: str) -> None:
+        """Boot the domain again, as a boot job, a power cycle, a reset or a crash does."""
+        self.change_guest(domain_name, FakeGuest.started)
+
     def next_draw(self, domain_name: str) -> tuple[UUID, int] | None:
         """Claim the domain's next 1-based draw ordinal, or ``None`` for an unknown domain.
 

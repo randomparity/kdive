@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from typing import Literal
 
 from kdive.providers.ports.lifecycle import InstallRequest
 
@@ -14,7 +15,8 @@ class BootScript:
     console: bytes | None = b"kdive-ready\n"  # None: the log of this boot is missing
     ready: bool = True
     debugger: bool = True  # whether the gdbstub answers
-    new_kernel: bool = True  # False: the kernel that ran before comes up again
+    # The kernel that comes up: the installed one, the one that ran before, or any other.
+    kernel: Literal["installed", "previous"] | InstallRequest = "installed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,12 +34,19 @@ class FakeGuest:
     logs: tuple[tuple[int, bytes], ...] = ()  # by generation
 
     def started(self) -> FakeGuest:
-        """Return the guest after it left its last boot for a new one."""
+        """Return the guest after it left its last boot for a new one; one that is gone stays."""
+        if self.gone:
+            return self
+        kernel = self.script.kernel
+        if kernel == "installed":
+            kernel = self.installed
+        elif kernel == "previous":
+            kernel = self.running
         generation = self.generation + 1
         log = self.script.console
         return replace(
             self,
-            running=self.installed if self.script.new_kernel else self.running,
+            running=kernel,
             generation=generation,
             booted=self.script,
             logs=self.logs if log is None else (*self.logs, (generation, log)),
