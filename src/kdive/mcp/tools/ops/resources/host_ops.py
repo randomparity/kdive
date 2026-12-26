@@ -153,13 +153,15 @@ async def _update_host(
     """Write what is given and return the row.
 
     ``inspected`` marks leaked domains that still wait for an operator; the names of others do
-    nothing, so the caller checks them in the returned row.
+    nothing, so the caller checks them in the returned row. A removal does not wait for one, except
+    on a host whose ID was lost: the sweep no longer looks at it there.
     """
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
             "UPDATE resources SET cordoned = COALESCE(%s, cordoned), leaked_domains = "
             "leaked_domains || (SELECT COALESCE(jsonb_object_agg(key, %s::text), '{}') "
-            "FROM jsonb_each_text(leaked_domains) WHERE key = ANY(%s) AND value = %s) "
+            "FROM jsonb_each_text(leaked_domains) WHERE key = ANY(%s) AND (value = %s "
+            "OR accepted_host_id IS NOT NULL AND host_block IN ('missing', 'changed'))) "
             "WHERE id = %s RETURNING *",
             (cordoned, LeakedDomain.INSPECTED, list(inspected), LeakedDomain.UNINSPECTED, uid),
         )
@@ -436,8 +438,8 @@ def register(app: FastMCP, pool: AsyncConnectionPool) -> None:
         A host that lost its KDIVE host ID, has another one now, or has that of another resource is
         closed, and only `accept_host_id` opens it again. The ID must be the one that KDIVE read
         last. If another resource already takes the work of the same machine, cordon that one first;
-        it then gives up the machine. A host that still holds slots of another machine refuses a new
-        ID.
+        it then gives up the machine. A host that still holds slots or uninspected domains of
+        another machine refuses a new ID.
         """
         return await set_resource_scheduling(
             pool,

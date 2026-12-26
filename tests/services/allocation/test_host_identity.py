@@ -229,6 +229,49 @@ async def test_a_row_that_holds_slots_of_another_machine_keeps_its_id(rows: Rows
     assert (await rows.accept(row, new)).status == "available"
 
 
+@pytest.mark.parametrize("state", ["uninspected", "removing"])
+@pytest.mark.parametrize("block", [HostBlock.CHANGED, HostBlock.MISSING])
+async def test_a_row_with_uninspected_domains_of_another_machine_keeps_its_id(
+    rows: Rows, block: HostBlock, state: str
+) -> None:
+    """The records would block the new machine, and no longer the old one that has the domains."""
+    old, new = uuid4(), uuid4()
+    row = await rows.add(old, block, read=new)
+    await rows.leak(row, state)
+    refused = await rows.accept(row, new)
+    assert refused.error_category == "conflict"
+    assert refused.detail is not None and "inspected_domains" in refused.detail
+    assert (await rows.get(row)).accepted_host_id == old
+    # The way out, also for a removal: the sweep does not look at this host any more.
+    inspected = await set_resource_scheduling(
+        rows.pool, _OPERATOR, resource_id=str(row), inspected_domains=["guest"]
+    )
+    assert inspected.data["leaked_domains"] == {"guest": "inspected"}
+    assert (await rows.accept(row, new)).status == "available"
+
+
+async def test_uninspected_domains_do_not_keep_a_row_from_its_own_id(rows: Rows) -> None:
+    machine = uuid4()
+    row = await rows.add(machine, HostBlock.CHANGED)
+    await rows.leak(row)
+    assert (await rows.accept(row, machine)).status == "available"
+
+
+@pytest.mark.parametrize(
+    ("accepted", "block"),
+    [(True, None), (True, HostBlock.DUPLICATE), (False, HostBlock.MISSING)],
+)
+async def test_a_removal_that_still_runs_needs_no_inspection(
+    rows: Rows, accepted: bool, block: HostBlock | None
+) -> None:
+    row = await rows.add(uuid4() if accepted else None, block)
+    await rows.leak(row, "removing")
+    refused = await set_resource_scheduling(
+        rows.pool, _OPERATOR, resource_id=str(row), inspected_domains=["guest"]
+    )
+    assert refused.error_category == "configuration_error"
+
+
 async def test_the_id_that_a_row_already_has_is_accepted_while_it_holds_slots(rows: Rows) -> None:
     """A host whose ID was lost for a while goes on with the work that it has."""
     machine = uuid4()

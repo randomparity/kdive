@@ -13,7 +13,7 @@ from uuid import UUID
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 
-from kdive.domain.catalog.resources import HostBlock
+from kdive.domain.catalog.resources import HostBlock, LeakedDomain
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.services.allocation.occupancy import slot_holders_of_rows
 
@@ -80,12 +80,13 @@ async def accept_host_id(conn: AsyncConnection, row_id: UUID, host_id: UUID) -> 
     Raises:
         CategorizedError: ``CONFIGURATION_ERROR`` if the host did not report this ID last.
             ``CONFLICT`` if another row is open for the machine and not cordoned, or if
-            the row still holds slots of the machine that it was accepted with.
+            the row still holds slots, or leaked domains that nobody inspected, of the machine that
+            it was accepted with.
         psycopg.errors.UniqueViolation: Another transaction opened a row for this ID meanwhile.
     """
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
-            "SELECT id, host_id, accepted_host_id, cordoned FROM resources "
+            "SELECT id, host_id, accepted_host_id, cordoned, leaked_domains FROM resources "
             "WHERE id = %s OR (accepted_host_id = %s AND host_block IS NULL) "
             "ORDER BY id FOR NO KEY UPDATE",
             (row_id, host_id),
@@ -106,6 +107,12 @@ async def accept_host_id(conn: AsyncConnection, row_id: UUID, host_id: UUID) -> 
                 "its allocations first",
                 category=ErrorCategory.CONFLICT,
                 details={"held_slots": len(holders)},
+            )
+        if any(state != LeakedDomain.INSPECTED for state in row["leaked_domains"].values()):
+            raise CategorizedError(
+                "the resource still has leaked domains of the machine that it was accepted with; "
+                "inspect them there and name them in inspected_domains first",
+                category=ErrorCategory.CONFLICT,
             )
     holder = next(iter(rows.values()), None)
     if holder is not None:
