@@ -50,7 +50,7 @@ main() {
   own=$(systemd-id128 machine-id --app-specific="$application_id" --uuid) ||
     fail "cannot compute the ID; systemd-id128 and a valid /etc/machine-id are needed"
   pools=$(virsh -q -c "$uri" pool-list --all --name) ||
-    fail "cannot list the storage pools of $uri; is the libvirt storage daemon installed?"
+    fail "cannot list the storage pools of $uri; is libvirt running, and its storage daemon installed?"
   if grep -qxF "$pool" <<<"$pools"; then
     stored=$(virsh -q -c "$uri" pool-uuid "$pool")
   fi
