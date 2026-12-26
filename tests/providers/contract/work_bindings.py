@@ -9,9 +9,9 @@ import multiprocessing as mp
 import signal
 from collections.abc import Callable, Generator
 from contextlib import AbstractContextManager, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Protocol
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.runtime import ProviderRuntime
@@ -19,13 +19,15 @@ from kdive.providers.fault_inject.composition import build_runtime
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from kdive.providers.fault_inject.work import FaultInjectWork
+from kdive.providers.infra.reaping import OwnedDomain
+from kdive.providers.ports.lifecycle import InstallRequest
 from kdive.providers.ports.work_status import ChangeTarget, RecordedChange, WorkFound
 
 _SPAWN = mp.get_context("spawn")
 
 
 class WorkCase(Protocol):
-    """One change that replaces a System's guest, and control over how the provider runs it."""
+    """One change to a System's guest, and control over how the provider runs it."""
 
     runtime: ProviderRuntime
     change: RecordedChange
@@ -45,6 +47,10 @@ class WorkCase(Protocol):
         """Return the provider's guests, read without using the port."""
         ...
 
+    def left(self, found: WorkFound) -> object:
+        """Return what ``guests`` must be once the work has ended with ``found``."""
+        ...
+
 
 @dataclass(frozen=True, slots=True)
 class WorkBinding:
@@ -52,43 +58,62 @@ class WorkBinding:
     open: Callable[[], AbstractContextManager[WorkCase]]
 
 
+@dataclass(frozen=True, slots=True)
+class _Shared:
+    """State in a manager process, so that it outlasts the worker."""
+
+    domains: Any
+    guests: Any
+    accepted: Any
+
+
 def _fake_runtime(
-    domains: Any, accepted: Any, invocation: ProviderInvocation
+    shared: _Shared, invocation: ProviderInvocation
 ) -> tuple[ProviderRuntime, FaultInjectInventory, FaultInjectWork]:
     inventory = FaultInjectInventory()
-    inventory._domains = domains
-    work = FaultInjectWork(inventory, accepted=accepted, delayed=True)
+    inventory._domains, inventory._guests = shared.domains, shared.guests
+    work = FaultInjectWork(inventory, accepted=shared.accepted, delayed=True)
     return build_runtime(inventory=inventory, work=work, invocation=invocation), inventory, work
 
 
-def _fake_worker(domains: Any, accepted: Any, case: tuple[RecordedChange, ChangeTarget]) -> None:
-    """Make a call of two steps, because each fake method has one and cannot end part way."""
-    change, target = case
-    _, _, work = _fake_runtime(domains, accepted, ProviderInvocation.synchronous())
-    work.run(change, target.system_id, target.domain_name, ("destroy", "create"))
+def _kernel(target: ChangeTarget) -> InstallRequest:
+    return InstallRequest(target.system_id, UUID(int=1), "kernel", "quiet")
+
+
+def _fake_worker(shared: _Shared, change: RecordedChange, target: ChangeTarget) -> None:
+    claim = ProviderInvocation(change.job_id, 1, change.claim_number, "queued")
+    runtime, _, work = _fake_runtime(shared, claim)
+    match change.operation:
+        case "install":
+            runtime.installer.install(_kernel(target))
+        case "boot":
+            runtime.booter.boot(target.system_id)
+        case _:
+            # Two steps, because the fake's own provision has one and cannot end part way.
+            work.run(change, target.system_id, target.domain_name, ("destroy", "create"))
 
 
 class _FakeCase:
-    """Shared state lives in a manager process, so it outlasts the worker."""
-
-    def __init__(self, domains: Any, accepted: Any) -> None:
+    def __init__(self, shared: _Shared, operation: str) -> None:
         system = uuid4()
         self.target = ChangeTarget(system, domain_name(system))
-        self.change = RecordedChange(uuid4(), 2, "provision")
-        self._shared = (domains, accepted)
+        self.change = RecordedChange(uuid4(), 2, operation)
+        self._shared = shared
         self.runtime, self._inventory, self._work = _fake_runtime(
-            domains, accepted, ProviderInvocation.synchronous()
+            shared, ProviderInvocation.synchronous()
         )
         self._inventory.record(system, self.target.domain_name)
+        if operation == "boot":
+            self._inventory.change_guest(
+                self.target.domain_name, lambda new: replace(new, installed=_kernel(self.target))
+            )
+        self._before = self._inventory.guest(self.target.domain_name)
 
     def accept_then_kill_worker(self) -> None:
-        accepted = self._shared[1]
-        worker = _SPAWN.Process(
-            target=_fake_worker, args=(*self._shared, (self.change, self.target))
-        )
+        worker = _SPAWN.Process(target=_fake_worker, args=(self._shared, self.change, self.target))
         worker.start()
         try:
-            while not accepted:
+            while not self._shared.accepted:
                 assert worker.is_alive(), "the worker ended before its call was accepted"
                 worker.join(0.01)
         finally:
@@ -104,13 +129,35 @@ class _FakeCase:
         self._inventory.record(uuid4(), self.target.domain_name)
 
     def guests(self) -> object:
-        return self._inventory.owned_domains()
+        return self._inventory.owned_domains(), self._inventory.guest(self.target.domain_name)
+
+    def left(self, found: WorkFound) -> object:
+        owned, guest = [OwnedDomain(self.target.domain_name, self.target.system_id)], self._before
+        kernel = _kernel(self.target)
+        match self.change.operation, found:
+            case _, WorkFound.NOTHING:
+                pass
+            case "install", WorkFound.PARTIAL:
+                guest = replace(guest, staged=kernel)
+            case "install", _:
+                guest = replace(guest, staged=kernel, installed=kernel)
+            case "boot", _:
+                log = (guest.generation + 1, guest.script.console)
+                guest = replace(guest, running=kernel, generation=guest.generation + 1, logs=(log,))
+            case _, WorkFound.PARTIAL:
+                owned = []
+            case _:
+                guest = replace(guest, generation=guest.generation + 1)
+        return owned, guest
 
 
-@contextmanager
-def _open_fake() -> Generator[WorkCase]:
-    with _SPAWN.Manager() as manager:
-        yield _FakeCase(manager.dict(), manager.dict())
+def _fake(operation: str) -> WorkBinding:
+    @contextmanager
+    def opened() -> Generator[WorkCase]:
+        with _SPAWN.Manager() as manager:
+            yield _FakeCase(_Shared(manager.dict(), manager.dict(), manager.dict()), operation)
+
+    return WorkBinding(f"fault-inject-{operation}", opened)
 
 
-BINDINGS = (WorkBinding("fault-inject", _open_fake),)
+BINDINGS = tuple(_fake(operation) for operation in ("provision", "install", "boot"))

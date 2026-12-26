@@ -48,7 +48,8 @@ def test_work_that_outlives_its_worker_runs_until_it_finishes(
     case.finish(found)
 
     assert _ask(case) == WorkAnswer(WorkState.FINISHED, found)
-    assert (case.guests() == before) is (found is not WorkFound.PARTIAL)
+    assert case.guests() == case.left(found)
+    assert (case.guests() == before) is (found is WorkFound.NOTHING)
 
 
 def test_another_change_by_the_same_job_is_unknown(case: WorkCase) -> None:
