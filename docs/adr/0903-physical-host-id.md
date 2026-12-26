@@ -204,14 +204,22 @@ old machine could then be filled again. The operator first releases the allocati
 new machine under another name. Accepting the ID that the row already has is always possible.
 
 **The sweep of leaked domains** uses a listing only for rows that were accepted with the ID read with
-it. The address of the others now leads to another machine. If the ID is missing or could not be
-read, the periodic pass still uses the listing, as before, and the on-demand pass does not. A System
-that belongs to another row of the same machine is not a leaked one.
+it. The address of the others now leads to another machine. If the ID is missing, the periodic pass
+uses the listing only for rows that never had one. If the ID could not be read, it uses the listing
+as before. The on-demand pass uses neither. A System that belongs to another row of the same machine
+is not a leaked one.
 
 **Limits.**
 
-- If two rows with different addresses for one machine were never read, a pass reads one and then the
-  other. The first one opens. In the moment before the second is read, its guests do not count yet.
+- A row whose ID was never read is not known to belong to a machine, so its guests do not count there
+  until it is read. That can take long if its host does not answer. It takes no new work meanwhile.
+- Whoever controls the libvirt of a host can make it report the ID of another one. That row is then a
+  `duplicate`, and its slots and leaked domains count on the other machine until an operator removes
+  it or accepts its own ID.
+- When an operator accepts the ID of another machine, the records of leaked domains stay on the row.
+  They close the new machine until they disappear or were inspected.
+- KDIVE writes the ID to no log. PostgreSQL itself logs it in the rare case that two transactions
+  open a row for one ID at the same time.
 - If the address of an open row starts to lead to another machine, the row still takes work until
   the next pass reads the new ID.
 - A clone whose original is not registered looks like its original. That is one machine with one row,

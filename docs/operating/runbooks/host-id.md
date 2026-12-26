@@ -56,7 +56,7 @@ three ends on its own.
 
 | `host_block` | Meaning | What to do |
 |---|---|---|
-| `not_read` | The reconciler did not read the ID yet. This is normal for a new host. | Wait for the next pass. If it stays, the reconciler does not run or cannot read the host. |
+| `not_read` | The reconciler did not read the ID yet. This is normal for a new host. | Wait for the next pass. If it stays, no listing of the reconciler belongs to this resource: the reconciler does not run, the host does not answer, the provider is not enabled for the reconciler, or the resource has another URI than the reconciler uses for this host. |
 | `missing` | libvirt answered that there is no ID. After an upgrade this is normal. On a host that had an ID, the pool was deleted, the operating system was installed again, or the address leads to another machine. | Install it, as above. A host that never had an ID opens by itself. One that had an ID stays closed, even when the ID is back: check the address and the machine, then accept the ID. |
 | `changed` | The address leads to another machine, the operating system was installed again, or somebody ran `renew`. | Check the address and the machine. The guests that KDIVE knows may be on the old one. Then accept the ID. |
 | `duplicate` | Another resource with the same ID takes the work of this machine. | See "Two resources for one machine" below. |
@@ -86,7 +86,11 @@ KDIVE refuses the call and changes nothing if
 - the resource still holds slots of the machine that it had before. The reply gives their number in
   `held_slots`. Those guests are on the old machine, so release their allocations first. A slot that
   is held after its allocation ended returns when the teardown is confirmed. If the old machine is
-  gone for good, register the new one under another name.
+  gone for good, register a new remote host under another name. A local host keeps its resource:
+  see [held host slot](held-host-slot.md) for the slots that do not return.
+
+Records of leaked domains stay with the resource. Those of the old machine disappear or can be
+[inspected](leaked-domain.md) after the ID was accepted.
 
 ## Two resources for one machine
 
@@ -94,8 +98,12 @@ This happens when a host is registered twice, with two addresses, or with two na
 URI. Only one of the resources takes new work. What still runs through the other one counts against
 the same slots and PCIe devices, and a leaked domain on either one closes both.
 
-First make sure that it is not two machines, of which one is a clone (see below). If it is one
-machine, remove the resource that you do not need, or leave it: a `duplicate` does no harm. To move
+First make sure that it is not two machines, of which one is a clone (see below). A resource that
+reports the ID of a machine that it is not still takes slots of that machine and can close it with
+its leaked domains. A cordon does not end that. Remove the resource, or give the host its own ID with
+`renew` and accept that ID.
+
+If it is one machine, remove the resource that you do not need, or leave it as a `duplicate`. To move
 the machine to the other resource, cordon the open one and accept the ID on the other. The cordoned
 one is then the `duplicate`. This also helps after a host in `systems.toml` got a new name and the
 old resource is still there with running work.
