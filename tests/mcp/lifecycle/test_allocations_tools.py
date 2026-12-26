@@ -1417,7 +1417,7 @@ def test_pick_by_kind_skips_non_available_host(migrated_url: str) -> None:
 @pytest.mark.parametrize(
     ("block", "says"),
     [
-        ("not_read", ("was not read yet", "next pass of the reconciler reads it")),
+        ("not_read", ("was not read yet", "ask an operator if this stays")),
         ("missing", ("until an operator has inspected its KDIVE host ID",)),
         ("changed", ("until an operator has inspected its KDIVE host ID",)),
         ("duplicate", ("until an operator has inspected its KDIVE host ID",)),

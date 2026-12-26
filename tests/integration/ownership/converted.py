@@ -228,17 +228,25 @@ class Scene:
             (self.job.id,),
         )
 
-    async def reconcile(self) -> None:
-        """Run one whole reconciler pass, as its own database role."""
+    async def reconcile(self, seen: Callable[[FaultInjectInventory], None] | None = None) -> None:
+        """Run one whole reconciler pass, as its own database role.
+
+        ``seen`` may change what the hosts report before they are asked; the pass then also stores
+        their IDs, as the periodic one does.
+        """
         resolver = _resolver(self.domains, self.accepted, delayed=False)
         inventory = FaultInjectInventory()
         inventory._domains = self.domains
         inventory.place(domain_name(self.system), "ownership")
+        if seen is not None:
+            seen(inventory)
         async with AsyncConnectionPool(self.dsn("kdive_reconciler"), min_size=1) as pool:
             report = await reconcile_once(
                 pool,
                 FaultInjectReaper(inventory),
-                config=make_reconcile_config(provider_resolver=resolver),
+                config=make_reconcile_config(
+                    provider_resolver=resolver, records_host_ids=seen is not None
+                ),
             )
         assert report.failures == ()
         # A pass also queues this host-wide sweep, which concerns no System here.
@@ -250,6 +258,14 @@ class Scene:
         async with self.owner.cursor(row_factory=dict_row) as cur:
             await cur.execute(query, params)
             return await cur.fetchall()
+
+    async def block_host(self, block: str, *, accepted: bool = True) -> None:
+        """Close the System's host because of its KDIVE host ID."""
+        await self.owner.execute(
+            "UPDATE resources SET host_block = %s, "
+            "accepted_host_id = CASE WHEN %s THEN accepted_host_id END WHERE name = 'ownership'",
+            (block, accepted),
+        )
 
     async def expect(
         self, *, job: str, system: str, results: list[str | None], calls: int, domain: bool

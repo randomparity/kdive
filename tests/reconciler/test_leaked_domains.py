@@ -433,6 +433,23 @@ async def test_a_periodic_pass_leaves_the_domains_of_another_machine_alone(
     assert (queued, len(await fleet.records())) == (used, used)
 
 
+@pytest.mark.parametrize(
+    ("reading", "cleared"),
+    [(uuid4(), False), (HostIdProblem.MISSING, False), (_HOST_ID, True)],
+    ids=["other", "missing", "accepted"],
+)
+async def test_a_periodic_pass_ends_no_block_because_another_machine_has_no_domains(
+    fleet: Fleet, reading: UUID | HostIdProblem, cleared: bool
+) -> None:
+    await fleet.system()
+    records = {"a": "removing", "b": "inspected"}
+    await fleet.conn.execute("UPDATE resources SET leaked_domains = %s", (Jsonb(records),))
+    fleet.host_id = reading
+    async with fleet.pool.connection() as conn:
+        await sweep.repair_leaked_domains(conn, fleet, _RESOLVER, host_id_warnings={})
+    assert await fleet.records() == ({} if cleared else records)
+
+
 async def test_a_periodic_pass_checks_a_host_that_never_had_an_id(fleet: Fleet) -> None:
     await fleet.leak()
     await fleet.conn.execute(

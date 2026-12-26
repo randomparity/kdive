@@ -18,6 +18,19 @@ from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.services.allocation.occupancy import slot_holders_of_rows
 
 
+async def assign_first_reading(conn: AsyncConnection, rows: Sequence[UUID], reading: UUID) -> None:
+    """Count rows that never had an ID on the machine they report, before any row of it opens.
+
+    :func:`record_reading` then opens or closes them. The caller has a transaction.
+    """
+    await conn.execute(
+        "UPDATE resources SET accepted_host_id = %s, host_block = %s WHERE id IN "
+        "(SELECT id FROM resources WHERE id = ANY(%s) AND accepted_host_id IS NULL "
+        "ORDER BY id FOR NO KEY UPDATE)",
+        (reading, HostBlock.NOT_READ, list(rows)),
+    )
+
+
 async def record_reading(
     conn: AsyncConnection, rows: Sequence[UUID], reading: UUID | None
 ) -> list[HostBlock | None]:
@@ -44,10 +57,10 @@ async def record_reading(
         if reading is None:
             if block in (None, HostBlock.NOT_READ):
                 block = HostBlock.MISSING
-        elif accepted is None:
+        elif accepted is None or (block is HostBlock.NOT_READ and accepted == reading):
             accepted = reading
             block = HostBlock.DUPLICATE if await _open_row(conn, reading) else None
-        elif block is None and accepted != reading:
+        elif block in (None, HostBlock.NOT_READ) and accepted != reading:
             block = HostBlock.CHANGED
         await conn.execute(
             "UPDATE resources SET host_id = %(read)s, accepted_host_id = %(accepted)s, "

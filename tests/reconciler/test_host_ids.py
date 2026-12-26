@@ -7,7 +7,7 @@ import logging
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 from uuid import UUID, uuid4
 
 import psycopg
@@ -173,7 +173,7 @@ async def test_two_passes_cannot_open_two_rows_for_one_machine(
         assert await hosts.blocks() == {_A: None, _B: "not_read"}
         await second_pass()
     assert await hosts.blocks() == {_A: None, _B: "duplicate"}
-    assert len(caplog.messages) == 1
+    assert sum("duplicate" in message for message in caplog.messages) == 1
 
 
 async def test_two_rows_with_one_address_get_the_id_of_that_host(hosts: Hosts) -> None:
@@ -288,4 +288,66 @@ async def test_two_hosts_with_one_label_each_get_their_warning(
             await sweep.repair_leaked_domains(
                 conn, FakeReaper(*listed), _RESOLVER, host_id_warnings=hosts.warned
             )
-    assert len(caplog.messages) == 2
+    assert sum("KDIVE host ID of" in message for message in caplog.messages) == 2
+
+
+async def test_all_rows_of_one_machine_are_counted_together_before_one_opens(
+    hosts: Hosts, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first reading of B comes after A was opened, but its slots count for A already."""
+    machine = uuid4()
+    for name in (_A, _B):
+        hosts.inventory.set_host_id(name, machine)
+    record, seen = sweep.record_reading, []
+
+    async def watched(*args: Any) -> Any:
+        blocks = await record(*args)
+        seen.append((await hosts.accepted(_A), await hosts.accepted(_B)))
+        return blocks
+
+    monkeypatch.setattr(sweep, "record_reading", watched)
+    await hosts.sweep()
+    assert seen == [(machine, machine)] * 2
+    assert await hosts.blocks() == {_A: None, _B: "duplicate"}
+
+
+@pytest.mark.parametrize(
+    ("then", "block"), [("same", None), ("other", "changed"), (HostIdProblem.MISSING, "missing")]
+)
+async def test_a_pass_that_stopped_after_the_first_step_is_continued(
+    hosts: Hosts, then: str | HostIdProblem, block: str | None
+) -> None:
+    machine = uuid4()
+    await hosts.conn.execute(
+        "UPDATE resources SET accepted_host_id = %s WHERE name = %s", (machine, _A)
+    )
+    reading = then if isinstance(then, HostIdProblem) else machine if then == "same" else uuid4()
+    hosts.inventory.set_host_id(_A, reading)
+    await hosts.sweep()
+    assert (await hosts.blocks())[_A] == block
+    assert await hosts.accepted(_A) == machine
+
+
+async def test_a_row_that_no_listed_host_belongs_to_is_named_once(
+    hosts: Hosts, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def add(kind: str, name: str, *, minutes: int = 0) -> UUID:
+        cursor = await hosts.conn.execute(
+            "INSERT INTO resources (kind, name, pool, cost_class, status, host_uri, created_at) "
+            "VALUES (%s, %s, 'p', 'c', 'available', 'test://x', now() + make_interval(mins => %s)) "
+            "RETURNING id",
+            (kind, name, minutes),
+        )
+        row = await cursor.fetchone()
+        assert row is not None
+        return row[0]
+
+    lost = await add("local-libvirt", "lost")
+    await add("byo-host", "exempt")
+    await add("local-libvirt", "registered-during-the-listing", minutes=60)
+    await hosts.sweep(on_demand=True)
+    assert caplog.messages == []
+    for _ in range(3):
+        await hosts.sweep()
+    (message,) = caplog.messages
+    assert f"local-libvirt resource {lost}" in message and "host-id.md" in message

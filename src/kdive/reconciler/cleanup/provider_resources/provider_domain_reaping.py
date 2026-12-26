@@ -9,6 +9,7 @@ teardown. Any other is left alone until an operator inspected it. The record is 
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from contextlib import nullcontext
 from datetime import datetime
 from typing import Any, LiteralString
@@ -21,7 +22,7 @@ from psycopg.rows import dict_row
 from kdive.db.locks import LockScope, advisory_xact_lock
 from kdive.db.repositories import SYSTEMS
 from kdive.domain.capacity.state import JobState
-from kdive.domain.catalog.resources import LeakedDomain, ResourceKind
+from kdive.domain.catalog.resources import HostBlock, LeakedDomain, ResourceKind
 from kdive.domain.errors import CategorizedError
 from kdive.jobs import queue
 from kdive.jobs.payloads import Authorizing
@@ -30,7 +31,7 @@ from kdive.providers.infra.reaping import HostDomains, HostIdProblem, InfraReape
 from kdive.providers.shared.runtime_paths import system_id_from_domain_name
 from kdive.reconciler.repairs.allocations import SYSTEM_RECONCILER_PRINCIPAL
 from kdive.security import audit
-from kdive.services.allocation.host_identity import record_reading
+from kdive.services.allocation.host_identity import assign_first_reading, record_reading
 from kdive.services.allocation.occupancy import REMAINING_SYSTEMS, same_machine
 from kdive.services.effects import EffectResult
 from kdive.services.systems.authority_owned import (
@@ -86,7 +87,15 @@ async def repair_leaked_domains(
     listed_at: datetime = row[0]
     warned = set() if unregistered is None else unregistered
     queued = 0
-    for host in await reaper.list_owned(registered):
+    hosts = await reaper.list_owned(registered)
+    if host_id_warnings is not None:
+        # A row must not open while another one of its machine is still counted apart.
+        for host in hosts:
+            if isinstance(host.host_id, UUID):
+                async with conn.transaction():
+                    await assign_first_reading(conn, await _rows(conn, host), host.host_id)
+        await _warn_unlisted(conn, hosts, listed_at, host_id_warnings.setdefault("", set()))
+    for host in hosts:
         label = f"{host.kind.value} {host.shown_as}"
         key = f"{host.kind.value} {host.resource_name or host.host_uri}"  # two may share a label
         async with conn.transaction():
@@ -155,6 +164,29 @@ async def _records(
         },
     )
     return {row[0]: row[1] for row in await cursor.fetchall()}
+
+
+async def _warn_unlisted(
+    conn: AsyncConnection, hosts: Sequence[HostDomains], listed_at: datetime, said: set[str]
+) -> None:
+    """Warn once about each row that waits for an ID although no host in this pass belongs to it."""
+    async with conn.transaction():
+        listed = {row for host in hosts for row in await _rows(conn, host)}
+        cursor = await conn.execute(
+            "SELECT id, kind FROM resources WHERE host_block = %s AND kind <> %s "
+            "AND created_at < %s ORDER BY id",
+            (HostBlock.NOT_READ, ResourceKind.BYO_HOST, listed_at),
+        )
+        waiting = await cursor.fetchall()
+    for row_id, kind in waiting:
+        if row_id not in listed and str(row_id) not in said:
+            said.add(str(row_id))
+            _log.warning(
+                "reconciler: no host that this reconciler can list belongs to %s resource %s, so "
+                "it takes no new work; see docs/operating/runbooks/host-id.md",
+                kind,
+                row_id,
+            )
 
 
 async def _record_host_id(
