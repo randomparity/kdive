@@ -177,3 +177,34 @@ This replaces two statements of the previous amendment:
 
 It also corrects one: remote-libvirt refuses teardown until #3934 except of a System that a
 provider-host authority owns.
+
+### Amendment (2026-12-25): only an admin can keep a slot after the lease (#4017)
+
+This replaces two sentences in the Consequences of the #3941 amendment above: "A project operator can
+therefore keep slots of a shared host in use by canceling teardowns. That is audited, and
+`ops.force_teardown` clears them." The operator approved the change on 2026-12-25.
+
+**The role.** `jobs.cancel` on a teardown job needs project `admin` once the Allocation of its System
+is `released`, `expired` or `failed`, whoever requested the teardown. That is the role that
+`systems.teardown` needs. A lower role is refused, and the refusal names `admin`. While the Allocation
+is live, `operator` is enough, as before. Other job kinds keep their rules. A job whose System cannot
+be found needs `admin`.
+
+The check asks whether the Allocation is `granted`, `active` or `releasing`, so any other state, also
+one that is added later, needs `admin`. `releasing` is only set and left within the transaction of a
+release, so no cancel sees it, and a crash leaves the state from before.
+
+**The check.** Release and expiry change the Allocation under the PROJECT and ALLOCATION locks. The
+cancel takes the ALLOCATION lock, reads the state, checks the role, and only then locks and cancels
+the job, in one transaction. A cancel that waited for a release therefore needs `admin`, and a release
+that waited for a cancel finds the job canceled. The cancel takes no lock before ALLOCATION. Whoever
+locks the job row, such as a worker's claim or the reconciler under the SYSTEM lock, does not wait for
+ALLOCATION afterwards, so there is no cycle.
+
+**A cancel before the release** would have the same effect afterwards. The reconciler therefore queues
+such a teardown once more when the Allocation has ended
+([ADR-0435](0435-reclaim-failed-provision-artifacts.md), amendment for #4017).
+
+**Consequences.** An admin can still keep a slot in use by canceling after the end. That is audited,
+and `ops.force_teardown` still clears a slot. A teardown that failed or whose result is unknown also
+keeps it, as before.

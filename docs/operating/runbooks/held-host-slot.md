@@ -31,22 +31,28 @@ WHERE a.resource_id = '<resource-id>' AND s.state <> 'torn_down'
 ORDER BY s.created_at;
 ```
 
-The reconciler tears down each System by itself, a `failed` one included. If that does not work, the
+The reconciler tears down each System by itself, a `failed` one included. If the teardown was canceled
+while the Allocation was live, the reconciler queues it once more after the Allocation ended, but not
+while a change to the System is unfinished, and not if a removal of the guest that began after the
+teardown was requested has an unknown result. If the reconciler does not get the System torn down, the
 slot stays in use:
 
 | What happened | Reconciler log |
 |---|---|
-| The teardown of a `failed` System failed or was canceled, or that of another System did before the System became `tearing_down`, for example because the worker refused it | one warning, `orphaned system ... has a ... teardown job`, with the System and the job; the teardown is not repeated |
+| The teardown of a `failed` System failed or was canceled, or that of another System did before the System became `tearing_down`, for example because the worker refused it | one warning, `orphaned system ... has a ... teardown job`, with the System and the job; the teardown is not repeated, except as described above. The warning can come before that, while a change is unfinished |
 | The teardown of another System failed after that | `stuck in tearing_down behind teardown job`; it may be repeated once |
-| The teardown of another System was canceled after the System became `tearing_down` | none |
+| The teardown of another System was canceled after the System became `tearing_down`, and is not queued again | none |
 | The last change to a `failed` System is a teardown whose result is unknown, for example in a reprovision, and the System has no teardown job | one warning, `failed system ... was torn down with an unknown result`, with the System |
 
-It never repeats a teardown whose result is unknown. The warnings are not repeated on every
+It never repeats a teardown whose result is unknown, unless an admin had asked for the repeat and that
+request was canceled while the Allocation was live. The warnings are not repeated on every
 pass, but a restart, a later change to the job or the System, or `ops.reconcile_now` can repeat one.
 
-A project operator can cancel a teardown job. The slot then stays in use, although neither the
-project's Allocation quota nor, for a `failed` System, its System quota counts it any more. Watch
-`in_use_held_only` and the warnings above on hosts that several projects share.
+After the Allocation ended, only a project `admin` can cancel the teardown job, also the one that the
+reconciler queued. A canceled one is then not queued again. The slot stays in use, although neither
+the project's Allocation quota nor, for a `failed` System, its System quota counts it any more. The
+audit log names who canceled, and `ops.force_teardown` still clears the slot. Watch `in_use_held_only`
+and the warnings above on hosts that several projects share.
 
 `systems.get` returns `data.recovery` if a change to the System is unfinished. It names what is
 still missing.
@@ -87,6 +93,11 @@ it down if it has no teardown job at all, at most 100 Systems in a pass; otherwi
 deletes the disks of old failed Systems.** Copy any that you need before the upgrade. A System that
 failed before it was ever ready holds no slot, even if part of its guest is left.
 
+A teardown that was canceled before the upgrade to the version with #4017 is not queued again, because
+the job does not say whether the Allocation was live then. As project `admin`, request
+`systems.teardown` for such a System, which also works after its Allocation ended. A platform admin can
+use `ops.force_teardown` instead.
+
 ## Keep the disk of a failed System
 
 The teardown deletes the System's disk. The failure category, job errors, recorded changes and audit
@@ -115,7 +126,9 @@ To inspect the disk of a local-libvirt System:
 1. Stop the reconciler service, and let nobody call `ops.reconcile_now`, which does the same work once.
    No lease expires and no request is promoted until the service runs again.
 2. Check with `jobs.list` that no teardown job of the System is queued or running. Cancel a queued one
-   with `jobs.cancel`, as project `operator`. You must then tear the System down yourself later.
+   with `jobs.cancel`, as project `operator`, or as `admin` if the Allocation has ended. If it had
+   ended, you must then tear the System down yourself later. If it was live, the reconciler does it
+   after the end, so finish the copy before step 5.
 3. On the host, check with `virsh` whether the guest still runs, and shut it down. A copy of a disk in
    use is not consistent.
 4. Copy `<system-id>-overlay.qcow2` from the directory in `KDIVE_LIBVIRT_ROOTFS_ROOT` (default

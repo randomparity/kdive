@@ -586,8 +586,8 @@ def _register_systems_teardown(
         failure details, correct the cause, then call systems.teardown with a new or omitted
         idempotency_key and poll jobs.wait; the original key replays its recorded response.
         A live job replay preserves its allowance; an actual explicit restart of a failed or
-        canceled job resets it. A canceled ordinary teardown never restarts by itself; this call
-        restarts it.
+        canceled job resets it. This call restarts a canceled ordinary teardown. By itself it
+        restarts only if it was canceled before the allocation ended, once, after that end.
         """
         return await _teardown_system(
             pool, current_context(), system_id, idempotency_key=idempotency_key, resolver=resolver

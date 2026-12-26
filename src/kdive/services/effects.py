@@ -227,12 +227,19 @@ async def read_stalled_hold(conn: AsyncConnection, system_id: UUID) -> Hold | No
     return None if effect is None else await with_proofs(conn, effect)
 
 
-async def last_change(conn: AsyncConnection, system_id: UUID) -> Effect | None:
-    """Return the System's latest recorded change, finished or not."""
+async def last_change(
+    conn: AsyncConnection, system_id: UUID, *, skip_nothing: bool = False
+) -> Effect | None:
+    """Return the System's latest recorded change, finished or not.
+
+    ``skip_nothing`` leaves out changes that are known to have done nothing.
+    """
     return await _effect(
         conn,
-        "SELECT * FROM effects WHERE system_id = %s ORDER BY begun_at DESC, id DESC LIMIT 1",
-        (system_id,),
+        "SELECT * FROM effects WHERE system_id = %s "
+        "AND NOT (%s AND result IS NOT DISTINCT FROM 'nothing') "
+        "ORDER BY begun_at DESC, id DESC LIMIT 1",
+        (system_id, skip_nothing),
     )
 
 

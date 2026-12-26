@@ -155,7 +155,8 @@ and no repair or restart can begin. `missing_evidence` names what is not proved 
 what to do. When both proofs exist, the reconciler closes the change: a completed teardown moves the
 System to `torn_down`, a partial one can be repeated, and an unknown one fails its job
 (`change_result_unknown`). An unknown teardown is never repeated automatically: restart it with
-`systems.teardown`.
+`systems.teardown`. If that request is canceled while the Allocation is live, the reconciler runs it
+once after the Allocation ended (#4017).
 
 Read the failed job with `jobs.get`. Its `teardown_recovery_reason` is
 `teardown_automatic_replay_exhausted` after consumed recovery fails,
@@ -170,6 +171,7 @@ After correcting the cause, an admin invokes `systems.teardown` with a new or om
 `idempotency_key`, then polls `jobs.wait` and confirms `systems.get` reports `torn_down` before
 releasing the Allocation. Reusing the original key replays its recorded response. Replaying a
 live job preserves the allowance; only an explicit restart of a failed or canceled job resets it.
-The reconciler never restarts a canceled teardown, so an admin has to.
+The reconciler restarts a canceled teardown only if it was canceled while the Allocation was live,
+once, after the Allocation ended (#4017). Otherwise an admin has to.
 A platform admin can use the existing audited `ops.force_teardown` path across projects.
 The external-boot authority recovery and safety limits above remain separate.

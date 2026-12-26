@@ -30,6 +30,9 @@ from kdive.providers.system_authority.protocol import (
 )
 
 _AUTHORITY_MARKER_KEYS = frozenset({"authority_system_v1", EXTERNAL_BOOT_AUTHORITY_MARKER_KEY})
+# `jobs.cancel` leaves this key in a teardown job's ``failure_context`` if the Allocation was still
+# live, so that the reconciler runs the job once after the end (#4017). A restart clears it.
+CANCELED_DURING_LEASE = "canceled_during_lease"
 _BINDING_SQL = "SELECT * FROM resolve_authority_system_control_binding(%s)"
 _OWNERSHIP_STATES = frozenset(
     {"provisioning", "ready", "teardown-requested", "torn-down", "activated", "repair-required"}

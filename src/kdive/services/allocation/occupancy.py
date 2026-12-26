@@ -45,10 +45,10 @@ not_gone AS (
       AND (%(resource_id)s::uuid IS NULL OR a.resource_id = %(resource_id)s)
       AND (%(system_id)s::uuid IS NULL OR s.id = %(system_id)s)
 ), remaining AS (
-    SELECT s.id AS system_id, s.allocation_id, c.operation, c.result
+    SELECT s.id AS system_id, s.allocation_id, c.operation, c.result, c.begun_at
     FROM not_gone s
     LEFT JOIN LATERAL (
-        SELECT operation, result
+        SELECT operation, result, begun_at
         FROM effects
         WHERE system_id = s.id AND result IS DISTINCT FROM 'nothing'
         ORDER BY begun_at DESC, id DESC
