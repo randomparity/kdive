@@ -35,7 +35,7 @@ class Guest:
             script = _CUT + script
         run = subprocess.Popen(
             [shell, "-c", script],
-            env={"PATH": "/usr/bin:/bin", "STEP": str(cut_at), "n": "0"},
+            env={"PATH": f"{self.home}/bin:/usr/bin:/bin", "STEP": str(cut_at), "n": "0"},
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -151,8 +151,10 @@ def test_scripts_at_the_same_time_lose_no_key(used: Guest) -> None:
 
 
 def test_a_key_that_cannot_be_read_back_is_a_failure(used: Guest) -> None:
-    used.file.unlink()
-    used.file.mkdir()
-    (used.file / "kept").touch()
-    assert used.add() != 0
-    assert (used.file / "kept").exists()
+    """The guest reports success for the replacement but keeps the old file."""
+    fake = used.home / "bin" / "mv"
+    fake.parent.mkdir()
+    fake.write_text("#!/bin/sh\n")
+    fake.chmod(0o755)
+    assert used.add() == 1
+    assert used.lines() == _OTHERS

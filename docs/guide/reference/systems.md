@@ -13,12 +13,16 @@ Enqueues a worker job and returns a job handle; poll ``jobs.wait`` until it is
 authenticate with it, until the job completes. Once the job succeeds, use
 ``systems.ssh_info`` for the connection coordinates.
 
+A repeated call with the same key returns the earlier job, unless that job failed or was
+canceled, or the System was reprovisioned since; then it starts a new attempt. A
+reprovisioned guest has none of the keys that were added before. While the key is being
+added, other changes to the System wait or are refused.
+
 Each authorization job gives guest sshd up to 30 seconds on
 the worker's monotonic clock to answer its preflight, including reconnecting a forward
-that accepts before sshd starts. The limit applies once per job. If it expires, the job
-fails terminally with ``transport_failure``; after confirming the guest is answering with
-``systems.check_ssh_reachable``, authorize a different key or reprovision the System
-before retrying (an identical key replays its prior job).
+that accepts before sshd starts. The limit applies once per attempt. If it expires, the job
+fails terminally with ``transport_failure``; confirm that the guest is answering with
+``systems.check_ssh_reachable``, then call this tool again.
 
 Reports ``ssh_not_provisioned`` when the System's provider exposes no SSH forward, and
 ``system_domain_not_found`` when a **local-libvirt** System has no libvirt domain on the
@@ -29,8 +33,8 @@ An **authority-owned** System is reached on its stored port, and only after its 
 activation: before that the call reports
 ``authority_system_preactivation_mutation_fenced``. It reports
 ``authority_ssh_forward_unreported`` when no port was stored, and its job fails
-``system_not_ready`` if the System leaves ``ready`` first. It cannot be reprovisioned, so
-after a failed job only a different key applies.
+``system_not_ready`` if the System leaves ``ready`` first. The job fails
+``guest_replaced`` if the System was reprovisioned after the call.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|

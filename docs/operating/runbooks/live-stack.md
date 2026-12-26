@@ -394,7 +394,8 @@ held: libvirt may still be running the request, so no other job may change the S
 1. Run `scripts/live-stack/worker-lifecycle.sh recover`. It records that the worker ended. Other
    workers that are still busy show `recovery_refused`; the killed slot is recovered all the same.
 2. Read `data.recovery` in `systems.get`. An interrupted teardown whose domain is already gone is
-   released by the next reconciler pass.
+   released by the next reconciler pass. So is every interrupted `systems.authorize_ssh_key`; its
+   job then adds the key again.
 3. Any other hold needs a reboot of the host that runs the domain, then the steps in
    [After a host reboot](#after-a-host-reboot). Do not restart libvirt instead: that is not accepted
    as proof that the old request ended.

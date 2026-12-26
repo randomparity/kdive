@@ -73,3 +73,10 @@ fall into the append retry or worker requeue loop ADR-0305 removed.
   handler show baseline `ready` is committed after domain start and does not consume the serial
   marker. A family drop-in cannot change that contract, while a test sleep would not fix agents'
   product path.
+
+### Amendment (2026-12-26): the same key may be tried again (#3941)
+
+A repeated request for the same key now starts a new attempt if the earlier job failed or was
+canceled, or if the System has another guest since then. So after an expired deadline, confirm that
+the guest answers and send the same request again. A different key or a reprovision is no longer
+needed.
