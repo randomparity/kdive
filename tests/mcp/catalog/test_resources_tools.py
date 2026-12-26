@@ -947,12 +947,12 @@ def test_only_an_operator_reads_the_leaked_domains(migrated_url: str) -> None:
             await _leak(pool, res_id, a="uninspected")
             for ctx in (VIEWER_CTX, _AUDITOR):
                 resp = await catalog_resources_tools.describe_resource(pool, ctx, res_id)
-                assert not {"leaked_domains", "host_id"} & set(resp.data)
+                assert not {"leaked_domains", "host_id", "host_block"} & set(resp.data)
             assert await _platform_audit_count(pool, "resources.describe") == 0
             await _set_affinity(pool, res_id, owner_project="other")
             resp = await catalog_resources_tools.describe_resource(pool, _OPERATOR, res_id)
             assert resp.data["leaked_domains"] == {"a": "uninspected"}
-            assert resp.data["host_id"] is None
+            assert (resp.data["host_id"], resp.data["host_block"]) == (None, "not_read")
             assert await _platform_audit_count(pool, "resources.describe") == 1
             host_id = uuid4()
             async with pool.connection() as conn:

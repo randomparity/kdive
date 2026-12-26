@@ -12,12 +12,16 @@ from psycopg.rows import dict_row
 
 from kdive.db.repositories import RESOURCES
 from kdive.domain.capacity.state import ResourceStatus
-from kdive.domain.catalog.resources import Resource, ResourceKind
+from kdive.domain.catalog.resources import HostBlock, Resource, ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.pcie import MatchOutcome, resolve_multiset
 from kdive.providers.fault_inject.capabilities import validate_capabilities
 from kdive.services.allocation.admission.affinity import project_may_place, resource_supports_arch
-from kdive.services.allocation.occupancy import claimed_devices, slot_holders
+from kdive.services.allocation.occupancy import (
+    blocked_through_other_rows,
+    claimed_devices,
+    slot_holders,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -36,6 +40,8 @@ class PlacementRequest:
 class PlacementCandidates:
     resources: list[Resource]
     capacity_candidate: Resource | None = None
+    # Without any candidate: why the KDIVE host ID closes a host that would fit (ADR-0903).
+    closed_by: HostBlock | None = None
 
 
 async def resolve_placement_candidates(
@@ -56,6 +62,12 @@ async def resolve_placement_candidates(
         for candidate in candidates
         if _fault_configuration_valid(candidate, explicit=request.resource_id is not None)
     ]
+    blocks = {candidate.closed_by for candidate in candidates}
+    candidates = [candidate for candidate in candidates if candidate.closed_by is None]
+    if not candidates and blocks:
+        # The next pass may open a host that was not read; the others wait for an operator.
+        not_read = HostBlock.NOT_READ
+        return PlacementCandidates([], closed_by=not_read if not_read in blocks else blocks.pop())
     if not request.pcie_specs:
         return PlacementCandidates(resources=candidates)
 
@@ -90,7 +102,9 @@ async def lock_schedulable_host(
         )
         row = await cur.fetchone()
     resource = None if row is None else Resource.model_validate(row)
-    return resource if resource is not None and _placeable(resource, None, arch) else None
+    if resource is None or resource.closed_by is not None or not _placeable(resource, None, arch):
+        return None
+    return None if await blocked_through_other_rows(conn, [resource.id]) else resource
 
 
 async def _schedulable_candidates(
@@ -103,6 +117,7 @@ async def _schedulable_candidates(
 ) -> list[Resource]:
     """Return schedulable candidates for an explicit host, a pool, or a resource kind.
 
+    They include hosts that their KDIVE host ID closes, so that the caller can say so.
     Candidates are filtered by the per-project affinity predicate when ``project`` is set;
     a disallowed scoped resource is excluded so it is never selected (Task 4.2). An explicit
     ``resource_id`` targeting a disallowed scoped host yields no candidate. A by-pool request
@@ -115,18 +130,22 @@ async def _schedulable_candidates(
         resource = await RESOURCES.get(conn, resource_id)
         if resource is None or resource.cordoned or resource.status is not ResourceStatus.AVAILABLE:
             return []
-        return [resource] if _placeable(resource, project, arch) else []
-    if pool is not None:
-        return await _label_candidates(conn, "pool", pool, project, arch)
-    if kind is not None:
-        return await _label_candidates(conn, "kind", kind.value, project, arch)
-    return []
+        candidates = [resource]
+    elif pool is not None:
+        candidates = await _label_candidates(conn, "pool", pool)
+    elif kind is not None:
+        candidates = await _label_candidates(conn, "kind", kind.value)
+    else:
+        return []
+    candidates = [candidate for candidate in candidates if _placeable(candidate, project, arch)]
+    blocked = await blocked_through_other_rows(conn, [candidate.id for candidate in candidates])
+    return [candidate for candidate in candidates if candidate.id not in blocked]
 
 
 async def _label_candidates(
-    conn: AsyncConnection, column: LiteralString, value: str, project: str | None, arch: str | None
+    conn: AsyncConnection, column: LiteralString, value: str
 ) -> list[Resource]:
-    """Schedulable resources matching ``column = value``, oldest-first, affinity+arch-filtered."""
+    """Available, uncordoned resources matching ``column = value``, oldest-first."""
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
             sql.SQL(
@@ -136,8 +155,7 @@ async def _label_candidates(
             (value,),
         )
         rows = await cur.fetchall()
-    candidates = [Resource.model_validate(row) for row in rows]
-    return [candidate for candidate in candidates if _placeable(candidate, project, arch)]
+    return [Resource.model_validate(row) for row in rows]
 
 
 def _fault_configuration_valid(resource: Resource, *, explicit: bool) -> bool:

@@ -32,6 +32,15 @@ class LeakedDomain(StrEnum):
     INSPECTED = "inspected"
 
 
+class HostBlock(StrEnum):
+    """Why a host takes no new work because of its KDIVE host ID (ADR-0903)."""
+
+    NOT_READ = "not_read"
+    MISSING = "missing"
+    CHANGED = "changed"
+    DUPLICATE = "duplicate"
+
+
 class Resource(DomainModel):
     """A registered provider resource host."""
 
@@ -49,10 +58,32 @@ class Resource(DomainModel):
     lease_expires_at: datetime | None = None
     leaked_domains: dict[str, LeakedDomain] = Field(default_factory=dict)
     host_id: UUID | None = None
+    accepted_host_id: UUID | None = None
+    host_block: HostBlock | None = HostBlock.NOT_READ
 
     @property
     def capability_view(self) -> ResourceCapabilities:
         return ResourceCapabilities.from_mapping(self.capabilities)
+
+    @property
+    def closed_by(self) -> HostBlock | None:
+        """Why the host is closed; ``None`` if it is open.
+
+        KDIVE cannot ask a ``byo-host`` for an ID, so that kind is the only one that is never
+        closed (ADR-0903).
+        """
+        return None if self.kind is ResourceKind.BYO_HOST else self.host_block
+
+    @property
+    def lost_its_machine(self) -> bool:
+        """Whether the address may no longer lead to the machine that the row was accepted with."""
+        closed = self.closed_by in (HostBlock.MISSING, HostBlock.CHANGED)
+        return closed and self.accepted_host_id is not None
+
+    @property
+    def machine(self) -> UUID:
+        """What stands for the physical host: the accepted ID, or the row itself without one."""
+        return self.accepted_host_id or self.id
 
     @property
     def blocking_domains(self) -> dict[str, LeakedDomain]:
@@ -64,4 +95,4 @@ class Resource(DomainModel):
         }
 
 
-__all__ = ["LeakedDomain", "ManagedBy", "Resource", "ResourceKind"]
+__all__ = ["HostBlock", "LeakedDomain", "ManagedBy", "Resource", "ResourceKind"]

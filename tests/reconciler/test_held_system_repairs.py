@@ -44,6 +44,7 @@ from tests.reconciler.conftest import (
 from tests.reconciler.recovery_support import seed_reprovision_job
 from tests.support.effects import hold_system, release_hold
 from tests.support.object_store import INERT_OBJECT_STORE
+from tests.support.open_hosts import accepted_id
 
 type _Conn = psycopg.AsyncConnection
 type _Repair = Callable[[_Conn], Awaitable[int]]
@@ -124,7 +125,12 @@ async def _session(conn: _Conn) -> tuple[UUID, _Repair]:
 async def _domain(conn: _Conn) -> tuple[UUID, _Repair]:
     system = await seed_system(conn, system_state=SystemState.TORN_DOWN)
     leaked = OwnedDomain(domain_name(system), system)
-    host = HostDomains(ResourceKind.LOCAL_LIBVIRT, (leaked,), host_uri="qemu:///system")
+    host = HostDomains(
+        ResourceKind.LOCAL_LIBVIRT,
+        (leaked,),
+        host_uri="qemu:///system",
+        host_id=await accepted_id(conn, system),
+    )
     runtime = build_runtime(invocation=ProviderInvocation.synchronous())
     resolver = ProviderResolver({ResourceKind.LOCAL_LIBVIRT: runtime})
     return system, lambda c: repair_leaked_domains(c, FakeReaper(host), resolver)

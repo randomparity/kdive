@@ -66,7 +66,9 @@ Read ``systems.get``'s ``data.supported_capture_methods`` for a System's own arc
 A platform operator also gets ``data.leaked_domains``: each leaked domain of the host by
 name with ``removing``, ``uninspected`` or ``inspected``. The first two stop new placement.
 The operator also gets ``data.host_id``, the KDIVE host ID that the host reported last, or
-null. Two resources with the same ID are normally one physical host.
+null, and ``data.host_block``: null if the ID lets the host take work, else ``not_read``
+(the next pass of the reconciler reads it), ``missing``, ``changed`` or ``duplicate``. Two
+resources with the same ID are normally one physical host.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
@@ -178,11 +180,18 @@ A leaked domain that nobody inspected also stops new placement, and 'schedulable
 end that: name the domain in `inspected_domains`, which changes nothing on the host itself.
 `data.leaked_domains` lists what is left; `removing` and `uninspected` domains still block.
 
+A host that lost its KDIVE host ID, has another one now, or has that of another resource is
+closed, and only `accept_host_id` opens it again. The ID must be the one that KDIVE read
+last. If another resource already takes the work of the same machine, cordon that one first;
+it then gives up the machine. A host that still holds slots or uninspected domains of
+another machine refuses a new ID.
+
 | Parameter | Type | Required | Description |
 |---|---|---|---|
+| `accept_host_id` | string (nullable) | no | The KDIVE host ID that `host-id.sh show` prints on the host that you inspected; it opens a host that data.host_block of resources.describe closes. |
 | `inspected_domains` | array<string> (nullable) | no | Leaked domains that you inspected on the host; they stop blocking placement. resources.describe names them in data.leaked_domains. |
 | `resource_id` | string | yes | The host Resource UUID. |
-| `state` | string (nullable) | no | Schedulability: 'cordoned' (no new placement) or 'schedulable'. Optional only together with inspected_domains; the cordon then stays as it is. |
+| `state` | string (nullable) | no | Schedulability: 'cordoned' (no new placement) or 'schedulable'. Optional together with inspected_domains or accept_host_id; the cordon then stays as it is. |
 
 ## `resources.set_status`
 

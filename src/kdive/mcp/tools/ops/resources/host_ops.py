@@ -15,6 +15,7 @@ from uuid import UUID
 
 from fastmcp import FastMCP
 from psycopg import AsyncConnection, Rollback
+from psycopg.errors import UniqueViolation
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 from pydantic import Field
@@ -22,7 +23,7 @@ from pydantic import Field
 from kdive.db.repositories import RESOURCES
 from kdive.domain.capacity.state import AllocationState, ResourceStatus
 from kdive.domain.catalog.resources import LeakedDomain, Resource
-from kdive.domain.errors import ErrorCategory
+from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.lifecycle.records import Allocation
 from kdive.log import bind_context
 from kdive.mcp.auth import current_context
@@ -44,6 +45,7 @@ from kdive.security.authz.rbac import (
     PlatformRole,
     require_platform_role,
 )
+from kdive.services.allocation import host_identity
 from kdive.services.allocation.release import (
     BreakglassReleaseAudit,
     ReleaseOutcome,
@@ -151,13 +153,15 @@ async def _update_host(
     """Write what is given and return the row.
 
     ``inspected`` marks leaked domains that still wait for an operator; the names of others do
-    nothing, so the caller checks them in the returned row.
+    nothing, so the caller checks them in the returned row. A removal does not wait for one, except
+    on a host whose ID was lost: the sweep no longer looks at it there.
     """
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
             "UPDATE resources SET cordoned = COALESCE(%s, cordoned), leaked_domains = "
             "leaked_domains || (SELECT COALESCE(jsonb_object_agg(key, %s::text), '{}') "
-            "FROM jsonb_each_text(leaked_domains) WHERE key = ANY(%s) AND value = %s) "
+            "FROM jsonb_each_text(leaked_domains) WHERE key = ANY(%s) AND (value = %s "
+            "OR accepted_host_id IS NOT NULL AND host_block IN ('missing', 'changed'))) "
             "WHERE id = %s RETURNING *",
             (cordoned, LeakedDomain.INSPECTED, list(inspected), LeakedDomain.UNINSPECTED, uid),
         )
@@ -172,21 +176,24 @@ async def set_resource_scheduling(
     resource_id: str,
     state: str | None = None,
     inspected_domains: Sequence[str] = (),
+    accept_host_id: str | None = None,
 ) -> ToolResponse:
-    """Cordon or uncordon a host, and end the block that leaked domains put on it (#3941).
+    """Cordon or uncordon a host, and end the blocks that need an inspection (#3941).
 
-    Each part is separate: ending a block leaves the cordon as it is, and the other way round.
+    Each part is separate: ending one block leaves the other and the cordon as they are.
     ``state`` is validated before the role gate, matching :func:`drain_resource`: the state
     vocabulary is public schema, so rejecting an unknown one first leaks nothing and keeps an
     unrecognised argument from being recorded as a denial.
     """
-    if state is None and not inspected_domains:
+    if state is None and not inspected_domains and accept_host_id is None:
         return resource_config_error(resource_id)
     if state is not None and state not in _SCHEDULING_STATES:
         return resource_config_error(state)
     detail = f"state={state}" if state is not None else ""
     if inspected_domains:  # quoted, because a host chooses the names
         detail += f" inspected={json.dumps(sorted(set(inspected_domains)))}"
+    if accept_host_id is not None:  # the audit does not need the ID itself
+        detail += " host_id=accepted"
     detail = detail.strip()
     try:
         require_platform_role(ctx, PlatformRole.PLATFORM_OPERATOR)
@@ -202,25 +209,43 @@ async def set_resource_scheduling(
     uid = _as_uuid(resource_id)
     if uid is None:
         return _invalid_uuid_error("resource_id", resource_id)
+    host_id = None if accept_host_id is None else _as_uuid(accept_host_id)
+    if accept_host_id is not None and host_id is None:
+        return _invalid_uuid_error("accept_host_id", accept_host_id)
     with bind_context(principal=ctx.principal):
-        async with pool.connection() as conn, conn.transaction() as tx:
-            resource = await _update_host(
-                conn,
-                uid,
-                cordoned=None if state is None else _SCHEDULING_STATES[state],
-                inspected=inspected_domains,
+        try:
+            async with pool.connection() as conn, conn.transaction() as tx:
+                if host_id is not None:
+                    yielded = await host_identity.accept_host_id(conn, uid, host_id)
+                    detail += "" if yielded is None else f" yielded={yielded}"
+                resource = await _update_host(
+                    conn,
+                    uid,
+                    cordoned=None if state is None else _SCHEDULING_STATES[state],
+                    inspected=inspected_domains,
+                )
+                if resource is None:
+                    return resource_config_error(resource_id)
+                unknown = [
+                    name
+                    for name in inspected_domains
+                    if resource.leaked_domains.get(name) is not LeakedDomain.INSPECTED
+                ]
+                if unknown:
+                    raise Rollback(tx)
+                await _audit_host_action(
+                    conn, ctx, tool=_SET_SCHEDULING_TOOL, resource_id=uid, detail=detail
+                )
+        except CategorizedError as exc:
+            return ToolResponse.failure_from_error(
+                resource_id, exc, suggested_next_actions=["resources.describe"]
             )
-            if resource is None:
-                return resource_config_error(resource_id)
-            unknown = [
-                name
-                for name in inspected_domains
-                if resource.leaked_domains.get(name) is not LeakedDomain.INSPECTED
-            ]
-            if unknown:
-                raise Rollback(tx)
-            await _audit_host_action(
-                conn, ctx, tool=_SET_SCHEDULING_TOOL, resource_id=uid, detail=detail
+        except UniqueViolation:
+            return ToolResponse.failure(
+                resource_id,
+                ErrorCategory.CONFLICT,
+                detail="another resource was opened for this machine during the call; repeat it",
+                suggested_next_actions=["resources.describe"],
             )
         if unknown:
             return ToolResponse.failure(
@@ -234,6 +259,7 @@ async def set_resource_scheduling(
             )
         envelope = resource_envelope(resource, next_actions=["resources.describe"])
         envelope.data["leaked_domains"] = leaked_domain_data(resource)
+        envelope.data["host_block"] = resource.closed_by
         return envelope
 
 
@@ -374,7 +400,8 @@ def register(app: FastMCP, pool: AsyncConnectionPool) -> None:
             str | None,
             Field(
                 description="Schedulability: 'cordoned' (no new placement) or 'schedulable'. "
-                "Optional only together with inspected_domains; the cordon then stays as it is."
+                "Optional together with inspected_domains or accept_host_id; the cordon then "
+                "stays as it is."
             ),
         ] = None,
         inspected_domains: Annotated[
@@ -383,6 +410,13 @@ def register(app: FastMCP, pool: AsyncConnectionPool) -> None:
                 max_length=100,
                 description="Leaked domains that you inspected on the host; they stop blocking "
                 "placement. resources.describe names them in data.leaked_domains.",
+            ),
+        ] = None,
+        accept_host_id: Annotated[
+            str | None,
+            Field(
+                description="The KDIVE host ID that `host-id.sh show` prints on the host that you "
+                "inspected; it opens a host that data.host_block of resources.describe closes."
             ),
         ] = None,
     ) -> ToolResponse:
@@ -400,6 +434,12 @@ def register(app: FastMCP, pool: AsyncConnectionPool) -> None:
         A leaked domain that nobody inspected also stops new placement, and 'schedulable' does not
         end that: name the domain in `inspected_domains`, which changes nothing on the host itself.
         `data.leaked_domains` lists what is left; `removing` and `uninspected` domains still block.
+
+        A host that lost its KDIVE host ID, has another one now, or has that of another resource is
+        closed, and only `accept_host_id` opens it again. The ID must be the one that KDIVE read
+        last. If another resource already takes the work of the same machine, cordon that one first;
+        it then gives up the machine. A host that still holds slots or uninspected domains of
+        another machine refuses a new ID.
         """
         return await set_resource_scheduling(
             pool,
@@ -407,6 +447,7 @@ def register(app: FastMCP, pool: AsyncConnectionPool) -> None:
             resource_id=resource_id,
             state=state,
             inspected_domains=inspected_domains or (),
+            accept_host_id=accept_host_id,
         )
 
     @app.tool(

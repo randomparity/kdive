@@ -31,7 +31,7 @@ from kdive.mcp.tools.ops.resources.host_ops import set_resource_scheduling
 from kdive.mcp.tools.ops.tuning import set_host_capacity
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.resource_registration import register_or_refresh_discovered_resource
-from kdive.providers.infra.reaping import HostDomains, OwnedDomain
+from kdive.providers.infra.reaping import HostDomains, HostIdProblem, OwnedDomain
 from kdive.reconciler.cleanup.provider_resources.provider_domain_reaping import (
     repair_leaked_domains,
 )
@@ -137,16 +137,32 @@ async def _delete(race: Race) -> None:
 
 
 async def _leaked_domain(race: Race) -> None:
-    host = HostDomains(race.host.kind, (OwnedDomain("renamed-guest", None),), resource_name="host")
+    host = HostDomains(
+        race.host.kind,
+        (OwnedDomain("renamed-guest", None),),
+        resource_name="host",
+        host_id=race.host.accepted_host_id or HostIdProblem.UNREADABLE,
+    )
     async with race.writer.connection() as conn, conn.transaction():
         await repair_leaked_domains(conn, FakeReaper(host), ProviderResolver({}))
+        await audit.record_platform(conn, principal="op", agent_session=None, event=_PRUNED)
+
+
+async def _changed_host_id(race: Race) -> None:
+    host = HostDomains(race.host.kind, (), resource_name="host", host_id=uuid4())
+    async with race.writer.connection() as conn, conn.transaction():
+        await repair_leaked_domains(
+            conn, FakeReaper(host), ProviderResolver({}), host_id_warnings={}
+        )
         await audit.record_platform(conn, principal="op", agent_session=None, event=_PRUNED)
 
 
 _PRUNED = audit.PlatformAuditEvent(
     tool="prune", scope="host", args={}, platform_role="platform_operator", actor="op"
 )
-WRITERS = pytest.mark.parametrize("write", [_lower_cap, _cordon, _delete, _leaked_domain])
+WRITERS = pytest.mark.parametrize(
+    "write", [_lower_cap, _cordon, _delete, _leaked_domain, _changed_host_id]
+)
 PLACEMENTS = pytest.mark.parametrize("queued", [False, True], ids=["direct", "promotion"])
 
 

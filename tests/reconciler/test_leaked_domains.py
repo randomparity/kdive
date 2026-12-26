@@ -18,7 +18,7 @@ from psycopg_pool import AsyncConnectionPool
 from kdive.domain.capacity.state import AllocationState, SystemState
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.providers.core.resolver import ProviderResolver
-from kdive.providers.infra.reaping import HostDomains, OwnedDomain
+from kdive.providers.infra.reaping import HostDomains, HostIdProblem, OwnedDomain
 from kdive.providers.shared.runtime_paths import domain_name_for, libvirt_system_handle
 from kdive.reconciler.cleanup.provider_resources import provider_domain_reaping as sweep
 from tests.db_waits import wait_until_any_backend_waiting
@@ -28,6 +28,7 @@ from tests.support.effects import hold_system, release_hold
 pytestmark = pytest.mark.anyio
 
 _URI = "qemu:///system"
+_HOST_ID = uuid4()
 _OWNER = {"principal": "alice", "agent_session": None, "project": "proj"}
 _RESOLVER = cast(
     ProviderResolver,
@@ -48,6 +49,7 @@ class Fleet:
     pool: AsyncConnectionPool
     domains: dict[str, UUID | None] = field(default_factory=dict)
     answers: bool = True
+    host_id: UUID | HostIdProblem = _HOST_ID
     after_listing: _Then | None = None
     warned: set[str] = field(default_factory=set)
 
@@ -59,7 +61,8 @@ class Fleet:
         if self.after_listing is not None:
             await self.after_listing()
         kind = ResourceKind.LOCAL_LIBVIRT
-        return [HostDomains(kind, domains, host_uri=_URI)] if self.answers else []
+        host = HostDomains(kind, domains, host_uri=_URI, host_id=self.host_id)
+        return [host] if self.answers else []
 
     async def system(
         self, state: SystemState = SystemState.TORN_DOWN, *, job: str | None = "succeeded"
@@ -69,6 +72,11 @@ class Fleet:
             AllocationState.RELEASED if state is SystemState.TORN_DOWN else AllocationState.ACTIVE
         )
         system = await seed_system(self.conn, system_state=state, alloc_state=lease)
+        await self.conn.execute(
+            "UPDATE resources SET accepted_host_id = %s, host_block = 'duplicate' "
+            "WHERE host_uri = %s",
+            (_HOST_ID, _URI),
+        )
         if job is not None:
             await self.conn.execute(
                 "INSERT INTO jobs (kind, state, max_attempts, authorizing, dedup_key, payload) "
@@ -223,7 +231,10 @@ async def _nothing_usable(fleet: Fleet) -> None:
 
 async def _other_host(fleet: Fleet) -> None:
     system = await fleet.leak()
-    await fleet.conn.execute("UPDATE resources SET host_uri = 'qemu+tls://other/system'")
+    await fleet.conn.execute(
+        "UPDATE resources SET host_uri = 'qemu+tls://other/system', "
+        "accepted_host_id = gen_random_uuid()"
+    )
     await fleet.system()
     assert domain_name_for(system) in fleet.domains
 
@@ -381,6 +392,89 @@ async def test_a_change_that_begins_before_the_lock_stops_the_removal(
     assert (looks, await fleet.records(), await fleet.jobs()) == (2, {}, ["succeeded"])
 
 
+@pytest.mark.parametrize(
+    "reading", [uuid4(), *HostIdProblem], ids=["other", "missing", "unreadable"]
+)
+async def test_an_on_demand_pass_uses_only_a_listing_with_the_accepted_id(
+    fleet: Fleet, reading: UUID | HostIdProblem
+) -> None:
+    """The server may run on another machine, whose domains say nothing about this host."""
+    name = domain_name_for(await fleet.leak())
+    renamed = {"renamed-guest": None}
+    fleet.host_id = reading
+    fleet.domains |= renamed
+    assert await fleet.sweep() == 0
+    assert (await fleet.records(), await fleet.jobs()) == ({}, ["succeeded"])
+
+    fleet.host_id = _HOST_ID
+    assert await fleet.sweep() == 1
+    records = {name: "removing", "renamed-guest": "uninspected"}
+    assert await fleet.records() == records
+
+    fleet.host_id = reading  # the other machine does not have them, which does not end the block
+    fleet.domains.clear()
+    await fleet.sweep()
+    assert await fleet.records() == records
+
+
+@pytest.mark.parametrize(
+    ("reading", "used"),
+    [(uuid4(), 0), (HostIdProblem.MISSING, 0), (HostIdProblem.UNREADABLE, 1), (_HOST_ID, 1)],
+    ids=["other", "missing", "unreadable", "accepted"],
+)
+async def test_a_periodic_pass_leaves_the_domains_of_another_machine_alone(
+    fleet: Fleet, reading: UUID | HostIdProblem, used: int
+) -> None:
+    """The address leads to another machine since the row was accepted."""
+    await fleet.leak()
+    fleet.host_id = reading
+    async with fleet.pool.connection() as conn:
+        queued = await sweep.repair_leaked_domains(conn, fleet, _RESOLVER, host_id_warnings={})
+    assert (queued, len(await fleet.records())) == (used, used)
+
+
+@pytest.mark.parametrize(
+    ("reading", "cleared"),
+    [(uuid4(), False), (HostIdProblem.MISSING, False), (_HOST_ID, True)],
+    ids=["other", "missing", "accepted"],
+)
+async def test_a_periodic_pass_ends_no_block_because_another_machine_has_no_domains(
+    fleet: Fleet, reading: UUID | HostIdProblem, cleared: bool
+) -> None:
+    await fleet.system()
+    records = {"a": "removing", "b": "inspected"}
+    await fleet.conn.execute("UPDATE resources SET leaked_domains = %s", (Jsonb(records),))
+    fleet.host_id = reading
+    async with fleet.pool.connection() as conn:
+        await sweep.repair_leaked_domains(conn, fleet, _RESOLVER, host_id_warnings={})
+    assert await fleet.records() == ({} if cleared else records)
+
+
+async def test_a_periodic_pass_checks_a_host_that_never_had_an_id(fleet: Fleet) -> None:
+    await fleet.leak()
+    await fleet.conn.execute(
+        "UPDATE resources SET accepted_host_id = NULL, host_block = 'not_read'"
+    )
+    fleet.host_id = HostIdProblem.MISSING
+    async with fleet.pool.connection() as conn:
+        assert await sweep.repair_leaked_domains(conn, fleet, _RESOLVER, host_id_warnings={}) == 1
+
+
+async def test_the_guest_of_another_row_for_the_machine_is_not_leaked(fleet: Fleet) -> None:
+    """Two addresses of one machine list the same domains; its System belongs to one of them."""
+    ready = await fleet.leak(SystemState.READY, job=None)
+    gone = await fleet.leak()
+    await fleet.conn.execute(
+        "UPDATE resources SET host_uri = 'qemu+tls://alias/system' WHERE id IN (SELECT "
+        "a.resource_id FROM allocations a JOIN systems s ON s.allocation_id = a.id "
+        "WHERE s.id = ANY(%s))",
+        ([ready, gone],),
+    )
+    await fleet.system()  # the row whose address is listed
+    assert await fleet.sweep() == 1
+    assert await fleet.records() == {domain_name_for(gone): "removing"}
+
+
 async def test_a_host_that_does_not_answer_proves_nothing(fleet: Fleet) -> None:
     await fleet.leak()
     await fleet.sweep()
@@ -478,7 +572,8 @@ async def test_the_log_names_a_host_by_its_label(
 ) -> None:
     async def list_owned(_registered: object) -> list[HostDomains]:
         domains = (OwnedDomain("renamed-guest", None),)
-        return [HostDomains(ResourceKind.LOCAL_LIBVIRT, domains, host_uri=_URI, label="host-a")]
+        kind = ResourceKind.LOCAL_LIBVIRT
+        return [HostDomains(kind, domains, host_uri=_URI, label="host-a", host_id=_HOST_ID)]
 
     monkeypatch.setattr(fleet, "list_owned", list_owned)
     caplog.set_level(logging.INFO, logger=sweep.__name__)
@@ -488,3 +583,18 @@ async def test_the_log_names_a_host_by_its_label(
     unregistered, uninspected = caplog.messages
     assert "host-a" in unregistered and "host-a" in uninspected
     assert _URI not in caplog.text
+
+
+@pytest.mark.parametrize("block", ["missing", "changed"])
+async def test_an_unreadable_id_does_not_bring_a_lost_host_back_into_the_sweep(
+    fleet: Fleet, block: str
+) -> None:
+    await fleet.leak()
+    records = {"a": "removing"}
+    await fleet.conn.execute(
+        "UPDATE resources SET leaked_domains = %s, host_block = %s", (Jsonb(records), block)
+    )
+    fleet.host_id = HostIdProblem.UNREADABLE
+    async with fleet.pool.connection() as conn:
+        assert await sweep.repair_leaked_domains(conn, fleet, _RESOLVER, host_id_warnings={}) == 0
+    assert await fleet.records() == records

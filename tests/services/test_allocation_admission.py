@@ -37,6 +37,7 @@ from kdive.services.allocation.admission.core import (
     admit,
 )
 from tests.db_waits import wait_until_backend_waiting
+from tests.support.open_hosts import open_host
 
 _DT = datetime(2026, 1, 1, tzinfo=UTC)
 CTX = RequestContext(principal="alice", agent_session="s", projects=("proj",))
@@ -91,6 +92,7 @@ async def _seed_resource(
     return await RESOURCES.insert(
         conn,
         Resource(
+            **open_host(),
             id=uuid4(),
             created_at=_DT,
             updated_at=_DT,
@@ -193,6 +195,7 @@ def test_admit_grant_persists_full_snapshot_and_audit(migrated_url: str) -> None
             res = await RESOURCES.insert(
                 conn,
                 Resource(
+                    **open_host(),
                     id=uuid4(),
                     created_at=_DT,
                     updated_at=_DT,

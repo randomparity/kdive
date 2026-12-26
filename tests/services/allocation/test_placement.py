@@ -26,6 +26,7 @@ from kdive.services.allocation.admission.placement import (
     lock_schedulable_host,
     resolve_placement_candidates,
 )
+from tests.support.open_hosts import open_host
 
 _DT = datetime(2026, 1, 1, tzinfo=UTC)
 _NIC = PCIeDescriptor(
@@ -70,6 +71,7 @@ async def _resource(
     resource = await RESOURCES.insert(
         conn,
         Resource(
+            **open_host(),
             id=uuid4(),
             created_at=_DT + created_offset,
             updated_at=_DT + created_offset,

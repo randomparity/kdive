@@ -4,8 +4,12 @@ Every physical host carries one KDIVE host ID. With it KDIVE sees that two resou
 machine, or that an address now leads to another machine. The reasons are in
 [ADR-0903](../../adr/0903-physical-host-id.md).
 
-Today KDIVE only reads and shows the ID. It closes no host. A later release will give no new work to
-a host without a valid ID, so install the ID on every host now.
+A host without a valid ID takes no new work. Its running work and the teardown of its Systems go on.
+If it had an ID, `systems.provision` and `systems.reprovision` are refused as well, also for an
+allocation that was granted before, because the guest could start on another machine. A job that
+finds the host closed fails its System. Only a System that a provider-host authority owns stays
+`provisioning`. In both cases tear the System down and request another allocation.
+Only `byo-host` resources are exempt, because KDIVE cannot ask them for an ID.
 
 ## Install it
 
@@ -13,8 +17,8 @@ The ID is created on the libvirt host itself, once. Repeating the step is harmle
 
 | How KDIVE is installed | Libvirt that it uses | Command |
 |---|---|---|
-| Local, started by `scripts/live-stack/stack-services.sh` | `KDIVE_LIBVIRT_URI`, or the one in `/etc/kdive/live-worker-libvirt.env`, or `qemu:///system` | None. The start script creates the ID. |
-| Local, systemd units | `KDIVE_LIBVIRT_URI` in `/etc/kdive/kdive.env`, or `qemu:///system` if it is not set | `sudo scripts/operations/host-id.sh --connect qemu:///system ensure`. For a session daemon, use its URI and run it as the owner of that daemon, without `sudo`. |
+| Local, started by `scripts/live-stack/stack-services.sh` | `KDIVE_LIBVIRT_URI`, or the one in `/etc/kdive/live-worker-libvirt.env`, or `qemu:///system` | None. The start script creates the ID, but not with `--skip-libvirt`: then use the command of the next row. |
+| Local, systemd units | `KDIVE_LIBVIRT_URI` in `/etc/kdive/kdive.env`, or for units in user scope in `~/.config/kdive/kdive.env`, or `qemu:///system` if it is not set | `sudo scripts/operations/host-id.sh --connect qemu:///system ensure`. For a session daemon, use its URI and run it as the owner of that daemon, without `sudo`. |
 | Remote host, with Ansible | `qemu:///system` on that host | Run `site.yml` again. |
 | Remote host, without Ansible | `qemu:///system` on that host | `ssh <host> sudo bash -s -- ensure < scripts/operations/host-id.sh` |
 
@@ -28,6 +32,15 @@ The ID is the UUID of a storage pool named `kdive-host-id`. The pool is only a l
 inactive, holds nothing, and its directory need not exist. Do not start or delete it. If it is
 deleted, `ensure` creates it again with the same ID.
 
+## After an upgrade
+
+Install the ID on every host. A host that never had one opens by itself at the next pass of the
+reconciler, about half a minute later. Until then `allocations.request` refuses it. To see what is
+left to do, ask for `data.host_block` of each resource (see below).
+
+If two resources already had the same ID, one of them is open afterwards: the oldest one that is not
+cordoned. The other one is a `duplicate`.
+
 ## Look at it
 
 `host-id.sh --connect <uri> show` prints the ID on the host. A platform operator sees the last one
@@ -38,22 +51,74 @@ can read it there. The machine ID cannot be computed back
 from it. But on many virtual machines the machine ID comes from the UUID that the hypervisor gave
 the machine. Who knows that UUID can compute the ID and confirm a guess.
 
-## Warnings
+## A closed host
 
-Each reconciler process warns once about each problem of a host:
-`the KDIVE host ID of <host> is <problem>`.
+`resources.availability` shows a closed host with `schedulable` false. As platform operator, run
+`kdivectl resources describe <resource-id>`. `data.host_block` says why, or is empty if the ID does
+not close the host. A cordon and a [leaked domain](leaked-domain.md) can still do that. Each of the
+three ends on its own.
 
-| Problem | Meaning | What to do |
+| `host_block` | Meaning | What to do |
 |---|---|---|
-| `missing` | libvirt answered that there is no ID. After an upgrade this is normal. On a host that had an ID, the pool was deleted, the operating system was installed again, or the address leads to another machine. | If the host had an ID, check the address and the machine first. Then install it, as above. KDIVE does not warn again when the new ID is another one. |
-| `not the one that it reported before` | The address leads to another machine, or somebody ran `renew`. | Check the address and the machine. The guests that KDIVE knows may be on the old one. |
-| `unreadable` | The read failed, for example because the storage daemon (`virtstoraged`) is not installed. This says nothing about the ID, and KDIVE keeps the last one. | The reconciler logs the error at level `INFO`. Test with `virsh -c <uri> pool-list --all`. |
+| `not_read` | The reconciler did not read the ID yet. This is normal for a new host. | Wait for the next pass. If it stays, the reconciler does not run, the host does not answer, the ID cannot be read (the reconciler then warns `unreadable`), the provider is not enabled for the reconciler, or the resource has another URI than the reconciler uses for this host. |
+| `missing` | libvirt answered that there is no ID. After an upgrade this is normal. On a host that had an ID, the pool was deleted, the operating system was installed again, or the address leads to another machine. | Install it, as above. A host that never had an ID opens by itself. One that had an ID stays closed, even when the ID is back: check the address and the machine, then accept the ID. |
+| `changed` | The address leads to another machine, the operating system was installed again, or somebody ran `renew`. | Check the address and the machine. The guests that KDIVE knows may be on the old one. Then accept the ID. |
+| `duplicate` | Another resource with the same ID takes the work of this machine. | See "Two resources for one machine" below. |
+
+The reconciler warns once about a `not_read` resource to which no host in its listing belongs, and
+once about each problem of a host:
+`KDIVE host ID of <host>: <problem>, so the resource takes no new work`. It also warns about
+`unreadable`: the read failed, for example because the storage daemon (`virtstoraged`) is not
+installed. That proves nothing, so an open host stays open. The reconciler logs the error at level
+`INFO`. Test with `virsh -c <uri> pool-list --all`.
 
 `data.host_id` is empty for `missing`, and before the first good read.
 
-Two resources with the same ID are normally one physical host, and each offers its own capacity.
-First make sure that they are not two machines, of which one is a clone (see below). If it is one
-machine, remove one of the resources, or cordon it.
+## Accept an ID
+
+Look at the host. Run `host-id.sh --connect <uri> show` on it, and give KDIVE what it prints:
+
+```bash
+kdivectl tool call resources.set_scheduling --allow-mutating \
+  --json '{"resource_id": "<resource-id>", "accept_host_id": "<host-id>"}'
+```
+
+KDIVE refuses the call and changes nothing if
+
+- the ID is not the one that it read last. The address then leads to another machine than the one you
+  looked at, or the next pass of the reconciler has not run yet.
+- another resource is open for this machine. The reply names it in `open_resource_id`.
+- the resource still holds slots of the machine that it had before. The reply gives their number in
+  `held_slots`. Those guests are on the old machine, so release their allocations first. A slot that
+  is held after its allocation ended returns when the teardown is confirmed. If the old machine is
+  gone for good, register a new remote host under another name. A local host keeps its resource:
+  see [held host slot](held-host-slot.md) for the slots that do not return.
+- the resource still has [leaked domains](leaked-domain.md) of the machine that it had before, which
+  nobody inspected. `kdivectl resources describe` shows them in `data.leaked_domains`. Look at them
+  on the old machine, and name them in `inspected_domains` in a call of its own first. This also
+  works for one in the state `removing`.
+
+A guest can still run on the old machine although its System was torn down after the address changed:
+the teardown asked the new machine and found nothing. Look for `kdive-` domains on the old machine
+before you accept the new ID.
+
+## Two resources for one machine
+
+This happens when a host is registered twice, with two addresses, or with two names for one local
+URI. Only one of the resources takes new work. What still runs through the other one counts against
+the same slots and PCIe devices, and a leaked domain on either one closes both.
+
+First make sure that it is not two machines, of which one is a clone (see below). A resource that
+reports the ID of a machine that it is not still takes slots of that machine and can close it with
+its leaked domains. A cordon does not end that. Remove the resource, or give the host its own ID with
+`renew` and accept that ID.
+
+If it is one machine, remove the resource that you do not need, or leave it as a `duplicate`. To move
+the machine to the other resource, cordon the open one and accept the ID on the other. The cordoned
+one is then the `duplicate`. This also helps after a host in `systems.toml` got a new name and the
+old resource is still there with running work.
+
+If the open resource was removed, the other one does not take over by itself. Accept the ID on it.
 
 ## The stored ID belongs to another machine
 
@@ -64,9 +129,15 @@ machine ID was reset. Make sure that this is the machine you think it is. Then r
 The Ansible role stops for the same reason, and its later steps have not run then. After `renew`, run
 the playbook again.
 
+On a host with running work, `renew` has a price. The host then has another ID than the resource was
+accepted with. It takes no new work, and creates no guest for the allocations that it has, until all
+of them are released and their slots returned. Only then does KDIVE accept the new ID. So release the
+work first if you can.
+
 `renew` deletes the old ID before it creates the new one. If it stops in between, the host has no
 ID, and the reconciler reports it as `missing`. Run `renew` again.
 
 The reconciler does not compare the ID with the machine. A clone that was not renewed therefore
-shows the ID of its original. A clone that keeps the machine ID of the original has the same host
+shows the ID of its original, and of the two only one takes work. After `renew`, accept the new ID on
+the resource of the clone. A clone that keeps the machine ID of the original has the same host
 ID. Give every clone its own machine ID before you install KDIVE on it.

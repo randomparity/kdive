@@ -43,6 +43,7 @@ from kdive.services.allocation.promotion import promote_pending, reap_queue_time
 from tests.db_waits import wait_until_any_backend_waiting
 from tests.reconcile_helpers import make_reconcile_config
 from tests.reconciler.conftest import connect, run_repair
+from tests.support.open_hosts import open_host
 
 _DT = datetime(2026, 1, 1, tzinfo=UTC)
 _KIND = ResourceKind.LOCAL_LIBVIRT
@@ -71,6 +72,7 @@ async def _seed_resource(
     return await RESOURCES.insert(
         conn,
         Resource(
+            **open_host(),
             id=uuid4(),
             created_at=_DT + created_offset,
             updated_at=_DT + created_offset,

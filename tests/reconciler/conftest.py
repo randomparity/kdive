@@ -38,6 +38,7 @@ from kdive.domain.lifecycle.records import Allocation, DebugSession, Investigati
 from kdive.providers.infra.reaping import HostDomains
 from kdive.reconciler.cleanup.provider_resources.reaping_common import ReapLaneOutcome
 from tests.db.conftest import _migrated_db, migrated_url, pg_conn, postgres_url
+from tests.support.open_hosts import open_host
 
 __all__ = [
     "_migrated_db",
@@ -114,6 +115,7 @@ async def seed_system(
     resource = await RESOURCES.insert(
         conn,
         Resource(
+            **open_host(),
             id=uuid4(),
             created_at=_DT,
             updated_at=_DT,

@@ -39,6 +39,7 @@ from kdive.services.allocation.admission.core import (
     price_window_and_estimate,
     quota_status,
 )
+from tests.support.open_hosts import open_host
 
 _DT = datetime(2026, 1, 1, tzinfo=UTC)
 CTX = RequestContext(principal="alice", agent_session="s", projects=("proj",))
@@ -75,6 +76,7 @@ async def _seed_resource(
     return await RESOURCES.insert(
         conn,
         Resource(
+            **open_host(),
             id=uuid4(),
             created_at=_DT,
             updated_at=_DT,

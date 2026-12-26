@@ -30,6 +30,7 @@ from kdive.providers.fault_inject.capabilities import (
     SEED_KEY,
 )
 from tests.db.conftest import _migrated_db, migrated_url, pg_conn, postgres_url  # noqa: F401
+from tests.support.open_hosts import open_host
 
 _DT = datetime(2026, 1, 1, tzinfo=UTC)
 # A 1-vcpu/0-GB selector → rate 1.0 kcu/hr; small so a generous budget never denies.
@@ -79,6 +80,7 @@ async def seed_resource(conn: psycopg.AsyncConnection, *, cap: object) -> Resour
     return await RESOURCES.insert(
         conn,
         Resource(
+            **open_host(),
             id=uuid4(),
             created_at=_DT,
             updated_at=_DT,
@@ -109,6 +111,7 @@ async def seed_fault_inject_resource(conn: psycopg.AsyncConnection, *, cap: obje
     return await RESOURCES.insert(
         conn,
         Resource(
+            **open_host(),
             id=uuid4(),
             created_at=_DT,
             updated_at=_DT,

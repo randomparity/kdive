@@ -63,6 +63,7 @@ from kdive.security import audit
 from kdive.security.authz.context import RequestContext
 from kdive.security.authz.rbac import Role, require_role
 from kdive.serialization import JsonValue, safe_error_details
+from kdive.services.allocation.host_identity import new_guest_refusal
 from kdive.services.idempotency.envelope import StoredResult
 from kdive.services.job_ports import ProvisionJobPort
 from kdive.services.systems.root_provenance import (
@@ -840,6 +841,9 @@ async def _insert_provisioning_system(
     label: str | None = None,
     investigation_id: UUID | None = None,
 ) -> AdmissionResult:
+    refusal = await new_guest_refusal(conn, alloc.resource_id)
+    if refusal is not None:
+        return _failure_from_error(alloc.id, refusal)
     try:
         # Validate arch + resolve host bindings before the granted->active flip (ADR-0339/0368): a
         # mis-arch rejection writes no System and leaves the allocation granted (all-or-nothing).

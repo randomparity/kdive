@@ -33,6 +33,7 @@ from kdive.mcp.auth import RequestContext
 from kdive.security.audit import args_digest
 from kdive.services.allocation.admission.core import AllocationRequest, admit
 from tests.db_waits import wait_until_backend_waiting
+from tests.support.open_hosts import open_host
 
 _DT = datetime(2026, 1, 1, tzinfo=UTC)
 CTX = RequestContext(principal="alice", agent_session="s", projects=("proj",))
@@ -82,6 +83,7 @@ async def _seed_resource(
     return await RESOURCES.insert(
         conn,
         Resource(
+            **open_host(),
             id=uuid4(),
             created_at=_DT,
             updated_at=_DT,

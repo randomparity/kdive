@@ -5,7 +5,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any, cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
@@ -173,6 +173,7 @@ async def test_marked_provision_replays_lost_response_and_never_calls_worker_pro
     acknowledge = AsyncMock(return_value=None)
     finalize = AsyncMock(return_value=None)
     ensure = AsyncMock(return_value="ssh-ed25519 YWFhYQ== kdive-system")
+    monkeypatch.setattr(system_authority, "new_guest_refusal", AsyncMock(return_value=None))
     monkeypatch.setattr(system_authority, "_allocate", allocate)
     monkeypatch.setattr(system_authority, "_acknowledge", acknowledge)
     monkeypatch.setattr(system_authority, "_finalize", finalize)
@@ -205,6 +206,37 @@ async def test_marked_provision_replays_lost_response_and_never_calls_worker_pro
     allocate.assert_awaited_once()
     acknowledge.assert_awaited_once()
     finalize.assert_awaited_once()
+
+
+@pytest.mark.anyio
+async def test_marked_provision_on_a_host_that_lost_its_machine_asks_the_authority_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The preactivation teardown below does not ask, so it goes on."""
+    marker = _marker()
+    refusal = CategorizedError("inspect it", category=ErrorCategory.CONFIGURATION_ERROR)
+    asked = AsyncMock(return_value=refusal)
+    allocate = AsyncMock()
+    monkeypatch.setattr(system_authority, "new_guest_refusal", asked)
+    monkeypatch.setattr(system_authority, "_allocate", allocate)
+    sender_factory = MagicMock()
+    connection = cast(Any, _Connection())
+    with pytest.raises(CategorizedError) as raised:
+        await execute_authority_system_job(
+            connection,
+            _job(marker),
+            ports=AuthoritySystemWorkerPorts(
+                resolver=cast(ProviderResolver, _Resolver()),
+                incarnation_credential=SecretStr("credential"),
+                secret_registry=SecretRegistry(),
+                sender_factory=sender_factory,
+                artifact_store=cast(Any, object()),
+            ),
+        )
+    assert raised.value is refusal
+    asked.assert_awaited_once_with(connection, marker.resource_id)
+    allocate.assert_not_awaited()
+    sender_factory.assert_not_called()
 
 
 @pytest.mark.anyio

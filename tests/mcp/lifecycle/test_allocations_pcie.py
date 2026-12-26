@@ -29,6 +29,7 @@ from kdive.providers.core.resource_registration import register_discovered_resou
 from kdive.providers.local_libvirt.discovery import LocalLibvirtDiscovery
 from kdive.security.authz.rbac import Role
 from tests.providers.local_libvirt.fakes import FakeLibvirtConn, FakeNodeDevice, pci_nodedev_xml
+from tests.support.open_hosts import open_hosts
 
 _DT = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -66,6 +67,7 @@ async def _register(pool: AsyncConnectionPool, *, node_devices: list[FakeNodeDev
         res = await register_discovered_resource(
             conn, disc.list_resources()[0], pool="local-libvirt", cost_class="local"
         )
+        await open_hosts(conn)
         await BUDGETS.upsert(
             conn,
             Budget(

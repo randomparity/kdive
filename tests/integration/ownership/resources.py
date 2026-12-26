@@ -7,6 +7,7 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
 from kdive.mcp.tools.lifecycle.systems.provision import SystemProvisionHandlers
+from kdive.providers.fault_inject.inventory import synthetic_host_id
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from kdive.security.authz.rbac import Role
 from kdive.store.objectstore import ObjectStore
@@ -31,11 +32,11 @@ async def seed_system(pool: AsyncConnectionPool) -> UUID:
     system = UUID(await seed_crashed_system(pool, profile=profile))
     async with pool.connection() as conn:
         await conn.execute(
-            "UPDATE resources r SET kind='fault-inject', name='ownership', "
+            "UPDATE resources r SET kind='fault-inject', name='ownership', accepted_host_id=%s, "
             "capabilities=jsonb_set(capabilities, '{concurrent_allocation_cap}', '1') "
             "FROM allocations a JOIN systems s ON a.id=s.allocation_id "
             "WHERE s.id=%s AND r.id=a.resource_id",
-            (system,),
+            (synthetic_host_id("ownership"), system),
         )
         await conn.execute(
             "UPDATE systems SET domain_name=%s WHERE id=%s", (domain_name(system), system)

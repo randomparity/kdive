@@ -169,3 +169,88 @@ After part 2, a host without an ID takes no new work until that is done.
   change of its protocol stops the hosts that are not upgraded yet.
 - **A tool that sets the ID.** judgment: a caller could then claim another host.
 - **Refuse a second registration.** judgment: at that moment nobody has read the ID.
+
+### Amendment (2026-12-25): part 2, one open row for each host (#3941)
+
+Part 2 is active from here on. It works as decided above, with these additions.
+
+**Columns.** `resources.accepted_host_id` is the ID that the row was accepted with.
+`resources.host_block` says why the row is closed: `not_read`, `missing`, `changed` or `duplicate`.
+It is empty if the row is open. A new row starts as `not_read`. The partial unique index
+`resources_one_open_row_per_host` allows one open row for each accepted ID. A `duplicate` also keeps
+the accepted ID, because its guests occupy the same machine.
+
+**The migration** uses the IDs that part 1 already read. Of several rows with one ID it opens one: a
+row that is not cordoned before a cordoned one, then the oldest, then the smallest row ID. The others
+become `duplicate`. A row without a stored ID becomes `not_read`, and opens at the first good read
+like a new one.
+
+**`byo-host` is exempt.** KDIVE has no libvirt connection to such a host and cannot ask it for an ID.
+It is the only kind that is never closed. So KDIVE does not notice two `byo-host` resources for one
+machine.
+
+**The refusal.** `allocations.request` says that the ID of a matching host was not read yet, or that
+an operator must inspect the host. It names neither the host nor another row.
+
+**No new guest on a host that lost its machine.** An allocation can still have no System when its
+host closes. Its slot counts on the accepted machine, but the guest would run on the one that the
+address leads to now. So KDIVE creates no guest on a row that has an accepted ID and is `missing` or
+`changed`. `systems.provision` and `systems.reprovision` refuse, and change nothing. Their job asks
+again before each of its calls, under the lock of the System, because the host can close after the
+request. The job then fails the System without a call, also before it removes the old guest of a
+reprovision. The refusal does not concern teardown, release or other work on a guest that exists. Nor
+does it concern a `duplicate`, which still reports the ID of the same machine, or a row that never had an ID, as right
+after the upgrade.
+
+**Shared counting.** A machine is every row with the same accepted ID. Its slots, its PCIe devices
+and its blocking leaked domains are counted over all of them, whether they are open or closed. No
+new lock is needed. Placement holds a shared lock on its row until the grant is saved, and whoever
+closes the row waits for that lock. So the next open row sees every earlier grant.
+
+**A row that still holds slots does not take the ID of another machine.** Those slots would count on
+the new machine from then on, and no longer on the machine where the guests are. A third row for the
+old machine could then be filled again. The operator first releases the allocations, or registers the
+new machine under another name. The same holds for leaked domains that nobody inspected: their records
+would close the new machine and no longer the old one. An operator can also mark a `removing` record
+of such a row as inspected, because the sweep does not look at it there any more. Accepting the ID
+that the row already has needs none of this.
+
+**A pass first notes the IDs of all rows that never had one, then opens rows.** Otherwise one row of
+a machine could take work before the slots of another row are counted there.
+
+**The sweep of leaked domains** uses a listing only for rows that were accepted with the ID read with
+it. The address of the others now leads to another machine. If the ID is missing, the periodic pass
+uses the listing only for rows that never had one. If the ID could not be read, it uses the listing
+as before, but not for a row that is already `missing` or `changed` and had an ID. The on-demand pass
+uses neither. A System that belongs to another row of the same machine is not a leaked one.
+
+**Limits.**
+
+- A row whose ID was never read is not known to belong to a machine, so its guests do not count there
+  until it is read. That can take long if its host does not answer, and another row of the machine
+  can be open meanwhile. The unread row takes no new work. The reconciler warns once about a row to
+  which no host in its listing belongs.
+- Whoever controls the libvirt of a host can make it report the ID of another one. That row is then a
+  `duplicate`, and its slots and leaked domains count on the other machine until an operator removes
+  it or accepts its own ID.
+- A host can close between the last check of a job and the call to its provider.
+- If the System of a closed row is torn down, the job asks the new machine, finds no guest and ends
+  as done, although the guest can still run on the old machine. If the old machine is registered
+  under another address, the sweep finds the guest there and closes that resource. If not, nothing
+  finds it.
+- The provision job of an authority-owned System is refused before it asks the authority, but does
+  not fail the System at once. It is repeated like any attempt without a receipt, up to the attempt
+  limit of the job. Then the System stays `provisioning` and keeps its slot until somebody calls
+  `systems.teardown`. Before the authority confirmed that teardown, the allocation can neither be
+  released nor expire (ADR-0754).
+- If one pass finds that an address leads to another machine, and also reads a new row for the old
+  machine, the new row can become a `duplicate`, because the other one still had the ID when it was
+  read. An operator then accepts it. Two known rows that exchange their machines both become
+  `changed`.
+- KDIVE writes the ID to no log. PostgreSQL itself logs it in the rare case that two transactions
+  open a row for one ID at the same time.
+- If the address of an open row starts to lead to another machine, the row still takes work until
+  the next pass reads the new ID.
+- A clone whose original is not registered looks like its original. That is one machine with one row,
+  so no capacity is counted twice. It is told apart as soon as the original is registered: the two
+  then share one ID, and only one of them is open.

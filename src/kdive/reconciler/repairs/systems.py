@@ -215,7 +215,7 @@ async def _due_one_teardown(conn: AsyncConnection, system_id: UUID | None = None
         _ONE_TEARDOWN_SQL,
         {
             "ended": list(_TERMINAL_ALLOCATION_STATE_VALUES),
-            "resource_id": None,
+            "resource_ids": None,
             "system_id": system_id,
             "limit": _ONE_TEARDOWN_LIMIT,
             "canceled_during_lease": CANCELED_DURING_LEASE,
@@ -328,7 +328,7 @@ async def report_stranded_orphan_teardowns(
                 "excluded": list(_STRANDED_TEARDOWN_EXCLUDED_STATE_VALUES),
                 "ended": list(_TERMINAL_ALLOCATION_STATE_VALUES),
                 "stopped": [JobState.FAILED.value, JobState.CANCELED.value],
-                "resource_id": None,
+                "resource_ids": None,
                 "system_id": None,
             },
         )

@@ -54,6 +54,7 @@ from kdive.services.allocation.admission.core import (
     AdmissionOutcome,
 )
 from tests.providers.local_libvirt.fakes import FakeLibvirtConn
+from tests.support.open_hosts import open_hosts
 
 _DT = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -110,6 +111,7 @@ async def _register(
         res = await register_discovered_resource(
             conn, disc.list_resources()[0], pool="local-libvirt", cost_class="local"
         )
+        await open_hosts(conn)
         # The M1 gate denies a project with no budget/quota row; seed generous rows so the
         # host cap (or the explicit test budget) is the binding constraint.
         await BUDGETS.upsert(
@@ -1408,6 +1410,36 @@ def test_pick_by_kind_skips_non_available_host(migrated_url: str) -> None:
             resp = await _request(pool, _ctx())
         assert resp.status == "error"
         assert resp.error_category == "configuration_error"
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize(
+    ("block", "says"),
+    [
+        ("not_read", ("was not read yet", "ask an operator if this stays")),
+        ("missing", ("until an operator has inspected its KDIVE host ID",)),
+        ("changed", ("until an operator has inspected its KDIVE host ID",)),
+        ("duplicate", ("until an operator has inspected its KDIVE host ID",)),
+    ],
+)
+@pytest.mark.parametrize("by_id", [False, True])
+def test_the_refusal_of_a_closed_host_says_what_ends_it(
+    migrated_url: str, block: str, says: tuple[str, ...], by_id: bool
+) -> None:
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            res_id = await _register(pool, cap=2)
+            async with pool.connection() as conn:
+                await conn.execute("UPDATE resources SET host_block = %s", (block,))
+            if by_id:
+                resp = await _request_by_id(pool, _ctx(), res_id)
+            else:
+                resp = await _request(pool, _ctx(), on_capacity="queue")
+            assert resp.error_category == "configuration_error"
+            assert resp.detail is not None
+            assert all(part in resp.detail for part in says), resp.detail
+            assert "schedulable" not in resp.detail
 
     asyncio.run(_run())
 

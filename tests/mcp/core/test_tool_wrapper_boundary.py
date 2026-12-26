@@ -54,6 +54,7 @@ from tests.mcp.systems_support import (
     upload_profile,
 )
 from tests.providers.local_libvirt.fakes import FakeLibvirtConn
+from tests.support.open_hosts import open_hosts
 
 _DT = datetime(2026, 1, 1, tzinfo=UTC)
 _RUN_BUILD_PROFILE: dict[str, Any] = {"schema_version": 1}
@@ -97,6 +98,7 @@ async def _seed_resource_and_limits(pool: AsyncConnectionPool) -> str:
             pool="local-libvirt",
             cost_class="local",
         )
+        await open_hosts(conn)
         await BUDGETS.upsert(
             conn,
             Budget(
@@ -127,6 +129,7 @@ async def _seed_fault_inject_resource_and_limits(pool: AsyncConnectionPool) -> s
             pool="fault-inject",
             cost_class="local",
         )
+        await open_hosts(conn)
         await conn.execute(
             "UPDATE resources SET capabilities = capabilities || %s::jsonb WHERE id = %s",
             ('{"vcpus": 8, "memory_mb": 8192}', resource.id),

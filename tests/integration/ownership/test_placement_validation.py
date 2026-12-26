@@ -34,6 +34,7 @@ from kdive.services.allocation.admission.placement import (
 )
 from tests.integration.conftest import open_pool, request_context
 from tests.integration.ownership.resources import seed_system
+from tests.support.open_hosts import open_hosts
 
 
 async def _write_snapshot(conn: AsyncConnection) -> object:
@@ -113,6 +114,7 @@ def test_fault_placement_request(
                     ).fetchone()
                     assert row is not None
                     healthy.append(row[0])
+                await open_hosts(conn)
                 before = await _write_snapshot(conn)
                 if healthy:
                     candidates = await resolve_placement_candidates(

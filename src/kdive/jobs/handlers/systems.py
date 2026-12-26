@@ -16,6 +16,7 @@ from pydantic import SecretStr
 from kdive.db.external_boot_activations import ExternalBootActivationRepository
 from kdive.db.locks import LockScope, advisory_xact_lock
 from kdive.db.repositories import (
+    ALLOCATIONS,
     SNAPSHOTS,
     SYSTEMS,
     ObjectNotFound,
@@ -66,6 +67,7 @@ from kdive.security.secrets.system_bootstrap_key import (
     ensure_system_bootstrap_key,
 )
 from kdive.serialization import JsonValue
+from kdive.services.allocation.host_identity import new_guest_refusal
 from kdive.services.effects import (
     Effect,
     EffectOperation,
@@ -382,23 +384,32 @@ class _Build:
     secret_registry: SecretRegistry
     credential: SecretStr
 
-    async def _begin(self, operation: EffectOperation) -> Effect | None:
-        """Record a call, or return ``None`` if a teardown has taken over the System."""
+    async def _begin(self, operation: EffectOperation) -> Effect | str | Finalized:
+        """Record a call, or return the job's result if it may make none.
+
+        A teardown has then taken over the System, or its host lost the machine that counts it. The
+        second fails the System before its old guest is removed.
+        """
         async with before_call(self.conn, self.job, self.system.id):
             # Nothing held the System until now, so a teardown may have run since the first read.
             if await _locked_system_state(self.conn, self.system.id) is not self.system.state:
-                return None
-            if operation is EffectOperation.TEARDOWN:
-                await _refuse_unowned_teardown(self.conn, self.system)
-            return await begin(
-                self.conn,
-                self.job,
-                self.system.id,
-                self.binding.runtime.system_handle(self.system.id, self.system.domain_name),
-                operation,
-                local_endpoint=self.recovery.local_endpoint,
-                credential=self.credential,
-            )
+                return str(self.system.id)
+            allocation = await ALLOCATIONS.get(self.conn, self.system.allocation_id)
+            host = None if allocation is None else allocation.resource_id
+            refusal = await new_guest_refusal(self.conn, host)
+            if refusal is None:
+                if operation is EffectOperation.TEARDOWN:
+                    await _refuse_unowned_teardown(self.conn, self.system)
+                return await begin(
+                    self.conn,
+                    self.job,
+                    self.system.id,
+                    self.binding.runtime.system_handle(self.system.id, self.system.domain_name),
+                    operation,
+                    local_endpoint=self.recovery.local_endpoint,
+                    credential=self.credential,
+                )
+        return await self.failed(self.system.id, refusal)
 
     async def _ready(
         self, change: Effect | UUID, profile: ProvisioningProfile, domain_name: str
@@ -436,8 +447,8 @@ class _Build:
     async def remove_old_guest(self) -> str | Finalized | None:
         """Tear down the guest that is being replaced; return ``None`` if the job may go on."""
         effect = await self._begin(EffectOperation.TEARDOWN)
-        if effect is None:
-            return str(self.system.id)
+        if not isinstance(effect, Effect):
+            return effect
         try:
             await _destroy_guest(
                 self.binding.runtime, self.system.id, effect.domain_name, self.recovery
@@ -473,8 +484,8 @@ class _Build:
             self.conn, self.system.id, self.binding.runtime, self.secret_registry
         )
         effect = await self._begin(EffectOperation.PROVISION)
-        if effect is None:
-            return str(self.system.id)
+        if not isinstance(effect, Effect):
+            return effect
         try:
             # ``job_id`` is not diagnostic (ADR-0522, #1740): local-libvirt fences the download of
             # an uploaded rootfs on it.

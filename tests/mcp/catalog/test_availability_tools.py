@@ -29,6 +29,7 @@ from kdive.providers.core.resource_registration import register_discovered_resou
 from kdive.providers.local_libvirt.discovery import LocalLibvirtDiscovery
 from tests.mcp.json_data import data_mapping, data_sequence, json_mapping
 from tests.providers.local_libvirt.fakes import FakeLibvirtConn
+from tests.support.open_hosts import open_hosts
 
 CTX = RequestContext(principal="user-1", agent_session="s", projects=("proj",))
 _DT = datetime(2026, 1, 1, tzinfo=UTC)
@@ -69,6 +70,7 @@ async def _register(pool: AsyncConnectionPool, *, host_uri: str = "qemu:///syste
         res = await register_discovered_resource(
             conn, disc.list_resources()[0], pool="local-libvirt", cost_class="local"
         )
+        await open_hosts(conn)
     return str(res.id)
 
 

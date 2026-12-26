@@ -109,7 +109,13 @@ def _cap(value: object) -> int | None:
 
 async def _availability_expected(db_url: str, projects: tuple[str, ...]) -> dict[str, object]:
     """Per-host availability and queue depth derived from the database alone."""
-    occupancy = Counter(str(holder.resource_id) for holder in await _holders(db_url))
+    machine: dict[str, str] = {}
+    blocked: set[str] = set()
+    for row in await _rows(db_url, "SELECT * FROM resources"):
+        machine[str(row["id"])] = str(row["accepted_host_id"] or row["id"])
+        if set(row["leaked_domains"].values()) - {"inspected"}:
+            blocked.add(machine[str(row["id"])])
+    occupancy = Counter(machine[str(holder.resource_id)] for holder in await _holders(db_url))
     groups = await _rows(
         db_url,
         "SELECT requested_kind, count(*) AS n FROM allocations WHERE state = %s "
@@ -138,8 +144,10 @@ async def _availability_expected(db_url: str, projects: tuple[str, ...]) -> dict
             and memory is not None
             and row["status"] == "available"
             and not row["cordoned"]
+            and (row["host_block"] is None or row["kind"] == "byo-host")
+            and machine[str(row["id"])] not in blocked
         )
-        in_use = occupancy[str(row["id"])]
+        in_use = occupancy[machine[str(row["id"])]]
         headroom = max(cap - in_use, 0) if cap is not None else 0
         fits = {
             str(s["name"])

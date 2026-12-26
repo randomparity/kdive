@@ -37,6 +37,7 @@ from kdive.domain.lifecycle.records import Allocation, Investigation, Run, Syste
 from kdive.providers.core.resource_registration import register_discovered_resource
 from kdive.providers.local_libvirt.discovery import LocalLibvirtDiscovery
 from tests.providers.local_libvirt.fakes import FakeLibvirtConn
+from tests.support.open_hosts import open_hosts
 
 _DT = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -114,6 +115,7 @@ async def register_resource(
         res = await register_discovered_resource(
             conn, disc.list_resources()[0], pool="local-libvirt", cost_class=cost_class
         )
+        await open_hosts(conn)
     return str(res.id)
 
 
@@ -167,6 +169,7 @@ async def seed_granted_allocation(
         res = await register_discovered_resource(
             conn, disc.list_resources()[0], pool="local-libvirt", cost_class="local"
         )
+        await open_hosts(conn)
         alloc = await ALLOCATIONS.insert(
             conn,
             Allocation(

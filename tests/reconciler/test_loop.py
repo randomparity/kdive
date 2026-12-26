@@ -66,6 +66,7 @@ from tests.reconciler.conftest import (
     seed_running_job,
     seed_system,
 )
+from tests.support.open_hosts import accepted_id
 from tests.support.worker_fence import dequeue_as_current_worker, register_worker
 
 
@@ -1044,9 +1045,12 @@ def test_reconcile_once_counts_a_mixed_pass(migrated_url: str) -> None:
             gone = await seed_system(
                 seed, system_state=SystemState.TORN_DOWN, alloc_state=AllocationState.RELEASED
             )
+            host_id = await accepted_id(seed, gone)
         leaked = OwnedDomain(domain_name(gone), gone)
         reaper = FakeReaper(
-            HostDomains(ResourceKind.LOCAL_LIBVIRT, (leaked,), host_uri="qemu:///system")
+            HostDomains(
+                ResourceKind.LOCAL_LIBVIRT, (leaked,), host_uri="qemu:///system", host_id=host_id
+            )
         )
         runtime = build_runtime(invocation=ProviderInvocation.synchronous())
         config = make_reconcile_config(
