@@ -47,6 +47,7 @@ from kdive.services.effects import (
     ReturnUnsaved,
     before_call,
     begin,
+    last_change,
     last_change_of_request,
     require_free,
 )
@@ -156,13 +157,11 @@ async def _begin(
         advisory_xact_lock(conn, LockScope.INVESTIGATION, run.investigation_id),
     ):
         await require_free(conn, system.id)
-        last = await last_change_of_request(conn, job.id)
-        progress = await step_progress(conn, run.id)
-        if progress.install == RUN_STEP_SUCCEEDED or (
-            last is not None and last.result == EffectResult.COMPLETED
-        ):
+        if (await step_progress(conn, run.id)).install == RUN_STEP_SUCCEEDED:
             return system.id
         await _require_unchanged(conn, run, system)
+        if await _guest_has_kernel(conn, job, system):
+            return system.id
         return await begin(
             conn,
             job,
@@ -172,6 +171,15 @@ async def _begin(
             local_endpoint=recovery.local_endpoint,
             credential=credential,
         )
+
+
+async def _guest_has_kernel(conn: AsyncConnection, job: Job, system: System) -> bool:
+    """Return whether this request completed its install in the guest that is there now."""
+    last = await last_change_of_request(conn, job.id)
+    if last is None or last.result != EffectResult.COMPLETED:
+        return False
+    guest = await last_change(conn, system.id, skip_nothing=True)
+    return guest is None or guest.begun_at < last.begun_at
 
 
 async def _require_unchanged(conn: AsyncConnection, run: Run, system: System) -> None:

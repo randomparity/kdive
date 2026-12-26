@@ -18,6 +18,7 @@ from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from kdive.services.runs.steps import step_progress
 from tests.integration.live_stack.build_use_recovery import _leave_pin
 from tests.integration.ownership.converted import Scene, cancel, run_scene
+from tests.support.effects import hold_system, release_hold
 
 type _Dsns = Callable[[str], str]
 
@@ -81,6 +82,11 @@ async def _settled(world: Scene, *, results: list[str | None], calls: int) -> No
     )
     assert row["n"] == 2, "one entry is the request, the other the installed kernel"
     await _build_can_go(world)
+
+
+async def _changes(world: Scene) -> list[tuple[str, str]]:
+    rows = await world.rows("SELECT operation, result FROM effects ORDER BY begun_at")
+    return [(row["operation"], row["result"]) for row in rows]
 
 
 async def _build_can_go(world: Scene) -> None:
@@ -242,6 +248,28 @@ def test_a_system_replaced_before_the_call_is_left_alone(
         with patch.object(install, "require_recoverable", meanwhile):
             assert await world.work() is not None
         await world.expect(job="failed", system="reprovisioning", results=[], calls=0, domain=True)
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_an_install_in_a_guest_that_was_replaced_since_is_repeated(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(world.work(delayed=True, renew=False))
+            await world.called()
+            await world.lease_expired()
+            world.end_call()
+        change, _ = await hold_system(world.owner, world.system, operation="provision")
+        await release_hold(world.owner, change, result="completed")
+        assert await world.work() is not None
+        assert await _changes(world) == [
+            ("install", "completed"),
+            ("provision", "completed"),
+            ("install", "completed"),
+        ]
+        assert (await step_progress(world.owner, _run_id(world))).install == "succeeded"
 
     _run(migrated_url, authority_role_dsns, drive)
 
