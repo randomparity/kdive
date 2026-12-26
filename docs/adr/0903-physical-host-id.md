@@ -236,7 +236,8 @@ is not a leaked one.
 - A host can close between the last check of a job and the call to its provider.
 - If the System of a closed row is torn down, the job asks the new machine, finds no guest and ends
   as done, although the guest can still run on the old machine. If the old machine is registered
-  under another address, the sweep finds the guest there and closes it. If not, nothing finds it.
+  under another address, the sweep finds the guest there and closes that resource. If not, nothing
+  finds it.
 - The provision job of an authority-owned System is refused before it asks the authority, but does
   not fail the System at once. It is repeated like any attempt without a receipt.
 - If two addresses are exchanged between two passes, the row that is read first can become a
