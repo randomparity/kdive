@@ -394,7 +394,9 @@ end would have got around that, because the reconciler left every canceled job a
 that rule, which the #2978 and #3940 amendments state, for one case. It also replaces, for the same
 case, two statements of the #3941 amendment "a guest does not outlive its investigation or its lease":
 that a `failed` System is torn down only if it has no teardown job, and that its one automatic job is
-never restarted by itself.
+never restarted by itself. The #3941 amendment of
+[ADR-0634](0634-leaked-mutation-obligations-repaired-by-reconciler.md) lists the first of them among
+its conditions, so the exception holds there too.
 
 `jobs.cancel` records in the job's `failure_context` that the Allocation was still live
 (`canceled_during_lease`), in the transaction that checks this. `repair_orphaned_systems` restarts the
