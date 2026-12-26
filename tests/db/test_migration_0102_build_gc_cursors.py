@@ -18,7 +18,7 @@ def test_0102_is_retained_in_migration_history(pg_conn: psycopg.Connection) -> N
 def test_0102_precedes_worker_incarnation_migration() -> None:
     migrations = migrate.discover_migrations()
 
-    assert [(migration.version, migration.filename) for migration in migrations[-110:]] == [
+    assert [(migration.version, migration.filename) for migration in migrations[-111:]] == [
         ("0103", "0103_worker_incarnations.sql"),
         ("0104", "0104_worker_fence_roles.sql"),
         ("0105", "0105_worker_fence_functions.sql"),
@@ -129,4 +129,5 @@ def test_0102_precedes_worker_incarnation_migration() -> None:
         ("0216", "0216_resource_leaked_domains.sql"),
         ("0217", "0217_resource_host_id.sql"),
         ("0218", "0218_resource_host_block.sql"),
+        ("0219", "0219_ssh_key_changes.sql"),
     ]

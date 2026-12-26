@@ -254,3 +254,9 @@ uses neither. A System that belongs to another row of the same machine is not a 
 - A clone whose original is not registered looks like its original. That is one machine with one row,
   so no capacity is counted twice. It is told apart as soon as the original is registered: the two
   then share one ID, and only one of them is open.
+
+### Amendment (2026-12-26): every way to end a refused provision (#3941)
+
+The limits above name only `systems.teardown` as the way to end the refused provision of an
+authority-owned System. `ops.force_teardown`, and `jobs.cancel` on its provision job, queue the same
+teardown. The slot returns when the authority has confirmed it and the allocation has ended.

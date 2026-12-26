@@ -263,12 +263,21 @@ async def _unknown_teardown(fleet: Fleet) -> None:
     await release_hold(fleet.conn, change, result="unknown")
 
 
-async def _unknown_teardown_then_nothing(fleet: Fleet) -> None:
-    await _unknown_teardown(fleet)
+async def _then(fleet: Fleet, operation: str, result: str) -> None:
     (system,) = fleet.domains.values()
     assert system is not None
-    change, _worker = await hold_system(fleet.conn, system)
-    await release_hold(fleet.conn, change, result="nothing")
+    change, _worker = await hold_system(fleet.conn, system, operation=operation)
+    await release_hold(fleet.conn, change, result=result)
+
+
+async def _unknown_teardown_then_nothing(fleet: Fleet) -> None:
+    await _unknown_teardown(fleet)
+    await _then(fleet, "teardown", "nothing")
+
+
+async def _unknown_teardown_then_a_key_change(fleet: Fleet) -> None:
+    await _unknown_teardown(fleet)
+    await _then(fleet, "authorize_ssh_key", "completed")
 
 
 _NOT_EXACT = [
@@ -286,6 +295,7 @@ _NOT_EXACT = [
     pytest.param(_canceled_teardown, "teardown of its System is canceled", id="canceled-teardown"),
     pytest.param(_unknown_teardown, "is unknown", id="unknown-teardown"),
     pytest.param(_unknown_teardown_then_nothing, "is unknown", id="unknown-then-nothing"),
+    pytest.param(_unknown_teardown_then_a_key_change, "is unknown", id="unknown-then-a-key"),
 ]
 
 
@@ -450,12 +460,18 @@ async def test_a_periodic_pass_ends_no_block_because_another_machine_has_no_doma
     assert await fleet.records() == ({} if cleared else records)
 
 
-async def test_a_periodic_pass_checks_a_host_that_never_had_an_id(fleet: Fleet) -> None:
+@pytest.mark.parametrize(
+    ("block", "reading"),
+    [("not_read", HostIdProblem.MISSING), ("missing", HostIdProblem.UNREADABLE)],
+)
+async def test_a_periodic_pass_checks_a_host_that_never_had_an_id(
+    fleet: Fleet, block: str, reading: HostIdProblem
+) -> None:
     await fleet.leak()
     await fleet.conn.execute(
-        "UPDATE resources SET accepted_host_id = NULL, host_block = 'not_read'"
+        "UPDATE resources SET accepted_host_id = NULL, host_block = %s", (block,)
     )
-    fleet.host_id = HostIdProblem.MISSING
+    fleet.host_id = reading
     async with fleet.pool.connection() as conn:
         assert await sweep.repair_leaked_domains(conn, fleet, _RESOLVER, host_id_warnings={}) == 1
 

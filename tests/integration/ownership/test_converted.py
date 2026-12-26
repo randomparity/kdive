@@ -145,7 +145,7 @@ def test_case_that_a_real_provider_requires(
 
 
 def test_every_operation_claims_every_case() -> None:
-    recorded = (PROVISION, TEARDOWN, JobKind.REPROVISION)
+    recorded = (PROVISION, TEARDOWN, JobKind.REPROVISION, JobKind.AUTHORIZE_SSH_KEY)
     assert dict(PROVED_ON_FAKE) == {kind: frozenset(FakeCase) for kind in recorded}
 
 

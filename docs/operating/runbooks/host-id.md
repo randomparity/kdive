@@ -5,11 +5,12 @@ machine, or that an address now leads to another machine. The reasons are in
 [ADR-0903](../../adr/0903-physical-host-id.md).
 
 A host without a valid ID takes no new work. Its running work and the teardown of its Systems go on.
-If it had an ID, `systems.provision` and `systems.reprovision` are refused as well, also for an
-allocation that was granted before, because the guest could start on another machine. A job that
-finds the host closed fails its System. Only a System that a provider-host authority owns stays
-`provisioning`. In both cases tear the System down and request another allocation.
-Only `byo-host` resources are exempt, because KDIVE cannot ask them for an ID.
+If it had an ID that is now `missing` or `changed`, `systems.provision` and `systems.reprovision` are
+refused as well, also for an allocation that was granted before, because the guest could start on
+another machine. A job that finds this fails its System. The exception is a System that a
+provider-host authority owns: it stays `provisioning`. In both cases tear the System down and request
+another allocation. If that teardown does not end, see
+[exhausted authority System provision](exhausted-authority-system-provision.md). Only `byo-host` resources are exempt, because KDIVE cannot ask them for an ID.
 
 ## Install it
 
@@ -133,6 +134,10 @@ On a host with running work, `renew` has a price. The host then has another ID t
 accepted with. It takes no new work, and creates no guest for the allocations that it has, until all
 of them are released and their slots returned. Only then does KDIVE accept the new ID. So release the
 work first if you can.
+
+If a second resource of this host was accepted with the new ID before, the reconciler can record the
+running guests as [leaked domains](leaked-domain.md) on it, because their slots count under the other
+ID. The host then stays closed until you have inspected them.
 
 `renew` deletes the old ID before it creates the new one. If it stops in between, the host has no
 ID, and the reconciler reports it as `missing`. Run `renew` again.

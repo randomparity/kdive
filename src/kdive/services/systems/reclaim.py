@@ -19,6 +19,7 @@ from kdive.domain.capacity.state import SystemState
 from kdive.domain.lifecycle.records import System
 from kdive.providers.shared.runtime_paths import pcap_dir
 from kdive.security.secrets.system_bootstrap_key import delete_system_bootstrap_key
+from kdive.services.allocation.occupancy import OCCUPYING_ALLOCATION_STATE_VALUES
 from kdive.services.effects import EffectOperation, EffectResult, last_change
 from kdive.store.objectstore import artifact_key
 
@@ -37,6 +38,17 @@ class RetiredKeyBatchDeleter(Protocol):
     """Bounded object-store retirement surface for System teardown artifacts."""
 
     def delete_retired_key_batch(self, key: str, limit: int) -> bool: ...
+
+
+async def guest_is_leaving(conn: AsyncConnection, system: System) -> bool:
+    """Whether a teardown of the System is waiting or running, or its Allocation lost its slot."""
+    cur = await conn.execute(
+        "SELECT EXISTS (SELECT 1 FROM jobs WHERE dedup_key = %s AND state IN ('queued', 'running'))"
+        " OR NOT EXISTS (SELECT 1 FROM allocations WHERE id = %s AND state = ANY(%s))",
+        (f"{system.id}:teardown", system.allocation_id, OCCUPYING_ALLOCATION_STATE_VALUES),
+    )
+    row = await cur.fetchone()
+    return row is None or row[0]
 
 
 async def _system_artifact_rows(

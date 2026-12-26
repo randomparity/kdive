@@ -44,6 +44,7 @@ from tests.mcp.systems_support import provider_resolver as _provider_resolver
 from tests.mcp.systems_support import provisioning_profile as _profile
 from tests.mcp.systems_support import stored_key_kind
 from tests.services.external_boot.conftest import seed_activation
+from tests.support.worker_fence import claim_job, run_claimed
 
 _GOOD_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 agent@host"
 
@@ -738,6 +739,7 @@ def test_authorize_ssh_key_carries_the_stored_port_once_activated(
             "system_id": sys_id,
             "public_key": _GOOD_KEY,
             "ssh_forward_port": _FORWARD,
+            "guest": "first",
         }
 
     asyncio.run(_run())
@@ -808,7 +810,7 @@ def test_other_systems_keep_the_provider_read_and_a_port_free_payload(migrated_u
         assert ssh["port"] == 22022
         assert connector.seen_forwards == [None, None, None]
         assert probe_payload == {"system_id": sys_id}
-        assert key_payload == {"system_id": sys_id, "public_key": _GOOD_KEY}
+        assert key_payload == {"system_id": sys_id, "public_key": _GOOD_KEY, "guest": "first"}
 
     asyncio.run(_run())
 
@@ -884,13 +886,15 @@ def test_an_authorize_job_reaches_the_owned_system_as_the_worker_role(
                     conn, UUID(sys_id), secret_registry=SecretRegistry()
                 )
             resp = await authorize_ssh_key(pool, _ctx(), sys_id, _GOOD_KEY, resolver=resolver)
-            job = await _stored_job(pool, resp.object_id)
+            async with pool.connection() as conn:
+                job = await claim_job(conn, await _stored_job(pool, resp.object_id))
             async with AsyncConnectionPool(
                 authority_role_dsns("kdive_worker"), min_size=1, max_size=2, open=False
             ) as worker_pool:
                 await _assert_worker_is_refused_the_binding(worker_pool, sys_id)
                 async with worker_pool.connection() as conn:
-                    await authorize_ssh_key_handler(
+                    await run_claimed(
+                        authorize_ssh_key_handler,
                         conn,
                         job,
                         resolver=resolver,

@@ -31,10 +31,21 @@ HELD_DETAIL = "an earlier change to this System has not been confirmed as finish
 
 
 class EffectOperation(StrEnum):
-    """The recorded operations, named after the provider port method they call."""
+    """The recorded operations, named after the provider port method or the job that runs them."""
 
     PROVISION = "provision"
     TEARDOWN = "teardown"
+    AUTHORIZE_SSH_KEY = "authorize_ssh_key"
+
+
+# The changes that create or remove a guest. Only they say whether a System still has one; a key
+# change happens inside the guest that is there.
+GUEST_CHANGES: LiteralString = "operation IN ('provision', 'teardown')"
+
+# The one operation whose hold ends with the proof that its worker ended (ADR 0902, amendment of
+# 2026-12-26). Its call travels over a connection to one guest and ends with that guest, and adding
+# the same key again is safe. That holds for no other operation.
+ENDS_WITH_ITS_WORKER = EffectOperation.AUTHORIZE_SSH_KEY
 
 
 class EffectResult(StrEnum):
@@ -77,7 +88,7 @@ class Hold:
         missing: list[JsonValue] = []
         if not self.worker_ended:
             missing.append("worker_ended")
-        if not self.host_rebooted:
+        if not self.host_rebooted and self.effect.operation != ENDS_WITH_ITS_WORKER:
             missing.append("provider_idle")
         return {
             "object": f"systems/{self.effect.system_id}",
@@ -93,6 +104,8 @@ class Hold:
                 "Wait for the call to finish. If its worker has died, ask the host operator to "
                 "run worker recovery, which records that the worker ended."
             )
+        if self.effect.operation == ENDS_WITH_ITS_WORKER:
+            return "Wait for the reconciler to release the hold."
         if self.effect.local_endpoint is None:
             return "Wait for the reconciler to ask the provider whether the change has ended."
         if not self.host_rebooted:
@@ -230,17 +243,32 @@ async def read_stalled_hold(conn: AsyncConnection, system_id: UUID) -> Hold | No
 async def last_change(
     conn: AsyncConnection, system_id: UUID, *, skip_nothing: bool = False
 ) -> Effect | None:
-    """Return the System's latest recorded change, finished or not.
+    """Return the latest change that created or removed the System's guest, finished or not.
 
     ``skip_nothing`` leaves out changes that are known to have done nothing.
     """
     return await _effect(
         conn,
-        "SELECT * FROM effects WHERE system_id = %s "
+        f"SELECT * FROM effects WHERE system_id = %s AND {GUEST_CHANGES} "
         "AND NOT (%s AND result IS NOT DISTINCT FROM 'nothing') "
         "ORDER BY begun_at DESC, id DESC LIMIT 1",
         (system_id, skip_nothing),
     )
+
+
+async def current_guest(conn: AsyncConnection, system_id: UUID) -> str:
+    """Name the guest that a ``ready`` System has now; a new guest always gets another name.
+
+    It is the provision that created the guest, or ``first`` if that was not recorded, because the
+    guest is older than recorded changes or belongs to a provider-host authority.
+    """
+    row = await _one(
+        conn,
+        "SELECT id FROM effects WHERE system_id = %s AND operation = 'provision' "
+        "ORDER BY begun_at DESC, id DESC LIMIT 1",
+        (system_id,),
+    )
+    return "first" if row is None else str(row[0])
 
 
 async def last_change_of_request(

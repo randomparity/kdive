@@ -132,3 +132,58 @@ Earlier decisions that change:
   call would still need inspection. The cost: a crash just before the call counts as one during it.
 
 [rpc]: https://github.com/libvirt/libvirt/blob/6c0a57fc43f4d42e9866adc6466baf69fdbb1368/src/rpc/virnetserver.c
+
+### Amendment (2026-12-26): one exception, for SSH key changes (#3941)
+
+Adding an SSH key to a guest (`authorize_ssh_key`) is a recorded change like the others, with one
+difference in its recovery. Its hold ends as soon as it is proved that its worker is finished or
+dead. Recovery closes it as *partly done* without asking the provider, and the next attempt adds the
+key again. The proof that the provider is idle is not needed.
+
+The reason is where the call runs. It does not go to a provider that could queue it. It is a script
+in the guest, started over one SSH connection:
+
+- **Before the connection,** only a process of the worker's service can still make it, and the proof
+  that this service run ended covers those processes too.
+- **After it,** the script runs in the guest that accepted it and ends with that guest. It cannot
+  reach the guest that replaces it, even at the same address, because a new guest does not know the
+  old connection.
+- **In the old guest,** a late script does no harm. A lock lets one script run at a time, a key that
+  is already there is not added again, and the new file replaces the old one in one step. So a script
+  that is cut off leaves all other keys and a usable file.
+- **The result is known.** Every attempt ends by reading the key back, so a repeat also settles what
+  an interrupted attempt did.
+
+While the worker may still be alive, the hold stays, so no reprovision can put a new guest of the
+System behind the address of a call that has not connected yet. A guest of another System that gets
+this address does not accept this System's login key, so the call ends there without effect. A guest
+that its owner has changed to accept every key can take the call. It learns only the public key that
+was to be added, and the job then reports a success that is not true. That also covers a System that belongs to a
+provider-host authority: its teardown does not wait for holds, and it cannot be reprovisioned.
+
+A key change is refused as soon as a teardown of its System is waiting, or its Allocation has given
+up its slot. This holds for the request and for a job that is already queued. So a queue of key
+changes delays the teardown by one call at most.
+
+`ENDS_WITH_ITS_WORKER` in `kdive.services.effects` names this one operation, and a test fails if
+recovery treats any other in this way. The reasons above do not hold for a change that a provider
+makes. Another operation needs its own decision and its own tests here.
+
+These changes also differ from provision and teardown in two ways:
+
+- They happen inside a guest, so they never say whether a System still has one. Every reader of the
+  last change to a guest skips them.
+- They need no provider that can report on earlier work, so a remote provider without that is not
+  refused.
+
+A key change belongs to one guest: the one that the System's last recorded provision created. The
+job is refused if the guest was replaced after the request, both before the call and in the
+transaction that records it. The same request returns the earlier job while that job is waiting,
+running or succeeded for this guest. For a new guest, or after a failed or canceled job, it starts a
+new attempt. Restoring a snapshot can also remove a key, because it puts back the guest's old disk.
+That is not covered here.
+
+Upgrade the workers and the reconciler before the server, or together with it. An older worker
+refuses a job that names its guest, and an older reconciler takes a key change for a change to the
+guest. A job that was queued before the upgrade names no guest, so only the state of the System is
+checked for it.

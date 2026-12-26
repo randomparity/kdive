@@ -16,7 +16,13 @@ from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import JobKind
 from kdive.jobs.handlers import change_guard, systems
 from kdive.jobs.handlers.change_guard import PROVED_ON_FAKE, FakeCase
-from kdive.jobs.payloads import Authorizing, ReprovisionPayload, SystemPayload, TeardownPayload
+from kdive.jobs.payloads import (
+    AuthorizeSshKeyPayload,
+    Authorizing,
+    ReprovisionPayload,
+    SystemPayload,
+    TeardownPayload,
+)
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import ChangeRecovery, ProviderRuntime
@@ -27,6 +33,10 @@ from tests.support.worker_fence import enqueue_and_claim, run_claimed
 
 _LOCAL = ChangeRecovery("qemu:///system", lambda _exc: False)
 _OPERATIONS = pytest.mark.parametrize("operation", list(PROVED_ON_FAKE))
+# A key change asks nothing of the provider, so how that would recover does not matter to it.
+_PROVIDER_CALLS = pytest.mark.parametrize(
+    "operation", [kind for kind in PROVED_ON_FAKE if kind is not JobKind.AUTHORIZE_SSH_KEY]
+)
 
 _JOBS: dict[JobKind, tuple[SystemState, type[SystemPayload], dict[str, Any]]] = {
     JobKind.PROVISION: (SystemState.PROVISIONING, SystemPayload, {}),
@@ -36,6 +46,7 @@ _JOBS: dict[JobKind, tuple[SystemState, type[SystemPayload], dict[str, Any]]] = 
         ReprovisionPayload,
         {"profile_digest": "d"},
     ),
+    JobKind.AUTHORIZE_SSH_KEY: (SystemState.READY, AuthorizeSshKeyPayload, {"public_key": "k"}),
 }
 
 
@@ -135,7 +146,7 @@ def test_an_operation_that_claims_no_case_is_refused(
     _expect(error, "operation_not_proved_on_fake")
 
 
-@_OPERATIONS
+@_PROVIDER_CALLS
 @pytest.mark.parametrize("kind", [ResourceKind.LOCAL_LIBVIRT, ResourceKind.REMOTE_LIBVIRT])
 def test_a_provider_on_another_host_is_refused(
     migrated_url: str, worker_dsn: str, operation: JobKind, kind: ResourceKind
@@ -144,7 +155,7 @@ def test_a_provider_on_another_host_is_refused(
     _expect(error, "provider_change_not_recoverable")
 
 
-@_OPERATIONS
+@_PROVIDER_CALLS
 def test_a_local_worker_without_a_boot_id_is_refused(
     migrated_url: str, worker_dsn: str, operation: JobKind
 ) -> None:

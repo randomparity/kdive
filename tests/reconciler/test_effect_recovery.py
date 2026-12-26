@@ -27,6 +27,7 @@ from kdive.providers.infra.reaping import NullReaper
 from kdive.providers.ports.work_status import RecordedChange, WorkFound
 from kdive.reconciler import loop
 from kdive.reconciler.repairs.effects import recover_unfinished_effects
+from kdive.services.effects import EffectOperation
 from tests.reconcile_helpers import make_reconcile_config
 from tests.reconciler.conftest import connect, seed_system
 from tests.support.effects import (
@@ -187,13 +188,22 @@ def test_finished_work_does_not_release_a_hold_whose_worker_may_still_act(
     assert _recover(migrated_url, dsn, prepare) == (None, None)
 
 
-def test_a_dead_worker_does_not_release_a_hold_the_provider_may_still_act_on(
-    migrated_url: str, dsn: str
+@pytest.mark.parametrize("operation", list(EffectOperation))
+def test_a_dead_worker_releases_only_the_hold_of_a_key_change(
+    migrated_url: str, dsn: str, operation: EffectOperation
 ) -> None:
-    async def prepare(case: _Case) -> None:
-        await case.end_worker()
+    """The provider may still act on every other change (ADR 0902, amendment of 2026-12-26)."""
+    released = operation == EffectOperation.AUTHORIZE_SSH_KEY
+    found = _recover(migrated_url, dsn, _Case.end_worker, operation=operation.value)
+    assert found == (("partial", "recovery") if released else (None, None))
 
-    assert _recover(migrated_url, dsn, prepare) == (None, None)
+
+def test_a_key_change_whose_worker_may_still_act_stays_open(migrated_url: str, dsn: str) -> None:
+    async def prepare(case: _Case) -> None:
+        await add_incarnation(case.owner, "after-reboot", local_binding(boot_id="boot-2"))
+
+    key_change = EffectOperation.AUTHORIZE_SSH_KEY.value
+    assert _recover(migrated_url, dsn, prepare, operation=key_change) == (None, None)
 
 
 @pytest.mark.parametrize("cause", ["running", "wrong_target"])

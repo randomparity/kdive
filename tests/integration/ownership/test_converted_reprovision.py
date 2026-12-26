@@ -15,7 +15,7 @@ from psycopg import AsyncConnection
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.operations.jobs import Job, JobKind, dispatch_lane_for_kind
 from kdive.jobs import queue
-from kdive.jobs.handlers import change_guard, systems
+from kdive.jobs.handlers import change_guard, recorded, systems
 from kdive.jobs.handlers.change_guard import PROVED_ON_FAKE, FakeCase
 from kdive.jobs.payloads import ReprovisionPayload
 from kdive.services.effects import EffectOperation
@@ -385,7 +385,7 @@ def test_a_reply_that_could_not_be_saved_is_not_asked_for_again(
     migrated_url: str, authority_role_dsns: _Dsns, call: EffectOperation
 ) -> None:
     async def drive(world: Scene) -> None:
-        original, failing = systems.finish, [call]
+        original, failing = recorded.finish, [call]
 
         async def finish(conn: AsyncConnection, change: Any, *args: Any, **kwargs: Any) -> bool:
             if failing and change.operation == failing[0]:
@@ -393,7 +393,7 @@ def test_a_reply_that_could_not_be_saved_is_not_asked_for_again(
                 raise psycopg.errors.DeadlockDetected("deadlock detected")
             return await original(conn, change, *args, **kwargs)
 
-        with patch.object(systems, "finish", finish):
+        with patch.object(recorded, "finish", finish):
             assert await world.work() is not None
             done = [*_before(call), "completed"]
             await world.expect(

@@ -2,10 +2,12 @@
 
 import os
 from collections.abc import Iterator
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
 
+from tests.integration.ownership.guests import Guests, reachable_guests
 from tests.integration.ownership.resources import Bucket
 from tests.store.conftest import (
     _acquire_seaweedfs_endpoint,
@@ -51,3 +53,11 @@ def bucket(endpoint_settings: tuple[str, str, str]) -> Iterator[Bucket]:
     finally:
         _empty_bucket(client, bucket.name)
         client.delete_bucket(Bucket=bucket.name)
+
+
+@pytest.fixture
+def guests(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Guests]:
+    """The guests that this test's workers reach with ``ssh``."""
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    with reachable_guests(tmp_path) as world:
+        yield world

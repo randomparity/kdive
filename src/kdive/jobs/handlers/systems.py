@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from uuid import UUID
 
@@ -32,15 +32,15 @@ from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.lifecycle.records import System
 from kdive.domain.lifecycle.rules import TERMINAL_SYSTEM_STATES
 from kdive.domain.operations.jobs import Job, JobKind
-from kdive.jobs import queue
 from kdive.jobs.context import context_from_job as job_context_from_job
 from kdive.jobs.context import invocation_from_job
-from kdive.jobs.failures import JobFailure, describe_failure
+from kdive.jobs.failures import describe_failure
 from kdive.jobs.handlers.change_guard import require_recoverable
 from kdive.jobs.handlers.connectivity.ssh_authorize import authorize_ssh_key_handler
 from kdive.jobs.handlers.connectivity.ssh_reachable import check_ssh_reachable_handler
 from kdive.jobs.handlers.external_boot.operations import ExternalBootOperations
 from kdive.jobs.handlers.external_boot.router import route_marked
+from kdive.jobs.handlers.recorded import complete_job, fail_job, save_end
 from kdive.jobs.handlers.system_authority import (
     AuthoritySystemWorkerPorts,
     execute_authority_system_job,
@@ -75,11 +75,8 @@ from kdive.services.effects import (
     ReturnUnsaved,
     before_call,
     begin,
-    finish,
-    finish_without_change,
     last_change,
     last_change_of_request,
-    record_return,
     require_free,
 )
 from kdive.services.systems.reclaim import (
@@ -304,69 +301,6 @@ def _not_repeatable(change: Effect) -> CategorizedError:
     )
 
 
-type _SaveJob = Callable[[], Awaitable[Job | None]]
-
-
-async def _save(
-    conn: AsyncConnection,
-    job: Job,
-    change: Effect | UUID,
-    result: EffectResult,
-    save: _SaveJob,
-    *,
-    credential: SecretStr,
-    failure: Exception | None = None,
-) -> Finalized:
-    """Run ``save`` with the end of ``change``, or of the job if its System needed no new change.
-
-    If the job has already ended, only the change's own result is saved, which releases its hold;
-    the reconciler then settles the System.
-
-    Raises:
-        ReturnUnsaved: Nothing was saved. The next attempt settles the System from ``result``.
-    """
-    saved: Job | None = None
-
-    async def settle() -> None:
-        nonlocal saved
-        saved = await save()
-
-    if isinstance(change, UUID):
-        await finish_without_change(conn, job, change, settle, credential=credential)
-    else:
-        try:
-            if not await finish(conn, change, result, settle, credential=credential):
-                await record_return(conn, change, result, credential=credential)
-        except Exception as exc:
-            raise ReturnUnsaved(change, result) from exc
-    return Finalized(saved, failure)
-
-
-async def _fail_job(
-    conn: AsyncConnection, job: Job, failure: JobFailure, *, credential: SecretStr
-) -> Job:
-    return await queue.fail(
-        conn,
-        job,
-        failure.category,
-        incarnation_credential=credential,
-        terminal=failure.terminal,
-        failure_context=failure.context,
-    )
-
-
-async def _complete_job(
-    conn: AsyncConnection, job: Job, system_id: UUID, *, credential: SecretStr
-) -> Job | None:
-    return await queue.complete(
-        conn,
-        job.id,
-        str(system_id),
-        claim_number=job.claim_number,
-        incarnation_credential=credential,
-    )
-
-
 @dataclass(frozen=True, slots=True)
 class _Build:
     """A provision or reprovision job at work on its System.
@@ -420,9 +354,9 @@ class _Build:
         async def save() -> Job | None:
             await _mark_ready(conn, self.job, self.system, profile, domain_name)
             await _save_local_resolved_cpu(conn, self.binding.kind, system_id, resolved_cpu)
-            return await _complete_job(conn, self.job, system_id, credential=self.credential)
+            return await complete_job(conn, self.job, str(system_id), credential=self.credential)
 
-        return await _save(
+        return await save_end(
             conn, self.job, change, EffectResult.COMPLETED, save, credential=self.credential
         )
 
@@ -432,9 +366,9 @@ class _Build:
 
         async def save() -> Job:
             await _mark_failed(self.conn, self.job, self.system, failure.category)
-            return await _fail_job(self.conn, self.job, failure, credential=self.credential)
+            return await fail_job(self.conn, self.job, failure, credential=self.credential)
 
-        return await _save(
+        return await save_end(
             self.conn,
             self.job,
             change,
@@ -461,7 +395,7 @@ class _Build:
         async def keep_job() -> Job:
             return self.job
 
-        saved = await _save(
+        saved = await save_end(
             self.conn,
             self.job,
             effect,
@@ -955,7 +889,7 @@ async def teardown_handler(
                 transition="tearing_down->torn_down",
                 tool="systems.teardown",
             )
-        return await _complete_job(conn, job, system_id, credential=credential)
+        return await complete_job(conn, job, str(system_id), credential=credential)
 
     if isinstance(change, Effect):
         try:
@@ -964,16 +898,18 @@ async def teardown_handler(
             if recovery.reply_lost(exc):
                 raise ReturnUnsaved(change, None) from exc
             failure = describe_failure(job, exc, secret_registry)
-            return await _save(
+            return await save_end(
                 conn,
                 job,
                 change,
                 EffectResult.PARTIAL,
-                functools.partial(_fail_job, conn, job, failure, credential=credential),
+                functools.partial(fail_job, conn, job, failure, credential=credential),
                 credential=credential,
                 failure=exc,
             )
-    done = await _save(conn, job, change, EffectResult.COMPLETED, torn_down, credential=credential)
+    done = await save_end(
+        conn, job, change, EffectResult.COMPLETED, torn_down, credential=credential
+    )
     if done.job is not None:
         await _reclaim_core(conn, artifact_store, system_id)
     return done
@@ -1065,7 +1001,11 @@ def register_handlers(
     registry.register(
         JobKind.AUTHORIZE_SSH_KEY,
         lambda conn, job: authorize_ssh_key_handler(
-            conn, job, resolver=resolver, secret_registry=secret_registry
+            conn,
+            job,
+            resolver=resolver,
+            secret_registry=secret_registry,
+            credential=incarnation_credential,
         ),
     )
     registry.register(

@@ -1,7 +1,7 @@
 """systems.ssh_info / systems.authorize_ssh_key handlers (ADR-0271, #782).
 
 ``ssh_info`` discloses the provider-agnostic SSH connection descriptor for a ready System;
-``authorize_ssh_key`` enqueues a worker job that appends the agent's validated public key to the
+``authorize_ssh_key`` enqueues a worker job that adds the agent's validated public key to the
 guest root ``authorized_keys`` over the managed-key loopback SSH. KDIVE never holds the agent's
 private key.
 """
@@ -33,9 +33,11 @@ from kdive.mcp.tools._common import not_found as _not_found
 from kdive.mcp.tools.lifecycle.support._idempotency import dedup_replay
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
+from kdive.security import audit
 from kdive.security.authz.context import RequestContext
 from kdive.security.authz.rbac import Role, require_role
 from kdive.security.ssh_authorized_key import validate_authorized_public_key
+from kdive.services.effects import current_guest
 from kdive.services.external_boot import (
     ExternalBootDenied,
     ExternalBootOperation,
@@ -45,9 +47,12 @@ from kdive.services.systems.authority_owned import (
     authority_ssh_forward_port,
     ordinary_mutation_is_fenced,
 )
+from kdive.services.systems.reclaim import guest_is_leaving
 
 _SSH_USER = "root"
+_REPEAT = queue.JobRecyclePolicy.FAILED_OR_CANCELED
 _NOT_READY_DETAIL = "System is not ready; SSH is available only on a ready System."
+_LEAVING_DETAIL = "System is about to be torn down; no SSH key is added to it any more."
 # The local-libvirt forward is rendered on every domain now (ADR-0281, #937), so a None endpoint
 # on a ready System means the provider exposes no SSH forward — a remote-libvirt instance without
 # SSH parity — not a missing per-profile credential.
@@ -162,9 +167,11 @@ async def authorize_ssh_key(
                 return ToolResponse.failure_from_error(system_id, exc)
             # Probe the stable key before the admission guard or any provider read. An existing
             # job remains a replay even when a later activation now fences fresh SSH mutations.
+            # The guest is part of the key because a new one starts without the agent's key (#3941).
             fingerprint = hashlib.sha256(normalized.encode()).hexdigest()[:16]
-            dedup_key = f"{system_id}:authorize_ssh_key:{fingerprint}"
-            replay = await dedup_replay(conn, dedup_key)
+            guest = await current_guest(conn, uid)
+            dedup_key = f"{uid}:authorize_ssh_key:{guest}:{fingerprint}"
+            replay = await dedup_replay(conn, dedup_key, recycle=_REPEAT)
             if replay is not None:
                 return ToolResponse.from_job(replay)
             try:
@@ -190,6 +197,7 @@ async def authorize_ssh_key(
             # The dedup_key includes the key fingerprint so re-authorizing the *same* key is
             # idempotent, but a *distinct* key gets its own job — a System-only key would collapse
             # every key after the first into the first job (dedup_key is a permanent UNIQUE column).
+            # A failed or canceled job is started again.
             # SAVEPOINT, not a top-level transaction: `conn` already read the System above, so
             # this block defers to the request's own commit and holds the SYSTEM lock until then.
             # Nothing but the envelope render follows it, so the lock never spans later work.
@@ -198,7 +206,7 @@ async def authorize_ssh_key(
                 # its only replay path — a caller has no keyed escape hatch. Probed ahead of the
                 # guard: re-authorizing the same key while its job is live must keep returning
                 # that job rather than becoming a refusal.
-                replay = await dedup_replay(conn, dedup_key)
+                replay = await dedup_replay(conn, dedup_key, recycle=_REPEAT)
                 if replay is not None:
                     return ToolResponse.from_job(replay)
                 try:
@@ -210,14 +218,35 @@ async def authorize_ssh_key(
                     )
                 except ExternalBootDenied as exc:
                     return _external_boot_denial(system_id, exc, ctx)
+                if await guest_is_leaving(conn, system):
+                    return ToolResponse.failure(
+                        system_id, ErrorCategory.READINESS_FAILURE, detail=_LEAVING_DETAIL
+                    )
                 job = await queue.enqueue(
                     conn,
                     JobKind.AUTHORIZE_SSH_KEY,
                     AuthorizeSshKeyPayload(
-                        system_id=system_id, public_key=normalized, ssh_forward_port=forward
+                        system_id=str(uid),
+                        public_key=normalized,
+                        ssh_forward_port=forward,
+                        guest=guest,
                     ),
                     job_authorizing(ctx, system.project),
                     dedup_key,
+                    recycle=_REPEAT,
+                )
+                # A failed job that starts again keeps its first requester, so record this one.
+                await audit.record(
+                    conn,
+                    ctx,
+                    audit.AuditEvent(
+                        tool="systems.authorize_ssh_key",
+                        object_kind="systems",
+                        object_id=uid,
+                        transition="authorize_ssh_key:queued",
+                        args={"system_id": str(uid), "job_id": str(job.id), "key": fingerprint},
+                        project=system.project,
+                    ),
                 )
     return ToolResponse.from_job(job)
 

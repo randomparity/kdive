@@ -26,7 +26,13 @@ from kdive.reconciler.repairs.systems import (
     repair_stalled_tearing_down_systems,
 )
 from tests.reconciler.conftest import connect, seed_system
-from tests.support.effects import add_incarnation, end_incarnation, hold_system, local_binding
+from tests.support.effects import (
+    add_incarnation,
+    end_incarnation,
+    hold_system,
+    local_binding,
+    release_hold,
+)
 
 _CONSUMED = {"automatic_teardown_replay_v1": "consumed"}
 
@@ -165,9 +171,13 @@ def test_an_ended_provision_fails_the_system_and_queues_its_removal(
     _drive(migrated_url, dsn, body)
 
 
+@pytest.mark.parametrize("key_change", [False, True])
 @pytest.mark.parametrize("job_state", ["canceled", "failed"])
 def test_a_completed_teardown_is_settled_after_its_job_ended(
-    migrated_url: str, authority_role_dsns: Callable[[str], str], job_state: str
+    migrated_url: str,
+    authority_role_dsns: Callable[[str], str],
+    job_state: str,
+    key_change: bool,
 ) -> None:
     """Only the scheduled pass may: the server role cannot delete what the ledger lists."""
 
@@ -175,6 +185,9 @@ def test_a_completed_teardown_is_settled_after_its_job_ended(
         system, job, _worker = await _seed(
             owner, "teardown", job_state=job_state, result="completed"
         )
+        if key_change:
+            later, _worker = await hold_system(owner, system, operation="authorize_ssh_key")
+            await release_hold(owner, later, result="partial")
         await owner.execute(
             "INSERT INTO system_devices (system_id, kind, state) VALUES (%s, 'nic', 'attached')",
             (system,),

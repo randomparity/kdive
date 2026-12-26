@@ -14,8 +14,10 @@ from uuid import UUID, uuid4
 import pytest
 from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
+from pydantic import SecretStr
 
 from kdive.domain.capacity.state import SystemState
+from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.lifecycle.records import System
 from kdive.domain.operations.jobs import Job, JobKind, JobState
@@ -29,14 +31,17 @@ from kdive.jobs.handlers.connectivity.ssh_authorize import (
     build_authorize_argv,
 )
 from kdive.jobs.handlers.connectivity.ssh_reachable import ReachResult
+from kdive.jobs.payloads import AuthorizeSshKeyPayload, Authorizing
 from kdive.providers.local_libvirt.lifecycle.connect import LocalLibvirtConnect
 from kdive.providers.ports.handles import SystemHandle
 from kdive.providers.shared.runtime_paths import libvirt_system_handle
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.security.secrets.system_bootstrap_key import ensure_system_bootstrap_key
+from tests.support.worker_fence import enqueue_and_claim, run_claimed
 
 _NOW = datetime(2025, 1, 1)
 _KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 agent@host"
+_CREDENTIAL = SecretStr("unused")
 
 
 @pytest.fixture
@@ -56,7 +61,9 @@ def system_record(monkeypatch: pytest.MonkeyPatch) -> None:
         )
 
     monkeypatch.setattr(ssh_authorize.SYSTEMS, "get", get)
+    monkeypatch.setattr(ssh_authorize, "guest_is_leaving", AsyncMock(return_value=False))
     monkeypatch.setattr(ssh_authorize, "require_free", AsyncMock())
+    monkeypatch.setattr(ssh_authorize, "last_change_of_request", AsyncMock(return_value=None))
 
 
 async def _reachable(_host: str, _port: int) -> ReachResult:
@@ -115,7 +122,8 @@ def _authority_resolver() -> MagicMock:
         ssh_connect=lambda _host, _port: True,
     )
     binding = SimpleNamespace(
-        runtime=SimpleNamespace(connector=connector, system_handle=libvirt_system_handle)
+        kind=ResourceKind.LOCAL_LIBVIRT,
+        runtime=SimpleNamespace(connector=connector, system_handle=libvirt_system_handle),
     )
     resolver = MagicMock()
     resolver.binding_for_system = AsyncMock(return_value=binding)
@@ -128,7 +136,8 @@ def _resolver(
     connector = MagicMock()
     connector.recorded_ssh_endpoint = MagicMock(return_value=endpoint, side_effect=raises)
     binding = SimpleNamespace(
-        runtime=SimpleNamespace(connector=connector, system_handle=libvirt_system_handle)
+        kind=ResourceKind.LOCAL_LIBVIRT,
+        runtime=SimpleNamespace(connector=connector, system_handle=libvirt_system_handle),
     )
     resolver = MagicMock()
     resolver.binding_for_system = AsyncMock(return_value=binding)
@@ -146,7 +155,7 @@ def test_argv_is_fixed_and_excludes_the_key() -> None:
     assert argv.count(argv[-1]) == 1
     script = argv[-1]
     assert "flock" in script and "grep -qxF" in script
-    assert "key=$(cat)" in script
+    assert "read -r key" in script
     assert argv[argv.index("-i") + 1] == "/tmp/kdive-bootkey-use-x/id"
 
 
@@ -190,6 +199,7 @@ def test_handler_unprovisioned_is_configuration_error() -> None:
                 _job(),
                 resolver=resolver,
                 secret_registry=SecretRegistry(),
+                credential=_CREDENTIAL,
                 ssh_exec=lambda _argv, _key: None,
             )
         )
@@ -226,6 +236,7 @@ def test_handler_propagates_absent_domain_distinctly() -> None:
                 _job(),
                 resolver=resolver,
                 secret_registry=SecretRegistry(),
+                credential=_CREDENTIAL,
                 ssh_exec=lambda _argv, _key: None,
             )
         )
@@ -268,6 +279,7 @@ def test_handler_unreachable_preflight_fails_fast_terminal(
                 _job(),
                 resolver=resolver,
                 secret_registry=SecretRegistry(),
+                credential=_CREDENTIAL,
                 ssh_exec=_ssh,
                 probe=_probe,
             )
@@ -301,6 +313,7 @@ def test_handler_preflight_reason_survives_failure_context() -> None:
                 _job(),
                 resolver=resolver,
                 secret_registry=SecretRegistry(),
+                credential=_CREDENTIAL,
                 ssh_exec=lambda _argv, _key: None,
                 probe=_probe_returning(ReachResult.missing_banner()),
             )
@@ -338,16 +351,24 @@ async def _seed_system(conn: AsyncConnection) -> UUID:
     return system_id
 
 
-def _carried_forward_job(system_id: UUID, port: int) -> Job:
-    payload = {"system_id": str(system_id), "public_key": _KEY, "ssh_forward_port": port}
-    return _job_for(system_id).model_copy(update={"payload": payload})
+async def _claimed(conn: AsyncConnection, system_id: UUID, *, port: int | None = None) -> Job:
+    """The System's key job, held by a worker as the handler requires."""
+    return await enqueue_and_claim(
+        conn,
+        JobKind.AUTHORIZE_SSH_KEY,
+        AuthorizeSshKeyPayload(system_id=str(system_id), public_key=_KEY, ssh_forward_port=port),
+        Authorizing(principal="user", agent_session=None, project="proj"),
+        f"{system_id}:authorize_ssh_key",
+    )
 
 
-@pytest.mark.parametrize("state", ["failed", "torn_down"])
-def test_handler_refuses_a_carried_forward_when_the_system_left_ready(
+@pytest.mark.parametrize("carried", [False, True])
+@pytest.mark.parametrize("state", ["paused", "tearing_down", "failed", "torn_down"])
+def test_handler_refuses_a_system_that_left_ready(
     migrated_url: str,
     authority_role_dsns: Callable[[str], str],
     state: str,
+    carried: bool,
 ) -> None:
     async def _unexpected_probe(_host: str, _port: int) -> ReachResult:
         raise AssertionError("a System that left ready must not be probed")
@@ -361,6 +382,7 @@ def test_handler_refuses_a_carried_forward_when_the_system_left_ready(
             async with pool.connection() as conn:
                 system_id = await _seed_system(conn)
                 await conn.execute("UPDATE systems SET state=%s WHERE id=%s", (state, system_id))
+                job = await _claimed(conn, system_id, port=41234 if carried else None)
             async with (
                 AsyncConnectionPool(
                     authority_role_dsns("kdive_worker"), min_size=1, max_size=2, open=False
@@ -368,9 +390,10 @@ def test_handler_refuses_a_carried_forward_when_the_system_left_ready(
                 worker_pool.connection() as conn,
             ):
                 with pytest.raises(CategorizedError) as caught:
-                    await authorize_ssh_key_handler(
+                    await run_claimed(
+                        authorize_ssh_key_handler,
                         conn,
-                        _carried_forward_job(system_id, 41234),
+                        job,
                         resolver=_authority_resolver(),
                         secret_registry=SecretRegistry(),
                         ssh_exec=_unexpected_exec,
@@ -392,7 +415,7 @@ def test_handler_authorizes_via_per_system_key_and_cleans_up_temp_key(
             async with pool.connection() as conn:
                 system_id = await _seed_system(conn)
                 await ensure_system_bootstrap_key(conn, system_id, secret_registry=SecretRegistry())
-                job = _job_for(system_id)
+                job = await _claimed(conn, system_id)
                 resolver = _resolver(("127.0.0.1", 22022))
 
                 recorded: list[tuple[list[str], str]] = []
@@ -416,7 +439,8 @@ def test_handler_authorizes_via_per_system_key_and_cleans_up_temp_key(
                 ) as worker_pool,
                 worker_pool.connection() as conn,
             ):
-                result = await authorize_ssh_key_handler(
+                result = await run_claimed(
+                    authorize_ssh_key_handler,
                     conn,
                     job,
                     resolver=resolver,
@@ -439,26 +463,23 @@ def test_handler_authorizes_via_per_system_key_and_cleans_up_temp_key(
 
 
 @pytest.mark.parametrize("recorded_name", [None, "", "retained-provider-target"])
-@pytest.mark.parametrize("state", [SystemState.READY, SystemState.PAUSED])
 def test_handler_resolves_endpoint_by_domain_name(
     migrated_url: str,
     authority_role_dsns: Callable[[str], str],
     recorded_name: str | None,
-    state: SystemState,
 ) -> None:
-    # Ordinary jobs retain their provider lookup even if the System is no longer READY;
-    # a persisted custom name wins over the provider's unnamed-System fallback.
+    # A persisted custom name wins over the provider's unnamed-System fallback.
     async def _run() -> tuple[str, UUID]:
         async with AsyncConnectionPool(migrated_url, min_size=1, max_size=2, open=False) as pool:
             await pool.open()
             async with pool.connection() as conn:
                 system_id = await _seed_system(conn)
                 await conn.execute(
-                    "UPDATE systems SET domain_name = %s, state = %s WHERE id = %s",
-                    (recorded_name, state.value, system_id),
+                    "UPDATE systems SET domain_name = %s WHERE id = %s",
+                    (recorded_name, system_id),
                 )
                 await ensure_system_bootstrap_key(conn, system_id, secret_registry=SecretRegistry())
-                job = _job_for(system_id)
+                job = await _claimed(conn, system_id)
                 resolver = _resolver(("127.0.0.1", 22022))
                 connector = resolver.binding_for_system.return_value.runtime.connector
 
@@ -468,7 +489,8 @@ def test_handler_resolves_endpoint_by_domain_name(
                 ) as worker_pool,
                 worker_pool.connection() as conn,
             ):
-                await authorize_ssh_key_handler(
+                await run_claimed(
+                    authorize_ssh_key_handler,
                     conn,
                     job,
                     resolver=resolver,
@@ -499,7 +521,7 @@ def test_handler_ssh_failure_propagates_transport_failure(
             async with pool.connection() as conn:
                 system_id = await _seed_system(conn)
                 await ensure_system_bootstrap_key(conn, system_id, secret_registry=SecretRegistry())
-                job = _job_for(system_id)
+                job = await _claimed(conn, system_id)
                 resolver = _resolver(("127.0.0.1", 22022))
             async with (
                 AsyncConnectionPool(
@@ -508,7 +530,8 @@ def test_handler_ssh_failure_propagates_transport_failure(
                 worker_pool.connection() as conn,
             ):
                 with pytest.raises(CategorizedError) as excinfo:
-                    await authorize_ssh_key_handler(
+                    await run_claimed(
+                        authorize_ssh_key_handler,
                         conn,
                         job,
                         resolver=resolver,
@@ -642,6 +665,7 @@ def test_unreachable_preflight_failure_context_carries_console_tail(
                 _job_for(system_id),
                 resolver=resolver,
                 secret_registry=registry,
+                credential=_CREDENTIAL,
                 ssh_exec=lambda _argv, _key: None,
                 probe=_probe_returning(ReachResult.missing_banner()),
             )
@@ -663,7 +687,7 @@ def test_handler_no_bootstrap_key_is_configuration_error(
             await pool.open()
             async with pool.connection() as conn:
                 system_id = await _seed_system(conn)  # no ensure_system_bootstrap_key call
-                job = _job_for(system_id)
+                job = await _claimed(conn, system_id)
                 resolver = _resolver(("127.0.0.1", 22022))
             async with (
                 AsyncConnectionPool(
@@ -672,7 +696,8 @@ def test_handler_no_bootstrap_key_is_configuration_error(
                 worker_pool.connection() as conn,
             ):
                 with pytest.raises(CategorizedError) as excinfo:
-                    await authorize_ssh_key_handler(
+                    await run_claimed(
+                        authorize_ssh_key_handler,
                         conn,
                         job,
                         resolver=resolver,
@@ -685,14 +710,9 @@ def test_handler_no_bootstrap_key_is_configuration_error(
     asyncio.run(_run())
 
 
-@pytest.mark.parametrize("carried", [False, True])
-def test_missing_authorization_system_keeps_its_existing_error(
-    monkeypatch: pytest.MonkeyPatch, carried: bool
-) -> None:
+def test_a_missing_system_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ssh_authorize.SYSTEMS, "get", AsyncMock(return_value=None))
     job = _job()
-    if carried:
-        job = job.model_copy(update={"payload": {**job.payload, "ssh_forward_port": 22022}})
     resolver = _resolver(("127.0.0.1", 22022))
     with pytest.raises(CategorizedError) as caught:
         asyncio.run(
@@ -701,15 +721,9 @@ def test_missing_authorization_system_keeps_its_existing_error(
                 job,
                 resolver=resolver,
                 secret_registry=SecretRegistry(),
+                credential=_CREDENTIAL,
             )
         )
-    if carried:
-        assert caught.value.category is ErrorCategory.CONFIGURATION_ERROR
-        assert caught.value.details == {"reason": "system_not_ready"}
-    else:
-        assert caught.value.category is ErrorCategory.NOT_FOUND
-        assert caught.value.details == {
-            "object_kind": "system",
-            "object_id": job.payload["system_id"],
-        }
+    assert caught.value.category is ErrorCategory.NOT_FOUND
+    assert caught.value.details == {"object_kind": "system", "object_id": job.payload["system_id"]}
     resolver.binding_for_system.assert_not_awaited()

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import signal
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
-from typing import Any
+from typing import Any, cast
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
@@ -19,6 +21,7 @@ from kdive.db.remote_module_attempt_obligations import (
     ModuleAttempt,
     RemoteModuleAttemptObligationRepository,
 )
+from kdive.db.repositories import JOBS
 from kdive.domain.capacity.state import RunState
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.operations.jobs import Job, JobKind
@@ -26,10 +29,16 @@ from kdive.jobs import queue
 from kdive.jobs.handlers import systems
 from kdive.jobs.handlers.external_boot.operations import ExternalBootOperations
 from kdive.jobs.models import HandlerRegistry
-from kdive.jobs.payloads import Authorizing, ReprovisionPayload, SystemPayload, TeardownPayload
+from kdive.jobs.payloads import (
+    Authorizing,
+    ReprovisionPayload,
+    SystemPayload,
+    TeardownPayload,
+)
 from kdive.jobs.worker import DEFAULT_WORKER_CONFIG, Worker, WorkerConfig
+from kdive.mcp.responses import ToolResponse
 from kdive.mcp.tools import jobs as jobs_tools
-from kdive.mcp.tools.lifecycle.systems import admin
+from kdive.mcp.tools.lifecycle.systems import admin, ssh_access
 from kdive.mcp.tools.ops.security import breakglass
 from kdive.profiles.provisioning import ProvisioningProfile, profile_digest
 from kdive.providers.core.invocation import ProviderInvocation
@@ -41,6 +50,7 @@ from kdive.providers.fault_inject.work import FaultInjectWork
 from kdive.reconciler.loop import reconcile_once
 from kdive.security.authz.rbac import PlatformRole, Role
 from kdive.security.secrets.secret_registry import SecretRegistry
+from kdive.security.secrets.system_bootstrap_key import ensure_system_bootstrap_key
 from kdive.services.effects import EffectOperation
 from tests.integration.conftest import open_pool, request_context
 from tests.integration.ownership.resources import seed_system
@@ -51,6 +61,7 @@ from tests.support.effects import add_incarnation, end_incarnation, local_bindin
 from tests.support.worker_fence import incarnation_credential, register_worker
 
 AUTH = Authorizing(principal="user-1", agent_session="s", project="proj")
+AGENT_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 agent@host"
 SHORT_LEASE = WorkerConfig(
     lease=timedelta(seconds=2), heartbeat_interval=timedelta(milliseconds=100)
 )
@@ -63,13 +74,27 @@ class Store:
         return True
 
 
-def _resolver(domains: Any, accepted: Any, *, delayed: bool) -> ProviderResolver:
+class _Endpoint:
+    """Disclose the SSH endpoint of the test's guests, which the fake provider does not have."""
+
+    def __init__(self, port: int) -> None:
+        self._port = port
+
+    def recorded_ssh_endpoint(self, _system: str, **_kwargs: Any) -> tuple[str, int]:
+        return "127.0.0.1", self._port
+
+
+def _resolver(
+    domains: Any, accepted: Any, *, delayed: bool, ssh_port: int | None = None
+) -> ProviderResolver:
     inventory = FaultInjectInventory()
     inventory._domains = domains
     work = FaultInjectWork(inventory, accepted=accepted, delayed=delayed)
     runtime = build_runtime(
         inventory=inventory, work=work, invocation=ProviderInvocation.synchronous()
     )
+    if ssh_port is not None:
+        runtime = replace(runtime, connector=cast(Any, _Endpoint(ssh_port)), binding=None)
     # A test may give the resource the kind that has a rule of its own.
     kinds = (ResourceKind.FAULT_INJECT, ResourceKind.LOCAL_LIBVIRT)
     return ProviderResolver(dict.fromkeys(kinds, runtime))
@@ -106,8 +131,11 @@ async def run_worker(
         return await worker.run_once(lane)
 
 
-def _child(dsn: str, name: str, lane: str, domains: Any, accepted: Any) -> None:
-    resolver = _resolver(domains, accepted, delayed=True)
+def _child(
+    dsn: str, name: str, lane: str, domains: Any, accepted: Any, ssh_port: int | None
+) -> None:
+    os.setsid()  # as its service does, so that a kill ends the programs that it started too
+    resolver = _resolver(domains, accepted, delayed=True, ssh_port=ssh_port)
     asyncio.run(run_worker(dsn, name, lane, resolver, SHORT_LEASE))
 
 
@@ -124,7 +152,11 @@ class Scene:
     domains: Any
     accepted: Any
     duty: ModuleAttempt | None
+    ssh_port: int | None = None
     names: list[str] = field(default_factory=list)
+
+    def resolver(self, *, delayed: bool = False) -> ProviderResolver:
+        return _resolver(self.domains, self.accepted, delayed=delayed, ssh_port=self.ssh_port)
 
     async def register(self) -> str:
         name = f"worker-{len(self.names)}-{uuid4()}"
@@ -136,7 +168,7 @@ class Scene:
         self, *, delayed: bool = False, renew: bool = True, lane: str | None = None
     ) -> Job | None:
         """Run a new worker for one job of this System; return what it claimed."""
-        resolver = _resolver(self.domains, self.accepted, delayed=delayed)
+        resolver = self.resolver(delayed=delayed)
         args = (
             self.dsn("kdive_worker"),
             await self.register(),
@@ -167,11 +199,9 @@ class Scene:
 
     async def kill_worker_during_the_call(self, call: EffectOperation | None = None) -> str:
         name = await self.register()
-        with _process(self, name) as child:
+        with worker_process(self, name) as child:
             await (self.called() if call is None else self.reached(call))
-            child.kill()
-            child.join(10)
-            assert not child.is_alive(), "the worker survived"
+            kill_service(child)
         return name
 
     def end_call(self, *, steps: int | None = None) -> None:
@@ -179,6 +209,13 @@ class Scene:
         inventory._domains = self.domains
         (change,) = [work.change for work in self.accepted.values() if work.found is None]
         FaultInjectWork(inventory, accepted=self.accepted).finish(change, steps=steps)
+
+    async def request_key(self, principal: str = "user-1", *, key: str = AGENT_KEY) -> Job:
+        """Ask for a key change, by default the first one again; return its job."""
+        return await _request_key(self.pool, self.system, self.resolver(), principal, key)
+
+    async def ask_for_key(self, key: str) -> ToolResponse:
+        return await _ask_for_key(self.pool, self.system, self.resolver(), "user-1", key)
 
     async def request_teardown(self, *, force: bool = False) -> str:
         """Ask for the teardown as an administrator does; return its job."""
@@ -234,7 +271,7 @@ class Scene:
         ``seen`` may change what the hosts report before they are asked; the pass then also stores
         their IDs, as the periodic one does.
         """
-        resolver = _resolver(self.domains, self.accepted, delayed=False)
+        resolver = self.resolver()
         inventory = FaultInjectInventory()
         inventory._domains = self.domains
         inventory.place(domain_name(self.system), "ownership")
@@ -300,6 +337,7 @@ class Scene:
             JobKind.PROVISION: "provisioning",
             JobKind.TEARDOWN: "tearing_down",
             JobKind.REPROVISION: "reprovisioning",
+            JobKind.AUTHORIZE_SSH_KEY: "ready",
         }[self.operation]
         effects = await self.rows("SELECT result, closed_at FROM effects ORDER BY begun_at")
         assert [effect["closed_at"] is None for effect in effects].count(True) == 1
@@ -314,8 +352,15 @@ class Scene:
         assert await self.work() is None, "a held System's job was claimed"
 
 
+def kill_service(child: Any) -> None:
+    """Kill the worker and what it started, as the end of its service does."""
+    os.killpg(child.pid, signal.SIGKILL)
+    child.join(10)
+    assert not child.is_alive(), "the worker survived"
+
+
 @contextmanager
-def _process(scene: Scene, name: str) -> Generator[Any]:
+def worker_process(scene: Scene, name: str) -> Generator[Any]:
     child = SPAWN.Process(
         target=_child,
         args=(
@@ -324,6 +369,7 @@ def _process(scene: Scene, name: str) -> Generator[Any]:
             scene.job.dispatch_lane,
             scene.domains,
             scene.accepted,
+            scene.ssh_port,
         ),
     )
     child.start()
@@ -336,6 +382,29 @@ def _process(scene: Scene, name: str) -> Generator[Any]:
         child.close()
 
 
+async def _ask_for_key(
+    pool: AsyncConnectionPool, system: UUID, resolver: ProviderResolver, principal: str, key: str
+) -> ToolResponse:
+    """Ask for a key change as a contributor does."""
+    ctx = request_context(Role.CONTRIBUTOR, principal=principal)
+    return await ssh_access.authorize_ssh_key(pool, ctx, str(system), key, resolver=resolver)
+
+
+async def _request_key(
+    pool: AsyncConnectionPool,
+    system: UUID,
+    resolver: ProviderResolver,
+    principal: str = "user-1",
+    key: str = AGENT_KEY,
+) -> Job:
+    response = await _ask_for_key(pool, system, resolver, principal, key)
+    assert response.error_category is None, response
+    async with pool.connection() as conn:
+        job = await JOBS.get(conn, UUID(response.object_id))
+    assert job is not None
+    return job
+
+
 async def _obligation(owner: psycopg.AsyncConnection, system: UUID) -> ModuleAttempt:
     run = await seed_run(owner, system, run_state=RunState.CREATED)
     duty = ModuleAttempt(system, run, uuid4().hex)
@@ -343,7 +412,7 @@ async def _obligation(owner: psycopg.AsyncConnection, system: UUID) -> ModuleAtt
     return duty
 
 
-async def _replace(owner: psycopg.AsyncConnection, system: UUID) -> ReprovisionPayload:
+async def request_replacement(owner: psycopg.AsyncConnection, system: UUID) -> ReprovisionPayload:
     """Leave the System as ``systems.reprovision`` does, with a device in the old guest."""
     await owner.execute(
         "INSERT INTO system_devices (system_id, kind, state) VALUES (%s, 'nic', 'attached')",
@@ -367,6 +436,7 @@ async def scene(
     operation: JobKind,
     *,
     max_attempts: int = queue.DEFAULT_MAX_ATTEMPTS,
+    ssh_port: int | None = None,
 ) -> AsyncGenerator[Scene]:
     """Seed one System and enqueue its job."""
     manager = await asyncio.to_thread(SPAWN.Manager)
@@ -376,24 +446,38 @@ async def scene(
             await psycopg.AsyncConnection.connect(url, autocommit=True) as owner,
         ):
             system = await seed_system(pool)
-            domains, duty = manager.dict(), None
+            domains, duty, job = manager.dict(), None, None
+            payload = SystemPayload(system_id=str(system))
             if operation is JobKind.TEARDOWN:
                 domains[domain_name(system)] = system
                 duty = await _obligation(owner, system)
-                kind, payload = JobKind.TEARDOWN, TeardownPayload(system_id=str(system))
+                payload = TeardownPayload(system_id=str(system))
             elif operation is JobKind.REPROVISION:
                 domains[domain_name(system)] = system
-                kind, payload = operation, await _replace(owner, system)
+                payload = await request_replacement(owner, system)
+            elif operation is JobKind.AUTHORIZE_SSH_KEY:
+                domains[domain_name(system)] = system
+                await owner.execute("UPDATE systems SET state = 'ready' WHERE id = %s", (system,))
+                await ensure_system_bootstrap_key(owner, system, secret_registry=SecretRegistry())
+                resolver = _resolver(domains, {}, delayed=False, ssh_port=ssh_port)
+                job = await _request_key(pool, system, resolver)
             else:
                 await owner.execute(
                     "UPDATE systems SET state = 'provisioning', domain_name = NULL WHERE id = %s",
                     (system,),
                 )
-                kind, payload = JobKind.PROVISION, SystemPayload(system_id=str(system))
-            job = await queue.enqueue(
-                owner, kind, payload, AUTH, f"{system}:{kind.value}", max_attempts=max_attempts
+            if job is None:
+                job = await queue.enqueue(
+                    owner,
+                    operation,
+                    payload,
+                    AUTH,
+                    f"{system}:{operation.value}",
+                    max_attempts=max_attempts,
+                )
+            yield Scene(
+                operation, owner, pool, dsn, system, job, domains, manager.dict(), duty, ssh_port
             )
-            yield Scene(operation, owner, pool, dsn, system, job, domains, manager.dict(), duty)
     finally:
         await asyncio.to_thread(manager.shutdown)
 
@@ -410,11 +494,12 @@ def run_scene(
     drive: Callable[[Scene], Awaitable[None]],
     *,
     max_attempts: int = 3,
+    ssh_port: int | None = None,
 ) -> None:
     async def run() -> None:
         async with (
             asyncio.timeout(120),
-            scene(url, dsns, operation, max_attempts=max_attempts) as world,
+            scene(url, dsns, operation, max_attempts=max_attempts, ssh_port=ssh_port) as world,
         ):
             await drive(world)
 
