@@ -230,10 +230,10 @@ async def _problem(
             return None
         case JobState.FAILED | JobState.CANCELED:
             return f"the teardown of its System is {system['job_state']}"
-    if system["automatic"]:  # as `_queue_teardown` marks it, also after the record is gone
-        return "KDIVE already repeated the teardown of its System once by itself"
     if domain.system_id is None:
         return "it has no usable ownership tag"
+    if system["automatic"]:  # as `_queue_teardown` marks it, also after the record is gone
+        return "the teardown of its System has no automatic repeat left"
     if system["result"] == EffectResult.UNKNOWN:
         return "the result of the last change to its System is unknown"
     try:

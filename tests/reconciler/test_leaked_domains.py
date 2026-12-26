@@ -225,6 +225,17 @@ async def _other_host(fleet: Fleet) -> None:
     assert domain_name_for(system) in fleet.domains
 
 
+async def _after_an_automatic_teardown(fleet: Fleet) -> None:
+    """Also the System's first teardown can have the mark of an automatic one."""
+    await fleet.leak()
+    await fleet.conn.execute("UPDATE jobs SET payload = '{\"automatic_teardown_replay_v1\": true}'")
+
+
+async def _untagged_after_an_automatic_teardown(fleet: Fleet) -> None:
+    await _after_an_automatic_teardown(fleet)
+    fleet.domains = dict.fromkeys(fleet.domains)
+
+
 async def _failed_teardown(fleet: Fleet) -> None:
     await fleet.leak(job="failed")
 
@@ -253,6 +264,10 @@ _NOT_EXACT = [
     pytest.param(_no_system, "no such System", id="no-system"),
     pytest.param(_nothing_usable, "neither its tag nor its name", id="nothing-usable"),
     pytest.param(_other_host, "belongs to another host", id="other-host"),
+    pytest.param(_after_an_automatic_teardown, "no automatic repeat left", id="no-repeat-left"),
+    pytest.param(
+        _untagged_after_an_automatic_teardown, "no usable ownership tag", id="untagged-no-repeat"
+    ),
     pytest.param(_failed_teardown, "teardown of its System is failed", id="failed-teardown"),
     pytest.param(_canceled_teardown, "teardown of its System is canceled", id="canceled-teardown"),
     pytest.param(_unknown_teardown, "is unknown", id="unknown-teardown"),
