@@ -187,3 +187,23 @@ Upgrade the workers and the reconciler before the server, or together with it. A
 refuses a job that names its guest, and an older reconciler takes a key change for a change to the
 guest. A job that was queued before the upgrade names no guest, so only the state of the System is
 checked for it.
+
+### Amendment (2026-12-26): installing a kernel (#3942)
+
+An install is a recorded change of the System of its Run. It follows the rules above. This is what
+they mean for it:
+
+- **Its hold keeps the build.** A reusable build is not removed while an install job of its Run is
+  waiting or running, or has an open change. So nothing has to be released after a cancel or a
+  crash: the protection ends when the change closes. The separate build-use rows are no longer
+  written.
+- **The open change is the running step.** The step row is written only when the install succeeded,
+  in the transaction that closes the change. Nothing has to be dropped afterwards.
+- **A repeat is safe.** Every step of the local installer replaces what an earlier attempt left and
+  the domain's kernel is set last. So a call that returned an error may be repeated with the same
+  inputs. A timeout or a lost connection to libvirt is not such an error: the hold stays.
+- **After an unknown result** the job and its Run fail. `systems.reprovision` or `systems.teardown`
+  may follow, because a reprovision begins with an authorized teardown.
+
+The workers are stopped before the upgrade to this version. A running install has no recorded
+change in the older versions, so nothing could tell afterwards whether such a call still runs.

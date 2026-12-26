@@ -22,6 +22,12 @@ completed, not that the guest booted. Inspect `runs.get` for `data.steps`, `data
 and console references. A failed boot can reset its step to `pending`; inspect the failed
 job and readiness result instead of waiting forever for a successful step.
 
+An install holds its System until KDIVE knows that the provider has finished, also after a cancel or
+a worker's death. `data.recovery` of the job shows what is missing. If the result of an install
+cannot be found out, its job and its Run fail, and KDIVE does not repeat it. The guest may then hold
+parts of the kernel. Call `systems.reprovision` to replace the guest, then create a new Run, which
+can reuse the build through `build_ref`. `systems.teardown` removes the System instead.
+
 Change boot arguments through `runs.install` (`cmdline`/`crashkernel`), then boot again;
 `runs.boot` does not take a command line. Inspect `data.replayed` to distinguish an existing
 boot job from a fresh attempt. Follow the schema's restage/force rules before requesting one.

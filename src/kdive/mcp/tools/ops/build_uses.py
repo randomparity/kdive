@@ -262,6 +262,7 @@ def register(app: FastMCP, pool: AsyncConnectionPool) -> None:
     ) -> ToolResponse:
         """List persistent reusable-build pins. Requires platform operator and project viewer.
 
+        Only installs of an older version wrote these pins; a current install writes none.
         Conditionally available only when durable worker-termination witnesses are configured.
         Returns pins only from projects where the caller holds at least viewer; platform authority
         alone grants no tenant-data access and therefore returns an empty list. Keyset-paginated:
@@ -314,6 +315,7 @@ def register(app: FastMCP, pool: AsyncConnectionPool) -> None:
     ) -> ToolResponse:
         """Release one stranded build-use pin. Requires platform operator and project viewer.
 
+        Only installs of an older version wrote these pins; a current install writes none.
         Conditionally available only when durable worker-termination witnesses are configured.
         The caller must hold at least viewer on the pin's project. A missing pin and a pin outside
         the caller's granted projects produce the same refusal shape.

@@ -38,3 +38,10 @@ release requires a new forward migration and reintroduces the known leak.
   insufficient settlement evidence for an install provider still consuming artifacts.
 - **Redesign cancellation/finalization.** judgment: unnecessary for this bounded exact-owner
   release and outside the approved exclusions owned by #2681 and existing lifecycle owners.
+
+### Amendment (2026-12-26): no install releases a build any more (#3942)
+
+[ADR-0902](0902-claim-begin-settle-and-recover-job-work.md) replaces this decision. An install
+records its change in `effects`, and that open change protects the build. Migration 0220 removes the
+acquire and release functions. A row that an older version left stays until an operator recovers it
+with `ops.recover_build_use`.

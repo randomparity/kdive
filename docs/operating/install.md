@@ -56,6 +56,10 @@ The release carrying migration 0210 (#3940) adds a column to the job table. Stop
 reconciler and workers before migrating. An older worker would claim jobs and then drop them,
 because it rejects a job row with the new column. Both procedures above stop all three roles.
 
+The release carrying migration 0220 (#3942) needs the same stop. The migration removes the mark of
+installs that were running, and KDIVE cannot tell later whether an install that an older worker
+started is still working on the guest.
+
 ### Every host needs a KDIVE host ID
 
 After the upgrade to the release carrying migrations 0217 and 0218 (#3941), a host without a
@@ -321,14 +325,15 @@ See [remote-libvirt](providers/remote-libvirt.md) for remote-provider requiremen
 
 ### Provider limits while 0.6.0 is in development
 
-A provision, reprovision or teardown now starts only if KDIVE could later prove that an
-interrupted one has ended (#3940, #3941).
+A provision, reprovision, teardown or kernel install now starts only if KDIVE could later prove
+that an interrupted one has ended (#3940, #3941, #3942).
 
 - **Remote-libvirt cannot prove that yet.** Provision and teardown there fail with
   `provider_change_not_recoverable`, except for Systems that the provider-host authority owns.
-  Reprovision there is refused for every System.
+  Reprovision there is refused for every System. `runs.install` there fails in the same way, unless
+  the provider-host authority will apply the kernel.
   **Before you upgrade, tear down every remote System**: after the upgrade KDIVE cannot do it.
-- **Let running provisions and reprovisions finish before you upgrade.** KDIVE has no record of a
+- **Let running provisions, reprovisions and installs finish before you upgrade.** KDIVE has no record of a
   call that the old version made. An interrupted job runs again if it has attempts left. If it has
   none, the System becomes `failed` without a teardown; run `systems.teardown` on it.
 - **Local-libvirt must run on the worker's own host**, through `qemu:///system`, `qemu:///session`
@@ -341,8 +346,8 @@ interrupted one has ended (#3940, #3941).
   `worker_boot_id_missing`. The worker finds this out only when it starts the job, so a refused
   reprovision leaves its System `failed`, although the guest is untouched. Correct the worker, then
   run `systems.teardown`.
-- **Expect more host reboots.** If a worker dies while it creates a guest, or during a teardown that
-  left the domain in place, only a reboot of the host proves that libvirt has finished. Until then the
+- **Expect more host reboots.** If a worker dies while it creates a guest or installs a kernel, or
+  during a teardown that left the domain in place, only a reboot of the host proves that libvirt has finished. Until then the
   System is held; `systems.get` shows why in `data.recovery`.
 
 ### Local-libvirt host preparation

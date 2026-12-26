@@ -51,9 +51,9 @@ refusal, retained owner, admin teardown action and same-slot denial. A separate
 teardown control checks admission after cleanup. This is a seeded one-slot fixture
 with a funded second project. It supplies no native or billing qualification.
 
-## Recorded changes: provision, reprovision and teardown
+## Recorded changes: provision, reprovision, teardown and install
 
-Provision, reprovision and teardown record each provider call before they make it
+Provision, reprovision, teardown and kernel install record each provider call before they make it
 ([ADR-0902](../adr/0902-claim-begin-settle-and-recover-job-work.md)). `test_converted.py` runs them
 on the fake with real workers, database roles and reconciler passes. In a call that the test ends
 when it chooses, the worker is killed, loses its lease, is canceled, loses its database sessions, or
@@ -63,6 +63,10 @@ one of these modules. To convert another operation, add its cases there first.
 
 A reprovision makes two calls, a teardown and then a provision. `test_converted_reprovision.py` runs
 each case during each call, and also ends the job between the calls.
+
+`test_converted_install.py` runs the cases for an install. It also cuts the call after each of the
+fake's steps, repeats it, and checks that exactly the requested kernel is staged and installed, and
+that the build is kept for as long as the hold.
 
 ## Observations for #3921
 
