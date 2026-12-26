@@ -99,10 +99,14 @@ async def _reclaim_sysrq_artifacts(
 
 
 async def teardown_completed(conn: AsyncConnection, system: System) -> bool:
-    """Return whether the System's last change already tore it down and only its state is behind."""
+    """Return whether the System is already torn down and only its state is behind.
+
+    The last change that did anything decides, as in ``REMAINING_SYSTEMS``, so that the reconciler
+    either saves this end or restarts the teardown (#4017).
+    """
     if system.state is not SystemState.TEARING_DOWN:
         return False
-    last = await last_change(conn, system.id)
+    last = await last_change(conn, system.id, skip_nothing=True)
     return (
         last is not None
         and last.operation == EffectOperation.TEARDOWN

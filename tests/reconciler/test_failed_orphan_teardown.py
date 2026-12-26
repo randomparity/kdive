@@ -1,18 +1,21 @@
-"""A failed System is torn down once, automatically, when its lease has ended (#3941, ADR 0435)."""
+"""The one automatic teardown after the lease: of a failed System, or after a cancel (ADR 0435)."""
 
 from __future__ import annotations
 
 import logging
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
+from typing import Any
 from uuid import UUID
 
 import psycopg
 import pytest
+from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
 from kdive.domain.capacity.state import AllocationState, SystemState
 from kdive.reconciler.repairs import systems as repairs
+from kdive.services.systems.authority_owned import CANCELED_DURING_LEASE
 from tests.reconciler.conftest import connect, run_repair, seed_system
 from tests.support.effects import hold_system, release_hold
 
@@ -30,9 +33,16 @@ class Host:
         lease: AllocationState = AllocationState.RELEASED,
         ready_once: bool = False,
         job: str | None = None,
+        state: SystemState = SystemState.FAILED,
+        during_lease: bool = False,
+        payload: dict[str, str] | None = None,
+        repeated: bool = False,
     ) -> UUID:
-        """Seed a failed System with its recorded ``changes`` and its earlier teardown ``job``."""
-        system = await seed_system(self.conn, system_state=SystemState.FAILED, alloc_state=lease)
+        """Seed a System with its recorded ``changes`` and its earlier teardown ``job``.
+
+        The job was requested before the changes, or after them if it is ``repeated``.
+        """
+        system = await seed_system(self.conn, system_state=state, alloc_state=lease)
         await self.conn.execute(
             "UPDATE systems SET failure_category = 'provisioning_failure' WHERE id = %s", (system,)
         )
@@ -48,9 +58,17 @@ class Host:
                 await release_hold(self.conn, change, result=result)
         if job is not None:
             await self.conn.execute(
-                "INSERT INTO jobs (kind, state, max_attempts, authorizing, dedup_key, payload) "
-                "VALUES ('teardown', %s, 1, '{}', %s, '{}')",
-                (job, f"{system}:teardown"),
+                "INSERT INTO jobs (kind, state, max_attempts, authorizing, dedup_key, payload, "
+                "failure_context, created_at) VALUES ('teardown', %s, 1, %s, %s, %s, %s, "
+                "clock_timestamp() - %s * interval '1 hour')",
+                (
+                    job,
+                    Jsonb({"principal": "user-1", "agent_session": None, "project": "proj"}),
+                    f"{system}:teardown",
+                    Jsonb({"system_id": str(system)} | (payload or {})),
+                    Jsonb({CANCELED_DURING_LEASE: True} if during_lease else {}),
+                    0 if repeated else 1,
+                ),
             )
         return system
 
@@ -167,7 +185,7 @@ async def test_a_failed_job_of_a_system_that_is_gone_is_not_reported(host: Host)
 
 async def test_a_pass_queues_a_limited_number(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
     """An upgrade can find many at once; the next pass goes on with the others."""
-    monkeypatch.setattr(repairs, "_FAILED_ORPHAN_LIMIT", 2)
+    monkeypatch.setattr(repairs, "_ONE_TEARDOWN_LIMIT", 2)
     for _ in range(3):
         await host.failed(("provision", "partial"))
     assert [await host.repair() for _ in range(3)] == [2, 1, 0]
@@ -179,7 +197,7 @@ async def test_a_change_that_begins_before_the_lock_stops_it(
     """The list is read without a lock, so each System is checked again under it."""
     for _ in range(2):
         await host.failed(("provision", "partial"))
-    listed = repairs._failed_orphans
+    listed = repairs._due_one_teardown
     held: list[UUID] = []
 
     async def then_begin(conn: psycopg.AsyncConnection, only: UUID | None = None) -> list[UUID]:
@@ -189,7 +207,122 @@ async def test_a_change_that_begins_before_the_lock_stops_it(
             await hold_system(host.conn, found[0])
         return found
 
-    monkeypatch.setattr(repairs, "_failed_orphans", then_begin)
+    monkeypatch.setattr(repairs, "_due_one_teardown", then_begin)
     assert await host.repair() == 1
     jobs = await host.conn.execute("SELECT dedup_key FROM jobs WHERE kind = 'teardown'")
     assert f"{held[0]}:teardown" not in [row[0] for row in await jobs.fetchall()]
+
+
+STATES = pytest.mark.parametrize(
+    "state", [SystemState.READY, SystemState.TEARING_DOWN, SystemState.FAILED]
+)
+
+
+@STATES
+async def test_a_teardown_canceled_during_the_lease_runs_once_after_it(
+    host: Host, state: SystemState
+) -> None:
+    system = await host.failed(
+        ("provision", "completed"), state=state, job="canceled", during_lease=True
+    )
+    assert await host.repair() == 1
+    cursor = await host.conn.execute(
+        "SELECT j.state, j.failure_context, j.payload->>'automatic_teardown_replay_v1', s.state, "
+        "l.principal, l.transition FROM jobs j, systems s JOIN audit_log l ON l.object_id = s.id "
+        "WHERE j.dedup_key = s.id::text || ':teardown' AND s.id = %s",
+        (system,),
+    )
+    assert await cursor.fetchall() == [
+        ("queued", {}, "consumed", state.value, "system:reconciler", "teardown:recycled")
+    ]
+    assert await host.repair() == 0
+    for ended in ("canceled", "failed"):
+        await host.conn.execute(
+            "UPDATE jobs SET state = %s, attempt = max_attempts, error_category = %s, "
+            "failure_context = %s",
+            (
+                ended,
+                None if ended == "canceled" else "lease_expired",
+                Jsonb(
+                    {}
+                    if ended == "canceled"
+                    else {"teardown_recovery_reason": "teardown_automatic_replay_available"}
+                ),
+            ),
+        )
+        assert await host.repair() == 0, "restarted again"
+        assert await run_repair(host.pool, repairs.repair_stalled_tearing_down_systems) == 0
+        assert await host.teardowns() == [ended]
+
+
+@STATES
+@pytest.mark.parametrize(
+    ("changes", "seed"),
+    [
+        pytest.param([("provision", "completed")], {"during_lease": False}, id="after-the-lease"),
+        pytest.param([("provision", "completed")], {"job": "failed"}, id="failed"),
+        pytest.param([("provision", "completed")], {"lease": AllocationState.ACTIVE}, id="live"),
+        pytest.param([("teardown", None)], {}, id="unfinished"),
+        pytest.param([("teardown", "completed")], {}, id="gone-but-not-saved"),
+        pytest.param([("teardown", "unknown")], {}, id="unknown"),
+        pytest.param(
+            [("teardown", "unknown"), ("teardown", "nothing")], {}, id="unknown-then-nothing"
+        ),
+        pytest.param(
+            [("provision", "completed")],
+            {"payload": {"external_boot_authority_v1": "x"}},
+            id="authority-owned",
+        ),
+    ],
+)
+async def test_a_canceled_teardown_that_must_not_run_again_does_not(
+    host: Host, state: SystemState, changes: list[tuple[str, str | None]], seed: dict[str, Any]
+) -> None:
+    given: dict[str, Any] = {"job": "canceled", "during_lease": True} | seed
+    await host.failed(*changes, state=state, **given)
+    assert await host.repair() == 0
+    assert await host.teardowns() == [seed.get("job", "canceled")]
+
+
+@STATES
+async def test_a_requested_repeat_of_an_unknown_teardown_runs_after_a_cancel(
+    host: Host, state: SystemState
+) -> None:
+    """The request authorized the repeat, so a cancel during the lease cannot keep the slot."""
+    await host.failed(
+        ("teardown", "unknown"), state=state, job="canceled", during_lease=True, repeated=True
+    )
+    assert await host.repair() == 1
+    assert await host.teardowns() == ["queued"]
+
+
+@STATES
+@pytest.mark.parametrize("result", ["partial", "unknown"])
+async def test_only_an_unknown_teardown_stops_the_restart(
+    host: Host, state: SystemState, result: str
+) -> None:
+    """The last change counts, and an unknown provision leaves a guest that must be removed."""
+    await host.failed(
+        ("teardown", "unknown"),
+        ("provision", result),
+        state=state,
+        job="canceled",
+        during_lease=True,
+    )
+    assert await host.repair() == 1
+    assert await host.teardowns() == ["queued"]
+
+
+async def test_a_canceled_teardown_waits_for_the_change_and_for_a_rebuild(host: Host) -> None:
+    system = await host.failed(
+        ("provision", "completed"),
+        state=SystemState.REPROVISIONING,
+        job="canceled",
+        during_lease=True,
+    )
+    assert await host.repair() == 0
+    change, _worker = await hold_system(host.conn, system, operation="provision")
+    await host.conn.execute("UPDATE systems SET state = 'ready' WHERE id = %s", (system,))
+    assert await host.repair() == 0
+    await release_hold(host.conn, change, result="completed")
+    assert await host.repair() == 1

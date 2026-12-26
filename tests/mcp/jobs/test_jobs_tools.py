@@ -42,6 +42,7 @@ from kdive.mcp.tools._common import encode_ts_uuid_cursor
 from kdive.security.audit import args_digest
 from kdive.security.authz.rbac import Role, RoleDenied
 from tests.clock import STORE_MTIME
+from tests.reconciler.conftest import seed_system
 from tests.support.worker_fence import register_worker
 
 WORKER_LOCAL_ID = "00000000-0000-0000-0000-0000000000c0"  # was db.build_hosts.WORKER_LOCAL_ID
@@ -154,12 +155,13 @@ async def _enqueue_system_job(pool: AsyncConnectionPool, kind: JobKind, dedup: s
 
     ``teardown`` takes ``TeardownPayload``, the model ``_ACTIVE_PAYLOAD_MODELS`` now names for that
     kind; ``load_payload`` requires an exact model match, so the base class no longer serializes.
+    Its System exists, because the role to cancel it depends on the Allocation (#4017).
     """
     async with pool.connection() as conn:
         job = await queue.enqueue(
             conn,
             kind,
-            TeardownPayload(system_id=str(uuid4()))
+            TeardownPayload(system_id=str(await seed_system(conn)))
             if kind is JobKind.TEARDOWN
             else SystemPayload(system_id=str(uuid4())),
             Authorizing(principal="p", project="proj"),
