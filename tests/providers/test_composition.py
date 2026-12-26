@@ -451,18 +451,17 @@ def test_configured_fault_inject_runtime_is_visible_to_reconciler_reaper() -> No
 def test_composite_reaper_destroy_fans_out_for_unlisted_name() -> None:
     """An unlisted name is fanned out to every child, not silently dropped (#840).
 
-    The reconciler's leaked-probe sweep calls destroy(name) without a preceding list_owned for
-    that name, and kdive-egress-probe-* names never match the kdive-<uuid> discovery convention —
+    A caller may destroy a name that no list_owned returned —
     so routing only via the list_owned side effect would no-op and leak the libvirt domain.
     """
     child_a = _FakeLibvirtReaper()
     child_b = _FakeLibvirtReaper()
     reaper = composition._CompositeReaper((child_a, child_b))
 
-    asyncio.run(reaper.destroy("kdive-egress-probe-xyz"))  # never returned by list_owned()
+    asyncio.run(reaper.destroy("kdive-unlisted"))  # never returned by list_owned()
 
-    assert child_a.destroyed == ["kdive-egress-probe-xyz"]
-    assert child_b.destroyed == ["kdive-egress-probe-xyz"]
+    assert child_a.destroyed == ["kdive-unlisted"]
+    assert child_b.destroyed == ["kdive-unlisted"]
 
 
 class _RaisingReaper:
@@ -497,7 +496,7 @@ def test_composite_list_owned_isolates_a_failing_child() -> None:
 def test_composite_destroy_fan_out_attempts_every_child_then_surfaces() -> None:
     """A raising child in the destroy fan-out must not mask another child's destroy (#1429).
 
-    The reconciler's egress-probe sweep fans destroy out to every child; a raising remote child
+    An unlisted name fans out to every child; a raising remote child
     must still let the local child destroy its probe guest, and the fault must surface (be
     re-raised), never be silently absorbed.
     """
@@ -506,11 +505,11 @@ def test_composite_destroy_fan_out_attempts_every_child_then_surfaces() -> None:
     reaper = composition._CompositeReaper((remote, local))
 
     with pytest.raises(RuntimeError, match="unreachable"):
-        asyncio.run(reaper.destroy("kdive-egress-probe-xyz"))
+        asyncio.run(reaper.destroy("kdive-unlisted"))
 
     # The local child's destroy was still attempted despite the remote child raising first.
-    assert local.destroyed == ["kdive-egress-probe-xyz"]
-    assert remote.destroy_attempts == ["kdive-egress-probe-xyz"]
+    assert local.destroyed == ["kdive-unlisted"]
+    assert remote.destroy_attempts == ["kdive-unlisted"]
 
 
 def test_composite_destroy_routes_to_the_recorded_owner_only() -> None:

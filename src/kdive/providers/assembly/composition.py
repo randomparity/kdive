@@ -255,15 +255,13 @@ class _CompositeReaper:
         if owner is not None:
             await owner.destroy(name)
             return
-        # No prior list_owned() recorded an owner for this name — the reconciler's leaked-probe
-        # sweep destroys an egress-probe row by name with no preceding list_owned for it, and
-        # kdive-egress-probe-* names never match the kdive-<uuid> discovery convention anyway.
+        # No prior list_owned() recorded an owner for this name.
         # Routing only via the list_owned side effect would silently no-op and leak the domain,
         # so fan the destroy out to every child. Provider teardown is idempotent over an absent
         # domain, so a destroy reaching a non-owner is harmless.
         #
         # Each child is guarded so a raising child cannot mask another child's destroy (one
-        # unreachable remote host must not strand a local probe-guest teardown in the same
+        # unreachable remote host must not strand a local teardown in the same
         # fan-out). Failures are logged, and the first is re-raised after every child is
         # attempted so a persistent fault surfaces to the caller and is retried next pass —
         # never silently absorbed.

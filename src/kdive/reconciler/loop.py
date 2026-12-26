@@ -82,9 +82,6 @@ from kdive.reconciler.cleanup.provider_resources.module_volume_reaping import (
 from kdive.reconciler.cleanup.provider_resources.provider_domain_reaping import (
     repair_leaked_domains as _repair_leaked_domains,
 )
-from kdive.reconciler.cleanup.provider_resources.provider_domain_reaping import (
-    repair_leaked_probe_guests as _repair_leaked_probe_guests,
-)
 from kdive.reconciler.cleanup.provider_resources.reaping_common import (
     DEFAULT_LANE_BUDGET,
     ReapLaneOutcome,
@@ -295,7 +292,6 @@ class ReconcileReport:
     reaped_active_allocations: int = 0
     promoted_allocations: int = 0
     queue_timeouts: int = 0
-    leaked_probe_guests: int = 0
     leaked_images: int = 0
     dangling_images: int = 0
     expired_private_images: int = 0
@@ -802,11 +798,6 @@ _REPAIR_CATALOG: tuple[_RepairCatalogEntry, ...] = (
         "leaked_domains",
         lambda r, _c, _g, _state: lambda conn: _repair_leaked_domains(conn, r),
         report_field="leaked_domains",
-    ),
-    _RepairCatalogEntry(
-        "leaked_probe_guests",
-        lambda r, _c, _g, _state: lambda conn: _repair_leaked_probe_guests(conn, r),
-        report_field="leaked_probe_guests",
     ),
     _RepairCatalogEntry("vmcore_executions_retired_count", _vmcore_retention_repair),
     _RepairCatalogEntry(

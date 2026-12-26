@@ -195,3 +195,17 @@ tune against, and it only decides how many passes a drain takes.
   four other terminal paths above cannot produce the pair — so the rows stay open and their volumes
   stay unreclaimable for the life of the row. An operator command instead of a lane fails the same
   way, one step later: it needs an operator to notice a leak that produces no signal.
+
+### Amendment (2026-12-25): the reconciler tears a failed System down (#3941)
+
+This replaces the statement in Consequences that `repair_orphaned_systems` treats `FAILED` as
+terminal and never enqueues a teardown for it. It enqueues one after the lease of the failed System
+has ended, if its guest may still exist, no change to it is unfinished, and it has neither a teardown
+job nor a last teardown with an unknown result
+([ADR-0435](0435-reclaim-failed-provision-artifacts.md),
+[ADR-0676](0676-at-capacity-denial-host-wide-breakdown.md)). The System stays `failed`.
+
+The decision of this record does not change. The teardown of a `failed` System discharges no
+obligation, because the System does not become `torn_down`. The repair lane, which
+[ADR-0652](0652-repair-failed-system-mutation-obligations.md) extended to `failed` Systems, still
+does that after the settle window.

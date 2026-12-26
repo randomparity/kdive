@@ -165,3 +165,25 @@ fault class.
 - `doctor` is the consumer that justifies ADR-0089's note that operator-CLI calls arriving
   under the agent `client_id` should be flagged; that flag is a `secret_ref`-adjacent
   configuration check candidate but is not in the four-check exit scope.
+
+### Amendment (2026-12-25): nothing removes a probe guest by itself (#3941)
+
+This replaces, in Decision 3 and in Consequences, everything that says that the reconciler reaps a
+leaked probe guest. The reconciler destroyed a probe guest by name when its heartbeat was old or its
+TTL had passed. Neither proves who owns the guest, or that its run has ended. The operator decided
+for #3941 that a timer or a heartbeat never justifies a removal. The sweep
+(`repair_leaked_probe_guests`, also named in
+[ADR-0167](0167-diagnostics-ephemeral-buildhost-agent-check.md) and
+[ADR-0565](0565-bound-reconciler-provider-reaping-latency.md)) is deleted.
+
+- The run still removes its own guest at the end. If that fails, it logs the guest and releases the
+  row.
+- If the run dies, or cannot release the row, its row in `egress_probe_guests` stays unreleased. An
+  old heartbeat or a passed TTL suggests to an operator that the run is dead. Until the row is
+  released, the provider gets no other probe, and `guest_egress` reports `error`, that a probe is in
+  flight.
+- An operator checks the host for the domain that the row names, removes it if it is there, and then
+  sets `released_at` in the row.
+
+No production code creates a probe guest today, so no deployment has such a row or guest from
+`doctor`. Whoever adds one must also say how an operator is told about a dead run.
