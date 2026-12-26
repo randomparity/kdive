@@ -46,8 +46,6 @@ from kdive.services.effects import (
     ReturnUnsaved,
     before_call,
     begin,
-    last_change,
-    last_change_of_request,
     require_free,
 )
 from kdive.services.external_boot.routing import require_worker_authority_route
@@ -105,9 +103,9 @@ async def install_handler(
 
     The provider call is one recorded change (#3942), finished with the step, job and audit in one
     transaction. While it is open it holds the System and keeps the build. Every step of the call
-    may be repeated with the same inputs, so a retry repeats them all, unless the last attempt is
-    already known to have completed. An install that the provider-host authority will apply makes no
-    call here, so only its step is saved.
+    may be repeated with the same inputs. So a retry repeats them all, even if the last call is
+    known to have completed, because another Run may have installed its kernel since. An install
+    that the provider-host authority will apply makes no call here, so only its step is saved.
 
     Accepts only ``JobKind.INSTALL`` payloads. The retired ``build_install_boot`` composite no
     longer has a registered worker handler, so compatibility decoding stays out of this boundary.
@@ -119,22 +117,24 @@ async def install_handler(
     )
     installed = functools.partial(_installed, conn, job, plan, credential=incarnation_credential)
     if plan.staging_only:
-        return await end(plan.request.system_id, EffectResult.COMPLETED, installed)
+        return await end(plan.system.id, EffectResult.COMPLETED, installed)
     recovery = await require_recoverable(
         conn, plan.binding, job.kind, credential=incarnation_credential
     )
     change = await _begin(conn, job, plan, recovery, credential=incarnation_credential)
-    if isinstance(change, Effect):
-        try:
-            await asyncio.to_thread(plan.binding.runtime.installer.install, plan.request)
-        except Exception as exc:
-            if recovery.reply_lost(exc):
-                raise ReturnUnsaved(change, None) from exc
-            failure = describe_failure(job, exc, secret_registry)
-            fail = functools.partial(
-                fail_job, conn, job, failure, credential=incarnation_credential
-            )
-            return await end(change, EffectResult.PARTIAL, fail, failure=exc)
+    if change is None:
+        done = functools.partial(
+            complete_job, conn, job, str(payload.run_id), credential=incarnation_credential
+        )
+        return await end(plan.system.id, EffectResult.COMPLETED, done)
+    try:
+        await asyncio.to_thread(plan.binding.runtime.installer.install, plan.request)
+    except Exception as exc:
+        if recovery.reply_lost(exc):
+            raise ReturnUnsaved(change, None) from exc
+        failure = describe_failure(job, exc, secret_registry)
+        fail = functools.partial(fail_job, conn, job, failure, credential=incarnation_credential)
+        return await end(change, EffectResult.PARTIAL, fail, failure=exc)
     return await end(change, EffectResult.COMPLETED, installed)
 
 
@@ -145,19 +145,18 @@ async def _begin(
     recovery: ChangeRecovery,
     *,
     credential: SecretStr,
-) -> Effect | UUID:
-    """Record the change, or return the System if this request already installed the kernel.
+) -> Effect | None:
+    """Record the change, or return ``None`` if the `install` step is already saved.
 
     Cleanup does not retire the build in between: it counts a running job, then the open change.
     """
     run, system = plan.run, plan.system
     async with before_call(conn, job, system.id):
         await require_free(conn, system.id)
-        if (await step_progress(conn, run.id)).install == RUN_STEP_SUCCEEDED:
-            return system.id
+        progress = await step_progress(conn, run.id)
+        if progress.install == RUN_STEP_SUCCEEDED:
+            return None
         await _require_unchanged(conn, run, system)
-        if await _guest_has_kernel(conn, job, system):
-            return system.id
         return await begin(
             conn,
             job,
@@ -167,15 +166,6 @@ async def _begin(
             local_endpoint=recovery.local_endpoint,
             credential=credential,
         )
-
-
-async def _guest_has_kernel(conn: AsyncConnection, job: Job, system: System) -> bool:
-    """Return whether this request completed its install in the guest that is there now."""
-    last = await last_change_of_request(conn, job.id)
-    if last is None or last.result != EffectResult.COMPLETED:
-        return False
-    guest = await last_change(conn, system.id, skip_nothing=True)
-    return guest is None or guest.begun_at < last.begun_at
 
 
 async def _require_unchanged(conn: AsyncConnection, run: Run, system: System) -> None:

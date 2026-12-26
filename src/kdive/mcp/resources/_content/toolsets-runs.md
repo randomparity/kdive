@@ -24,8 +24,8 @@ job and readiness result instead of waiting forever for a successful step.
 
 An install holds its System until KDIVE knows that the provider has finished, also after a cancel or
 a worker's death. `data.recovery` of the job shows what is missing. If the result of an install
-cannot be found out, its job and its Run fail, and KDIVE does not repeat it. The guest may then hold
-parts of the kernel. Call `systems.reprovision` to replace the guest, then create a new Run, which
+cannot be found out, its job and its Run fail, and KDIVE does not repeat it. A canceled job stays
+canceled, and its Run keeps its state. In both cases the guest may hold parts of the kernel. Call `systems.reprovision` to replace the guest, then create a new Run, which
 can reuse the build through `build_ref`. `systems.teardown` removes the System instead.
 
 Change boot arguments through `runs.install` (`cmdline`/`crashkernel`), then boot again;

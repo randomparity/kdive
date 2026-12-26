@@ -5507,7 +5507,10 @@ def test_a_second_install_job_does_not_restage(migrated_url: str) -> None:
                 job = await _enqueue_job(pool, JobKind.INSTALL, run_id, key)
                 async with pool.connection() as conn:
                     assert await _install_handler(conn, job, resolver=resolver) == run_id
-        assert len(installer.calls) == 1
+            audited = await _count(
+                pool, "SELECT count(*) AS n FROM audit_log WHERE tool = 'runs.install'", ()
+            )
+        assert (len(installer.calls), audited) == (1, 1)
 
     asyncio.run(_run())
 

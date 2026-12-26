@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from typing import Any
 from unittest.mock import patch
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -18,7 +19,6 @@ from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from kdive.services.runs.steps import step_progress
 from tests.integration.live_stack.build_use_recovery import _leave_pin
 from tests.integration.ownership.converted import Scene, cancel, run_scene
-from tests.support.effects import hold_system, release_hold
 
 type _Dsns = Callable[[str], str]
 
@@ -84,11 +84,6 @@ async def _settled(world: Scene, *, results: list[str | None], calls: int) -> No
     await _build_can_go(world)
 
 
-async def _changes(world: Scene) -> list[tuple[str, str]]:
-    rows = await world.rows("SELECT operation, result FROM effects ORDER BY begun_at")
-    return [(row["operation"], row["result"]) for row in rows]
-
-
 async def _build_can_go(world: Scene) -> None:
     await world.owner.execute("UPDATE investigation_builds SET expires_at = now()")
     await world.reconcile()
@@ -106,7 +101,7 @@ async def _worker_killed(world: Scene) -> None:
     world.end_call()
     await world.reconcile()
     assert await world.work() is not None
-    await _settled(world, results=["completed"], calls=1)
+    await _settled(world, results=["completed", "completed"], calls=2)
 
 
 async def _late_completion(world: Scene) -> None:
@@ -119,7 +114,7 @@ async def _late_completion(world: Scene) -> None:
         world.end_call()
     await _expect(world, job="running", step="pending", results=["completed"], calls=1)
     assert await world.work() is not None
-    await _settled(world, results=["completed"], calls=1)
+    await _settled(world, results=["completed", "completed"], calls=2)
 
 
 async def _canceled(world: Scene) -> None:
@@ -228,7 +223,7 @@ def test_a_timeout_does_not_end_the_call(migrated_url: str, authority_role_dsns:
         world.end_call()
         await world.reconcile()
         assert await world.work() is not None
-        await _settled(world, results=["completed"], calls=1)
+        await _settled(world, results=["completed", "completed"], calls=2)
 
     _run(migrated_url, authority_role_dsns, drive)
 
@@ -252,24 +247,24 @@ def test_a_system_replaced_before_the_call_is_left_alone(
     _run(migrated_url, authority_role_dsns, drive)
 
 
-def test_an_install_in_a_guest_that_was_replaced_since_is_repeated(
+def test_an_install_is_repeated_after_another_run_installed_its_kernel(
     migrated_url: str, authority_role_dsns: _Dsns
 ) -> None:
+    """The first call completed, but its result was not saved before the other Run's install."""
+
     async def drive(world: Scene) -> None:
         async with asyncio.TaskGroup() as tasks:
             tasks.create_task(world.work(delayed=True, renew=False))
             await world.called()
             await world.lease_expired()
             world.end_call()
-        change, _ = await hold_system(world.owner, world.system, operation="provision")
-        await release_hold(world.owner, change, result="completed")
+        guest, other = world.guests[domain_name(world.system)], uuid4()
+        assert _kernel(world) == (_run_id(world), _run_id(world))
+        kernel = replace(guest.installed, run_id=other)
+        world.guests[domain_name(world.system)] = replace(guest, staged=kernel, installed=kernel)
+        assert _kernel(world) == (other, other)
         assert await world.work() is not None
-        assert await _changes(world) == [
-            ("install", "completed"),
-            ("provision", "completed"),
-            ("install", "completed"),
-        ]
-        assert (await step_progress(world.owner, _run_id(world))).install == "succeeded"
+        await _settled(world, results=["completed", "completed"], calls=2)
 
     _run(migrated_url, authority_role_dsns, drive)
 
