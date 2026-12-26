@@ -392,6 +392,38 @@ async def test_a_change_that_begins_before_the_lock_stops_the_removal(
     assert (looks, await fleet.records(), await fleet.jobs()) == (2, {}, ["succeeded"])
 
 
+@pytest.mark.parametrize("reading", [uuid4(), *HostIdProblem])
+async def test_an_on_demand_pass_uses_only_a_listing_with_the_accepted_id(
+    fleet: Fleet, reading: UUID | HostIdProblem
+) -> None:
+    """The server may run on another machine, whose domains say nothing about this host."""
+    name = domain_name_for(await fleet.leak())
+    renamed = {"renamed-guest": None}
+    fleet.host_id = reading
+    fleet.domains |= renamed
+    assert await fleet.sweep() == 0
+    assert (await fleet.records(), await fleet.jobs()) == ({}, ["succeeded"])
+
+    fleet.host_id = _HOST_ID
+    assert await fleet.sweep() == 1
+    records = {name: "removing", "renamed-guest": "uninspected"}
+    assert await fleet.records() == records
+
+    fleet.host_id = reading  # the other machine does not have them, which does not end the block
+    fleet.domains.clear()
+    await fleet.sweep()
+    assert await fleet.records() == records
+
+
+async def test_a_periodic_pass_leaves_the_domains_of_another_machine_alone(fleet: Fleet) -> None:
+    """The address leads to another machine since the row was accepted."""
+    await fleet.leak()
+    fleet.host_id = uuid4()
+    async with fleet.pool.connection() as conn:
+        assert await sweep.repair_leaked_domains(conn, fleet, _RESOLVER, host_id_warnings={}) == 0
+    assert (await fleet.records(), await fleet.jobs()) == ({}, ["succeeded"])
+
+
 async def test_the_guest_of_another_row_for_the_machine_is_not_leaked(fleet: Fleet) -> None:
     """Two addresses of one machine list the same domains; its System belongs to one of them."""
     ready = await fleet.leak(SystemState.READY, job=None)

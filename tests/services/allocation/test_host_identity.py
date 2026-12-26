@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -14,6 +14,8 @@ from psycopg_pool import AsyncConnectionPool
 
 from kdive.db.repositories import RESOURCES
 from kdive.domain.catalog.resources import HostBlock, Resource, ResourceKind
+from kdive.mcp.responses import ToolResponse
+from kdive.mcp.tools.ops.resources.host_ops import set_resource_scheduling
 from kdive.security.authz.context import RequestContext
 from kdive.security.authz.rbac import PlatformRole
 from kdive.services.allocation.admission.placement import (
@@ -62,6 +64,15 @@ class Rows:
         assert row is not None
         return row[0]
 
+    async def grant(self, row: UUID) -> UUID:
+        allocation = uuid4()
+        await self.conn.execute(
+            "INSERT INTO allocations (id, principal, project, resource_id, state) "
+            "VALUES (%s, 'bob', 'proj', %s, 'granted')",
+            (allocation, row),
+        )
+        return allocation
+
     async def leak(self, row: UUID, state: str = "uninspected") -> None:
         await self.conn.execute(
             "UPDATE resources SET leaked_domains = %s WHERE id = %s",
@@ -72,6 +83,9 @@ class Rows:
         found = await RESOURCES.get(self.conn, row)
         assert found is not None
         return found
+
+    async def block(self, row: UUID) -> HostBlock | None:
+        return (await self.get(row)).host_block
 
     async def candidates(self, **selector: Any) -> PlacementCandidates:
         request = PlacementRequest(**(selector or {"resource_id": None, "kind": _KIND}))
@@ -84,6 +98,15 @@ class Rows:
             locked = await lock_schedulable_host(self.conn, row, None)
         assert (locked is not None) == (chosen == [row])
         return locked is not None
+
+    async def accept(self, row: UUID, host_id: UUID | str, **kwargs: Any) -> ToolResponse:
+        return await set_resource_scheduling(
+            self.pool, _OPERATOR, resource_id=str(row), accept_host_id=str(host_id), **kwargs
+        )
+
+    async def audits(self) -> list[str]:
+        cursor = await self.conn.execute("SELECT scope FROM platform_audit_log ORDER BY ts")
+        return [row[0] for row in await cursor.fetchall()]
 
 
 @pytest.fixture
@@ -127,3 +150,102 @@ async def test_a_leaked_domain_blocks_the_machine_through_every_row(
     await rows.leak(closed, state)
     assert await rows.takes_work(row) is free
     assert await rows.takes_work(elsewhere)
+
+
+async def test_accepting_the_id_does_not_end_the_block_of_a_leaked_domain(rows: Rows) -> None:
+    machine = uuid4()
+    old = await rows.add(machine, None, cordoned=True)
+    row = await rows.add(machine, HostBlock.DUPLICATE)
+    await rows.leak(old)
+    assert (await rows.accept(row, machine)).data["host_block"] is None
+    assert not await rows.takes_work(row)
+    await rows.leak(old, "inspected")
+    assert await rows.takes_work(row)
+
+
+async def test_the_operator_accepts_the_id_that_was_read_last(rows: Rows) -> None:
+    old, new = uuid4(), uuid4()
+    row = await rows.add(old, HostBlock.CHANGED, read=new)
+    refused = await rows.accept(row, old)
+    assert refused.error_category == "configuration_error"
+    assert (await rows.block(row), await rows.audits()) == (HostBlock.CHANGED, [])
+
+    accepted = await rows.accept(row, new)
+    assert (accepted.status, accepted.data["host_block"]) == ("available", None)
+    assert (await rows.get(row)).accepted_host_id == new
+    assert await rows.takes_work(row)
+    assert await rows.audits() == [f"resource:{row}:host_id=accepted"]
+
+
+async def test_a_row_without_a_reading_cannot_be_accepted(rows: Rows) -> None:
+    missing = await rows.add(None, HostBlock.MISSING)
+    byo = await rows.add(None, HostBlock.NOT_READ, kind=ResourceKind.BYO_HOST)
+    for row, host_id in ((missing, uuid4()), (byo, uuid4()), (uuid4(), uuid4()), (missing, "x")):
+        assert (await rows.accept(row, host_id)).error_category == "configuration_error"
+    assert await rows.block(missing) is HostBlock.MISSING
+
+
+async def test_a_machine_moves_to_another_row_only_after_a_cordon(rows: Rows) -> None:
+    machine = uuid4()
+    first = await rows.add(machine, None)
+    second = await rows.add(machine, HostBlock.DUPLICATE)
+    refused = await rows.accept(second, machine)
+    assert refused.error_category == "conflict"
+    assert refused.data["open_resource_id"] == str(first)
+    assert (await rows.block(first), await rows.audits()) == (None, [])
+
+    await rows.conn.execute("UPDATE resources SET cordoned = true WHERE id = %s", (first,))
+    assert (await rows.accept(second, machine)).status == "available"
+    assert (await rows.block(first), await rows.block(second)) == (HostBlock.DUPLICATE, None)
+    assert await rows.audits() == [f"resource:{second}:host_id=accepted yielded={first}"]
+
+
+async def test_a_row_that_holds_slots_of_another_machine_keeps_its_id(rows: Rows) -> None:
+    """Its guests would count on the new machine from then on, and no longer on their own."""
+    old, new = uuid4(), uuid4()
+    row = await rows.add(old, HostBlock.CHANGED, read=new)
+    twin = await rows.add(old, HostBlock.DUPLICATE)
+    await rows.grant(twin)  # belongs to the old machine, not to this row
+    allocation = await rows.grant(row)
+    refused = await rows.accept(row, new)
+    assert (refused.error_category, refused.data["held_slots"]) == ("conflict", 1)
+    assert (await rows.get(row)).accepted_host_id == old
+
+    await rows.conn.execute(
+        "UPDATE allocations SET state = 'released' WHERE id = %s", (allocation,)
+    )
+    assert (await rows.accept(row, new)).status == "available"
+
+
+async def test_the_id_that_a_row_already_has_is_accepted_while_it_holds_slots(rows: Rows) -> None:
+    """A host whose ID was lost for a while goes on with the work that it has."""
+    machine = uuid4()
+    row = await rows.add(machine, HostBlock.MISSING)
+    await rows.grant(row)
+    assert (await rows.accept(row, machine)).status == "available"
+
+
+async def test_each_block_ends_on_its_own(rows: Rows) -> None:
+    machine = uuid4()
+    row = await rows.add(machine, HostBlock.MISSING)
+    await rows.leak(row)
+    response = await set_resource_scheduling(
+        rows.pool, _OPERATOR, resource_id=str(row), state="schedulable", inspected_domains=["guest"]
+    )
+    assert response.data["host_block"] == "missing"
+    assert not await rows.takes_work(row)
+    # An unknown domain undoes the whole call, the accepted ID included.
+    refused = await rows.accept(row, machine, inspected_domains=["other"])
+    assert refused.error_category == "configuration_error"
+    assert await rows.block(row) is HostBlock.MISSING
+
+
+async def test_only_an_operator_accepts_an_id(rows: Rows) -> None:
+    machine = uuid4()
+    row = await rows.add(machine, HostBlock.MISSING)
+    member = replace(_OPERATOR, platform_roles=frozenset())
+    response = await set_resource_scheduling(
+        rows.pool, member, resource_id=str(row), accept_host_id=str(machine)
+    )
+    assert response.error_category == "authorization_denied"
+    assert await rows.block(row) is HostBlock.MISSING

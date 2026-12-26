@@ -14,6 +14,8 @@ from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 
 from kdive.domain.catalog.resources import HostBlock
+from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.services.allocation.occupancy import slot_holders_of_rows
 
 
 async def record_reading(
@@ -55,6 +57,60 @@ async def record_reading(
         )
         blocks.append(block)
     return blocks
+
+
+async def accept_host_id(conn: AsyncConnection, row_id: UUID, host_id: UUID) -> UUID | None:
+    """Open a row with the ID that its host reported last; return the cordoned row that gave it up.
+
+    The caller has a transaction and must roll it back on an error.
+
+    Raises:
+        CategorizedError: ``CONFIGURATION_ERROR`` if the host did not report this ID last.
+            ``CONFLICT`` if another row is open for the machine and not cordoned, or if
+            the row still holds slots of the machine that it was accepted with.
+        psycopg.errors.UniqueViolation: Another transaction opened a row for this ID meanwhile.
+    """
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            "SELECT id, host_id, accepted_host_id, cordoned FROM resources "
+            "WHERE id = %s OR (accepted_host_id = %s AND host_block IS NULL) "
+            "ORDER BY id FOR NO KEY UPDATE",
+            (row_id, host_id),
+        )
+        rows = {row["id"]: row for row in await cur.fetchall()}
+    row = rows.pop(row_id, None)
+    if row is None or row["host_id"] != host_id:
+        raise CategorizedError(
+            "this is not the ID that KDIVE read last from the host; nothing was changed",
+            category=ErrorCategory.CONFIGURATION_ERROR,
+        )
+    if row["accepted_host_id"] not in (None, host_id):
+        # They would count on the new machine from now on, and no longer on the old one.
+        holders = await slot_holders_of_rows(conn, [row_id])
+        if holders:
+            raise CategorizedError(
+                "the resource still holds slots of the machine that it was accepted with; release "
+                "its allocations first",
+                category=ErrorCategory.CONFLICT,
+                details={"held_slots": len(holders)},
+            )
+    holder = next(iter(rows.values()), None)
+    if holder is not None:
+        if not holder["cordoned"]:
+            raise CategorizedError(
+                "another resource takes the work of this machine; cordon it first",
+                category=ErrorCategory.CONFLICT,
+                details={"open_resource_id": str(holder["id"])},
+            )
+        await conn.execute(
+            "UPDATE resources SET host_block = %s WHERE id = %s",
+            (HostBlock.DUPLICATE, holder["id"]),
+        )
+    await conn.execute(
+        "UPDATE resources SET accepted_host_id = %s, host_block = NULL WHERE id = %s",
+        (host_id, row_id),
+    )
+    return None if holder is None else holder["id"]
 
 
 async def _open_row(conn: AsyncConnection, host_id: UUID) -> UUID | None:

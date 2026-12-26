@@ -72,7 +72,7 @@ async def repair_leaked_domains(
     With ``host_id_warnings``, also store the ID that each host reports and close or open the host
     (ADR-0903). It remembers, for one runner, the problems it already warned about. Only the
     periodic reconciler passes it. An on-demand pass may run on a machine that its local URI does
-    not mean, so it stores no ID.
+    not mean, so it stores no ID and uses only the listing of a host that reports the accepted one.
 
     No lock is held while the hosts are listed, so anything that changed since then is left to the
     next pass. ``unregistered`` remembers, for one runner, the hosts it already warned about.
@@ -99,6 +99,8 @@ async def repair_leaked_domains(
         if rows and host_id_warnings is not None:
             said = host_id_warnings.setdefault(key, set())
             await _record_host_id(conn, host, rows, label, said)
+        elif isinstance(host.host_id, HostIdProblem):
+            continue
         async with conn.transaction():
             records = await _records(conn, host)
         for domain in host.domains if records else ():
@@ -132,14 +134,23 @@ async def _records(
 ) -> dict[UUID, dict[str, str]]:
     """Return the leaked domains recorded for each ``resources`` row of this host.
 
+    A row that was accepted with another ID than the listed one is left out: its address now leads
+    to another machine, whose domains say nothing about it.
+
     With ``lock``, nobody else changes these rows or places work on them until the transaction ends.
     """
     query: LiteralString = (
-        f"SELECT id, leaked_domains FROM resources WHERE {_ROWS_OF_HOST} ORDER BY id"
+        f"SELECT id, leaked_domains FROM resources WHERE {_ROWS_OF_HOST} "
+        "AND (%(read)s::uuid IS NULL OR accepted_host_id = %(read)s) ORDER BY id"
     )
     cursor = await conn.execute(
         query + (" FOR NO KEY UPDATE" if lock else ""),
-        {"kind": host.kind.value, "name": host.resource_name, "uri": host.host_uri},
+        {
+            "kind": host.kind.value,
+            "name": host.resource_name,
+            "uri": host.host_uri,
+            "read": None if isinstance(host.host_id, HostIdProblem) else host.host_id,
+        },
     )
     return {row[0]: row[1] for row in await cursor.fetchall()}
 
