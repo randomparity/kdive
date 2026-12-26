@@ -18,7 +18,8 @@ The ID is created on the libvirt host itself, once. Repeating the step is harmle
 | Remote, with Ansible | Run `site.yml` again. |
 | Remote, without Ansible | `ssh <host> sudo bash -s -- ensure < scripts/operations/host-id.sh` |
 
-Use the libvirt that KDIVE uses. The system daemon and a session daemon keep separate pools. The
+Run the script on the host itself, not in a container, which has a machine ID of its own. Use the
+libvirt that KDIVE uses. The system daemon and a session daemon keep separate pools. The
 script uses `qemu:///system` unless you name another with `--connect <uri>` before `ensure`, `show`
 or `renew`. The local playbooks create the ID in the system daemon only. The host needs
 `systemd-id128` and the storage driver of libvirt.
@@ -45,14 +46,23 @@ Each reconciler process warns once about each problem of a host:
 | Problem | Meaning | What to do |
 |---|---|---|
 | `missing` | libvirt answered that there is no ID. | Install it, as above. |
-| `copied` | The ID was made for another machine. This system was cloned, or its machine ID was reset. The reconciler finds this on its own machine only. For a remote host `ensure` finds it. | Make sure that this is the machine you think it is. Then run `host-id.sh --connect <uri> renew` on it. |
 | `not the one that it reported before` | The address leads to another machine, the operating system was installed again, or somebody ran `renew`. | Check the address and the machine. The guests that KDIVE knows may be on the old one. |
 | `unreadable` | The read failed, for example because the storage daemon (`virtstoraged`) is not installed. This says nothing about the ID, and KDIVE keeps the last one. | The reconciler logs the error at level `INFO`. Test with `virsh -c <uri> pool-list --all`. |
 
-`data.host_id` is empty for `missing` and `copied`, and before the first good read.
+`data.host_id` is empty for `missing`, and before the first good read.
 
 Two resources with the same ID are one physical host, and each offers its own capacity. Remove one
 of them, or cordon it.
 
-A clone that keeps the machine ID of the original has the same host ID. Give every clone its own
-machine ID before you install KDIVE on it.
+## The stored ID belongs to another machine
+
+`ensure` and `show` say this if the ID was made for another machine: this system was cloned, or its
+machine ID was reset. The Ansible role stops for the same reason. Make sure that this is the machine
+you think it is. Then run `host-id.sh --connect <uri> renew` on it.
+
+`renew` deletes the old ID before it creates the new one. If it stops in between, the host has no
+ID, and the reconciler reports it as `missing`. Run `renew` again.
+
+The reconciler does not compare the ID with the machine. A clone that was not renewed therefore
+shows the ID of its original. A clone that keeps the machine ID of the original has the same host
+ID. Give every clone its own machine ID before you install KDIVE on it.

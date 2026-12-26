@@ -1,14 +1,12 @@
 """The KDIVE host ID: the UUID of a libvirt storage pool that only serves as a label (ADR-0903).
 
-``scripts/operations/host-id.sh`` computes the same ID and defines the pool.
+``scripts/operations/host-id.sh`` computes the ID and defines the pool. Only that script compares it
+with the machine ID: this process may run in a container, whose machine ID is another one.
 """
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import logging
-from pathlib import Path
 from typing import Protocol
 from uuid import UUID
 
@@ -19,7 +17,6 @@ from kdive.providers.infra.reaping import HostIdProblem
 _log = logging.getLogger(__name__)
 
 HOST_ID_POOL = "kdive-host-id"
-_APPLICATION_ID = UUID("f1679517-a706-409d-8845-8e51405bad5a")
 
 
 class HostIdPool(Protocol):
@@ -42,20 +39,3 @@ def read_host_id(conn: HostIdConn, host: str) -> UUID | HostIdProblem:
             return HostIdProblem.MISSING
         _log.info("could not read the KDIVE host ID of %s", host, exc_info=True)
         return HostIdProblem.UNREADABLE
-
-
-def host_id_of(machine_id: UUID) -> UUID:
-    """Derive the ID as ``systemd-id128 machine-id --app-specific`` does.
-
-    The machine ID is the key, so it cannot be computed back.
-    """
-    digest = hmac.digest(machine_id.bytes, _APPLICATION_ID.bytes, hashlib.sha256)
-    return UUID(bytes=digest[:16], version=4)
-
-
-def host_id_of_this_machine(path: Path = Path("/etc/machine-id")) -> UUID | None:
-    """The ID that this machine should carry, or ``None`` if it has no usable machine ID."""
-    try:
-        return host_id_of(UUID(path.read_text(encoding="ascii").strip()))
-    except OSError, ValueError:
-        return None

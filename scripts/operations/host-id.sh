@@ -11,6 +11,7 @@
 #   show    print the ID
 #   renew   replace the ID of another machine, after its disk was copied or its machine ID was reset
 #
+# Run it on the host itself, not in a container, which has a machine ID of its own.
 # --connect names the libvirt that KDIVE uses on this machine (default qemu:///system). The script
 # needs no other file, so it also runs over SSH: ssh HOST sudo bash -s -- ensure < host-id.sh
 set -euo pipefail
@@ -24,13 +25,14 @@ fail() {
 }
 
 define_pool() {
-  virsh -q -c "$uri" pool-define /dev/stdin >/dev/null <<XML
+  virsh -q -c "$uri" pool-define /dev/stdin >/dev/null <<XML ||
 <pool type='dir'>
   <name>$pool</name>
   <uuid>$own</uuid>
   <target><path>/var/lib/kdive/host-id</path></target>
 </pool>
 XML
+    fail "could not create the ID, and this host has none now; run the same command again"
   echo "KDIVE host ID created"
 }
 

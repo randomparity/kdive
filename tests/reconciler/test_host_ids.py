@@ -101,17 +101,16 @@ async def test_two_rows_with_one_address_get_the_id_of_that_host(hosts: Hosts) -
     assert await hosts.ids() == stored
 
 
-@pytest.mark.parametrize("problem", [HostIdProblem.MISSING, HostIdProblem.COPIED])
-async def test_a_missing_or_copied_id_empties_the_record_and_warns_once(
-    hosts: Hosts, problem: HostIdProblem, caplog: pytest.LogCaptureFixture
+async def test_a_missing_id_empties_the_record_and_warns_once(
+    hosts: Hosts, caplog: pytest.LogCaptureFixture
 ) -> None:
     await hosts.sweep()
-    hosts.inventory.set_host_id(_A, problem)
+    hosts.inventory.set_host_id(_A, HostIdProblem.MISSING)
     for _ in range(3):
         await hosts.sweep()
     assert await hosts.ids() == {_A: None, _B: synthetic_host_id(_B)}
     (message,) = caplog.messages
-    assert f"fault-inject {_A} is {problem.value}" in message
+    assert f"fault-inject {_A} is missing" in message
 
     hosts.warned = {}  # another reconciler process
     await hosts.sweep()

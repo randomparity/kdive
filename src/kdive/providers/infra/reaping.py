@@ -26,11 +26,10 @@ class OwnedDomain:
 class HostIdProblem(StrEnum):
     """Why a host that answered has no usable KDIVE host ID (ADR-0903).
 
-    An unreadable ID proves nothing: only the other two say something about the host.
+    Only a missing ID says something about the host. An unreadable one proves nothing.
     """
 
     MISSING = "missing"
-    COPIED = "copied"
     UNREADABLE = "unreadable"
 
 

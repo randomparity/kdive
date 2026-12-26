@@ -10,14 +10,14 @@ from uuid import UUID
 
 import pytest
 
-from kdive.providers.shared.host_id import HOST_ID_POOL, host_id_of
+from kdive.providers.shared.host_id import HOST_ID_POOL
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "operations" / "host-id.sh"
-_MACHINE = UUID("0123456789abcdef0123456789abcdef")
-_OWN = str(host_id_of(_MACHINE))
-_OTHER = str(host_id_of(UUID(int=1)))
+_OWN = str(UUID(int=1))
+_OTHER = str(UUID(int=2))
 
-# "$state" holds the UUID of the one pool; "$state.fail" makes every call fail.
+# "$STATE" holds the UUID of the one pool; "$STATE.fail" makes every call fail,
+# "$STATE.nodefine" only the definition.
 _VIRSH = """
 [ -e "$STATE.fail" ] && { echo "error: failed to connect" >&2; exit 1; }
 echo "$*" >>"$STATE.calls"
@@ -26,6 +26,7 @@ case "$*" in
 *pool-uuid*) cat "$STATE" ;;
 *pool-undefine*) rm "$STATE" ;;
 *pool-define*)
+  [ -e "$STATE.nodefine" ] && { echo "error: disk full" >&2; exit 1; }
   [ -e "$STATE" ] && { echo "error: pool already exists with uuid" >&2; exit 1; }
   sed -n 's/.*<uuid>\\(.*\\)<.uuid>.*/\\1/p' >"$STATE" ;;
 esac
@@ -83,6 +84,19 @@ def test_a_copied_id_is_kept_until_renew(host: Host) -> None:
         assert "another machine" in refused.stderr and "renew" in refused.stderr
         assert _OTHER not in refused.stdout + refused.stderr
     assert host.pool.read_text() == _OTHER
+    assert host.run("renew").returncode == 0
+    assert host.pool.read_text().strip() == _OWN
+
+
+def test_an_interrupted_renew_is_repaired_by_a_second_one(host: Host) -> None:
+    host.pool.write_text(_OTHER)
+    blocked = Path(f"{host.pool}.nodefine")
+    blocked.touch()
+    failed = host.run("renew")
+    assert failed.returncode == 1
+    assert "disk full" in failed.stderr and "run the same command again" in failed.stderr
+    assert not host.pool.exists()
+    blocked.unlink()
     assert host.run("renew").returncode == 0
     assert host.pool.read_text().strip() == _OWN
 

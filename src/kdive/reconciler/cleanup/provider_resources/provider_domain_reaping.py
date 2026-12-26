@@ -154,8 +154,8 @@ async def _record_host_id(
             )
             changed = any(row[0] is not None for row in await cursor.fetchall())
     if problem is None and not changed:
-        # A repaired ID may break again. The other two can come and go with every pass.
-        said -= {HostIdProblem.MISSING.value, HostIdProblem.COPIED.value}
+        # A repaired ID may be lost again. The other problems can come and go with every pass.
+        said.discard(HostIdProblem.MISSING.value)
         return
     text = problem.value if problem else "not the one that it reported before"
     if text not in said:

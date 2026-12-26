@@ -496,27 +496,9 @@ def test_list_resources_omits_selectable_arch_on_getdomaincapabilities_raise() -
     assert HOST_CPU_KEY in caps  # host_cpu (native x86) still advertised
 
 
-_THIS = UUID("0123456789abcdef0123456789abcdef")
-
-
-@pytest.mark.parametrize(
-    ("answer", "this_machine", "expected"),
-    [
-        (_THIS, _THIS, _THIS),
-        (_THIS, UUID(int=1), HostIdProblem.COPIED),
-        (_THIS, None, _THIS),
-        (libvirt.VIR_ERR_NO_STORAGE_POOL, _THIS, HostIdProblem.MISSING),
-        (libvirt.VIR_ERR_NO_SUPPORT, _THIS, HostIdProblem.UNREADABLE),
-    ],
-)
-def test_the_host_id_must_fit_this_machine(
-    monkeypatch: pytest.MonkeyPatch,
-    answer: UUID | int,
-    this_machine: UUID | None,
-    expected: UUID | HostIdProblem,
-) -> None:
-    monkeypatch.setattr(discovery_module, "host_id_of_this_machine", lambda: this_machine)
-    assert _discovery(FakeLibvirtConn(pools=HostIdPools(answer))).read_host_id() == expected
+def test_the_host_id_is_read_from_the_local_libvirt() -> None:
+    host_id = UUID(int=7)
+    assert _discovery(FakeLibvirtConn(pools=HostIdPools(host_id))).read_host_id() == host_id
 
 
 def test_the_host_id_of_an_unreachable_libvirt_is_unreadable() -> None:
@@ -527,15 +509,3 @@ def test_the_host_id_of_an_unreachable_libvirt_is_unreadable() -> None:
         host_uri="qemu:///system", connect=refuse, concurrent_allocation_cap=1
     )
     assert unreachable.read_host_id() is HostIdProblem.UNREADABLE
-
-
-def test_the_id_of_another_host_is_not_compared_with_this_machine(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(discovery_module, "host_id_of_this_machine", lambda: UUID(int=1))
-    elsewhere = LocalLibvirtDiscovery(
-        host_uri="qemu+ssh://host-b.example/system",
-        connect=lambda: FakeLibvirtConn(pools=HostIdPools(_THIS)),
-        concurrent_allocation_cap=1,
-    )
-    assert elsewhere.read_host_id() == _THIS

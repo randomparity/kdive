@@ -58,7 +58,7 @@ system was copied or its machine ID was changed.
 |---|---|
 | KDIVE is installed again | Same ID. |
 | The operating system is installed again, or `/etc/machine-id` is reset | New ID. |
-| A disk or VM image is cloned and gets a new machine ID | The copy still carries the old ID. `ensure` refuses it, and on the worker's machine the reconciler also finds it. |
+| A disk or VM image is cloned and gets a new machine ID | The copy still carries the old ID until `ensure` refuses it and somebody runs `renew`. Until then the two count as one host. |
 | A clone keeps the same machine ID | Same ID. The two count as one host. |
 | An old backup of the same machine is restored | Same ID, or none if the backup is older than the ID. |
 
@@ -73,15 +73,17 @@ A read has one of these results:
 
 - *An ID.*
 - *Missing:* libvirt says that there is no such pool. Only this answer means missing.
-- *Copied:* the pool does not fit the machine ID. Checked only where the reconciler runs on the
-  host itself. For a remote host only the script can check it.
 - *Unreadable:* any other error, such as a host that is down or a storage daemon that is not
   installed. It proves nothing and changes nothing.
 
-A missing or copied ID empties the column. Each reconciler process warns once about each problem,
+A missing ID empties the column. Each reconciler process warns once about each problem,
 and again if a repaired ID is lost. It does not print the ID. A failed read never hides the list of
 domains. `ops.reconcile_now` stores no ID. It runs in the server, which may be on another machine,
 where a local URI means another host.
+
+Only the script compares the ID with the machine ID, because it runs on the host itself. The
+reconciler may run in a container, or read the libvirt of another machine. Its own machine ID would
+then prove nothing, and a sound host would look like a copy.
 
 A synthetic host reports an ID made from its name. No file or daemon is involved.
 
@@ -91,7 +93,7 @@ A row keeps the ID that it was accepted with, next to the last one read. A row t
 opens at its first good read, because there is nothing yet that it could contradict. It takes no
 work before that. Afterwards the host is closed when
 
-- its ID is missing or copied,
+- its ID is missing,
 - its ID differs from the accepted one, or
 - another open row has the same accepted ID.
 
@@ -158,6 +160,8 @@ After part 2, a host without an ID takes no new work until that is done.
   recognized, because there is nothing to compare it with.
 - **A file on the host, read by KDIVE.** judgment: KDIVE cannot read files on a remote host. That
   needs a new service or a login.
+- **The reconciler compares the ID with its own machine ID.** judgment: it cannot know that it runs
+  on the host. The case that matters, a copy next to its original, shows as two rows with one ID.
 - **KDIVE's lifecycle service.** judgment: it would answer for the worker's machine only, and a
   change of its protocol stops the hosts that are not upgraded yet.
 - **A tool that sets the ID.** judgment: a caller could then claim another host.

@@ -35,13 +35,12 @@ from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.pcie import PCIE_DEVICES_KEY, PCIeDescriptor
 from kdive.domain.platform.arch_traits import SUPPORTED_ARCHES, arch_traits
 from kdive.providers.infra.reaping import HostIdProblem
-from kdive.providers.local_libvirt.change_recovery import is_on_this_host
 from kdive.providers.local_libvirt.lifecycle.storage import rootfs_dir
 from kdive.providers.local_libvirt.settings import LIBVIRT_ALLOCATION_CAP, LIBVIRT_URI
 from kdive.providers.ports.handles import OwnedInfra
 from kdive.providers.shared.fadump_detect import detect_pseries_fadump
 from kdive.providers.shared.host_cpu import host_cpu_dict
-from kdive.providers.shared.host_id import HostIdPool, host_id_of_this_machine, read_host_id
+from kdive.providers.shared.host_id import HostIdPool, read_host_id
 from kdive.providers.shared.libvirt_xml import (
     KDIVE_METADATA_NS,
     parse_capabilities_arch,
@@ -348,15 +347,11 @@ class LocalLibvirtDiscovery:
         return descriptors
 
     def read_host_id(self) -> UUID | HostIdProblem:
-        """Read the KDIVE host ID; on this machine, check that it was made for it (ADR-0903)."""
+        """Read the KDIVE host ID (ADR-0903)."""
         try:
-            found = read_host_id(self._connect(), "the local libvirt")
+            return read_host_id(self._connect(), "the local libvirt")
         except libvirt.libvirtError:
             return HostIdProblem.UNREADABLE
-        if not isinstance(found, UUID) or not is_on_this_host(self.host_uri):
-            return found
-        expected = host_id_of_this_machine()
-        return HostIdProblem.COPIED if expected not in (None, found) else found
 
     def list_owned(self) -> list[OwnedInfra]:
         """Return ``{system_id, domain_name}`` for each kdive-owned domain.
