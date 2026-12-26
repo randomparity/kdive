@@ -36,6 +36,7 @@ def register_handlers(
             conn,
             job,
             resolver=ports.resolver,
+            secret_registry=ports.secret_registry,
             incarnation_credential=ports.incarnation_credential,
         ),
     )

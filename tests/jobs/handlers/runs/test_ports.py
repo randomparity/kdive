@@ -10,20 +10,23 @@ from pydantic import SecretStr
 
 from kdive.jobs.handlers.runs.ports import RunHandlerPorts
 from kdive.providers.core.resolver import ProviderResolver
+from kdive.security.secrets.secret_registry import SecretRegistry
 
 
 def _ports() -> RunHandlerPorts:
     return RunHandlerPorts(
         resolver=cast(ProviderResolver, object()),
         incarnation_credential=SecretStr("worker-test-incarnation-credential"),
+        secret_registry=SecretRegistry(),
     )
 
 
-def test_exposes_the_two_handler_dependencies() -> None:
+def test_exposes_the_handler_dependencies() -> None:
     fields = {f.name for f in dataclasses.fields(RunHandlerPorts)}
     assert fields == {
         "resolver",
         "incarnation_credential",
+        "secret_registry",
     }
 
 
@@ -37,10 +40,13 @@ def test_is_frozen_and_slotted() -> None:
 
 def test_binds_each_dependency_by_name() -> None:
     resolver = object()
+    secrets = SecretRegistry()
     credential = SecretStr("worker-test-incarnation-credential")
     ports = RunHandlerPorts(
         resolver=cast(ProviderResolver, resolver),
         incarnation_credential=credential,
+        secret_registry=secrets,
     )
     assert ports.resolver is resolver
     assert ports.incarnation_credential is credential
+    assert ports.secret_registry is secrets

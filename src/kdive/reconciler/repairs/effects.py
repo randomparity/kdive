@@ -14,6 +14,7 @@ from psycopg.types.json import Jsonb
 
 from kdive.db.locks import LockScope, advisory_xact_lock
 from kdive.db.repositories import (
+    RUNS,
     SYSTEMS,
     mark_attached_devices_lost,
     record_system_failure_category,
@@ -21,9 +22,9 @@ from kdive.db.repositories import (
 from kdive.domain.capacity.state import JobState, SystemState
 from kdive.domain.errors import ErrorCategory
 from kdive.domain.lifecycle.records import System
-from kdive.domain.operations.jobs import JobKind
+from kdive.domain.operations.jobs import JobKind, run_failure_eligible_states
 from kdive.jobs import queue
-from kdive.jobs.payloads import Authorizing, TeardownPayload
+from kdive.jobs.payloads import Authorizing, TeardownPayload, run_id_from_payload
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import ProviderRuntime
@@ -40,6 +41,7 @@ from kdive.services.effects import (
     Hold,
     is_held,
     last_change_of_request,
+    locked_target,
     made_in_boot,
     with_proofs,
 )
@@ -63,6 +65,8 @@ _UNKNOWN_ADVICE = {
     EffectOperation.PROVISION: "recovery fails the System and queues a teardown of what is left, "
     "unless one was already requested; call systems.teardown only if that job fails or is canceled",
     EffectOperation.TEARDOWN: "call systems.teardown to repeat it",
+    EffectOperation.INSTALL: "the guest may hold parts of the kernel; call systems.reprovision to "
+    "replace the guest, or systems.teardown to remove it",
 }
 _UNKNOWN_REPLACEMENT_ADVICE = (
     "recovery fails the System and queues no teardown; call systems.teardown to remove it"
@@ -151,7 +155,8 @@ def _inspect(runtime: ProviderRuntime, hold: Hold, same_daemon: bool) -> EffectR
 
 
 async def _close(conn: AsyncConnection, effect: Effect, result: EffectResult) -> bool:
-    async with conn.transaction(), advisory_xact_lock(conn, LockScope.SYSTEM, effect.system_id):
+    run_id = await _installed_run(conn, effect)
+    async with locked_target(conn, effect.system_id, run_id):
         await conn.execute("SELECT 1 FROM jobs WHERE id = %s FOR UPDATE", (effect.job_id,))
         cursor = await conn.execute(
             "UPDATE effects SET closed_at = clock_timestamp(), result = %s, "
@@ -161,15 +166,24 @@ async def _close(conn: AsyncConnection, effect: Effect, result: EffectResult) ->
         if cursor.rowcount != 1:
             return False
         if result is EffectResult.UNKNOWN:
-            await _fail_job(conn, effect)
+            await _fail_job(conn, effect, run_id)
         system = await SYSTEMS.get(conn, effect.system_id)
         if system is not None:
             await _audit(conn, system, effect.operation, f"held->recovered:{result.value}")
     return True
 
 
-async def _fail_job(conn: AsyncConnection, effect: Effect) -> None:
+async def _installed_run(conn: AsyncConnection, effect: Effect) -> UUID | None:
+    if effect.operation != EffectOperation.INSTALL:
+        return None
+    job = await _one(conn, "SELECT payload FROM jobs WHERE id = %s", (effect.job_id,))
+    return run_id_from_payload(JobKind.INSTALL, job["payload"])
+
+
+async def _fail_job(conn: AsyncConnection, effect: Effect, run_id: UUID | None) -> None:
     """Fail the job whose change has an unknown result, so that no attempt repeats the change.
+
+    An install's Run ``run_id`` fails with its job, as it does when a worker fails the job.
 
     A job that already failed keeps its category and message but gets the reason, so that its reader
     learns that no retry follows. A canceled job, or one that a new request has restarted since, is
@@ -188,7 +202,7 @@ async def _fail_job(conn: AsyncConnection, effect: Effect) -> None:
         f"the {operation} was interrupted and its result is unknown; "
         f"it is not repeated automatically; {advice}"
     )
-    await conn.execute(
+    cursor = await conn.execute(
         "UPDATE jobs SET state = 'failed', failure_context = failure_context || %s "
         "|| jsonb_build_object('failure_message', "
         "concat_ws('; ', failure_context->>'failure_message', %s::text)), "
@@ -202,6 +216,14 @@ async def _fail_job(conn: AsyncConnection, effect: Effect) -> None:
             [JobState.QUEUED.value, JobState.RUNNING.value, JobState.FAILED.value],
         ),
     )
+    if cursor.rowcount == 1 and run_id is not None:
+        await RUNS.record_terminal_failure(
+            conn,
+            run_id,
+            ErrorCategory.INFRASTRUCTURE_FAILURE,
+            effect.job_id,
+            eligible_states=run_failure_eligible_states(JobKind.INSTALL),
+        )
 
 
 async def settle_systems_of_ended_jobs(
@@ -373,7 +395,7 @@ async def _audit(conn: AsyncConnection, system: System, operation: str, transiti
         conn,
         principal=SYSTEM_RECONCILER_PRINCIPAL,
         event=audit.AuditEvent(
-            tool=f"systems.{operation}",
+            tool="runs.install" if operation == "install" else f"systems.{operation}",
             object_kind="systems",
             object_id=system.id,
             transition=transition,

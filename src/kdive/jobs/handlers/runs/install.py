@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 from dataclasses import dataclass
 from uuid import UUID
@@ -11,38 +12,65 @@ from psycopg import AsyncConnection
 from pydantic import SecretStr
 
 from kdive.build_artifacts.limits import MAX_LEGACY_INSTALL_MODULE_BYTES
-from kdive.db.idempotency import claim_run_step, complete_run_step
+from kdive.db.idempotency import run_step
 from kdive.db.locks import LockScope, advisory_xact_lock
 from kdive.db.repositories import RUNS, SYSTEMS
+from kdive.domain.capacity.state import SystemState
 from kdive.domain.capture import KDUMP_FAMILY, CaptureMethod
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.external_boot_values import RootSpecV1
 from kdive.domain.lifecycle.records import Run, System
+from kdive.domain.lifecycle.rules import TERMINAL_SYSTEM_STATES
+from kdive.domain.lifecycle.run_steps import RUN_STEP_SUCCEEDED
 from kdive.domain.operations.jobs import Job
 from kdive.jobs.context import context_from_job as job_context_from_job
 from kdive.jobs.context import invocation_from_job
-from kdive.jobs.handlers.runs.common import abandon_run_step_best_effort
+from kdive.jobs.failures import describe_failure
+from kdive.jobs.handlers.change_guard import require_recoverable
+from kdive.jobs.handlers.recorded import complete_job, fail_job, save_end
+from kdive.jobs.models import Finalized
 from kdive.jobs.payloads import InstallPayload, load_payload
 from kdive.jobs.provider_context import set_provider_kind
 from kdive.kernel_config.gate import crash_capture_refusal
 from kdive.providers.core.invocation import ProviderInvocation
-from kdive.providers.core.resolver import ProviderResolver
-from kdive.providers.ports.lifecycle import Installer, InstallRequest
+from kdive.providers.core.resolver import ProviderBinding, ProviderResolver
+from kdive.providers.core.runtime import ChangeRecovery
+from kdive.providers.ports.lifecycle import InstallRequest
 from kdive.security import audit
-from kdive.security.authz.context import RequestContext
-from kdive.services.effects import require_free
+from kdive.security.secrets.secret_registry import SecretRegistry
+from kdive.serialization import JsonValue
+from kdive.services.effects import (
+    Effect,
+    EffectOperation,
+    EffectResult,
+    ReturnUnsaved,
+    before_call,
+    begin,
+    last_change_of_request,
+    require_free,
+)
 from kdive.services.external_boot.routing import require_worker_authority_route
 from kdive.services.runs.build_catalog import resolve_build
-from kdive.services.runs.build_use import acquire_build_use, release_build_use
 from kdive.services.runs.steps import (
     cmdline_for,
     existing_build_result,
     install_method_for,
+    step_progress,
     system_arch,
 )
 
 _log = logging.getLogger(__name__)
+
+# In these states a System has no guest, or another job is about to remove it or to create one.
+_WITHOUT_GUEST = frozenset(
+    {
+        SystemState.PROVISIONING,
+        SystemState.REPROVISIONING,
+        SystemState.TEARING_DOWN,
+        *TERMINAL_SYSTEM_STATES,
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,17 +85,12 @@ class _InstallPayloadContext:
 @dataclass(frozen=True, slots=True)
 class _InstallPlan:
     run: Run
-    installer: Installer
+    system: System
+    binding: ProviderBinding
     request: InstallRequest
     applied_extra: str | None
     crashkernel: str | None
     staging_only: bool = False
-
-
-@dataclass(frozen=True, slots=True)
-class _SettledTask:
-    cancelled: bool
-    error: BaseException | None = None
 
 
 async def install_handler(
@@ -75,48 +98,142 @@ async def install_handler(
     job: Job,
     *,
     resolver: ProviderResolver,
+    secret_registry: SecretRegistry,
     incarnation_credential: SecretStr,
-) -> str | None:
+) -> Finalized:
     """Stage the built kernel for direct-kernel boot, recording the `install` step.
+
+    The provider call is one recorded change (#3942), finished with the step, job and audit in one
+    transaction. While it is open it holds the System and keeps the build. Every step of the call
+    may be repeated with the same inputs, so a retry repeats them all, unless the last attempt is
+    already known to have completed. An install that the provider-host authority will apply makes no
+    call here, so only its step is saved.
 
     Accepts only ``JobKind.INSTALL`` payloads. The retired ``build_install_boot`` composite no
     longer has a registered worker handler, so compatibility decoding stays out of this boundary.
     """
     payload = _install_payload_context(job)
     plan = await _resolve_install_plan(conn, payload, resolver, invocation=invocation_from_job(job))
-    job_ctx = job_context_from_job(job, plan.run.project)
-    claimed = await _execute_install_plan(
-        conn,
-        plan,
-        job_id=job.id,
-        attempt=job.attempt,
-        incarnation_credential=incarnation_credential,
+    end = functools.partial(
+        save_end, conn, job, credential=incarnation_credential, run_id=payload.run_id
     )
-    if not claimed:
-        return str(payload.run_id)
-    await _complete_install_step(conn, job_ctx, plan)
-    return str(payload.run_id)
-
-
-async def _execute_install_plan(
-    conn: AsyncConnection,
-    plan: _InstallPlan,
-    *,
-    job_id: UUID,
-    attempt: int,
-    incarnation_credential: SecretStr,
-) -> bool:
+    installed = functools.partial(_installed, conn, job, plan, credential=incarnation_credential)
     if plan.staging_only:
-        return (await claim_run_step(conn, plan.run.id, "install")).claimed
-    return await _run_install_step(
-        conn,
-        plan.run.id,
-        plan.installer,
-        plan.request,
-        job_id=job_id,
-        attempt=attempt,
-        incarnation_credential=incarnation_credential,
+        return await end(plan.request.system_id, EffectResult.COMPLETED, installed)
+    recovery = await require_recoverable(
+        conn, plan.binding, job.kind, credential=incarnation_credential
     )
+    change = await _begin(conn, job, plan, recovery, credential=incarnation_credential)
+    if isinstance(change, Effect):
+        try:
+            await asyncio.to_thread(plan.binding.runtime.installer.install, plan.request)
+        except Exception as exc:
+            if recovery.reply_lost(exc):
+                raise ReturnUnsaved(change, None) from exc
+            failure = describe_failure(job, exc, secret_registry)
+            fail = functools.partial(
+                fail_job, conn, job, failure, credential=incarnation_credential
+            )
+            return await end(change, EffectResult.PARTIAL, fail, failure=exc)
+    return await end(change, EffectResult.COMPLETED, installed)
+
+
+async def _begin(
+    conn: AsyncConnection,
+    job: Job,
+    plan: _InstallPlan,
+    recovery: ChangeRecovery,
+    *,
+    credential: SecretStr,
+) -> Effect | UUID:
+    """Record the change, or return the System if this request already installed the kernel.
+
+    The Investigation lock keeps cleanup from retiring the build before the change is saved.
+    """
+    run, system = plan.run, plan.system
+    async with (
+        before_call(conn, job, system.id),
+        advisory_xact_lock(conn, LockScope.INVESTIGATION, run.investigation_id),
+    ):
+        await require_free(conn, system.id)
+        last = await last_change_of_request(conn, job.id)
+        progress = await step_progress(conn, run.id)
+        if progress.install == RUN_STEP_SUCCEEDED or (
+            last is not None and last.result == EffectResult.COMPLETED
+        ):
+            return system.id
+        await _require_unchanged(conn, run, system)
+        return await begin(
+            conn,
+            job,
+            system.id,
+            plan.binding.runtime.system_handle(system.id, system.domain_name),
+            EffectOperation.INSTALL,
+            local_endpoint=recovery.local_endpoint,
+            credential=credential,
+        )
+
+
+async def _require_unchanged(conn: AsyncConnection, run: Run, system: System) -> None:
+    """Refuse an install whose guest or build has gone since it was planned."""
+    now = await SYSTEMS.get(conn, system.id)
+    if now is None or now.state in _WITHOUT_GUEST:
+        raise CategorizedError(
+            "the System of this Run has no guest to install a kernel in",
+            category=ErrorCategory.CONFIGURATION_ERROR,
+            details={
+                "reason": "system_not_ready",
+                "current_status": None if now is None else now.state.value,
+            },
+        )
+    locked = await RUNS.get(conn, run.id)
+    if locked is None or (locked.system_id, locked.build_ref) != (run.system_id, run.build_ref):
+        raise CategorizedError(
+            "the Run changed before its install began; call runs.install again",
+            category=ErrorCategory.CONFLICT,
+            details={"reason": "run_changed"},
+        )
+    if run.build_ref is None:
+        return
+    build = await resolve_build(conn, run.investigation_id, run.build_ref)
+    if build is None or build.state != "active":
+        raise CategorizedError(
+            "the build of this Run is no longer available; create a new Run",
+            category=ErrorCategory.CONFIGURATION_ERROR,
+            details={"reason": "build_ref_not_found"},
+        )
+
+
+async def _installed(
+    conn: AsyncConnection, job: Job, plan: _InstallPlan, *, credential: SecretStr
+) -> Job | None:
+    """Save the `install` step, its audit and the job. The caller holds the transaction."""
+    run = plan.run
+    step: JsonValue = {
+        "system_id": str(plan.request.system_id),
+        "cmdline": plan.applied_extra,
+        "crashkernel": plan.crashkernel,
+        "exact_cmdline": plan.request.cmdline,
+        "authority_instance": "configured" if plan.staging_only else None,
+    }
+
+    async def result() -> JsonValue:
+        return step
+
+    await run_step(conn, run.id, "install", result)
+    await audit.record(
+        conn,
+        job_context_from_job(job, run.project),
+        audit.AuditEvent(
+            tool="runs.install",
+            object_kind="runs",
+            object_id=run.id,
+            transition="install",
+            args={"run_id": str(run.id)},
+            project=run.project,
+        ),
+    )
+    return await complete_job(conn, job, str(run.id), credential=credential)
 
 
 def _install_payload_context(job: Job) -> _InstallPayloadContext:
@@ -182,9 +299,8 @@ async def _resolve_install_plan(
         conn,
         run,
         system,
-        runtime.installer,
+        binding,
         method,
-        provider_kind=binding.kind,
         kernel_ref=kernel_ref,
         root_cmdline=root_cmdline,
         payload=payload,
@@ -230,10 +346,9 @@ async def _build_install_plan(
     conn: AsyncConnection,
     run: Run,
     system: System,
-    installer: Installer,
+    binding: ProviderBinding,
     method: CaptureMethod,
     *,
-    provider_kind: ResourceKind,
     kernel_ref: str,
     root_cmdline: str | None,
     payload: _InstallPayloadContext,
@@ -262,7 +377,7 @@ async def _build_install_plan(
     debuginfo_ref = build_result.debuginfo_ref if build_result is not None else None
     if (
         not staging_only
-        and provider_kind is ResourceKind.LOCAL_LIBVIRT
+        and binding.kind is ResourceKind.LOCAL_LIBVIRT
         and (method in KDUMP_FAMILY or debuginfo_ref is not None)
         and run.build_ref is not None
     ):
@@ -295,7 +410,8 @@ async def _build_install_plan(
     )
     return _InstallPlan(
         run=run,
-        installer=installer,
+        system=system,
+        binding=binding,
         request=InstallRequest(
             system_id=system.id,
             run_id=run_id,
@@ -330,147 +446,3 @@ def _validated_artifact_versions(
         )
     assert versions is not None  # The missing-version guard above proves the reusable map exists.
     return {name: versions[name] for name in refs}
-
-
-async def _drain_through_cancellation(task: asyncio.Task[object]) -> bool:
-    """Drain a task while preserving its outcome for ordered cleanup."""
-    if task.done():
-        return False
-    # Python 3.14 reports failures of cancelled shield waiters; drain a non-raising future.
-    drain = asyncio.gather(task, return_exceptions=True)
-    cancelled = False
-    while not drain.done():
-        try:
-            await asyncio.shield(drain)
-        except asyncio.CancelledError:
-            if not task.cancelled():
-                cancelled = True
-    return cancelled
-
-
-async def _wait_through_cancellation(task: asyncio.Task[object]) -> bool:
-    """Wait for a task to finish, retaining cancellation for its caller."""
-    cancelled = await _drain_through_cancellation(task)
-    task.result()
-    return cancelled
-
-
-async def _settle_task(
-    task: asyncio.Task[object], *, preserve_task_cancellation: bool = False
-) -> _SettledTask:
-    """Drain a cleanup-sensitive task and retain its caller-visible outcome."""
-    cancelled = await _drain_through_cancellation(task)
-    try:
-        task.result()
-    except asyncio.CancelledError as exc:
-        if not preserve_task_cancellation:
-            raise
-        return _SettledTask(cancelled=cancelled, error=exc)
-    except Exception as exc:
-        return _SettledTask(cancelled=cancelled, error=exc)
-    return _SettledTask(cancelled=cancelled)
-
-
-async def _abandon_claim_through_cancellation(conn: AsyncConnection, run_id: UUID) -> bool:
-    cleanup = asyncio.create_task(abandon_run_step_best_effort(conn, run_id, "install"))
-    return await _wait_through_cancellation(cleanup)
-
-
-async def _run_install_step(
-    conn: AsyncConnection,
-    run_id: UUID,
-    installer: Installer,
-    request: InstallRequest,
-    *,
-    job_id: UUID,
-    attempt: int,
-    incarnation_credential: SecretStr,
-) -> bool:
-    claim = await claim_run_step(conn, run_id, "install")
-    if not claim.claimed:
-        return False
-    try:
-        use_id = await acquire_build_use(
-            conn,
-            run_id,
-            job_id=job_id,
-            attempt=attempt,
-            incarnation_credential=incarnation_credential,
-        )
-    except Exception, asyncio.CancelledError:
-        await _abandon_claim_through_cancellation(conn, run_id)
-        raise
-    try:
-        provider_task = asyncio.create_task(asyncio.to_thread(installer.install, request))
-        provider = await _settle_task(provider_task)
-        claim_abandoned = provider.cancelled or provider.error is not None
-        abandon_cancelled = (
-            await _abandon_claim_through_cancellation(conn, run_id) if claim_abandoned else False
-        )
-    finally:
-        release_task = asyncio.create_task(
-            release_build_use(
-                conn,
-                use_id,
-                incarnation_credential=incarnation_credential,
-            )
-        )
-        release = await _settle_task(release_task, preserve_task_cancellation=True)
-    cancelled = provider.cancelled or abandon_cancelled or release.cancelled
-    if (release.cancelled or release.error is not None) and not claim_abandoned:
-        cancelled = await _abandon_claim_through_cancellation(conn, run_id) or cancelled
-
-    if cancelled:
-        if provider.error is not None and release.error is not None:
-            _log.warning(
-                "build-use release failed after provider failure for run %s; "
-                "preserving cancellation outcome (%s, %s)",
-                run_id,
-                type(provider.error).__name__,
-                type(release.error).__name__,
-            )
-        raise asyncio.CancelledError
-    if provider.error is not None:
-        if release.error is not None:
-            _log.warning(
-                "build-use release failed after provider failure for run %s; "
-                "preserving provider outcome (%s)",
-                run_id,
-                type(release.error).__name__,
-            )
-        raise provider.error
-    if release.error is not None:
-        raise release.error
-    return True
-
-
-async def _complete_install_step(
-    conn: AsyncConnection, job_ctx: RequestContext, plan: _InstallPlan
-) -> None:
-    run = plan.run
-    run_id = run.id
-    async with conn.transaction(), advisory_xact_lock(conn, LockScope.RUN, run_id):
-        await complete_run_step(
-            conn,
-            run_id,
-            "install",
-            {
-                "system_id": str(plan.request.system_id),
-                "cmdline": plan.applied_extra,
-                "crashkernel": plan.crashkernel,
-                "exact_cmdline": plan.request.cmdline,
-                "authority_instance": (None if not plan.staging_only else "configured"),
-            },
-        )
-        await audit.record(
-            conn,
-            job_ctx,
-            audit.AuditEvent(
-                tool="runs.install",
-                object_kind="runs",
-                object_id=run_id,
-                transition="install",
-                args={"run_id": str(run_id)},
-                project=run.project,
-            ),
-        )

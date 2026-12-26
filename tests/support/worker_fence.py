@@ -137,8 +137,9 @@ async def run_claimed(
     its saved result returned, as for a handler whose job the worker ends.
     """
     accepted = inspect.signature(handler).parameters
-    if "credential" in accepted:
-        ports.setdefault("credential", incarnation_credential(job.worker_id or ""))
+    for name in accepted.keys() & {"credential", "incarnation_credential"}:
+        ports.setdefault(name, incarnation_credential(job.worker_id or ""))
+    if "secret_registry" in accepted:
         ports.setdefault("secret_registry", SecretRegistry())
     autocommit = conn.autocommit
     await conn.set_autocommit(True)
