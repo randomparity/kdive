@@ -63,11 +63,17 @@ def test_existing_rows(
         patch.setattr(migrate, "discover_migrations", lambda *_: older)
         migrate.apply_migrations(pg_conn)
     _seed_run(pg_conn, before)
+    logged: list[str | None] = []
+    pg_conn.add_notice_handler(lambda notice: logged.append(notice.message_primary))
+    pg_conn.execute("SET client_min_messages = log")
+    pg_conn.commit()
 
     assert migrate.apply_migrations(pg_conn)[0] == "0220"
 
     steps = set(pg_conn.execute("SELECT step, state FROM run_steps").fetchall())
     assert steps == _STEPS | ({("install", before)} if kept else set())
+    removed = 0 if kept else 1
+    assert f"migration 0220 removed {removed} install steps that were marked as running" in logged
     uses = pg_conn.execute("SELECT count(*) FROM investigation_build_uses").fetchone()
     assert uses == (1,), "a build that an older worker may still read lost its protection"
     # A worker of an older version cannot start an install from a reusable build any more.

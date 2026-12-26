@@ -48,6 +48,7 @@ def _check() -> int:
         "src/kdive/jobs/capture_operations/supervisor.py",
         "src/kdive/jobs/capture_operations/storage/publication.py",
         "src/kdive/jobs/capture_operations/storage/repository.py",
+        "src/kdive/jobs/handlers/runs/install.py",
         "src/kdive/jobs/handlers/systems.py",
         "src/kdive/reconciler/repairs/jobs.py",
         "src/kdive/reconciler/repairs/debug_sessions.py",

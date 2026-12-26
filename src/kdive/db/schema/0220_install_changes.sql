@@ -3,7 +3,15 @@
 -- The workers are stopped during this migration (docs/operating/install.md). An install that is
 -- still marked as running was therefore cut off, and its next attempt starts again. From now on
 -- the open row in effects says that an install is running, so no such mark is written any more.
-DELETE FROM public.run_steps WHERE step = 'install' AND state = 'running';
+DO $$
+DECLARE
+    v_removed bigint;
+BEGIN
+    DELETE FROM public.run_steps WHERE step = 'install' AND state = 'running';
+    GET DIAGNOSTICS v_removed = ROW_COUNT;
+    RAISE LOG 'migration 0220 removed % install steps that were marked as running', v_removed;
+END
+$$;
 
 ALTER TABLE public.effects
     DROP CONSTRAINT effects_operation_check,

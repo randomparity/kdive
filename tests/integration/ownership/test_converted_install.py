@@ -9,14 +9,19 @@ from typing import Any
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
+import psycopg
 import pytest
 
 from kdive.domain.operations.jobs import JobKind
 from kdive.jobs.handlers.change_guard import PROVED_ON_FAKE, FakeCase
 from kdive.jobs.handlers.runs import install
+from kdive.mcp.tools.lifecycle.runs.steps import boot_run, install_run
 from kdive.providers.fault_inject import work
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
+from kdive.reconciler.cleanup.artifacts.artifact_retention import _mark_generation_reclaiming
+from kdive.security.authz.rbac import Role
 from kdive.services.runs.steps import step_progress
+from tests.integration.conftest import request_context
 from tests.integration.live_stack.build_use_recovery import _leave_pin
 from tests.integration.ownership.converted import Scene, cancel, run_scene
 
@@ -52,6 +57,11 @@ async def _expect(
 async def _held(world: Scene, *, job: str = "running") -> None:
     """Expect a hold that also keeps the build, although the build's time is up."""
     await world.held(job=job)
+    ctx, run = request_context(Role.CONTRIBUTOR), str(_run_id(world))
+    again = await install_run(world.pool, ctx, run, resolver=world.resolver())
+    assert again.data["reason"] == "step_in_progress"
+    boot = await boot_run(world.pool, ctx, run, resolver=world.resolver())
+    assert boot.data["reason"] == "install_first"
     assert (await step_progress(world.owner, _run_id(world))).install == "running"
     await world.owner.execute("UPDATE investigation_builds SET expires_at = now()")
     await world.reconcile()
@@ -281,6 +291,74 @@ def test_an_install_does_not_begin_after_its_build_was_retired(
         )
         assert await world.work() is not None
         await _expect(world, job="failed", step="pending", results=[], calls=0, run="failed")
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+async def _blocked(world: Scene) -> None:
+    """Wait until a transaction waits for a lock that another one holds."""
+    async with asyncio.timeout(20):
+        while not await world.rows("SELECT 1 FROM pg_locks WHERE NOT granted"):
+            await asyncio.sleep(0.02)
+
+
+async def _retire(world: Scene, conn: psycopg.AsyncConnection) -> Any:
+    (build,) = await world.rows("SELECT investigation_id, generation FROM investigation_builds")
+    return await _mark_generation_reclaiming(conn, build["investigation_id"], build["generation"])
+
+
+def test_an_install_waits_for_a_retirement_and_then_refuses(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    """The retirement saw no user of the build: the install was requested after it looked."""
+
+    async def drive(world: Scene) -> None:
+        await world.owner.execute("UPDATE jobs SET state = 'canceled'")
+        dsn = authority_role_dsns("kdive_reconciler")
+        async with (
+            await psycopg.AsyncConnection.connect(dsn) as retirement,
+            asyncio.TaskGroup() as tasks,
+        ):
+            execute = retirement.execute
+
+            async def mark_slowly(query: Any, *args: Any) -> Any:
+                done = await execute(query, *args)
+                if "SET state = 'reclaiming'" in query:
+                    await world.owner.execute("UPDATE jobs SET state = 'queued'")
+                    tasks.create_task(world.work())
+                    await _blocked(world)
+                return done
+
+            with patch.object(retirement, "execute", mark_slowly):
+                assert await _retire(world, retirement) is not None
+        await _expect(world, job="failed", step="pending", results=[], calls=0, run="failed")
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_retirement_waits_for_an_install_that_begins(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        begin, retired = install.begin, []
+
+        async def retire() -> None:
+            dsn = authority_role_dsns("kdive_reconciler")
+            async with await psycopg.AsyncConnection.connect(dsn) as conn:
+                retired.append(await _retire(world, conn))
+
+        async with asyncio.TaskGroup() as tasks:
+
+            async def begin_first(*args: Any, **kwargs: Any) -> Any:
+                change = await begin(*args, **kwargs)
+                tasks.create_task(retire())
+                await _blocked(world)
+                return change
+
+            with patch.object(install, "begin", begin_first):
+                assert await world.work() is not None
+        assert retired == [None], "a build was retired although its install had begun"
+        await _settled(world, results=["completed"], calls=1)
 
     _run(migrated_url, authority_role_dsns, drive)
 

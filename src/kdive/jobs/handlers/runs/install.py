@@ -49,7 +49,7 @@ from kdive.services.effects import (
     require_free,
 )
 from kdive.services.external_boot.routing import require_worker_authority_route
-from kdive.services.runs.build_catalog import resolve_build
+from kdive.services.runs.build_catalog import keep_active_build, resolve_build
 from kdive.services.runs.steps import (
     cmdline_for,
     existing_build_result,
@@ -148,7 +148,7 @@ async def _begin(
 ) -> Effect | None:
     """Record the change, or return ``None`` if the `install` step is already saved.
 
-    Cleanup does not retire the build in between: it counts a running job, then the open change.
+    The build's row stays locked until the change is saved, so cleanup cannot retire it in between.
     """
     run, system = plan.run, plan.system
     async with before_call(conn, job, system.id):
@@ -182,8 +182,7 @@ async def _require_unchanged(conn: AsyncConnection, run: Run, system: System) ->
         )
     if run.build_ref is None:
         return
-    build = await resolve_build(conn, run.investigation_id, run.build_ref)
-    if build is None or build.state != "active":
+    if not await keep_active_build(conn, run.investigation_id, run.build_ref):
         raise CategorizedError(
             "the build of this Run is no longer available; create a new Run",
             category=ErrorCategory.CONFIGURATION_ERROR,
