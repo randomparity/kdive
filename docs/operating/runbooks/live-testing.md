@@ -1672,8 +1672,12 @@ pin. The cell fails naming the use id and holder: run `worker-lifecycle.sh statu
 `ops.recover_build_use` with that holder. Recovery rows, audit rows and the terminated
 incarnation stay as history.
 
-Last run, when a real install still wrote the pin and the holder was frozen during it: candidate
-`21250f083` (server, worker and reconciler at that SHA) on a disposable
+Last run: candidate `26c999d5e` (server, worker and reconciler at the same source tree) on a
+disposable Ubuntu 26.04 x86_64 lab guest with one worker slot. All 16 cells passed. `qualify` was
+not run.
+
+An earlier run, when a real install still wrote the pin and the holder was frozen during it:
+candidate `21250f083` (server, worker and reconciler at that SHA) on a disposable
 Fedora 44 x86_64 lab guest with one worker slot. The server's `TMPDIR` pointed at an on-disk
 directory, because Fedora's `/tmp` is a small tmpfs. `qualify` reported all 16 cells qualified:
 4 `success` and 12 `rejection`.
