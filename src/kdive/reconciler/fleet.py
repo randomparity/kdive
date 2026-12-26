@@ -30,6 +30,7 @@ from kdive.domain.capacity.state import (
     SystemState,
 )
 from kdive.domain.catalog.resource_capabilities import ResourceCapabilities
+from kdive.domain.catalog.resources import HostBlock
 from kdive.services.allocation.occupancy import slot_holders
 
 if TYPE_CHECKING:
@@ -106,7 +107,11 @@ async def _capacity_used(conn: AsyncConnection) -> dict[str, int]:
 async def _capacity_total(conn: AsyncConnection) -> dict[str, int]:
     total: dict[str, int] = {}
     async with conn.cursor() as cur:
-        await cur.execute("SELECT id, kind, capabilities FROM resources")
+        # A duplicate stands for a machine that another row already counts (ADR-0903).
+        await cur.execute(
+            "SELECT id, kind, capabilities FROM resources WHERE host_block IS DISTINCT FROM %s",
+            (HostBlock.DUPLICATE,),
+        )
         rows = await cur.fetchall()
     skipped = 0
     for _resource_id, provider, capabilities in rows:

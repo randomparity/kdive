@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import UUID, uuid4
@@ -18,7 +18,7 @@ from kdive.domain.accounting.cost import Selector
 from kdive.domain.accounting.records import Budget, Quota
 from kdive.domain.capacity.state import ResourceStatus
 from kdive.domain.catalog.resource_capabilities import CONCURRENT_ALLOCATION_CAP_KEY
-from kdive.domain.catalog.resources import Resource, ResourceKind
+from kdive.domain.catalog.resources import HostBlock, Resource, ResourceKind
 from kdive.domain.pcie import PCIE_DEVICES_KEY
 from kdive.mcp.tools.catalog.availability import availability_tool
 from kdive.reconciler.fleet import read_fleet_snapshot
@@ -267,3 +267,48 @@ async def test_a_held_device_is_not_granted_while_a_slot_is_free(host: Host) -> 
     denied = await host.request(device=True)
     assert (denied.granted, denied.queueable) == (False, True)
     assert (await host.request()).granted
+
+
+async def _closed_twin(host: Host) -> Host:
+    """A second row for the machine of ``host``, which is closed because of that."""
+    twin = await RESOURCES.insert(
+        host.conn,
+        host.resource.model_copy(update={"id": uuid4(), "host_block": HostBlock.DUPLICATE}),
+    )
+    return replace(host, resource=twin)
+
+
+async def test_two_rows_for_one_machine_share_its_slots_and_devices(
+    host: Host, migrated_url: str
+) -> None:
+    """The guests that a closed row still has keep their place on the machine (ADR-0903)."""
+    await host.set_cap(2)
+    await (await _closed_twin(host)).allocation("active", device=True)
+
+    async with AsyncConnectionPool(migrated_url, min_size=1, max_size=1) as pool:
+        view = await availability_tool(pool, CTX, pcie=None, shape=None)
+    shown = [
+        [item.data[key] for key in ("schedulable", "in_use", "free_pcie")] for item in view.items
+    ]
+    assert sorted(shown) == [[False, 1, 0], [True, 1, 0]]
+    fleet = await read_fleet_snapshot(host.conn)
+    assert (fleet.capacity_used, fleet.capacity_total) == (
+        {"local-libvirt": 1},
+        {"local-libvirt": 2},
+    )
+
+    assert not (await host.request(device=True)).granted
+    assert (await host.request()).granted
+    full = await host.request()
+    assert (full.reason, full.in_use) == ("at_capacity", 2)
+
+
+async def test_a_changed_row_counts_on_the_machine_that_it_was_accepted_with(host: Host) -> None:
+    twin = await _closed_twin(host)
+    await host.conn.execute(
+        "UPDATE resources SET accepted_host_id = gen_random_uuid(), host_id = %s, "
+        "host_block = 'changed' WHERE id = %s",
+        (host.resource.accepted_host_id, twin.resource.id),
+    )
+    await twin.allocation("active")
+    assert not await host.held()

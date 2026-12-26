@@ -185,6 +185,8 @@ def _host_item(
     resource: Resource,
     *,
     occupancy: int,
+    blocked: bool,
+    needs_inspection: bool,
     free: list[PCIeDescriptor],
     shapes: list[SystemShape],
     include_devices: bool,
@@ -204,7 +206,7 @@ def _host_item(
         and has_ceiling
         and resource.status is ResourceStatus.AVAILABLE
         and not resource.cordoned
-        and not resource.blocking_domains
+        and not blocked
         and resource.closed_by is None
     )
     headroom = max(cap - occupancy, 0) if cap is not None else 0
@@ -220,7 +222,7 @@ def _host_item(
         "kind": resource.kind.value,
         "status": resource.status.value,
         "cordoned": resource.cordoned,
-        "needs_inspection": LeakedDomain.UNINSPECTED in resource.leaked_domains.values()
+        "needs_inspection": needs_inspection
         or resource.closed_by not in (None, HostBlock.NOT_READ),
         "schedulable": schedulable,
         "cap": cap if cap is not None else 0,
@@ -252,12 +254,11 @@ async def _resolve_shapes(conn: AsyncConnection, shape: str | None) -> list[Syst
     return [resolved]
 
 
-async def _fetch_resources(conn: AsyncConnection, projects: tuple[str, ...]) -> list[Resource]:
+async def _fetch_resources(conn: AsyncConnection) -> list[Resource]:
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute("SELECT * FROM resources ORDER BY created_at, id")
         rows = await cur.fetchall()
-    resources = [validate_stored(Resource, row) for row in rows]
-    return [resource for resource in resources if resource_visible_to_projects(resource, projects)]
+    return [validate_stored(Resource, row) for row in rows]
 
 
 def _passes_pcie_filter(free: list[PCIeDescriptor], pcie: str | None) -> bool:
@@ -305,20 +306,34 @@ async def availability_tool(
                 shapes = await _resolve_shapes(conn, shape)
             except CategorizedError as exc:
                 return ToolResponse.failure_from_error(_TOOL, exc, suggested_next_actions=[_TOOL])
-            resources = await _fetch_resources(conn, tuple(projects_with_role(ctx, Role.VIEWER)))
+            fleet = await _fetch_resources(conn)
             holders: defaultdict[UUID, list[SlotHolder]] = defaultdict(list)
+            machines = {resource.id: resource.machine for resource in fleet}
             for holder in await slot_holders(conn):
-                holders[holder.resource_id].append(holder)
+                machine = machines.get(holder.resource_id, holder.resource_id)
+                holders[machine].append(holder)
             queue = await _queue_depth(conn)
         items: list[ToolResponse] = []
         global_fits: set[str] = set()
-        for resource in resources:
-            free = _free_descriptors(resource, claimed_devices(holders[resource.id]))
+        blocked: set[UUID] = set()  # a leaked domain blocks the machine, through whichever row
+        inspect: set[UUID] = set()
+        for resource in fleet:
+            if resource.blocking_domains:
+                blocked.add(resource.machine)
+            if LeakedDomain.UNINSPECTED in resource.leaked_domains.values():
+                inspect.add(resource.machine)
+        projects = tuple(projects_with_role(ctx, Role.VIEWER))
+        for resource in fleet:
+            if not resource_visible_to_projects(resource, projects):
+                continue
+            free = _free_descriptors(resource, claimed_devices(holders[resource.machine]))
             if not _passes_pcie_filter(free, pcie):
                 continue
             item = _host_item(
                 resource,
-                occupancy=len(holders[resource.id]),
+                occupancy=len(holders[resource.machine]),
+                blocked=resource.machine in blocked,
+                needs_inspection=resource.machine in inspect,
                 free=free,
                 shapes=shapes,
                 include_devices=include_devices,

@@ -18,6 +18,7 @@ from kdive.domain.pcie import MatchOutcome, resolve_multiset
 from kdive.providers.fault_inject.capabilities import validate_capabilities
 from kdive.services.allocation.admission.affinity import project_may_place, resource_supports_arch
 from kdive.services.allocation.occupancy import (
+    blocked_through_other_rows,
     claimed_devices,
     slot_holders,
 )
@@ -103,7 +104,7 @@ async def lock_schedulable_host(
     resource = None if row is None else Resource.model_validate(row)
     if resource is None or resource.closed_by is not None or not _placeable(resource, None, arch):
         return None
-    return resource
+    return None if await blocked_through_other_rows(conn, [resource.id]) else resource
 
 
 async def _schedulable_candidates(
@@ -136,7 +137,9 @@ async def _schedulable_candidates(
         candidates = await _label_candidates(conn, "kind", kind.value)
     else:
         return []
-    return [candidate for candidate in candidates if _placeable(candidate, project, arch)]
+    candidates = [candidate for candidate in candidates if _placeable(candidate, project, arch)]
+    blocked = await blocked_through_other_rows(conn, [candidate.id for candidate in candidates])
+    return [candidate for candidate in candidates if candidate.id not in blocked]
 
 
 async def _label_candidates(

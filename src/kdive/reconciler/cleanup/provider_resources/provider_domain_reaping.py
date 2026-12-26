@@ -31,7 +31,7 @@ from kdive.providers.shared.runtime_paths import system_id_from_domain_name
 from kdive.reconciler.repairs.allocations import SYSTEM_RECONCILER_PRINCIPAL
 from kdive.security import audit
 from kdive.services.allocation.host_identity import record_reading
-from kdive.services.allocation.occupancy import REMAINING_SYSTEMS
+from kdive.services.allocation.occupancy import REMAINING_SYSTEMS, same_machine
 from kdive.services.effects import EffectResult
 from kdive.services.systems.authority_owned import (
     authority_system_binding,
@@ -263,8 +263,8 @@ async def _problem(
             _SYSTEM_SQL,
             {
                 "system_id": system_id,
-                "resource_id": None,
-                "host_ids": list(records),
+                "resource_ids": None,
+                "host_ids": await same_machine(conn, list(records)),
                 "listed_at": listed_at,
             },
         )

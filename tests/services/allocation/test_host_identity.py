@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
+from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
 from kdive.db.repositories import RESOURCES
@@ -61,6 +62,12 @@ class Rows:
         assert row is not None
         return row[0]
 
+    async def leak(self, row: UUID, state: str = "uninspected") -> None:
+        await self.conn.execute(
+            "UPDATE resources SET leaked_domains = %s WHERE id = %s",
+            (Jsonb({"guest": state}), row),
+        )
+
     async def get(self, row: UUID) -> Resource:
         found = await RESOURCES.get(self.conn, row)
         assert found is not None
@@ -106,3 +113,17 @@ async def test_the_refusal_prefers_what_ends_without_an_operator(rows: Rows) -> 
     row = await rows.add(uuid4(), None)
     found = await rows.candidates()
     assert ([host.id for host in found.resources], found.closed_by) == ([row], None)
+
+
+@pytest.mark.parametrize(
+    ("state", "free"), [("uninspected", False), ("removing", False), ("inspected", True)]
+)
+async def test_a_leaked_domain_blocks_the_machine_through_every_row(
+    rows: Rows, state: str, free: bool
+) -> None:
+    machine = uuid4()
+    closed = await rows.add(machine, HostBlock.DUPLICATE)
+    row, elsewhere = await rows.add(machine, None), await rows.add(uuid4(), None)
+    await rows.leak(closed, state)
+    assert await rows.takes_work(row) is free
+    assert await rows.takes_work(elsewhere)

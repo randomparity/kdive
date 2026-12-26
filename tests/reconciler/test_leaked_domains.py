@@ -392,6 +392,21 @@ async def test_a_change_that_begins_before_the_lock_stops_the_removal(
     assert (looks, await fleet.records(), await fleet.jobs()) == (2, {}, ["succeeded"])
 
 
+async def test_the_guest_of_another_row_for_the_machine_is_not_leaked(fleet: Fleet) -> None:
+    """Two addresses of one machine list the same domains; its System belongs to one of them."""
+    ready = await fleet.leak(SystemState.READY, job=None)
+    gone = await fleet.leak()
+    await fleet.conn.execute(
+        "UPDATE resources SET host_uri = 'qemu+tls://alias/system' WHERE id IN (SELECT "
+        "a.resource_id FROM allocations a JOIN systems s ON s.allocation_id = a.id "
+        "WHERE s.id = ANY(%s))",
+        ([ready, gone],),
+    )
+    await fleet.system()  # the row whose address is listed
+    assert await fleet.sweep() == 1
+    assert await fleet.records() == {domain_name_for(gone): "removing"}
+
+
 async def test_a_host_that_does_not_answer_proves_nothing(fleet: Fleet) -> None:
     await fleet.leak()
     await fleet.sweep()
