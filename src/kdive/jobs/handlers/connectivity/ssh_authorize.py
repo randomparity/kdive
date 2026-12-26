@@ -1,19 +1,24 @@
 """Worker handler: append an agent public key to a guest's root authorized_keys (ADR-0271).
 
 The worker loads the System's per-System SSH bootstrap private key (ADR-0289, #963) and can
-root-SSH that guest over its SSH forward (ADR-0218). This handler uses that identity to
-append the agent's validated public key to ``/root/.ssh/authorized_keys`` — a flock-serialized,
-idempotent append — so the agent can then SSH in with its own private key. KDIVE never holds the
-agent's private key.
+root-SSH that guest over its SSH forward (ADR-0218). This handler uses that identity to add the
+agent's validated public key to ``/root/.ssh/authorized_keys``, so the agent can then SSH in with
+its own private key. KDIVE never holds the agent's private key.
+
+The SSH call is a recorded change (#3941), but one that ends with its worker: a repeat leaves the
+key in the file once, and the connection reaches only the guest that accepted it (ADR 0902).
 """
 
 from __future__ import annotations
 
+import asyncio
+import functools
 import subprocess  # noqa: S404 - ssh uses fixed argv, no shell  # nosec B404
 from collections.abc import Callable
 from uuid import UUID
 
 from psycopg import AsyncConnection
+from pydantic import SecretStr
 
 from kdive.db.repositories import SYSTEMS
 from kdive.domain.capacity.state import SystemState
@@ -21,7 +26,11 @@ from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.lifecycle.records import System
 from kdive.domain.operations.jobs import Job
 from kdive.jobs.context import invocation_from_job
+from kdive.jobs.failures import describe_failure
+from kdive.jobs.handlers.change_guard import require_proved
 from kdive.jobs.handlers.connectivity.ssh_reachable import ProbeFn, ReachResult, _real_probe
+from kdive.jobs.handlers.recorded import complete_job, fail_job, save_end
+from kdive.jobs.models import Finalized
 from kdive.jobs.payloads import AuthorizeSshKeyPayload, load_payload
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.shared.console_evidence import redacted_console_tail
@@ -36,7 +45,15 @@ from kdive.security.secrets.system_bootstrap_key import (
     load_system_bootstrap_private_key,
     materialized_private_key,
 )
-from kdive.services.effects import require_free
+from kdive.services.effects import (
+    EffectOperation,
+    EffectResult,
+    before_call,
+    begin,
+    current_guest,
+    last_change_of_request,
+    require_free,
+)
 
 type SshExec = Callable[[list[str], str], None]
 
@@ -52,23 +69,33 @@ _AUTHORIZE_SSH_RETRY = SshRetryPolicy()
 
 # The reachability pre-flight (ADR-0305, #1012) maps the probe's fixed unreachable verdicts onto the
 # shared #1008 reason vocabulary so a fast-fail names *why* in the same terms as the append path.
-# The remote append script (ADR-0271). The key is **never** in this string: `ssh host CMD` joins
-# any post-host argv into one string the remote login shell re-parses, so an argv-positioned key
-# would not be isolated. Instead the worker pipes the validated key on the SSH session's stdin and
-# the script reads it with `key=$(cat)` — there is no command-string position for the key to break
-# out of. `umask 077` makes ~/.ssh 0700 and a freshly created authorized_keys 0600; `flock` on a
-# dedicated FD serializes concurrent authorize jobs so the read-modify-write cannot interleave;
-# `grep -qxF` keeps the append idempotent (re-authorizing the same key is a no-op).
+# The remote script (ADR-0271). The key is **never** in this string: `ssh host CMD` joins any
+# post-host argv into one string the remote login shell re-parses, so an argv-positioned key would
+# not be isolated. Instead the worker pipes the validated key on the SSH session's stdin, where it
+# cannot break out of a command. `read` fails unless the whole line arrived, so a connection that is
+# lost early adds nothing.
+# The lock serializes concurrent scripts. The new file replaces the old one in one step, so a script
+# that is cut off at any point leaves the old file whole; `cp -a` keeps its owner, mode and label.
+# The last line reads the key back, whether this script added it or an earlier one did.
 _REMOTE_SCRIPT = (
     "set -e\n"
     "umask 077\n"
     "mkdir -p /root/.ssh\n"
-    "key=$(cat)\n"
+    "IFS= read -r key\n"
     f"exec 9>{_LOCK}\n"
     "flock -w 5 9\n"
-    "touch /root/.ssh/authorized_keys\n"
-    'grep -qxF "$key" /root/.ssh/authorized_keys '
-    "|| printf '%s\\n' \"$key\" >> /root/.ssh/authorized_keys\n"
+    "file=$(readlink -f /root/.ssh/authorized_keys)\n"
+    'if ! grep -qxF -- "$key" "$file" 2>/dev/null; then\n'
+    '  new="$file.kdive-new"\n'
+    '  rm -f "$new"\n'
+    '  if [ -e "$file" ]; then cp -a "$file" "$new"; else : >"$new"; fi\n'
+    '  if [ -n "$(tail -c 1 "$new")" ]; then echo >>"$new"; fi\n'
+    '  printf \'%s\\n\' "$key" >>"$new"\n'
+    '  sync "$new" || sync\n'
+    '  mv -f "$new" "$file"\n'
+    '  sync "${file%/*}" || sync\n'
+    "fi\n"
+    'grep -qxF -- "$key" "$file" || { echo "the key is not in the file" >&2; exit 1; }\n'
 )
 
 
@@ -78,7 +105,7 @@ async def _real_authorize_probe(host: str, port: int) -> ReachResult:
 
 
 def build_authorize_argv(host: str, port: int, key_path: str) -> list[str]:
-    """Build the fixed SSH argv that runs the append script (key arrives on stdin).
+    """Build the fixed SSH argv that runs the remote script (key arrives on stdin).
 
     ``host`` is the recorded SSH endpoint host: ``127.0.0.1`` for local-libvirt's loopback
     forward, or the operator-ACL'd ``ssh_addr`` for a remote-libvirt System (ADR-0291). The
@@ -111,8 +138,7 @@ def _raise_on_authorize_failure(proc: subprocess.CompletedProcess[str]) -> None:
 
     Classifies ssh's stderr into a closed reason vocabulary and attaches a length-capped,
     downstream-redacted stderr tail so ``jobs.wait`` reports *why* it failed, not just
-    exit ``255``. Split out from :func:`_real_ssh_exec` (whose ssh subprocess is ``live_vm``-only)
-    so the classify-and-raise path is unit-tested.
+    exit ``255``.
     """
     if proc.returncode != 0:
         raise CategorizedError(
@@ -122,12 +148,12 @@ def _raise_on_authorize_failure(proc: subprocess.CompletedProcess[str]) -> None:
         )
 
 
-def _real_ssh_exec(argv: list[str], key: str) -> None:  # pragma: no cover - live_vm
+def _real_ssh_exec(argv: list[str], key: str) -> None:
     def run_once() -> subprocess.CompletedProcess[str]:
         try:
             return subprocess.run(  # noqa: S603 - fixed argv; key via stdin  # nosec B603
                 argv,
-                input=key,
+                input=f"{key}\n",
                 text=True,
                 timeout=_SSH_RUN_TIMEOUT_S,
                 check=False,
@@ -198,23 +224,37 @@ async def _attach_console_tail(
 
 
 async def _system_for_authorization(
-    conn: AsyncConnection, system_id: UUID, *, require_ready: bool
+    conn: AsyncConnection, system_id: UUID, payload: AuthorizeSshKeyPayload
 ) -> System:
-    """Load the operation identity; carried ports also require a live READY System."""
+    """Load the System, if it is ``ready`` and still has the guest that the request was made for."""
     system = await SYSTEMS.get(conn, system_id)
-    if require_ready and (system is None or system.state is not SystemState.READY):
-        raise CategorizedError(
-            "system is no longer ready; cannot authorize a key over its reported SSH forward",
-            category=ErrorCategory.CONFIGURATION_ERROR,
-            details={"reason": "system_not_ready"},
-        )
     if system is None:
         raise CategorizedError(
             f"system {system_id} was not found",
             category=ErrorCategory.NOT_FOUND,
             details={"object_kind": "system", "object_id": str(system_id)},
         )
+    if payload.guest is not None and payload.guest != await current_guest(conn, system_id):
+        raise CategorizedError(
+            "the guest was replaced after this request, so the key was not added; run "
+            "systems.authorize_ssh_key again",
+            category=ErrorCategory.CONFLICT,
+            details={"reason": "guest_replaced"},
+            terminal=True,
+        )
+    if system.state is not SystemState.READY:
+        raise CategorizedError(
+            "system is no longer ready; cannot authorize a key in its guest",
+            category=ErrorCategory.CONFIGURATION_ERROR,
+            details={"reason": "system_not_ready"},
+        )
     return system
+
+
+def _add_key(ssh_exec: SshExec, host: str, port: int, private_key: str, public_key: str) -> None:
+    """Make the SSH call, in a thread that owns the temporary private-key file."""
+    with materialized_private_key(private_key) as key_path:
+        ssh_exec(build_authorize_argv(host, port, str(key_path)), public_key)
 
 
 async def authorize_ssh_key_handler(
@@ -223,41 +263,51 @@ async def authorize_ssh_key_handler(
     *,
     resolver: ProviderResolver,
     secret_registry: SecretRegistry,
+    credential: SecretStr,
     ssh_exec: SshExec = _real_ssh_exec,
     probe: ProbeFn = _real_authorize_probe,
-) -> str | None:
-    """Append the agent public key to the guest root authorized_keys over the bootstrap-key SSH.
+) -> Finalized:
+    """Add the agent public key to the guest root authorized_keys over the bootstrap-key SSH.
 
     Pre-flights the recorded SSH endpoint with the reachability probe (ADR-0305, #1012) before the
-    long append retry: an unreachable guest fails in seconds with a named reason instead of a
+    long SSH retry: an unreachable guest fails in seconds with a named reason instead of a
     multi-minute ``running``. On a guest ``TRANSPORT_FAILURE`` — the pre-flight fast-fail or the
-    append itself — attaches a bounded, redacted console tail so "did sshd start?" is answerable
+    call itself — attaches a bounded, redacted console tail so "did sshd start?" is answerable
     from the failed job alone (ADR-0306). An authority-owned System's job, local or remote,
     carries the port the server resolved, because the worker role is refused the authority binding
     (ADR-0811, ADR-0815).
 
+    The call is recorded before it is made and finished with the job in one transaction. It runs in
+    a thread, so the job's heartbeat goes on, and takes at most about 120 seconds.
+
     Raises:
-        CategorizedError: ``CONFIGURATION_ERROR`` ``reason="system_not_ready"`` when a job carrying
-            a port meets a System that left ``ready``; ``reason="ssh_not_provisioned"`` when the
-            System has no recorded SSH forward, or when it has no bootstrap key; the provider's own
+        CategorizedError: Nothing was changed. ``CONFLICT`` ``reason="guest_replaced"`` when the
+            System got another guest after the request; ``CONFIGURATION_ERROR``
+            ``reason="system_not_ready"`` when it left ``ready``; ``reason="ssh_not_provisioned"``
+            when it has no recorded SSH forward, or no bootstrap key; the provider's own
             ``reason="system_domain_not_found"`` propagates unchanged when the System has no
             libvirt domain on the worker's connection, which is a different fault with a different
             fix (ADR-0658). The worker prefixes detail keys, so a client reads these as
             ``failure_detail_reason``. ``TRANSPORT_FAILURE`` when the guest sshd is unreachable (a
-            terminal fast-fail from the pre-flight) or the append itself fails.
+            terminal fast-fail from the pre-flight). A failed call is saved, not raised.
     """
     payload = load_payload(job, AuthorizeSshKeyPayload)
     system_id = UUID(payload.system_id)
-    system = await _system_for_authorization(
-        conn, system_id, require_ready=payload.ssh_forward_port is not None
-    )
+    system = await _system_for_authorization(conn, system_id, payload)
     await require_free(conn, system_id)
+    complete = functools.partial(complete_job, conn, job, None, credential=credential)
+    last = await last_change_of_request(conn, job.id)
+    if last is not None and last.result == EffectResult.COMPLETED:
+        return await save_end(
+            conn, job, system_id, EffectResult.COMPLETED, complete, credential=credential
+        )
     binding = await resolver.binding_for_system(
         conn, system_id, invocation=invocation_from_job(job)
     )
+    require_proved(binding.kind, job.kind)
+    domain_name = binding.runtime.system_handle(system.id, system.domain_name)
     endpoint = binding.runtime.connector.recorded_ssh_endpoint(
-        binding.runtime.system_handle(system.id, system.domain_name),
-        ssh_forward_port=payload.ssh_forward_port,
+        domain_name, ssh_forward_port=payload.ssh_forward_port
     )
     if endpoint is None:
         # The local-libvirt forward is always rendered now (ADR-0281, #937); a None endpoint means
@@ -272,12 +322,39 @@ async def authorize_ssh_key_handler(
     host, port = endpoint
     try:
         await _preflight_reachable(probe, host, port)
-        private_key = await load_system_bootstrap_private_key(
-            conn, system_id, secret_registry=secret_registry
-        )
-        with materialized_private_key(private_key) as key_path:
-            ssh_exec(build_authorize_argv(host, port, str(key_path)), payload.public_key)
     except CategorizedError as exc:
         await _attach_console_tail(exc, system_id, secret_registry)
         raise
-    return None
+    private_key = await load_system_bootstrap_private_key(
+        conn, system_id, secret_registry=secret_registry
+    )
+    async with before_call(conn, job, system_id):
+        # The guest may have been replaced since the first look, perhaps at the same address.
+        await _system_for_authorization(conn, system_id, payload)
+        change = await begin(
+            conn,
+            job,
+            system_id,
+            domain_name,
+            EffectOperation.AUTHORIZE_SSH_KEY,
+            local_endpoint=None,
+            credential=credential,
+        )
+    try:
+        await asyncio.to_thread(_add_key, ssh_exec, host, port, private_key, payload.public_key)
+    except Exception as exc:
+        if isinstance(exc, CategorizedError):
+            await _attach_console_tail(exc, system_id, secret_registry)
+        failure = describe_failure(job, exc, secret_registry)
+        return await save_end(
+            conn,
+            job,
+            change,
+            EffectResult.PARTIAL,
+            functools.partial(fail_job, conn, job, failure, credential=credential),
+            credential=credential,
+            failure=exc,
+        )
+    return await save_end(
+        conn, job, change, EffectResult.COMPLETED, complete, credential=credential
+    )

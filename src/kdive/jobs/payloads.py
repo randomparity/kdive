@@ -257,11 +257,13 @@ class AuthorizeSshKeyPayload(SystemPayload):
 
     ``ssh_forward_port`` is set only for an authority-owned System, local or remote: the worker is
     refused the authority binding, so the server resolves the port and carries it here (ADR-0811,
-    ADR-0815).
+    ADR-0815). ``guest`` names the guest that the request was made for (#3941); a job queued before
+    this field existed has none.
     """
 
     public_key: str
     ssh_forward_port: SshForwardPort | None = None
+    guest: str | None = None
 
 
 class CheckSshReachablePayload(SystemPayload):

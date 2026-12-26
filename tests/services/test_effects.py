@@ -23,7 +23,13 @@ from kdive.services import effects
 from kdive.services.effects import EffectOperation, EffectResult
 from tests.conftest import _RoleDsns
 from tests.reconciler.conftest import connect, seed_system
-from tests.support.effects import add_incarnation, hold_system, local_binding, release_hold
+from tests.support.effects import (
+    add_incarnation,
+    end_incarnation,
+    hold_system,
+    local_binding,
+    release_hold,
+)
 from tests.support.worker_fence import (
     dequeue_as_current_worker,
     incarnation_credential,
@@ -496,6 +502,27 @@ def test_a_reboot_proves_nothing_about_a_provider_elsewhere(migrated_url: str) -
             hold = await effects.read_hold(owner, system)
             assert hold is not None and not hold.host_rebooted
             assert "provider_idle" in cast(list[str], hold.recovery()["missing_evidence"])
+
+    asyncio.run(drive())
+
+
+def test_the_hold_of_a_key_change_waits_only_for_the_end_of_its_worker(migrated_url: str) -> None:
+    async def drive() -> None:
+        async with await connect(migrated_url) as owner:
+            system = await seed_system(owner)
+            _change, worker = await hold_system(
+                owner, system, operation="authorize_ssh_key", local_endpoint=None
+            )
+            shown = []
+            for _ in range(2):
+                hold = await effects.read_hold(owner, system)
+                assert hold is not None
+                recovery = hold.recovery()
+                shown.append((recovery["missing_evidence"], recovery["next_step"]))
+                await end_incarnation(owner, worker)
+            assert shown[0][0] == ["worker_ended"]
+            assert "worker recovery" in cast(str, shown[0][1])
+            assert shown[1] == ([], "Wait for the reconciler to release the hold.")
 
     asyncio.run(drive())
 

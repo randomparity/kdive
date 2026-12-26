@@ -32,6 +32,7 @@ from kdive.reconciler.repairs.allocations import SYSTEM_RECONCILER_PRINCIPAL
 from kdive.reconciler.repairs.systems import SystemRepairProgress
 from kdive.security import audit
 from kdive.services.effects import (
+    ENDS_WITH_ITS_WORKER,
     UNKNOWN_RESULT_REASON,
     Effect,
     EffectOperation,
@@ -74,7 +75,9 @@ async def recover_unfinished_effects(
     """Close each unfinished change that has both proofs; return how many were closed.
 
     The proofs are that the worker which made the call is finished or dead, and that the provider
-    can no longer act on it. Without both, the change stays open and keeps its System held.
+    can no longer act on it. Without both, the change stays open and keeps its System held. An SSH
+    key change needs only the first (ADR 0902, amendment of 2026-12-26); its next attempt adds the
+    key again.
     """
     async with conn.transaction(), conn.cursor(row_factory=class_row(Effect)) as cur:
         await cur.execute("SELECT * FROM effects WHERE closed_at IS NULL ORDER BY begun_at, id")
@@ -85,7 +88,10 @@ async def recover_unfinished_effects(
         if not hold.worker_ended:
             continue
         try:
-            result = await _ask_provider(conn, resolver, hold, boot_id_path)
+            if effect.operation == ENDS_WITH_ITS_WORKER:
+                result = EffectResult.PARTIAL
+            else:
+                result = await _ask_provider(conn, resolver, hold, boot_id_path)
             if result is None or not await _close(conn, effect, result):
                 continue
         except Exception:  # noqa: BLE001 - one unreachable System must not block the others

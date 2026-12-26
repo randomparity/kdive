@@ -163,7 +163,7 @@ _CASES = (
         _K.AUTHORIZE_SSH_KEY,
         ssh_authorize.authorize_ssh_key_handler,
         _P.AuthorizeSshKeyPayload,
-        args=_REDACT,
+        args=_CHANGE,
         fields={"public_key": "k"},
     ),
     _Case(

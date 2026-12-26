@@ -31,7 +31,26 @@ PROVED_ON_FAKE: Mapping[JobKind, frozenset[FakeCase]] = {
     JobKind.PROVISION: frozenset(FakeCase),
     JobKind.TEARDOWN: frozenset(FakeCase),
     JobKind.REPROVISION: frozenset(FakeCase),
+    JobKind.AUTHORIZE_SSH_KEY: frozenset(FakeCase),
 }
+
+
+def require_proved(kind: ResourceKind, operation: JobKind) -> None:
+    """Refuse ``operation`` on a real provider until it has passed every case on the fake.
+
+    Raises:
+        CategorizedError: ``CONFIGURATION_ERROR``, terminal. Nothing was changed.
+    """
+    if kind is ResourceKind.FAULT_INJECT:
+        return
+    missing = frozenset(FakeCase) - PROVED_ON_FAKE.get(operation, frozenset())
+    if missing:
+        raise _refusal(
+            kind,
+            operation,
+            "operation_not_proved_on_fake",
+            f"it has not passed these cases on the fault-inject provider: {sorted(missing)}",
+        )
 
 
 async def require_recoverable(
@@ -46,15 +65,7 @@ async def require_recoverable(
     Raises:
         CategorizedError: ``CONFIGURATION_ERROR``, terminal. Nothing was changed.
     """
-    if binding.kind is not ResourceKind.FAULT_INJECT:
-        missing = frozenset(FakeCase) - PROVED_ON_FAKE.get(operation, frozenset())
-        if missing:
-            raise _refusal(
-                binding.kind,
-                operation,
-                "operation_not_proved_on_fake",
-                f"it has not passed these cases on the fault-inject provider: {sorted(missing)}",
-            )
+    require_proved(binding.kind, operation)
     recovery = binding.runtime.change_recovery
     if recovery is None:
         raise provider_cannot_recover(binding.kind, operation)
