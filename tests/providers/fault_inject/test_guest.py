@@ -1,0 +1,189 @@
+"""What install and boot do to a fake guest, and how a test scripts a boot (#3942)."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from typing import cast
+from uuid import uuid4
+
+import pytest
+
+from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.profiles.provisioning import ProvisioningProfile
+from kdive.providers.core.invocation import ProviderInvocation
+from kdive.providers.core.runtime import ProviderRuntime
+from kdive.providers.fault_inject.composition import build_runtime
+from kdive.providers.fault_inject.guest import BootScript
+from kdive.providers.fault_inject.inventory import FaultInjectInventory
+from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
+from kdive.providers.fault_inject.work import FaultInjectWork
+from kdive.providers.ports.lifecycle import InstallRequest
+from kdive.providers.ports.work_status import (
+    ChangeTarget,
+    RecordedChange,
+    WorkAnswer,
+    WorkFound,
+    WorkState,
+)
+
+_SYSTEM = uuid4()
+_NAME = domain_name(_SYSTEM)
+_FIRST = InstallRequest(_SYSTEM, uuid4(), "first", "quiet")
+_SECOND = replace(_FIRST, run_id=uuid4(), kernel_ref="second")
+
+
+class _Fake:
+    """One provisioned guest, and calls to it under one claim."""
+
+    def __init__(self) -> None:
+        self.inventory = FaultInjectInventory()
+        self.claim = ProviderInvocation(uuid4(), attempt=1, claim_number=2, origin="queued")
+        self.accepted = {}
+        self.runtime = self.bind(delayed=False)
+        self.runtime.provisioner.provision(_SYSTEM, cast(ProvisioningProfile, object()))
+
+    def bind(self, *, delayed: bool) -> ProviderRuntime:
+        self.work = FaultInjectWork(self.inventory, accepted=self.accepted, delayed=delayed)
+        return build_runtime(inventory=self.inventory, work=self.work, invocation=self.claim)
+
+    def install(self, kernel: InstallRequest = _FIRST) -> None:
+        self.runtime.installer.install(kernel)
+
+    def boot(self) -> None:
+        self.runtime.booter.boot(_SYSTEM)
+
+    def found(self, operation: str) -> WorkAnswer:
+        change = RecordedChange(self.claim.identity, self.claim.claim_number, operation)
+        return self.runtime.check_work(change, ChangeTarget(_SYSTEM, _NAME))
+
+    def cut_short(self, operation: str, steps: int, call: Callable[[ProviderRuntime], None]) -> str:
+        """Make a call that ends after ``steps`` steps; return the category that its caller got."""
+        late = self.bind(delayed=True)
+        change = RecordedChange(self.claim.identity, self.claim.claim_number, operation)
+        before = len(self.accepted)
+        with ThreadPoolExecutor(1) as pool:
+            running = pool.submit(call, late)
+            while len(self.accepted) == before:
+                assert not running.done()
+            assert self.found(operation) == WorkAnswer(WorkState.RUNNING)
+            self.work.finish(change, steps=steps)
+            error = running.exception(timeout=10)
+        assert isinstance(error, CategorizedError)
+        return error.category
+
+
+@pytest.fixture
+def fake() -> _Fake:
+    return _Fake()
+
+
+def test_a_kernel_is_staged_and_installed_by_install_and_runs_after_boot(fake: _Fake) -> None:
+    new = fake.inventory.guest(_NAME)
+    assert (new.staged, new.installed, new.running) == (None, None, None)
+
+    fake.install()
+    installed = fake.inventory.guest(_NAME)
+    assert (installed.staged, installed.installed, installed.running) == (_FIRST, _FIRST, None)
+    assert installed.generation == new.generation
+
+    fake.boot()
+    assert fake.inventory.guest(_NAME).running == _FIRST
+    for operation in ("install", "boot"):
+        assert fake.found(operation) == WorkAnswer(WorkState.FINISHED, WorkFound.COMPLETED)
+
+
+def test_the_running_kernel_stays_until_the_next_boot(fake: _Fake) -> None:
+    fake.install()
+    fake.boot()
+    fake.install(_SECOND)
+    assert fake.inventory.guest(_NAME).running == _FIRST
+    fake.boot()
+    assert fake.inventory.guest(_NAME).running == _SECOND
+
+
+def test_each_boot_and_each_new_guest_raise_the_generation(fake: _Fake) -> None:
+    seen = [fake.inventory.guest(_NAME).generation]
+    fake.install()
+    for _ in range(2):
+        fake.boot()
+        seen.append(fake.inventory.guest(_NAME).generation)
+    fake.runtime.provisioner.teardown(_NAME)
+    gone = fake.inventory.guest(_NAME)
+    assert (gone.installed, gone.running) == (None, None)
+    fake.runtime.provisioner.provision(_SYSTEM, cast(ProvisioningProfile, object()))
+    seen.append(fake.inventory.guest(_NAME).generation)
+    assert seen == [1, 2, 3, 4], "a generation was skipped or used again"
+
+
+@pytest.mark.parametrize("steps", [0, 1])
+def test_an_install_can_end_between_staging_and_installing(fake: _Fake, steps: int) -> None:
+    fake.install()
+    category = fake.cut_short("install", steps, lambda runtime: runtime.installer.install(_SECOND))
+
+    assert category == ErrorCategory.INFRASTRUCTURE_FAILURE
+    guest = fake.inventory.guest(_NAME)
+    assert (guest.staged, guest.installed) == (_SECOND if steps else _FIRST, _FIRST)
+
+
+@pytest.mark.parametrize("steps", [0, 1])
+def test_a_boot_can_end_before_readiness_is_known(fake: _Fake, steps: int) -> None:
+    fake.install()
+    before = fake.inventory.guest(_NAME)
+    category = fake.cut_short("boot", steps, lambda runtime: runtime.booter.boot(_SYSTEM))
+
+    assert category == ErrorCategory.INFRASTRUCTURE_FAILURE
+    guest = fake.inventory.guest(_NAME)
+    assert guest.generation == before.generation + steps
+    assert guest.running == (_FIRST if steps else None)
+    left = WorkFound.PARTIAL if steps else WorkFound.NOTHING
+    assert fake.found("boot") == WorkAnswer(WorkState.FINISHED, left)
+
+
+def test_a_boot_that_never_becomes_ready_started_but_is_not_completed(fake: _Fake) -> None:
+    fake.install()
+    fake.inventory.script_boot(_NAME, BootScript(ready=False))
+
+    with pytest.raises(CategorizedError) as refused:
+        fake.boot()
+
+    assert refused.value.category is ErrorCategory.READINESS_FAILURE
+    assert fake.inventory.guest(_NAME).running == _FIRST
+    assert fake.found("boot") == WorkAnswer(WorkState.FINISHED, WorkFound.PARTIAL)
+
+
+def test_a_guest_can_come_up_with_its_previous_kernel(fake: _Fake) -> None:
+    fake.install()
+    fake.boot()
+    fake.install(_SECOND)
+    fake.inventory.script_boot(_NAME, BootScript(new_kernel=False))
+    fake.boot()
+
+    guest = fake.inventory.guest(_NAME)
+    assert (guest.installed, guest.running) == (_SECOND, _FIRST)
+    assert guest.generation == 3
+
+
+def test_a_script_lasts_until_the_next_script_or_guest(fake: _Fake) -> None:
+    fake.inventory.script_boot(_NAME, BootScript(ready=False))
+    for _ in range(2):
+        with pytest.raises(CategorizedError):
+            fake.boot()
+    fake.runtime.provisioner.provision(_SYSTEM, cast(ProvisioningProfile, object()))
+    fake.boot()
+
+
+def test_a_fault_drawn_before_an_install_or_boot_leaves_the_guest_alone(fake: _Fake) -> None:
+    faults = {"fault_rate": {"install": 1.0, "boot": 1.0}}
+    bound = fake.runtime.for_resource("fake", faults, invocation=fake.claim)
+    before = fake.inventory.guest(_NAME)
+
+    with pytest.raises(CategorizedError):
+        bound.installer.install(_FIRST)
+    with pytest.raises(CategorizedError):
+        bound.booter.boot(_SYSTEM)
+
+    assert fake.inventory.guest(_NAME) == before
+    for operation in ("install", "boot"):
+        assert fake.found(operation) == WorkAnswer(WorkState.UNKNOWN)

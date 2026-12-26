@@ -99,7 +99,6 @@ def build_runtime(
     """
     inventory = inventory if inventory is not None else FaultInjectInventory()
     work = work if work is not None else FaultInjectWork(inventory)
-    install = FaultInjectInstall()
     retrieve = FaultInjectRetrieve(store_factory=lambda: store)
     introspect = FaultInjectIntrospect()
     external_boot = FaultInjectExternalBoot()
@@ -123,6 +122,7 @@ def build_runtime(
                 return assemble(engine, behaviour, next_invocation, name)
             return _from_capabilities(name, capabilities, next_invocation)
 
+        install = FaultInjectInstall(work, invocation=invocation)
         faulted_install = (
             FaultedInstall(install, engine, invocation=invocation)
             if engine is not None

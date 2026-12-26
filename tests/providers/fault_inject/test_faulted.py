@@ -26,6 +26,7 @@ from kdive.providers.fault_inject.lifecycle.faulted import (
 )
 from kdive.providers.fault_inject.lifecycle.install import FaultInjectInstall
 from kdive.providers.fault_inject.lifecycle.provisioning import FaultInjectProvisioning
+from kdive.providers.fault_inject.work import FaultInjectWork
 from kdive.providers.ports.lifecycle import InstallRequest
 
 _SYSTEM = UUID("00000000-0000-0000-0000-0000000000aa")
@@ -38,6 +39,12 @@ _INSTALL_REQUEST = InstallRequest(
     kernel_ref="kernel-ref",
     cmdline="console=ttyS0",
 )
+
+
+def _install() -> FaultInjectInstall:
+    return FaultInjectInstall(
+        FaultInjectWork(FaultInjectInventory()), invocation=ProviderInvocation.synchronous()
+    )
 
 
 def _noop_sleep(_delay: float) -> None:
@@ -211,7 +218,7 @@ def test_teardown_draws_no_fault() -> None:
 def test_install_fail_draw_raises_categorized_error() -> None:
     engine = _seed_that_fails(FaultPlane.INSTALL)
     wrapper = FaultedInstall(
-        FaultInjectInstall(),
+        _install(),
         engine,
         sleep_s=lambda _s: None,
         invocation=ProviderInvocation.synchronous(),
@@ -225,7 +232,7 @@ def test_install_latency_sleeps_for_the_engine_computed_delay() -> None:
     engine = _seed_that_never_fails(FaultPlane.INSTALL, max_latency_s=1000.0)
     recorded: list[float] = []
     wrapper = FaultedInstall(
-        FaultInjectInstall(),
+        _install(),
         engine,
         sleep_s=recorded.append,
         invocation=ProviderInvocation.synchronous(),
@@ -239,7 +246,7 @@ def test_install_latency_sleeps_for_the_engine_computed_delay() -> None:
 def test_boot_uses_the_boot_plane() -> None:
     engine = _seed_that_fails(FaultPlane.BOOT)
     wrapper = FaultedInstall(
-        FaultInjectInstall(),
+        _install(),
         engine,
         sleep_s=lambda _s: None,
         invocation=ProviderInvocation.synchronous(),
