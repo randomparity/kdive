@@ -171,3 +171,26 @@ async def test_an_on_demand_pass_stores_nothing(
     await hosts.sweep(on_demand=True)
     assert await hosts.ids() == {_A: None, _B: None}
     assert caplog.messages == []
+
+
+async def test_two_hosts_with_one_label_each_get_their_warning(
+    hosts: Hosts, caplog: pytest.LogCaptureFixture
+) -> None:
+    kind = ResourceKind.REMOTE_LIBVIRT
+    uris = [f"qemu+tls://host.example/system?keepalive_interval={n}" for n in (5, 6)]
+    for uri in uris:
+        await hosts.conn.execute(
+            "INSERT INTO resources (kind, name, pool, cost_class, status, host_uri) "
+            "VALUES ('remote-libvirt', %s, 'p', 'c', 'available', %s)",
+            (uri[-1], uri),
+        )
+    listed = [
+        HostDomains(kind, (), host_uri=uri, label="host", host_id=HostIdProblem.MISSING)
+        for uri in uris
+    ]
+    async with hosts.pool.connection() as conn:
+        for _ in range(2):
+            await sweep.repair_leaked_domains(
+                conn, FakeReaper(*listed), _RESOLVER, host_id_warnings=hosts.warned
+            )
+    assert len(caplog.messages) == 2

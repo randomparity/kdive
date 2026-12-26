@@ -71,7 +71,7 @@ def test_only_a_clear_answer_means_missing(
     answer: UUID | int, expected: UUID | HostIdProblem
 ) -> None:
     conn = HostIdPools(answer)
-    assert read_host_id(conn) == expected
+    assert read_host_id(conn, "host-a") == expected
     assert conn.looked_up == [HOST_ID_POOL]
 
 
@@ -81,4 +81,4 @@ def test_a_pool_that_vanishes_during_the_read_is_missing(monkeypatch: pytest.Mon
     monkeypatch.setattr(
         FakePool, "UUIDString", lambda _self: gone.storagePoolLookupByName("x").UUIDString()
     )
-    assert read_host_id(conn) is HostIdProblem.MISSING
+    assert read_host_id(conn, "host-a") is HostIdProblem.MISSING

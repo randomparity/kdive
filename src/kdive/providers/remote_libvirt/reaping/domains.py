@@ -150,7 +150,7 @@ def _host_domains(conn: _ReaperConn, config: RemoteLibvirtConfig) -> HostDomains
         domains,
         host_uri=config.uri,
         label=label,
-        host_id=read_host_id(conn),
+        host_id=read_host_id(conn, label),
     )
 
 

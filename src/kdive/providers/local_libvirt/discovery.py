@@ -350,7 +350,7 @@ class LocalLibvirtDiscovery:
     def read_host_id(self) -> UUID | HostIdProblem:
         """Read the KDIVE host ID; on this machine, check that it was made for it (ADR-0903)."""
         try:
-            found = read_host_id(self._connect())
+            found = read_host_id(self._connect(), "the local libvirt")
         except libvirt.libvirtError:
             return HostIdProblem.UNREADABLE
         if not isinstance(found, UUID) or not is_on_this_host(self.host_uri):

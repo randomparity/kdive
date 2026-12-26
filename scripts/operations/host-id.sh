@@ -42,6 +42,9 @@ main() {
   fi
   [[ $# == 1 && "$1" =~ ^(ensure|show|renew)$ ]] ||
     fail "usage: host-id.sh [--connect URI] ensure|show|renew"
+  # The ID is computed here, so it must not go to the libvirt of another machine.
+  [[ "$uri" =~ ^[a-z]+(\+unix)?:/// ]] ||
+    fail "$uri is not on this machine; run the script on the host itself, for example over SSH"
   own=$(systemd-id128 machine-id --app-specific="$application_id" --uuid) ||
     fail "cannot compute the ID; systemd-id128 and a valid /etc/machine-id are needed"
   pools=$(virsh -q -c "$uri" pool-list --all --name) ||

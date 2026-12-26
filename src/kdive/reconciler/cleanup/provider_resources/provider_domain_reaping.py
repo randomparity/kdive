@@ -85,15 +85,17 @@ async def repair_leaked_domains(
     queued = 0
     for host in await reaper.list_owned(registered):
         label = f"{host.kind.value} {host.shown_as}"
+        key = f"{host.kind.value} {host.resource_name or host.host_uri}"  # two may share a label
         async with conn.transaction():
             records = await _records(conn, host)
         if records:
-            warned.discard(label)
-        elif host.domains and label not in warned:
-            warned.add(label)
+            warned.discard(key)
+        elif host.domains and key not in warned:
+            warned.add(key)
             _log.warning("reconciler: %s has KDIVE domains but is not a registered host", label)
         if records and host_id_warnings is not None:
-            await _record_host_id(conn, host, list(records), label, host_id_warnings)
+            said = host_id_warnings.setdefault(key, set())
+            await _record_host_id(conn, host, list(records), label, said)
         for domain in host.domains if records else ():
             try:
                 queued += await _check(conn, resolver, host, records, domain, listed_at)
@@ -131,11 +133,12 @@ async def _record_host_id(
     host: HostDomains,
     rows: list[UUID],
     label: str,
-    warned: dict[str, set[str]],
+    said: set[str],
 ) -> None:
     """Store the last ID that the host reported, and warn once about a problem with it.
 
-    An unreadable ID proves nothing, so it changes nothing. The ID itself is never logged.
+    An unreadable ID proves nothing, so it changes nothing. The ID itself is never logged. ``said``
+    remembers what this runner already warned about.
     """
     problem = host.host_id if isinstance(host.host_id, HostIdProblem) else None
     changed = False
@@ -150,7 +153,6 @@ async def _record_host_id(
                 {"new": None if problem else host.host_id, "rows": rows},
             )
             changed = any(row[0] is not None for row in await cursor.fetchall())
-    said = warned.setdefault(label, set())
     if problem is None and not changed:
         # A repaired ID may break again. The other two can come and go with every pass.
         said -= {HostIdProblem.MISSING.value, HostIdProblem.COPIED.value}

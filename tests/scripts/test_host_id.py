@@ -103,6 +103,17 @@ def test_connect_names_the_libvirt(host: Host) -> None:
     assert calls and all(call.startswith("-q -c test:///x ") for call in calls)
 
 
+@pytest.mark.parametrize(
+    "uri",
+    ["qemu+ssh://host-b.example/system", "qemu://host-b.example/system", "qemu+tls:///system"],
+)
+def test_the_libvirt_of_another_machine_is_refused(host: Host, uri: str) -> None:
+    refused = host.run("--connect", uri, "renew")
+    assert refused.returncode == 1
+    assert "not on this machine" in refused.stderr
+    assert not Path(f"{host.pool}.calls").exists()
+
+
 @pytest.mark.parametrize("args", [(), ("other",), ("ensure", "show")])
 def test_a_wrong_call_does_nothing(host: Host, args: tuple[str, ...]) -> None:
     assert "usage" in host.run(*args).stderr

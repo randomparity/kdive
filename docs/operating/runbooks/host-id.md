@@ -32,7 +32,8 @@ deleted, `ensure` creates it again with the same ID.
 `host-id.sh --connect <uri> show` prints the ID on the host. A platform operator sees the last one
 that KDIVE read in `data.host_id` of `resources.describe`. The reconciler reads it in every pass.
 
-The ID is not a secret and proves nothing about a caller. The machine ID cannot be computed back
+The ID is not a secret and proves nothing about a caller. Whoever may connect to the host's libvirt
+can read it there. The machine ID cannot be computed back
 from it. But on many virtual machines the machine ID comes from the UUID that the hypervisor gave
 the machine. Who knows that UUID can compute the ID and confirm a guess.
 

@@ -38,10 +38,12 @@ HMAC-SHA256 with the machine ID as the key, cut to 128 bits. It is the calculati
 `systemd-id128 --app-specific`, which exists so that a machine ID can stay private. A second
 installation on the same system therefore gives the same ID.
 
-**How private it is.** The machine ID cannot be computed back from our ID. But on many virtual
-machines systemd takes the machine ID from the UUID that the hypervisor gave the machine. Who knows
-that UUID can compute our ID and confirm a guess. So the ID is not a secret, and KDIVE never accepts
-it as proof of anything. Only a platform operator sees it. Logs and replies to others leave it out.
+**How private it is.** The machine ID cannot be computed back from our ID. But on KVM guests systemd
+usually derives `/etc/machine-id` from the SMBIOS UUID that the hypervisor gave the machine. Who
+knows that UUID can compute our ID and confirm a guess. So the ID is not a secret, and KDIVE never
+accepts it as proof of anything. KDIVE shows it only to a platform operator, and leaves it out of
+logs and other replies. Anybody who may connect to the host's libvirt, even read-only, can read it
+there.
 
 ### Who creates it (part 1)
 
