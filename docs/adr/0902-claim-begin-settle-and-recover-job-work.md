@@ -156,9 +156,13 @@ in the guest, started over one SSH connection:
 
 While the worker may still be alive, the hold stays, so no reprovision can put a new guest of the
 System behind the address of a call that has not connected yet. A guest of another System that gets
-this address refuses the call, because each System has its own login key. That also covers a System
-that belongs to a provider-host authority: its teardown does not wait for holds, and it cannot be
-reprovisioned.
+this address does not accept this System's login key, so the call ends there without effect. A guest
+that its owner has changed to accept every key learns only the public key that was to be added, and
+the job then reports a key that nobody can use. That also covers a System that belongs to a
+provider-host authority: its teardown does not wait for holds, and it cannot be reprovisioned.
+
+A key change is refused as soon as a teardown of its System is waiting. So a queue of key changes
+delays the teardown by one call at most.
 
 `ENDS_WITH_ITS_WORKER` in `kdive.services.effects` names this one operation, and a test fails if
 recovery treats any other in this way. The reasons above do not hold for a change that a provider
@@ -177,3 +181,8 @@ transaction that records it. The same request returns the earlier job while that
 running or succeeded for this guest. For a new guest, or after a failed or canceled job, it starts a
 new attempt. Restoring a snapshot can also remove a key, because it puts back the guest's old disk.
 That is not covered here.
+
+Upgrade the workers and the reconciler before the server, or together with it. An older worker
+refuses a job that names its guest, and an older reconciler takes a key change for a change to the
+guest. A job that was queued before the upgrade names no guest, so only the state of the System is
+checked for it.

@@ -230,6 +230,23 @@ def test_a_job_that_replaces_or_removes_the_guest_waits_for_the_key_change(
     run(drive)
 
 
+def test_a_queued_key_change_does_not_delay_a_teardown(run: _Run, guests: Guests) -> None:
+    async def drive(world: Scene) -> None:
+        await world.request_teardown()
+        assert await world.work() is not None
+        (job,) = await world.rows(
+            "SELECT state, attempt, failure_context->>'failure_detail_reason' AS reason FROM jobs "
+            "WHERE id = %s",
+            world.job.id,
+        )
+        assert job == {"state": "failed", "attempt": 1, "reason": "system_not_ready"}
+        assert guests.count("calls") == 0
+        done = await world.work()
+        assert done is not None and done.kind is JobKind.TEARDOWN
+
+    run(drive)
+
+
 def _changed_after_the_probe(change: Callable[[], Awaitable[None]]) -> Any:
     """Run ``change`` after the handler has looked at the System and before it saves its change."""
     original = ssh_authorize.load_system_bootstrap_private_key

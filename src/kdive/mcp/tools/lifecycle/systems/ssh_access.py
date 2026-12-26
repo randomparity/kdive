@@ -238,7 +238,7 @@ async def authorize_ssh_key(
                         object_kind="systems",
                         object_id=uid,
                         transition="authorize_ssh_key:queued",
-                        args={"system_id": str(uid), "job_id": str(job.id)},
+                        args={"system_id": str(uid), "job_id": str(job.id), "key": fingerprint},
                         project=system.project,
                     ),
                 )

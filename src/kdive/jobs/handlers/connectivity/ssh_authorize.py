@@ -21,10 +21,11 @@ from psycopg import AsyncConnection
 from pydantic import SecretStr
 
 from kdive.db.repositories import SYSTEMS
-from kdive.domain.capacity.state import SystemState
+from kdive.domain.capacity.state import JobState, SystemState
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.lifecycle.records import System
 from kdive.domain.operations.jobs import Job
+from kdive.jobs import queue
 from kdive.jobs.context import invocation_from_job
 from kdive.jobs.failures import describe_failure
 from kdive.jobs.handlers.change_guard import require_proved
@@ -118,6 +119,8 @@ def build_authorize_argv(host: str, port: int, key_path: str) -> list[str]:
         key_path,
         "-o",
         "BatchMode=yes",
+        "-o",
+        "IdentitiesOnly=yes",
         "-o",
         "StrictHostKeyChecking=no",
         "-o",
@@ -226,7 +229,7 @@ async def _attach_console_tail(
 async def _system_for_authorization(
     conn: AsyncConnection, system_id: UUID, payload: AuthorizeSshKeyPayload
 ) -> System:
-    """Load the System, if it is ``ready`` and still has the guest that the request was made for."""
+    """Load the System if it is ``ready``, stays, and has the guest that the request was for."""
     system = await SYSTEMS.get(conn, system_id)
     if system is None:
         raise CategorizedError(
@@ -247,6 +250,15 @@ async def _system_for_authorization(
             "system is no longer ready; cannot authorize a key in its guest",
             category=ErrorCategory.CONFIGURATION_ERROR,
             details={"reason": "system_not_ready"},
+        )
+    # Each call holds the System, so a queue of them would keep a teardown waiting.
+    teardown = await queue.get_by_dedup_key(conn, f"{system_id}:teardown")
+    if teardown is not None and teardown.state in (JobState.QUEUED, JobState.RUNNING):
+        raise CategorizedError(
+            "a teardown of this System is waiting, so the key was not added",
+            category=ErrorCategory.CONFIGURATION_ERROR,
+            details={"reason": "system_not_ready"},
+            terminal=True,
         )
     return system
 
@@ -283,7 +295,8 @@ async def authorize_ssh_key_handler(
     Raises:
         CategorizedError: Nothing was changed. ``CONFLICT`` ``reason="guest_replaced"`` when the
             System got another guest after the request; ``CONFIGURATION_ERROR``
-            ``reason="system_not_ready"`` when it left ``ready``; ``reason="ssh_not_provisioned"``
+            ``reason="system_not_ready"`` when it left ``ready`` or a
+            teardown of it is waiting; ``reason="ssh_not_provisioned"``
             when it has no recorded SSH forward, or no bootstrap key; the provider's own
             ``reason="system_domain_not_found"`` propagates unchanged when the System has no
             libvirt domain on the worker's connection, which is a different fault with a different
