@@ -18,6 +18,7 @@ from psycopg.rows import class_row
 
 from kdive.domain.capacity.state import AllocationState
 from kdive.domain.pcie import PCIeClaim
+from kdive.services.effects import GUEST_CHANGES
 
 # A queued ``requested`` row holds only a queue position (ADR-0069). Counting it would block other
 # grants and its own promotion, so this is not the set of non-terminal states.
@@ -28,15 +29,15 @@ OCCUPYING_ALLOCATION_STATES = (
 )
 OCCUPYING_ALLOCATION_STATE_VALUES = [state.value for state in OCCUPYING_ALLOCATION_STATES]
 
-# ``remaining`` lists the Systems that may still exist, with their last change that did anything. A
-# change without a result is unfinished. A failed System is gone after a completed teardown,
-# whatever its provision did. One without a change that did anything never had a guest if no
-# System of its Allocation was ever ``ready`` (``active_started_at`` is not set); else it predates
-# recorded changes, and only a successful teardown job shows that its guest went.
-# This runs under the placement locks and nothing deletes old rows, so ``not_gone`` first drops the
+# ``remaining`` lists the Systems that may still exist, with the last change to their guest that
+# did anything. A change without a result is unfinished. A failed System is gone after a completed
+# teardown, whatever its provision did. One without a change that did anything never had a guest if
+# no System of its Allocation was ever ``ready`` (``active_started_at`` is not set); else it
+# predates recorded changes, and only a successful teardown job shows that its guest went. This
+# runs under the placement locks and nothing deletes old rows, so ``not_gone`` first drops the
 # torn-down Systems and, unless ``resource_ids`` or ``system_id`` is NULL, those of other hosts or
 # other Systems. Only then is the last change of each looked up, by index.
-REMAINING_SYSTEMS: LiteralString = """
+REMAINING_SYSTEMS: LiteralString = f"""
 not_gone AS (
     SELECT s.id, s.allocation_id, s.state, a.active_started_at
     FROM systems s
@@ -51,7 +52,7 @@ not_gone AS (
     LEFT JOIN LATERAL (
         SELECT operation, result, begun_at
         FROM effects
-        WHERE system_id = s.id AND result IS DISTINCT FROM 'nothing'
+        WHERE system_id = s.id AND {GUEST_CHANGES} AND result IS DISTINCT FROM 'nothing'
         ORDER BY begun_at DESC, id DESC
         LIMIT 1
     ) c ON true

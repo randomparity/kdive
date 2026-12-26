@@ -581,6 +581,7 @@ def test_a_job_starts_only_its_own_changes_on_its_own_system(
             (JobKind.TEARDOWN, EffectOperation.TEARDOWN, True),
             (JobKind.REPROVISION, EffectOperation.PROVISION, True),
             (JobKind.REPROVISION, EffectOperation.TEARDOWN, True),
+            (JobKind.AUTHORIZE_SSH_KEY, EffectOperation.AUTHORIZE_SSH_KEY, True),
         }
 
     _run(migrated_url, authority_role_dsns, check)

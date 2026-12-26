@@ -82,10 +82,16 @@ def test_creates_missing_teardown_job(migrated_url: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("results", "queued"), [(["unknown"], 0), (["unknown", "nothing"], 1)], ids=["last", "earlier"]
+    ("changes", "queued"),
+    [
+        ([("teardown", "unknown")], 0),
+        ([("teardown", "unknown"), ("teardown", "nothing")], 1),
+        ([("teardown", "unknown"), ("authorize_ssh_key", "completed")], 0),
+    ],
+    ids=["last", "earlier", "before-a-key-change"],
 )
 def test_an_unknown_teardown_is_replayed_only_for_a_later_request(
-    migrated_url: str, results: list[str], queued: int
+    migrated_url: str, changes: list[tuple[str, str]], queued: int
 ) -> None:
     """Only a new request can follow an unknown result, and it has its own replay (ADR 0843)."""
 
@@ -93,8 +99,8 @@ def test_an_unknown_teardown_is_replayed_only_for_a_later_request(
         conn = await connect(migrated_url)
         system_id = await seed_system(conn, system_state=SystemState.TEARING_DOWN)
         await _seed_teardown_job(conn, system_id, state=JobState.FAILED)
-        for result in results:
-            change, _worker = await hold_system(conn, system_id)
+        for operation, result in changes:
+            change, _worker = await hold_system(conn, system_id, operation=operation)
             await release_hold(conn, change, result=result)
         async with AsyncConnectionPool(migrated_url, min_size=1, open=False) as pool:
             await pool.open()

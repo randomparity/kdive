@@ -263,12 +263,21 @@ async def _unknown_teardown(fleet: Fleet) -> None:
     await release_hold(fleet.conn, change, result="unknown")
 
 
-async def _unknown_teardown_then_nothing(fleet: Fleet) -> None:
-    await _unknown_teardown(fleet)
+async def _then(fleet: Fleet, operation: str, result: str) -> None:
     (system,) = fleet.domains.values()
     assert system is not None
-    change, _worker = await hold_system(fleet.conn, system)
-    await release_hold(fleet.conn, change, result="nothing")
+    change, _worker = await hold_system(fleet.conn, system, operation=operation)
+    await release_hold(fleet.conn, change, result=result)
+
+
+async def _unknown_teardown_then_nothing(fleet: Fleet) -> None:
+    await _unknown_teardown(fleet)
+    await _then(fleet, "teardown", "nothing")
+
+
+async def _unknown_teardown_then_a_key_change(fleet: Fleet) -> None:
+    await _unknown_teardown(fleet)
+    await _then(fleet, "authorize_ssh_key", "completed")
 
 
 _NOT_EXACT = [
@@ -286,6 +295,7 @@ _NOT_EXACT = [
     pytest.param(_canceled_teardown, "teardown of its System is canceled", id="canceled-teardown"),
     pytest.param(_unknown_teardown, "is unknown", id="unknown-teardown"),
     pytest.param(_unknown_teardown_then_nothing, "is unknown", id="unknown-then-nothing"),
+    pytest.param(_unknown_teardown_then_a_key_change, "is unknown", id="unknown-then-a-key"),
 ]
 
 

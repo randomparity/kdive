@@ -31,10 +31,16 @@ HELD_DETAIL = "an earlier change to this System has not been confirmed as finish
 
 
 class EffectOperation(StrEnum):
-    """The recorded operations, named after the provider port method they call."""
+    """The recorded operations, named after the provider port method or the job that runs them."""
 
     PROVISION = "provision"
     TEARDOWN = "teardown"
+    AUTHORIZE_SSH_KEY = "authorize_ssh_key"
+
+
+# The changes that create or remove a guest. Only they say whether a System still has one; a key
+# change happens inside the guest that is there.
+GUEST_CHANGES: LiteralString = "operation IN ('provision', 'teardown')"
 
 
 class EffectResult(StrEnum):
@@ -230,13 +236,13 @@ async def read_stalled_hold(conn: AsyncConnection, system_id: UUID) -> Hold | No
 async def last_change(
     conn: AsyncConnection, system_id: UUID, *, skip_nothing: bool = False
 ) -> Effect | None:
-    """Return the System's latest recorded change, finished or not.
+    """Return the latest change that created or removed the System's guest, finished or not.
 
     ``skip_nothing`` leaves out changes that are known to have done nothing.
     """
     return await _effect(
         conn,
-        "SELECT * FROM effects WHERE system_id = %s "
+        f"SELECT * FROM effects WHERE system_id = %s AND {GUEST_CHANGES} "
         "AND NOT (%s AND result IS NOT DISTINCT FROM 'nothing') "
         "ORDER BY begun_at DESC, id DESC LIMIT 1",
         (system_id, skip_nothing),

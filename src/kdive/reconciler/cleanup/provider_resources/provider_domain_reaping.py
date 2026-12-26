@@ -33,7 +33,7 @@ from kdive.reconciler.repairs.allocations import SYSTEM_RECONCILER_PRINCIPAL
 from kdive.security import audit
 from kdive.services.allocation.host_identity import assign_first_reading, record_reading
 from kdive.services.allocation.occupancy import REMAINING_SYSTEMS, same_machine
-from kdive.services.effects import EffectResult
+from kdive.services.effects import GUEST_CHANGES, EffectResult
 from kdive.services.systems.authority_owned import (
     authority_system_binding,
     enqueue_control_teardown,
@@ -53,7 +53,7 @@ JOIN allocations a ON a.id = s.allocation_id
 LEFT JOIN jobs j ON j.dedup_key = s.id::text || ':teardown'
 LEFT JOIN LATERAL (
     SELECT result, closed_at FROM effects
-    WHERE system_id = s.id AND result IS DISTINCT FROM 'nothing'
+    WHERE system_id = s.id AND {GUEST_CHANGES} AND result IS DISTINCT FROM 'nothing'
     ORDER BY begun_at DESC, id DESC LIMIT 1
 ) c ON true
 WHERE s.id = %(system_id)s
