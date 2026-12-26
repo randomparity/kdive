@@ -58,11 +58,14 @@ because it rejects a job row with the new column. Both procedures above stop all
 
 ### Every host needs a KDIVE host ID
 
-After the upgrade to the release carrying migration 0217 (#3941), create the
-[host ID](runbooks/host-id.md) in the libvirt that KDIVE uses on every host. For a remote host, run
+After the upgrade to the release carrying migrations 0217 and 0218 (#3941), a host without a
+[host ID](runbooks/host-id.md) takes no new work. Its running work goes on. Create the ID in the
+libvirt that KDIVE uses on every host, before or after the upgrade. For a remote host, run
 `site.yml` again. For a local host, `stack-services.sh` does it, and with systemd units it is one
-command. The reconciler names the hosts that have none. This release still gives them work, but a
-later one will not.
+command. A host opens when the reconciler has read its ID. The reconciler names the hosts that have
+none.
+
+If two resources lead to one machine, only one of them takes new work from then on.
 
 ### Worker-host `depmod` is resolved without `PATH`
 

@@ -7,7 +7,8 @@ host takes no new allocations. The existing ones go on.
 
 ## Symptom
 
-- `resources.availability` shows the host with `schedulable` false and `needs_inspection` true. While
+- `resources.availability` shows the host with `schedulable` false and `needs_inspection` true, as
+  for a host that its [KDIVE host ID](host-id.md) closes. While
   KDIVE removes a domain by itself, `needs_inspection` is still false.
 - The reconciler log has one warning for a domain that you must inspect:
   `leaked domain <name> on <host> needs an operator: <reason>`.
@@ -75,7 +76,8 @@ itself, and it does not change a cordon that you set. In the same way,
 `kdivectl resources set-scheduling <resource-id> schedulable` ends only the cordon.
 If one of the names is unknown or still `removing`, the call is refused and changes nothing.
 
-If two resources describe the same host, both are closed. End the block on each.
+If two resources describe the same host, both are closed. End the block on each. A host can also be
+closed because of its [KDIVE host ID](host-id.md), which `data.host_block` shows.
 
 If an inspected domain disappears and later comes back, it is reported again.
 
