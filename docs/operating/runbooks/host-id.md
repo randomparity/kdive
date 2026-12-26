@@ -7,7 +7,8 @@ machine, or that an address now leads to another machine. The reasons are in
 A host without a valid ID takes no new work. Its running work and the teardown of its Systems go on.
 If it had an ID, `systems.provision` and `systems.reprovision` are refused as well, also for an
 allocation that was granted before, because the guest could start on another machine. A job that
-finds the host closed fails its System. Tear that System down and request another allocation.
+finds the host closed fails its System. Only a System that a provider-host authority owns stays
+`provisioning`. In both cases tear the System down and request another allocation.
 Only `byo-host` resources are exempt, because KDIVE cannot ask them for an ID.
 
 ## Install it
