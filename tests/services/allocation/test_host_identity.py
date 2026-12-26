@@ -18,6 +18,7 @@ from kdive.mcp.responses import ToolResponse
 from kdive.mcp.tools.ops.resources.host_ops import set_resource_scheduling
 from kdive.security.authz.context import RequestContext
 from kdive.security.authz.rbac import PlatformRole
+from kdive.services.allocation import host_identity
 from kdive.services.allocation.admission.placement import (
     PlacementCandidates,
     PlacementRequest,
@@ -136,6 +137,17 @@ async def test_the_refusal_prefers_what_ends_without_an_operator(rows: Rows) -> 
     row = await rows.add(uuid4(), None)
     found = await rows.candidates()
     assert ([host.id for host in found.resources], found.closed_by) == ([row], None)
+
+
+async def test_the_first_reading_opens_the_oldest_row_that_is_not_cordoned(rows: Rows) -> None:
+    cordoned = await rows.add(None, HostBlock.NOT_READ, cordoned=True)
+    oldest = await rows.add(None, HostBlock.NOT_READ)
+    newest = await rows.add(None, HostBlock.NOT_READ)
+    listed = [newest, cordoned, oldest]
+    async with rows.conn.transaction():
+        await host_identity.record_reading(rows.conn, listed, uuid4())
+    blocks = [await rows.block(row) for row in (cordoned, oldest, newest)]
+    assert blocks == [HostBlock.DUPLICATE, None, HostBlock.DUPLICATE]
 
 
 @pytest.mark.parametrize(

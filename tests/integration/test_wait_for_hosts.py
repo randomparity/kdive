@@ -25,13 +25,13 @@ def _wait(url: str, timeout: float) -> subprocess.CompletedProcess[str]:
     )
 
 
-def _add(url: str, kind: str, block: str | None) -> None:
+def _add(url: str, kind: str, block: str | None, *, cordoned: bool = False) -> None:
     with psycopg.connect(url) as conn:
         conn.execute(
             "INSERT INTO resources (kind, name, pool, cost_class, status, host_uri, "
-            "accepted_host_id, host_block) VALUES (%s, 'host', 'p', 'c', 'available', 'test://x', "
-            "gen_random_uuid(), %s)",
-            (kind, block),
+            "accepted_host_id, host_block, cordoned) VALUES (%s, 'host', 'p', 'c', 'available', "
+            "'test://x', gen_random_uuid(), %s, %s)",
+            (kind, block, cordoned),
         )
 
 
@@ -51,6 +51,11 @@ def test_the_result_says_if_every_host_takes_work(
     done = _wait(migrated_url, 0)
     assert done.returncode == code, done.stderr
     assert (f"is closed: {block}" in done.stderr) == bool(code)
+
+
+def test_a_cordoned_host_is_not_waited_for(migrated_url: str) -> None:
+    _add(migrated_url, "local-libvirt", "not_read", cordoned=True)
+    assert _wait(migrated_url, 0).returncode == 0
 
 
 def test_no_registered_host_is_not_success(migrated_url: str) -> None:

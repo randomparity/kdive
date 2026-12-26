@@ -217,7 +217,7 @@ def _closed_host_detail(closed_by: HostBlock) -> str:
     if closed_by is HostBlock.NOT_READ:
         return (
             "the KDIVE host ID of a matching host was not read yet, so it takes no new work; the "
-            "next pass of the reconciler reads it; repeat the request after that"
+            "next pass of the reconciler reads it if the host answers; repeat the request then"
         )
     return "a matching host takes no new work until an operator has inspected its KDIVE host ID"
 

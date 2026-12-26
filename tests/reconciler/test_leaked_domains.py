@@ -392,7 +392,9 @@ async def test_a_change_that_begins_before_the_lock_stops_the_removal(
     assert (looks, await fleet.records(), await fleet.jobs()) == (2, {}, ["succeeded"])
 
 
-@pytest.mark.parametrize("reading", [uuid4(), *HostIdProblem])
+@pytest.mark.parametrize(
+    "reading", [uuid4(), *HostIdProblem], ids=["other", "missing", "unreadable"]
+)
 async def test_an_on_demand_pass_uses_only_a_listing_with_the_accepted_id(
     fleet: Fleet, reading: UUID | HostIdProblem
 ) -> None:
@@ -415,13 +417,30 @@ async def test_an_on_demand_pass_uses_only_a_listing_with_the_accepted_id(
     assert await fleet.records() == records
 
 
-async def test_a_periodic_pass_leaves_the_domains_of_another_machine_alone(fleet: Fleet) -> None:
+@pytest.mark.parametrize(
+    ("reading", "used"),
+    [(uuid4(), 0), (HostIdProblem.MISSING, 0), (HostIdProblem.UNREADABLE, 1), (_HOST_ID, 1)],
+    ids=["other", "missing", "unreadable", "accepted"],
+)
+async def test_a_periodic_pass_leaves_the_domains_of_another_machine_alone(
+    fleet: Fleet, reading: UUID | HostIdProblem, used: int
+) -> None:
     """The address leads to another machine since the row was accepted."""
     await fleet.leak()
-    fleet.host_id = uuid4()
+    fleet.host_id = reading
     async with fleet.pool.connection() as conn:
-        assert await sweep.repair_leaked_domains(conn, fleet, _RESOLVER, host_id_warnings={}) == 0
-    assert (await fleet.records(), await fleet.jobs()) == ({}, ["succeeded"])
+        queued = await sweep.repair_leaked_domains(conn, fleet, _RESOLVER, host_id_warnings={})
+    assert (queued, len(await fleet.records())) == (used, used)
+
+
+async def test_a_periodic_pass_checks_a_host_that_never_had_an_id(fleet: Fleet) -> None:
+    await fleet.leak()
+    await fleet.conn.execute(
+        "UPDATE resources SET accepted_host_id = NULL, host_block = 'not_read'"
+    )
+    fleet.host_id = HostIdProblem.MISSING
+    async with fleet.pool.connection() as conn:
+        assert await sweep.repair_leaked_domains(conn, fleet, _RESOLVER, host_id_warnings={}) == 1
 
 
 async def test_the_guest_of_another_row_for_the_machine_is_not_leaked(fleet: Fleet) -> None:
