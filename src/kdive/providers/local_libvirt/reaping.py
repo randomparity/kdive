@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import Any, Protocol
 from uuid import UUID
 
@@ -22,7 +22,12 @@ import libvirt
 import kdive.config as config
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
-from kdive.providers.infra.reaping import HostDomains, OrphanedCapture, OwnedDomain
+from kdive.providers.infra.reaping import (
+    HostDomains,
+    HostIdProblem,
+    OrphanedCapture,
+    OwnedDomain,
+)
 from kdive.providers.local_libvirt.discovery import LocalLibvirtDiscovery
 from kdive.providers.local_libvirt.settings import LIBVIRT_URI
 from kdive.providers.ports.handles import OwnedInfra
@@ -36,6 +41,7 @@ from kdive.providers.shared.runtime_paths import pcap_path
 
 class _Discovery(Protocol):
     def list_owned(self) -> list[OwnedInfra]: ...
+    def read_host_id(self) -> UUID | HostIdProblem: ...
 
 
 def _uuid_or_none(value: str) -> UUID | None:
@@ -58,13 +64,18 @@ class LibvirtInfraReaper:
         """Build from the local-libvirt env; opens no connection here."""
         return cls(discovery=LocalLibvirtDiscovery.from_env(), host_uri=config.require(LIBVIRT_URI))
 
-    async def list_owned(self) -> list[HostDomains]:
+    async def list_owned(
+        self, registered: Collection[tuple[ResourceKind, str]] = ()
+    ) -> list[HostDomains]:
         """List the KDIVE domains of the one local host."""
+        del registered
         infra = await asyncio.to_thread(self._discovery.list_owned)
+        host_id = await asyncio.to_thread(self._discovery.read_host_id)
         domains = tuple(
             OwnedDomain(item["domain_name"], _uuid_or_none(item["system_id"])) for item in infra
         )
-        return [HostDomains(ResourceKind.LOCAL_LIBVIRT, domains, host_uri=self._host_uri)]
+        kind = ResourceKind.LOCAL_LIBVIRT
+        return [HostDomains(kind, domains, host_uri=self._host_uri, host_id=host_id)]
 
 
 _log = logging.getLogger(__name__)

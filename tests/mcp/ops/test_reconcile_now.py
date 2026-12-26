@@ -15,11 +15,12 @@ primary test contract). These tests prove the three acceptance criteria:
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Collection
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
+from uuid import UUID
 
 import pytest
 from fastmcp import FastMCP
@@ -484,7 +485,10 @@ def test_unknown_external_failure_is_safe_and_preserves_sibling_counts(migrated_
     sensitive = "synthetic-secret-login SQL SELECT /private/synthetic-path"
 
     class FailingReaper(NullReaper):
-        async def list_owned(self) -> list[HostDomains]:
+        async def list_owned(
+            self, registered: Collection[tuple[ResourceKind, str]] = ()
+        ) -> list[HostDomains]:
+            del registered
             raise RuntimeError(sensitive)
 
     async def _run() -> None:
@@ -531,3 +535,35 @@ def test_legacy_failure_report_keeps_a_safe_explanation() -> None:
             "recovery": "operator_inspection",
         }
     ]
+
+
+def test_an_on_demand_pass_stores_no_host_id(migrated_url: str) -> None:
+    """The server may run on another machine, where the local URI means another host (ADR-0903)."""
+
+    class LocalReaper(NullReaper):
+        async def list_owned(
+            self, registered: Collection[tuple[ResourceKind, str]] = ()
+        ) -> list[HostDomains]:
+            del registered
+            kind = ResourceKind.LOCAL_LIBVIRT
+            return [HostDomains(kind, (), host_uri="qemu:///system", host_id=UUID(int=7))]
+
+    async def _run() -> None:
+        ports = replace(_ports(), reaper=LocalReaper(), provider_resolver=ProviderResolver({}))
+        async with await connect(migrated_url) as conn, _pool(migrated_url) as pool:
+            await seed_system(conn)
+            ctx = _ctx(platform_roles=_OPERATOR)
+            response = await ops_reconcile.reconcile_now(pool, ctx, ports=ports)
+            assert response.data["failures"] == ""
+            cursor = await conn.execute("SELECT host_id FROM resources")
+            assert await cursor.fetchall() == [(None,)]
+            config = replace(
+                make_reconcile_config(),
+                provider_resolver=ports.provider_resolver,
+                records_host_ids=True,
+            )
+            await reconcile_once(pool, ports.reaper, config=config)
+            cursor = await conn.execute("SELECT host_id FROM resources")
+            assert await cursor.fetchall() == [(UUID(int=7),)]
+
+    asyncio.run(_run())

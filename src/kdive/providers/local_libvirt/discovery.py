@@ -14,6 +14,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Protocol
+from uuid import UUID
 
 import libvirt
 from defusedxml.ElementTree import fromstring as _safe_fromstring
@@ -33,11 +34,13 @@ from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.pcie import PCIE_DEVICES_KEY, PCIeDescriptor
 from kdive.domain.platform.arch_traits import SUPPORTED_ARCHES, arch_traits
+from kdive.providers.infra.reaping import HostIdProblem
 from kdive.providers.local_libvirt.lifecycle.storage import rootfs_dir
 from kdive.providers.local_libvirt.settings import LIBVIRT_ALLOCATION_CAP, LIBVIRT_URI
 from kdive.providers.ports.handles import OwnedInfra
 from kdive.providers.shared.fadump_detect import detect_pseries_fadump
 from kdive.providers.shared.host_cpu import host_cpu_dict
+from kdive.providers.shared.host_id import HostIdPool, host_id_of_this_machine, read_host_id
 from kdive.providers.shared.libvirt_xml import (
     KDIVE_METADATA_NS,
     parse_capabilities_arch,
@@ -102,6 +105,7 @@ class _LibvirtConn(Protocol):
     ) -> str: ...
     def listAllDevices(self, flags: int = 0) -> Sequence[_LibvirtNodeDevice]: ...
     def listAllDomains(self, flags: int = 0) -> Sequence[_LibvirtDomain]: ...
+    def storagePoolLookupByName(self, name: str) -> HostIdPool: ...  # noqa: N802 - binding name
 
 
 type Connect = Callable[[], _LibvirtConn]
@@ -341,6 +345,16 @@ class LocalLibvirtDiscovery:
             if descriptor is not None:
                 descriptors.append(descriptor)
         return descriptors
+
+    def read_host_id(self) -> UUID | HostIdProblem:
+        """Read this machine's KDIVE host ID, and check that it was made for it (ADR-0903)."""
+        try:
+            found = read_host_id(self._connect())
+        except libvirt.libvirtError:
+            return HostIdProblem.UNREADABLE
+        if isinstance(found, UUID) and found != (host_id_of_this_machine() or found):
+            return HostIdProblem.COPIED
+        return found
 
     def list_owned(self) -> list[OwnedInfra]:
         """Return ``{system_id, domain_name}`` for each kdive-owned domain.

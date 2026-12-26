@@ -14,6 +14,7 @@ from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.providers.infra.reaping import (
     CaptureReaper,
     HostDomains,
+    HostIdProblem,
     OrphanedCapture,
     OwnedDomain,
 )
@@ -33,6 +34,9 @@ class _FakeDiscovery:
     def list_owned(self) -> list[OwnedInfra]:
         return list(self._owned)
 
+    def read_host_id(self) -> UUID | HostIdProblem:
+        return UUID(int=7)
+
 
 @pytest.mark.parametrize(
     ("tag", "system_id"),
@@ -48,6 +52,7 @@ def test_list_owned_names_the_host_and_keeps_only_a_usable_tag(
             ResourceKind.LOCAL_LIBVIRT,
             (OwnedDomain("kdive-1", system_id),),
             host_uri="qemu:///system",
+            host_id=UUID(int=7),
         )
     ]
 

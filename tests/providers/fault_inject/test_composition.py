@@ -28,7 +28,11 @@ from kdive.providers.fault_inject.debug.gdb import (
 )
 from kdive.providers.fault_inject.debug.introspect import FaultInjectIntrospect
 from kdive.providers.fault_inject.faulting.engine import FaultEngine, FaultPlane
-from kdive.providers.fault_inject.inventory import FaultInjectInventory, FaultInjectReaper
+from kdive.providers.fault_inject.inventory import (
+    FaultInjectInventory,
+    FaultInjectReaper,
+    synthetic_host_id,
+)
 from kdive.providers.fault_inject.lifecycle.connect import FaultInjectConnect, synthetic_port
 from kdive.providers.fault_inject.lifecycle.control import FaultInjectControl
 from kdive.providers.fault_inject.lifecycle.external_boot import FaultInjectExternalBoot
@@ -132,7 +136,10 @@ def test_a_bound_runtime_puts_its_domains_on_the_bound_host(
 
     assert asyncio.run(composition.build_reaper(inventory).list_owned()) == [
         HostDomains(
-            ResourceKind.FAULT_INJECT, (OwnedDomain(domain, system_id),), resource_name="host-a"
+            ResourceKind.FAULT_INJECT,
+            (OwnedDomain(domain, system_id),),
+            resource_name="host-a",
+            host_id=synthetic_host_id("host-a"),
         )
     ]
 

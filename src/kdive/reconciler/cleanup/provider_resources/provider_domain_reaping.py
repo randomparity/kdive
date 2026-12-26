@@ -20,12 +20,12 @@ from psycopg.rows import dict_row
 from kdive.db.locks import LockScope, advisory_xact_lock
 from kdive.db.repositories import SYSTEMS
 from kdive.domain.capacity.state import JobState
-from kdive.domain.catalog.resources import LeakedDomain
+from kdive.domain.catalog.resources import LeakedDomain, ResourceKind
 from kdive.domain.errors import CategorizedError
 from kdive.jobs import queue
 from kdive.jobs.payloads import Authorizing
 from kdive.providers.core.resolver import ProviderResolver
-from kdive.providers.infra.reaping import HostDomains, InfraReaper, OwnedDomain
+from kdive.providers.infra.reaping import HostDomains, HostIdProblem, InfraReaper, OwnedDomain
 from kdive.providers.shared.runtime_paths import system_id_from_domain_name
 from kdive.reconciler.repairs.allocations import SYSTEM_RECONCILER_PRINCIPAL
 from kdive.security import audit
@@ -63,8 +63,13 @@ async def repair_leaked_domains(
     resolver: ProviderResolver,
     *,
     unregistered: set[str] | None = None,
+    host_id_warnings: dict[str, set[str]] | None = None,
 ) -> int:
     """Check the domains of every host that answered; return how many teardowns were queued.
+
+    With ``host_id_warnings``, also store the ID that each host reports (ADR-0903). It remembers,
+    for one runner, the problems it already warned about. Only the periodic reconciler passes it: an
+    on-demand pass may run on a machine that its local URI does not mean.
 
     No lock is held while the hosts are listed, so anything that changed since then is left to the
     next pass. ``unregistered`` remembers, for one runner, the hosts it already warned about.
@@ -72,11 +77,13 @@ async def repair_leaked_domains(
     async with conn.transaction():
         cursor = await conn.execute("SELECT clock_timestamp()")
         row = await cursor.fetchone()
+        cursor = await conn.execute("SELECT kind, name FROM resources WHERE name IS NOT NULL")
+        registered = [(ResourceKind(kind), name) for kind, name in await cursor.fetchall()]
     assert row is not None
     listed_at: datetime = row[0]
     warned = set() if unregistered is None else unregistered
     queued = 0
-    for host in await reaper.list_owned():
+    for host in await reaper.list_owned(registered):
         label = f"{host.kind.value} {host.shown_as}"
         async with conn.transaction():
             records = await _records(conn, host)
@@ -85,6 +92,8 @@ async def repair_leaked_domains(
         elif host.domains and label not in warned:
             warned.add(label)
             _log.warning("reconciler: %s has KDIVE domains but is not a registered host", label)
+        if records and host_id_warnings is not None:
+            await _record_host_id(conn, host, list(records), label, host_id_warnings)
         for domain in host.domains if records else ():
             try:
                 queued += await _check(conn, resolver, host, records, domain, listed_at)
@@ -115,6 +124,44 @@ async def _records(
         (host.kind.value, host.resource_name, host.host_uri),
     )
     return {row[0]: row[1] for row in await cursor.fetchall()}
+
+
+async def _record_host_id(
+    conn: AsyncConnection,
+    host: HostDomains,
+    rows: list[UUID],
+    label: str,
+    warned: dict[str, set[str]],
+) -> None:
+    """Store the last ID that the host reported, and warn once about a problem with it.
+
+    An unreadable ID proves nothing, so it changes nothing. The ID itself is never logged.
+    """
+    problem = host.host_id if isinstance(host.host_id, HostIdProblem) else None
+    changed = False
+    if problem is not HostIdProblem.UNREADABLE:
+        async with conn.transaction():
+            cursor = await conn.execute(
+                "UPDATE resources r SET host_id = %(new)s FROM ("
+                "  SELECT id, host_id FROM resources"
+                "  WHERE id = ANY(%(rows)s) AND host_id IS DISTINCT FROM %(new)s"
+                "  ORDER BY id FOR NO KEY UPDATE"
+                ") old WHERE r.id = old.id RETURNING old.host_id",
+                {"new": None if problem else host.host_id, "rows": rows},
+            )
+            changed = any(row[0] is not None for row in await cursor.fetchall())
+    if problem is None and not changed:
+        warned.pop(label, None)
+        return
+    said = warned.setdefault(label, set())
+    text = problem.value if problem else "not the one that it reported before"
+    if text not in said:
+        said.add(text)
+        _log.warning(
+            "reconciler: the KDIVE host ID of %s is %s; see docs/operating/runbooks/host-id.md",
+            label,
+            text,
+        )
 
 
 async def _check(

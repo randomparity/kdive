@@ -411,6 +411,9 @@ class ReconcileConfig:
     #: under. A lane that spends it returns early with the candidate in flight completed; that is
     #: not a fault and is not counted, and the next pass re-derives the rest.
     lane_budget: timedelta = DEFAULT_LANE_BUDGET
+    #: Whether this pass stores the KDIVE host IDs that it reads (ADR-0903). An on-demand pass runs
+    #: in the server, where a local URI may mean another machine than the reconciler's.
+    records_host_ids: bool = False
     #: How long a `crashed` System's crash investigation must show no activity before its
     #: still-`active` allocation is reclaimed (ADR-0480). The operator's brake on the one repair
     #: that can end a live investigation: raise it where investigations idle for long stretches.
@@ -650,8 +653,13 @@ def _leaked_domains_repair(
     resolver = config.provider_resolver
     if resolver is None:
         return None
+    warnings = state.teardown_warnings
     return lambda conn: _repair_leaked_domains(
-        conn, reaper, resolver, unregistered=state.teardown_warnings.unregistered_hosts
+        conn,
+        reaper,
+        resolver,
+        unregistered=warnings.unregistered_hosts,
+        host_id_warnings=warnings.host_ids if config.records_host_ids else None,
     )
 
 

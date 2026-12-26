@@ -6,6 +6,7 @@ import logging
 from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
+from uuid import UUID
 
 import libvirt
 import pytest
@@ -23,14 +24,17 @@ from kdive.domain.catalog.resource_capabilities import (
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.pcie import PCIE_DEVICES_KEY
+from kdive.providers.infra.reaping import HostIdProblem
 from kdive.providers.local_libvirt import discovery as discovery_module
 from kdive.providers.local_libvirt.discovery import LocalLibvirtDiscovery
 from tests.providers.local_libvirt.fakes import (
     FakeDomain,
     FakeLibvirtConn,
     FakeNodeDevice,
+    libvirt_error,
     pci_nodedev_xml,
 )
+from tests.support.host_id import HostIdPools
 
 
 def _discovery(
@@ -490,3 +494,36 @@ def test_list_resources_omits_selectable_arch_on_getdomaincapabilities_raise() -
     assert "ppc64le" not in caps[SELECTABLE_CPUS_KEY]
     assert caps[SELECTABLE_CPUS_KEY]["x86_64"] == ["SapphireRapids", "qemu64", "x86-64-v2"]
     assert HOST_CPU_KEY in caps  # host_cpu (native x86) still advertised
+
+
+_THIS = UUID("0123456789abcdef0123456789abcdef")
+
+
+@pytest.mark.parametrize(
+    ("answer", "this_machine", "expected"),
+    [
+        (_THIS, _THIS, _THIS),
+        (_THIS, UUID(int=1), HostIdProblem.COPIED),
+        (_THIS, None, _THIS),
+        (libvirt.VIR_ERR_NO_STORAGE_POOL, _THIS, HostIdProblem.MISSING),
+        (libvirt.VIR_ERR_NO_SUPPORT, _THIS, HostIdProblem.UNREADABLE),
+    ],
+)
+def test_the_host_id_must_fit_this_machine(
+    monkeypatch: pytest.MonkeyPatch,
+    answer: UUID | int,
+    this_machine: UUID | None,
+    expected: UUID | HostIdProblem,
+) -> None:
+    monkeypatch.setattr(discovery_module, "host_id_of_this_machine", lambda: this_machine)
+    assert _discovery(FakeLibvirtConn(pools=HostIdPools(answer))).read_host_id() == expected
+
+
+def test_the_host_id_of_an_unreachable_libvirt_is_unreadable() -> None:
+    def refuse() -> FakeLibvirtConn:
+        raise libvirt_error(libvirt.VIR_ERR_SYSTEM_ERROR)
+
+    unreachable = LocalLibvirtDiscovery(
+        host_uri="qemu:///system", connect=refuse, concurrent_allocation_cap=1
+    )
+    assert unreachable.read_host_id() is HostIdProblem.UNREADABLE

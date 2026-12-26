@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any, cast
 from uuid import UUID
@@ -391,7 +391,10 @@ class _FakeLibvirtReaper:
     def __init__(self, *hosts: HostDomains) -> None:
         self._hosts = hosts
 
-    async def list_owned(self) -> list[HostDomains]:
+    async def list_owned(
+        self, registered: Collection[tuple[ResourceKind, str]] = ()
+    ) -> list[HostDomains]:
+        del registered
         return list(self._hosts)
 
 
@@ -438,7 +441,10 @@ def test_configured_fault_inject_runtime_is_visible_to_reconciler_reaper() -> No
 class _RaisingReaper:
     """A child reaper that cannot list (an unreachable-host stand-in)."""
 
-    async def list_owned(self) -> list[HostDomains]:
+    async def list_owned(
+        self, registered: Collection[tuple[ResourceKind, str]] = ()
+    ) -> list[HostDomains]:
+        del registered
         raise RuntimeError("remote host unreachable")
 
 

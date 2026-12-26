@@ -194,6 +194,7 @@ def test_run_reconciler_builds_and_runs(monkeypatch: pytest.MonkeyPatch) -> None
         constructed["reaper"] = reaper
         config = cast(ReconcileConfig, kw["config"])
         constructed["resetter"] = config.resetter
+        constructed["records_host_ids"] = config.records_host_ids
         constructed["dump_volume_reaper"] = config.dump_volume_reaper
         constructed["capture_reapers"] = config.capture_reapers
         constructed["debug_session_telemetry"] = config.debug_session_telemetry
@@ -217,6 +218,7 @@ def test_run_reconciler_builds_and_runs(monkeypatch: pytest.MonkeyPatch) -> None
     assert events.index("run") < events.index("discover-end")
     assert constructed["reaper"] is expected_reaper
     assert constructed["resetter"] is expected_resetter
+    assert constructed["records_host_ids"] is True
     assert constructed["dump_volume_reaper"] is expected_dump_volume_reaper
     assert constructed["capture_reapers"] is expected_capture_reapers
     assert constructed["system_object_hosting_gate"] is expected_hosting

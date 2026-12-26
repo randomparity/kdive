@@ -8,7 +8,7 @@ caught.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
@@ -55,7 +55,10 @@ class FakeReaper:
     def __init__(self, *hosts: HostDomains) -> None:
         self._hosts = hosts
 
-    async def list_owned(self) -> list[HostDomains]:
+    async def list_owned(
+        self, registered: Collection[tuple[ResourceKind, str]] = ()
+    ) -> list[HostDomains]:
+        del registered
         return list(self._hosts)
 
 

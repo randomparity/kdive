@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import NamedTuple, Protocol, runtime_checkable
 from uuid import UUID
 
@@ -22,6 +23,17 @@ class OwnedDomain:
     system_id: UUID | None
 
 
+class HostIdProblem(StrEnum):
+    """Why a host that answered has no usable KDIVE host ID (ADR-0903).
+
+    An unreadable ID proves nothing: only the other two say something about the host.
+    """
+
+    MISSING = "missing"
+    COPIED = "copied"
+    UNREADABLE = "unreadable"
+
+
 @dataclass(frozen=True, slots=True)
 class HostDomains:
     """Every KDIVE domain of one host that answered.
@@ -36,6 +48,7 @@ class HostDomains:
     resource_name: str | None = None
     host_uri: str | None = None
     label: str | None = None
+    host_id: UUID | HostIdProblem = HostIdProblem.UNREADABLE
 
     @property
     def shown_as(self) -> str | None:
@@ -46,13 +59,24 @@ class HostDomains:
 class InfraReaper(Protocol):
     """The provider port that finds leaked domains; it cannot remove one."""
 
-    async def list_owned(self) -> list[HostDomains]: ...
+    async def list_owned(
+        self, registered: Collection[tuple[ResourceKind, str]] = ()
+    ) -> list[HostDomains]:
+        """List each host that answers.
+
+        ``registered`` has the kind and name of every named resource. Only a provider without real
+        hosts needs it, to know which hosts exist.
+        """
+        ...
 
 
 class NullReaper:
     """The default reaper: lists no host."""
 
-    async def list_owned(self) -> list[HostDomains]:
+    async def list_owned(
+        self, registered: Collection[tuple[ResourceKind, str]] = ()
+    ) -> list[HostDomains]:
+        del registered
         return []
 
 

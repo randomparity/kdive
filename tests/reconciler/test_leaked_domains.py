@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Collection
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any, cast
@@ -51,7 +51,10 @@ class Fleet:
     after_listing: _Then | None = None
     warned: set[str] = field(default_factory=set)
 
-    async def list_owned(self) -> list[HostDomains]:
+    async def list_owned(
+        self, registered: Collection[tuple[ResourceKind, str]] = ()
+    ) -> list[HostDomains]:
+        del registered
         domains = tuple(OwnedDomain(name, tag) for name, tag in self.domains.items())
         if self.after_listing is not None:
             await self.after_listing()
@@ -473,7 +476,7 @@ async def test_a_host_without_a_row_is_reported_once(
 async def test_the_log_names_a_host_by_its_label(
     fleet: Fleet, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    async def list_owned() -> list[HostDomains]:
+    async def list_owned(_registered: object) -> list[HostDomains]:
         domains = (OwnedDomain("renamed-guest", None),)
         return [HostDomains(ResourceKind.LOCAL_LIBVIRT, domains, host_uri=_URI, label="host-a")]
 
