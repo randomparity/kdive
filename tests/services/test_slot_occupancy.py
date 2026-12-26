@@ -27,6 +27,7 @@ from kdive.security.authz.rbac import Role
 from kdive.services.allocation.admission.core import AdmissionOutcome, AllocationRequest, admit
 from kdive.services.allocation.occupancy import slot_holders
 from tests.support.effects import hold_system, release_hold
+from tests.support.open_hosts import open_host
 
 pytestmark = pytest.mark.anyio
 
@@ -119,6 +120,7 @@ async def host(migrated_url: str) -> AsyncIterator[Host]:
         resource = await RESOURCES.insert(
             conn,
             Resource(
+                **open_host(),
                 id=uuid4(),
                 created_at=now,
                 updated_at=now,

@@ -40,6 +40,7 @@ from kdive.mcp.tools.ops import tuning
 from kdive.mcp.tools.ops.inventory import inventory_export
 from kdive.security.authz.rbac import PlatformRole, Role
 from kdive.services.allocation.admission.core import AllocationRequest, admit
+from tests.support.open_hosts import open_host
 
 _DT = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -85,6 +86,7 @@ async def _resource(
     res = await RESOURCES.insert(
         conn,
         Resource(
+            **open_host(),
             id=uuid4(),
             created_at=_DT,
             updated_at=_DT,

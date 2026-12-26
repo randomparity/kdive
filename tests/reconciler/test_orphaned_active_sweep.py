@@ -52,6 +52,7 @@ from tests.conftest import _RoleDsns
 from tests.db_waits import wait_until_any_backend_waiting
 from tests.reconcile_helpers import make_reconcile_config
 from tests.reconciler.conftest import connect, run_repair, seed_debug_session, seed_run
+from tests.support.open_hosts import open_host
 
 _DT = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -162,6 +163,7 @@ async def _seed_active_alloc(
     resource = await RESOURCES.insert(
         conn,
         Resource(
+            **open_host(),
             id=uuid4(),
             created_at=_DT,
             updated_at=_DT,
@@ -675,6 +677,7 @@ async def _seed_capped_resource(conn: psycopg.AsyncConnection) -> Resource:
     resource = await RESOURCES.insert(
         conn,
         Resource(
+            **open_host(),
             id=uuid4(),
             created_at=_DT,
             updated_at=_DT,

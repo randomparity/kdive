@@ -61,6 +61,7 @@ from kdive.security.authz.rbac import Role
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.serialization import JsonValue
 from tests.providers.local_libvirt.fakes import FakeLibvirtConn
+from tests.support.open_hosts import open_hosts
 
 TEST_DT = datetime(2026, 1, 1, tzinfo=UTC)
 TEST_PROFILE_POLICY = LocalLibvirtProfilePolicy()
@@ -348,6 +349,7 @@ async def granted_allocation(
         res = await register_discovered_resource(
             conn, disc.list_resources()[0], pool="local-libvirt", cost_class="local"
         )
+        await open_hosts(conn)
         await QUOTAS.upsert(
             conn,
             Quota(

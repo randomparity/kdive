@@ -62,6 +62,7 @@ from kdive.security.authz.context import RequestContext
 from kdive.security.authz.rbac import PlatformRole
 from kdive.services.systems.root_provenance import resolve_root_provenance
 from tests.reconcile_helpers import make_reconcile_config, null_image_store
+from tests.support.open_hosts import open_hosts
 
 # `migrated_url` is provided as a fixture by tests/integration/conftest.py (re-exported from
 # tests.db.conftest), resolved by pytest at call time — no import (avoids the F811 shadow).
@@ -1814,6 +1815,7 @@ def test_fault_inject_resource_is_admitted_not_configuration_error(
         async with AsyncConnectionPool(migrated_url, min_size=1, max_size=2) as pool:
             async with pool.connection() as conn:
                 await reconcile_resources(conn, doc)
+                await open_hosts(conn)
             async with await _connect(migrated_url) as seed:
                 await seed.execute(
                     "INSERT INTO budgets (project, limit_kcu, spent_kcu) "
@@ -1919,6 +1921,7 @@ def test_remote_libvirt_resource_is_admitted_not_configuration_error(
         async with AsyncConnectionPool(migrated_url, min_size=1, max_size=2) as pool:
             async with pool.connection() as conn:
                 await reconcile_resources(conn, doc)
+                await open_hosts(conn)
             async with await _connect(migrated_url) as seed:
                 await seed.execute(
                     "INSERT INTO budgets (project, limit_kcu, spent_kcu) "
@@ -2295,6 +2298,7 @@ def test_two_fault_inject_instances_are_each_independently_allocatable(
         async with AsyncConnectionPool(migrated_url, min_size=1, max_size=2) as pool:
             async with pool.connection() as conn:
                 await reconcile_resources(conn, doc)
+                await open_hosts(conn)
             async with await _connect(migrated_url) as seed:
                 await seed.execute(
                     "INSERT INTO budgets (project, limit_kcu, spent_kcu) "

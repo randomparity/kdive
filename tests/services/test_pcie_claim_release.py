@@ -38,6 +38,7 @@ from kdive.services.allocation.admission.core import AllocationRequest, admit
 from kdive.services.allocation.occupancy import claimed_devices, slot_holders
 from kdive.services.allocation.release import release_with_backstops, system_audit_writer
 from tests.reconcile_helpers import make_reconcile_config
+from tests.support.open_hosts import open_host
 
 _DT = datetime(2026, 1, 1, tzinfo=UTC)
 CTX = RequestContext(principal="alice", agent_session="s", projects=("proj",))
@@ -78,6 +79,7 @@ async def _seed(conn: psycopg.AsyncConnection) -> Resource:
     return await RESOURCES.insert(
         conn,
         Resource(
+            **open_host(),
             id=uuid4(),
             created_at=_DT,
             updated_at=_DT,

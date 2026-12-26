@@ -41,6 +41,7 @@ from kdive.services.allocation.promotion import (
     promote_pending,
     reap_queue_timeouts,
 )
+from tests.support.open_hosts import open_host
 
 _ARCH = "ppc64le"
 
@@ -64,6 +65,7 @@ async def _resource(conn: psycopg.AsyncConnection, *, pool: str = "local-libvirt
     return await RESOURCES.insert(
         conn,
         Resource(
+            **open_host(),
             id=uuid4(),
             created_at=_DT,
             updated_at=_DT,
@@ -135,6 +137,7 @@ def _snapshot_alloc(**overrides: Any) -> Allocation:
 
 def _bare_resource(*, cost_class: str = "local") -> Resource:
     return Resource(
+        **open_host(),
         id=uuid4(),
         created_at=_DT,
         updated_at=_DT,
