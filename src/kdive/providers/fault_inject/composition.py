@@ -103,7 +103,7 @@ def build_runtime(
     introspect = FaultInjectIntrospect()
     external_boot = FaultInjectExternalBoot()
     hotplug = FaultInjectHotplug(inventory, hotplug_behaviour)
-    connector = FaultInjectConnect()
+    connector = FaultInjectConnect(inventory)
     controller = FaultInjectControl(hotplug)
     debug = DebugCapabilities(attach_seam=fault_inject_attach_seam, engine=FaultInjectDebugEngine())
 

@@ -187,3 +187,16 @@ def test_a_fault_drawn_before_an_install_or_boot_leaves_the_guest_alone(fake: _F
     assert fake.inventory.guest(_NAME) == before
     for operation in ("install", "boot"):
         assert fake.found(operation) == WorkAnswer(WorkState.UNKNOWN)
+
+
+def test_the_gdbstub_answers_unless_the_current_boot_says_otherwise(fake: _Fake) -> None:
+    connector = fake.runtime.connector
+    handle = fake.runtime.system_handle(_SYSTEM, None)
+    fake.inventory.script_boot(_NAME, BootScript(debugger=False))
+    connector.open_transport(handle, "gdbstub")
+
+    fake.boot()
+    with pytest.raises(CategorizedError) as refused:
+        connector.open_transport(handle, "gdbstub")
+    assert refused.value.category is ErrorCategory.DEBUG_ATTACH_FAILURE
+    connector.open_transport(handle, "drgn-live")
