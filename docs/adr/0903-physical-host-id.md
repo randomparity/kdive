@@ -100,6 +100,9 @@ work before that. Afterwards the host is closed when
 A unique index allows one open row for each ID, so two registrations that race cannot both open.
 The row that opened first stays open.
 
+A missing ID empties the last one read, and never the accepted one. So a replaced machine that gets
+its ID later is still compared with the ID that the row was accepted with, and stays closed.
+
 Closing never ends by itself. If the ID keeps changing, the host closes once with one warning, and
 later reads only update the last ID read. A failed read neither closes nor opens a host.
 

@@ -11,12 +11,12 @@ a host without a valid ID, so install the ID on every host now.
 
 The ID is created on the libvirt host itself, once. Repeating the step is harmless.
 
-| Host | What to do |
-|---|---|
-| Local, with the live-stack scripts | Nothing. `scripts/live-stack/stack-services.sh` does it. |
-| Local, with systemd units | `scripts/operations/host-id.sh --connect "$KDIVE_LIBVIRT_URI" ensure`, as a user who may define a storage pool there |
-| Remote, with Ansible | Run `site.yml` again. |
-| Remote, without Ansible | `ssh <host> sudo bash -s -- ensure < scripts/operations/host-id.sh` |
+| How KDIVE is installed | Libvirt that it uses | Command |
+|---|---|---|
+| Local, started by `scripts/live-stack/stack-services.sh` | `KDIVE_LIBVIRT_URI`, or the one in `/etc/kdive/live-worker-libvirt.env`, or `qemu:///system` | None. The start script creates the ID. |
+| Local, systemd units | `KDIVE_LIBVIRT_URI` in `/etc/kdive/kdive.env`, or `qemu:///system` if it is not set | `sudo scripts/operations/host-id.sh --connect qemu:///system ensure`. For a session daemon, use its URI and run it as the owner of that daemon, without `sudo`. |
+| Remote host, with Ansible | `qemu:///system` on that host | Run `site.yml` again. |
+| Remote host, without Ansible | `qemu:///system` on that host | `ssh <host> sudo bash -s -- ensure < scripts/operations/host-id.sh` |
 
 Run the script on the host itself, not in a container, which has a machine ID of its own. Use the
 libvirt that KDIVE uses. The system daemon and a session daemon keep separate pools. The
