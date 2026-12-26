@@ -164,6 +164,7 @@ def build_reconcile_config(
         resetter=provider_composition.build_reconciler_transport_resetter(),
         dump_volume_reaper=provider_composition.build_reconciler_dump_volume_reaper(),
         capture_reapers=provider_composition.build_reconciler_capture_reapers(),
+        records_host_ids=True,
         lane_budget=timedelta(seconds=config.require(RECONCILER_LANE_BUDGET_SECONDS)),
         heartbeat=heartbeat,
         telemetry=ReconcilerTelemetry(

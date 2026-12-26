@@ -17,7 +17,7 @@ import pytest
 
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
-from kdive.providers.infra.reaping import InfraReaper, OwnedDomain
+from kdive.providers.infra.reaping import HostIdProblem, InfraReaper, OwnedDomain
 from kdive.providers.remote_libvirt.config import RemoteLibvirtConfig, TlsCertRefs
 from kdive.providers.remote_libvirt.connection.transport import remote_libvirt_connections
 from kdive.providers.remote_libvirt.lifecycle.xml import overlay_volume_name
@@ -32,6 +32,7 @@ from kdive.providers.shared.libvirt_xml import KDIVE_METADATA_NS
 from kdive.providers.shared.runtime_paths import domain_name_for
 from kdive.security.secrets.secret_registry import SecretRegistry
 from tests.providers.remote_libvirt.conftest import libvirt_error
+from tests.support.host_id import FakePool, HostIdPools
 
 _SID = UUID("00000000-0000-0000-0000-0000000000dd")
 _DOMAIN = domain_name_for(_SID)
@@ -178,6 +179,45 @@ def test_list_owned_isolates_a_host_whose_listing_fails(tmp_path: Path, fault: s
     ]
 
 
+def test_the_reportable_uri_names_a_host_in_the_log(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    broken = _FakeConn()
+    broken.list_error = libvirt_error(libvirt.VIR_ERR_INTERNAL_ERROR)
+    configured = "qemu+tls://someone@host-b.example/system?keepalive_interval=5"
+    reaper = _fleet_reaper(
+        {"qemu+tls://someone@host-a.example/system": broken, configured: _FakeConn()}, tmp_path
+    )
+
+    (listed,) = asyncio.run(reaper.list_owned())
+
+    assert "qemu+tls://host-a.example/system" in caplog.text
+    assert "someone" not in caplog.text
+    # The configured URI still finds the host's row; the label is what the sweep logs.
+    assert (listed.host_uri, listed.label) == (configured, "qemu+tls://host-b.example/system")
+
+
+def test_a_failed_id_read_does_not_hide_the_domains(tmp_path: Path) -> None:
+    with_id, without, broken = (
+        _FakeConn(domains=[_FakeDomain(_DOMAIN, metadata_error=_METADATA_ERROR)]) for _ in range(3)
+    )
+    with_id.pools = HostIdPools(_SID)
+    broken.pools = HostIdPools(libvirt.VIR_ERR_NO_SUPPORT)
+    conns = (("a", with_id), ("b", without), ("c", broken))
+    reaper = _fleet_reaper(
+        {f"qemu+tls://host-{name}.example/system": conn for name, conn in conns}, tmp_path
+    )
+
+    listed = asyncio.run(reaper.list_owned())
+
+    assert [host.host_id for host in listed] == [
+        _SID,
+        HostIdProblem.MISSING,
+        HostIdProblem.UNREADABLE,
+    ]
+    assert [len(host.domains) for host in listed] == [1, 1, 1]
+
+
 # --- fakes --------------------------------------------------------------------------------
 
 
@@ -219,12 +259,16 @@ class _FakeConn:
         self.domains = {d.name(): d for d in (domains or [])}
         self.closed = False
         self.list_error: libvirt.libvirtError | None = None
+        self.pools = HostIdPools()
 
     def listAllDomains(self, flags: int = 0) -> list[_FakeDomain]:  # noqa: N802
         del flags
         if self.list_error is not None:
             raise self.list_error
         return list(self.domains.values())
+
+    def storagePoolLookupByName(self, name: str) -> FakePool:  # noqa: N802
+        return self.pools.storagePoolLookupByName(name)
 
     def close(self) -> None:
         self.closed = True

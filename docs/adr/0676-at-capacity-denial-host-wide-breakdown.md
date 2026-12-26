@@ -208,3 +208,6 @@ such a teardown once more when the Allocation has ended
 **Consequences.** An admin can still keep a slot in use by canceling after the end. That is audited,
 and `ops.force_teardown` still clears a slot. A teardown that failed or whose result is unknown also
 keeps it, as before.
+
+**Clarification (2026-12-25, #3941).** "The #3941 amendment above" in the amendment for #4017 means the
+first of the two, "a slot is held until its System is gone".

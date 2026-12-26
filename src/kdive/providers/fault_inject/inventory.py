@@ -12,10 +12,16 @@ forgets it, and the reaper reads the same map — so a domain that outlives its 
 from __future__ import annotations
 
 import threading
-from uuid import UUID
+from collections.abc import Collection
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from kdive.domain.catalog.resources import ResourceKind
-from kdive.providers.infra.reaping import HostDomains, OwnedDomain
+from kdive.providers.infra.reaping import HostDomains, HostIdProblem, OwnedDomain
+
+
+def synthetic_host_id(host: str) -> UUID:
+    """The ID of a synthetic host; each has its own (ADR-0903)."""
+    return uuid5(NAMESPACE_URL, f"fault-inject://{host}")
 
 
 class FaultInjectInventory:
@@ -24,6 +30,7 @@ class FaultInjectInventory:
     def __init__(self) -> None:
         self._domains: dict[str, UUID] = {}
         self._host_of: dict[str, str] = {}
+        self._host_ids: dict[str, UUID | HostIdProblem] = {}
         self._orphaned: set[str] = set()
         self._draws: dict[str, int] = {}
         self._lock = threading.Lock()
@@ -84,16 +91,25 @@ class FaultInjectInventory:
         with self._lock:
             return [OwnedDomain(name, system_id) for name, system_id in self._domains.items()]
 
-    def hosts(self) -> list[HostDomains]:
-        """Return each host that ever had a domain, with the domains it has now."""
+    def set_host_id(self, host: str, host_id: UUID | HostIdProblem) -> None:
+        """Give a host another ID, or a problem, instead of the ID made from its name."""
+        with self._lock:
+            self._host_ids[host] = host_id
+
+    def hosts(self, registered: Collection[str] = ()) -> list[HostDomains]:
+        """Return each registered host and each that ever had a domain, with its domains now."""
         owned = self.owned_domains()
         with self._lock:
-            found: dict[str, list[OwnedDomain]] = {host: [] for host in self._host_of.values()}
+            names = dict.fromkeys((*self._host_of.values(), *registered))
+            found: dict[str, list[OwnedDomain]] = {host: [] for host in names}
+            ids = {host: self._host_ids.get(host, synthetic_host_id(host)) for host in names}
             for domain in owned:
                 if (host := self._host_of.get(domain.name)) is not None:
                     found[host].append(domain)
         return [
-            HostDomains(ResourceKind.FAULT_INJECT, tuple(domains), resource_name=host)
+            HostDomains(
+                ResourceKind.FAULT_INJECT, tuple(domains), resource_name=host, host_id=ids[host]
+            )
             for host, domains in found.items()
         ]
 
@@ -104,5 +120,9 @@ class FaultInjectReaper:
     def __init__(self, inventory: FaultInjectInventory) -> None:
         self._inventory = inventory
 
-    async def list_owned(self) -> list[HostDomains]:
-        return self._inventory.hosts()
+    async def list_owned(
+        self, registered: Collection[tuple[ResourceKind, str]] = ()
+    ) -> list[HostDomains]:
+        return self._inventory.hosts(
+            [name for kind, name in registered if kind is ResourceKind.FAULT_INJECT]
+        )

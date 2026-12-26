@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from enum import StrEnum
 from typing import Any
+from uuid import UUID
 
 from pydantic import Field
 
@@ -47,6 +48,7 @@ class Resource(DomainModel):
     affinity_allowlist: list[str] = Field(default_factory=list)
     lease_expires_at: datetime | None = None
     leaked_domains: dict[str, LeakedDomain] = Field(default_factory=dict)
+    host_id: UUID | None = None
 
     @property
     def capability_view(self) -> ResourceCapabilities:

@@ -195,8 +195,8 @@ async def describe_resource(
 
     Provider-specific adornments are owned by the bound runtime's optional
     ``resource_detail_projector`` and merged after the shared fields. A platform operator sees every
-    host, as in ``resources.set_scheduling``, and its leaked domains by name (#3941). That read is
-    audited if no project role allows it.
+    host, as in ``resources.set_scheduling``, and its leaked domains by name (#3941) and its host ID
+    (ADR-0903). That read is audited if no project role allows it.
     """
     try:
         uid = UUID(resource_id)
@@ -226,6 +226,7 @@ async def describe_resource(
         envelope.data.update(provider_data)
         if operator:
             envelope.data["leaked_domains"] = leaked_domain_data(resource)
+            envelope.data["host_id"] = str(resource.host_id) if resource.host_id else None
         return envelope
 
 
@@ -389,5 +390,7 @@ def register(
 
         A platform operator also gets ``data.leaked_domains``: each leaked domain of the host by
         name with ``removing``, ``uninspected`` or ``inspected``. The first two stop new placement.
+        The operator also gets ``data.host_id``, the KDIVE host ID that the host reported last, or
+        null. Two resources with the same ID are normally one physical host.
         """
         return await describe_resource(pool, current_context(), resource_id, resolver=resolver)

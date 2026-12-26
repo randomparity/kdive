@@ -65,6 +65,8 @@ Read ``systems.get``'s ``data.supported_capture_methods`` for a System's own arc
 
 A platform operator also gets ``data.leaked_domains``: each leaked domain of the host by
 name with ``removing``, ``uninspected`` or ``inspected``. The first two stop new placement.
+The operator also gets ``data.host_id``, the KDIVE host ID that the host reported last, or
+null. Two resources with the same ID are normally one physical host.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|

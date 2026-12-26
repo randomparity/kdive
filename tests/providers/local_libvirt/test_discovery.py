@@ -6,6 +6,7 @@ import logging
 from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
+from uuid import UUID
 
 import libvirt
 import pytest
@@ -23,14 +24,17 @@ from kdive.domain.catalog.resource_capabilities import (
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.pcie import PCIE_DEVICES_KEY
+from kdive.providers.infra.reaping import HostIdProblem
 from kdive.providers.local_libvirt import discovery as discovery_module
 from kdive.providers.local_libvirt.discovery import LocalLibvirtDiscovery
 from tests.providers.local_libvirt.fakes import (
     FakeDomain,
     FakeLibvirtConn,
     FakeNodeDevice,
+    libvirt_error,
     pci_nodedev_xml,
 )
+from tests.support.host_id import HostIdPools
 
 
 def _discovery(
@@ -490,3 +494,18 @@ def test_list_resources_omits_selectable_arch_on_getdomaincapabilities_raise() -
     assert "ppc64le" not in caps[SELECTABLE_CPUS_KEY]
     assert caps[SELECTABLE_CPUS_KEY]["x86_64"] == ["SapphireRapids", "qemu64", "x86-64-v2"]
     assert HOST_CPU_KEY in caps  # host_cpu (native x86) still advertised
+
+
+def test_the_host_id_is_read_from_the_local_libvirt() -> None:
+    host_id = UUID(int=7)
+    assert _discovery(FakeLibvirtConn(pools=HostIdPools(host_id))).read_host_id() == host_id
+
+
+def test_the_host_id_of_an_unreachable_libvirt_is_unreadable() -> None:
+    def refuse() -> FakeLibvirtConn:
+        raise libvirt_error(libvirt.VIR_ERR_SYSTEM_ERROR)
+
+    unreachable = LocalLibvirtDiscovery(
+        host_uri="qemu:///system", connect=refuse, concurrent_allocation_cap=1
+    )
+    assert unreachable.read_host_id() is HostIdProblem.UNREADABLE

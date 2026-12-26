@@ -46,13 +46,13 @@ The warning names the reason:
 | `its System belongs to another host` | The guest was moved or copied, or the host was registered again under another address. |
 | `the teardown of its System is failed` or `canceled`, `the result of the last change to its System is unknown` | Read the error of the System's teardown job. |
 | `its System belongs to a provider-host authority` | That authority managed the guest. Look at its records for the System before you remove anything. |
-| `its provider cannot tear it down yet` | Remote-libvirt, until #3934. The domain matches its System in everything. |
-| `KDIVE already repeated the teardown of its System once by itself` | The domain came back, or stayed after that teardown. Find out who defines it again. |
-| `it was recorded before and is still there` | The queued teardown ended, but the domain remains or came back. Read the error of that job. |
+| `its provider cannot tear it down yet` | Remote-libvirt until #3934, or local-libvirt with a URI of another host. The domain matches its System in everything. |
+| `the teardown of its System has no automatic repeat left` | KDIVE already queued that teardown by itself, and the job succeeded, so it has no error to read. The domain stayed or came back. Find out who defines it again. |
+| `it was recorded before and is still there` | A teardown of the System that somebody requested succeeded after KDIVE recorded the domain, but the domain remains or came back. Find out who defines it again. |
 | `its teardown could not be queued` | An earlier teardown job of the System could not run again. Look at that job. |
 
-`systems.teardown` does not help for a System that is already `torn_down`: it only answers so. If the
-System is `failed` and its teardown failed, the System can hold its slot as well, also after you end
+`systems.teardown` and `ops.force_teardown` do not help for a System that is already `torn_down`: they
+only answer so, and its guest stays. If the System is `failed` and its teardown failed, the System can hold its slot as well, also after you end
 the block. Then run `systems.teardown`, and see [Held host slot](held-host-slot.md).
 
 On the host, `virsh dominfo <name>`, `virsh dumpxml <name>` and `virsh domblklist <name>` show

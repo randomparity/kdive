@@ -70,6 +70,14 @@
 - name: Provision the traffic-capture pcap pool
   ansible.builtin.import_tasks: pcap_pool.yml
 
+# An inactive pool whose UUID is the KDIVE host ID (ADR-0903). The script refuses the ID of another
+# machine, which means that this system was copied.
+- name: Create the KDIVE host ID
+  ansible.builtin.script:
+    cmd: "{{ (role_path ~ '/../../../../scripts/operations/host-id.sh') | quote }} ensure"
+  register: libvirt_pool_net_host_id
+  changed_when: "'created' in libvirt_pool_net_host_id.stdout"
+
 - name: Ensure the default network is active
   community.libvirt.virt_net:
     name: "{{ libvirt_network }}"

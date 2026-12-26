@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import Protocol
 from uuid import UUID
 
@@ -25,11 +25,13 @@ from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.providers.infra.reaping import HostDomains, OwnedDomain
 from kdive.providers.remote_libvirt.config import RemoteLibvirtConfig
 from kdive.providers.remote_libvirt.connection.transport import RemoteLibvirtConnections
+from kdive.providers.remote_libvirt.connection.uri_validation import reportable_remote_uri
 from kdive.providers.remote_libvirt.reaping.connections import (
     map_over_fleet,
     open_libvirt_reaper,
     remote_libvirt_reaper_connections,
 )
+from kdive.providers.shared.host_id import HostIdPool, read_host_id
 from kdive.providers.shared.libvirt_xml import KDIVE_METADATA_NS, parse_metadata_system_id
 from kdive.providers.shared.runtime_paths import system_id_from_domain_name
 from kdive.security.secrets.secret_registry import SecretRegistry
@@ -48,6 +50,7 @@ class _ReaperConn(Protocol):
     """The connection slice the reaper needs (list + close)."""
 
     def listAllDomains(self, flags: int = 0) -> list[_Domain]: ...  # noqa: N802 - binding name
+    def storagePoolLookupByName(self, name: str) -> HostIdPool: ...  # noqa: N802 - binding name
     def close(self) -> None: ...
 
 
@@ -122,8 +125,11 @@ class RemoteLibvirtInfraReaper:
         """Build from the shared worker env; opens no connection here."""
         return cls(secret_registry=secret_registry)
 
-    async def list_owned(self) -> list[HostDomains]:
+    async def list_owned(
+        self, registered: Collection[tuple[ResourceKind, str]] = ()
+    ) -> list[HostDomains]:
         """List the KDIVE domains of each declared host that answers (offloaded)."""
+        del registered
         return await asyncio.to_thread(self._list_blocking)
 
     def _list_blocking(self) -> list[HostDomains]:  # pragma: no cover - live_vm thread body
@@ -133,12 +139,19 @@ class RemoteLibvirtInfraReaper:
 
 def _host_domains(conn: _ReaperConn, config: RemoteLibvirtConfig) -> HostDomains | None:
     """List one host, or return ``None``, so that its fault does not hide the other hosts."""
+    label = reportable_remote_uri(config.uri)
     try:
         domains = tuple(list_host_owned(conn))
     except CategorizedError, libvirt.libvirtError:
-        _log.warning("reconciler: could not list the domains of %s", config.uri, exc_info=True)
+        _log.warning("reconciler: could not list the domains of %s", label, exc_info=True)
         return None
-    return HostDomains(ResourceKind.REMOTE_LIBVIRT, domains, host_uri=config.uri)
+    return HostDomains(
+        ResourceKind.REMOTE_LIBVIRT,
+        domains,
+        host_uri=config.uri,
+        label=label,
+        host_id=read_host_id(conn, label),
+    )
 
 
 def _infra(verb: str, **details: str) -> CategorizedError:

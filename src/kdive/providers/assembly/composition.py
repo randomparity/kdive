@@ -8,7 +8,7 @@ runtime assembly lives next to each provider.
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import MappingProxyType
@@ -226,11 +226,13 @@ class _CompositeReaper:
     def __init__(self, reapers: tuple[InfraReaper, ...]) -> None:
         self._reapers = reapers
 
-    async def list_owned(self) -> list[HostDomains]:
+    async def list_owned(
+        self, registered: Collection[tuple[ResourceKind, str]] = ()
+    ) -> list[HostDomains]:
         hosts: list[HostDomains] = []
         for reaper in self._reapers:
             try:
-                hosts.extend(await reaper.list_owned())
+                hosts.extend(await reaper.list_owned(registered))
             except Exception:  # noqa: BLE001 - one child's fault must not strand the others
                 _log.warning(
                     "reconciler: leaked-domain listing failed for one provider; "

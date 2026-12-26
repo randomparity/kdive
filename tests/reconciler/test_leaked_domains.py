@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Collection
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any, cast
@@ -51,7 +51,10 @@ class Fleet:
     after_listing: _Then | None = None
     warned: set[str] = field(default_factory=set)
 
-    async def list_owned(self) -> list[HostDomains]:
+    async def list_owned(
+        self, registered: Collection[tuple[ResourceKind, str]] = ()
+    ) -> list[HostDomains]:
+        del registered
         domains = tuple(OwnedDomain(name, tag) for name, tag in self.domains.items())
         if self.after_listing is not None:
             await self.after_listing()
@@ -225,6 +228,17 @@ async def _other_host(fleet: Fleet) -> None:
     assert domain_name_for(system) in fleet.domains
 
 
+async def _after_an_automatic_teardown(fleet: Fleet) -> None:
+    """Also the System's first teardown can have the mark of an automatic one."""
+    await fleet.leak()
+    await fleet.conn.execute("UPDATE jobs SET payload = '{\"automatic_teardown_replay_v1\": true}'")
+
+
+async def _untagged_after_an_automatic_teardown(fleet: Fleet) -> None:
+    await _after_an_automatic_teardown(fleet)
+    fleet.domains = dict.fromkeys(fleet.domains)
+
+
 async def _failed_teardown(fleet: Fleet) -> None:
     await fleet.leak(job="failed")
 
@@ -253,6 +267,10 @@ _NOT_EXACT = [
     pytest.param(_no_system, "no such System", id="no-system"),
     pytest.param(_nothing_usable, "neither its tag nor its name", id="nothing-usable"),
     pytest.param(_other_host, "belongs to another host", id="other-host"),
+    pytest.param(_after_an_automatic_teardown, "no automatic repeat left", id="no-repeat-left"),
+    pytest.param(
+        _untagged_after_an_automatic_teardown, "no usable ownership tag", id="untagged-no-repeat"
+    ),
     pytest.param(_failed_teardown, "teardown of its System is failed", id="failed-teardown"),
     pytest.param(_canceled_teardown, "teardown of its System is canceled", id="canceled-teardown"),
     pytest.param(_unknown_teardown, "is unknown", id="unknown-teardown"),
@@ -453,3 +471,20 @@ async def test_a_host_without_a_row_is_reported_once(
         assert await fleet.sweep() == 0
     (message,) = caplog.messages
     assert "is not a registered host" in message
+
+
+async def test_the_log_names_a_host_by_its_label(
+    fleet: Fleet, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def list_owned(_registered: object) -> list[HostDomains]:
+        domains = (OwnedDomain("renamed-guest", None),)
+        return [HostDomains(ResourceKind.LOCAL_LIBVIRT, domains, host_uri=_URI, label="host-a")]
+
+    monkeypatch.setattr(fleet, "list_owned", list_owned)
+    caplog.set_level(logging.INFO, logger=sweep.__name__)
+    await fleet.sweep()
+    await fleet.system()
+    await fleet.sweep()
+    unregistered, uninspected = caplog.messages
+    assert "host-a" in unregistered and "host-a" in uninspected
+    assert _URI not in caplog.text

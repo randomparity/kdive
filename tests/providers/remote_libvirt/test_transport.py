@@ -272,6 +272,31 @@ def test_remote_connection_maps_open_failure_to_transport_failure(tmp_path: Path
     assert list(tmp_path.iterdir()) == []  # cleaned up on the failure path too
 
 
+@pytest.mark.parametrize("fails", ["open", "close"])
+def test_remote_connection_errors_name_the_reportable_uri(tmp_path: Path, fails: str) -> None:
+    class _CloseFails(FakeConn):
+        def close(self) -> None:
+            raise libvirt.libvirtError("close failed")
+
+    def open_connection(_uri: str) -> FakeConn:
+        if fails == "open":
+            raise libvirt.libvirtError("handshake failed")
+        return _CloseFails()
+
+    with (
+        pytest.raises(CategorizedError) as excinfo,
+        remote_connection(
+            _config("qemu+tls://someone@host.example/system?keepalive_interval=5"),
+            RecordingBackend(),
+            open_connection=open_connection,
+            pki_base_dir=tmp_path,
+        ),
+    ):
+        pass
+    assert "'qemu+tls://host.example/system'" in str(excinfo.value)
+    assert excinfo.value.details == {"uri": "qemu+tls://host.example/system"}
+
+
 def test_remote_connection_closes_conn_when_body_raises(tmp_path: Path) -> None:
     conn = FakeConn()
     with (

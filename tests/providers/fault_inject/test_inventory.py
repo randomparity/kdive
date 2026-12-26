@@ -9,8 +9,12 @@ from concurrent.futures import ThreadPoolExecutor
 from uuid import UUID, uuid4
 
 from kdive.domain.catalog.resources import ResourceKind
-from kdive.providers.fault_inject.inventory import FaultInjectInventory, FaultInjectReaper
-from kdive.providers.infra.reaping import HostDomains, OwnedDomain
+from kdive.providers.fault_inject.inventory import (
+    FaultInjectInventory,
+    FaultInjectReaper,
+    synthetic_host_id,
+)
+from kdive.providers.infra.reaping import HostDomains, HostIdProblem, OwnedDomain
 
 _SYSTEM = UUID("11111111-1111-1111-1111-111111111111")
 _OTHER = UUID("22222222-2222-2222-2222-222222222222")
@@ -28,9 +32,30 @@ def test_the_reaper_lists_each_host_with_its_domains() -> None:
 
     kind = ResourceKind.FAULT_INJECT
     assert hosts == [
-        HostDomains(kind, (OwnedDomain("domain-1", _SYSTEM),), resource_name="host-a"),
-        HostDomains(kind, (), resource_name="host-b"),
+        HostDomains(
+            kind,
+            (OwnedDomain("domain-1", _SYSTEM),),
+            resource_name="host-a",
+            host_id=synthetic_host_id("host-a"),
+        ),
+        HostDomains(kind, (), resource_name="host-b", host_id=synthetic_host_id("host-b")),
     ]
+
+
+def test_each_registered_synthetic_host_answers_with_its_own_id() -> None:
+    inventory = FaultInjectInventory()
+    inventory.place("domain-1", "host-a")
+    inventory.set_host_id("host-c", HostIdProblem.MISSING)
+    registered = [(ResourceKind.FAULT_INJECT, name) for name in ("host-a", "host-b", "host-c")]
+    registered.append((ResourceKind.REMOTE_LIBVIRT, "not-synthetic"))
+
+    hosts = asyncio.run(FaultInjectReaper(inventory).list_owned(registered))
+
+    ids = {host.resource_name: host.host_id for host in hosts}
+    assert list(ids) == ["host-a", "host-b", "host-c"]
+    assert isinstance(ids["host-a"], UUID) and isinstance(ids["host-b"], UUID)
+    assert ids["host-a"] != ids["host-b"]
+    assert ids["host-c"] is HostIdProblem.MISSING
 
 
 def test_forget_drops_a_domain_so_a_torn_down_system_is_not_reaped_twice() -> None:

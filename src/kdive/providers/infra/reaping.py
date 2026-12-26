@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import NamedTuple, Protocol, runtime_checkable
 from uuid import UUID
 
@@ -22,31 +23,59 @@ class OwnedDomain:
     system_id: UUID | None
 
 
+class HostIdProblem(StrEnum):
+    """Why a host that answered has no usable KDIVE host ID (ADR-0903).
+
+    Only a missing ID says something about the host. An unreadable one proves nothing.
+    """
+
+    MISSING = "missing"
+    UNREADABLE = "unreadable"
+
+
 @dataclass(frozen=True, slots=True)
 class HostDomains:
     """Every KDIVE domain of one host that answered.
 
     A host that could not be listed has no entry, which says nothing about its domains.
     ``resource_name`` or ``host_uri``, whichever the provider knows, finds its ``resources`` rows.
+    ``label`` names the host in a log when ``host_uri`` must not be shown whole.
     """
 
     kind: ResourceKind
     domains: tuple[OwnedDomain, ...]
     resource_name: str | None = None
     host_uri: str | None = None
+    label: str | None = None
+    host_id: UUID | HostIdProblem = HostIdProblem.UNREADABLE
+
+    @property
+    def shown_as(self) -> str | None:
+        return self.label or self.resource_name or self.host_uri
 
 
 @runtime_checkable
 class InfraReaper(Protocol):
     """The provider port that finds leaked domains; it cannot remove one."""
 
-    async def list_owned(self) -> list[HostDomains]: ...
+    async def list_owned(
+        self, registered: Collection[tuple[ResourceKind, str]] = ()
+    ) -> list[HostDomains]:
+        """List each host that answers.
+
+        ``registered`` has the kind and name of every named resource. Only a provider without real
+        hosts needs it, to know which hosts exist.
+        """
+        ...
 
 
 class NullReaper:
     """The default reaper: lists no host."""
 
-    async def list_owned(self) -> list[HostDomains]:
+    async def list_owned(
+        self, registered: Collection[tuple[ResourceKind, str]] = ()
+    ) -> list[HostDomains]:
+        del registered
         return []
 
 

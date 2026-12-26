@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 
 import libvirt
 
+from tests.support.host_id import FakePool, HostIdPools
+
 _CAPS_XML = "<capabilities><host><cpu><arch>x86_64</arch></cpu></host></capabilities>"
 
 
@@ -233,6 +235,7 @@ class FakeLibvirtConn:
     stream: FakeConsoleStream = field(default_factory=FakeConsoleStream)  # newStream() result
     stream_flags: list[int] = field(default_factory=list)  # newStream() flags in call order
     closes: int = 0  # close() call count
+    pools: HostIdPools = field(default_factory=HostIdPools)  # the host-ID pool, by default none
 
     def getInfo(self) -> list[object]:
         return self.info
@@ -257,6 +260,9 @@ class FakeLibvirtConn:
 
     def listAllDomains(self, flags: int = 0) -> list[FakeDomain]:
         return self.domains
+
+    def storagePoolLookupByName(self, name: str) -> FakePool:  # noqa: N802
+        return self.pools.storagePoolLookupByName(name)
 
     def lookupByName(self, name: str) -> FakeDomain:
         domain = self.lookup.get(name)

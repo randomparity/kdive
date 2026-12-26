@@ -46,6 +46,7 @@ Step-by-step procedures for live runs and operational tasks.
 | [Diagnostic verification](runbooks/doctor-exit-criterion.md) | Seeded-fault evidence and the limits of doctor checks |
 | [Host slot held after its lease ended](runbooks/held-host-slot.md) | Finding and clearing a System that keeps a host slot after its Allocation ended |
 | [Host closed by a leaked domain](runbooks/leaked-domain.md) | Inspecting a libvirt domain that KDIVE does not remove, and opening its host again |
+| [KDIVE host ID](runbooks/host-id.md) | Installing the ID of a physical host, and the warnings about it |
 | [Stuck `tearing_down` System](runbooks/stuck-tearing-down-system.md) | Ending a `tearing_down` System with external-boot history through the authority teardown |
 | [Exhausted authority System provision](runbooks/exhausted-authority-system-provision.md) | Discharging a never-activated System whose final provision attempt lost its worker |
 | [Stranded activation recovery](runbooks/stranded-activation-recovery.md) | Releasing an Allocation stranded by a fixed-worker System routed to the external-boot authority |
