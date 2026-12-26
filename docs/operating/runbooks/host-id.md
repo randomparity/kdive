@@ -59,7 +59,7 @@ three ends on its own.
 
 | `host_block` | Meaning | What to do |
 |---|---|---|
-| `not_read` | The reconciler did not read the ID yet. This is normal for a new host. | Wait for the next pass. If it stays, no listing of the reconciler belongs to this resource: the reconciler does not run, the host does not answer, the provider is not enabled for the reconciler, or the resource has another URI than the reconciler uses for this host. |
+| `not_read` | The reconciler did not read the ID yet. This is normal for a new host. | Wait for the next pass. If it stays, the reconciler does not run, the host does not answer, the ID cannot be read (the reconciler then warns `unreadable`), the provider is not enabled for the reconciler, or the resource has another URI than the reconciler uses for this host. |
 | `missing` | libvirt answered that there is no ID. After an upgrade this is normal. On a host that had an ID, the pool was deleted, the operating system was installed again, or the address leads to another machine. | Install it, as above. A host that never had an ID opens by itself. One that had an ID stays closed, even when the ID is back: check the address and the machine, then accept the ID. |
 | `changed` | The address leads to another machine, the operating system was installed again, or somebody ran `renew`. | Check the address and the machine. The guests that KDIVE knows may be on the old one. Then accept the ID. |
 | `duplicate` | Another resource with the same ID takes the work of this machine. | See "Two resources for one machine" below. |
@@ -93,8 +93,9 @@ KDIVE refuses the call and changes nothing if
   gone for good, register a new remote host under another name. A local host keeps its resource:
   see [held host slot](held-host-slot.md) for the slots that do not return.
 - the resource still has [leaked domains](leaked-domain.md) of the machine that it had before, which
-  nobody inspected. `data.leaked_domains` names them. Look at them on the old machine, and name them
-  in `inspected_domains` in a call of its own first. This also works for one in the state `removing`.
+  nobody inspected. `kdivectl resources describe` shows them in `data.leaked_domains`. Look at them
+  on the old machine, and name them in `inspected_domains` in a call of its own first. This also
+  works for one in the state `removing`.
 
 A guest can still run on the old machine although its System was torn down after the address changed:
 the teardown asked the new machine and found nothing. Look for `kdive-` domains on the old machine

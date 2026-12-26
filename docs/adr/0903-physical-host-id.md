@@ -199,7 +199,7 @@ address leads to now. So KDIVE creates no guest on a row that has an accepted ID
 again before each of its calls, under the lock of the System, because the host can close after the
 request. The job then fails the System without a call, also before it removes the old guest of a
 reprovision. The refusal does not concern teardown, release or other work on a guest that exists. Nor
-does it concern a `duplicate`, which is the same machine, or a row that never had an ID, as right
+does it concern a `duplicate`, which still reports the ID of the same machine, or a row that never had an ID, as right
 after the upgrade.
 
 **Shared counting.** A machine is every row with the same accepted ID. Its slots, its PCIe devices
@@ -221,8 +221,8 @@ a machine could take work before the slots of another row are counted there.
 **The sweep of leaked domains** uses a listing only for rows that were accepted with the ID read with
 it. The address of the others now leads to another machine. If the ID is missing, the periodic pass
 uses the listing only for rows that never had one. If the ID could not be read, it uses the listing
-as before. The on-demand pass uses neither. A System that belongs to another row of the same machine
-is not a leaked one.
+as before, but not for a row that is already `missing` or `changed` and had an ID. The on-demand pass
+uses neither. A System that belongs to another row of the same machine is not a leaked one.
 
 **Limits.**
 
@@ -240,8 +240,10 @@ is not a leaked one.
   finds it.
 - The provision job of an authority-owned System is refused before it asks the authority, but does
   not fail the System at once. It is repeated like any attempt without a receipt.
-- If two addresses are exchanged between two passes, the row that is read first can become a
-  `duplicate`, because the other one still has the ID. An operator then accepts both.
+- If one pass finds that an address leads to another machine, and also reads a new row for the old
+  machine, the new row can become a `duplicate`, because the other one still had the ID when it was
+  read. An operator then accepts it. Two known rows that exchange their machines both become
+  `changed`.
 - KDIVE writes the ID to no log. PostgreSQL itself logs it in the rare case that two transactions
   open a row for one ID at the same time.
 - If the address of an open row starts to lead to another machine, the row still takes work until
