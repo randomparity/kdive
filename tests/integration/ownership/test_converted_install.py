@@ -16,6 +16,7 @@ from kdive.jobs.handlers.runs import install
 from kdive.providers.fault_inject import work
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from kdive.services.runs.steps import step_progress
+from tests.integration.live_stack.build_use_recovery import _leave_pin
 from tests.integration.ownership.converted import Scene, cancel, run_scene
 
 type _Dsns = Callable[[str], str]
@@ -257,5 +258,22 @@ def test_an_install_does_not_begin_after_its_build_was_retired(
         )
         assert await world.work() is not None
         await _expect(world, job="failed", step="pending", results=[], calls=0, run="failed")
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_build_that_an_older_version_pinned_is_kept(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    """The live cells of the build-use tools (#3111) write the same row."""
+
+    async def drive(world: Scene) -> None:
+        assert await world.work() is not None
+        await _leave_pin(migrated_url, str(world.job.id))
+        await world.owner.execute("UPDATE investigation_builds SET expires_at = now()")
+        await world.reconcile()
+        assert await _build(world) == "active"
+        await world.owner.execute("DELETE FROM investigation_build_uses")
+        await _build_can_go(world)
 
     _run(migrated_url, authority_role_dsns, drive)

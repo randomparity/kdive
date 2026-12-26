@@ -1,14 +1,12 @@
-"""Strand a real build-use pin for the recovery tool cells (#3111, ADR-0722 2026-10-14).
+"""Leave a build-use row of an older version for the recovery tool cells (#3111, #3942).
 
-An install job pins its reusable build between ``acquire_build_use`` and ``release_build_use``
-(``src/kdive/jobs/handlers/runs/install.py``). :func:`on_stranded_pin` provisions the lane image
-under a frame of its own, uploads the verified ``longterm`` fixture with its ``vmlinux`` (so the
-install injects modules and holds the pin for seconds), calls ``runs.install`` and freezes the
-holder's worker unit once the pin row appears. The body then sees a live holder with a pin; its
-:meth:`Stranded.kill` kills the unit and has the lifecycle witness publish the incarnation's
-durable termination, the only fact ``ops.recover_build_use`` accepts as death evidence. The frame
-always restores the worker fleet, waits for the install job and leaves no pin behind.
-``docs/workflow/specs/2026-10-14-build-use-recovery-cells-design.md`` is the design.
+Before migration 0220 an install wrote a row to keep its reusable build, and a worker that died
+during the install left it behind. No install writes one now, so :func:`on_stranded_pin` writes it:
+it provisions the lane image under a frame of its own, installs the verified ``longterm`` fixture,
+and names the live worker of that install as the holder. The body then sees a live holder with a
+pin; its :meth:`Stranded.kill` kills the holder's worker unit and has the lifecycle witness publish
+the incarnation's durable termination, the only fact ``ops.recover_build_use`` accepts as death
+evidence. The frame always restores the worker fleet and leaves no pin behind.
 """
 
 from __future__ import annotations
@@ -22,7 +20,6 @@ import time
 import xml.etree.ElementTree as ET  # noqa: S405 - the worker's own domain XML  # nosec B405
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from functools import partial
 from pathlib import Path
 from typing import Any, LiteralString
 
@@ -37,20 +34,20 @@ from kdive.processes.lifecycle.systemd.systemd_worker_contract import (
 from scripts.coverage_campaign.evidence import Outcome
 from tests.integration.live_stack.deep_lifecycle import FIXTURE_ROOT_ENV, load_fixture
 from tests.integration.live_stack.scenario import CellRun, ScenarioStop, provision_catalog
-from tests.integration.live_stack.spine import build_and_upload_kernel, build_profile, ok, scalar
+from tests.integration.live_stack.spine import (
+    build_and_upload_kernel,
+    build_profile,
+    drain_job,
+    ok,
+    scalar,
+)
 from tests.integration.live_stack.tool_cells import lane_for
 
 _ROOT = Path(__file__).resolve().parents[3]
 _LIFECYCLE = _ROOT / "scripts" / "live-stack" / "worker-lifecycle.sh"
 _BASELINE = "longterm"
 _WORKER_UNIT = re.compile(r"kdive-live-worker@[1-8]\.service")
-_POLL_S = 0.02
-_PIN_DEADLINE_S = 600.0
-_RESTORE_DEADLINE_S = 300.0
 _DEATH_DEADLINE_S = 30.0
-_TERMINAL_JOBS = frozenset({"succeeded", "failed", "canceled"})
-# The transaction lock acquire, release and recovery of one holder's pins all take (0105, 0108).
-_HOLDER_LOCK: LiteralString = "hashtextextended('kdive:worker-incarnation:' || %s, 1803)"
 
 Rows = list[dict[str, Any]]
 
@@ -74,7 +71,14 @@ INCARNATION: LiteralString = (
     "SELECT incarnation, state, outcome, authority_kind, authority_binding, terminated_at "
     "FROM worker_incarnations WHERE incarnation = %s"
 )
-_JOB_STATE: LiteralString = "SELECT state FROM jobs WHERE id = %s"
+_LEAVE_PIN: LiteralString = (
+    "INSERT INTO investigation_build_uses (use_id, investigation_id, generation, job_id, attempt, "
+    "holder_worker_id, lease_expires_at) SELECT gen_random_uuid(), r.investigation_id, "
+    "b.generation, j.id, j.attempt, e.worker, now() FROM jobs j "
+    "JOIN effects e ON e.job_id = j.id JOIN runs r ON r.id::text = j.payload->>'run_id' "
+    "JOIN investigation_builds b ON b.investigation_id = r.investigation_id "
+    "AND b.build_ref = r.build_ref WHERE j.id = %s"
+)
 
 
 def _sudo(*argv: str) -> None:
@@ -121,16 +125,11 @@ def _active_state(unit: str) -> str:
     return result.stdout.strip()
 
 
-async def _holder_lock_free(db_url: str, holder: str) -> bool:
-    """Whether no transaction holds ``holder``'s pin lock; a granted probe is released at once."""
-    async with await psycopg.AsyncConnection.connect(db_url, autocommit=True) as conn:
-        row = await (
-            await conn.execute(f"SELECT pg_try_advisory_lock({_HOLDER_LOCK})", (holder,))
-        ).fetchone()
-        assert row is not None
-        if row[0]:
-            await conn.execute(f"SELECT pg_advisory_unlock({_HOLDER_LOCK})", (holder,))
-        return bool(row[0])
+async def _leave_pin(db_url: str, job_id: str) -> None:
+    """Write the row that the finished install ``job_id`` would have left in an older version."""
+    async with await psycopg.AsyncConnection.connect(db_url) as conn:
+        written = await conn.execute(_LEAVE_PIN, (job_id,))
+        assert written.rowcount == 1, f"install job {job_id} has {written.rowcount} changes"
 
 
 @dataclass(frozen=True)
@@ -141,13 +140,13 @@ class Seams:
     lifecycle: Callable[..., LifecycleResponse] = _lifecycle
     active_state: Callable[[str], str] = _active_state
     rows: Callable[[str, LiteralString, Sequence[object]], Awaitable[Rows]] = rows
-    lock_free: Callable[[str, str], Awaitable[bool]] = _holder_lock_free
+    leave_pin: Callable[[str, str], Awaitable[None]] = _leave_pin
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
 
 
 @dataclass
 class Stranded:
-    """A pin whose holder is alive and frozen until :meth:`kill`."""
+    """A pin whose holder is alive until :meth:`kill`."""
 
     db_url: str
     project: str
@@ -166,7 +165,7 @@ class Stranded:
         return found[0]
 
     async def kill(self) -> dict[str, Any]:
-        """Kill the frozen holder and have the lifecycle witness publish its termination."""
+        """Kill the holder and have the lifecycle witness publish its termination."""
         self.seams.sudo("systemctl", "kill", "--signal=SIGKILL", self.unit)
         self.killed = True
         deadline = time.monotonic() + _DEATH_DEADLINE_S
@@ -201,88 +200,51 @@ def started_slots(response: LifecycleResponse) -> int:
     return sum(slot.phase is SlotPhase.STARTED for slot in response.slots)
 
 
-async def freeze_holder(
-    db_url: str, investigation: str, seams: Seams, *, deadline_s: float = _PIN_DEADLINE_S
-) -> tuple[dict[str, Any], str]:
-    """Freeze the worker holding ``investigation``'s pin; ``blocked`` when the race is lost.
-
-    The holder is frozen outside its release transaction only when the pin row still exists and
-    no transaction holds the holder's pin lock; otherwise a recovery call would wait on it. Any
-    other outcome thaws the holder before it returns.
-    """
-    deadline = time.monotonic() + deadline_s
-    while not (found := await seams.rows(db_url, PINS, ([investigation],))):
-        assert time.monotonic() < deadline, f"no pin for {investigation} in {deadline_s:.0f} s"
-        await seams.sleep(_POLL_S)
-    pin = found[0]
+async def strand(
+    db_url: str, project: str, investigation: str, job_id: str, seams: Seams
+) -> Stranded:
+    """Leave a pin of the finished install ``job_id``, held by the live worker that ran it."""
+    await seams.leave_pin(db_url, job_id)
+    (pin,) = await seams.rows(db_url, PINS, ([investigation],))
     incarnation = await seams.rows(db_url, INCARNATION, (pin["holder_worker_id"],))
     unit = str(incarnation[0]["authority_binding"]["unit"]) if incarnation else ""
     # The unit name reaches `sudo systemctl`: only the eight fixed worker units qualify.
     assert _WORKER_UNIT.fullmatch(unit), f"holder {pin['holder_worker_id']} has no worker unit"
-    seams.sudo("systemctl", "freeze", unit)
-    frozen = False
-    try:
-        held = await seams.rows(db_url, PINS, ([investigation],)) == found
-        frozen = held and await seams.lock_free(db_url, str(pin["holder_worker_id"]))
-    finally:
-        if not frozen:
-            seams.sudo("systemctl", "thaw", unit)
-    if not frozen:
-        raise ScenarioStop(
-            Outcome.BLOCKED, "the install released its pin before the holder froze; rerun the cell"
-        )
-    return pin, unit
+    return Stranded(db_url, project, pin, unit, seams)
 
 
 async def restore(
     seams: Seams,
-    db_url: str,
-    stranded: Stranded | None,
+    stranded: Stranded,
     *,
-    cancel: Callable[[], Awaitable[object]] | None,
     recover: Callable[[Stranded], Awaitable[None]],
-    job_id: str,
     investigation: str,
     slots: int,
-) -> str | None:
-    """Thaw the live holder, or clear the killed holder's pin and job and replace the fleet.
+) -> None:
+    """Clear the pin that the body left and replace the fleet, whose holder is dead by then.
 
-    A live holder finishes its install and releases the pin itself: a job canceled under it
-    would refuse that release (``release_investigation_build_use`` requires a running job). A
-    killed holder's pin is recovered through ``recover`` when the body left it, its job is
-    canceled so no restarted worker reclaims it, and the fleet is stopped, recovered (only
-    ``recover`` resets the killed unit's ``failed`` identity) and started again. Then wait until
-    the job is terminal and no pin is left. Returns the job's final state, or ``None`` when no
-    install was enqueued.
+    A pin can be recovered only after its holder's death, so a holder that the body left alive is
+    killed first. The fleet is stopped, recovered (only ``recover`` resets the killed unit's
+    ``failed`` identity) and started again even when the pin could not be cleared.
     """
-    if stranded is not None and stranded.killed:
-        try:
-            if await seams.rows(db_url, PINS, ([investigation],)):
-                incarnation = await stranded.incarnation()
-                assert incarnation["state"] == "terminated", (
-                    f"pin {stranded.pin['use_id']} of {stranded.holder} is orphaned and its "
-                    f"holder is {incarnation['state']}; recover it with ops.recover_build_use "
-                    "once the lifecycle witness publishes the termination"
-                )
-                await recover(stranded)
-        finally:
-            # The job and the fleet are restored even when the pin could not be.
-            if cancel is not None:
-                await cancel()
-            for operation in ("stop", "recover"):
-                await asyncio.to_thread(seams.lifecycle, operation)
-            response = await asyncio.to_thread(seams.lifecycle, "start", str(slots))
-        assert started_slots(response) == slots, f"fleet restart: {response.model_dump_json()}"
-    elif stranded is not None:
-        seams.sudo("systemctl", "thaw", stranded.unit)
-    deadline = time.monotonic() + _RESTORE_DEADLINE_S
-    while True:
-        state = (await seams.rows(db_url, _JOB_STATE, (job_id,)))[0]["state"] if job_id else None
-        left = await seams.rows(db_url, PINS, ([investigation],))
-        if not left and state in (None, *_TERMINAL_JOBS):
-            return state
-        assert time.monotonic() < deadline, f"install job {state}, {len(left)} pin(s) left"
-        await seams.sleep(1.0)
+    try:
+        if await seams.rows(stranded.db_url, PINS, ([investigation],)):
+            if not stranded.killed:
+                await stranded.kill()
+            incarnation = await stranded.incarnation()
+            assert incarnation["state"] == "terminated", (
+                f"pin {stranded.pin['use_id']} of {stranded.holder} is orphaned and its "
+                f"holder is {incarnation['state']}; recover it with ops.recover_build_use "
+                "once the lifecycle witness publishes the termination"
+            )
+            await recover(stranded)
+    finally:
+        for operation in ("stop", "recover"):
+            await asyncio.to_thread(seams.lifecycle, operation)
+        response = await asyncio.to_thread(seams.lifecycle, "start", str(slots))
+    assert started_slots(response) == slots, f"fleet restart: {response.model_dump_json()}"
+    left = await seams.rows(stranded.db_url, PINS, ([investigation],))
+    assert not left, f"{len(left)} pin(s) left"
 
 
 async def on_stranded_pin(
@@ -296,7 +258,7 @@ async def on_stranded_pin(
     recover: Callable[[Stranded], Awaitable[None]],
     seams: Seams | None = None,
 ) -> None:
-    """Strand a pin in ``project``, prove ``effect`` with ``body``, then prove the cleanup.
+    """Leave a pin in ``project``, prove ``effect`` with ``body``, then prove the cleanup.
 
     ``recover`` recovers a killed holder's pin through ``ops.recover_build_use`` when the body
     did not; it is cleanup, not evidence.
@@ -309,7 +271,7 @@ async def on_stranded_pin(
     seams.sudo("systemctl", "--version")
     slots = started_slots(await asyncio.to_thread(seams.lifecycle, "status"))
     if not slots:
-        raise ScenarioStop(Outcome.BLOCKED, "no started worker slot holds an install")
+        raise ScenarioStop(Outcome.BLOCKED, "no started worker slot runs an install")
     frame = CellRun(run.cell, run.writer)
     lane = lane_for(run.cell)
 
@@ -329,37 +291,27 @@ async def on_stranded_pin(
             "create-run",
         ).object_id
         stranded: Stranded | None = None
-        job_id = ""
         try:
             await build_and_upload_kernel(
                 op,
                 run_id=run_id,
                 arch=manifest["arch"],
                 kernel_tree=tree,
-                with_vmlinux=True,
+                with_vmlinux=False,
                 require_network=True,
                 root_fs="ext4",
             )
             job_id = ok(await scalar(op, "runs.install", run_id=run_id), "install").object_id
-            pin, unit = await freeze_holder(db_url, investigation, seams)
-            stranded = Stranded(db_url, project, pin, unit, seams)
+            await drain_job(op, "install", job_id)
+            kernel = ET.fromstring(lane.xml(system_id)).findtext("./os/kernel")  # noqa: S314  # nosec B314
+            owned.extend([kernel] if kernel else [])
+            stranded = await strand(db_url, project, investigation, job_id, seams)
             observed = await body(stranded)
         finally:
-            installed = await restore(
-                seams,
-                db_url,
-                stranded,
-                cancel=partial(scalar, op, "jobs.cancel", job_id=job_id) if job_id else None,
-                recover=recover,
-                job_id=job_id,
-                investigation=investigation,
-                slots=slots,
-            )
-            if installed == "succeeded":
-                # The install finished before the freeze: its staged kernel joins the owned
-                # paths the frame's cleanup proves absent.
-                kernel = ET.fromstring(lane.xml(system_id)).findtext("./os/kernel")  # noqa: S314  # nosec B314
-                owned.extend([kernel] if kernel else [])
+            if stranded is not None:
+                await restore(
+                    seams, stranded, recover=recover, investigation=investigation, slots=slots
+                )
             closed = await scalar(
                 op, "investigations.close", investigation_id=investigation, summary="recovered"
             )

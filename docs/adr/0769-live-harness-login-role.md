@@ -23,7 +23,8 @@ grants:
 
 - `SELECT` on every table in schema `public`
 - `INSERT` and `UPDATE` on `budgets`, `quotas` and `resources`
-- `INSERT` on `allocations`
+- `INSERT` on `allocations`, and since 2026-12-26 on `investigation_build_uses` (#3942): the live
+  cells of the build-use tools write the row that an older version would have left
 
 It refuses a pre-existing role that is privileged, holds a membership, or owns any relation or schema. No
 migration creates or grants the role. `scripts/live-stack/env.sh` exports its DSN as
