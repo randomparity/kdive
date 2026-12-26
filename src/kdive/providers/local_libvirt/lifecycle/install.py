@@ -383,6 +383,8 @@ class LocalLibvirtInstaller:
         modules_tar = scratch_dir / "modules.tar.gz"
         vmlinux = scratch_dir / "vmlinux"
         kernel_path = staging_dir / "kernel"
+        # The domain may boot what an earlier install of this Run left, so a failure keeps that.
+        created = [p for p in (kernel_path, staging_dir / "initrd") if not p.exists()]
         try:
             # kdump and debuginfo installs need the module tree in the guest; a plain boot does not.
             # A modules-needed run repacks lib/modules/ in the same streaming pass
@@ -409,7 +411,7 @@ class LocalLibvirtInstaller:
                 modules_injected = True
             return _StagedInstallArtifacts(kernel_path, initrd_path, modules_injected)
         except BaseException:
-            # A failed install must leave no orphaned boot artifacts under the persistent staging
+            # A failed install must leave no new, orphaned boot files under the persistent staging
             # root. The streaming extract / initrd fetch may already have written staging/kernel or
             # staging/initrd (temp-then-rename) when a later fault fires — a mid-stream store fault
             # after boot/vmlinuz, or an inject/initrd failure — yet the domain is only redefined
@@ -418,7 +420,7 @@ class LocalLibvirtInstaller:
             # System's lifetime, reclaimed by its teardown with all of <staging_root>/<system_id>/)
             # so an abandoned, not-retried install leaves nothing behind.
             # Best-effort/idempotent; a retry re-writes them anyway.
-            for orphan in (kernel_path, staging_dir / "initrd"):
+            for orphan in created:
                 with contextlib.suppress(OSError):
                     orphan.unlink(missing_ok=True)
             raise
