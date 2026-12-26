@@ -745,6 +745,40 @@ def test_provision_unknown_domain_param_is_config_error_no_job(migrated_url: str
     asyncio.run(_run())
 
 
+_CLOSE_LOST_HOST = "UPDATE resources SET host_block = 'changed'"
+
+
+@pytest.mark.parametrize("closed_after", [False, True])
+def test_provision_on_a_host_that_lost_its_machine_leaves_the_allocation_granted(
+    migrated_url: str, closed_after: bool
+) -> None:
+    """A replay of an earlier request still answers with the System that it made."""
+
+    async def _run() -> None:
+        async with systems_support.pool(migrated_url) as pool:
+            alloc_id = await granted_allocation(pool)
+            if closed_after:
+                first = await _provision(pool, ctx(), alloc_id, provisioning_profile())
+                assert first.status == "queued"
+            async with pool.connection() as conn:
+                await conn.execute(_CLOSE_LOST_HOST)
+            resp = await _provision(pool, ctx(), alloc_id, provisioning_profile())
+            async with pool.connection() as conn:
+                cur = await conn.execute(
+                    "SELECT (SELECT count(*) FROM systems), (SELECT count(*) FROM jobs), state "
+                    "FROM allocations"
+                )
+                row = await cur.fetchone()
+        if closed_after:
+            assert (resp.status, row) == ("queued", (1, 1, "active"))
+        else:
+            assert resp.error_category == "configuration_error"
+            assert resp.data["reason"] == "host_id_not_accepted"
+            assert row == (0, 0, "granted")
+
+    asyncio.run(_run())
+
+
 def test_provision_kind_mismatched_profile_is_config_error_no_system_or_job(
     migrated_url: str,
 ) -> None:
@@ -2740,6 +2774,25 @@ def test_reprovision_with_unselectable_cpu_pin_is_config_error(migrated_url: str
                 jobs = await cur.fetchone()
         assert row is not None and row["state"] == "ready"  # unchanged, no mutation
         assert jobs is not None and jobs["n"] == 0  # no reprovision job enqueued
+
+    asyncio.run(_run())
+
+
+def test_reprovision_on_a_host_that_lost_its_machine_leaves_the_system_ready(
+    migrated_url: str,
+) -> None:
+    async def _run() -> None:
+        async with systems_support.pool(migrated_url) as pool:
+            sys_id = await _seed_ready_system(pool, await _scoped_active_allocation(pool))
+            async with pool.connection() as conn:
+                await conn.execute(_CLOSE_LOST_HOST)
+            resp = await _reprovision(pool, ctx(), sys_id, _active_allocation_profile())
+            async with pool.connection() as conn:
+                cur = await conn.execute("SELECT state, (SELECT count(*) FROM jobs) FROM systems")
+                row = await cur.fetchone()
+        assert resp.error_category == "configuration_error"
+        assert resp.data["reason"] == "host_id_not_accepted"
+        assert row == ("ready", 0)
 
     asyncio.run(_run())
 

@@ -75,6 +75,12 @@ class Resource(DomainModel):
         return None if self.kind is ResourceKind.BYO_HOST else self.host_block
 
     @property
+    def lost_its_machine(self) -> bool:
+        """Whether the address may no longer lead to the machine that the row was accepted with."""
+        closed = self.closed_by in (HostBlock.MISSING, HostBlock.CHANGED)
+        return closed and self.accepted_host_id is not None
+
+    @property
     def machine(self) -> UUID:
         """What stands for the physical host: the accepted ID, or the row itself without one."""
         return self.accepted_host_id or self.id

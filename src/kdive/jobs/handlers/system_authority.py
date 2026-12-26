@@ -31,6 +31,7 @@ from kdive.providers.system_authority.protocol import (
 )
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.security.secrets.system_bootstrap_key import ensure_system_bootstrap_key
+from kdive.services.allocation.host_identity import new_guest_refusal
 from kdive.services.systems.reclaim import (
     RetiredKeyBatchDeleter,
     reclaim_system_core_after_provider_teardown,
@@ -195,6 +196,10 @@ async def execute_authority_system_job(
     binding = await ports.resolver.binding_for_system(
         conn, marker.system_id, invocation=invocation_from_job(job)
     )
+    if job.kind is JobKind.PROVISION:
+        refusal = await new_guest_refusal(conn, marker.resource_id)
+        if refusal is not None:
+            raise refusal
     sender: AuthorityRequestSender = ports.sender_factory(binding, marker)
     async with conn.transaction():
         public_key = await ensure_system_bootstrap_key(

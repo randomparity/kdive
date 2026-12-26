@@ -13,9 +13,30 @@ from uuid import UUID
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 
+from kdive.db.repositories import RESOURCES
 from kdive.domain.catalog.resources import HostBlock, LeakedDomain
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.services.allocation.occupancy import slot_holders_of_rows
+
+
+async def new_guest_refusal(
+    conn: AsyncConnection, resource_id: UUID | None
+) -> CategorizedError | None:
+    """Return why no guest may be created on the host now, or ``None``.
+
+    An allocation keeps its slot on the machine that its host was accepted with. If the address now
+    leads elsewhere, a new guest would run on a machine that does not count it. Work on the guests
+    that exist goes on (ADR-0903).
+    """
+    resource = None if resource_id is None else await RESOURCES.get(conn, resource_id)
+    if resource is None or not resource.lost_its_machine:
+        return None
+    return CategorizedError(
+        "no guest is created on this host until an operator has inspected its KDIVE host ID",
+        category=ErrorCategory.CONFIGURATION_ERROR,
+        details={"reason": "host_id_not_accepted"},
+        terminal=True,
+    )
 
 
 async def assign_first_reading(conn: AsyncConnection, rows: Sequence[UUID], reading: UUID) -> None:

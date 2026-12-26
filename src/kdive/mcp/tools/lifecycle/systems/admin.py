@@ -59,6 +59,7 @@ from kdive.providers.core.runtime import ChangeRecovery
 from kdive.security import audit
 from kdive.security.authz.context import RequestContext
 from kdive.security.authz.rbac import Role, RoleDenied, require_role
+from kdive.services.allocation.host_identity import new_guest_refusal
 from kdive.services.external_boot import (
     ExternalBootDenied,
     ExternalBootOperation,
@@ -287,6 +288,9 @@ async def _reprovision_in_lock(
         # The worker would refuse too, but only after the System had left `ready` (#3941).
         exc = provider_cannot_recover(profile.provider.kind, JobKind.REPROVISION)
         return ToolResponse.failure_from_error(str(system_id), exc)
+    refusal = await new_guest_refusal(conn, allocation.resource_id)
+    if refusal is not None:
+        return ToolResponse.failure_from_error(str(system_id), refusal)
     activation = await _EXTERNAL_BOOT_ACTIVATIONS.get_latest_for_system(conn, system_id)
     if activation is not None and not await _EXTERNAL_BOOT_ACTIVATIONS.is_settled(
         conn, activation.id
