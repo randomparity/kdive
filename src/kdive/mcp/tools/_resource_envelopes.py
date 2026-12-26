@@ -63,3 +63,8 @@ def resource_envelope(resource: Resource, *, next_actions: list[str]) -> ToolRes
         suggested_next_actions=next_actions,
         data=resource_capability_data(resource),
     )
+
+
+def leaked_domain_data(resource: Resource) -> JsonValue:
+    """The host's leaked domains and what is known of each, for a platform operator only."""
+    return {name: state.value for name, state in sorted(resource.leaked_domains.items())}

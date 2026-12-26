@@ -68,7 +68,8 @@ still missing.
    `failed` System stays `failed`, with its failure category, but no longer holds the slot.
 
 A System in `tearing_down` with external-boot history has [its own
-runbook](stuck-tearing-down-system.md).
+runbook](stuck-tearing-down-system.md). A host that takes no work although it has free slots can be
+[closed by a leaked domain](leaked-domain.md).
 
 ## Remote-libvirt
 

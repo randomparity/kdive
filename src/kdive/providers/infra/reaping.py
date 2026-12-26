@@ -3,40 +3,51 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Collection, Mapping
+from dataclasses import dataclass
 from typing import NamedTuple, Protocol, runtime_checkable
 from uuid import UUID
 
+from kdive.domain.catalog.resources import ResourceKind
 
-@runtime_checkable
-class OwnedDomain(Protocol):
-    """A provider-owned domain plus its optional kdive System metadata tag.
 
-    The members are read-only: implementers are immutable value objects (frozen
-    dataclasses), and consumers only ever read ``name``/``system_id``.
+@dataclass(frozen=True, slots=True)
+class OwnedDomain:
+    """A provider domain that KDIVE made, by its metadata tag or by its name.
+
+    ``system_id`` is what the tag says, and ``None`` if there is no usable tag. The name alone may
+    find a domain, but never proves whose it is (ADR-0111).
     """
 
-    @property
-    def name(self) -> str: ...
-    @property
-    def system_id(self) -> UUID | None: ...
+    name: str
+    system_id: UUID | None
+
+
+@dataclass(frozen=True, slots=True)
+class HostDomains:
+    """Every KDIVE domain of one host that answered.
+
+    A host that could not be listed has no entry, which says nothing about its domains.
+    ``resource_name`` or ``host_uri``, whichever the provider knows, finds its ``resources`` rows.
+    """
+
+    kind: ResourceKind
+    domains: tuple[OwnedDomain, ...]
+    resource_name: str | None = None
+    host_uri: str | None = None
 
 
 @runtime_checkable
 class InfraReaper(Protocol):
-    """The narrow provider port the reconciler consumes for leaked infrastructure."""
+    """The provider port that finds leaked domains; it cannot remove one."""
 
-    async def list_owned(self) -> list[OwnedDomain]: ...
-    async def destroy(self, name: str) -> None: ...
+    async def list_owned(self) -> list[HostDomains]: ...
 
 
 class NullReaper:
-    """The default reaper: owns nothing, destroys nothing."""
+    """The default reaper: lists no host."""
 
-    async def list_owned(self) -> list[OwnedDomain]:
+    async def list_owned(self) -> list[HostDomains]:
         return []
-
-    async def destroy(self, name: str) -> None:
-        return None
 
 
 class ModuleVolumeKey(NamedTuple):

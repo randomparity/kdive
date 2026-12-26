@@ -158,7 +158,12 @@ def _fault_configuration_valid(resource: Resource, *, explicit: bool) -> bool:
 
 
 def _placeable(resource: Resource, project: str | None, arch: str | None) -> bool:
-    """Apply the affinity + architecture predicates; a ``None`` value disables that filter."""
+    """Refuse a host with a blocking leaked domain, then apply affinity and architecture.
+
+    A ``None`` value disables that filter.
+    """
+    if resource.blocking_domains:
+        return False
     if project is not None and not project_may_place(resource, project):
         return False
     return arch is None or resource_supports_arch(resource, arch)

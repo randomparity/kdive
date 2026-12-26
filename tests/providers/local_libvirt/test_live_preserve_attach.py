@@ -93,7 +93,7 @@ def test_preserve_domain_claims_no_production_ownership(tmp_path: Path) -> None:
 
     ``repair_leaked_domains`` resolves ownership as ``domain.system_id or
     system_id_from_domain_name(domain.name)``, so a concurrently running production reconciler
-    destroys this domain mid-boot unless *both* signals are gone: the ``<metadata>`` ownership
+    closes the host for this domain unless *both* signals are gone: the ``<metadata>`` ownership
     tag ``render_domain_xml`` stamps with the throwaway ``uuid4()``, and the rendered
     ``kdive-<uuid>`` name the reaper falls back to when the tag is absent. #1930 closed only the
     metadata path for the two live-debug helpers, which is enough for them because they also

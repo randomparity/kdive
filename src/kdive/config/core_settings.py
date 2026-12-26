@@ -546,8 +546,8 @@ INSTALL_STAGING = Setting(
         "default's parent (/var/lib/kdive) is root-owned, so on a source checkout pre-create "
         "it (or repoint this var) — on SELinux hosts with the svirt_image_t label (ADR-0640). An "
         "unwritable root fails install with a configuration_error (ADR-0204). Local-libvirt "
-        "teardown removes <root>/<system_id>/, so the reconciler, whose reaper tears down "
-        "orphaned domains, must see the same value as the worker."
+        "teardown removes <root>/<system_id>/, so every worker must see the "
+        "same value."
     ),
 )
 
@@ -752,7 +752,7 @@ LOCAL_LIBVIRT_ENABLED = Setting(
     processes=RUNNABLE,
     help=(
         "Whether the local-libvirt provider is composed (default on): its reconciler "
-        "leaked-domain reaper and its provider-discovery registration and resolver runtime. "
+        "leaked-domain sweep and its provider-discovery registration and resolver runtime. "
         "Set to false on deployments with no local libvirt host (e.g. a remote-libvirt-only "
         "k8s deploy) so neither the leaked-domain sweep nor startup discovery fails on a "
         "missing socket."

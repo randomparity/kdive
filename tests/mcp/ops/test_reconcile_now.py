@@ -33,7 +33,7 @@ from kdive.mcp.tools.ops.reconcile import reconcile as ops_reconcile
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.fault_inject.composition import build_runtime
-from kdive.providers.infra.reaping import CaptureReaper, NullReaper, OwnedDomain
+from kdive.providers.infra.reaping import CaptureReaper, HostDomains, NullReaper
 from kdive.reconciler.loop import ALL_REPAIR_KINDS, ReconcileReport, reconcile_once
 from kdive.security.authz.context import RequestContext
 from kdive.security.authz.rbac import PlatformRole
@@ -484,7 +484,7 @@ def test_unknown_external_failure_is_safe_and_preserves_sibling_counts(migrated_
     sensitive = "synthetic-secret-login SQL SELECT /private/synthetic-path"
 
     class FailingReaper(NullReaper):
-        async def list_owned(self) -> list[OwnedDomain]:
+        async def list_owned(self) -> list[HostDomains]:
             raise RuntimeError(sensitive)
 
     async def _run() -> None:
@@ -496,7 +496,9 @@ def test_unknown_external_failure_is_safe_and_preserves_sibling_counts(migrated_
             response = await ops_reconcile.reconcile_now(
                 pool,
                 _ctx(platform_roles=_OPERATOR),
-                ports=replace(_ports(), reaper=FailingReaper()),
+                ports=replace(
+                    _ports(), reaper=FailingReaper(), provider_resolver=ProviderResolver({})
+                ),
             )
         assert response.status == "error"
         assert response.error_category == "infrastructure_failure"

@@ -336,6 +336,7 @@ def test_rerun_is_a_noop(pg_conn: psycopg.Connection) -> None:
         "0213",
         "0214",
         "0215",
+        "0216",
     ]
     assert second == []
 
@@ -462,6 +463,7 @@ def test_investigation_build_migration_tail_is_unique_and_monotonic() -> None:
         ("0213", "0213_claim_rechecks_hold.sql"),
         ("0214", "0214_reprovision_changes.sql"),
         ("0215", "0215_effects_system_begun_index.sql"),
+        ("0216", "0216_resource_leaked_domains.sql"),
     ]
 
 
@@ -1258,6 +1260,7 @@ def test_0042_backfills_target_kind_from_resource_kind(
         "0213",
         "0214",
         "0215",
+        "0216",
     ]
     assert _scalar("SELECT target_kind FROM runs") == "remote-libvirt"
 
@@ -1744,6 +1747,7 @@ def test_advisory_lock_serializes_migrators(pg_conn: psycopg.Connection, postgre
         "0213",
         "0214",
         "0215",
+        "0216",
     ]
 
 

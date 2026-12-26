@@ -18,19 +18,27 @@ from psycopg_pool import AsyncConnectionPool
 
 from kdive.db.locks import LockScope, advisory_xact_lock
 from kdive.domain.capacity.state import AllocationState, DebugSessionState, RunState, SystemState
+from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.operations.jobs import JobKind
 from kdive.health.heartbeat import Heartbeat
 from kdive.jobs import queue
 from kdive.jobs.payloads import Authorizing, InstallPayload
-from kdive.providers.infra.reaping import DumpVolume, InfraReaper, NullReaper
+from kdive.providers.core.invocation import ProviderInvocation
+from kdive.providers.core.resolver import ProviderResolver
+from kdive.providers.fault_inject.composition import build_runtime
+from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
+from kdive.providers.infra.reaping import (
+    DumpVolume,
+    HostDomains,
+    InfraReaper,
+    NullReaper,
+    OwnedDomain,
+)
 from kdive.reconciler import loop
 from kdive.reconciler.cleanup.artifacts.artifact_retention import ArtifactObjectDeleter
 from kdive.reconciler.cleanup.provider_resources.console_reaping import reap_console_collectors
 from kdive.reconciler.cleanup.provider_resources.dump_volume_reaping import (
     reap_orphaned_dump_volumes,
-)
-from kdive.reconciler.cleanup.provider_resources.provider_domain_reaping import (
-    repair_leaked_domains,
 )
 from kdive.reconciler.cleanup.provider_resources.reaping_common import ReapLaneOutcome
 from kdive.reconciler.loop import (
@@ -51,7 +59,6 @@ from tests.reconcile_helpers import make_reconcile_config
 from tests.reconciler.conftest import (
     FakeReaper,
     FakeResetter,
-    _FakeDomain,
     connect,
     run_repair,
     seed_debug_session,
@@ -75,11 +82,10 @@ def test_reconcile_config_upload_store_supports_retired_key_batches() -> None:
     _needs_retired_key_batches(make_reconcile_config().upload_store)
 
 
-def test_null_reaper_lists_nothing_and_destroy_is_noop() -> None:
+def test_null_reaper_lists_nothing() -> None:
     async def _run() -> None:
         reaper = NullReaper()
         assert await reaper.list_owned() == []
-        assert await reaper.destroy("anything") is None
 
     asyncio.run(_run())
 
@@ -1021,234 +1027,6 @@ def test_reset_failure_does_not_strand_the_detach(migrated_url: str) -> None:
     asyncio.run(_run())
 
 
-def _reap(reaper: FakeReaper):
-    return lambda conn: repair_leaked_domains(conn, reaper)
-
-
-def test_leaked_domain_with_no_row_is_reaped(migrated_url: str) -> None:
-    async def _run() -> None:
-        reaper = FakeReaper(_FakeDomain(name="vm-leak", system_id=uuid4()))
-        async with AsyncConnectionPool(migrated_url, min_size=1, max_size=4) as pool:
-            count = await run_repair(pool, _reap(reaper))
-        assert count == 1
-        assert reaper.destroyed == ["vm-leak"]
-
-    asyncio.run(_run())
-
-
-def test_domain_with_ready_row_not_reaped(migrated_url: str) -> None:
-    async def _run() -> None:
-        async with await connect(migrated_url) as seed:
-            system_id = await seed_system(seed, system_state=SystemState.READY)
-        reaper = FakeReaper(_FakeDomain(name="vm-ready", system_id=system_id))
-        async with AsyncConnectionPool(migrated_url, min_size=1, max_size=4) as pool:
-            count = await run_repair(pool, _reap(reaper))
-        assert count == 0
-        assert reaper.destroyed == []
-
-    asyncio.run(_run())
-
-
-def test_untagged_domain_not_reaped(migrated_url: str) -> None:
-    async def _run() -> None:
-        reaper = FakeReaper(_FakeDomain(name="vm-untagged", system_id=None))
-        async with AsyncConnectionPool(migrated_url, min_size=1, max_size=4) as pool:
-            count = await run_repair(pool, _reap(reaper))
-        assert count == 0
-        assert reaper.destroyed == []
-
-    asyncio.run(_run())
-
-
-def test_name_orphaned_domain_with_no_row_is_reaped(migrated_url: str) -> None:
-    # #372: a kdive-<uuid> domain with no metadata tag (system_id=None) and no DB row is a
-    # genuine orphan; the name resolves the owning System so the sweep reaps it.
-    async def _run() -> None:
-        sid = uuid4()
-        reaper = FakeReaper(_FakeDomain(name=f"kdive-{sid}", system_id=None))
-        async with AsyncConnectionPool(migrated_url, min_size=1, max_size=4) as pool:
-            count = await run_repair(pool, _reap(reaper))
-        assert count == 1
-        assert reaper.destroyed == [f"kdive-{sid}"]
-
-    asyncio.run(_run())
-
-
-def test_foreign_domain_with_no_row_not_reaped(migrated_url: str) -> None:
-    # #372 safety: a name that does not match kdive-<uuid> is foreign/unmanaged and untouched,
-    # even with no DB row backing it.
-    async def _run() -> None:
-        reaper = FakeReaper(_FakeDomain(name="someone-elses-vm", system_id=None))
-        async with AsyncConnectionPool(migrated_url, min_size=1, max_size=4) as pool:
-            count = await run_repair(pool, _reap(reaper))
-        assert count == 0
-        assert reaper.destroyed == []
-
-    asyncio.run(_run())
-
-
-def test_name_orphan_with_live_provisioning_row_is_preserved(migrated_url: str) -> None:
-    # #372 mid-creation guard: a live (state <> torn_down) systems row for the name-resolved
-    # id protects the domain — a System mid-creation is never reaped.
-    async def _run() -> None:
-        async with await connect(migrated_url) as seed:
-            sid = await seed_system(seed, system_state=SystemState.PROVISIONING)
-        reaper = FakeReaper(_FakeDomain(name=f"kdive-{sid}", system_id=None))
-        async with AsyncConnectionPool(migrated_url, min_size=1, max_size=4) as pool:
-            count = await run_repair(pool, _reap(reaper))
-        assert count == 0
-        assert reaper.destroyed == []
-
-    asyncio.run(_run())
-
-
-def test_metadata_tag_wins_over_domain_name_for_resolution(migrated_url: str) -> None:
-    # #372: when a domain carries a metadata tag, it stays authoritative — the guards apply to
-    # the tagged System (B), not the System encoded in the name (A).
-    async def _run() -> None:
-        async with await connect(migrated_url) as seed:
-            sid_b = await seed_system(seed, system_state=SystemState.READY)
-        sid_a = uuid4()
-        reaper = FakeReaper(_FakeDomain(name=f"kdive-{sid_a}", system_id=sid_b))
-        async with AsyncConnectionPool(migrated_url, min_size=1, max_size=4) as pool:
-            count = await run_repair(pool, _reap(reaper))
-        # B has a live ready row → protected; A's name is ignored because the tag wins.
-        assert count == 0
-        assert reaper.destroyed == []
-
-    asyncio.run(_run())
-
-
-def test_name_orphan_reaping_is_idempotent(migrated_url: str) -> None:
-    # #372: a second pass with the domain gone reaps nothing.
-    async def _run() -> None:
-        sid = uuid4()
-        async with AsyncConnectionPool(migrated_url, min_size=1, max_size=4) as pool:
-            first = FakeReaper(_FakeDomain(name=f"kdive-{sid}", system_id=None))
-            assert await run_repair(pool, _reap(first)) == 1
-            second = FakeReaper()  # domain gone → provider lists nothing
-            assert await run_repair(pool, _reap(second)) == 0
-            assert second.destroyed == []
-
-    asyncio.run(_run())
-
-
-def test_torn_down_row_without_teardown_job_is_reaped(migrated_url: str) -> None:
-    async def _run() -> None:
-        async with await connect(migrated_url) as seed:
-            system_id = await seed_system(seed, system_state=SystemState.TORN_DOWN)
-        reaper = FakeReaper(_FakeDomain(name="vm-leftover", system_id=system_id))
-        async with AsyncConnectionPool(migrated_url, min_size=1, max_size=4) as pool:
-            count = await run_repair(pool, _reap(reaper))
-        assert count == 1
-        assert reaper.destroyed == ["vm-leftover"]
-
-    asyncio.run(_run())
-
-
-def test_torn_down_row_with_inflight_teardown_not_reaped(migrated_url: str) -> None:
-    async def _run() -> None:
-        async with await connect(migrated_url) as seed:
-            system_id = await seed_system(seed, system_state=SystemState.TORN_DOWN)
-            await seed_running_job(
-                seed,
-                f"{system_id}:teardown",
-                kind="teardown",
-                payload={"system_id": str(system_id)},
-                lease_seconds=300,
-                attempt=1,
-                max_attempts=3,
-            )
-        reaper = FakeReaper(_FakeDomain(name="vm-mid-teardown", system_id=system_id))
-        async with AsyncConnectionPool(migrated_url, min_size=1, max_size=4) as pool:
-            count = await run_repair(pool, _reap(reaper))
-        assert count == 0
-        assert reaper.destroyed == []  # a live teardown is mid-destroy (guard b)
-
-    asyncio.run(_run())
-
-
-def test_leaked_domain_destroy_failure_does_not_strand_others(migrated_url: str) -> None:
-    async def _run() -> None:
-        reaper = FakeReaper(
-            _FakeDomain(name="vm-bad", system_id=uuid4()),
-            _FakeDomain(name="vm-good", system_id=uuid4()),
-            fail_on=frozenset({"vm-bad"}),
-        )
-        async with AsyncConnectionPool(migrated_url, min_size=1, max_size=4) as pool:
-            count = await run_repair(pool, _reap(reaper))
-        # vm-bad's destroy raised but did not abort the pass; vm-good was still reaped.
-        assert reaper.destroyed == ["vm-bad", "vm-good"]
-        assert count == 1  # only the successful destroy is counted
-
-    asyncio.run(_run())
-
-
-def test_multiple_leaked_domains_all_counted(migrated_url: str) -> None:
-    # Two rowless leaked domains must each increment the reaped tally: the return is the count
-    # of domains reaped, not a fixed 1.
-    async def _run() -> None:
-        reaper = FakeReaper(
-            _FakeDomain(name="vm-leak-a", system_id=uuid4()),
-            _FakeDomain(name="vm-leak-b", system_id=uuid4()),
-        )
-        async with AsyncConnectionPool(migrated_url, min_size=1, max_size=4) as pool:
-            count = await run_repair(pool, _reap(reaper))
-        assert count == 2  # both reaped, not a fixed 1
-        assert reaper.destroyed == ["vm-leak-a", "vm-leak-b"]
-
-    asyncio.run(_run())
-
-
-def test_foreign_domain_skip_does_not_halt_reaping(migrated_url: str) -> None:
-    # A foreign (non-kdive, untagged) domain is skipped, but the sweep must CONTINUE to the
-    # reapable domain that follows it — not break out of the loop on the first skip.
-    async def _run() -> None:
-        reaper = FakeReaper(
-            _FakeDomain(name="someone-elses-vm", system_id=None),  # skipped: unmanaged
-            _FakeDomain(name="vm-leak", system_id=uuid4()),  # rowless leak after the skip
-        )
-        async with AsyncConnectionPool(migrated_url, min_size=1, max_size=4) as pool:
-            count = await run_repair(pool, _reap(reaper))
-        assert count == 1
-        assert reaper.destroyed == ["vm-leak"]  # reached despite the earlier foreign skip
-
-    asyncio.run(_run())
-
-
-def test_live_row_domain_skip_does_not_halt_reaping(migrated_url: str) -> None:
-    # A domain whose owning System still has a live row is skipped, but the sweep must CONTINUE
-    # to the reapable domain that follows it.
-    async def _run() -> None:
-        async with await connect(migrated_url) as seed:
-            live_id = await seed_system(seed, system_state=SystemState.READY)
-        reaper = FakeReaper(
-            _FakeDomain(name="vm-live", system_id=live_id),  # skipped: live row protects it
-            _FakeDomain(name="vm-leak", system_id=uuid4()),  # rowless leak after the skip
-        )
-        async with AsyncConnectionPool(migrated_url, min_size=1, max_size=4) as pool:
-            count = await run_repair(pool, _reap(reaper))
-        assert count == 1
-        assert reaper.destroyed == ["vm-leak"]  # reached despite the earlier live-row skip
-
-    asyncio.run(_run())
-
-
-def test_mid_provision_domain_not_reaped(migrated_url: str) -> None:
-    async def _run() -> None:
-        # Headline acceptance: a provisioning row protects the domain (guard a),
-        # independent of any provision job (which keys on allocation_id, not system_id).
-        async with await connect(migrated_url) as seed:
-            system_id = await seed_system(seed, system_state=SystemState.PROVISIONING)
-        reaper = FakeReaper(_FakeDomain(name="vm-provisioning", system_id=system_id))
-        async with AsyncConnectionPool(migrated_url, min_size=1, max_size=4) as pool:
-            count = await run_repair(pool, _reap(reaper))
-        assert count == 0
-        assert reaper.destroyed == []
-
-    asyncio.run(_run())
-
-
 def test_reconcile_once_counts_a_mixed_pass(migrated_url: str) -> None:
     async def _run() -> None:
         async with await connect(migrated_url) as seed:
@@ -1263,9 +1041,19 @@ def test_reconcile_once_counts_a_mixed_pass(migrated_url: str) -> None:
             await seed_debug_session(
                 seed, run2, state=DebugSessionState.LIVE, heartbeat_ago=timedelta(hours=1)
             )  # dead session
-        reaper = FakeReaper(_FakeDomain(name="vm-leak", system_id=uuid4()))
+            gone = await seed_system(
+                seed, system_state=SystemState.TORN_DOWN, alloc_state=AllocationState.RELEASED
+            )
+        leaked = OwnedDomain(domain_name(gone), gone)
+        reaper = FakeReaper(
+            HostDomains(ResourceKind.LOCAL_LIBVIRT, (leaked,), host_uri="qemu:///system")
+        )
+        runtime = build_runtime(invocation=ProviderInvocation.synchronous())
+        config = make_reconcile_config(
+            provider_resolver=ProviderResolver({ResourceKind.LOCAL_LIBVIRT: runtime})
+        )
         async with AsyncConnectionPool(migrated_url, min_size=1, max_size=4) as pool:
-            report = await reconcile_once(pool, reaper, config=make_reconcile_config())
+            report = await reconcile_once(pool, reaper, config=config)
         assert report == ReconcileReport(
             expired_allocations=0,
             orphaned_systems=1,
@@ -1279,7 +1067,6 @@ def test_reconcile_once_counts_a_mixed_pass(migrated_url: str) -> None:
         assert tuple(report.repair_counts) == loop.ALL_REPAIR_KINDS
         assert report.repair_counts["orphaned_systems"] == 1
         assert report.repair_counts["abandoned_uploads"] == 0
-        assert reaper.destroyed == ["vm-leak"]
 
     asyncio.run(_run())
 

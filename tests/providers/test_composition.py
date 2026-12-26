@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 from uuid import UUID
@@ -32,7 +31,7 @@ from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.runtime import ProviderRuntime
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.providers.fault_inject.profile_policy import FaultInjectProfilePolicy
-from kdive.providers.infra.reaping import OwnedDomain
+from kdive.providers.infra.reaping import HostDomains, OwnedDomain
 from kdive.providers.local_libvirt.debug.fault_inject import LocalLibvirtFaultInjection
 from kdive.providers.local_libvirt.profile_policy import LocalLibvirtProfilePolicy
 from kdive.providers.local_libvirt.rootfs_build import LocalLibvirtRootfsBuildPlane
@@ -370,37 +369,30 @@ def test_fault_inject_runtime_provision_is_visible_to_a_reaper_on_the_same_inven
     ).resolve(ResourceKind.FAULT_INJECT)
     system_id = UUID("33333333-3333-3333-3333-333333333333")
 
-    domain = runtime.provisioner.provision(system_id, _provisioning_profile())
+    bound = runtime.for_resource("fault-1", invocation=ProviderInvocation.synchronous())
+    domain = bound.provisioner.provision(system_id, _provisioning_profile())
 
-    # The shared-inventory seam: a domain the runtime provisions is reapable through a
-    # FaultInjectReaper built over the same inventory (the reconciler leaked-domain seam).
+    # The shared-inventory seam: a FaultInjectReaper built over the same inventory lists a domain
+    # that the runtime provisions, on the resource that it was bound to.
     reaper = owner.build_reconciler_reaper(
         enable_local_libvirt=False, enable_remote_libvirt=False, enable_fault_inject=True
     )
-    owned = asyncio.run(reaper.list_owned())
-    assert [d.name for d in owned] == [domain]
+    (host,) = asyncio.run(reaper.list_owned())
+    assert (host.resource_name, [d.name for d in host.domains]) == ("fault-1", [domain])
 
 
-@dataclass(frozen=True)
-class _FakeOwnedDomain:
-    """An OwnedDomain stand-in (structural: ``name`` + ``system_id``)."""
-
-    name: str
-    system_id: UUID | None = None
+def _host(domain: str) -> HostDomains:
+    return HostDomains(ResourceKind.LOCAL_LIBVIRT, (OwnedDomain(domain, None),), host_uri="uri")
 
 
 class _FakeLibvirtReaper:
     """A hermetic stand-in for the libvirt-backed reaper (no live connection in tests)."""
 
-    def __init__(self, *owned: OwnedDomain) -> None:
-        self._owned: list[OwnedDomain] = list(owned)
-        self.destroyed: list[str] = []
+    def __init__(self, *hosts: HostDomains) -> None:
+        self._hosts = hosts
 
-    async def list_owned(self) -> list[OwnedDomain]:
-        return list(self._owned)
-
-    async def destroy(self, name: str) -> None:
-        self.destroyed.append(name)
+    async def list_owned(self) -> list[HostDomains]:
+        return list(self._hosts)
 
 
 def test_reconciler_reaper_is_libvirt_backed_without_fault_inject(
@@ -414,7 +406,7 @@ def test_reconciler_reaper_is_libvirt_backed_without_fault_inject(
     monkeypatch.delenv("KDIVE_FAULT_INJECT", raising=False)
     owner = composition.ProviderComposition()
 
-    sentinel = _FakeOwnedDomain(name="kdive-sentinel")
+    sentinel = _host("kdive-sentinel")
     reaper = owner.build_reconciler_reaper(libvirt_reaper=_FakeLibvirtReaper(sentinel))
 
     # No fault-inject → the single libvirt reaper is returned directly (not composed/Null).
@@ -430,51 +422,23 @@ def test_configured_fault_inject_runtime_is_visible_to_reconciler_reaper() -> No
     owner = composition.ProviderComposition()
     resolver = owner.build_provider_resolver(enable_fault_inject=True)
     # Inject a hermetic libvirt reaper so the composite never opens a live qemu:/// connection.
-    fake_libvirt = _FakeLibvirtReaper()
+    fake_libvirt = _FakeLibvirtReaper(_host("kdive-1"))
     reaper = owner.build_reconciler_reaper(enable_fault_inject=True, libvirt_reaper=fake_libvirt)
     system_id = UUID("44444444-4444-4444-4444-444444444444")
 
-    domain = resolver.resolve(ResourceKind.FAULT_INJECT).provisioner.provision(
-        system_id, _provisioning_profile()
-    )
+    runtime = resolver.resolve(ResourceKind.FAULT_INJECT)
+    bound = runtime.for_resource("fault-1", invocation=ProviderInvocation.synchronous())
+    domain = bound.provisioner.provision(system_id, _provisioning_profile())
 
-    # The composite unions the (empty) libvirt reaper rows with the fault-inject rows, so the
-    # fault-inject domain is still visible and reapable by its owning child reaper.
-    owned = asyncio.run(reaper.list_owned())
-    assert domain in [item.name for item in owned]
-    asyncio.run(reaper.destroy(domain))
-    owned_after = asyncio.run(reaper.list_owned())
-    assert domain not in [item.name for item in owned_after]
-    assert fake_libvirt.destroyed == []
-
-
-def test_composite_reaper_destroy_fans_out_for_unlisted_name() -> None:
-    """An unlisted name is fanned out to every child, not silently dropped (#840).
-
-    A caller may destroy a name that no list_owned returned —
-    so routing only via the list_owned side effect would no-op and leak the libvirt domain.
-    """
-    child_a = _FakeLibvirtReaper()
-    child_b = _FakeLibvirtReaper()
-    reaper = composition._CompositeReaper((child_a, child_b))
-
-    asyncio.run(reaper.destroy("kdive-unlisted"))  # never returned by list_owned()
-
-    assert child_a.destroyed == ["kdive-unlisted"]
-    assert child_b.destroyed == ["kdive-unlisted"]
+    libvirt, fault = asyncio.run(reaper.list_owned())
+    assert libvirt == _host("kdive-1")
+    assert [item.name for item in fault.domains] == [domain]
 
 
 class _RaisingReaper:
-    """A child reaper whose list_owned/destroy both raise (an unreachable-host stand-in)."""
+    """A child reaper that cannot list (an unreachable-host stand-in)."""
 
-    def __init__(self) -> None:
-        self.destroy_attempts: list[str] = []
-
-    async def list_owned(self) -> list[OwnedDomain]:
-        raise RuntimeError("remote host unreachable")
-
-    async def destroy(self, name: str) -> None:
-        self.destroy_attempts.append(name)
+    async def list_owned(self) -> list[HostDomains]:
         raise RuntimeError("remote host unreachable")
 
 
@@ -484,46 +448,11 @@ def test_composite_list_owned_isolates_a_failing_child() -> None:
     A remote-only deployment now composes a second reaper, so a persistently unreachable remote
     host must not abort the whole sweep — local's leaked domains are still listed.
     """
-    local = _FakeLibvirtReaper(_FakeOwnedDomain(name="kdive-local"))
+    local = _FakeLibvirtReaper(_host("kdive-local"))
     remote = _RaisingReaper()
     reaper = composition._CompositeReaper((remote, local))
 
-    owned = asyncio.run(reaper.list_owned())
-
-    assert [d.name for d in owned] == ["kdive-local"]
-
-
-def test_composite_destroy_fan_out_attempts_every_child_then_surfaces() -> None:
-    """A raising child in the destroy fan-out must not mask another child's destroy (#1429).
-
-    An unlisted name fans out to every child; a raising remote child
-    must still let the local child destroy its probe guest, and the fault must surface (be
-    re-raised), never be silently absorbed.
-    """
-    remote = _RaisingReaper()  # listed first, raises
-    local = _FakeLibvirtReaper()
-    reaper = composition._CompositeReaper((remote, local))
-
-    with pytest.raises(RuntimeError, match="unreachable"):
-        asyncio.run(reaper.destroy("kdive-unlisted"))
-
-    # The local child's destroy was still attempted despite the remote child raising first.
-    assert local.destroyed == ["kdive-unlisted"]
-    assert remote.destroy_attempts == ["kdive-unlisted"]
-
-
-def test_composite_destroy_routes_to_the_recorded_owner_only() -> None:
-    # After list_owned records the owner, destroy routes to that child alone (no fan-out), so a
-    # failing sibling never sees an owned domain's destroy.
-    local = _FakeLibvirtReaper(_FakeOwnedDomain(name="kdive-local"))
-    remote = _RaisingReaper()
-    reaper = composition._CompositeReaper((remote, local))
-
-    asyncio.run(reaper.list_owned())
-    asyncio.run(reaper.destroy("kdive-local"))
-
-    assert local.destroyed == ["kdive-local"]
-    assert remote.destroy_attempts == []
+    assert asyncio.run(reaper.list_owned()) == [_host("kdive-local")]
 
 
 def test_remote_only_deployment_composes_the_remote_reaper() -> None:
@@ -562,7 +491,7 @@ def test_reconciler_reaper_is_null_when_local_libvirt_disabled() -> None:
     comp = composition.ProviderComposition()
     reaper = comp.build_reconciler_reaper(
         enable_local_libvirt=False,
-        libvirt_reaper=_FakeLibvirtReaper(_FakeOwnedDomain(name="kdive-should-not-appear")),
+        libvirt_reaper=_FakeLibvirtReaper(_host("kdive-should-not-appear")),
     )
 
     assert isinstance(reaper, NullReaper)
@@ -578,11 +507,10 @@ def test_reconciler_reaper_is_fault_inject_only_when_local_disabled() -> None:
     reaper = comp.build_reconciler_reaper(
         enable_local_libvirt=False,
         enable_fault_inject=True,
-        libvirt_reaper=_FakeLibvirtReaper(_FakeOwnedDomain(name="kdive-should-not-appear")),
+        libvirt_reaper=_FakeLibvirtReaper(_host("kdive-should-not-appear")),
     )
 
-    owned = [item.name for item in asyncio.run(reaper.list_owned())]
-    assert "kdive-should-not-appear" not in owned
+    assert asyncio.run(reaper.list_owned()) == []
 
 
 def test_local_libvirt_enabled_by_default_and_opt_out_via_env(

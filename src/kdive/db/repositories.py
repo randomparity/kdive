@@ -456,7 +456,7 @@ RESOURCES = StatefulRepository(
     "resources",
     ResourceStatus,
     state_column="status",
-    json_columns=frozenset({"capabilities"}),
+    json_columns=frozenset({"capabilities", "leaked_domains"}),
 )
 ALLOCATIONS = StatefulRepository(
     Allocation,

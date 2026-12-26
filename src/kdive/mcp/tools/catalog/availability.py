@@ -10,7 +10,7 @@ Headroom and free devices come from the slot holders that admission counts
 (:func:`kdive.services.allocation.occupancy.slot_holders`), so the two reads can never disagree: a
 slot whose Allocation ended stays in use until its System is gone, and a queued `requested` row
 holds only a queue position and is excluded. Availability is
-**schedulability-aware**: a `cordoned`, non-`available`, or invalid-cap host is flagged
+**schedulability-aware**: a `cordoned`, blocked, non-`available`, or invalid-cap host is flagged
 non-schedulable and never counts as "fits now", so the view never points the agent at a
 host every request would refuse.
 
@@ -35,7 +35,7 @@ from pydantic import Field
 
 from kdive.db.repositories import SYSTEM_SHAPES
 from kdive.domain.capacity.state import AllocationState, ResourceStatus
-from kdive.domain.catalog.resources import Resource
+from kdive.domain.catalog.resources import LeakedDomain, Resource
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.lifecycle.records import SystemShape
 from kdive.domain.pcie import (
@@ -204,6 +204,7 @@ def _host_item(
         and has_ceiling
         and resource.status is ResourceStatus.AVAILABLE
         and not resource.cordoned
+        and not resource.blocking_domains
     )
     headroom = max(cap - occupancy, 0) if cap is not None else 0
     fits = [
@@ -218,6 +219,7 @@ def _host_item(
         "kind": resource.kind.value,
         "status": resource.status.value,
         "cordoned": resource.cordoned,
+        "needs_inspection": LeakedDomain.UNINSPECTED in resource.leaked_domains.values(),
         "schedulable": schedulable,
         "cap": cap if cap is not None else 0,
         "in_use": occupancy,

@@ -28,6 +28,7 @@ from kdive.domain.catalog.resources import Resource, ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.log import bind_context
 from kdive.mcp.auth import current_context
+from kdive.mcp.platform_auth import actor_for, held_platform_roles
 from kdive.mcp.responses import JsonValue, ToolResponse
 from kdive.mcp.schema.tool_payloads import ToolPayload
 from kdive.mcp.tools import _docmeta
@@ -39,12 +40,18 @@ from kdive.mcp.tools._common import invalid_cursor_error as _invalid_cursor_erro
 from kdive.mcp.tools._common import invalid_uuid_error as _invalid_uuid_error
 from kdive.mcp.tools._common import not_found as _not_found
 from kdive.mcp.tools._common import paginate as _paginate
-from kdive.mcp.tools._resource_envelopes import resource_envelope
+from kdive.mcp.tools._resource_envelopes import leaked_domain_data, resource_envelope
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import ProviderRuntime
+from kdive.security import audit
 from kdive.security.authz.context import RequestContext
-from kdive.security.authz.rbac import Role, projects_with_role
+from kdive.security.authz.rbac import (
+    PlatformRole,
+    Role,
+    platform_role_satisfies,
+    projects_with_role,
+)
 from kdive.services.allocation.admission.affinity import resource_visible_to_projects
 
 _log = logging.getLogger(__name__)
@@ -187,7 +194,9 @@ async def describe_resource(
     """Return one resource's envelope with pool/cost_class/host_uri, or an error.
 
     Provider-specific adornments are owned by the bound runtime's optional
-    ``resource_detail_projector`` and merged after the shared fields.
+    ``resource_detail_projector`` and merged after the shared fields. A platform operator sees every
+    host, as in ``resources.set_scheduling``, and its leaked domains by name (#3941). That read is
+    audited if no project role allows it.
     """
     try:
         uid = UUID(resource_id)
@@ -197,8 +206,13 @@ async def describe_resource(
         viewer_projects = tuple(projects_with_role(ctx, Role.VIEWER))
         async with pool.connection() as conn:
             resource = await RESOURCES.get(conn, uid)
-            if resource is None or not resource_visible_to_projects(resource, viewer_projects):
+            operator = platform_role_satisfies(ctx.platform_roles, PlatformRole.PLATFORM_OPERATOR)
+            if resource is None:
                 return _not_found(resource_id)
+            if not resource_visible_to_projects(resource, viewer_projects):
+                if not operator:
+                    return _not_found(resource_id)
+                await _audit_operator_read(conn, ctx, uid)
         try:
             runtime = _runtime_for_resource(resolver, resource.kind, resource.name)
         except CategorizedError as exc:
@@ -210,7 +224,25 @@ async def describe_resource(
         envelope.data["host_uri"] = resource.host_uri
         _project_capabilities(envelope, runtime)
         envelope.data.update(provider_data)
+        if operator:
+            envelope.data["leaked_domains"] = leaked_domain_data(resource)
         return envelope
+
+
+async def _audit_operator_read(conn: AsyncConnection, ctx: RequestContext, uid: UUID) -> None:
+    async with conn.transaction():
+        await audit.record_platform(
+            conn,
+            principal=ctx.principal,
+            agent_session=ctx.agent_session,
+            event=audit.PlatformAuditEvent(
+                tool="resources.describe",
+                scope=f"resource:{uid}",
+                args={"resource_id": str(uid)},
+                platform_role=held_platform_roles(ctx),
+                actor=actor_for(ctx),
+            ),
+        )
 
 
 def _runtime_for_resource(
@@ -354,5 +386,8 @@ def register(
         ``data.supported_capture_methods`` is the provider-wide set across every guest
         architecture the provider can host; it is not a given System's set or a readiness claim.
         Read ``systems.get``'s ``data.supported_capture_methods`` for a System's own architecture.
+
+        A platform operator also gets ``data.leaked_domains``: each leaked domain of the host by
+        name with ``removing``, ``uninspected`` or ``inspected``. The first two stop new placement.
         """
         return await describe_resource(pool, current_context(), resource_id, resolver=resolver)

@@ -325,8 +325,8 @@ def test_transient_live_debug_domain_claims_no_production_ownership(
     Both helpers render **production** domain XML and then rename to ``kdive-x``, so a
     concurrently running production reconciler must resolve them as foreign: the kdive
     ownership ``<metadata>`` tag has to be gone (else ``_owned_entry`` reads a System id that
-    exists only in pytest's disposable database and ``repair_leaked_domains`` destroys the
-    domain mid-test), and the name must not match the ``kdive-<uuid>`` convention the reaper
+    exists only in pytest's disposable database and ``repair_leaked_domains`` closes the
+    host), and the name must not match the ``kdive-<uuid>`` convention the reaper
     falls back to.
     """
     root = ET.fromstring(render(tmp_path))  # noqa: S314 - kdive-rendered, trusted

@@ -37,6 +37,7 @@ from kdive.providers.fault_inject.lifecycle.install import FaultInjectInstall
 from kdive.providers.fault_inject.lifecycle.provisioning import FaultInjectProvisioning
 from kdive.providers.fault_inject.profile_policy import FaultInjectProfilePolicy
 from kdive.providers.fault_inject.retrieve import FaultInjectRetrieve
+from kdive.providers.infra.reaping import HostDomains, OwnedDomain
 from kdive.providers.ports.handles import SystemHandle
 from kdive.providers.ports.lifecycle import (
     DebugTransportKind,
@@ -61,8 +62,8 @@ def test_build_reaper_wraps_the_supplied_inventory() -> None:
     reaper = composition.build_reaper(inventory)
 
     assert isinstance(reaper, FaultInjectReaper)
-    owned = asyncio.run(reaper.list_owned())
-    assert [item.name for item in owned] == [domain]
+    assert reaper._inventory is inventory
+    assert [item.name for item in inventory.owned_domains()] == [domain]
 
 
 def test_build_runtime_wires_fault_inject_ports_and_capabilities() -> None:
@@ -115,8 +116,25 @@ def test_build_runtime_wires_the_supplied_inventory_into_the_provisioner() -> No
     system_id = uuid4()
     domain = provisioner.provision(system_id, profile=cast(ProvisioningProfile, object()))
 
-    owned = asyncio.run(composition.build_reaper(inventory).list_owned())
-    assert [item.name for item in owned] == [domain]
+    assert [item.name for item in inventory.owned_domains()] == [domain]
+
+
+@pytest.mark.parametrize("capabilities", [None, {}, {"fault_rate": {"provision": 0.0}}])
+def test_a_bound_runtime_puts_its_domains_on_the_bound_host(
+    capabilities: dict[str, object] | None,
+) -> None:
+    inventory = FaultInjectInventory()
+    invocation = ProviderInvocation.synchronous()
+    runtime = composition.build_runtime(inventory=inventory, invocation=invocation)
+    bound = runtime.for_resource("host-a", capabilities, invocation=invocation)
+    system_id = uuid4()
+    domain = bound.provisioner.provision(system_id, cast(ProvisioningProfile, object()))
+
+    assert asyncio.run(composition.build_reaper(inventory).list_owned()) == [
+        HostDomains(
+            ResourceKind.FAULT_INJECT, (OwnedDomain(domain, system_id),), resource_name="host-a"
+        )
+    ]
 
 
 def test_build_runtime_without_engine_uses_unwrapped_happy_path_ports() -> None:
@@ -181,8 +199,7 @@ def test_build_runtime_engine_wrapper_delegates_to_the_supplied_inventory() -> N
     system_id = uuid4()
     domain = runtime.provisioner.provision(system_id, profile=cast(ProvisioningProfile, object()))
 
-    owned = asyncio.run(composition.build_reaper(inventory).list_owned())
-    assert [item.name for item in owned] == [domain]
+    assert [item.name for item in inventory.owned_domains()] == [domain]
 
 
 class _RecordingStore:

@@ -1,16 +1,11 @@
 """Local-libvirt reconciler reapers (ADR-0111 infra; ADR-0556/0567 capture).
 
-Realizes the reconciler's :class:`~kdive.providers.infra.reaping.InfraReaper` port over the
-local-libvirt discovery + provisioning planes, so the periodic ``leaked_domains`` sweep
-actually reaches the local host's domains. ``list_owned`` adapts each
-:class:`~kdive.providers.ports.OwnedInfra` row (``{system_id: str, domain_name: str}``) into
-the reconciler's ``OwnedDomain`` shape (``name`` + ``system_id: UUID | None``); an empty or
-unparseable ``system_id`` becomes ``None`` (never ``UUID("")``, which raises) so the
-reconciler falls back to the deterministic name to resolve a genuinely orphaned domain.
-``destroy`` routes to the provisioning teardown (destroy + undefine + overlay reclaim),
-idempotent over an already-absent domain. Both ports are synchronous, so the blocking calls
-are offloaded with :func:`asyncio.to_thread`. Construction is lazy (``from_env`` opens no
-connection), so the reaper is safe to assemble unconditionally.
+``LibvirtInfraReaper`` realizes the reconciler's :class:`~kdive.providers.infra.reaping.InfraReaper`
+port over the local-libvirt discovery plane, so the periodic ``leaked_domains`` sweep sees the local
+host's domains. An empty or unparseable tag becomes ``None`` (never ``UUID("")``, which raises).
+Discovery is synchronous, so the blocking call is offloaded with :func:`asyncio.to_thread`.
+Construction is lazy (``from_env`` opens no connection), so the reaper is safe to assemble
+unconditionally.
 """
 
 from __future__ import annotations
@@ -19,17 +14,16 @@ import asyncio
 import json
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
 from typing import Any, Protocol
 from uuid import UUID
 
 import libvirt
 
 import kdive.config as config
+from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
-from kdive.providers.infra.reaping import OrphanedCapture, OwnedDomain
+from kdive.providers.infra.reaping import HostDomains, OrphanedCapture, OwnedDomain
 from kdive.providers.local_libvirt.discovery import LocalLibvirtDiscovery
-from kdive.providers.local_libvirt.lifecycle.provisioning import LocalLibvirtProvisioning
 from kdive.providers.local_libvirt.settings import LIBVIRT_URI
 from kdive.providers.ports.handles import OwnedInfra
 from kdive.providers.ports.traffic import capture_qom_id
@@ -40,20 +34,8 @@ from kdive.providers.shared.qmp_reply import (
 from kdive.providers.shared.runtime_paths import pcap_path
 
 
-@dataclass(frozen=True, slots=True)
-class _OwnedDomain:
-    """The reconciler ``OwnedDomain`` shape (``name`` + optional System id)."""
-
-    name: str
-    system_id: UUID | None
-
-
 class _Discovery(Protocol):
     def list_owned(self) -> list[OwnedInfra]: ...
-
-
-class _Provisioning(Protocol):
-    def teardown(self, domain_name: str) -> None: ...
 
 
 def _uuid_or_none(value: str) -> UUID | None:
@@ -64,36 +46,25 @@ def _uuid_or_none(value: str) -> UUID | None:
         return None
 
 
-def _to_owned_domain(infra: OwnedInfra) -> OwnedDomain:
-    return _OwnedDomain(
-        name=infra["domain_name"],
-        system_id=_uuid_or_none(infra["system_id"]),
-    )
-
-
 class LibvirtInfraReaper:
-    """The reconciler ``InfraReaper`` port backed by the local-libvirt provider ports."""
+    """The reconciler ``InfraReaper`` port backed by the local-libvirt discovery port."""
 
-    def __init__(self, *, discovery: _Discovery, provisioning: _Provisioning) -> None:
+    def __init__(self, *, discovery: _Discovery, host_uri: str) -> None:
         self._discovery = discovery
-        self._provisioning = provisioning
+        self._host_uri = host_uri
 
     @classmethod
     def from_env(cls) -> LibvirtInfraReaper:
         """Build from the local-libvirt env; opens no connection here."""
-        return cls(
-            discovery=LocalLibvirtDiscovery.from_env(),
-            provisioning=LocalLibvirtProvisioning.from_env(),
-        )
+        return cls(discovery=LocalLibvirtDiscovery.from_env(), host_uri=config.require(LIBVIRT_URI))
 
-    async def list_owned(self) -> list[OwnedDomain]:
-        """List the host's kdive-owned domains in the reconciler ``OwnedDomain`` shape."""
+    async def list_owned(self) -> list[HostDomains]:
+        """List the KDIVE domains of the one local host."""
         infra = await asyncio.to_thread(self._discovery.list_owned)
-        return [_to_owned_domain(item) for item in infra]
-
-    async def destroy(self, name: str) -> None:
-        """Destroy + undefine the domain (and reclaim its overlay); idempotent if absent."""
-        await asyncio.to_thread(self._provisioning.teardown, name)
+        domains = tuple(
+            OwnedDomain(item["domain_name"], _uuid_or_none(item["system_id"])) for item in infra
+        )
+        return [HostDomains(ResourceKind.LOCAL_LIBVIRT, domains, host_uri=self._host_uri)]
 
 
 _log = logging.getLogger(__name__)

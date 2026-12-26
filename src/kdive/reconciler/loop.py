@@ -644,6 +644,17 @@ def _effect_recovery(
     return lambda conn: effect_repairs.recover_unfinished_effects(conn, resolver)
 
 
+def _leaked_domains_repair(
+    reaper: InfraReaper, config: ReconcileConfig, _grace: timedelta, state: _RepairState
+) -> _AnyRepairFn | None:
+    resolver = config.provider_resolver
+    if resolver is None:
+        return None
+    return lambda conn: _repair_leaked_domains(
+        conn, reaper, resolver, unregistered=state.teardown_warnings.unregistered_hosts
+    )
+
+
 _REPAIR_CATALOG: tuple[_RepairCatalogEntry, ...] = (
     _RepairCatalogEntry(
         "expired_allocations",
@@ -794,11 +805,7 @@ _REPAIR_CATALOG: tuple[_RepairCatalogEntry, ...] = (
         ),
         report_field="dead_sessions",
     ),
-    _RepairCatalogEntry(
-        "leaked_domains",
-        lambda r, _c, _g, _state: lambda conn: _repair_leaked_domains(conn, r),
-        report_field="leaked_domains",
-    ),
+    _RepairCatalogEntry("leaked_domains", _leaked_domains_repair, report_field="leaked_domains"),
     _RepairCatalogEntry("vmcore_executions_retired_count", _vmcore_retention_repair),
     _RepairCatalogEntry(
         "idempotency_keys_gc_count",
@@ -985,9 +992,7 @@ async def reconcile_once(
 
     Counts are **best-effort**: a repair that commits some work and then raises (e.g. a
     transient DB error in a later iteration) reports ``0`` for its category and appears
-    in ``failures`` — the committed work stands but is not reflected in the count. The
-    per-domain ``destroy`` in :func:`_repair_leaked_domains` is caught individually, so
-    the irreversible case (a domain destroyed, then a later failure) keeps its count.
+    in ``failures`` — the committed work stands but is not reflected in the count.
     """
     counts, failures, lane_outcomes, repair_failures = await _run_repair_plan(
         pool,

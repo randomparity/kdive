@@ -32,6 +32,7 @@ class AcceptedWork:
     system_id: UUID | None
     domain_name: str
     steps: tuple[Step, ...]
+    host: str | None = None
     found: WorkFound | None = None
 
     def targets(self, target: ChangeTarget) -> bool:
@@ -70,10 +71,11 @@ class FaultInjectWork:
         system_id: UUID | None,
         domain_name: str,
         steps: tuple[Step, ...],
+        host: str | None = None,
     ) -> None:
         """Accept a call and return once it has finished; raise if it did not complete."""
         key = uuid4()
-        self._accepted[key] = AcceptedWork(change, system_id, domain_name, steps)
+        self._accepted[key] = AcceptedWork(change, system_id, domain_name, steps, host)
         if not self._delayed:
             self._end(key, len(steps))
         deadline = time.monotonic() + _DELAY_LIMIT_S
@@ -107,6 +109,8 @@ class FaultInjectWork:
             if step == "destroy":
                 self._inventory.forget(work.domain_name)
             elif work.system_id is not None:
+                if work.host is not None:
+                    self._inventory.place(work.domain_name, work.host)
                 self._inventory.record(work.system_id, work.domain_name)
         if count == len(work.steps):
             found = WorkFound.COMPLETED

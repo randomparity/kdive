@@ -1,73 +1,301 @@
-"""The leaked-domain cleanup lane."""
+"""Find leaked domains; remove a proven one by its teardown job, else block its host (ADR 0111).
+
+A domain is leaked if it is not the guest of a System that may still exist on that host. Only a
+domain that agrees in everything with one known System is removed, once, by the ordinary recorded
+teardown. Any other is left alone until an operator inspected it. The record is in
+``resources.leaked_domains``, so a restart neither repeats a removal nor ends a block.
+"""
 
 from __future__ import annotations
 
 import logging
+from contextlib import nullcontext
+from datetime import datetime
+from typing import Any, LiteralString
+from uuid import UUID
 
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 
 from kdive.db.locks import LockScope, advisory_xact_lock
-from kdive.domain.capacity.state import JobState, SystemState
-from kdive.domain.operations.jobs import JobKind
-from kdive.providers.infra.reaping import InfraReaper
+from kdive.db.repositories import SYSTEMS
+from kdive.domain.capacity.state import JobState
+from kdive.domain.catalog.resources import LeakedDomain
+from kdive.domain.errors import CategorizedError
+from kdive.jobs import queue
+from kdive.jobs.payloads import Authorizing
+from kdive.providers.core.resolver import ProviderResolver
+from kdive.providers.infra.reaping import HostDomains, InfraReaper, OwnedDomain
 from kdive.providers.shared.runtime_paths import system_id_from_domain_name
-from kdive.services.effects import is_held
+from kdive.reconciler.repairs.allocations import SYSTEM_RECONCILER_PRINCIPAL
+from kdive.security import audit
+from kdive.services.allocation.occupancy import REMAINING_SYSTEMS
+from kdive.services.effects import EffectResult
+from kdive.services.systems.authority_owned import (
+    authority_system_binding,
+    enqueue_control_teardown,
+)
 
 _log = logging.getLogger(__name__)
 
-_TEARDOWN_JOB_IN_FLIGHT_STATE_VALUES = (JobState.QUEUED.value, JobState.RUNNING.value)
-_TEARDOWN_JOB_KIND_VALUE = JobKind.TEARDOWN.value
-_TORN_DOWN_SYSTEM_STATE_VALUE = SystemState.TORN_DOWN.value
+_EXACT = ""
+_SYSTEM_SQL: LiteralString = f"""
+WITH {REMAINING_SYSTEMS}
+SELECT s.domain_name, a.resource_id = ANY(%(host_ids)s) AS on_host,
+       EXISTS (SELECT 1 FROM remaining) AS may_exist, j.state AS job_state, c.result,
+       j.payload ? 'automatic_teardown_replay_v1' AS automatic,
+       GREATEST(s.updated_at, j.updated_at, c.closed_at) >= %(listed_at)s AS changed
+FROM systems s
+JOIN allocations a ON a.id = s.allocation_id
+LEFT JOIN jobs j ON j.dedup_key = s.id::text || ':teardown'
+LEFT JOIN LATERAL (
+    SELECT result, closed_at FROM effects
+    WHERE system_id = s.id AND result IS DISTINCT FROM 'nothing'
+    ORDER BY begun_at DESC, id DESC LIMIT 1
+) c ON true
+WHERE s.id = %(system_id)s
+"""
 
 
-async def repair_leaked_domains(conn: AsyncConnection, reaper: InfraReaper) -> int:
-    """Destroy provider domains whose owning System is gone, unheld and has no teardown in flight.
+async def repair_leaked_domains(
+    conn: AsyncConnection,
+    reaper: InfraReaper,
+    resolver: ProviderResolver,
+    *,
+    unregistered: set[str] | None = None,
+) -> int:
+    """Check the domains of every host that answered; return how many teardowns were queued.
 
-    The owning System is the domain's metadata tag when present, else the System encoded in
-    its ``kdive-<uuid>`` name (ADR-0111): a genuinely orphaned domain that lost its tag but
-    matches the naming convention is still ours, and is reaped once no live ``systems`` row
-    backs it. A name that does not match the convention is foreign/unmanaged and never
-    reaped. The metadata tag stays authoritative when present; the name is a fallback only.
+    No lock is held while the hosts are listed, so anything that changed since then is left to the
+    next pass. ``unregistered`` remembers, for one runner, the hosts it already warned about.
     """
-    domains = await reaper.list_owned()
-    reaped = 0
-    for domain in domains:
-        system_id = domain.system_id or system_id_from_domain_name(domain.name)
-        if system_id is None:
-            continue  # not a kdive System domain → foreign/unmanaged → never reaped
+    async with conn.transaction():
+        cursor = await conn.execute("SELECT clock_timestamp()")
+        row = await cursor.fetchone()
+    assert row is not None
+    listed_at: datetime = row[0]
+    warned = set() if unregistered is None else unregistered
+    queued = 0
+    for host in await reaper.list_owned():
+        label = f"{host.kind.value} {host.resource_name or host.host_uri}"
+        async with conn.transaction():
+            records = await _records(conn, host)
+        if records:
+            warned.discard(label)
+        elif host.domains and label not in warned:
+            warned.add(label)
+            _log.warning("reconciler: %s has KDIVE domains but is not a registered host", label)
+        for domain in host.domains if records else ():
+            try:
+                queued += await _check(conn, resolver, host, records, domain, listed_at)
+            except Exception:  # noqa: BLE001 - one domain's failure must not strand the others
+                _log.warning(
+                    "reconciler: could not check domain %s on %s; retrying next pass",
+                    domain.name,
+                    label,
+                    exc_info=True,
+                )
+        await _forget_absent(conn, host, records)
+    return queued
+
+
+async def _records(
+    conn: AsyncConnection, host: HostDomains, *, lock: bool = False
+) -> dict[UUID, dict[str, str]]:
+    """Return the leaked domains recorded for each ``resources`` row of this host.
+
+    With ``lock``, nobody else changes these rows or places work on them until the transaction ends.
+    """
+    query: LiteralString = (
+        "SELECT id, leaked_domains FROM resources "
+        "WHERE kind = %s AND (name = %s OR host_uri = %s) ORDER BY id"
+    )
+    cursor = await conn.execute(
+        query + (" FOR NO KEY UPDATE" if lock else ""),
+        (host.kind.value, host.resource_name, host.host_uri),
+    )
+    return {row[0]: row[1] for row in await cursor.fetchall()}
+
+
+async def _check(
+    conn: AsyncConnection,
+    resolver: ProviderResolver,
+    host: HostDomains,
+    records: dict[UUID, dict[str, str]],
+    domain: OwnedDomain,
+    listed_at: datetime,
+) -> bool:
+    """Record one domain if it is leaked; return whether its teardown was queued."""
+    if not _undecided(records, domain.name):
+        return False
+    async with conn.transaction():
+        if await _problem(conn, resolver, host, records, domain, listed_at) is None:
+            return False
+    system_id = _system_id(domain)
+    async with conn.transaction():
+        records = await _records(conn, host, lock=True)
+        rows = _undecided(records, domain.name)
         async with (
-            conn.transaction(),
-            advisory_xact_lock(conn, LockScope.SYSTEM, system_id),
-            conn.cursor(row_factory=dict_row) as cur,
+            nullcontext()
+            if system_id is None
+            else advisory_xact_lock(conn, LockScope.SYSTEM, system_id)
         ):
-            await cur.execute(
-                "SELECT 1 FROM systems WHERE id = %s AND state <> %s",
-                (system_id, _TORN_DOWN_SYSTEM_STATE_VALUE),
+            problem = await _problem(conn, resolver, host, records, domain, listed_at)
+            if problem is None or not rows:
+                return False
+            queued = False
+            if any(domain.name in recorded for recorded in records.values()):
+                problem = problem or "it was recorded before and is still there"
+            elif problem == _EXACT and system_id is not None:
+                queued = await _queue_teardown(conn, system_id)
+                problem = "" if queued else "its teardown could not be queued"
+            state = LeakedDomain.REMOVING if queued else LeakedDomain.UNINSPECTED
+            await conn.execute(
+                "UPDATE resources SET leaked_domains = leaked_domains "
+                "|| jsonb_build_object(%s::text, %s::text) WHERE id = ANY(%s)",
+                (domain.name, state.value, rows),
             )
-            has_live_row = await cur.fetchone() is not None
-            await cur.execute(
-                "SELECT 1 FROM jobs WHERE state = ANY(%s) "
-                "  AND kind = %s AND payload->>'system_id' = %s",
-                (
-                    list(_TEARDOWN_JOB_IN_FLIGHT_STATE_VALUES),
-                    _TEARDOWN_JOB_KIND_VALUE,
-                    str(system_id),
-                ),
-            )
-            teardown_in_flight = await cur.fetchone() is not None
-            held = await is_held(conn, system_id)
-        if has_live_row or teardown_in_flight or held:
-            continue
-        try:
-            await reaper.destroy(domain.name)
-        except Exception:  # noqa: BLE001 - one domain's failure must not strand the others
-            _log.warning(
-                "reconciler: destroy of leaked domain %s failed; retry next pass",
-                domain.name,
-                exc_info=True,
-            )
-            continue
-        reaped += 1
-        _log.info("reconciler: leaked domain %s (system %s) reaped", domain.name, system_id)
-    return reaped
+    where = host.resource_name or host.host_uri
+    if queued:
+        _log.info("reconciler: leaked domain %s on %s -> teardown queued", domain.name, where)
+    else:
+        _log.warning(
+            "reconciler: leaked domain %s on %s needs an operator: %s; it is left alone and the "
+            "host takes no new work",
+            domain.name,
+            where,
+            problem,
+        )
+    return queued
+
+
+def _undecided(records: dict[UUID, dict[str, str]], name: str) -> list[UUID]:
+    """The rows on which the domain has no record yet, or a removal that may have ended."""
+    return [
+        row_id
+        for row_id, recorded in records.items()
+        if recorded.get(name) in (None, LeakedDomain.REMOVING)
+    ]
+
+
+def _system_id(domain: OwnedDomain) -> UUID | None:
+    return domain.system_id or system_id_from_domain_name(domain.name)
+
+
+async def _problem(
+    conn: AsyncConnection,
+    resolver: ProviderResolver,
+    host: HostDomains,
+    records: dict[UUID, dict[str, str]],
+    domain: OwnedDomain,
+    listed_at: datetime,
+) -> str | None:
+    """Say why a leaked domain cannot be removed, or ``_EXACT`` if it can.
+
+    ``None`` means that it is not leaked, or that it may have changed since the listing. The answer
+    is final only under the lock on the System.
+    """
+    system_id = _system_id(domain)
+    if system_id is None:
+        return "neither its tag nor its name identifies a System"
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            _SYSTEM_SQL,
+            {
+                "system_id": system_id,
+                "resource_id": None,
+                "host_ids": list(records),
+                "listed_at": listed_at,
+            },
+        )
+        system: dict[str, Any] | None = await cur.fetchone()
+    if system is None:
+        return "this database has no such System"
+    if not system["on_host"]:
+        return "its System belongs to another host"
+    runtime = resolver.resolve(host.kind)
+    if domain.name != runtime.system_handle(system_id, system["domain_name"]):
+        return "its System uses another domain name"
+    if system["changed"]:
+        return None
+    # A failed teardown makes a failed System count as remaining again, so a removal that this sweep
+    # queued is judged by its job.
+    removing = any(
+        recorded.get(domain.name) == LeakedDomain.REMOVING for recorded in records.values()
+    )
+    if system["may_exist"] and not removing:
+        return None
+    match system["job_state"]:
+        case JobState.QUEUED | JobState.RUNNING:
+            return None
+        case JobState.FAILED | JobState.CANCELED:
+            return f"the teardown of its System is {system['job_state']}"
+    if system["automatic"]:  # as `_queue_teardown` marks it, also after the record is gone
+        return "KDIVE already repeated the teardown of its System once by itself"
+    if domain.system_id is None:
+        return "it has no usable ownership tag"
+    if system["result"] == EffectResult.UNKNOWN:
+        return "the result of the last change to its System is unknown"
+    try:
+        owned = await authority_system_binding(conn, system_id) is not None
+    except CategorizedError:
+        owned = True
+    if owned:
+        return "its System belongs to a provider-host authority"
+    return _EXACT if runtime.change_recovery is not None else "its provider cannot tear it down yet"
+
+
+async def _queue_teardown(conn: AsyncConnection, system_id: UUID) -> bool:
+    """Queue the System's teardown again; the System is gone and keeps its state."""
+    system = await SYSTEMS.get(conn, system_id)
+    if system is None:
+        return False
+    job = await enqueue_control_teardown(
+        conn,
+        system,
+        Authorizing(
+            principal=SYSTEM_RECONCILER_PRINCIPAL, agent_session=None, project=system.project
+        ),
+        recycle=queue.JobRecyclePolicy.TERMINAL,
+        replay_once=False,
+    )
+    if job.state is not JobState.QUEUED:
+        return False
+    await audit.record_system(
+        conn,
+        principal=SYSTEM_RECONCILER_PRINCIPAL,
+        event=audit.AuditEvent(
+            tool="systems.teardown",
+            object_kind="systems",
+            object_id=system_id,
+            transition="teardown:queued",
+            args={"system_id": str(system_id)},
+            project=system.project,
+        ),
+    )
+    return True
+
+
+async def _forget_absent(
+    conn: AsyncConnection, host: HostDomains, records: dict[UUID, dict[str, str]]
+) -> None:
+    """Drop the records of removed and of inspected domains that the host no longer has."""
+    listed = {domain.name for domain in host.domains}
+
+    def absent(recorded: dict[str, str]) -> list[str]:
+        return [
+            name
+            for name, state in recorded.items()
+            if name not in listed and state != LeakedDomain.UNINSPECTED
+        ]
+
+    if not any(map(absent, records.values())):
+        return
+    async with conn.transaction():
+        for row_id, recorded in (await _records(conn, host, lock=True)).items():
+            if names := absent(recorded):
+                await conn.execute(
+                    "UPDATE resources SET leaked_domains = leaked_domains - %s::text[] "
+                    "WHERE id = %s",
+                    (names, row_id),
+                )

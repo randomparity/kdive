@@ -9,6 +9,8 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import psycopg
+import pytest
+from psycopg.types.json import Jsonb
 
 from kdive.db.repositories import ALLOCATIONS, RESOURCES
 from kdive.domain.capacity.state import AllocationState, ResourceStatus
@@ -21,6 +23,7 @@ from kdive.domain.lifecycle.records import Allocation
 from kdive.domain.pcie import PCIE_DEVICES_KEY, PCIeClaim, PCIeDescriptor
 from kdive.services.allocation.admission.placement import (
     PlacementRequest,
+    lock_schedulable_host,
     resolve_placement_candidates,
 )
 
@@ -129,6 +132,37 @@ def test_explicit_resource_selection_rejects_unschedulable_hosts(migrated_url: s
         assert [resource.id for resource in selected.resources] == [available.id]
         assert cordoned_result.resources == []
         assert unavailable_result.resources == []
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize(
+    ("domains", "open_"),
+    [({"a": "removing"}, False), ({"a": "inspected", "b": "uninspected"}, False)]
+    + [({"a": "inspected"}, True)],
+)
+@pytest.mark.parametrize("by", ["resource_id", "kind", "pool"])
+def test_a_leaked_domain_closes_its_own_host_only(
+    migrated_url: str, by: str, domains: dict[str, str], open_: bool
+) -> None:
+    async def _run() -> None:
+        async with _conn(migrated_url) as conn:
+            other = (await _resource(conn)).id
+            host = (await _resource(conn, created_offset=timedelta(minutes=1))).id
+            await conn.execute(
+                "UPDATE resources SET leaked_domains = %s WHERE id = %s", (Jsonb(domains), host)
+            )
+            wanted = {
+                "resource_id": PlacementRequest(resource_id=host),
+                "kind": PlacementRequest(resource_id=None, kind=ResourceKind.LOCAL_LIBVIRT),
+                "pool": PlacementRequest(resource_id=None, pool="local-libvirt"),
+            }[by]
+            found = [
+                item.id for item in (await resolve_placement_candidates(conn, wanted)).resources
+            ]
+            async with conn.transaction():
+                assert (await lock_schedulable_host(conn, host, None) is not None) == open_
+        assert found == [other] * (by != "resource_id") + [host] * open_
 
     asyncio.run(_run())
 

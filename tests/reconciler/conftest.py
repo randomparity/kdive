@@ -3,14 +3,12 @@
 Reuses the disposable-Postgres fixtures from ``tests/db/conftest.py``. Seeding runs on
 an autocommit connection (each insert self-commits); repairs run through a real pool
 (non-autocommit) so a regression of the candidate-read transaction-nesting hazard is
-caught. ``FakeReaper``/``_FakeDomain`` structurally satisfy the InfraReaper/OwnedDomain
-ports (no import cycle — they are duck-typed).
+caught.
 """
 
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
@@ -37,7 +35,7 @@ from kdive.domain.capacity.state import (
 )
 from kdive.domain.catalog.resources import Resource, ResourceKind
 from kdive.domain.lifecycle.records import Allocation, DebugSession, Investigation, Run, System
-from kdive.providers.infra.reaping import OwnedDomain
+from kdive.providers.infra.reaping import HostDomains
 from kdive.reconciler.cleanup.provider_resources.reaping_common import ReapLaneOutcome
 from tests.db.conftest import _migrated_db, migrated_url, pg_conn, postgres_url
 
@@ -51,33 +49,14 @@ __all__ = [
 _DT = datetime(2026, 1, 1, tzinfo=UTC)
 
 
-@dataclass
-class _FakeDomain:
-    """An OwnedDomain stand-in (structural match: ``name`` + ``system_id``)."""
-
-    name: str
-    system_id: UUID | None
-
-
 class FakeReaper:
-    """Records ``destroy`` calls and returns scripted owned domains.
+    """Lists the hosts it is given."""
 
-    ``fail_on`` names raise from ``destroy`` (after being recorded as attempted), so a
-    test can prove one domain's failure does not strand the others.
-    """
+    def __init__(self, *hosts: HostDomains) -> None:
+        self._hosts = hosts
 
-    def __init__(self, *domains: OwnedDomain, fail_on: frozenset[str] = frozenset()) -> None:
-        self._domains: tuple[OwnedDomain, ...] = domains
-        self._fail_on = fail_on
-        self.destroyed: list[str] = []
-
-    async def list_owned(self) -> list[OwnedDomain]:
-        return list(self._domains)
-
-    async def destroy(self, name: str) -> None:
-        self.destroyed.append(name)
-        if name in self._fail_on:
-            raise RuntimeError(f"libvirt destroy of {name} failed")
+    async def list_owned(self) -> list[HostDomains]:
+        return list(self._hosts)
 
 
 class FakeResetter:

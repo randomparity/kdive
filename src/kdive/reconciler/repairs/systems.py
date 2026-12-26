@@ -190,6 +190,7 @@ class TeardownWarningHistory:
 
     stranded: dict[UUID, datetime] = field(default_factory=dict)
     stalled: dict[UUID, str] = field(default_factory=dict)
+    unregistered_hosts: set[str] = field(default_factory=set)
 
 
 @dataclass(slots=True)

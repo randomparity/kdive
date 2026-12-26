@@ -16,7 +16,12 @@ from kdive.db.remote_module_attempt_obligations import (
     RemoteModuleAttemptObligationRepository,
 )
 from kdive.domain.capacity.state import SystemState
-from kdive.providers.infra.reaping import DumpVolume, OrphanedCapture
+from kdive.domain.catalog.resources import ResourceKind
+from kdive.providers.core.invocation import ProviderInvocation
+from kdive.providers.core.resolver import ProviderResolver
+from kdive.providers.fault_inject.composition import build_runtime
+from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
+from kdive.providers.infra.reaping import DumpVolume, HostDomains, OrphanedCapture, OwnedDomain
 from kdive.reconciler.cleanup.provider_resources.capture_reaping import reap_orphaned_captures
 from kdive.reconciler.cleanup.provider_resources.dump_volume_reaping import (
     reap_orphaned_dump_volumes,
@@ -30,7 +35,6 @@ from tests.reconciler import capture_reaping_support as captures
 from tests.reconciler.conftest import (
     FakeReaper,
     FakeResetter,
-    _FakeDomain,
     connect,
     run_repair,
     seed_debug_session,
@@ -119,9 +123,11 @@ async def _session(conn: _Conn) -> tuple[UUID, _Repair]:
 
 async def _domain(conn: _Conn) -> tuple[UUID, _Repair]:
     system = await seed_system(conn, system_state=SystemState.TORN_DOWN)
-    return system, lambda c: repair_leaked_domains(
-        c, FakeReaper(_FakeDomain(f"kdive-{system}", system))
-    )
+    leaked = OwnedDomain(domain_name(system), system)
+    host = HostDomains(ResourceKind.LOCAL_LIBVIRT, (leaked,), host_uri="qemu:///system")
+    runtime = build_runtime(invocation=ProviderInvocation.synchronous())
+    resolver = ProviderResolver({ResourceKind.LOCAL_LIBVIRT: runtime})
+    return system, lambda c: repair_leaked_domains(c, FakeReaper(host), resolver)
 
 
 async def _dump_volume(conn: _Conn) -> tuple[UUID, _Repair]:

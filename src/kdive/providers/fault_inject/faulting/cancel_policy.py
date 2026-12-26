@@ -30,7 +30,7 @@ class CancelPolicy(StrEnum):
 
 
 # Each op's declared cancel policy, derived from its compensation reality:
-# - provision may leave a half-minted domain the reconciler leaked-domain pass reaps.
+# - provision may leave a half-minted domain the reconciler leaked-domain pass finds.
 # - install/boot tear down side effects best-effort; residue is swept by reconciliation.
 # - connect/control are idempotent/atomic — a mid-op cancel rolls back cleanly.
 # - retrieve drops a partial capture artifact best-effort.
