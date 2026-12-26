@@ -34,6 +34,7 @@ class Boundary:
                 "kind": "local-libvirt",
                 "status": "available",
                 "cordoned": False,
+                "host_block": None,
                 "owner_project": None,
                 "affinity_allowlist": [],
                 "capabilities": {

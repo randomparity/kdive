@@ -555,8 +555,8 @@ def test_an_on_demand_pass_stores_no_host_id(migrated_url: str) -> None:
             ctx = _ctx(platform_roles=_OPERATOR)
             response = await ops_reconcile.reconcile_now(pool, ctx, ports=ports)
             assert response.data["failures"] == ""
-            cursor = await conn.execute("SELECT host_id FROM resources")
-            assert await cursor.fetchall() == [(None,)]
+            cursor = await conn.execute("SELECT host_id, host_block FROM resources")
+            assert await cursor.fetchall() == [(None, None)]
             config = replace(
                 make_reconcile_config(),
                 provider_resolver=ports.provider_resolver,

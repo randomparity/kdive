@@ -279,6 +279,12 @@ KDIVE_DATABASE_URL="${KDIVE_RECONCILER_DATABASE_URL}" \
   exit 1
 }
 
+banner "KDIVE host ID (a host takes no work before the reconciler has read it)"
+# A closed host is the operator's to judge and an unreachable one may stay unread, so neither stops
+# the bring-up. The reconciler reads every host in each pass, 30 s apart.
+"$py" "${here}/wait-for-hosts.py" --timeout 90 ||
+  echo "WARNING: not every host takes work; see docs/operating/runbooks/host-id.md" >&2
+
 banner "status"
 "${here}/stack-status.sh"
 

@@ -1,0 +1,65 @@
+"""Decide which ``resources`` row stands for a physical host, by its KDIVE host ID (ADR-0903).
+
+Of all rows with one accepted ID at most one is open, and only an open row takes new work. A unique
+index keeps that true for concurrent writers. Placement holds a shared lock on its row, so whoever
+closes a row waits for it, and the next open row sees every earlier grant.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from uuid import UUID
+
+from psycopg import AsyncConnection
+from psycopg.rows import dict_row
+
+from kdive.domain.catalog.resources import HostBlock
+
+
+async def record_reading(
+    conn: AsyncConnection, rows: Sequence[UUID], reading: UUID | None
+) -> list[HostBlock | None]:
+    """Store what a host reported and open or close its rows; return what now closes each of them.
+
+    ``None`` as ``reading`` means that the host has no ID. A row opens by itself only with the first
+    ID that it ever reported. Once closed it stays closed, whatever the host reports later, until an
+    operator accepts the ID. The caller has a transaction.
+
+    Raises:
+        psycopg.errors.UniqueViolation: Another transaction opened a row for this ID meanwhile.
+    """
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            "SELECT id, accepted_host_id, host_block, cordoned, created_at FROM resources "
+            "WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE",
+            (list(rows),),
+        )
+        found = await cur.fetchall()
+    blocks: list[HostBlock | None] = []
+    for row in sorted(found, key=lambda row: (row["cordoned"], row["created_at"], row["id"])):
+        accepted: UUID | None = row["accepted_host_id"]
+        block = None if row["host_block"] is None else HostBlock(row["host_block"])
+        if reading is None:
+            if block in (None, HostBlock.NOT_READ):
+                block = HostBlock.MISSING
+        elif accepted is None:
+            accepted = reading
+            block = HostBlock.DUPLICATE if await _open_row(conn, reading) else None
+        elif block is None and accepted != reading:
+            block = HostBlock.CHANGED
+        await conn.execute(
+            "UPDATE resources SET host_id = %(read)s, accepted_host_id = %(accepted)s, "
+            "host_block = %(block)s WHERE id = %(id)s AND (host_id, accepted_host_id, host_block) "
+            "IS DISTINCT FROM (%(read)s::uuid, %(accepted)s::uuid, %(block)s::text)",
+            {"read": reading, "accepted": accepted, "block": block, "id": row["id"]},
+        )
+        blocks.append(block)
+    return blocks
+
+
+async def _open_row(conn: AsyncConnection, host_id: UUID) -> UUID | None:
+    cursor = await conn.execute(
+        "SELECT id FROM resources WHERE accepted_host_id = %s AND host_block IS NULL", (host_id,)
+    )
+    row = await cursor.fetchone()
+    return None if row is None else row[0]

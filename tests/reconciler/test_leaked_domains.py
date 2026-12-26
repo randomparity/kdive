@@ -18,7 +18,7 @@ from psycopg_pool import AsyncConnectionPool
 from kdive.domain.capacity.state import AllocationState, SystemState
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.providers.core.resolver import ProviderResolver
-from kdive.providers.infra.reaping import HostDomains, OwnedDomain
+from kdive.providers.infra.reaping import HostDomains, HostIdProblem, OwnedDomain
 from kdive.providers.shared.runtime_paths import domain_name_for, libvirt_system_handle
 from kdive.reconciler.cleanup.provider_resources import provider_domain_reaping as sweep
 from tests.db_waits import wait_until_any_backend_waiting
@@ -28,6 +28,7 @@ from tests.support.effects import hold_system, release_hold
 pytestmark = pytest.mark.anyio
 
 _URI = "qemu:///system"
+_HOST_ID = uuid4()
 _OWNER = {"principal": "alice", "agent_session": None, "project": "proj"}
 _RESOLVER = cast(
     ProviderResolver,
@@ -48,6 +49,7 @@ class Fleet:
     pool: AsyncConnectionPool
     domains: dict[str, UUID | None] = field(default_factory=dict)
     answers: bool = True
+    host_id: UUID | HostIdProblem = _HOST_ID
     after_listing: _Then | None = None
     warned: set[str] = field(default_factory=set)
 
@@ -59,7 +61,8 @@ class Fleet:
         if self.after_listing is not None:
             await self.after_listing()
         kind = ResourceKind.LOCAL_LIBVIRT
-        return [HostDomains(kind, domains, host_uri=_URI)] if self.answers else []
+        host = HostDomains(kind, domains, host_uri=_URI, host_id=self.host_id)
+        return [host] if self.answers else []
 
     async def system(
         self, state: SystemState = SystemState.TORN_DOWN, *, job: str | None = "succeeded"
@@ -69,6 +72,11 @@ class Fleet:
             AllocationState.RELEASED if state is SystemState.TORN_DOWN else AllocationState.ACTIVE
         )
         system = await seed_system(self.conn, system_state=state, alloc_state=lease)
+        await self.conn.execute(
+            "UPDATE resources SET accepted_host_id = %s, host_block = 'duplicate' "
+            "WHERE host_uri = %s",
+            (_HOST_ID, _URI),
+        )
         if job is not None:
             await self.conn.execute(
                 "INSERT INTO jobs (kind, state, max_attempts, authorizing, dedup_key, payload) "
@@ -223,7 +231,10 @@ async def _nothing_usable(fleet: Fleet) -> None:
 
 async def _other_host(fleet: Fleet) -> None:
     system = await fleet.leak()
-    await fleet.conn.execute("UPDATE resources SET host_uri = 'qemu+tls://other/system'")
+    await fleet.conn.execute(
+        "UPDATE resources SET host_uri = 'qemu+tls://other/system', "
+        "accepted_host_id = gen_random_uuid()"
+    )
     await fleet.system()
     assert domain_name_for(system) in fleet.domains
 
@@ -478,7 +489,8 @@ async def test_the_log_names_a_host_by_its_label(
 ) -> None:
     async def list_owned(_registered: object) -> list[HostDomains]:
         domains = (OwnedDomain("renamed-guest", None),)
-        return [HostDomains(ResourceKind.LOCAL_LIBVIRT, domains, host_uri=_URI, label="host-a")]
+        kind = ResourceKind.LOCAL_LIBVIRT
+        return [HostDomains(kind, domains, host_uri=_URI, label="host-a", host_id=_HOST_ID)]
 
     monkeypatch.setattr(fleet, "list_owned", list_owned)
     caplog.set_level(logging.INFO, logger=sweep.__name__)

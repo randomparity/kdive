@@ -138,6 +138,7 @@ async def _availability_expected(db_url: str, projects: tuple[str, ...]) -> dict
             and memory is not None
             and row["status"] == "available"
             and not row["cordoned"]
+            and (row["host_block"] is None or row["kind"] == "byo-host")
         )
         in_use = occupancy[str(row["id"])]
         headroom = max(cap - in_use, 0) if cap is not None else 0

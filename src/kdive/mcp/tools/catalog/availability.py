@@ -35,7 +35,7 @@ from pydantic import Field
 
 from kdive.db.repositories import SYSTEM_SHAPES
 from kdive.domain.capacity.state import AllocationState, ResourceStatus
-from kdive.domain.catalog.resources import LeakedDomain, Resource
+from kdive.domain.catalog.resources import HostBlock, LeakedDomain, Resource
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.lifecycle.records import SystemShape
 from kdive.domain.pcie import (
@@ -205,6 +205,7 @@ def _host_item(
         and resource.status is ResourceStatus.AVAILABLE
         and not resource.cordoned
         and not resource.blocking_domains
+        and resource.closed_by is None
     )
     headroom = max(cap - occupancy, 0) if cap is not None else 0
     fits = [
@@ -219,7 +220,8 @@ def _host_item(
         "kind": resource.kind.value,
         "status": resource.status.value,
         "cordoned": resource.cordoned,
-        "needs_inspection": LeakedDomain.UNINSPECTED in resource.leaked_domains.values(),
+        "needs_inspection": LeakedDomain.UNINSPECTED in resource.leaked_domains.values()
+        or resource.closed_by not in (None, HostBlock.NOT_READ),
         "schedulable": schedulable,
         "cap": cap if cap is not None else 0,
         "in_use": occupancy,

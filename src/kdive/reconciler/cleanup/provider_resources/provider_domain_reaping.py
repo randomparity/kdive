@@ -15,6 +15,7 @@ from typing import Any, LiteralString
 from uuid import UUID
 
 from psycopg import AsyncConnection
+from psycopg.errors import UniqueViolation
 from psycopg.rows import dict_row
 
 from kdive.db.locks import LockScope, advisory_xact_lock
@@ -29,6 +30,7 @@ from kdive.providers.infra.reaping import HostDomains, HostIdProblem, InfraReape
 from kdive.providers.shared.runtime_paths import system_id_from_domain_name
 from kdive.reconciler.repairs.allocations import SYSTEM_RECONCILER_PRINCIPAL
 from kdive.security import audit
+from kdive.services.allocation.host_identity import record_reading
 from kdive.services.allocation.occupancy import REMAINING_SYSTEMS
 from kdive.services.effects import EffectResult
 from kdive.services.systems.authority_owned import (
@@ -67,9 +69,10 @@ async def repair_leaked_domains(
 ) -> int:
     """Check the domains of every host that answered; return how many teardowns were queued.
 
-    With ``host_id_warnings``, also store the ID that each host reports (ADR-0903). It remembers,
-    for one runner, the problems it already warned about. Only the periodic reconciler passes it: an
-    on-demand pass may run on a machine that its local URI does not mean.
+    With ``host_id_warnings``, also store the ID that each host reports and close or open the host
+    (ADR-0903). It remembers, for one runner, the problems it already warned about. Only the
+    periodic reconciler passes it. An on-demand pass may run on a machine that its local URI does
+    not mean, so it stores no ID.
 
     No lock is held while the hosts are listed, so anything that changed since then is left to the
     next pass. ``unregistered`` remembers, for one runner, the hosts it already warned about.
@@ -87,15 +90,17 @@ async def repair_leaked_domains(
         label = f"{host.kind.value} {host.shown_as}"
         key = f"{host.kind.value} {host.resource_name or host.host_uri}"  # two may share a label
         async with conn.transaction():
-            records = await _records(conn, host)
-        if records:
+            rows = await _rows(conn, host)
+        if rows:
             warned.discard(key)
         elif host.domains and key not in warned:
             warned.add(key)
             _log.warning("reconciler: %s has KDIVE domains but is not a registered host", label)
-        if records and host_id_warnings is not None:
+        if rows and host_id_warnings is not None:
             said = host_id_warnings.setdefault(key, set())
-            await _record_host_id(conn, host, list(records), label, said)
+            await _record_host_id(conn, host, rows, label, said)
+        async with conn.transaction():
+            records = await _records(conn, host)
         for domain in host.domains if records else ():
             try:
                 queued += await _check(conn, resolver, host, records, domain, listed_at)
@@ -110,6 +115,18 @@ async def repair_leaked_domains(
     return queued
 
 
+_ROWS_OF_HOST: LiteralString = "kind = %(kind)s AND (name = %(name)s OR host_uri = %(uri)s)"
+
+
+async def _rows(conn: AsyncConnection, host: HostDomains) -> list[UUID]:
+    """Return the ``resources`` rows that this listing came from."""
+    cursor = await conn.execute(
+        f"SELECT id FROM resources WHERE {_ROWS_OF_HOST} ORDER BY id",
+        {"kind": host.kind.value, "name": host.resource_name, "uri": host.host_uri},
+    )
+    return [row[0] for row in await cursor.fetchall()]
+
+
 async def _records(
     conn: AsyncConnection, host: HostDomains, *, lock: bool = False
 ) -> dict[UUID, dict[str, str]]:
@@ -118,50 +135,43 @@ async def _records(
     With ``lock``, nobody else changes these rows or places work on them until the transaction ends.
     """
     query: LiteralString = (
-        "SELECT id, leaked_domains FROM resources "
-        "WHERE kind = %s AND (name = %s OR host_uri = %s) ORDER BY id"
+        f"SELECT id, leaked_domains FROM resources WHERE {_ROWS_OF_HOST} ORDER BY id"
     )
     cursor = await conn.execute(
         query + (" FOR NO KEY UPDATE" if lock else ""),
-        (host.kind.value, host.resource_name, host.host_uri),
+        {"kind": host.kind.value, "name": host.resource_name, "uri": host.host_uri},
     )
     return {row[0]: row[1] for row in await cursor.fetchall()}
 
 
 async def _record_host_id(
-    conn: AsyncConnection,
-    host: HostDomains,
-    rows: list[UUID],
-    label: str,
-    said: set[str],
+    conn: AsyncConnection, host: HostDomains, rows: list[UUID], label: str, said: set[str]
 ) -> None:
-    """Store the last ID that the host reported, and warn once about a problem with it.
+    """Store the ID that the host reported, close or open its rows, and warn once about a problem.
 
     An unreadable ID proves nothing, so it changes nothing. The ID itself is never logged. ``said``
     remembers what this runner already warned about.
     """
-    problem = host.host_id if isinstance(host.host_id, HostIdProblem) else None
-    changed = False
-    if problem is not HostIdProblem.UNREADABLE:
-        async with conn.transaction():
-            cursor = await conn.execute(
-                "UPDATE resources r SET host_id = %(new)s FROM ("
-                "  SELECT id, host_id FROM resources"
-                "  WHERE id = ANY(%(rows)s) AND host_id IS DISTINCT FROM %(new)s"
-                "  ORDER BY id FOR NO KEY UPDATE"
-                ") old WHERE r.id = old.id RETURNING old.host_id",
-                {"new": None if problem else host.host_id, "rows": rows},
-            )
-            changed = any(row[0] is not None for row in await cursor.fetchall())
-    if problem is None and not changed:
-        # A repaired ID may be lost again. The other problems can come and go with every pass.
-        said.discard(HostIdProblem.MISSING.value)
-        return
-    text = problem.value if problem else "not the one that it reported before"
+    if host.host_id is HostIdProblem.UNREADABLE:
+        text = HostIdProblem.UNREADABLE.value
+    else:
+        reading = None if isinstance(host.host_id, HostIdProblem) else host.host_id
+        try:
+            async with conn.transaction():
+                blocks = await record_reading(conn, rows, reading)
+        except UniqueViolation:
+            _log.info("reconciler: another row was opened for the host of %s; next pass", label)
+            return
+        block = next((block for block in blocks if block is not None), None)
+        if block is None:
+            # A repaired problem may come back. An unreadable ID can come and go with every pass.
+            said.intersection_update({HostIdProblem.UNREADABLE.value})
+            return
+        text = f"{block.value}, so the resource takes no new work"
     if text not in said:
         said.add(text)
         _log.warning(
-            "reconciler: the KDIVE host ID of %s is %s; see docs/operating/runbooks/host-id.md",
+            "reconciler: KDIVE host ID of %s: %s; see docs/operating/runbooks/host-id.md",
             label,
             text,
         )

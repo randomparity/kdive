@@ -9,7 +9,7 @@ from uuid import UUID
 from psycopg import AsyncConnection
 
 from kdive.domain.accounting.cost import Selector
-from kdive.domain.catalog.resources import Resource, ResourceKind
+from kdive.domain.catalog.resources import HostBlock, Resource, ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.lifecycle.records import Allocation
 from kdive.domain.lifecycle.shapes import ResolvedSizing
@@ -66,6 +66,8 @@ class RequestAdmissionResult:
     # resources, so a fleet-wide list would leak another project's private pool names (ADR-0186).
     available_kinds: tuple[str, ...] | None = None
     selector: Literal["id", "kind", "pool"] = "kind"
+    # Set on a no-resource denial if only the KDIVE host ID closes a host that would fit (ADR-0903).
+    closed_by: HostBlock | None = None
 
 
 async def request_admission(
@@ -87,7 +89,7 @@ async def request_admission(
             disk_gb=spec.disk_gb,
         )
         pcie_specs = _compose_pcie_specs(spec, sizing)
-        resource = await _select_target(conn, spec, pcie_specs, project)
+        resource, closed_by = await _select_target(conn, spec, pcie_specs, project)
     except CategorizedError as exc:
         return RequestAdmissionResult(object_id, project, selector=selector, error=exc)
 
@@ -103,6 +105,7 @@ async def request_admission(
             selector=selector,
             category=ErrorCategory.CONFIGURATION_ERROR,
             available_kinds=available_kinds,
+            closed_by=closed_by,
         )
     outcome = await admit(
         conn,
@@ -172,8 +175,8 @@ async def _select_target(
     spec: AdmissionRequestSpec,
     specs: tuple[str, ...],
     project: str,
-) -> Resource | None:
-    """Resolve the first schedulable target, affinity- and PCIe-aware when specs are present."""
+) -> tuple[Resource | None, HostBlock | None]:
+    """Resolve the first schedulable target, or say what closes the only ones that would fit."""
     candidates = await resolve_placement_candidates(
         conn,
         PlacementRequest(
@@ -186,8 +189,8 @@ async def _select_target(
         ),
     )
     if candidates.resources:
-        return candidates.resources[0]
-    return candidates.capacity_candidate
+        return candidates.resources[0], None
+    return candidates.capacity_candidate, candidates.closed_by
 
 
 def denial_details(outcome: AdmissionOutcome) -> dict[str, Any]:

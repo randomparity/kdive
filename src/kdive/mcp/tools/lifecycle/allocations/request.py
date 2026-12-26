@@ -8,7 +8,7 @@ from uuid import UUID
 from psycopg_pool import AsyncConnectionPool
 
 from kdive.domain.capacity.state import AllocationState
-from kdive.domain.catalog.resources import Resource, ResourceKind
+from kdive.domain.catalog.resources import HostBlock, Resource, ResourceKind
 from kdive.domain.errors import ErrorCategory
 from kdive.domain.lifecycle.records import Allocation
 from kdive.log import bind_context
@@ -190,7 +190,9 @@ def _request_response(
 
 
 def _no_resource_response(result: RequestAdmissionResult) -> ToolResponse:
-    if result.available_kinds is not None:
+    if result.closed_by is not None:
+        detail = _closed_host_detail(result.closed_by)
+    elif result.available_kinds is not None:
         if result.available_kinds:
             available = f"available kinds: {', '.join(result.available_kinds)}"
         else:
@@ -208,6 +210,16 @@ def _no_resource_response(result: RequestAdmissionResult) -> ToolResponse:
         detail=detail,
         suggested_next_actions=list(_DISCOVERY_NEXT_ACTIONS),
     )
+
+
+def _closed_host_detail(closed_by: HostBlock) -> str:
+    """Say what the caller can do; which host it is and why stays with the operator (ADR-0903)."""
+    if closed_by is HostBlock.NOT_READ:
+        return (
+            "the KDIVE host ID of a matching host was not read yet, so it takes no new work; the "
+            "next pass of the reconciler reads it; repeat the request after that"
+        )
+    return "a matching host takes no new work until an operator has inspected its KDIVE host ID"
 
 
 def _grant_or_enqueue_response(
