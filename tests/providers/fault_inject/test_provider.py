@@ -19,6 +19,7 @@ from kdive.domain.catalog.artifacts import Sensitivity
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import PowerAction
 from kdive.profiles.provisioning import ProvisioningProfile
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.fault_inject.debug.gdb import (
     FaultInjectDebugEngine,
     fault_inject_attach_seam,
@@ -30,6 +31,7 @@ from kdive.providers.fault_inject.lifecycle.control import FaultInjectControl
 from kdive.providers.fault_inject.lifecycle.install import FaultInjectInstall
 from kdive.providers.fault_inject.lifecycle.provisioning import FaultInjectProvisioning
 from kdive.providers.fault_inject.retrieve import FaultInjectRetrieve
+from kdive.providers.fault_inject.work import FaultInjectWork
 from kdive.providers.ports.handles import SystemHandle
 from kdive.providers.ports.lifecycle import (
     DebugTransportKind,
@@ -91,7 +93,9 @@ def test_teardown_forgets_the_domain_so_it_is_no_longer_owned() -> None:
 
 
 def test_install_and_boot_succeed_on_the_happy_path() -> None:
-    install = FaultInjectInstall()
+    install = FaultInjectInstall(
+        FaultInjectWork(FaultInjectInventory()), invocation=ProviderInvocation.synchronous()
+    )
 
     # No fault drawn → the synthetic install/boot reach a ready state without raising.
     install.install(

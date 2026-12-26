@@ -376,8 +376,9 @@ Agents working here use these declarations (adept reads them as `CONTRACT_SEAMS`
 - **Reference implementation:** `providers/fault_inject/`, the assembled fake. Its guards are
   `tests/providers/test_capability_parity.py` and the provider-neutral suites under
   `tests/providers/contract/`; `scripts/check_fake_moves_with_contract.py` runs in `just ci`.
-  The fake reports on provision, reprovision and teardown, including work that outlives its
-  worker (`FaultInjectWork`). It answers unknown for other operations.
+  The fake reports on provision, teardown, install and boot, including work that outlives its
+  worker (`FaultInjectWork`). It answers unknown for other operations. A test reads the kernels
+  and the boot generation of a fake guest, and scripts its boots, through `FaultInjectInventory`.
 
 Rules, in priority order. They outrank finishing the current issue's surface.
 

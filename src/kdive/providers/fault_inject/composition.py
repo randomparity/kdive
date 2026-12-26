@@ -16,6 +16,7 @@ from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.runtime import (
     ChangeRecovery,
+    ConsoleCapabilities,
     DebugCapabilities,
     ProviderRuntime,
     ProviderSupport,
@@ -26,6 +27,7 @@ from kdive.providers.fault_inject.capabilities import (
     MAX_LATENCY_S_KEY,
     validate_capabilities,
 )
+from kdive.providers.fault_inject.console import FaultInjectConsole
 from kdive.providers.fault_inject.debug.gdb import (
     FaultInjectDebugEngine,
     fault_inject_attach_seam,
@@ -58,6 +60,7 @@ from kdive.providers.fault_inject.profile_policy import FaultInjectProfilePolicy
 from kdive.providers.fault_inject.retrieve import FaultInjectRetrieve
 from kdive.providers.fault_inject.work import FaultInjectWork
 from kdive.providers.infra.reaping import InfraReaper
+from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.store.assembly import UNCONFIGURED_OBJECT_STORE
 from kdive.store.objectstore import ObjectStore
 
@@ -90,6 +93,7 @@ def build_runtime(
     work: FaultInjectWork | None = None,
     engine: FaultEngine | None = None,
     hotplug_behaviour: HotplugBehaviour | None = None,
+    secret_registry: SecretRegistry | None = None,
 ) -> ProviderRuntime:
     """Build fault-inject mock provider ports (ADR-0072 happy path; ADR-0074 faults).
 
@@ -99,13 +103,15 @@ def build_runtime(
     """
     inventory = inventory if inventory is not None else FaultInjectInventory()
     work = work if work is not None else FaultInjectWork(inventory)
-    install = FaultInjectInstall()
     retrieve = FaultInjectRetrieve(store_factory=lambda: store)
     introspect = FaultInjectIntrospect()
     external_boot = FaultInjectExternalBoot()
     hotplug = FaultInjectHotplug(inventory, hotplug_behaviour)
-    connector = FaultInjectConnect()
+    connector = FaultInjectConnect(inventory)
     controller = FaultInjectControl(hotplug)
+    console = ConsoleCapabilities(
+        FaultInjectConsole(inventory, lambda: store, secret_registry or SecretRegistry())
+    )
     debug = DebugCapabilities(attach_seam=fault_inject_attach_seam, engine=FaultInjectDebugEngine())
 
     def assemble(
@@ -123,6 +129,7 @@ def build_runtime(
                 return assemble(engine, behaviour, next_invocation, name)
             return _from_capabilities(name, capabilities, next_invocation)
 
+        install = FaultInjectInstall(work, invocation=invocation)
         faulted_install = (
             FaultedInstall(install, engine, invocation=invocation)
             if engine is not None
@@ -160,6 +167,7 @@ def build_runtime(
             live_introspector=introspect,
             support=_support(),
             debug=debug,
+            console=console,
             external_boot=external_boot,
             external_boot_preparation=external_boot,
             external_boot_recovery_objects=external_boot,

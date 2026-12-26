@@ -1,0 +1,44 @@
+"""What install and boot leave on a fake guest, for a test to read and to script (#3942)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+
+from kdive.providers.ports.lifecycle import InstallRequest
+
+
+@dataclass(frozen=True, slots=True)
+class BootScript:
+    """What a guest does at each boot, until it gets another script or is replaced."""
+
+    console: bytes | None = b"kdive-ready\n"  # None: the log of this boot is missing
+    ready: bool = True
+    debugger: bool = True  # whether the gdbstub answers
+    new_kernel: bool = True  # False: the kernel that ran before comes up again
+
+
+@dataclass(frozen=True, slots=True)
+class FakeGuest:
+    """A kernel is named by the request that delivered it; ``None`` is the one in the image."""
+
+    staged: InstallRequest | None = None
+    installed: InstallRequest | None = None
+    running: InstallRequest | None = None
+    # Rises with each boot and with each new guest of the same name, and never goes back.
+    generation: int = 0
+    gone: bool = False  # torn down here, so late work finds nothing to change
+    script: BootScript = BootScript()
+    booted: BootScript = BootScript()  # the script of the current boot
+    logs: tuple[tuple[int, bytes], ...] = ()  # by generation
+
+    def started(self) -> FakeGuest:
+        """Return the guest after it left its last boot for a new one."""
+        generation = self.generation + 1
+        log = self.script.console
+        return replace(
+            self,
+            running=self.installed if self.script.new_kernel else self.running,
+            generation=generation,
+            booted=self.script,
+            logs=self.logs if log is None else (*self.logs, (generation, log)),
+        )

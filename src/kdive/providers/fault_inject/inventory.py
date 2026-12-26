@@ -12,10 +12,12 @@ forgets it, and the reaper reads the same map — so a domain that outlives its 
 from __future__ import annotations
 
 import threading
-from collections.abc import Collection
+from collections.abc import Callable, Collection
+from dataclasses import replace
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from kdive.domain.catalog.resources import ResourceKind
+from kdive.providers.fault_inject.guest import BootScript, FakeGuest
 from kdive.providers.infra.reaping import HostDomains, HostIdProblem, OwnedDomain
 
 
@@ -33,6 +35,8 @@ class FaultInjectInventory:
         self._host_ids: dict[str, UUID | HostIdProblem] = {}
         self._orphaned: set[str] = set()
         self._draws: dict[str, int] = {}
+        # A forgotten domain keeps its entry, so that its boot generation never repeats.
+        self._guests: dict[str, FakeGuest] = {}
         self._lock = threading.Lock()
 
     def place(self, domain_name: str, host: str) -> None:
@@ -44,12 +48,33 @@ class FaultInjectInventory:
         with self._lock:
             self._domains[domain_name] = system_id
             self._draws.pop(domain_name, None)
+            old = self._guests.get(domain_name, FakeGuest())
+            self._guests[domain_name] = FakeGuest(generation=old.generation + 1)
 
     def forget(self, domain_name: str) -> None:
         with self._lock:
             self._domains.pop(domain_name, None)
             self._draws.pop(domain_name, None)
             self._orphaned.discard(domain_name)
+            if (old := self._guests.get(domain_name)) is not None:
+                self._guests[domain_name] = FakeGuest(generation=old.generation, gone=True)
+
+    def guest(self, domain_name: str) -> FakeGuest:
+        """Return the domain's guest, or a new one for a domain that this inventory never saw.
+
+        Each worker process has its own inventory, so another process may have made the domain.
+        A domain torn down here stays gone here, even if another process makes it again.
+        """
+        with self._lock:
+            return self._guests.get(domain_name, FakeGuest())
+
+    def change_guest(self, domain_name: str, change: Callable[[FakeGuest], FakeGuest]) -> None:
+        with self._lock:
+            self._guests[domain_name] = change(self._guests.get(domain_name, FakeGuest()))
+
+    def script_boot(self, domain_name: str, script: BootScript) -> None:
+        """Say what the domain's later boots do."""
+        self.change_guest(domain_name, lambda guest: replace(guest, script=script))
 
     def next_draw(self, domain_name: str) -> tuple[UUID, int] | None:
         """Claim the domain's next 1-based draw ordinal, or ``None`` for an unknown domain.

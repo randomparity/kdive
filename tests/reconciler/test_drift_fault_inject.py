@@ -40,6 +40,7 @@ from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.providers.fault_inject.lifecycle.faulted import FaultedInstall, FaultedProvisioning
 from kdive.providers.fault_inject.lifecycle.install import FaultInjectInstall
 from kdive.providers.fault_inject.lifecycle.provisioning import FaultInjectProvisioning
+from kdive.providers.fault_inject.work import FaultInjectWork
 from kdive.providers.ports.lifecycle import InstallRequest
 from kdive.reconciler.repairs.debug_sessions import repair_dead_sessions
 from kdive.reconciler.repairs.jobs import repair_abandoned_jobs
@@ -232,7 +233,9 @@ def test_lease_expiry_mid_install_fails_run_lease_expired_not_canceled(migrated_
 
         recorded: list[float] = []
         FaultedInstall(
-            FaultInjectInstall(),
+            FaultInjectInstall(
+                FaultInjectWork(FaultInjectInventory()), invocation=ProviderInvocation.synchronous()
+            ),
             engine,
             sleep_s=recorded.append,
             invocation=ProviderInvocation.synchronous(),

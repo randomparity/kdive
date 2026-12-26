@@ -9,7 +9,9 @@ from typing import Literal
 from uuid import UUID, uuid4
 
 from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.providers.fault_inject.guest import FakeGuest
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
+from kdive.providers.ports.lifecycle import InstallRequest
 from kdive.providers.ports.work_status import (
     ChangeTarget,
     RecordedChange,
@@ -18,7 +20,8 @@ from kdive.providers.ports.work_status import (
     WorkState,
 )
 
-type Step = Literal["create", "destroy"]
+# "start" reboots into the installed kernel, and "ready" waits until the guest is ready.
+type Step = Literal["create", "destroy", "stage", "install", "start", "ready"]
 
 _POLL_S = 0.01
 _DELAY_LIMIT_S = 60.0
@@ -33,7 +36,10 @@ class AcceptedWork:
     domain_name: str
     steps: tuple[Step, ...]
     host: str | None = None
+    kernel: InstallRequest | None = None  # what "stage" stages
     found: WorkFound | None = None
+    # What the caller gets when the work did not complete.
+    failure: ErrorCategory = ErrorCategory.INFRASTRUCTURE_FAILURE
 
     def targets(self, target: ChangeTarget) -> bool:
         # Teardown is called by name, so when the domain is already gone only the name can be
@@ -50,7 +56,7 @@ class FaultInjectWork:
     Work normally finishes inside the call. With ``delayed``, the call blocks for up to a minute
     until someone else calls :meth:`finish`, as libvirt runs a request whether or not its sender is
     alive. To finish work after its worker process has died, share ``accepted`` and the inventory's
-    domains between processes, for example as ``multiprocessing`` manager dicts.
+    domains and guests between processes, for example as ``multiprocessing`` manager dicts.
     """
 
     def __init__(
@@ -61,7 +67,7 @@ class FaultInjectWork:
         delayed: bool = False,
     ) -> None:
         self._inventory = inventory
-        # Never dropped: about 620 bytes a call, so 1,000 calls a day add under 1 MB.
+        # Never dropped: up to about 850 bytes a call, so 1,000 calls a day add under 1 MB.
         self._accepted = accepted if accepted is not None else {}
         self._delayed = delayed
 
@@ -72,21 +78,23 @@ class FaultInjectWork:
         domain_name: str,
         steps: tuple[Step, ...],
         host: str | None = None,
+        kernel: InstallRequest | None = None,
     ) -> None:
         """Accept a call and return once it has finished; raise if it did not complete."""
         key = uuid4()
-        self._accepted[key] = AcceptedWork(change, system_id, domain_name, steps, host)
+        self._accepted[key] = AcceptedWork(change, system_id, domain_name, steps, host, kernel)
         if not self._delayed:
             self._end(key, len(steps))
         deadline = time.monotonic() + _DELAY_LIMIT_S
-        while (found := self._accepted[key].found) is None:
+        while (work := self._accepted[key]).found is None:
             if time.monotonic() > deadline:
                 raise TimeoutError(f"nobody finished delayed fault-inject {change.operation}")
             time.sleep(_POLL_S)
-        if found is not WorkFound.COMPLETED:
+        if work.found is not WorkFound.COMPLETED:
             raise CategorizedError(
-                f"fault-inject {change.operation} ended early on {domain_name!r}: {found.value}",
-                category=ErrorCategory.INFRASTRUCTURE_FAILURE,
+                f"fault-inject {change.operation} ended early on {domain_name!r}: "
+                f"{work.found.value}",
+                category=work.failure,
             )
 
     def finish(self, change: RecordedChange, *, steps: int | None = None) -> None:
@@ -105,18 +113,39 @@ class FaultInjectWork:
         work = self._accepted[key]
         if not 0 <= count <= len(work.steps):
             raise ValueError(f"{work.change.operation} has {len(work.steps)} steps, not {count}")
+        done, failure = 0, work.failure
         for step in work.steps[:count]:
-            if step == "destroy":
-                self._inventory.forget(work.domain_name)
-            elif work.system_id is not None:
-                if work.host is not None:
-                    self._inventory.place(work.domain_name, work.host)
-                self._inventory.record(work.system_id, work.domain_name)
-        if count == len(work.steps):
+            guest = self._inventory.guest(work.domain_name)
+            if guest.gone and step not in ("create", "destroy"):
+                break
+            if step == "ready" and not guest.booted.ready:
+                failure = ErrorCategory.READINESS_FAILURE
+                break
+            self._apply(work, step)
+            done += 1
+        if done == len(work.steps):
             found = WorkFound.COMPLETED
         else:
-            found = WorkFound.PARTIAL if count else WorkFound.NOTHING
-        self._accepted[key] = replace(work, found=found)
+            found = WorkFound.PARTIAL if done else WorkFound.NOTHING
+        self._accepted[key] = replace(work, found=found, failure=failure)
+
+    def _apply(self, work: AcceptedWork, step: Step) -> None:
+        name = work.domain_name
+        match step:
+            case "destroy":
+                self._inventory.forget(name)
+            case "create" if work.system_id is not None:
+                if work.host is not None:
+                    self._inventory.place(name, work.host)
+                self._inventory.record(work.system_id, name)
+            case "stage":
+                self._inventory.change_guest(name, lambda guest: replace(guest, staged=work.kernel))
+            case "install":
+                self._inventory.change_guest(
+                    name, lambda guest: replace(guest, installed=guest.staged)
+                )
+            case "start":
+                self._inventory.change_guest(name, FakeGuest.started)
 
     def check_work(self, change: RecordedChange, target: ChangeTarget) -> WorkAnswer:
         # Copy first: another thread may accept a call meanwhile.

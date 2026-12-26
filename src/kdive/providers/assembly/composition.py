@@ -300,6 +300,7 @@ class ProviderComposition:
                 enabled=lambda: _fault_inject_enabled(enable_fault_inject),
                 runtime_factory=lambda: fault_inject_composition.build_runtime(
                     inventory=self._fault_inject_inventory,
+                    secret_registry=self._secret_registry,
                     store=self._object_store,
                     invocation=ProviderInvocation.synchronous(),
                 ),
