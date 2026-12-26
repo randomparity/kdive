@@ -333,9 +333,9 @@ that an interrupted one has ended (#3940, #3941, #3942).
   Reprovision there is refused for every System. `runs.install` there fails in the same way, unless
   the provider-host authority will apply the kernel.
   **Before you upgrade, tear down every remote System**: after the upgrade KDIVE cannot do it.
-- **Let running provisions, reprovisions and installs finish before you upgrade.** KDIVE has no record of a
-  call that the old version made. An interrupted job runs again if it has attempts left. If it has
-  none, the System becomes `failed` without a teardown; run `systems.teardown` on it.
+- **Let running provisions, reprovisions and installs finish before you upgrade.** KDIVE has no
+  record of a call that the old version made. An interrupted job runs again if it has attempts left.
+  If it has none, the System becomes `failed` without a teardown; run `systems.teardown` on it.
 - **Local-libvirt must run on the worker's own host**, through `qemu:///system`, `qemu:///session`
   or a local socket. A `KDIVE_LIBVIRT_URI` that names another host is refused with the same reason.
   A `?socket=` path must belong to a libvirt daemon on the worker's own host. KDIVE cannot check
@@ -347,8 +347,8 @@ that an interrupted one has ended (#3940, #3941, #3942).
   reprovision leaves its System `failed`, although the guest is untouched. Correct the worker, then
   run `systems.teardown`.
 - **Expect more host reboots.** If a worker dies while it creates a guest or installs a kernel, or
-  during a teardown that left the domain in place, only a reboot of the host proves that libvirt has finished. Until then the
-  System is held; `systems.get` shows why in `data.recovery`.
+  during a teardown that left the domain in place, only a reboot of the host proves that libvirt has
+  finished. Until then the System is held; `systems.get` shows why in `data.recovery`.
 
 ### Local-libvirt host preparation
 
