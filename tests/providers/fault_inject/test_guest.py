@@ -15,7 +15,7 @@ from kdive.profiles.provisioning import ProvisioningProfile
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.runtime import ProviderRuntime
 from kdive.providers.fault_inject.composition import build_runtime
-from kdive.providers.fault_inject.guest import BootScript
+from kdive.providers.fault_inject.guest import BootScript, FakeGuest
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from kdive.providers.fault_inject.work import FaultInjectWork
@@ -139,6 +139,27 @@ def test_a_boot_can_end_before_readiness_is_known(fake: _Fake, steps: int) -> No
     assert guest.running == (_FIRST if steps else None)
     left = WorkFound.PARTIAL if steps else WorkFound.NOTHING
     assert fake.found("boot") == WorkAnswer(WorkState.FINISHED, left)
+
+
+def test_work_that_ends_after_the_teardown_changes_nothing(fake: _Fake) -> None:
+    def boot_after_teardown(runtime: ProviderRuntime) -> None:
+        fake.inventory.forget(_NAME)
+        runtime.booter.boot(_SYSTEM)
+
+    assert fake.cut_short("boot", 2, boot_after_teardown) == ErrorCategory.INFRASTRUCTURE_FAILURE
+    assert fake.inventory.guest(_NAME) == FakeGuest(generation=1, gone=True)
+    with pytest.raises(CategorizedError):
+        fake.install()
+    for operation in ("install", "boot"):
+        assert fake.found(operation) == WorkAnswer(WorkState.FINISHED, WorkFound.NOTHING)
+
+
+def test_a_guest_that_another_process_made_can_be_installed_and_booted(fake: _Fake) -> None:
+    fake.inventory = FaultInjectInventory()
+    fake.runtime = fake.bind(delayed=False)
+    fake.install()
+    fake.boot()
+    assert fake.inventory.guest(_NAME).running == _FIRST
 
 
 def test_a_boot_that_never_becomes_ready_started_but_is_not_completed(fake: _Fake) -> None:

@@ -1,4 +1,7 @@
-"""The console log of a fake guest, saved for a Run like that of a real one (#3942)."""
+"""The console log of a fake guest, saved for a Run (#3942).
+
+Each snapshot is a new object with a new row, where the real adapters still replace one per Run.
+"""
 
 from __future__ import annotations
 

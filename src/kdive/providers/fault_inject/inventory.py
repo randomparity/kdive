@@ -57,12 +57,13 @@ class FaultInjectInventory:
             self._draws.pop(domain_name, None)
             self._orphaned.discard(domain_name)
             if (old := self._guests.get(domain_name)) is not None:
-                self._guests[domain_name] = FakeGuest(generation=old.generation)
+                self._guests[domain_name] = FakeGuest(generation=old.generation, gone=True)
 
     def guest(self, domain_name: str) -> FakeGuest:
         """Return the domain's guest, or a new one for a domain that this inventory never saw.
 
         Each worker process has its own inventory, so another process may have made the domain.
+        A domain torn down here stays gone here, even if another process makes it again.
         """
         with self._lock:
             return self._guests.get(domain_name, FakeGuest())

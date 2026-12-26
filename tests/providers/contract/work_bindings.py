@@ -145,7 +145,7 @@ class _FakeCase:
                 log = (guest.generation + 1, guest.script.console)
                 guest = replace(guest, running=kernel, generation=guest.generation + 1, logs=(log,))
             case _, WorkFound.PARTIAL:
-                owned = []
+                owned, guest = [], replace(guest, gone=True)
             case _:
                 guest = replace(guest, generation=guest.generation + 1)
         return owned, guest

@@ -56,7 +56,7 @@ class FaultInjectWork:
     Work normally finishes inside the call. With ``delayed``, the call blocks for up to a minute
     until someone else calls :meth:`finish`, as libvirt runs a request whether or not its sender is
     alive. To finish work after its worker process has died, share ``accepted`` and the inventory's
-    domains between processes, for example as ``multiprocessing`` manager dicts.
+    domains and guests between processes, for example as ``multiprocessing`` manager dicts.
     """
 
     def __init__(
@@ -67,7 +67,7 @@ class FaultInjectWork:
         delayed: bool = False,
     ) -> None:
         self._inventory = inventory
-        # Never dropped: about 620 bytes a call, so 1,000 calls a day add under 1 MB.
+        # Never dropped: up to about 850 bytes a call, so 1,000 calls a day add under 1 MB.
         self._accepted = accepted if accepted is not None else {}
         self._delayed = delayed
 
@@ -115,7 +115,10 @@ class FaultInjectWork:
             raise ValueError(f"{work.change.operation} has {len(work.steps)} steps, not {count}")
         done, failure = 0, work.failure
         for step in work.steps[:count]:
-            if step == "ready" and not self._inventory.guest(work.domain_name).booted.ready:
+            guest = self._inventory.guest(work.domain_name)
+            if guest.gone and step not in ("create", "destroy"):
+                break
+            if step == "ready" and not guest.booted.ready:
                 failure = ErrorCategory.READINESS_FAILURE
                 break
             self._apply(work, step)

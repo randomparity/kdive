@@ -26,6 +26,7 @@ class FakeGuest:
     running: InstallRequest | None = None
     # Rises with each boot and with each new guest of the same name, and never goes back.
     generation: int = 0
+    gone: bool = False  # torn down here, so late work finds nothing to change
     script: BootScript = BootScript()
     booted: BootScript = BootScript()  # the script of the current boot
     logs: tuple[tuple[int, bytes], ...] = ()  # by generation
