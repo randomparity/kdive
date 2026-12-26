@@ -209,9 +209,9 @@ class Scene:
         (change,) = [work.change for work in self.accepted.values() if work.found is None]
         FaultInjectWork(inventory, accepted=self.accepted).finish(change, steps=steps)
 
-    async def request_key(self) -> Job:
+    async def request_key(self, principal: str = "user-1") -> Job:
         """Ask again for the key change; return its job."""
-        return await _request_key(self.pool, self.system, self.resolver())
+        return await _request_key(self.pool, self.system, self.resolver(), principal)
 
     async def request_teardown(self, *, force: bool = False) -> str:
         """Ask for the teardown as an administrator does; return its job."""
@@ -378,10 +378,13 @@ def worker_process(scene: Scene, name: str) -> Generator[Any]:
         child.close()
 
 
-async def _request_key(pool: AsyncConnectionPool, system: UUID, resolver: ProviderResolver) -> Job:
+async def _request_key(
+    pool: AsyncConnectionPool, system: UUID, resolver: ProviderResolver, principal: str = "user-1"
+) -> Job:
     """Ask for a key change as a contributor does."""
+    ctx = request_context(Role.CONTRIBUTOR, principal=principal)
     response = await ssh_access.authorize_ssh_key(
-        pool, request_context(Role.CONTRIBUTOR), str(system), AGENT_KEY, resolver=resolver
+        pool, ctx, str(system), AGENT_KEY, resolver=resolver
     )
     assert response.error_category is None, response
     async with pool.connection() as conn:

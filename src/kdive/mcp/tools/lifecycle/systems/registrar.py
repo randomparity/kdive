@@ -481,7 +481,8 @@ def _register_systems_authorize_ssh_key(
         A repeated call with the same key returns the earlier job, unless that job failed or was
         canceled, or the System was reprovisioned since; then it starts a new attempt. A
         reprovisioned guest has none of the keys that were added before. While the key is being
-        added, other changes to the System wait or are refused.
+        added, other changes to the System wait or are refused. The job fails ``guest_replaced`` if
+        the System was reprovisioned after the call.
 
         Each authorization job gives guest sshd up to {authorize_preflight_deadline_s} seconds on
         the worker's monotonic clock to answer its preflight, including reconnecting a forward
@@ -498,8 +499,7 @@ def _register_systems_authorize_ssh_key(
         activation: before that the call reports
         ``authority_system_preactivation_mutation_fenced``. It reports
         ``authority_ssh_forward_unreported`` when no port was stored, and its job fails
-        ``system_not_ready`` if the System leaves ``ready`` first. The job fails
-        ``guest_replaced`` if the System was reprovisioned after the call.
+        ``system_not_ready`` if the System leaves ``ready`` first. It cannot be reprovisioned.
         """
         return await _authorize_ssh_key(
             pool, current_context(), system_id, public_key, resolver=resolver

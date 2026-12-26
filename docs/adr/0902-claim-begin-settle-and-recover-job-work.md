@@ -154,8 +154,11 @@ in the guest, started over one SSH connection:
 - **The result is known.** Every attempt ends by reading the key back, so a repeat also settles what
   an interrupted attempt did.
 
-While the worker may still be alive, the hold stays, so no teardown or reprovision can put another
-guest behind the address of a call that has not connected yet.
+While the worker may still be alive, the hold stays, so no reprovision can put a new guest of the
+System behind the address of a call that has not connected yet. A guest of another System that gets
+this address refuses the call, because each System has its own login key. That also covers a System
+that belongs to a provider-host authority: its teardown does not wait for holds, and it cannot be
+reprovisioned.
 
 `ENDS_WITH_ITS_WORKER` in `kdive.services.effects` names this one operation, and a test fails if
 recovery treats any other in this way. The reasons above do not hold for a change that a provider

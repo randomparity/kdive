@@ -42,6 +42,7 @@
     {"path": "tests/jobs/handlers/test_runs_install.py", "classification": "owner-only", "evidence": "def test", "reason": "install helper coverage"},
     {"path": "tests/jobs/handlers/test_snapshot_handlers.py", "classification": "worker-act", "evidence": "_bind_worker_handler_calls"},
     {"path": "tests/jobs/handlers/test_ssh_authorize.py", "classification": "worker-act", "evidence": "authority_role_dsns"},
+    {"path": "tests/jobs/handlers/test_ssh_authorize_script.py", "classification": "owner-only", "evidence": "def test", "reason": "remote script coverage without a database"},
     {"path": "tests/jobs/handlers/test_ssh_reachable.py", "classification": "worker-act", "evidence": "authority_role_dsns"},
     {"path": "tests/jobs/handlers/test_system_authority.py", "classification": "owner-only", "evidence": "def test", "reason": "authority record coverage"},
     {"path": "tests/jobs/handlers/test_systems_bootstrap_key.py", "classification": "worker-act", "evidence": "_bind_worker_handler_calls"},

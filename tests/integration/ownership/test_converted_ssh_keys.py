@@ -166,7 +166,11 @@ def test_an_undisturbed_key_change(run: _Run, guests: Guests) -> None:
 def test_a_late_call_cannot_reach_the_guest_that_replaced_the_old_one(
     run: _Run, guests: Guests, lost: str
 ) -> None:
-    """The new guest has the address of the old one, and nothing replaces a held guest."""
+    """The new guest has the address of the old one, and the job was for the old guest.
+
+    A call without a connection dies with its service, which the kill here takes for granted; that
+    the hold waits for this proof is what the first case shows.
+    """
     connects = lost == "in the guest"
     step, event = ("script", "connected") if connects else ("connect", "calls")
 
@@ -314,6 +318,10 @@ def test_a_repeated_request_returns_the_job_of_this_guest(run: _Run, state: str)
         again = await world.request_key()
         assert (again.id, again.state) == (world.job.id, state)
         assert again.created_at == world.job.created_at
+        audited = await world.rows(
+            "SELECT 1 FROM audit_log WHERE tool = 'systems.authorize_ssh_key'"
+        )
+        assert len(audited) == 1, "a request that starts nothing was recorded as new"
 
     run(drive)
 
@@ -324,7 +332,11 @@ def test_a_repeated_request_tries_again_after_a_job_that_ended_early(
 ) -> None:
     async def drive(world: Scene) -> None:
         await world.owner.execute("UPDATE jobs SET state = %s", (state,))
-        again = await world.request_key()
+        again = await world.request_key("user-2")
+        requests = await world.rows(
+            "SELECT principal FROM audit_log WHERE tool = 'systems.authorize_ssh_key' ORDER BY ts"
+        )
+        assert [row["principal"] for row in requests] == ["user-1", "user-2"]
         assert (again.id, again.state, again.attempt) == (world.job.id, "queued", 0)
         assert await world.work() is not None
         await _expect(world, "succeeded", ["completed"])

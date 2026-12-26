@@ -33,6 +33,7 @@ from kdive.mcp.tools._common import not_found as _not_found
 from kdive.mcp.tools.lifecycle.support._idempotency import dedup_replay
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
+from kdive.security import audit
 from kdive.security.authz.context import RequestContext
 from kdive.security.authz.rbac import Role, require_role
 from kdive.security.ssh_authorized_key import validate_authorized_public_key
@@ -227,6 +228,19 @@ async def authorize_ssh_key(
                     job_authorizing(ctx, system.project),
                     dedup_key,
                     recycle=_REPEAT,
+                )
+                # A failed job that starts again keeps its first requester, so record this one.
+                await audit.record(
+                    conn,
+                    ctx,
+                    audit.AuditEvent(
+                        tool="systems.authorize_ssh_key",
+                        object_kind="systems",
+                        object_id=uid,
+                        transition="authorize_ssh_key:queued",
+                        args={"system_id": str(uid), "job_id": str(job.id)},
+                        project=system.project,
+                    ),
                 )
     return ToolResponse.from_job(job)
 
