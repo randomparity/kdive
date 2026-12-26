@@ -13,7 +13,6 @@ from pydantic import SecretStr
 
 from kdive.build_artifacts.limits import MAX_LEGACY_INSTALL_MODULE_BYTES
 from kdive.db.idempotency import run_step
-from kdive.db.locks import LockScope, advisory_xact_lock
 from kdive.db.repositories import RUNS, SYSTEMS
 from kdive.domain.capacity.state import SystemState
 from kdive.domain.capture import KDUMP_FAMILY, CaptureMethod
@@ -149,13 +148,10 @@ async def _begin(
 ) -> Effect | UUID:
     """Record the change, or return the System if this request already installed the kernel.
 
-    The Investigation lock keeps cleanup from retiring the build before the change is saved.
+    Cleanup does not retire the build in between: it counts a running job, then the open change.
     """
     run, system = plan.run, plan.system
-    async with (
-        before_call(conn, job, system.id),
-        advisory_xact_lock(conn, LockScope.INVESTIGATION, run.investigation_id),
-    ):
+    async with before_call(conn, job, system.id):
         await require_free(conn, system.id)
         if (await step_progress(conn, run.id)).install == RUN_STEP_SUCCEEDED:
             return system.id
