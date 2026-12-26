@@ -72,16 +72,17 @@ async def record_reading(
         )
         found = await cur.fetchall()
     blocks: list[HostBlock | None] = []
+    lost = (HostBlock.MISSING, HostBlock.CHANGED)
     for row in sorted(found, key=lambda row: (row["cordoned"], row["created_at"], row["id"])):
         accepted: UUID | None = row["accepted_host_id"]
         block = None if row["host_block"] is None else HostBlock(row["host_block"])
         if reading is None:
-            if block in (None, HostBlock.NOT_READ):
+            if block not in lost:
                 block = HostBlock.MISSING
         elif accepted is None or (block is HostBlock.NOT_READ and accepted == reading):
             accepted = reading
             block = HostBlock.DUPLICATE if await _open_row(conn, reading) else None
-        elif block in (None, HostBlock.NOT_READ) and accepted != reading:
+        elif block not in lost and accepted != reading:
             block = HostBlock.CHANGED
         await conn.execute(
             "UPDATE resources SET host_id = %(read)s, accepted_host_id = %(accepted)s, "

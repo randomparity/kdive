@@ -351,3 +351,33 @@ async def test_a_row_that_no_listed_host_belongs_to_is_named_once(
         await hosts.sweep()
     (message,) = caplog.messages
     assert f"local-libvirt resource {lost}" in message and "host-id.md" in message
+
+
+@pytest.mark.parametrize(
+    ("reading", "block"),
+    [
+        (synthetic_host_id(_A), "duplicate"),
+        (HostIdProblem.UNREADABLE, "duplicate"),
+        (HostIdProblem.MISSING, "missing"),
+        (uuid4(), "changed"),
+    ],
+    ids=["same", "unreadable", "missing", "other"],
+)
+async def test_a_duplicate_that_leads_to_another_machine_is_no_longer_one(
+    hosts: Hosts, reading: UUID | HostIdProblem, block: str
+) -> None:
+    """Only then no guest is created there, and its records can be inspected."""
+    hosts.inventory.set_host_id(_B, synthetic_host_id(_A))
+    await hosts.sweep()
+    hosts.inventory.set_host_id(_B, reading)
+    await hosts.sweep()
+    assert await hosts.blocks() == {_A: None, _B: block}
+    assert await hosts.accepted(_B) == synthetic_host_id(_A)
+
+
+async def test_two_hosts_that_exchange_their_addresses_are_both_closed(hosts: Hosts) -> None:
+    await hosts.sweep()
+    hosts.inventory.set_host_id(_A, synthetic_host_id(_B))
+    hosts.inventory.set_host_id(_B, synthetic_host_id(_A))
+    await hosts.sweep()
+    assert await hosts.blocks() == {_A: "changed", _B: "changed"}

@@ -145,13 +145,16 @@ async def _records(
 
     A row that was accepted with another ID than the listed one is left out: its address now leads
     to another machine, whose domains say nothing about it. So is one that had an ID which is now
-    missing. An ID that could not be read proves nothing, so the row stays in.
+    missing. An ID that could not be read proves nothing, so the row stays in unless it is already
+    closed for one of these reasons.
 
     With ``lock``, nobody else changes these rows or places work on them until the transaction ends.
     """
     query: LiteralString = (
         f"SELECT id, leaked_domains FROM resources WHERE {_ROWS_OF_HOST} "
-        "AND (%(unreadable)s OR accepted_host_id IS NOT DISTINCT FROM %(read)s::uuid) ORDER BY id"
+        "AND CASE WHEN %(unreadable)s THEN accepted_host_id IS NULL "
+        "OR COALESCE(host_block, '') NOT IN ('missing', 'changed') "
+        "ELSE accepted_host_id IS NOT DISTINCT FROM %(read)s::uuid END ORDER BY id"
     )
     cursor = await conn.execute(
         query + (" FOR NO KEY UPDATE" if lock else ""),

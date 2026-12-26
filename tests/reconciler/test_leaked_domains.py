@@ -583,3 +583,18 @@ async def test_the_log_names_a_host_by_its_label(
     unregistered, uninspected = caplog.messages
     assert "host-a" in unregistered and "host-a" in uninspected
     assert _URI not in caplog.text
+
+
+@pytest.mark.parametrize("block", ["missing", "changed"])
+async def test_an_unreadable_id_does_not_bring_a_lost_host_back_into_the_sweep(
+    fleet: Fleet, block: str
+) -> None:
+    await fleet.leak()
+    records = {"a": "removing"}
+    await fleet.conn.execute(
+        "UPDATE resources SET leaked_domains = %s, host_block = %s", (Jsonb(records), block)
+    )
+    fleet.host_id = HostIdProblem.UNREADABLE
+    async with fleet.pool.connection() as conn:
+        assert await sweep.repair_leaked_domains(conn, fleet, _RESOLVER, host_id_warnings={}) == 0
+    assert await fleet.records() == records
