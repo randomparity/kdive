@@ -336,6 +336,8 @@ that an interrupted one has ended (#3940, #3941, #3942).
 - **Let running provisions, reprovisions and installs finish before you upgrade.** KDIVE has no
   record of a call that the old version made. An interrupted job runs again if it has attempts left.
   If it has none, the System becomes `failed` without a teardown; run `systems.teardown` on it.
+  After an install only the job and its Run fail. The guest may then hold parts of the kernel, so
+  run `systems.reprovision` or `systems.teardown`.
 - **Local-libvirt must run on the worker's own host**, through `qemu:///system`, `qemu:///session`
   or a local socket. A `KDIVE_LIBVIRT_URI` that names another host is refused with the same reason.
   A `?socket=` path must belong to a libvirt daemon on the worker's own host. KDIVE cannot check

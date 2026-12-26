@@ -180,13 +180,6 @@ async def _require_unchanged(conn: AsyncConnection, run: Run, system: System) ->
                 "current_status": None if now is None else now.state.value,
             },
         )
-    locked = await RUNS.get(conn, run.id)
-    if locked is None or (locked.system_id, locked.build_ref) != (run.system_id, run.build_ref):
-        raise CategorizedError(
-            "the Run changed before its install began; call runs.install again",
-            category=ErrorCategory.CONFLICT,
-            details={"reason": "run_changed"},
-        )
     if run.build_ref is None:
         return
     build = await resolve_build(conn, run.investigation_id, run.build_ref)

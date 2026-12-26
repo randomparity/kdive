@@ -200,8 +200,9 @@ they mean for it:
 - **The open change is the running step.** The step row is written only when the install succeeded,
   in the transaction that closes the change. Nothing has to be dropped afterwards.
 - **A repeat is safe.** Every step of the local installer replaces what an earlier attempt left and
-  the domain's kernel is set last. So a call that returned an error may be repeated with the same
-  inputs. A timeout or a lost connection to libvirt is not such an error: the hold stays.
+  the domain's kernel is set last. A failed repeat keeps the files that the domain boots. So a call
+  that returned an error may be repeated with the same inputs. A timeout or a lost connection to
+  libvirt is not such an error: the hold stays.
 - **An attempt that finds its last call completed installs again.** The step was not saved then, and
   another Run may have installed its kernel in the same System since.
 - **After an unknown result** the job and its Run fail. If the job was canceled, both keep their
@@ -209,5 +210,6 @@ they mean for it:
   `systems.teardown` should follow. The reprovision is allowed because it begins with an authorized
   teardown.
 
-The workers are stopped before the upgrade to this version. A running install has no recorded
-change in the older versions, so nothing could tell afterwards whether such a call still runs.
+The server, the workers and the reconciler are stopped before the upgrade to this version. A running
+install has no recorded change in the older versions, so nothing could tell afterwards whether such
+a call still runs.
