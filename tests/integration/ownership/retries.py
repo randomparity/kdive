@@ -547,7 +547,9 @@ def exercise_ordinary_boundary(url: str, bucket: Bucket, method: str) -> None:
             assert row == ("succeeded", None)
             assert [draw[1] for draw in probe.draws] == [FaultPlane.BOOT]
             assert [name for name, _ in probe.delegates.calls] == ["boot"]
-        assert inventory.changes == [] and store.list_prefix("") == []
+        consoles = store.list_prefix(f"fault-inject/systems/{case.system}/console-{case.run}-")
+        assert len(consoles) == (method == "gdbstub"), "an ordinary boot saves one console log"
+        assert inventory.changes == [] and store.list_prefix("") == consoles
 
     with ExitStack() as stack:
         probe.watch(stack)

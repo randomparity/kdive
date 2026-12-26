@@ -1007,10 +1007,20 @@ def test_resolver_threads_shared_registry_into_provider_runtimes(
         )
 
     def fault(
-        *, inventory: FaultInjectInventory, store: ObjectStore, invocation: ProviderInvocation
+        *,
+        inventory: FaultInjectInventory,
+        secret_registry: SecretRegistry,
+        store: ObjectStore,
+        invocation: ProviderInvocation,
     ) -> ProviderRuntime:
+        seen["fault_registry"] = secret_registry
         seen["fault_store"] = store
-        return real_fault(inventory=inventory, store=store, invocation=invocation)
+        return real_fault(
+            inventory=inventory,
+            secret_registry=secret_registry,
+            store=store,
+            invocation=invocation,
+        )
 
     monkeypatch.setattr(composition, "_with_discovery_registration", attach)
     monkeypatch.setattr(composition.local_composition, "build_runtime", local)
@@ -1030,6 +1040,7 @@ def test_resolver_threads_shared_registry_into_provider_runtimes(
     assert seen["remote_registry"] is expected_registry
     assert seen["local_store"] is expected_store
     assert seen["remote_store"] is expected_store
+    assert seen["fault_registry"] is expected_registry
     assert seen["fault_store"] is expected_store
     assert seen["authority_factory"] is authority_factory
     assert len(registrations) == 1
