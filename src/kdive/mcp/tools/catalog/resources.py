@@ -391,6 +391,6 @@ def register(
         A platform operator also gets ``data.leaked_domains``: each leaked domain of the host by
         name with ``removing``, ``uninspected`` or ``inspected``. The first two stop new placement.
         The operator also gets ``data.host_id``, the KDIVE host ID that the host reported last, or
-        null. Two resources with the same ID are one physical host.
+        null. Two resources with the same ID are normally one physical host.
         """
         return await describe_resource(pool, current_context(), resource_id, resolver=resolver)

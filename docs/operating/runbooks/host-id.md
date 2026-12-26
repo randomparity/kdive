@@ -45,20 +45,24 @@ Each reconciler process warns once about each problem of a host:
 
 | Problem | Meaning | What to do |
 |---|---|---|
-| `missing` | libvirt answered that there is no ID. | Install it, as above. |
-| `not the one that it reported before` | The address leads to another machine, the operating system was installed again, or somebody ran `renew`. | Check the address and the machine. The guests that KDIVE knows may be on the old one. |
+| `missing` | libvirt answered that there is no ID. After an upgrade this is normal. On a host that had an ID, the pool was deleted, the operating system was installed again, or the address leads to another machine. | If the host had an ID, check the address and the machine first. Then install it, as above. KDIVE does not warn again when the new ID is another one. |
+| `not the one that it reported before` | The address leads to another machine, or somebody ran `renew`. | Check the address and the machine. The guests that KDIVE knows may be on the old one. |
 | `unreadable` | The read failed, for example because the storage daemon (`virtstoraged`) is not installed. This says nothing about the ID, and KDIVE keeps the last one. | The reconciler logs the error at level `INFO`. Test with `virsh -c <uri> pool-list --all`. |
 
 `data.host_id` is empty for `missing`, and before the first good read.
 
-Two resources with the same ID are one physical host, and each offers its own capacity. Remove one
-of them, or cordon it.
+Two resources with the same ID are normally one physical host, and each offers its own capacity.
+First make sure that they are not two machines, of which one is a clone (see below). If it is one
+machine, remove one of the resources, or cordon it.
 
 ## The stored ID belongs to another machine
 
 `ensure` and `show` say this if the ID was made for another machine: this system was cloned, or its
-machine ID was reset. The Ansible role stops for the same reason. Make sure that this is the machine
-you think it is. Then run `host-id.sh --connect <uri> renew` on it.
+machine ID was reset. Make sure that this is the machine you think it is. Then run
+`host-id.sh --connect <uri> renew` on it.
+
+The Ansible role stops for the same reason, and its later steps have not run then. After `renew`, run
+the playbook again.
 
 `renew` deletes the old ID before it creates the new one. If it stops in between, the host has no
 ID, and the reconciler reports it as `missing`. Run `renew` again.

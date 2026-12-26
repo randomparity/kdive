@@ -44,7 +44,8 @@ main() {
   fi
   [[ $# == 1 && "$1" =~ ^(ensure|show|renew)$ ]] ||
     fail "usage: host-id.sh [--connect URI] ensure|show|renew"
-  # The ID is computed here, so it must not go to the libvirt of another machine.
+  # The ID is computed here, so it must not go to the libvirt of another machine. A local socket
+  # that is forwarded to one cannot be seen here.
   [[ "$uri" =~ ^[a-z]+(\+unix)?:/// ]] ||
     fail "$uri is not on this machine; run the script on the host itself, for example over SSH"
   own=$(systemd-id128 machine-id --app-specific="$application_id" --uuid) ||
