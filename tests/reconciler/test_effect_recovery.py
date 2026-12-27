@@ -32,7 +32,7 @@ from tests.reconcile_helpers import make_reconcile_config
 from tests.reconciler.conftest import connect, seed_system
 from tests.support.effects import (
     add_incarnation,
-    end_incarnation,
+    end_owner,
     hold_system,
     local_binding,
 )
@@ -66,7 +66,7 @@ class _Case:
     own_boot: str = "boot-1"
 
     async def end_worker(self) -> None:
-        await end_incarnation(self.owner, self.worker)
+        await end_owner(self.owner, self.worker)
 
     async def reboot(self) -> None:
         await self.end_worker()
@@ -131,7 +131,11 @@ def _recover(
             )
             row = await (await owner.execute("SELECT job_id, domain_name FROM effects")).fetchone()
             assert row is not None
-            change = RecordedChange(row[0], 1, operation)
+            change = (
+                RecordedChange.without_job(effect, operation)
+                if row[0] is None
+                else RecordedChange(row[0], 1, operation)
+            )
             case = _Case(owner, system, effect, worker, change, row[1])
             await prepare(case)
             boot_id.write_text(f"{case.own_boot}\n")

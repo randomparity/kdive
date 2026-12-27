@@ -1,5 +1,7 @@
 """Record a change to a System before the call that makes it, and check for holds (#3940).
 
+A change belongs to the claim of a job, or to one run of the server or reconciler (#3989).
+
 An ``effects`` row is saved before the provider call. Until it is closed it is a hold: the call may
 still be changing the System, so nothing else may. ``kdive.reconciler.repairs.effects`` closes rows
 whose worker did not. Lock order is the System, then the job. No lock is held during the call.
@@ -12,6 +14,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
+from hashlib import sha256
 from typing import Any, LiteralString
 from uuid import UUID
 
@@ -23,6 +26,7 @@ from pydantic import SecretStr
 from kdive.db.locks import LockScope, advisory_xact_lock
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import Job
+from kdive.providers.ports.work_status import RecordedChange
 from kdive.serialization import JsonValue
 
 HELD_REASON = "system_held"
@@ -31,12 +35,17 @@ HELD_DETAIL = "an earlier change to this System has not been confirmed as finish
 
 
 class EffectOperation(StrEnum):
-    """The recorded operations, named after the provider port method or the job that runs them."""
+    """The recorded operations, named after the provider port method or the job that runs them.
+
+    Only a service run makes a ``DEBUG_DETACH``, and only jobs make the others. No service records
+    one before debugger calls are converted (#3989).
+    """
 
     PROVISION = "provision"
     TEARDOWN = "teardown"
     AUTHORIZE_SSH_KEY = "authorize_ssh_key"
     INSTALL = "install"
+    DEBUG_DETACH = "debug_detach"
 
 
 # The changes that create or remove a guest. Only they say whether a System still has one; a key
@@ -58,13 +67,16 @@ class EffectResult(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class Effect:
-    """One recorded change; it holds its System while ``closed_at`` is ``None``."""
+    """One recorded change; it holds its System while ``closed_at`` is ``None``.
+
+    Its owner is a job's claim and the worker that held it, or else ``service_run``.
+    """
 
     id: UUID
     system_id: UUID
-    job_id: UUID
-    claim_number: int
-    worker: str
+    job_id: UUID | None
+    claim_number: int | None
+    worker: str | None
     operation: str
     domain_name: str
     begun_at: datetime
@@ -73,11 +85,22 @@ class Effect:
     result: str | None
     closed_by: str | None
     local_endpoint: str | None
+    service_run: UUID | None
+
+    @property
+    def call(self) -> RecordedChange:
+        """Name the provider call of this change."""
+        if self.job_id is None or self.claim_number is None:
+            return RecordedChange.without_job(self.id, self.operation)
+        return RecordedChange(self.job_id, self.claim_number, self.operation)
 
 
 @dataclass(frozen=True, slots=True)
 class Hold:
-    """An unfinished change and what is already proved about it."""
+    """An unfinished change and what is already proved about it.
+
+    ``worker_ended`` is about the service run if that owns the change.
+    """
 
     effect: Effect
     worker_ended: bool
@@ -136,6 +159,17 @@ class ClaimLost(CategorizedError):
             "the worker no longer holds this job, so it may not start a change",
             category=ErrorCategory.CONFLICT,
             details={"reason": "job_claim_lost", "job_id": str(job_id)},
+        )
+
+
+class ServiceRunRefused(CategorizedError):
+    """Refuse to start a change for a service run that is unknown, ended, or another service's."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "this service run may not start a change; its start was not recorded, or its end was",
+            category=ErrorCategory.CONFLICT,
+            details={"reason": "service_run_refused"},
         )
 
 
@@ -246,11 +280,14 @@ async def read_hold(conn: AsyncConnection, system_id: UUID) -> Hold | None:
 
 
 async def read_stalled_hold(conn: AsyncConnection, system_id: UUID) -> Hold | None:
-    """Return the System's hold, unless its worker still holds the job and is making the call."""
+    """Return the System's hold, unless its worker still holds the job and is making the call.
+
+    A service run has no lease, so the hold of its change is always returned.
+    """
     effect = await _effect(
         conn,
-        "SELECT e.* FROM effects e JOIN jobs j ON j.id = e.job_id "
-        "WHERE e.system_id = %s AND e.closed_at IS NULL AND NOT (j.state = 'running' "
+        "SELECT * FROM effects e WHERE e.system_id = %s AND e.closed_at IS NULL "
+        "AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id = e.job_id AND j.state = 'running' "
         "AND j.claim_number = e.claim_number AND j.lease_expires_at > clock_timestamp())",
         (system_id,),
     )
@@ -398,6 +435,47 @@ async def begin(
     return effect
 
 
+async def begin_for_service(
+    conn: AsyncConnection,
+    change_id: UUID,
+    system_id: UUID,
+    domain_name: str,
+    operation: EffectOperation,
+    *,
+    local_endpoint: str | None,
+    credential: SecretStr,
+) -> Effect:
+    """Save a change of the service run that ``credential`` names, before its provider call.
+
+    The caller picks a new ``change_id``, so that it can look for the change if the reply is lost.
+
+    Raises:
+        ServiceRunRefused: The run may not start a change.
+        SystemHeld: Another change to the System is unfinished.
+    """
+    async with conn.transaction(), advisory_xact_lock(conn, LockScope.SYSTEM, system_id):
+        await require_free(conn, system_id)
+        effect = await _effect(
+            conn,
+            "SELECT * FROM begin_service_effect(%s, %s, %s, %s, %s, %s)",
+            (
+                change_id,
+                _digest(credential),
+                system_id,
+                operation.value,
+                domain_name,
+                local_endpoint,
+            ),
+        )
+    if effect is None:
+        raise ServiceRunRefused
+    return effect
+
+
+def _digest(credential: SecretStr) -> bytes:
+    return sha256(credential.get_secret_value().encode()).digest()
+
+
 async def finish(
     conn: AsyncConnection,
     effect: Effect,
@@ -407,17 +485,26 @@ async def finish(
     credential: SecretStr,
     run_id: UUID | None = None,
 ) -> bool:
-    """Close the change and run ``settle`` in one transaction, if the claim is still current.
+    """Close the change and run ``settle`` in one transaction, if its owner still holds it.
 
     ``settle`` saves the System, Run ``run_id``, job, billing and audit on ``conn``. Returns
-    ``False``, with nothing saved, when the claim has ended or the change is already closed.
+    ``False``, with nothing saved, when the claim or service run has ended or the change is already
+    closed.
     """
     async with locked_target(conn, effect.system_id, run_id):
-        claim = await _claim(conn, effect.job_id, effect.worker, effect.claim_number, credential)
-        if claim != "current" or not await _record_return(conn, effect, result, credential):
+        if not await _may_finish(conn, effect, credential) or not await _record_return(
+            conn, effect, result, credential
+        ):
             return False
         await settle()
     return True
+
+
+async def _may_finish(conn: AsyncConnection, effect: Effect, credential: SecretStr) -> bool:
+    if effect.job_id is None or effect.worker is None or effect.claim_number is None:
+        return True  # recording the return checks the service run
+    claim = await _claim(conn, effect.job_id, effect.worker, effect.claim_number, credential)
+    return claim == "current"
 
 
 async def finish_without_change(
@@ -442,11 +529,12 @@ async def finish_without_change(
 async def record_return(
     conn: AsyncConnection, effect: Effect, result: EffectResult | None, *, credential: SecretStr
 ) -> bool:
-    """Let a worker record that its own call returned, even after its job ended.
+    """Let a worker, even after its job ended, or a service run record that its own call returned.
 
     ``result`` is set only for a definite provider reply; it closes the change. Without one the
-    hold stays, but recovery then knows that the worker is finished. Nothing else is changed.
-    Returns ``False`` when another claim has taken over or the change is already closed.
+    hold stays, but recovery then knows that the caller is finished. Nothing else is changed.
+    Returns ``False`` when another claim has taken over, the service run has ended or the change is
+    already closed.
     """
     async with conn.transaction(), advisory_xact_lock(conn, LockScope.SYSTEM, effect.system_id):
         return await _record_return(conn, effect, result, credential)
@@ -455,9 +543,8 @@ async def record_return(
 async def _record_return(
     conn: AsyncConnection, effect: Effect, result: EffectResult | None, credential: SecretStr
 ) -> bool:
-    row = await _one(
-        conn,
-        "SELECT record_effect_return(%s, sha256(convert_to(%s, 'UTF8')), %s)",
-        (effect.id, credential.get_secret_value(), None if result is None else result.value),
-    )
-    return row[0]
+    query: LiteralString = "SELECT record_effect_return(%s, %s, %s)"
+    if effect.service_run is not None:
+        query = "SELECT record_service_effect_return(%s, %s, %s)"
+    found = None if result is None else result.value
+    return (await _one(conn, query, (effect.id, _digest(credential), found)))[0]

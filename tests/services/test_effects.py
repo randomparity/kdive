@@ -26,6 +26,7 @@ from tests.conftest import _RoleDsns
 from tests.reconciler.conftest import connect, seed_run, seed_system
 from tests.support.effects import (
     add_incarnation,
+    add_service_run,
     end_incarnation,
     hold_system,
     local_binding,
@@ -353,8 +354,9 @@ def test_a_running_change_is_not_a_stalled_one(
     _run(migrated_url, authority_role_dsns, check)
 
 
+@pytest.mark.parametrize("operation", ["teardown", "debug_detach"])
 def test_a_change_is_tied_to_the_boot_it_was_made_in(
-    migrated_url: str, authority_role_dsns: _RoleDsns
+    migrated_url: str, authority_role_dsns: _RoleDsns, operation: str
 ) -> None:
     async def drive() -> None:
         async with (
@@ -362,20 +364,22 @@ def test_a_change_is_tied_to_the_boot_it_was_made_in(
             await AsyncConnection.connect(authority_role_dsns("kdive_reconciler")) as reconciler,
         ):
             system = await seed_system(owner)
-            await hold_system(owner, system)
-            change = await effects.last_change(reconciler, system)
-            assert change is not None
+            await hold_system(owner, system, operation=operation)
+            hold = await effects.read_hold(reconciler, system)
+            assert hold is not None
+            change = hold.effect
             assert await effects.made_in_boot(reconciler, change, "boot-1")
             assert not await effects.made_in_boot(reconciler, change, "boot-2")
 
     asyncio.run(drive())
 
 
-def test_only_one_unfinished_change_fits_a_system(migrated_url: str) -> None:
+@pytest.mark.parametrize("operation", ["teardown", "debug_detach"])
+def test_only_one_unfinished_change_fits_a_system(migrated_url: str, operation: str) -> None:
     async def drive() -> None:
         async with await connect(migrated_url) as conn:
             system, other = await seed_system(conn), await seed_system(conn)
-            effect_id, _ = await hold_system(conn, system)
+            effect_id, _ = await hold_system(conn, system, operation=operation)
             await hold_system(conn, other)
             with pytest.raises(psycopg.errors.UniqueViolation):
                 await hold_system(conn, system)
@@ -385,11 +389,14 @@ def test_only_one_unfinished_change_fits_a_system(migrated_url: str) -> None:
     asyncio.run(drive())
 
 
-def test_a_held_systems_job_waits_without_using_an_attempt(migrated_url: str) -> None:
+@pytest.mark.parametrize("operation", ["teardown", "debug_detach"])
+def test_a_held_systems_job_waits_without_using_an_attempt(
+    migrated_url: str, operation: str
+) -> None:
     async def drive() -> None:
         async with await connect(migrated_url) as conn:
             held, free = await seed_system(conn), await seed_system(conn)
-            effect_id, _ = await hold_system(conn, held)
+            effect_id, _ = await hold_system(conn, held, operation=operation)
             for system in (held, free):
                 payload = TeardownPayload(system_id=str(system))
                 await queue.enqueue(conn, JobKind.TEARDOWN, payload, _AUTH, str(uuid4()))
@@ -463,19 +470,24 @@ def test_every_job_kind_that_changes_a_system_waits(migrated_url: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("later", "rebooted"),
+    ("host", "boot", "rebooted"),
     [
-        (None, False),
-        (local_binding(), False),
-        (local_binding(host="host-b", boot_id="boot-2"), False),
-        (local_binding(boot_id="boot-2"), True),
+        (None, "", False),
+        ("host-a", "boot-1", False),
+        ("host-b", "boot-2", False),
+        ("host-a", "boot-2", True),
     ],
-    ids=["no-later-worker", "same-boot", "another-host", "same-host-rebooted"],
+    ids=["no-later-run", "same-boot", "another-host", "same-host-rebooted"],
 )
-def test_a_reboot_is_proved_only_by_a_later_worker_on_the_same_host(
+@pytest.mark.parametrize("later", ["worker", "reconciler"])
+@pytest.mark.parametrize("operation", ["teardown", "debug_detach"])
+def test_a_reboot_is_proved_only_by_a_later_run_on_the_same_host(
     migrated_url: str,
     authority_role_dsns: _RoleDsns,
-    later: dict[str, str] | None,
+    operation: str,
+    later: str,
+    host: str | None,
+    boot: str,
     rebooted: bool,
 ) -> None:
     async def drive() -> None:
@@ -484,12 +496,41 @@ def test_a_reboot_is_proved_only_by_a_later_worker_on_the_same_host(
             await AsyncConnection.connect(authority_role_dsns("kdive_server")) as server,
         ):
             system = await seed_system(owner)
-            await hold_system(owner, system)
-            if later is not None:
-                await add_incarnation(owner, "later", later)
+            # A run that is already there when the change begins proves nothing.
+            await add_incarnation(owner, "earlier", local_binding(boot_id="boot-0"))
+            await hold_system(owner, system, operation=operation)
+            if host is not None and later == "worker":
+                await add_incarnation(owner, "later", local_binding(host=host, boot_id=boot))
+            elif host is not None:
+                await add_service_run(owner, later, host=host, boot_id=boot)
             hold = await effects.read_hold(server, system)
             assert hold is not None
             assert (hold.worker_ended, hold.host_rebooted) == (False, rebooted)
+
+    asyncio.run(drive())
+
+
+@pytest.mark.parametrize("empty", ["host", "boot_id"])
+def test_a_worker_without_a_host_or_boot_id_neither_proves_nor_has_a_reboot(
+    migrated_url: str, empty: str
+) -> None:
+    async def drive() -> None:
+        async with await connect(migrated_url) as owner:
+            system = await seed_system(owner)
+            _change, worker = await hold_system(owner, system)
+            # Every other fact would prove a reboot.
+            nameless = {**local_binding(boot_id="boot-2"), empty: ""}
+            await add_incarnation(owner, "nameless", nameless)
+            held = [await effects.read_hold(owner, system)]
+            await add_incarnation(owner, "later", local_binding(boot_id="boot-3"))
+            held.append(await effects.read_hold(owner, system))
+            await owner.execute(
+                "UPDATE worker_incarnations SET authority_binding = authority_binding || %s "
+                "WHERE incarnation = %s",
+                (Jsonb({empty: ""}), worker),
+            )
+            held.append(await effects.read_hold(owner, system))
+            assert [hold and hold.host_rebooted for hold in held] == [False, True, False]
 
     asyncio.run(drive())
 
@@ -580,11 +621,16 @@ def test_the_change_functions_resolve_names_in_the_system_catalog_first(migrated
                     "effect_proofs",
                     "effect_made_in_boot",
                     "requeue_held_worker_job",
+                    "record_service_start",
+                    "record_service_end",
+                    "lock_service_run",
+                    "begin_service_effect",
+                    "record_service_effect_return",
                 ],
             ),
         ).fetchall()
-    assert len(rows) == 6
-    assert {tuple(config) for _, config in rows} == {("search_path=pg_catalog, pg_temp",)}
+    assert len(rows) == 11
+    assert {config[0] for _, config in rows} == {"search_path=pg_catalog, pg_temp"}
 
 
 def test_a_job_starts_only_its_own_changes_on_its_own_system(

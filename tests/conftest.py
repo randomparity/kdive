@@ -239,6 +239,7 @@ def authority_role_logins(
             "kdive_server",
             "kdive_worker",
             "kdive_reconciler",
+            "kdive_lifecycle_witness",
             "kdive_provider_authority",
         )
     }

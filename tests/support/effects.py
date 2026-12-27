@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from hashlib import sha256
 from typing import Any
 from uuid import UUID, uuid4
 
 import psycopg
 from psycopg.types.json import Jsonb
+from pydantic import SecretStr
 
 from kdive.worker_lifecycle.authority_store import CURRENT_WORKER_FENCE_PROTOCOL
 
@@ -32,6 +34,34 @@ async def add_incarnation(
     )
 
 
+async def add_service_run(
+    conn: psycopg.AsyncConnection[Any],
+    service: str,
+    *,
+    host: str = "host-a",
+    boot_id: str = "boot-1",
+) -> tuple[UUID, SecretStr]:
+    """Record one start of a service, as its witness would; return its ID and credential."""
+    run, credential = uuid4(), SecretStr(uuid4().hex)
+    await conn.execute(
+        "SELECT record_service_start(%s, %s, %s, %s, %s)",
+        (run, service, host, boot_id, credential_hash(credential)),
+    )
+    return run, credential
+
+
+def credential_hash(credential: SecretStr) -> bytes:
+    return sha256(credential.get_secret_value().encode()).digest()
+
+
+async def end_owner(conn: psycopg.AsyncConnection[Any], owner: str) -> None:
+    """End the worker or service run that :func:`hold_system` returned."""
+    await end_incarnation(conn, owner)
+    await conn.execute(
+        "SELECT record_service_end(id) FROM service_runs WHERE id::text = %s", (owner,)
+    )
+
+
 async def end_incarnation(conn: psycopg.AsyncConnection[Any], name: str) -> None:
     await conn.execute(
         "UPDATE worker_incarnations SET state = 'terminated', terminated_at = clock_timestamp(), "
@@ -48,10 +78,27 @@ async def hold_system(
     domain_name: str | None = None,
     local_endpoint: str | None = "qemu:///system",
 ) -> tuple[UUID, str]:
-    """Save an unfinished change to the System; return its ID and its worker.
+    """Save an unfinished change to the System; return its ID and its worker or service run.
 
-    The change's job names no System and has ended, so only the hold can stop another path.
+    The change's job names no System and has ended, so only the hold can stop another path. A
+    ``debug_detach`` has no job and belongs to a server run.
     """
+    if operation == "debug_detach":
+        run, _credential = await add_service_run(conn, "server")
+        change = uuid4()
+        await conn.execute(
+            "INSERT INTO effects (id, system_id, service_run, operation, domain_name, "
+            "local_endpoint) VALUES (%s, %s, %s, %s, %s, %s)",
+            (
+                change,
+                system_id,
+                run,
+                operation,
+                domain_name or f"kdive-{system_id}",
+                local_endpoint,
+            ),
+        )
+        return change, str(run)
     worker = f"holder-{uuid4()}"
     await add_incarnation(conn, worker, local_binding())
     cursor = await conn.execute(

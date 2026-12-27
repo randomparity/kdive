@@ -16,7 +16,8 @@ from psycopg.types.json import Jsonb
 
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.reconciler.cleanup.artifacts.artifact_retention import gc_investigation_artifacts
-from tests.reconciler.conftest import connect
+from tests.reconciler.conftest import connect, seed_system
+from tests.support.effects import hold_system
 
 
 class _RecordingStore:
@@ -248,6 +249,10 @@ def test_settled_install_releases_generation_pin(migrated_url: str) -> None:
                 "VALUES ('install', %s::jsonb, 'failed', 3, '{}'::jsonb, %s)",
                 (Jsonb({"run_id": str(run_id)}), f"install-{run_id}"),
             )
+            # A debugger call that still holds the System does not read the build.
+            system = await seed_system(conn)
+            await conn.execute("UPDATE runs SET system_id = %s WHERE id = %s", (system, run_id))
+            await hold_system(conn, system, operation="debug_detach")
         finally:
             await conn.close()
 

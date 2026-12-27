@@ -1,4 +1,4 @@
-"""Close recorded changes whose worker did not finish them (#3940)."""
+"""Close recorded changes whose worker or service run did not finish them (#3940)."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ from kdive.jobs.payloads import Authorizing, TeardownPayload, run_id_from_payloa
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import ProviderRuntime
-from kdive.providers.ports.work_status import ChangeTarget, RecordedChange, WorkState
+from kdive.providers.ports.work_status import ChangeTarget, WorkState
 from kdive.reconciler.repairs.allocations import SYSTEM_RECONCILER_PRINCIPAL
 from kdive.reconciler.repairs.systems import SystemRepairProgress
 from kdive.security import audit
@@ -56,6 +56,7 @@ _log = logging.getLogger(__name__)
 
 _BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 _UNSETTLED_LIMIT = 100
+_AUDIT_TOOLS = {"install": "runs.install", "debug_detach": "debug.end_session"}
 _BUILDS = {
     SystemState.PROVISIONING: JobKind.PROVISION,
     SystemState.REPROVISIONING: JobKind.REPROVISION,
@@ -78,10 +79,10 @@ async def recover_unfinished_effects(
 ) -> int:
     """Close each unfinished change that has both proofs; return how many were closed.
 
-    The proofs are that the worker which made the call is finished or dead, and that the provider
-    can no longer act on it. Without both, the change stays open and keeps its System held. An SSH
-    key change needs only the first (ADR 0902, amendment of 2026-12-26); its next attempt adds the
-    key again.
+    The proofs are that the worker or service run which made the call is finished or dead, and that
+    the provider can no longer act on it. Without both, the change stays open and keeps its System
+    held. An SSH key change needs only the first (ADR 0902, amendment of 2026-12-26); its next
+    attempt adds the key again.
     """
     async with conn.transaction(), conn.cursor(row_factory=class_row(Effect)) as cur:
         await cur.execute("SELECT * FROM effects WHERE closed_at IS NULL ORDER BY begun_at, id")
@@ -138,7 +139,7 @@ def _inspect(runtime: ProviderRuntime, hold: Hold, same_daemon: bool) -> EffectR
     """Return what the change did, or ``None`` while the provider may still act on it."""
     effect = hold.effect
     answer = runtime.check_work(
-        RecordedChange(effect.job_id, effect.claim_number, effect.operation),
+        effect.call,
         ChangeTarget(effect.system_id, effect.domain_name),
     )
     if answer.found is not None:
@@ -155,6 +156,7 @@ def _inspect(runtime: ProviderRuntime, hold: Hold, same_daemon: bool) -> EffectR
 
 
 async def _close(conn: AsyncConnection, effect: Effect, result: EffectResult) -> bool:
+    """Close the change. If it was a job's and its result is unknown, also fail the job."""
     run_id = await _installed_run(conn, effect)
     async with locked_target(conn, effect.system_id, run_id):
         await conn.execute("SELECT 1 FROM jobs WHERE id = %s FOR UPDATE", (effect.job_id,))
@@ -165,8 +167,8 @@ async def _close(conn: AsyncConnection, effect: Effect, result: EffectResult) ->
         )
         if cursor.rowcount != 1:
             return False
-        if result is EffectResult.UNKNOWN:
-            await _fail_job(conn, effect, run_id)
+        if result is EffectResult.UNKNOWN and effect.job_id is not None:
+            await _fail_job(conn, effect, effect.job_id, run_id)
         system = await SYSTEMS.get(conn, effect.system_id)
         if system is not None:
             await _audit(conn, system, effect.operation, f"held->recovered:{result.value}")
@@ -180,7 +182,9 @@ async def _installed_run(conn: AsyncConnection, effect: Effect) -> UUID | None:
     return run_id_from_payload(JobKind.INSTALL, job["payload"])
 
 
-async def _fail_job(conn: AsyncConnection, effect: Effect, run_id: UUID | None) -> None:
+async def _fail_job(
+    conn: AsyncConnection, effect: Effect, job_id: UUID, run_id: UUID | None
+) -> None:
     """Fail the job whose change has an unknown result, so that no attempt repeats the change.
 
     An install's Run ``run_id`` fails with its job, as it does when a worker fails the job.
@@ -193,7 +197,7 @@ async def _fail_job(conn: AsyncConnection, effect: Effect, run_id: UUID | None) 
     advice = _UNKNOWN_ADVICE[operation]
     context: dict[str, str] = {"failure_detail_reason": UNKNOWN_RESULT_REASON}
     if operation is EffectOperation.TEARDOWN:
-        job = await _one(conn, "SELECT kind FROM jobs WHERE id = %s", (effect.job_id,))
+        job = await _one(conn, "SELECT kind FROM jobs WHERE id = %s", (job_id,))
         if job["kind"] == JobKind.REPROVISION.value:
             advice = _UNKNOWN_REPLACEMENT_ADVICE
         else:
@@ -212,7 +216,7 @@ async def _fail_job(conn: AsyncConnection, effect: Effect, run_id: UUID | None) 
             Jsonb(context),
             message,
             ErrorCategory.INFRASTRUCTURE_FAILURE.value,
-            effect.job_id,
+            job_id,
             [JobState.QUEUED.value, JobState.RUNNING.value, JobState.FAILED.value],
         ),
     )
@@ -221,7 +225,7 @@ async def _fail_job(conn: AsyncConnection, effect: Effect, run_id: UUID | None) 
             conn,
             run_id,
             ErrorCategory.INFRASTRUCTURE_FAILURE,
-            effect.job_id,
+            job_id,
             eligible_states=run_failure_eligible_states(JobKind.INSTALL),
         )
 
@@ -395,7 +399,7 @@ async def _audit(conn: AsyncConnection, system: System, operation: str, transiti
         conn,
         principal=SYSTEM_RECONCILER_PRINCIPAL,
         event=audit.AuditEvent(
-            tool="runs.install" if operation == "install" else f"systems.{operation}",
+            tool=_AUDIT_TOOLS.get(operation, f"systems.{operation}"),
             object_kind="systems",
             object_id=system.id,
             transition=transition,
