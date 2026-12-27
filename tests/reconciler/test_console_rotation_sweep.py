@@ -230,7 +230,10 @@ def test_the_positions_of_gone_systems_are_deleted(
                 await save_cursor(conn, systems[state], held)
             dsn = authority_role_dsns("kdive_reconciler")
             async with AsyncConnectionPool(dsn, min_size=1, max_size=2) as pool:
-                await run_repair(pool, _SWEEP)
+                deleted = await run_repair(
+                    pool, console_rotation_repairs.delete_gone_console_cursors
+                )
+            assert deleted == 2
             return {s: await read_cursor(conn, systems[s]) == held for s in systems}
 
     assert asyncio.run(_run()) == {

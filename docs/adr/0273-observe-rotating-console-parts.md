@@ -180,8 +180,8 @@ parts of the next boot, because they got the names of the parts that were alread
   new position together. If a check fails, it saves nothing.
 - **Names of its own.** Each attempt uploads its parts as `console-part-<gen>-<index>-<id>`, with an
   id that no other attempt uses. So it cannot replace the bytes of a saved part. It deletes its
-  objects if it could not save them. If the worker dies first, the System-object sweep (ADR-0524)
-  deletes them once the System is gone.
+  objects if it could not save them. If the worker dies first or is stopped during an upload, the
+  System-object sweep (ADR-0524) deletes them once the System is gone.
 - **The boot is read with the text.** The worker reads the marker of the boot together with the log.
   Before, the reconciler read it when it queued the job, so a restart in between could put text of
   the new boot under the old generation.

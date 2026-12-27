@@ -388,8 +388,9 @@ def test_register_forwards_repair_ports_to_handler(monkeypatch: pytest.MonkeyPat
     asyncio.run(_run())
 
 
-_NINE_PERMISSION_FAILURES = {
+_TEN_PERMISSION_FAILURES = {
     "abandoned_jobs",
+    "gone_console_cursors_deleted",
     "terminal_authority_system_attempts",
     "reaped_dump_volumes",
     "reaped_captures",
@@ -401,7 +402,7 @@ _NINE_PERMISSION_FAILURES = {
 }
 
 
-def test_actual_server_role_reports_nine_permission_failures(
+def test_actual_server_role_reports_ten_permission_failures(
     authority_role_dsns: Callable[[str], str],
     migrated_url: str,
 ) -> None:
@@ -418,11 +419,11 @@ def test_actual_server_role_reports_nine_permission_failures(
         assert response.status == "error"
         assert response.error_category == "infrastructure_failure"
         assert response.suggested_next_actions == []
-        assert set(str(response.data["failures"]).split(",")) == _NINE_PERMISSION_FAILURES
+        assert set(str(response.data["failures"]).split(",")) == _TEN_PERMISSION_FAILURES
         details = response.data["repair_failures"]
         assert isinstance(details, list)
         assert {entry["repair_kind"] for entry in details if isinstance(entry, dict)} == (
-            _NINE_PERMISSION_FAILURES
+            _TEN_PERMISSION_FAILURES
         )
         assert all(
             isinstance(entry, dict)
