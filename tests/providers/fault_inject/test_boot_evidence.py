@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from typing import Any
+from unittest.mock import patch
 from uuid import UUID
 
 import pytest
@@ -16,6 +17,7 @@ from kdive.domain.catalog.artifacts import Sensitivity
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import JobKind
+from kdive.jobs.handlers.runs import boot_evidence
 from kdive.jobs.handlers.runs.boot import boot_handler
 from kdive.jobs.payloads import Authorizing, BootPayload
 from kdive.profiles.provisioning import ProvisioningProfile
@@ -161,6 +163,20 @@ def test_a_boot_without_a_verdict_fails(
 
         assert failed.value.category is ErrorCategory.READINESS_FAILURE
         assert len(scene.store.objects) == (script.console is not None), "one object per attempt"
+
+    _drive(migrated_url, body)
+
+
+def test_a_boot_that_ends_with_an_unexpected_error_keeps_its_console(migrated_url: str) -> None:
+    async def body(scene: _Scene) -> None:
+        with (
+            patch.object(boot_evidence, "record_crash_halted_live", side_effect=RuntimeError),
+            pytest.raises(RuntimeError),
+        ):
+            await scene.boot(BootScript(console=_PANIC, ready=False), None)
+
+        assert list(scene.store.objects.values()) == [_PANIC]
+        assert len(await scene.rows("SELECT 1 FROM artifacts")) == 1
 
     _drive(migrated_url, body)
 
