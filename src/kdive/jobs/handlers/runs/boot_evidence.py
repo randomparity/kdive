@@ -224,12 +224,16 @@ async def _gdbstub_answered(
         return False
 
 
-def crash_not_saved(run: Run) -> CategorizedError:
-    """Return the failure of a boot whose expected crash happened, but left no evidence."""
+def crash_not_saved(run: Run, boot_error: CategorizedError | None = None) -> CategorizedError:
+    """Return the failure of a boot whose expected crash happened, but left no evidence.
+
+    It keeps the details of ``boot_error``, among them the crash signature that ``runs.get`` shows.
+    """
+    seen = {} if boot_error is None else boot_error.details
     return CategorizedError(
         "the expected crash happened, but its console text could not be saved",
         category=ErrorCategory.INFRASTRUCTURE_FAILURE,
-        details={"reason": "crash_evidence_not_saved", "run_id": str(run.id)},
+        details={**seen, "reason": "crash_evidence_not_saved", "run_id": str(run.id)},
     )
 
 

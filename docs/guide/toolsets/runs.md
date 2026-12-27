@@ -30,20 +30,23 @@ the build through `build_ref`. `systems.teardown` removes the System instead.
 
 A canceled install or boot does not start again by itself, and its Run keeps its state. The guest may
 hold parts of the kernel after a canceled install. Once `systems.get` no longer shows
-`data.recovery`, call `runs.install` or `runs.boot` again: the same job then starts from the
-beginning. If the result of the canceled call cannot be found out, call `systems.reprovision` first.
+`data.recovery`, call `runs.install` or `runs.boot` again, without the `idempotency_key` of the first
+call: the same job then starts from the beginning. If the result of the canceled call cannot be found
+out, call `systems.reprovision` first. This does not hold for a boot through a provider-host
+authority: it stays canceled, and `runs.boot` returns the canceled job.
 
 A boot holds its System in the same way until its result is saved. Meanwhile `runs.install` and a
 forced `runs.boot` of the Run return `step_in_progress` with the `job_id` to wait for, and
 `systems.reprovision` returns `conflict`: wait for the boot job, then call it again. If the job has
 ended but its call has not, they name `systems.get`, which shows what is missing. `systems.teardown`
 is accepted. It starts after the current boot attempt, and a boot that failed is not tried again
-then: its job fails with `system_not_ready`. A guest that never becomes ready ends the boot only at the time limit of the boot
-(15 minutes by default with KVM); `jobs.cancel` does not end it sooner. If the result of a boot
-cannot be found out, only its job fails and KDIVE does not repeat it. The Run keeps its state: after
-`systems.reprovision`, install and boot it again. A boot fails with `unexpected_kernel` if the
-provider can tell that the guest runs another kernel than the one that the Run installed. The
-libvirt providers cannot tell yet, so nothing is checked there.
+then: its job fails with `system_not_ready`. A guest that never becomes ready ends the boot only at
+the time limit of the boot (15 minutes by default with KVM); `jobs.cancel` does not end it sooner.
+
+If the result of a boot cannot be found out, only its job fails and KDIVE does not repeat it. The Run
+keeps its state: after `systems.reprovision`, install and boot it again. A boot fails with
+`unexpected_kernel` if the provider can tell that the guest runs another kernel than the one that the
+Run installed. The libvirt providers cannot tell yet, so nothing is checked there.
 
 An install counts only for the guest that it was made in, and only until another Run installs its
 kernel in the same System. After that `runs.boot` is refused, and a boot that was already queued
@@ -66,7 +69,8 @@ fails. `runs.get` still shows the old `data.steps`, and adds `data.steps_outdate
 Boot the Run again after the new install. `debug.start_session` is refused with the same reasons,
 also while the guest still runs the older kernel. So finish debugging a Run before you install
 another one in the same System. It is also refused, with `booted_again`, if the Run was booted again
-while the session was being opened. Then call it once more.
+while the session was being opened. Then call it once more. While that boot still runs, the reason is
+`boot_first`: wait for its job.
 
 Change boot arguments through `runs.install` (`cmdline`/`crashkernel`), then boot again;
 `runs.boot` does not take a command line. Inspect `data.replayed` to distinguish an existing

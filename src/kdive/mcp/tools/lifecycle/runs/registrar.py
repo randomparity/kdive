@@ -654,8 +654,9 @@ def _register_runs_install(
         when `systems.get` shows the System `ready`.
 
         While a worker installs or boots this Run, the call is refused with
-        `reason: "step_in_progress"`; `data.job_id` names the job to wait for. A canceled install
-        can be requested again when it no longer holds the System.
+        `reason: "step_in_progress"`. `data.job_id` names the job to wait for; if it is absent, the
+        job has ended but its call has not, and `systems.get` shows what is missing. A canceled
+        install can be requested again when it no longer holds the System.
 
         For a reusable build, a new or restaged install at or after `data.build_expires_at` fails
         with `reason: "build_ref_expired"`, `data.expires_at`, and `data.server_time`. Recover by
@@ -729,7 +730,7 @@ def _register_runs_boot(
         A boot holds its System until its result is saved. If the result cannot be found out, the
         job fails with `change_result_unknown` and is not repeated: call `systems.reprovision` or
         `systems.teardown`. A canceled boot can be requested again when it no longer holds the
-        System.
+        System, except a boot through an external-boot authority.
 
         Remote-libvirt external boot requires an initrd with the build. Without one, this call
         returns `configuration_error` before activation. Create a new Run without `build_ref`,

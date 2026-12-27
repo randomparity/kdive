@@ -119,7 +119,7 @@ async def _run_boot_and_capture_outcome(
             if crash is not None:
                 return crash
         if matched_line is not None:
-            raise boot_evidence.crash_not_saved(run) from exc
+            raise boot_evidence.crash_not_saved(run, exc) from exc
         raise
     text = await console.read()
     artifact = await console.save(text)

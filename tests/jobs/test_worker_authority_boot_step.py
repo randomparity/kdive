@@ -7,6 +7,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 
 import psycopg
+import pytest
 from psycopg_pool import AsyncConnectionPool
 from pydantic import SecretStr
 
@@ -179,5 +180,40 @@ def test_force_boot_preserves_active_authority_admission_and_readiness(
             "boot_outcome": "ready",
         }
         assert after == before
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("force", [False, True], ids=["plain", "forced"])
+def test_a_canceled_authority_boot_is_not_started_again(
+    migrated_url: str, authority_role_dsns: Callable[[str], str], force: bool
+) -> None:
+    async def run() -> None:
+        case, job, _result = await _prepared_activation(migrated_url, authority_role_dsns)
+        run_id = case.vehicle.run_id
+        config.load({"KDIVE_EXTERNAL_BOOT_AUTHORITY_INSTANCE": AUTHORITY_INSTANCE})
+        async with AsyncConnectionPool(migrated_url, min_size=1, max_size=2, open=False) as admin:
+            async with admin.connection() as seed:
+                await seed.execute("UPDATE resources SET name = 'authority-host'")
+                await seed.execute(
+                    "UPDATE jobs SET state = 'canceled', dedup_key = %s WHERE id = %s",
+                    (f"{run_id}:boot", job.id),
+                )
+            await mark_authority_owned(admin, str(case.vehicle.system_id), AUTHORITY_INSTANCE)
+            async with AsyncConnectionPool(
+                authority_role_dsns("kdive_server"), min_size=1, max_size=2, open=False
+            ) as server:
+                response = await boot_run(
+                    server,
+                    ctx(),
+                    str(run_id),
+                    force=force,
+                    resolver=provider_resolver(profile_policy=LOCAL_PROFILE_POLICY),
+                )
+            async with admin.connection() as observer:
+                after = await JOBS.get(observer, job.id)
+        assert (response.object_id, response.status) == (str(job.id), "canceled"), response
+        assert response.data["replayed"] is True
+        assert after is not None and after.state is JobState.CANCELED
 
     asyncio.run(run())

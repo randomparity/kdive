@@ -394,7 +394,11 @@ This amendment adds to the two before it. The rules about holds and unknown resu
 - **A canceled install or boot can be requested again.** A new request starts the same job from the
   beginning. Before, it returned the canceled job for ever, and the user needed a new Run. An open
   change still refuses the request. A boot through a provider-host authority keeps the old rule,
-  because its activation outlives the job.
+  because its activation outlives the job. The job keeps the name of whoever requested it first, as
+  after a failure; the audit entry of each request names who made it.
+- **Console parts.** The Run of a part is looked up before the log is read, so a boot that begins
+  during the read does not get the older text. A boot is recorded a moment before it empties the log,
+  so a part that is read at just that moment can still name the wrong one of the two Runs.
 - **A debug session belongs to the boot that was checked.** Opening the transport takes time, and the
   System is not locked meanwhile. When the session is saved under the lock, the saved boot must still
   be the one whose outcome allowed the session. Otherwise it is refused with `booted_again`.
