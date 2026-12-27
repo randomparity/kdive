@@ -79,12 +79,15 @@ def test_wrong_completed_gdbstub_outcome_is_rejected(
 ) -> None:
     from kdive.jobs.handlers.runs import boot
 
-    complete = boot.complete_run_step
+    save = boot.run_step
 
     async def wrong_outcome(conn, run_id, step, result):
-        return await complete(conn, run_id, step, {**result, "boot_outcome": "ready"})
+        async def wrong():
+            return {**await result(), "boot_outcome": "ready"}
 
-    monkeypatch.setattr(boot, "complete_run_step", wrong_outcome)
+        return await save(conn, run_id, step, wrong)
+
+    monkeypatch.setattr(boot, "run_step", wrong_outcome)
     with pytest.raises(AssertionError, match="wrong completed gdbstub outcome"):
         exercise_retry(migrated_url, bucket, "gdbstub", fault=False)
 

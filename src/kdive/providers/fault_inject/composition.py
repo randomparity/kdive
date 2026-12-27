@@ -175,6 +175,7 @@ def build_runtime(
                 FaultedHotplug(port, engine, inventory) if engine is not None else port
             ),
             work_status=work,
+            running_kernel=inventory,
             change_recovery=ChangeRecovery(
                 "fault-inject", reply_lost=lambda exc: isinstance(exc, TimeoutError)
             ),

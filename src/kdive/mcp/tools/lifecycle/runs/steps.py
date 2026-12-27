@@ -14,7 +14,7 @@ from kdive.db.external_boot_activations import (
     ExternalBootActivationRepository,
     ExternalBootTeardownInProgress,
 )
-from kdive.db.idempotency import delete_run_step, delete_stale_run_step
+from kdive.db.idempotency import delete_run_step
 from kdive.db.locks import LockScope, advisory_xact_lock
 from kdive.db.repositories import RUNS, SYSTEMS
 from kdive.domain.capacity.state import (
@@ -211,16 +211,6 @@ async def _in_flight_job(conn: AsyncConnection, run_id: UUID, step: str) -> Job 
     return prior
 
 
-async def _has_open_job(conn: AsyncConnection, run_id: UUID) -> bool:
-    """Whether any job of the Run, of whatever kind, is queued or running."""
-    cursor = await conn.execute(
-        "SELECT 1 FROM jobs WHERE payload->>'run_id' = %s AND state IN ('queued', 'running') "
-        "LIMIT 1",
-        (str(run_id),),
-    )
-    return await cursor.fetchone() is not None
-
-
 async def _settled_replay(
     conn: AsyncConnection, run_id: UUID, step: str, *, policy: queue.JobRecyclePolicy
 ) -> Job | None:
@@ -299,8 +289,6 @@ async def _restage_and_enqueue_install(
             if cmdline is not None
             else await build_baked_cmdline_extra(conn, locked_run.id)
         )
-        if not await _has_open_job(conn, run.id):
-            await delete_stale_run_step(conn, run.id, "boot")  # left by a worker that died
         progress = await step_progress(conn, run.id)
         refusal = await kernel_refusal(conn, run.id)
         if progress.install == RUN_STEP_RUNNING or progress.boot == RUN_STEP_RUNNING:
@@ -756,14 +744,14 @@ async def _locked_enqueue(
 
     The recycle decision is ledger-driven (ADR-0299): a terminal job is recycled iff the step's
     ``run_steps`` row is absent. A present ``succeeded`` row is an idempotent no-op (the existing
-    job is returned); a ``failed`` step's row was deleted by ``abandon_run_step`` so a retry
-    recycles it; a re-stage (which deletes the row) likewise recycles, carrying the new payload.
+    job is returned); a failed step saved no row, so a retry recycles it; a re-stage (which deletes
+    the row) likewise recycles, carrying the new payload.
 
     Returns the enqueued/returned :class:`Job` and ``replayed`` — ``True`` when admission
     returned a pre-existing job unchanged, ``False`` for a new insert or terminal recycle.
     The boot path surfaces this as ``data.replayed`` (#1063). Use the actual admission result:
-    the ledger is written only when a worker claims a job, so an unclaimed queued job with
-    no step row is still a replay on a repeat call.
+    the ledger is written only when a job succeeds, so a queued job with no step row is still a
+    replay on a repeat call.
     """
     dedup_key = f"{run.id}:{step}"
     policy = await _step_recycle(conn, run.id, step)
@@ -854,12 +842,13 @@ async def _enqueue_step(
                 return run_job_envelope(prior, run.id, replayed=True)
         if refusal is not None:
             return _kernel_refusal(str(run.id), refusal)
-        if force:
-            progress = await step_progress(conn, run.id)
-            if progress.boot == RUN_STEP_RUNNING:
-                return _config_error(str(run.id), data={"reason": "step_in_progress"})
-            if progress.boot == RUN_STEP_SUCCEEDED:
-                await delete_run_step(conn, run.id, step)
+        progress = await step_progress(conn, run.id)
+        if progress.boot == RUN_STEP_RUNNING and (
+            force or await _in_flight_job(conn, run.id, step) is None
+        ):
+            return _config_error(str(run.id), data={"reason": "step_in_progress"})
+        if force and progress.boot == RUN_STEP_SUCCEEDED:
+            await delete_run_step(conn, run.id, step)
         job, replayed = await _locked_enqueue(
             conn, ctx, run, kind, step, tool, payload, {"run_id": str(run.id)}
         )

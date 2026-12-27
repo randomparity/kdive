@@ -29,6 +29,13 @@ canceled, and its Run keeps its state. In both cases the guest may hold parts of
 `systems.reprovision` to replace the guest, then create a new Run, which can reuse the build through
 `build_ref`. `systems.teardown` removes the System instead.
 
+A boot holds its System in the same way until its result is saved. Meanwhile `runs.install` and a
+forced `runs.boot` of the Run return `step_in_progress`, and `systems.reprovision` returns
+`conflict`. If the result of a boot cannot be found out, only its job fails and KDIVE does not
+repeat it. The Run keeps its state: after `systems.reprovision`, install and boot it again. A boot
+fails with `unexpected_kernel` if the provider can tell that the guest runs another kernel than the
+one that the Run installed. The libvirt providers cannot tell yet, so nothing is checked there.
+
 An install counts only for the guest that it was made in, and only until another Run installs its
 kernel in the same System. After that `runs.boot` is refused, and a boot that was already queued
 fails. `runs.get` still shows the old `data.steps`, and adds `data.steps_outdated` with `reason`,
@@ -42,7 +49,7 @@ fails. `runs.get` still shows the old `data.steps`, and adds `data.steps_outdate
 | `other_run_installed` | Another Run installed its kernel later | `runs.install` |
 | `install_failed` | A later install failed and may have left parts of its kernel | `runs.install` |
 | `install_unfinished` | A later install has not finished | `systems.get`, then `runs.install` |
-| `change_result_unknown` | Nobody can tell what the last install did | `systems.reprovision` or `systems.teardown` |
+| `change_result_unknown` | Nobody can tell what the last install or boot did | `systems.reprovision` or `systems.teardown` |
 | `install_not_recorded` | An older KDIVE version made the install | `runs.install` |
 
 `runs.install` is refused with `guest_not_ready` or `system_gone` too, and then changes nothing.

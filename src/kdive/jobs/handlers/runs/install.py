@@ -20,9 +20,10 @@ from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.external_boot_values import RootSpecV1
 from kdive.domain.lifecycle.records import Run, System
 from kdive.domain.operations.jobs import Job
+from kdive.jobs import queue
 from kdive.jobs.context import context_from_job as job_context_from_job
 from kdive.jobs.context import invocation_from_job
-from kdive.jobs.failures import describe_failure
+from kdive.jobs.failures import JobFailure, describe_failure
 from kdive.jobs.handlers.change_guard import require_recoverable
 from kdive.jobs.handlers.recorded import complete_job, fail_job, save_end
 from kdive.jobs.models import Finalized
@@ -109,6 +110,17 @@ async def install_handler(
         conn, plan.binding, job.kind, credential=incarnation_credential
     )
     change = await _begin(conn, job, plan, recovery, credential=incarnation_credential)
+    if isinstance(change, KernelRefusal):
+        # Another call spoiled the guest, not this Run. After a reprovision it can be installed.
+        refused = change.error()
+        fail_only_job = functools.partial(
+            _fail_only_job,
+            conn,
+            job,
+            describe_failure(job, refused, secret_registry),
+            credential=incarnation_credential,
+        )
+        return await end(plan.system.id, EffectResult.NOTHING, fail_only_job, failure=refused)
     if change is None:
         done = functools.partial(
             complete_job, conn, job, str(payload.run_id), credential=incarnation_credential
@@ -132,8 +144,10 @@ async def _begin(
     recovery: ChangeRecovery,
     *,
     credential: SecretStr,
-) -> Effect | None:
+) -> Effect | KernelRefusal | None:
     """Record the change, or return ``None`` if the kernel of this Run is already installed.
+
+    An earlier change with an unknown result is returned as the refusal, and nothing is recorded.
 
     The build's row stays locked until the change is saved, so cleanup cannot retire it in between.
     """
@@ -144,7 +158,7 @@ async def _begin(
         if refusal is None:
             return None
         if refusal is KernelRefusal.UNKNOWN:
-            raise refusal.error()
+            return refusal
         await _require_unchanged(conn, run, system)
         for step in ("install", "boot"):  # saved for a kernel that this install replaces
             await delete_run_step(conn, run.id, step)
@@ -157,6 +171,19 @@ async def _begin(
             local_endpoint=recovery.local_endpoint,
             credential=credential,
         )
+
+
+async def _fail_only_job(
+    conn: AsyncConnection, job: Job, failure: JobFailure, *, credential: SecretStr
+) -> Job:
+    return await queue.fail(
+        conn,
+        job,
+        failure.category,
+        incarnation_credential=credential,
+        terminal=failure.terminal,
+        failure_context=failure.context,
+    )
 
 
 async def _require_unchanged(conn: AsyncConnection, run: Run, system: System) -> None:

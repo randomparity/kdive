@@ -109,9 +109,9 @@ _ADVICE: dict[KernelRefusal, tuple[str, tuple[str, ...]]] = {
         ("systems.get", "runs.install"),
     ),
     KernelRefusal.UNKNOWN: (
-        "the result of the last install in this System is unknown, so the guest may hold parts of "
-        "its kernel; call systems.reprovision to replace the guest, or systems.teardown to remove "
-        "it",
+        "the result of the last install or boot in this System is unknown, so nothing is known "
+        "about the state of the guest; call systems.reprovision to replace the guest, or "
+        "systems.teardown to remove it",
         ("systems.reprovision", "systems.teardown"),
     ),
 }
@@ -146,18 +146,24 @@ async def kernel_refusal(conn: AsyncConnection, run_id: UUID) -> KernelRefusal |
             "SELECT e.operation, e.result, j.payload->>'run_id' = %s AS own "
             "FROM effects e LEFT JOIN jobs j ON j.id = e.job_id "
             "WHERE e.system_id = (SELECT system_id FROM runs WHERE id = %s) "
-            "AND e.operation IN ('install', 'provision', 'teardown') "
+            "AND (e.operation IN ('install', 'provision', 'teardown') "
+            "OR (e.operation = 'boot' AND e.result = 'unknown')) "
             "AND e.result IS DISTINCT FROM 'nothing' ORDER BY e.begun_at, e.id",
             (str(run_id), run_id),
         )
         changes = await cur.fetchall()
     no_guest = guest_refusal(run["system"])
     last = changes[-1] if changes else None
-    if no_guest is None and last and _is_install(last) and last["result"] == EffectResult.UNKNOWN:
+    if no_guest is None and last and _is_unknown(last):
         return KernelRefusal.UNKNOWN
     if run["install"] != RUN_STEP_SUCCEEDED:
         return KernelRefusal.INSTALL_FIRST
     return no_guest or _later_change_refusal(changes)
+
+
+def _is_unknown(change: dict[str, Any]) -> bool:
+    kinds = (EffectOperation.INSTALL, EffectOperation.BOOT)
+    return change["operation"] in kinds and change["result"] == EffectResult.UNKNOWN
 
 
 def _is_install(change: dict[str, Any]) -> bool:

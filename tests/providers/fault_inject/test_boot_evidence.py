@@ -211,6 +211,43 @@ def test_an_unreadable_console_does_not_hide_an_unexpected_error(
     _drive(migrated_url, body)
 
 
+@pytest.mark.parametrize("lost", ["boot", "probe"])
+def test_only_a_lost_answer_to_the_boot_itself_leaves_the_change_open(
+    migrated_url: str, lost: str
+) -> None:
+    """The probe comes after the boot has returned, and it changes nothing."""
+
+    async def body(scene: _Scene) -> None:
+        recovery = scene.runtime.change_recovery
+        assert recovery is not None
+        scene.runtime = replace(
+            scene.runtime,
+            change_recovery=replace(
+                recovery, reply_lost=lambda error: isinstance(error, ConnectionError)
+            ),
+        )
+        boot, booter = scene.runtime.booter.boot, type(scene.runtime.booter)
+
+        def cut_off(_self: object, system_id: UUID, **options: Any) -> None:
+            boot(system_id, **options)
+            raise ConnectionError("lost")
+
+        fault = (
+            patch.object(booter, "boot", cut_off)
+            if lost == "boot"
+            else patch.object(boot_evidence, "gdbstub_reachable", side_effect=ConnectionError)
+        )
+        with fault, pytest.raises(ConnectionError):
+            await scene.boot(BootScript(console=_PANIC, ready=lost == "boot"), None)
+
+        (change,) = await scene.rows("SELECT * FROM effects WHERE operation = 'boot'")
+        assert change["returned_at"] is not None
+        assert change["result"] == (None if lost == "boot" else "partial")
+        assert list(scene.store.objects.values()) == [_PANIC], "the console was not kept"
+
+    _drive(migrated_url, body)
+
+
 def test_a_snapshot_holds_only_the_boots_since_its_mark(migrated_url: str) -> None:
     async def body(scene: _Scene) -> None:
         marks = []

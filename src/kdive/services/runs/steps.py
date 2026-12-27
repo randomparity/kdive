@@ -217,8 +217,8 @@ async def step_progress(conn: AsyncConnection, run_id: UUID) -> StepProgress:
     """Read the `install`/`boot` ledger rows for a built Run (ADR-0179).
 
     A missing row is reported as ``pending`` (the step has not started); a present row
-    carries its persisted ``running``/``succeeded`` state verbatim. Install is ``running`` while its
-    recorded change is open, which no row says. ``boot_outcome`` is the
+    carries its persisted state verbatim. A step is ``running`` while its recorded change is open,
+    which no row says. ``boot_outcome`` is the
     ``boot`` step result's recorded outcome (``None`` when boot is unrecorded or carries no
     outcome), used to route the booted-run next-action. ``console_evidence_artifact_id`` is the
     console artifact id the boot handler recorded in the same ``boot`` result (ADR-0226), used to
@@ -243,8 +243,8 @@ async def step_progress(conn: AsyncConnection, run_id: UUID) -> StepProgress:
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
             "SELECT step, state, result FROM run_steps WHERE run_id = %s AND step = ANY(%s) "
-            "UNION ALL SELECT 'install', %s, NULL FROM effects e JOIN jobs j ON j.id = e.job_id "
-            "WHERE e.operation = 'install' AND e.closed_at IS NULL "
+            "UNION ALL SELECT e.operation, %s, NULL FROM effects e JOIN jobs j ON j.id = e.job_id "
+            "WHERE e.operation IN ('install', 'boot') AND e.closed_at IS NULL "
             "AND j.payload->>'run_id' = %s",
             (run_id, list(_PROGRESS_STEPS), RUN_STEP_RUNNING, str(run_id)),
         )

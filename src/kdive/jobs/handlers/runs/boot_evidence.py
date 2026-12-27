@@ -25,9 +25,7 @@ from kdive.providers.core.runtime import SystemHandleResolver
 from kdive.providers.ports.console import ConsoleSnapshotter
 from kdive.providers.ports.handles import SystemHandle
 from kdive.providers.ports.lifecycle import Connector
-from kdive.security import audit
 from kdive.security.artifacts.artifact_search import ArtifactSearchInputError, search_text
-from kdive.security.authz.context import RequestContext
 
 _log = logging.getLogger(__name__)
 
@@ -125,7 +123,6 @@ def gdbstub_reachable(connector: Connector, system_handle: SystemHandle) -> bool
 
 async def record_crash_halted_live(
     conn: AsyncConnection,
-    job_ctx: RequestContext,
     run: Run,
     *,
     system_handle: SystemHandleResolver,
@@ -151,7 +148,6 @@ async def record_crash_halted_live(
     artifact = await console.save(text)
     if artifact is None:
         return None
-    await record_boot_audit(conn, job_ctx, run)
     return {
         "system_id": str(system_id),
         "boot_outcome": BOOT_OUTCOME_CRASHED_HALTED_LIVE,
@@ -230,7 +226,6 @@ async def _gdbstub_answered(
 
 async def record_expected_crash(
     conn: AsyncConnection,
-    job_ctx: RequestContext,
     run: Run,
     *,
     system_handle: SystemHandleResolver,
@@ -253,7 +248,6 @@ async def record_expected_crash(
         system_handle=system_handle,
         panicked=generic_panic_matches(artifact.data),
     )
-    await record_boot_audit(conn, job_ctx, run)
     return {
         "system_id": str(system_id),
         "boot_outcome": BOOT_OUTCOME_EXPECTED_CRASH_OBSERVED,
@@ -268,7 +262,6 @@ async def record_expected_crash(
 
 async def evaluate_expected_failure_after_ready(
     conn: AsyncConnection,
-    job_ctx: RequestContext,
     run: Run,
     *,
     system_handle: SystemHandleResolver,
@@ -301,30 +294,10 @@ async def evaluate_expected_failure_after_ready(
         )
     return await record_expected_crash(
         conn,
-        job_ctx,
         run,
         system_id=system_id,
         profile_policy=profile_policy,
         artifact=artifact,
         matched_line=matched_line,
         system_handle=system_handle,
-    )
-
-
-async def record_boot_audit(
-    conn: AsyncConnection,
-    job_ctx: RequestContext,
-    run: Run,
-) -> None:
-    await audit.record(
-        conn,
-        job_ctx,
-        audit.AuditEvent(
-            tool="runs.boot",
-            object_kind="runs",
-            object_id=run.id,
-            transition="boot",
-            args={"run_id": str(run.id)},
-            project=run.project,
-        ),
     )
