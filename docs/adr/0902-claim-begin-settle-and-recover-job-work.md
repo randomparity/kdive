@@ -327,3 +327,47 @@ text is saved again. An attempt that fails after it saved its text may also save
 
 Rows and objects from older versions stay as they are and stay readable. A Run that is booted more
 often now keeps more than one text. They are kept as long as the single one was.
+
+### Amendment (2026-12-27): booting a guest (#3942)
+
+A boot is a recorded change of the System of its Run. It follows the rules above. This amendment
+replaces what the amendment "an install belongs to its guest" says under **Limits** about boots that
+are not recorded, about the claim of a boot and its 30 minutes, and about the check when the result
+of a boot is saved. For a boot the rules mean:
+
+- **The hold covers the call and the evidence.** The change begins before the provider call. It ends
+  when the console is read, the debugger stub is probed and the result is saved. So no other recorded
+  change can begin in between, and the kernel of the guest needs no second check at the save.
+- **The open change is the running step.** The step row is written only when the boot succeeded, in
+  the transaction that closes the change, with the audit entry and the end of the job. The mark of a
+  running boot, which another attempt could take over after 30 minutes, is gone. So is the code that
+  removed it: a refused job has nothing to remove, and cannot touch an attempt that is still in its
+  call.
+- **A known failure may be repeated.** A boot starts by powering the guest off, so it does not depend
+  on what an earlier attempt left. A guest that is not ready in time is a known failure. So is any
+  other error that the provider reports, except a lost connection or a call that may still run.
+- **After an unknown result** the job fails and the boot is not repeated, although a repeat would
+  power the guest off first: the old call may have been cut off at any point, and the user decides.
+  No Run of the System may boot or install until `systems.reprovision` or `systems.teardown`. The Run
+  keeps its state, as after any failed boot. With local libvirt the result is unknown whenever the
+  worker or the connection was lost during the call, and only a reboot of the host ends that hold.
+- **A job that waited** for a change with an unknown result fails, but its Run does not. This now
+  holds for an install too. The Run had no part in that change, and it can be installed once the
+  guest has been replaced.
+
+**Which kernel runs.** A provider may have a read-only port that says whether the guest runs the
+kernel that a Run installed. The handler asks it before it saves a boot. If another kernel runs, the
+boot fails with `unexpected_kernel` and is not retried, also if the guest was ready or crashed as
+expected. If the provider has no such port or cannot tell, the boot is judged as before. The fake
+provider has the port. The real providers get it with #3948.
+
+**An install for a provider-host authority** makes no provider call, so it begins no change. Its step
+is saved under the claim, and only while no change of the System is open.
+
+**Limits.** Changes that are not recorded yet can still happen during a boot, such as a power action
+or a debug session (#3989). Restoring a snapshot still puts back the old disk without a record. A
+shorter hold after a lost boot would need proof from libvirt that the old call has ended. #3934 may
+add that for local libvirt.
+
+The server, the workers and the reconciler are stopped before the upgrade to this version, for the
+same reason as for installs. Migration 0223 removes the marks of boots that were running.

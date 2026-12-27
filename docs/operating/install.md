@@ -50,7 +50,7 @@ These procedures own stopping old workers, migration, credentials, and restart o
 substitute raw lifecycle commands or an old image for their evidence checks. The historical
 versioning and schema decisions remain in ADRs; they do not authorize a current upgrade.
 
-### Migrations 0210, 0220 and 0221 need the old roles stopped first
+### Migrations 0210, 0220, 0221 and 0223 need the old roles stopped first
 
 The release carrying migration 0210 (#3940) adds a column to the job table. Stop the server,
 reconciler and workers before migrating. An older worker would claim jobs and then drop them,
@@ -63,6 +63,10 @@ install that an older worker started is still working on the guest.
 The release carrying migration 0221 (#3989) needs the same stop. It adds a column to the table of
 recorded changes, and an older server, reconciler or worker fails when it reads a whole row of that
 table. Changes that are still open keep their Systems held.
+
+The release carrying migration 0223 (#3942) needs the same stop. Let running boots finish first. The
+migration removes the mark of boots that were running, and KDIVE cannot tell later whether a boot
+that an older worker started is still working on the guest.
 
 ### Hosts that share a database need different host names
 
@@ -336,15 +340,15 @@ See [remote-libvirt](providers/remote-libvirt.md) for remote-provider requiremen
 
 ### Provider limits while 0.6.0 is in development
 
-A provision, reprovision, teardown or kernel install now starts only if KDIVE could later prove
-that an interrupted one has ended (#3940, #3941, #3942).
+A provision, reprovision, teardown, kernel install or boot now starts only if KDIVE could later
+prove that an interrupted one has ended (#3940, #3941, #3942).
 
 - **Remote-libvirt cannot prove that yet.** Provision and teardown there fail with
   `provider_change_not_recoverable`, except for Systems that the provider-host authority owns.
   Reprovision there is refused for every System. `runs.install` there fails in the same way, unless
   the provider-host authority will apply the kernel.
   **Before you upgrade, tear down every remote System**: after the upgrade KDIVE cannot do it.
-- **Let running provisions, reprovisions and installs finish before you upgrade.** KDIVE has no
+- **Let running provisions, reprovisions, installs and boots finish before you upgrade.** KDIVE has no
   record of a call that the old version made. An interrupted job runs again if it has attempts left.
   If it has none, the System becomes `failed` without a teardown; run `systems.teardown` on it.
   After an install only the job and its Run fail. The guest may then hold parts of the kernel, so
@@ -365,9 +369,18 @@ that an interrupted one has ended (#3940, #3941, #3942).
   `worker_boot_id_missing`. The worker finds this out only when it starts the job, so a refused
   reprovision leaves its System `failed`, although the guest is untouched. Correct the worker, then
   run `systems.teardown`.
-- **Expect more host reboots.** If a worker dies while it creates a guest or installs a kernel, or
-  during a teardown that left the domain in place, only a reboot of the host proves that libvirt has
-  finished. Until then the System is held; `systems.get` shows why in `data.recovery`.
+- **Expect more host reboots.** If a worker dies while it creates a guest, installs a kernel or
+  boots a guest, or during a teardown that left the domain in place, only a reboot of the host proves
+  that libvirt has finished. Until then the System is held; `systems.get` shows why in
+  `data.recovery`.
+- **A boot that loses its worker or its connection to libvirt now holds its System.** Older versions
+  started such a boot again by themselves. Now nothing else can change the System: no boot, install,
+  reprovision, teardown or key change. A boot that only fails or reaches its time limit does not do
+  this. To find a hold, look in `systems.get` for a `data.recovery` whose `operation` is `boot`. The
+  way out is the one for other holds: record that the worker ended, then reboot the host. See
+  [stopping a busy worker](runbooks/live-stack.md#stopping-a-busy-worker). KDIVE does
+  not repeat the boot afterwards. Its job fails with `change_result_unknown`, and the user calls
+  `systems.reprovision` or `systems.teardown`.
 
 ### Local-libvirt host preparation
 
