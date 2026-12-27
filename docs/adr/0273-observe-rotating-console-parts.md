@@ -186,8 +186,10 @@ parts of the next boot, because they got the names of the parts that were alread
   Before, the reconciler read it when it queued the job, so a restart in between could put text of
   the new boot under the old generation.
 - **Access.** The row holds guest text that is not yet in a part, and no more of it than the old
-  object held. Only the worker role can read that text. The reconciler has DELETE, to finish a
-  teardown whose worker died, and SELECT on `system_id` alone, to find the row.
+  object held. Only the worker role can read that text. The reconciler has DELETE and SELECT on
+  `system_id` alone.
+- **Cleanup.** A teardown deletes the row. The reconciler also deletes, in each pass, the rows of
+  Systems that are `torn_down` or `failed`, so a worker that dies during a teardown leaves none.
 - **Upgrade.** The old positions are not read. A System that has parts starts a new generation, so
   the log of its current boot is saved once more. The sweep deletes the old objects once their
   System is gone.

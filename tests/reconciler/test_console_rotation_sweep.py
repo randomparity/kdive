@@ -10,6 +10,7 @@ only when the System is torn down. A remote-libvirt System is never a candidate.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
@@ -17,6 +18,7 @@ from uuid import UUID, uuid4
 import psycopg
 from psycopg_pool import AsyncConnectionPool
 
+from kdive.artifacts.console.cursor import read_cursor, save_cursor
 from kdive.artifacts.console.rotation import RotationState
 from kdive.db.repositories import ALLOCATIONS, RESOURCES, SYSTEMS
 from kdive.domain.capacity.state import AllocationState, ResourceStatus, RunState, SystemState
@@ -212,3 +214,27 @@ def test_second_pass_does_not_duplicate(migrated_url: str) -> None:
             assert len(await _rotation_payloads(check)) == 1
 
     asyncio.run(_run())
+
+
+def test_the_positions_of_gone_systems_are_deleted(
+    migrated_url: str, authority_role_dsns: Callable[[str], str]
+) -> None:
+    """A worker that died after it saved the end of a teardown left the position behind."""
+    held = RotationState(plaintext_offset=9, carry=b"text", next_index=0, boot_gen=0, boot_id="b")
+
+    async def _run() -> dict[SystemState, bool]:
+        async with await connect(migrated_url) as conn:
+            systems = {}
+            for state in (SystemState.TORN_DOWN, SystemState.FAILED, SystemState.TEARING_DOWN):
+                systems[state] = await seed_system(conn, system_state=state)
+                await save_cursor(conn, systems[state], held)
+            dsn = authority_role_dsns("kdive_reconciler")
+            async with AsyncConnectionPool(dsn, min_size=1, max_size=2) as pool:
+                await run_repair(pool, _SWEEP)
+            return {s: await read_cursor(conn, systems[s]) == held for s in systems}
+
+    assert asyncio.run(_run()) == {
+        SystemState.TORN_DOWN: False,
+        SystemState.FAILED: False,
+        SystemState.TEARING_DOWN: True,
+    }

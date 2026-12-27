@@ -18,6 +18,7 @@ from psycopg.rows import dict_row
 
 from kdive.domain.capacity.state import JobState, SystemState
 from kdive.domain.catalog.resources import ResourceKind
+from kdive.domain.lifecycle.rules import TERMINAL_SYSTEM_STATES
 from kdive.domain.operations.jobs import JobKind
 from kdive.jobs import queue
 from kdive.jobs.payloads import ConsoleRotatePayload
@@ -49,6 +50,11 @@ _LIVE_LOCAL_SYSTEMS_SQL = (
 _IN_FLIGHT_ROTATION_SQL = (
     "SELECT 1 FROM jobs WHERE kind = %s AND state = ANY(%s) AND payload->>'system_id' = %s LIMIT 1"
 )
+# A teardown deletes the position after it saved its end, so a worker that dies in between leaves
+# it, and so does a System that failed. No rotation saves one for a System in these states.
+_DELETE_GONE_CURSORS_SQL = (
+    "DELETE FROM console_cursors c USING systems s WHERE s.id = c.system_id AND s.state = ANY(%s)"
+)
 
 
 async def _has_in_flight_rotation(conn: AsyncConnection, system_id: UUID) -> bool:
@@ -73,13 +79,16 @@ async def _enqueue_rotation(conn: AsyncConnection, system_id: UUID, project: str
 async def sweep_console_rotation(conn: AsyncConnection) -> int:
     """Enqueue a ``console_rotate`` job for each live local System with none in flight.
 
+    First deletes the saved positions of Systems that are gone, with the guest text in them.
+
     Selects booted local-libvirt Systems (``ready``/``crashed``, via the resource-kind join),
-    skips any that already have a pending/running ``console_rotate`` job (best-effort dedup; the
-    handler's per-System advisory lock and insert-if-absent part keys make a duplicate a safe
-    no-op), and enqueues one job carrying the System id and the console log's per-boot ``boot_id``.
+    skips any that already have a pending/running ``console_rotate`` job (best-effort dedup; of two
+    rotations from one position only one is saved), and enqueues one job carrying the System id.
     Each enqueue carries a unique ``dedup_key`` so a new job follows once the prior one finishes —
     rotation is continuous, not one-shot. Returns the number of jobs enqueued this pass.
     """
+    async with conn.transaction():
+        await conn.execute(_DELETE_GONE_CURSORS_SQL, ([*TERMINAL_SYSTEM_STATES],))
     async with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(_LIVE_LOCAL_SYSTEMS_SQL, (_LOCAL_PROVIDER, list(_LIVE_SYSTEM_STATES)))
         candidates = await cur.fetchall()

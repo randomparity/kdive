@@ -14,7 +14,7 @@ CREATE TABLE public.console_cursors (
 );
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.console_cursors TO kdive_worker;
--- The reconciler finishes a teardown whose worker died.
+-- The reconciler deletes the rows of Systems that are gone, also after a worker died.
 GRANT SELECT (system_id), DELETE ON TABLE public.console_cursors TO kdive_reconciler;
 
 -- The old positions cannot be read here. No boot is called 'before-0222', so the next rotation of a
