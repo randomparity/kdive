@@ -335,11 +335,11 @@ def drive(
 ) -> Result:
     run = case.run
     with running(run, target, executor) as child:
+        # Read the lease as soon as renewals stop: the checks and raw write below can outlast it.
+        assert run.shared.stopped.wait(35), "first worker renewal did not stop"
+        deadline = lease(run)
         first = accepted(executor, run.actor)
         require_submission(case, first, target)
-        assert run.shared.stopped.wait(10), "first worker renewal did not stop"
-        # Read the lease before the raw write, which can outlast it.
-        deadline = lease(run)
         if first.kind == "capture":
             executor.advance(first, "raw")
         death = witness(case, executor, child, first, deadline)

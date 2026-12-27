@@ -42,6 +42,24 @@ def test_capture_write_outlasting_the_lease_keeps_the_claim_proof(
     assert result.dead_before_effect
 
 
+def test_submission_checks_outlasting_the_lease_keep_the_claim_proof(
+    migrated_url: str, bucket: Bucket, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    accept = delayed.accepted
+    slowed: list[Operation] = []
+
+    def slow_accept(executor: Executor, actor: Actor) -> Operation:
+        operation = accept(executor, actor)
+        time.sleep(CONFIG.lease.total_seconds() + 0.1)
+        slowed.append(operation)
+        return operation
+
+    monkeypatch.setattr(delayed, "accepted", slow_accept)
+    result = exercise(migrated_url, bucket, "capture")
+    assert slowed == [result.first]
+    assert result.dead_before_effect
+
+
 def _early_writes(
     executor: Executor, operation: Operation, stages: tuple[str, ...], advance
 ) -> dict:
