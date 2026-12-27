@@ -178,9 +178,10 @@ _LANES: dict[str, _Seed] = {
 }
 
 
+@pytest.mark.parametrize("operation", ["teardown", "debug_detach"])
 @pytest.mark.parametrize("lane", _LANES)
 def test_a_repair_waits_until_the_hold_is_released(
-    migrated_url: str, authority_role_dsns: Callable[[str], str], lane: str
+    migrated_url: str, authority_role_dsns: Callable[[str], str], lane: str, operation: str
 ) -> None:
     async def drive() -> None:
         async with (
@@ -188,7 +189,7 @@ def test_a_repair_waits_until_the_hold_is_released(
             AsyncConnectionPool(authority_role_dsns("kdive_reconciler"), min_size=1) as pool,
         ):
             system, repair = await _LANES[lane](owner)
-            effect, _worker = await hold_system(owner, system)
+            effect, _worker = await hold_system(owner, system, operation=operation)
             assert await run_repair(pool, repair) == 0
             await release_hold(owner, effect)
             assert await run_repair(pool, repair) == 1

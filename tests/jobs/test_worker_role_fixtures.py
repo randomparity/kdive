@@ -67,10 +67,11 @@ def test_authority_role_login_lifecycle_holds_the_cluster_lock(
         "kdive_server",
         "kdive_worker",
         "kdive_reconciler",
+        "kdive_lifecycle_witness",
         "kdive_provider_authority",
     }
     with pytest.raises(StopIteration):
         next(fixture)
 
     assert locks == ["postgresql://admin", "postgresql://admin"]
-    assert len(statements) == 8
+    assert len(statements) == 10

@@ -19,8 +19,9 @@ from kdive.providers.ports.work_status import (
     WorkState,
 )
 
-# "start" reboots into the installed kernel, and "ready" waits until the guest is ready.
-type Step = Literal["create", "destroy", "stage", "install", "start", "ready"]
+# "start" reboots into the installed kernel, and "ready" waits until the guest is ready. "detach"
+# changes nothing here yet, because the fake's debugger has no state.
+type Step = Literal["create", "destroy", "stage", "install", "start", "ready", "detach"]
 
 _POLL_S = 0.01
 _DELAY_LIMIT_S = 60.0

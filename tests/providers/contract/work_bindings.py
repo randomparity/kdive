@@ -81,7 +81,7 @@ def _kernel(target: ChangeTarget) -> InstallRequest:
 
 
 def _fake_worker(shared: _Shared, change: RecordedChange, target: ChangeTarget) -> None:
-    claim = ProviderInvocation(change.job_id, 1, change.claim_number, "queued")
+    claim = ProviderInvocation(change.call_id, 1, change.claim_number, "queued")
     runtime, _, work = _fake_runtime(shared, claim)
     match change.operation:
         case "install":

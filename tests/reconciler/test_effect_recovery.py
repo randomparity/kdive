@@ -31,8 +31,10 @@ from kdive.services.effects import EffectOperation
 from tests.reconcile_helpers import make_reconcile_config
 from tests.reconciler.conftest import connect, seed_system
 from tests.support.effects import (
+    BOOT_1,
+    BOOT_2,
     add_incarnation,
-    end_incarnation,
+    end_owner,
     hold_system,
     local_binding,
 )
@@ -63,14 +65,14 @@ class _Case:
     presence: _Presence | None = None
     # What the reconciler itself reaches, and the boot it runs in.
     endpoint: str = "qemu:///system"
-    own_boot: str = "boot-1"
+    own_boot: str = BOOT_1
 
     async def end_worker(self) -> None:
-        await end_incarnation(self.owner, self.worker)
+        await end_owner(self.owner, self.worker)
 
     async def reboot(self) -> None:
         await self.end_worker()
-        await add_incarnation(self.owner, "after-reboot", local_binding(boot_id="boot-2"))
+        await add_incarnation(self.owner, "after-reboot", local_binding(boot_id=BOOT_2))
 
     def runtime(self) -> ProviderRuntime:
         runtime = build_runtime(
@@ -131,7 +133,11 @@ def _recover(
             )
             row = await (await owner.execute("SELECT job_id, domain_name FROM effects")).fetchone()
             assert row is not None
-            change = RecordedChange(row[0], 1, operation)
+            change = (
+                RecordedChange.without_job(effect, operation)
+                if row[0] is None
+                else RecordedChange(row[0], 1, operation)
+            )
             case = _Case(owner, system, effect, worker, change, row[1])
             await prepare(case)
             boot_id.write_text(f"{case.own_boot}\n")
@@ -183,7 +189,7 @@ def test_finished_work_does_not_release_a_hold_whose_worker_may_still_act(
     async def prepare(case: _Case) -> None:
         case.accept(1)
         # The witness is silent about this worker, even though its host has rebooted since.
-        await add_incarnation(case.owner, "after-reboot", local_binding(boot_id="boot-2"))
+        await add_incarnation(case.owner, "after-reboot", local_binding(boot_id=BOOT_2))
 
     assert _recover(migrated_url, dsn, prepare) == (None, None)
 
@@ -200,7 +206,7 @@ def test_a_dead_worker_releases_only_the_hold_of_a_key_change(
 
 def test_a_key_change_whose_worker_may_still_act_stays_open(migrated_url: str, dsn: str) -> None:
     async def prepare(case: _Case) -> None:
-        await add_incarnation(case.owner, "after-reboot", local_binding(boot_id="boot-2"))
+        await add_incarnation(case.owner, "after-reboot", local_binding(boot_id=BOOT_2))
 
     key_change = EffectOperation.AUTHORIZE_SSH_KEY.value
     assert _recover(migrated_url, dsn, prepare, operation=key_change) == (None, None)
