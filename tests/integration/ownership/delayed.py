@@ -39,7 +39,15 @@ from tests.integration.ownership.execution import (
     require_completed,
 )
 from tests.integration.ownership.resources import Bucket
-from tests.integration.ownership.workers import SPAWN, Actor, Attempt, Shared, finish, lease
+from tests.integration.ownership.workers import (
+    SPAWN,
+    Actor,
+    Attempt,
+    Shared,
+    finish,
+    lease,
+    stopped_lease,
+)
 
 
 @dataclass(frozen=True)
@@ -335,11 +343,9 @@ def drive(
 ) -> Result:
     run = case.run
     with running(run, target, executor) as child:
-        # Read the lease as soon as renewals stop: the checks and raw write below can outlast it.
-        assert run.shared.stopped.wait(35), "first worker renewal did not stop"
-        deadline = lease(run)
         first = accepted(executor, run.actor)
         require_submission(case, first, target)
+        deadline = stopped_lease(run, timeout=10)
         if first.kind == "capture":
             executor.advance(first, "raw")
         death = witness(case, executor, child, first, deadline)

@@ -42,7 +42,7 @@ def test_capture_write_outlasting_the_lease_keeps_the_claim_proof(
     assert result.dead_before_effect
 
 
-def test_submission_checks_outlasting_the_lease_keep_the_claim_proof(
+def test_a_parent_slower_than_the_lease_keeps_the_claim_proof(
     migrated_url: str, bucket: Bucket, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     accept = delayed.accepted
