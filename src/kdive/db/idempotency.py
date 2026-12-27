@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager, nullcontext
 from typing import NamedTuple
 from uuid import UUID
 
@@ -105,13 +106,22 @@ async def run_step(
     return _step_result(winner["result"], run_id=run_id, step=step)
 
 
-async def claim_run_step(conn: AsyncConnection, run_id: UUID, step: str) -> StepClaim:
+async def claim_run_step(
+    conn: AsyncConnection,
+    run_id: UUID,
+    step: str,
+    *,
+    admit: Callable[[], AbstractAsyncContextManager[None]] = nullcontext,
+) -> StepClaim:
     """Claim ``step`` for side-effect work without holding the DB lock while it runs.
 
     ``claimed=True`` means this caller inserted the running row, not that it holds an
     unconditional execution lock. Complete successful work with ``complete_run_step`` or
     remove a failed claim with ``abandon_run_step``. Other claimants normally poll until
     completion or abandonment, then replay the result or insert a new running claim.
+
+    ``admit`` is entered in the transaction of each try, before the row is read. It may take locks
+    and may raise to refuse the claim. It is left again before this call waits for another claimant.
 
     A competing call deletes a running row whose ``updated_at`` is strictly more than
     30 minutes before PostgreSQL ``now()`` and may claim the same ``(run_id, step)``.
@@ -125,13 +135,8 @@ async def claim_run_step(conn: AsyncConnection, run_id: UUID, step: str) -> Step
     this helper does not enforce that prerequisite.
     """
     while True:
-        async with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
-            await cur.execute(
-                "DELETE FROM run_steps "
-                "WHERE run_id = %s AND step = %s AND state = %s "
-                "AND updated_at < now() - %s::interval",
-                (run_id, step, RUN_STEP_RUNNING, _STALE_RUNNING_INTERVAL),
-            )
+        async with conn.transaction(), admit(), conn.cursor(row_factory=dict_row) as cur:
+            await delete_stale_run_step(conn, run_id, step)
             await cur.execute(
                 "SELECT state, result FROM run_steps WHERE run_id = %s AND step = %s",
                 (run_id, step),
@@ -192,6 +197,15 @@ async def abandon_run_step(conn: AsyncConnection, run_id: UUID, step: str) -> No
             "DELETE FROM run_steps WHERE run_id = %s AND step = %s AND state = %s",
             (run_id, step, RUN_STEP_RUNNING),
         )
+
+
+async def delete_stale_run_step(conn: AsyncConnection, run_id: UUID, step: str) -> None:
+    """Delete a running claim that is over 30 minutes old, in the caller's transaction."""
+    await conn.execute(
+        "DELETE FROM run_steps WHERE run_id = %s AND step = %s AND state = %s "
+        "AND updated_at < now() - %s::interval",
+        (run_id, step, RUN_STEP_RUNNING, _STALE_RUNNING_INTERVAL),
+    )
 
 
 async def delete_run_step(conn: AsyncConnection, run_id: UUID, step: str) -> None:

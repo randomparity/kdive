@@ -21,6 +21,7 @@ from kdive.mcp.tools._common import job_envelope
 from kdive.mcp.tools.lifecycle.vmcore.view import CONSOLE_CRASH_GUIDANCE
 from kdive.services.artifacts.listing import ConsoleManifest
 from kdive.services.runs import states as run_states
+from kdive.services.runs.guest_kernel import KernelRefusal
 from kdive.services.runs.liveness import Liveness
 from kdive.services.runs.steps import (
     READY_BOOT_OUTCOME,
@@ -153,7 +154,9 @@ def _run_artifact_refs(
     return refs
 
 
-def _succeeded_next_step(run: Run, progress: StepProgress | None) -> list[str]:
+def _succeeded_next_step(
+    run: Run, progress: StepProgress | None, kernel: KernelRefusal | None
+) -> list[str]:
     """Second action(s) for a `SUCCEEDED` Run, walking the real progression (ADR-0179).
 
     Keys the booted-run branch on the observed `boot_outcome` (from the boot step result),
@@ -164,9 +167,13 @@ def _succeeded_next_step(run: Run, progress: StepProgress | None) -> list[str]:
     (ADR-0628), so this names `debug.start_session` instead — one envelope must not report an
     attachable stub in `available_capture` while steering the agent at `vmcore.fetch`, which
     always rejects on this outcome.
+
+    If the saved steps no longer count, only the call that ends that is offered.
     """
     if run.system_id is None:
         return ["runs.bind"]
+    if kernel is not None:
+        return kernel.next_actions
     if progress is None or progress.install != RUN_STEP_SUCCEEDED:
         return ["runs.install"]
     if progress.boot != RUN_STEP_SUCCEEDED:
@@ -235,11 +242,17 @@ def _declared_expectation(run: Run) -> str | None:
 
 
 def _run_step_data(
-    run: Run, step_progress: StepProgress | None, boot_readiness: BootAttempt | None
+    run: Run,
+    step_progress: StepProgress | None,
+    kernel: KernelRefusal | None,
+    boot_readiness: BootAttempt | None,
 ) -> dict[str, JsonValue]:
     data: dict[str, JsonValue] = {}
     if step_progress is not None:
         data["steps"] = cast(JsonValue, step_progress.steps_map())
+    if kernel is not None and (outdated := kernel.outdated()) is not None:
+        # The steps stay as history, but the guest no longer holds this Run's kernel (#3942).
+        data["steps_outdated"] = outdated
     if boot_readiness is not None:
         # The boot step row was deleted on terminal failure (ADR-0185), so `steps.boot` reads
         # `pending`; surface the surviving failed boot job as evidence (#750, ADR-0230). Only the
@@ -376,6 +389,7 @@ def envelope_for_run(
     failing_job: Job | None = None,
     active_debug_session_ids: list[str] | None = None,
     step_progress: StepProgress | None = None,
+    kernel: KernelRefusal | None = None,
     boot_readiness: BootAttempt | None = None,
     build_provenance: dict[str, str | bool | list[str]] | None = None,
     console_manifest: ConsoleManifest | None = None,
@@ -398,6 +412,9 @@ def envelope_for_run(
     this Run so a recovering agent can pivot from a known Run to a live session handle. The
     Run is already project-scoped before this is built, so the ids carry no cross-project
     signal. Surfaced only on a non-failed Run (a failed Run holds no live session).
+
+    `kernel` (#3942) says why the saved steps do not count for the guest, if so. Then they are
+    returned as history next to `data.steps_outdated`, which names the reason and the next call.
 
     `boot_readiness` (#750, ADR-0230) is the Run's terminally-failed boot job, surfaced as
     `data.boot_readiness` on the `SUCCEEDED` success path so a caller can distinguish a failed
@@ -433,7 +450,7 @@ def envelope_for_run(
     elif run.state is RunState.SUCCEEDED:
         # Build-succeeded; install/boot live in run_steps (ADR-0179). Walk the progression
         # and surface the per-step map so a caller need not infer it from Run.state.
-        actions = ["runs.get", *_succeeded_next_step(run, step_progress)]
+        actions = ["runs.get", *_succeeded_next_step(run, step_progress, kernel)]
     else:  # CANCELED — terminal, nothing to advance.
         actions = ["runs.get"]
 
@@ -451,7 +468,7 @@ def envelope_for_run(
         "target_kind": run.target_kind.value,
         "system_id": str(run.system_id) if run.system_id is not None else None,
         "active_debug_session_ids": list(active_debug_session_ids or []),
-        **_run_step_data(run, step_progress, boot_readiness),
+        **_run_step_data(run, step_progress, kernel, boot_readiness),
         **_required_cmdline_data(required_cmdline),
         **_installed_variant_data(step_progress),
         **_expected_boot_failure_data(run, step_progress),

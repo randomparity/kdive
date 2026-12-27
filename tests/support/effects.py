@@ -134,3 +134,37 @@ async def release_hold(
         "closed_by = 'recovery' WHERE id = %s",
         (result, effect_id),
     )
+
+
+async def save_install(
+    conn: psycopg.AsyncConnection[Any],
+    run_id: UUID | str,
+    result: dict[str, Any] | None = None,
+    *,
+    for_authority: bool = False,
+) -> None:
+    """Save a finished install of a bound Run as its job does: the step and the recorded change.
+
+    ``for_authority`` saves only the step, because such an install calls no provider.
+    """
+    step = {**(result or {}), "authority_instance": "configured" if for_authority else None}
+    await conn.execute(
+        "INSERT INTO run_steps (run_id, step, state, result) "
+        "VALUES (%s, 'install', 'succeeded', %s)",
+        (run_id, Jsonb(step)),
+    )
+    if for_authority:
+        return
+    worker = f"installer-{uuid4()}"
+    await add_incarnation(conn, worker, local_binding())
+    await conn.execute(
+        "WITH job AS (INSERT INTO jobs (kind, state, claim_number, max_attempts, worker_id, "
+        "payload, authorizing, dedup_key) VALUES ('install', 'succeeded', 1, 1, %(worker)s, "
+        "%(payload)s, '{}', %(worker)s) RETURNING id) "
+        "INSERT INTO effects (system_id, job_id, claim_number, worker, operation, domain_name, "
+        "local_endpoint, returned_at, closed_at, result, closed_by) "
+        "SELECT r.system_id, job.id, 1, %(worker)s, 'install', 'kdive-' || r.system_id, "
+        "'qemu:///system', clock_timestamp(), clock_timestamp(), 'completed', 'worker' "
+        "FROM job, runs r WHERE r.id = %(run)s",
+        {"worker": worker, "payload": Jsonb({"run_id": str(run_id)}), "run": run_id},
+    )

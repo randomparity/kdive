@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from typing import Any, LiteralString
 from uuid import UUID
 
@@ -195,6 +197,22 @@ def test_claim_run_step_replays_succeeded(migrated_url: str) -> None:
             replay = await asyncio.wait_for(claim_run_step(conn, run_id, "s"), timeout=5)
             assert replay.claimed is False
             assert replay.result == {"v": 1}
+
+    asyncio.run(_run())
+
+
+def test_claim_run_step_leaves_no_row_if_it_is_not_admitted(migrated_url: str) -> None:
+    @asynccontextmanager
+    async def refuse() -> AsyncGenerator[None]:
+        raise RuntimeError("refused")
+        yield
+
+    async def _run() -> None:
+        async with await _connect(migrated_url) as conn:
+            run_id = await _seed_run(conn)
+            with pytest.raises(RuntimeError, match="refused"):
+                await claim_run_step(conn, run_id, "boot", admit=refuse)
+            assert (await claim_run_step(conn, run_id, "boot")).claimed
 
     asyncio.run(_run())
 
