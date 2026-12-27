@@ -54,12 +54,11 @@ class KernelRefusal(StrEnum):
         return list(_ADVICE[self][1])
 
     def error(self) -> CategorizedError:
-        """Return the failure of a job that must not go on; a retry would not help."""
+        """Return the failure of a job that must not go on. Its category is never retried."""
         return CategorizedError(
             self.detail,
             category=ErrorCategory.CONFIGURATION_ERROR,
             details={"reason": self.value},
-            terminal=True,
         )
 
 
