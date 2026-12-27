@@ -41,6 +41,7 @@ from kdive.providers.local_libvirt import console as local_console
 from kdive.providers.local_libvirt.discovery import LocalLibvirtDiscovery
 from kdive.providers.local_libvirt.lifecycle import storage
 from kdive.providers.ports.console import ConsoleWindowRead
+from kdive.providers.shared import runtime_paths
 from kdive.security.audit import args_digest
 from kdive.security.secrets.secret_registry import SecretRegistry
 from tests.mcp.systems_support import provider_resolver
@@ -427,7 +428,7 @@ def test_handler_fired_returns_verdict_with_slice(
         reads["n"] += 1
         return booting if reads["n"] == 1 else panicked
 
-    monkeypatch.setattr(local_console, "read_console_log", _fake_read)
+    monkeypatch.setattr(runtime_paths, "read_console_log", _fake_read)
 
     async def _go() -> tuple[str | None, object, list[tuple]]:
         async with _pool(migrated_url) as pool:

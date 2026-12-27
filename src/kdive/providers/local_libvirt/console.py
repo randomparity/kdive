@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
 from uuid import UUID
 
 from psycopg import AsyncConnection
@@ -11,11 +10,7 @@ from psycopg import AsyncConnection
 from kdive.domain.errors import CategorizedError
 from kdive.providers.ports.console import ConsoleSnapshotReadError, ConsoleWindowRead
 from kdive.providers.shared.console_evidence import read_redacted_console
-from kdive.providers.shared.runtime_paths import (
-    console_log_path,
-    read_boot_nonce,
-    read_console_log,
-)
+from kdive.providers.shared.runtime_paths import console_log_path, read_boot_log
 from kdive.security.secrets.secret_registry import SecretRegistry
 
 
@@ -27,28 +22,8 @@ class LocalLibvirtConsoleReader:
     ) -> ConsoleWindowRead:
         if start_index != 0:
             raise ValueError("local console reads are cumulative; use start_index=0")
-        boot, data = await asyncio.to_thread(_read_one_boot, console_log_path(system_id))
-        return ConsoleWindowRead(data, 0, True, boot)
-
-
-def _read_one_boot(path: Path) -> tuple[str | None, bytes]:
-    """Read the log and the boot that wrote it, again if the domain started in between.
-
-    A start empties the log, then changes the nonce, then runs the guest. So text read between
-    two equal nonces is of that boot.
-    """
-    while True:
-        before = _boot_nonce(path)
-        data = read_console_log(path)
-        if _boot_nonce(path) == before:
-            return before, data
-
-
-def _boot_nonce(path: Path) -> str | None:
-    try:
-        return read_boot_nonce(path, path.stat().st_uid) or None
-    except OSError:
-        return None
+        boot, data = await asyncio.to_thread(read_boot_log, console_log_path(system_id))
+        return ConsoleWindowRead(data, 0, True, boot or None)
 
 
 class LocalLibvirtConsoleSnapshotter:

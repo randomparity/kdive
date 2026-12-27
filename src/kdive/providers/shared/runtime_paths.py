@@ -155,14 +155,15 @@ _BOOT_NONCE = re.compile(r"[0-9a-f]{32}")
 _BOOT_MARKER_READ_LIMIT = 64
 
 
-def read_boot_nonce(log_path: Path, owner_uid: int) -> str:
+def _read_boot_nonce(log_path: Path) -> str:
     """Read the nonce of the log's current boot, or ``""`` without a well-formed owned marker.
 
-    The value lands in a persisted job payload, so only a regular file owned by the log's owner
-    holding exactly one nonce is trusted. ``O_NONBLOCK`` keeps a planted FIFO from stalling the
-    caller. A missing marker (a System started before #3254) yields a stable empty nonce.
+    Only a regular file owned by the log's owner holding exactly one nonce is trusted.
+    ``O_NONBLOCK`` keeps a planted FIFO from stalling the caller. A missing marker (a System
+    started before #3254) yields a stable empty nonce.
     """
     try:
+        owner_uid = log_path.stat().st_uid
         fd = os.open(
             console_boot_marker_path(log_path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
         )
@@ -265,6 +266,19 @@ def read_pcap_bytes(path: Path) -> bytes:
             category=ErrorCategory.INFRASTRUCTURE_FAILURE,
             details={"operation": "read_pcap", "path": str(path), "error": type(err).__name__},
         ) from err
+
+
+def read_boot_log(path: Path) -> tuple[str, bytes]:
+    """Read a console log and the nonce of the boot that wrote it (``""`` if it has none).
+
+    A start empties the log, then changes the nonce, then runs the guest. So text read between two
+    equal nonces is of that boot. If the guest was started in between, both are read again.
+    """
+    while True:
+        boot = _read_boot_nonce(path)
+        text = read_console_log(path)
+        if _read_boot_nonce(path) == boot:
+            return boot, text
 
 
 def read_console_log(path: Path) -> bytes:

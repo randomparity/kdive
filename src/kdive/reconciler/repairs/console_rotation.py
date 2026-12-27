@@ -11,7 +11,6 @@ not stop rotation, which continues until the System is torn down.
 from __future__ import annotations
 
 import logging
-import os
 from uuid import UUID, uuid4
 
 from psycopg import AsyncConnection
@@ -22,7 +21,6 @@ from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.operations.jobs import JobKind
 from kdive.jobs import queue
 from kdive.jobs.payloads import ConsoleRotatePayload
-from kdive.providers.shared.runtime_paths import console_log_path, read_boot_nonce
 from kdive.reconciler.repairs.allocations import SYSTEM_RECONCILER_PRINCIPAL
 
 _log = logging.getLogger(__name__)
@@ -53,26 +51,6 @@ _IN_FLIGHT_ROTATION_SQL = (
 )
 
 
-def _boot_id(system_id: UUID) -> str:
-    """Return a per-boot identity for ``system_id``'s console log, or ``""`` if it cannot stat.
-
-    The identity is the log's ``dev:ino`` plus the nonce the worker records beside it on every
-    start (#3254). The log keeps one inode across boots (ADR-0576) and its mtime advances on
-    every append, so neither can separate boots; the nonce changes exactly once per start, so a
-    power-cycle whose new boot has already grown past the prior cursor still reads as a new
-    boot (ADR-0258, ADR-0273 decision 4) while ordinary growth keeps its generation. The
-    reconciler may not be co-located with the worker that owns the file, so a log stat failure
-    degrades to ``""``: the handler treats ``""`` as a reset-forcing identity and still sees the
-    real file on the worker, where its own shrink check catches the common truncation case.
-    """
-    path = console_log_path(system_id)
-    try:
-        st = os.stat(path)
-    except OSError:
-        return ""
-    return f"{st.st_dev}:{st.st_ino}:{read_boot_nonce(path, st.st_uid)}"
-
-
 async def _has_in_flight_rotation(conn: AsyncConnection, system_id: UUID) -> bool:
     async with conn.cursor() as cur:
         await cur.execute(
@@ -86,7 +64,7 @@ async def _enqueue_rotation(conn: AsyncConnection, system_id: UUID, project: str
     await queue.enqueue(
         conn,
         JobKind.CONSOLE_ROTATE,
-        ConsoleRotatePayload(system_id=str(system_id), boot_id=_boot_id(system_id)),
+        ConsoleRotatePayload(system_id=str(system_id)),
         {"principal": SYSTEM_RECONCILER_PRINCIPAL, "agent_session": None, "project": project},
         f"console_rotate:{system_id}:{uuid4()}",
     )
