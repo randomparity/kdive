@@ -146,7 +146,7 @@ async def guest_kernel(conn: AsyncConnection, run_id: UUID) -> GuestKernel:
         await cur.execute(
             "SELECT e.operation, e.result, j.payload->>'run_id' AS run_id, "
             "b.run_id IS NOT NULL AS booted "
-            "FROM effects e JOIN jobs j ON j.id = e.job_id "
+            "FROM effects e LEFT JOIN jobs j ON j.id = e.job_id "
             "LEFT JOIN run_steps b ON b.step = 'boot' AND b.run_id = (j.payload->>'run_id')::uuid "
             "WHERE e.system_id = (SELECT system_id FROM runs WHERE id = %s) "
             "AND e.operation IN ('install', 'provision', 'teardown') "
