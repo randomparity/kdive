@@ -356,8 +356,9 @@ def test_an_install_that_did_nothing_does_not_count(
     run_installed(migrated_url, authority_role_dsns, drive)
 
 
-def test_a_session_is_refused_if_another_run_installed_while_it_was_opened(
-    migrated_url: str, authority_role_dsns: _Dsns
+@pytest.mark.parametrize("again", [False, True], ids=["another-run", "same-run"])
+def test_a_session_is_refused_after_an_install_while_it_was_opened(
+    migrated_url: str, authority_role_dsns: _Dsns, again: bool
 ) -> None:
     """The first check passed; the one under the System lock decides."""
 
@@ -371,14 +372,16 @@ def test_a_session_is_refused_if_another_run_installed_while_it_was_opened(
             system = await _attach_preconditions(conn, row, "gdbstub")
             assert isinstance(system, System)
         await _change(world, "install")
+        if again:
+            await _install(world, run)
         request = AttachRequest(
             run=row, system=system, session_id=uuid4(), transport="gdbstub", connector=connector
         )
         async with world.pool.connection() as conn:
             answer = await insert_session_locked(conn, _CTX, request, TransportHandle("handle"))
         assert isinstance(answer, DebugSessionRejected)
-        assert answer.data == {"reason": "other_run_installed"}
-        assert answer.suggested_next_actions == ["runs.install"]
+        assert answer.data == {"reason": "boot_first" if again else "other_run_installed"}
+        assert answer.suggested_next_actions[0] == ("runs.boot" if again else "runs.install")
         connector.close_transport.assert_called_once()
         assert await world.rows("SELECT 1 FROM debug_sessions") == []
 
@@ -472,5 +475,64 @@ def test_a_run_of_a_removed_system_needs_a_new_run(
         assert isinstance(outdated, dict)
         assert (outdated["reason"], outdated["next_actions"]) == ("system_gone", ["runs.create"])
         assert "runs.install" not in seen.suggested_next_actions
+        refused = await request_install(world, run)
+        assert refused.data["reason"] == "system_gone", refused
+
+    run_installed(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_run_is_not_installed_while_its_guest_is_replaced(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    """The job would fail and end the Run, so the request is refused and the steps stay."""
+
+    async def drive(world: Scene) -> None:
+        run = first(world)
+        assert await world.work() is not None
+        await _boot(world, run)
+        fresh = await seed_built_run(world.pool, world.owner, world.system)
+        reprovision = await job_row(world, await request_reprovision(world))
+        saved = "SELECT * FROM run_steps ORDER BY run_id, step"
+        jobs, steps = await world.rows("SELECT id FROM jobs"), await world.rows(saved)
+
+        for target in (run, fresh):
+            refused = await request_install(world, target)
+            assert refused.data["reason"] == "guest_not_ready", refused
+            assert refused.suggested_next_actions == ["systems.get", "runs.install"]
+        assert await world.rows("SELECT id FROM jobs") == jobs
+        assert await world.rows(saved) == steps
+        seen = await _view(world, run)
+        outdated = seen.data["steps_outdated"]
+        assert isinstance(outdated, dict)
+        assert outdated["reason"] == "guest_not_ready"
+        assert "systems.get" in seen.suggested_next_actions
+
+        assert await world.work(lane=reprovision["dispatch_lane"]) is not None
+        await _install(world, run)
+        await _boot(world, run)
+
+    run_installed(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_repeated_request_returns_the_boot_that_waits_for_an_install(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        run = first(world)
+        assert await world.work() is not None
+        waiting = await request_boot(world, run)
+        await world.owner.execute("UPDATE jobs SET dispatch_lane = 'later' WHERE state = 'queued'")
+        other = await seed_built_run(world.pool, world.owner, world.system)
+        await request_install(world, other)
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(world.work(delayed=True))
+            await world.called()
+            again = await request_boot(world, run)
+            assert again.object_id == waiting.object_id, again
+            assert again.data["replayed"] is True
+            await world.owner.execute("UPDATE jobs SET state = 'canceled' WHERE kind = 'boot'")
+            refused = await request_boot(world, run)
+            assert refused.data["reason"] == "install_unfinished", refused
+            world.end_call()
 
     run_installed(migrated_url, authority_role_dsns, drive)

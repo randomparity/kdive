@@ -17,6 +17,7 @@ from kdive.db.repositories import DEBUG_SESSIONS, SYSTEMS
 from kdive.domain.capacity.state import DebugSessionState, SystemState
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.lifecycle.records import DebugSession, Run, System
+from kdive.domain.lifecycle.run_steps import RUN_STEP_SUCCEEDED
 from kdive.providers.ports.handles import TransportHandle
 from kdive.providers.ports.lifecycle import Connector, DebugTransportKind
 from kdive.security import audit
@@ -24,9 +25,11 @@ from kdive.security.authz.context import RequestContext
 from kdive.serialization import JsonValue
 from kdive.services.external_boot import ExternalBootOperation, check_external_boot_admission
 from kdive.services.runs.guest_kernel import kernel_refusal
+from kdive.services.runs.steps import step_progress
 
 _log = logging.getLogger("kdive.services.debug.lifecycle")
 
+BOOT_FIRST_DETAIL = "run has no successful boot; boot it before starting a live session"
 _OCCUPIED_SQL: LiteralString = (
     "SELECT 1 FROM debug_sessions s "
     "JOIN runs r ON r.id = s.run_id "
@@ -87,13 +90,31 @@ async def system_occupied(
         return await cur.fetchone() is not None
 
 
+async def _not_booted(conn: AsyncConnection, run_id: UUID) -> DebugSessionRejected | None:
+    """Refuse a Run whose kernel is not in the guest, or was installed again and not booted yet."""
+    refusal = await kernel_refusal(conn, run_id)
+    if refusal is not None:
+        detail, next_actions, reason = refusal.detail, refusal.next_actions, refusal.value
+    elif (await step_progress(conn, run_id)).boot != RUN_STEP_SUCCEEDED:
+        detail, next_actions, reason = BOOT_FIRST_DETAIL, ["runs.boot", "runs.get"], "boot_first"
+    else:
+        return None
+    return DebugSessionRejected(
+        object_id=str(run_id),
+        category=ErrorCategory.CONFIGURATION_ERROR,
+        detail=detail,
+        suggested_next_actions=next_actions,
+        data={"reason": reason},
+    )
+
+
 async def insert_session_locked(
     conn: AsyncConnection,
     ctx: RequestContext,
     request: AttachRequest,
     handle: TransportHandle,
 ) -> AttachAdmitted | DebugSessionRejected:
-    """Re-check conflict + ready under the per-System lock, then insert + drive `-> live`."""
+    """Re-check conflict, ready and booted kernel under the System lock; insert, drive `-> live`."""
     async with conn.transaction(), advisory_xact_lock(conn, LockScope.SYSTEM, request.system.id):
         current = await SYSTEMS.get(conn, request.system.id)
         # PAUSED is admitted (ADR-0378): the only inspection path for a start_paused-restored
@@ -118,16 +139,10 @@ async def insert_session_locked(
             project=request.run.project,
             run_id=request.run.id,
         )
-        refusal = await kernel_refusal(conn, request.run.id)
-        if refusal is not None:
+        rejected = await _not_booted(conn, request.run.id)
+        if rejected is not None:
             await close_transport(request.connector, str(handle))
-            return DebugSessionRejected(
-                object_id=str(request.run.id),
-                category=ErrorCategory.CONFIGURATION_ERROR,
-                detail=refusal.detail,
-                suggested_next_actions=refusal.next_actions,
-                data={"reason": refusal.value},
-            )
+            return rejected
         now = datetime.now(UTC)
         session = await DEBUG_SESSIONS.insert(
             conn,

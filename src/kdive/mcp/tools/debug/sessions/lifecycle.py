@@ -101,7 +101,6 @@ _ATTACH_FAILURE = frozenset({ErrorCategory.DEBUG_ATTACH_FAILURE, ErrorCategory.T
 # reaches the caller alongside the existing `data` reason/`current_status` token. Fixed strings —
 # no run state, guest output, or resource id is interpolated (no-leak seam, ADR-0123).
 _NOT_BOOTED_DETAIL = "run is not booted; it must reach a successful boot before a live session"
-_BOOT_FIRST_DETAIL = "run has no successful boot; boot it before starting a live session"
 _CRASHED_HALTED_LIVE_DRGN_DETAIL = (
     "run crashed during early boot and is halted with a live gdbstub; attach over gdbstub. "
     "drgn-live needs a running in-guest sshd, which a halted crash does not have"
@@ -704,7 +703,7 @@ async def _attach_preconditions(
         return ToolResponse.failure(
             str(run.id),
             ErrorCategory.CONFIGURATION_ERROR,
-            detail=_BOOT_FIRST_DETAIL,
+            detail=debug_lifecycle.BOOT_FIRST_DETAIL,
             suggested_next_actions=["runs.boot", "runs.get"],
             data={"reason": "boot_first"},
         )

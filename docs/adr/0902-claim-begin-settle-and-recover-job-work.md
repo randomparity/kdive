@@ -241,12 +241,17 @@ Console logs and other evidence of the old boot stay.
 The rule is checked when a boot is requested, when its job starts, and when its result is saved, each
 time under the locks of the System and the Run. A refused job fails at once, because a retry would
 not help. It also removes the claim of an earlier attempt, so that its Run, which stays `succeeded`,
-can be installed again. Another open change delays the start of a boot, but not the save of its
-result.
+can be installed again. Any open change delays the start of a boot. Only an open install or a
+replaced guest also keeps its result from being saved; a key change, for example, does not.
+
+A Run is not installed while its System has no guest, for example during a reprovision. The request
+is refused and the saved steps stay, because a job would fail and end the Run.
 
 **Limits.** A boot is not a recorded change yet. So another change can begin while the provider call
-of a boot runs. The result of such a boot is not saved. Restoring a snapshot puts back the old
-disk of the guest without a record, so it is not seen either.
+of a boot runs. If that change is an install, a reprovision or a teardown, the result of the boot is
+not saved. A worker that lost its lease can also still be in its call when a later attempt of the job
+is refused. That attempt then removes the claim, and a new install can begin beside the old call.
+Restoring a snapshot puts back the old disk of the guest without a record, so it is not seen either.
 
 **Older installs.** An install that finished before migration 0220 has no record, so nobody can tell
 in which guest it was made. It does not count, and the Run must be installed again.

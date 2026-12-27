@@ -1398,6 +1398,10 @@ def test_debug_attach_is_admitted_for_the_run_that_owns_the_activation(
                 system = await SYSTEMS.get(conn, UUID(restricted.system_id))
                 assert run is not None and system is not None
                 await save_install(conn, run.id, for_authority=True)
+                await conn.execute(
+                    "INSERT INTO run_steps (run_id, step, state) VALUES (%s, 'boot', 'succeeded')",
+                    (run.id,),
+                )
                 request = debug_lifecycle.AttachRequest(
                     run=run,
                     system=system,
@@ -1449,6 +1453,10 @@ def test_a_non_owning_run_may_detach_in_a_restricting_state(
                 system = await SYSTEMS.get(conn, UUID(system_id))
                 assert run is not None and system is not None
                 await save_install(conn, run.id, for_authority=True)
+                await conn.execute(
+                    "INSERT INTO run_steps (run_id, step, state) VALUES (%s, 'boot', 'succeeded')",
+                    (run.id,),
+                )
                 admitted = await debug_lifecycle.insert_session_locked(
                     conn,
                     _ctx(),

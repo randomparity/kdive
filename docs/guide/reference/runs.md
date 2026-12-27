@@ -264,6 +264,8 @@ without a rebuild; `runs.get` reports the live variant as `data.installed_cmdlin
 If the guest was replaced or another Run installed its kernel since, a repeat installs this
 Run again. After an install whose result is unknown, this call is refused with
 `reason: "change_result_unknown"` until `systems.reprovision` has replaced the guest.
+While the System has no guest, it is refused with `reason: "guest_not_ready"`; call it again
+when `systems.get` shows the System `ready`.
 
 For a reusable build, a new or restaged install at or after `data.build_expires_at` fails
 with `reason: "build_ref_expired"`, `data.expires_at`, and `data.server_time`. Recover by

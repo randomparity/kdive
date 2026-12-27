@@ -148,7 +148,7 @@ def test_a_boot_and_another_change_meet(
                 "UPDATE jobs SET dispatch_lane = 'later' WHERE kind = 'boot' AND state = 'queued'"
             )
         assert requested is not None
-        reason = "other_run_installed" if change == "install" else "guest_replaced"
+        reason = "other_run_installed" if change == "install" else "guest_not_ready"
         if step == "request" and not boot_is_first:
             assert requested.error_category is not None, requested
             assert not await world.rows("SELECT 1 FROM jobs WHERE kind = 'boot'")
@@ -162,6 +162,7 @@ def test_a_boot_and_another_change_meet(
             if change == "reprovision":
                 lane = (await job_row(world, answers["reprovision"]))["dispatch_lane"]
                 assert await world.work(lane=lane) is not None
+                reason = "guest_replaced"
             assert await attach(world, run) == reason
         else:
             assert (row["state"], row["attempt"], len(saved)) == ("failed", 1, 0), row

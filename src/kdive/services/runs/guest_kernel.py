@@ -38,6 +38,7 @@ class KernelRefusal(StrEnum):
 
     INSTALL_FIRST = "install_first"
     GUEST_REPLACED = "guest_replaced"
+    NO_GUEST = "guest_not_ready"
     SYSTEM_GONE = "system_gone"
     NOT_RECORDED = "install_not_recorded"
     OTHER_INSTALLED = "other_run_installed"
@@ -75,9 +76,13 @@ class KernelRefusal(StrEnum):
 _ADVICE: dict[KernelRefusal, tuple[str, tuple[str, ...]]] = {
     KernelRefusal.INSTALL_FIRST: ("run must be installed before boot", ("runs.install",)),
     KernelRefusal.GUEST_REPLACED: (
-        "the guest that this Run was installed in is gone; call runs.install when the System is "
-        "ready",
+        "the guest that this Run was installed in is gone; call runs.install again",
         ("runs.install",),
+    ),
+    KernelRefusal.NO_GUEST: (
+        "the System of this Run has no guest yet; see systems.get, and call runs.install when the "
+        "System is ready",
+        ("systems.get", "runs.install"),
     ),
     KernelRefusal.SYSTEM_GONE: (
         "the System of this Run is gone; call runs.create for a new Run, which can reuse the build "
@@ -112,6 +117,13 @@ _ADVICE: dict[KernelRefusal, tuple[str, tuple[str, ...]]] = {
 }
 
 
+def guest_refusal(system: SystemState | str) -> KernelRefusal | None:
+    """Return why no kernel can be installed in the System now, or ``None`` if it has a guest."""
+    if system in _GONE:
+        return KernelRefusal.SYSTEM_GONE
+    return KernelRefusal.NO_GUEST if system in WITHOUT_GUEST else None
+
+
 async def kernel_refusal(conn: AsyncConnection, run_id: UUID) -> KernelRefusal | None:
     """Return why the guest does not hold the kernel of the Run, or ``None`` if it does.
 
@@ -139,17 +151,13 @@ async def kernel_refusal(conn: AsyncConnection, run_id: UUID) -> KernelRefusal |
             (str(run_id), run_id),
         )
         changes = await cur.fetchall()
-    has_guest = run["system"] not in WITHOUT_GUEST
+    no_guest = guest_refusal(run["system"])
     last = changes[-1] if changes else None
-    if has_guest and last and _is_install(last) and last["result"] == EffectResult.UNKNOWN:
+    if no_guest is None and last and _is_install(last) and last["result"] == EffectResult.UNKNOWN:
         return KernelRefusal.UNKNOWN
     if run["install"] != RUN_STEP_SUCCEEDED:
         return KernelRefusal.INSTALL_FIRST
-    if run["system"] in _GONE:
-        return KernelRefusal.SYSTEM_GONE
-    if not has_guest:
-        return KernelRefusal.GUEST_REPLACED
-    return _later_change_refusal(changes)
+    return no_guest or _later_change_refusal(changes)
 
 
 def _is_install(change: dict[str, Any]) -> bool:
