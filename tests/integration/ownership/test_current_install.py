@@ -449,7 +449,69 @@ def test_a_repeated_request_returns_the_boot_that_waits_for_an_install(
             assert again.data["replayed"] is True
             await world.owner.execute("UPDATE jobs SET state = 'canceled' WHERE kind = 'boot'")
             refused = await request_boot(world, run)
-            assert refused.data["reason"] == "install_unfinished", refused
+            assert refused.data["reason"] == "system_held", refused
             world.end_call()
+
+    run_installed(migrated_url, authority_role_dsns, drive)
+
+
+@pytest.mark.parametrize("force", [False, True], ids=["plain", "forced"])
+def test_a_canceled_boot_can_be_requested_again_after_a_new_install(
+    migrated_url: str, authority_role_dsns: _Dsns, force: bool
+) -> None:
+    async def drive(world: Scene) -> None:
+        run = first(world)
+        assert await world.work() is not None
+        waiting = await request_boot(world, run)
+        await world.owner.execute("UPDATE jobs SET state = 'canceled' WHERE kind = 'boot'")
+        await _change(world, "install")
+        await _install(world, run)
+        again = await request_boot(world, run, force=force)
+        assert (again.object_id, again.status) == (waiting.object_id, "queued")
+        assert again.data["replayed"] is False
+        assert await world.work() is not None
+        assert (await job_row(world, again))["state"] == "succeeded"
+
+    run_installed(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_canceled_repeat_of_an_install_can_be_requested_again(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        run = first(world)
+        assert await world.work() is not None
+        await _boot(world, run)
+        await _change(world, "install")
+        repeat = await request_install(world, run)
+        await world.owner.execute(
+            "UPDATE jobs SET state = 'canceled' WHERE id = %s", (UUID(repeat.object_id),)
+        )
+        await _install(world, run)
+        await _boot(world, run)
+
+    run_installed(migrated_url, authority_role_dsns, drive)
+
+
+@pytest.mark.parametrize(
+    ("state", "reason", "next_action"),
+    [
+        ("ready", "install_first", "runs.install"),
+        ("reprovisioning", "guest_not_ready", "systems.get"),
+        ("torn_down", "system_gone", "runs.create"),
+    ],
+)
+def test_advice_for_a_run_that_was_never_installed(
+    migrated_url: str, authority_role_dsns: _Dsns, state: str, reason: str, next_action: str
+) -> None:
+    async def drive(world: Scene) -> None:
+        run = await seed_built_run(world.pool, world.owner, world.system)
+        await world.owner.execute(
+            "UPDATE systems SET state = %s WHERE id = %s", (state, world.system)
+        )
+        refused = await request_boot(world, run)
+        assert (refused.data["reason"], refused.suggested_next_actions[0]) == (reason, next_action)
+        outdated = (await _view(world, run)).data.get("steps_outdated")
+        assert outdated is None, "nothing was installed that could be outdated"
 
     run_installed(migrated_url, authority_role_dsns, drive)

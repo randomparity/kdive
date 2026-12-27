@@ -54,10 +54,8 @@ class KernelRefusal(StrEnum):
     def next_actions(self) -> list[str]:
         return list(_ADVICE[self][1])
 
-    def outdated(self) -> dict[str, JsonValue] | None:
-        """Return ``data.steps_outdated``, or ``None`` if there is no install to call outdated."""
-        if self is KernelRefusal.INSTALL_FIRST:
-            return None
+    def outdated(self) -> dict[str, JsonValue]:
+        """Return ``data.steps_outdated`` for a Run whose saved install does not count."""
         return {
             "reason": self.value,
             "detail": self.detail,
@@ -157,7 +155,7 @@ async def kernel_refusal(conn: AsyncConnection, run_id: UUID) -> KernelRefusal |
     if no_guest is None and last and _is_unknown(last):
         return KernelRefusal.UNKNOWN
     if run["install"] != RUN_STEP_SUCCEEDED:
-        return KernelRefusal.INSTALL_FIRST
+        return no_guest or KernelRefusal.INSTALL_FIRST
     return no_guest or _later_change_refusal(changes)
 
 

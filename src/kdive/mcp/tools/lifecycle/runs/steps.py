@@ -32,7 +32,7 @@ from kdive.domain.operations.jobs import Job, JobKind
 from kdive.jobs import queue
 from kdive.jobs.payloads import BootPayload, InstallPayload, RunPayload
 from kdive.log import bind_context
-from kdive.mcp.responses import ToolResponse
+from kdive.mcp.responses import JsonValue, ToolResponse
 from kdive.mcp.tools._common import as_uuid as _as_uuid
 from kdive.mcp.tools._common import authorizing as job_authorizing
 from kdive.mcp.tools._common import config_error as _config_error
@@ -70,6 +70,10 @@ from kdive.services.runs.steps import (
     system_required_cmdline,
 )
 from kdive.services.systems.root_provenance import read_root_spec
+
+# A new request also restarts a canceled job (#3942). An external boot keeps the narrower policy,
+# because its activation outlives the job.
+_FRESH_ATTEMPT = queue.JobRecyclePolicy.TERMINAL_OR_CANCELED
 
 
 def _crashkernel_error(run_id: str, crashkernel: str | None) -> ToolResponse | None:
@@ -211,6 +215,31 @@ async def _in_flight_job(conn: AsyncConnection, run_id: UUID, step: str) -> Job 
     return prior
 
 
+async def _step_in_progress(conn: AsyncConnection, run_id: UUID, step: str) -> ToolResponse:
+    """Refuse a call that cannot begin before the install or boot of the Run has ended."""
+    job = await _in_flight_job(conn, run_id, step)
+    data: dict[str, JsonValue] = {"reason": "step_in_progress", "step": step}
+    if job is None:
+        detail = (
+            f"the {step} job of this Run has ended, but its call is still running or its result is "
+            "not known yet; call again when data.recovery is gone from systems.get"
+        )
+        return ToolResponse.failure(
+            str(run_id),
+            ErrorCategory.CONFIGURATION_ERROR,
+            detail=detail,
+            suggested_next_actions=["systems.get"],
+            data=data,
+        )
+    return ToolResponse.failure(
+        str(run_id),
+        ErrorCategory.CONFIGURATION_ERROR,
+        detail=f"the {step} of this Run has not finished; wait for its job, then call again",
+        suggested_next_actions=["jobs.wait"],
+        data={**data, "job_id": str(job.id)},
+    )
+
+
 async def _settled_replay(
     conn: AsyncConnection, run_id: UUID, step: str, *, policy: queue.JobRecyclePolicy
 ) -> Job | None:
@@ -222,7 +251,7 @@ async def _settled_replay(
 
     ``policy`` is passed rather than derived because the caller knows what the enqueue will
     actually see — a ``force`` boot and an install re-stage both delete the ``run_steps`` row
-    first, which changes the policy from ``NEVER`` to ``TERMINAL`` (#2117 review).
+    first, which changes the policy from ``NEVER`` to one that recycles (#2117 review).
     """
     return await dedup_replay(conn, f"{run_id}:{step}", recycle=policy)
 
@@ -291,8 +320,9 @@ async def _restage_and_enqueue_install(
         )
         progress = await step_progress(conn, run.id)
         refusal = await kernel_refusal(conn, run.id)
-        if progress.install == RUN_STEP_RUNNING or progress.boot == RUN_STEP_RUNNING:
-            return _config_error(str(run.id), data={"reason": "step_in_progress"})
+        for step, state in (("install", progress.install), ("boot", progress.boot)):
+            if state == RUN_STEP_RUNNING:
+                return await _step_in_progress(conn, run.id, step)
         prior = await _in_flight_job(conn, run.id, "install")
         if prior is not None:
             return run_job_envelope(prior, run.id)
@@ -353,7 +383,7 @@ async def _restage_and_enqueue_install(
                 return build_error
         if progress.install == RUN_STEP_SUCCEEDED and repeat:
             if await _in_flight_job(conn, run.id, "boot") is not None:
-                return _config_error(str(run.id), data={"reason": "step_in_progress"})
+                return await _step_in_progress(conn, run.id, "boot")
             await _drop_steps(conn, ctx, run)
         # The install envelope carries no ``replayed`` marker (boot-only, #1063); discard it.
         job, _ = await _locked_enqueue(
@@ -541,7 +571,9 @@ async def _enqueue_external_boot(
         except CategorizedError as exc:
             return ToolResponse.failure_from_error(str(run.id), exc)
         policy = (
-            queue.JobRecyclePolicy.TERMINAL if force else await _step_recycle(conn, run.id, "boot")
+            queue.JobRecyclePolicy.TERMINAL
+            if force
+            else await _step_recycle(conn, run.id, "boot", fresh=queue.JobRecyclePolicy.TERMINAL)
         )
         replay = await _settled_replay(conn, run.id, "boot", policy=policy)
         if replay is not None:
@@ -563,7 +595,7 @@ async def _enqueue_external_boot(
         if force:
             progress = await step_progress(conn, run.id)
             if progress.boot == RUN_STEP_RUNNING:
-                return _config_error(str(run.id), data={"reason": "step_in_progress"})
+                return await _step_in_progress(conn, run.id, "boot")
         return await _enqueue_external_boot_locked(
             conn, ctx, locked_run, binding, authority_instance, resolver, force=force
         )
@@ -675,7 +707,15 @@ async def _enqueue_external_boot_locked(
     if force and progress.boot == RUN_STEP_SUCCEEDED:
         await delete_run_step(conn, run.id, "boot")
     job, replayed = await _locked_enqueue(
-        conn, ctx, run, kind, "boot", "runs.boot", payload, {"run_id": str(run.id)}
+        conn,
+        ctx,
+        run,
+        kind,
+        "boot",
+        "runs.boot",
+        payload,
+        {"run_id": str(run.id)},
+        fresh=queue.JobRecyclePolicy.TERMINAL,
     )
     return run_job_envelope(job, run.id, replayed=replayed)
 
@@ -717,7 +757,13 @@ async def _has_step_row(conn: AsyncConnection, run_id: UUID, step: str) -> bool:
         return await cur.fetchone() is not None
 
 
-async def _step_recycle(conn: AsyncConnection, run_id: UUID, step: str) -> queue.JobRecyclePolicy:
+async def _step_recycle(
+    conn: AsyncConnection,
+    run_id: UUID,
+    step: str,
+    *,
+    fresh: queue.JobRecyclePolicy = _FRESH_ATTEMPT,
+) -> queue.JobRecyclePolicy:
     """The recycle policy this step's enqueue uses — ledger-driven, per ADR-0299.
 
     One expression, read by :func:`_locked_enqueue` for ``queue.enqueue_with_status`` and
@@ -727,7 +773,7 @@ async def _step_recycle(conn: AsyncConnection, run_id: UUID, step: str) -> queue
     """
     if await _has_step_row(conn, run_id, step):
         return queue.JobRecyclePolicy.NEVER
-    return queue.JobRecyclePolicy.TERMINAL
+    return fresh
 
 
 async def _locked_enqueue(
@@ -739,13 +785,15 @@ async def _locked_enqueue(
     tool: str,
     payload: RunPayload,
     audit_args: dict[str, str],
+    *,
+    fresh: queue.JobRecyclePolicy = _FRESH_ATTEMPT,
 ) -> tuple[Job, bool]:
     """Enqueue a step job + record its audit, assuming the caller holds the per-Run lock.
 
     The recycle decision is ledger-driven (ADR-0299): a terminal job is recycled iff the step's
     ``run_steps`` row is absent. A present ``succeeded`` row is an idempotent no-op (the existing
-    job is returned); a failed step saved no row, so a retry recycles it; a re-stage (which deletes
-    the row) likewise recycles, carrying the new payload.
+    job is returned); a failed or canceled step saved no row, so a retry recycles it; a re-stage
+    (which deletes the row) likewise recycles, carrying the new payload.
 
     Returns the enqueued/returned :class:`Job` and ``replayed`` — ``True`` when admission
     returned a pre-existing job unchanged, ``False`` for a new insert or terminal recycle.
@@ -754,7 +802,7 @@ async def _locked_enqueue(
     replay on a repeat call.
     """
     dedup_key = f"{run.id}:{step}"
-    policy = await _step_recycle(conn, run.id, step)
+    policy = await _step_recycle(conn, run.id, step, fresh=fresh)
     job, admitted = await queue.enqueue_with_status(
         conn,
         kind,
@@ -818,12 +866,10 @@ async def _enqueue_step(
         # It stays ahead of the `force` re-stage, whose `delete_run_step` is a write.
         #
         # `force` deletes the `run_steps` row below, so the enqueue that follows runs under
-        # `TERMINAL` rather than whatever the present row selects — a forced re-boot of a settled
+        # `_FRESH_ATTEMPT` rather than what the present row selects — a forced re-boot of a settled
         # step really is fresh work and must be decided, while a forced call landing on a job
         # that is still queued re-enqueues nothing and must not be.
-        boot_policy = (
-            queue.JobRecyclePolicy.TERMINAL if force else await _step_recycle(conn, run.id, step)
-        )
+        boot_policy = _FRESH_ATTEMPT if force else await _step_recycle(conn, run.id, step)
         if await _settled_replay(conn, run.id, step, policy=boot_policy) is None:
             try:
                 await check_external_boot_admission(
@@ -846,7 +892,7 @@ async def _enqueue_step(
         if progress.boot == RUN_STEP_RUNNING and (
             force or await _in_flight_job(conn, run.id, step) is None
         ):
-            return _config_error(str(run.id), data={"reason": "step_in_progress"})
+            return await _step_in_progress(conn, run.id, step)
         if force and progress.boot == RUN_STEP_SUCCEEDED:
             await delete_run_step(conn, run.id, step)
         job, replayed = await _locked_enqueue(

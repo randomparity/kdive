@@ -24,15 +24,21 @@ job and readiness result instead of waiting forever for a successful step.
 
 An install holds its System until KDIVE knows that the provider has finished, also after a cancel or
 a worker's death. `data.recovery` of the job shows what is missing. If the result of an install
-cannot be found out, its job and its Run fail, and KDIVE does not repeat it. A canceled job stays
-canceled, and its Run keeps its state. In both cases the guest may hold parts of the kernel. Call
-`systems.reprovision` to replace the guest, then create a new Run, which can reuse the build through
-`build_ref`. `systems.teardown` removes the System instead.
+cannot be found out, its job and its Run fail, and KDIVE does not repeat it. The guest may hold parts
+of the kernel. Call `systems.reprovision` to replace the guest, then create a new Run, which can reuse
+the build through `build_ref`. `systems.teardown` removes the System instead.
+
+A canceled install or boot does not start again by itself, and its Run keeps its state. The guest may
+hold parts of the kernel after a canceled install. Once `systems.get` no longer shows
+`data.recovery`, call `runs.install` or `runs.boot` again: the same job then starts from the
+beginning. If the result of the canceled call cannot be found out, call `systems.reprovision` first.
 
 A boot holds its System in the same way until its result is saved. Meanwhile `runs.install` and a
-forced `runs.boot` of the Run return `step_in_progress`, and `systems.reprovision` returns
-`conflict`: wait for the boot job, then call it again. `systems.teardown` is accepted and starts
-after the boot. A guest that never becomes ready ends the boot only at the time limit of the boot
+forced `runs.boot` of the Run return `step_in_progress` with the `job_id` to wait for, and
+`systems.reprovision` returns `conflict`: wait for the boot job, then call it again. If the job has
+ended but its call has not, they name `systems.get`, which shows what is missing. `systems.teardown`
+is accepted. It starts after the current boot attempt, and a boot that failed is not tried again
+then: its job fails with `system_not_ready`. A guest that never becomes ready ends the boot only at the time limit of the boot
 (15 minutes by default with KVM); `jobs.cancel` does not end it sooner. If the result of a boot
 cannot be found out, only its job fails and KDIVE does not repeat it. The Run keeps its state: after
 `systems.reprovision`, install and boot it again. A boot fails with `unexpected_kernel` if the
@@ -59,7 +65,8 @@ fails. `runs.get` still shows the old `data.steps`, and adds `data.steps_outdate
 
 Boot the Run again after the new install. `debug.start_session` is refused with the same reasons,
 also while the guest still runs the older kernel. So finish debugging a Run before you install
-another one in the same System.
+another one in the same System. It is also refused, with `booted_again`, if the Run was booted again
+while the session was being opened. Then call it once more.
 
 Change boot arguments through `runs.install` (`cmdline`/`crashkernel`), then boot again;
 `runs.boot` does not take a command line. Inspect `data.replayed` to distinguish an existing

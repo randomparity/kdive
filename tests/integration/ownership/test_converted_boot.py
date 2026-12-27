@@ -71,13 +71,21 @@ async def _held(world: Scene, *, job: str = "running") -> None:
     await world.held(job=job)
     run = first(world)
     assert (await step_progress(world.owner, run)).boot == "running"
-    assert (await request_install(world, run)).data["reason"] == "step_in_progress"
-    assert (await request_boot(world, run, force=True)).data["reason"] == "step_in_progress"
-    again = await request_boot(world, run)
+    install = await request_install(world, run)
+    assert install.data["reason"] == "step_in_progress"
+    forced, again = await request_boot(world, run, force=True), await request_boot(world, run)
     if job in ("queued", "running"):
+        for refused in (install, forced):
+            assert refused.suggested_next_actions == ["jobs.wait"]
+            assert refused.data == {
+                "reason": "step_in_progress", "step": "boot", "job_id": str(world.job.id)
+            }  # fmt: skip
         assert (again.object_id, again.data["replayed"]) == (str(world.job.id), True)
     else:
-        assert again.data["reason"] == "step_in_progress", again
+        assert install.suggested_next_actions == ["systems.get"]
+        for refused in (forced, again):
+            assert refused.data["reason"] == "system_held", refused
+            assert refused.suggested_next_actions == ["systems.get"]
     assert await attach(world, run) is not None, "a session may attach during the boot"
 
 
@@ -133,6 +141,10 @@ async def _canceled(world: Scene) -> None:
         world.end_call()
     await _expect(world, job="canceled", step="pending", results=["completed"], calls=1)
     assert await world.work() is None, "a canceled boot restarted by itself"
+    again = await request_boot(world, first(world))
+    assert (again.object_id, again.status) == (str(world.job.id), "queued")
+    assert await world.work() is not None
+    await _settled(world, results=["completed", "completed"], calls=2)
 
 
 async def _unknown_result(world: Scene) -> None:

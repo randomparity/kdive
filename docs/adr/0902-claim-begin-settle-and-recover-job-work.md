@@ -381,3 +381,23 @@ add that for local libvirt.
 
 The server, the workers and the reconciler are stopped before the upgrade to this version, for the
 same reason as for installs. Migration 0223 removes the marks of boots that were running.
+
+### Amendment (2026-12-27): requests around a boot (#3942)
+
+This amendment adds to the two before it. The rules about holds and unknown results stay.
+
+- **A teardown goes before another attempt.** A failed boot may be repeated, and each attempt holds
+  its System. So the worker does not begin an attempt while a teardown of the System waits, or after
+  its allocation has ended. The job fails with `system_not_ready` and is not retried. The attempt that
+  is running is not interrupted. The request itself is not refused, and an install is not covered,
+  because a failed install job ends its Run.
+- **A canceled install or boot can be requested again.** A new request starts the same job from the
+  beginning. Before, it returned the canceled job for ever, and the user needed a new Run. An open
+  change still refuses the request. A boot through a provider-host authority keeps the old rule,
+  because its activation outlives the job.
+- **A debug session belongs to the boot that was checked.** Opening the transport takes time, and the
+  System is not locked meanwhile. When the session is saved under the lock, the saved boot must still
+  be the one whose outcome allowed the session. Otherwise it is refused with `booted_again`.
+- **An expected crash without evidence is an error in both cases.** If the guest crashed as expected
+  before it was ready and the text cannot be saved, the boot fails with `crash_evidence_not_saved`, as
+  it already did for a crash after readiness.

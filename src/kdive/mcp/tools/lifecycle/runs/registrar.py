@@ -653,6 +653,10 @@ def _register_runs_install(
         While the System has no guest, it is refused with `reason: "guest_not_ready"`; call it again
         when `systems.get` shows the System `ready`.
 
+        While a worker installs or boots this Run, the call is refused with
+        `reason: "step_in_progress"`; `data.job_id` names the job to wait for. A canceled install
+        can be requested again when it no longer holds the System.
+
         For a reusable build, a new or restaged install at or after `data.build_expires_at` fails
         with `reason: "build_ref_expired"`, `data.expires_at`, and `data.server_time`. Recover by
         calling `runs.create` without `build_ref`, then upload and complete a fresh external build.
@@ -697,7 +701,8 @@ def _register_runs_boot(
                     "this to reboot a wedged guest. A force call that reuses a prior "
                     "idempotency_key replays the stored envelope instead of re-booting; pass a "
                     "distinct (or no) idempotency_key to force a boot. Rejected with "
-                    "configuration_error (step_in_progress) while a boot is already running."
+                    "configuration_error (step_in_progress) while a boot is already running; "
+                    "data.job_id names the job to wait for."
                 )
             ),
         ] = False,
@@ -723,7 +728,8 @@ def _register_runs_boot(
 
         A boot holds its System until its result is saved. If the result cannot be found out, the
         job fails with `change_result_unknown` and is not repeated: call `systems.reprovision` or
-        `systems.teardown`.
+        `systems.teardown`. A canceled boot can be requested again when it no longer holds the
+        System.
 
         Remote-libvirt external boot requires an initrd with the build. Without one, this call
         returns `configuration_error` before activation. Create a new Run without `build_ref`,
