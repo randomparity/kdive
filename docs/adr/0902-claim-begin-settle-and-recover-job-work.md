@@ -213,3 +213,40 @@ they mean for it:
 The server, the workers and the reconciler are stopped before the upgrade to this version. A running
 install has no recorded change in the older versions, so nothing could tell afterwards whether such
 a call still runs.
+
+### Amendment (2026-12-26): an install belongs to its guest (#3942)
+
+A saved install step says that an install succeeded, not that the guest still holds that kernel. A
+reprovision creates another guest, and Runs that share a System replace each other's kernel. So the
+recorded changes of the System decide whether the saved steps of a Run count, in the order in which
+they began:
+
+- **Boot** needs the last install of the System to be a completed one of this Run, with no
+  reprovision or teardown requested or recorded since.
+- **A debug session** needs the guest to run what this Run booted: the Run has a completed install
+  in this guest, and no Run that installed later has a saved boot.
+- **After an unknown result** no Run may boot or install. Only a reprovision or a teardown may
+  follow. After a failed install a new one may, because a repeat is safe.
+- **A change that did nothing** is left out.
+
+`kdive.services.runs.guest_kernel` is the only place that decides this. The rule is not saved, so
+nothing has to be updated when a guest is replaced, and no failure in between can leave it wrong.
+The steps stay as the history of the Run, and `runs.get` adds `data.steps_outdated` with the reason
+and the next call. When the Run is installed again, its old install and boot steps are deleted in the
+transaction that queues the new install. So a saved boot always follows the last install of its Run.
+Console logs and other evidence of the old boot stay.
+
+The rule is checked when a boot is requested, when its job starts, and when its result is saved, each
+time under the locks of the System and the Run. A refused job fails at once, because a retry would
+not help. Its Run stays `succeeded` and can be installed again.
+
+**Limits.** A boot is not a recorded change yet. So another change can begin while the provider call
+of a boot runs. The result of such a boot is not saved. For the same reason a boot of another Run
+that failed is not seen when a debug session is requested. Restoring a snapshot puts back the old
+disk of the guest without a record, so it is not seen either.
+
+**Older installs.** An install that finished before migration 0220 has no record, so nobody can tell
+in which guest it was made. It does not count, and the Run must be installed again.
+
+**Systems of a provider-host authority** keep their rule. The authority applies the kernel later, so
+such an install records no change, and these Systems cannot be reprovisioned. The saved step counts.

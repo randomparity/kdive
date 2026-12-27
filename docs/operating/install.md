@@ -338,6 +338,10 @@ that an interrupted one has ended (#3940, #3941, #3942).
   If it has none, the System becomes `failed` without a teardown; run `systems.teardown` on it.
   After an install only the job and its Run fail. The guest may then hold parts of the kernel, so
   run `systems.reprovision` or `systems.teardown`.
+- **Install every Run again before you boot or debug it.** KDIVE did not record in which guest an
+  older version installed a kernel, so it refuses `runs.boot` and `debug.start_session` with
+  `install_not_recorded` until `runs.install` has succeeded again. If the build has expired, create a
+  new Run with a new build. Runs whose kernel the provider-host authority applies are not affected.
 - **Local-libvirt must run on the worker's own host**, through `qemu:///system`, `qemu:///session`
   or a local socket. A `KDIVE_LIBVIRT_URI` that names another host is refused with the same reason.
   A `?socket=` path must belong to a libvirt daemon on the worker's own host. KDIVE cannot check
