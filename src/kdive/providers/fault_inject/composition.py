@@ -110,7 +110,7 @@ def build_runtime(
     connector = FaultInjectConnect(inventory)
     controller = FaultInjectControl(hotplug)
     console = ConsoleCapabilities(
-        FaultInjectConsole(inventory, lambda: store, secret_registry or SecretRegistry())
+        FaultInjectConsole(inventory, secret_registry or SecretRegistry())
     )
     debug = DebugCapabilities(attach_seam=fault_inject_attach_seam, engine=FaultInjectDebugEngine())
 

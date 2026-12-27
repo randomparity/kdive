@@ -172,7 +172,12 @@ _CASES = (
         _P.InstallPayload,
         args={"incarnation_credential": _CREDENTIAL, "secret_registry": _SECRETS},
     ),
-    _Case(_K.BOOT, boot.boot_handler, _P.BootPayload),
+    _Case(
+        _K.BOOT,
+        boot.boot_handler,
+        _P.BootPayload,
+        args={**_STORE, "incarnation_credential": _CREDENTIAL},
+    ),
     _Case(
         _K.CAPTURE_VMCORE,
         vmcore.capture_handler,

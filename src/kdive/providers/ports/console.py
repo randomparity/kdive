@@ -1,8 +1,8 @@
 """Provider-owned console reads and boot snapshots (ADR-0235, ADR-0429, ADR-0864).
 
 Local files and remote object-store parts use explicit collaborators. Missing ports never imply
-a storage backend. Snapshot registration is best-effort at the boot caller, except for a typed
-fatal source-read failure. Control callers redact buffers before persistence or response, retaining
+a storage backend. A provider only reads; the boot handler saves what it returns (#3942). Control
+callers redact buffers before persistence or response, retaining
 local raw byte offsets; remote readers additionally redact at their own seam (ADR-0429).
 """
 
@@ -18,23 +18,11 @@ if TYPE_CHECKING:
 
 
 class ConsoleSnapshotReadError(CategorizedError):
-    """Fatal console-source read failure, distinct from best-effort snapshot registration."""
-
-
-class ConsoleSnapshot(NamedTuple):
-    """A persisted per-Run console artifact: its row id, object key, and redacted bytes.
-
-    ``data`` is returned so the boot handler can run crash-signature detection on the same bytes
-    it persisted (ADR-0233 gates), without a second fetch.
-    """
-
-    id: UUID
-    object_key: str
-    data: bytes
+    """A console-source read failure that fails the boot instead of counting as no text."""
 
 
 class ConsoleSnapshotter(Protocol):
-    """Persist an immutable per-Run console snapshot for a System's current boot."""
+    """Read the console text of a System's current boot. An implementation saves nothing."""
 
     async def mark_boot_window(self, system_id: UUID) -> int:
         """Return the boot-window mark to record before the boot starts (ADR-0241).
@@ -47,18 +35,13 @@ class ConsoleSnapshotter(Protocol):
         """
         ...
 
-    async def snapshot(
-        self, conn: AsyncConnection, system_id: UUID, run_id: UUID, start_index: int = 0
-    ) -> ConsoleSnapshot | None:
-        """Assemble this boot window's console and write a per-Run ``console-<run>`` artifact.
+    async def snapshot(self, system_id: UUID, start_index: int = 0) -> bytes | None:
+        """Return the redacted console text of this boot window, or ``None`` if there is none yet.
 
         ``start_index`` (the mark from :meth:`mark_boot_window`) slices to one boot window: only
         parts with index ``>= start_index`` are assembled (ADR-0241). Default ``0`` is the whole
-        history. The artifact row is written on ``conn`` so it commits atomically with the boot
-        step. Returns ``None`` when no console bytes are available for the window yet. A part-store
-        or database failure propagates to the boot handler, which owns the best-effort boundary so
-        registration cannot fail the boot. ConsoleSnapshotReadError identifies a fatal source
-        read and preserves its categorized operator remediation instead of degrading to no data.
+        history. ConsoleSnapshotReadError fails the boot and keeps its operator remediation. The
+        boot handler logs any other failure and goes on without the text.
         """
         ...
 

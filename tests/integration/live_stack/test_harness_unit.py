@@ -236,7 +236,8 @@ _RUN = "e95bea84-9ec0-4e45-bff0-cee7c834fbec"
 _SYS_PREFIX = "remote-libvirt/systems/ee87192f-9280-4b8a-b0a3-9fdf25f1e2b8"
 _CONSOLE_STREAM = f"{_SYS_PREFIX}/console"
 _CONSOLE_PART = f"{_SYS_PREFIX}/console-part-0-000003"
-_CONSOLE_DONE = f"{_SYS_PREFIX}/console-{_RUN}"
+_ATTEMPT = "0b0e4c7e-52a0-4a55-8f07-6f8a3c1d2e4f"
+_CONSOLE_DONE = f"local/systems/ee87192f-9280-4b8a-b0a3-9fdf25f1e2b8/console-{_RUN}-{_ATTEMPT}"
 
 
 def test_the_assembled_console_artifact_is_found() -> None:
@@ -251,7 +252,7 @@ def test_the_open_stream_alone_does_not_satisfy_the_phase() -> None:
 
 
 def test_another_runs_assembled_console_does_not_satisfy_the_phase() -> None:
-    other = f"{_SYS_PREFIX}/console-11111111-2222-3333-4444-555555555555"
+    other = f"{_SYS_PREFIX}/console-11111111-2222-3333-4444-555555555555-{_ATTEMPT}"
     assert assembled_console_refs([_CONSOLE_STREAM, other], _RUN) == []
 
 

@@ -48,6 +48,8 @@ def register_handlers(
                 conn,
                 job,
                 resolver=ports.resolver,
+                artifact_store=ports.artifact_store,
+                incarnation_credential=ports.incarnation_credential,
             ),
         ),
     )

@@ -673,5 +673,4 @@ def test_runtime_owns_console_collaborators_and_injected_dependencies() -> None:
     assert isinstance(runtime.console.reader_factory(), LocalLibvirtConsoleReader)
     snapshotter = runtime.console.snapshotter
     assert isinstance(snapshotter, LocalLibvirtConsoleSnapshotter)
-    assert snapshotter._store is store
     assert snapshotter._secret_registry is registry

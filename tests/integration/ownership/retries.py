@@ -14,11 +14,7 @@ from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
-from kdive.artifacts.catalog.registration import register_artifact_row
-from kdive.artifacts.storage import ArtifactWriteRequest
-from kdive.db.repositories import ARTIFACTS
 from kdive.domain.capture import CaptureMethod
-from kdive.domain.catalog.artifacts import Sensitivity
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import Job, JobKind, PowerAction
@@ -50,7 +46,7 @@ from kdive.providers.fault_inject.lifecycle import faulted
 from kdive.providers.fault_inject.lifecycle.install import FaultInjectInstall
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from kdive.providers.fault_inject.profile_policy import FaultInjectProfilePolicy
-from kdive.providers.ports.console import ConsoleSnapshot, ConsoleWindowRead
+from kdive.providers.ports.console import ConsoleWindowRead
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.store.objectstore import ObjectStore
 from tests.integration.conftest import open_pool
@@ -90,7 +86,6 @@ class ProvisionedStubPolicy(FaultInjectProfilePolicy):
 
 @dataclass
 class PumpedConsole:
-    store: ObjectStore
     delegates: DelegateLog
 
     async def mark_boot_window(self, system_id: UUID) -> int:
@@ -102,25 +97,8 @@ class PumpedConsole:
         injected = any(name == "diagnostic_sysrq" for name, _ in self.delegates.calls)
         return ConsoleWindowRead(b"sysrq: Show State\nworker R\n" if injected else b"", 0, True)
 
-    async def snapshot(
-        self, conn: AsyncConnection, system_id: UUID, run_id: UUID, start_index: int = 0
-    ) -> ConsoleSnapshot:
-        data = b"Kernel panic - not syncing: invocation proof\n"
-        stored = self.store.put_artifact(
-            ArtifactWriteRequest(
-                tenant="fault-inject",
-                owner_kind="runs",
-                owner_id=str(run_id),
-                name=f"console-{uuid4()}",
-                data=data,
-                sensitivity=Sensitivity.REDACTED,
-                retention_class="console",
-            )
-        )
-        row = await ARTIFACTS.insert(
-            conn, register_artifact_row(stored, owner_kind="runs", owner_id=run_id)
-        )
-        return ConsoleSnapshot(row.id, stored.key, data)
+    async def snapshot(self, system_id: UUID, start_index: int = 0) -> bytes:
+        return b"Kernel panic - not syncing: invocation proof\n"
 
 
 @dataclass
@@ -147,7 +125,7 @@ class Probe:
             self.bindings.append((invocation, actual))
             cast(Any, port)._sleep_s = lambda delay, value=actual: self.sleep(value, delay)
         if self.controlled and self.method in {"diagnostic_sysrq", "gdbstub"}:
-            console = PumpedConsole(self.store, self.delegates)
+            console = PumpedConsole(self.delegates)
             runtime = replace(
                 runtime,
                 console=ConsoleCapabilities(snapshotter=console, reader_factory=lambda: console),
@@ -381,7 +359,10 @@ async def dispatch(
         ),
     )
     registry.register(
-        JobKind.BOOT, lambda conn, job: boot.boot_handler(conn, job, resolver=resolver)
+        JobKind.BOOT,
+        lambda conn, job: boot.boot_handler(
+            conn, job, resolver=resolver, artifact_store=store, incarnation_credential=credential
+        ),
     )
     actual = registry.get(case.job.kind)
     assert actual is not None
@@ -556,7 +537,7 @@ def exercise_ordinary_boundary(url: str, bucket: Bucket, method: str) -> None:
             assert row == ("succeeded", None)
             assert [draw[1] for draw in probe.draws] == [FaultPlane.BOOT]
             assert [name for name, _ in probe.delegates.calls] == ["boot"]
-        consoles = store.list_prefix(f"fault-inject/systems/{case.system}/console-{case.run}-")
+        consoles = store.list_prefix(f"local/systems/{case.system}/console-{case.run}-")
         assert len(consoles) == (method == "gdbstub"), "an ordinary boot saves one console log"
         assert inventory.changes == [] and store.list_prefix("") == consoles
 

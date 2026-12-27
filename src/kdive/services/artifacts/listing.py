@@ -50,8 +50,8 @@ async def list_run_console_artifacts(
 
     Ordered ``(created_at DESC, object_key DESC)`` — a total order, since every part one
     ``console_rotate`` job seals shares a transaction ``created_at`` and the zero-padded
-    ``console-part-<gen>-<index>`` key is the within-batch tiebreak. The boot-evidence snapshot
-    (``console-<run_id>``) and every attributed part are included; an uncorrelated part on the same
+    ``console-part-<gen>-<index>`` key is the within-batch tiebreak. The console text of each boot
+    attempt and every attributed part are included; an uncorrelated part on the same
     System is excluded by the ``run_id`` filter. The caller passes its already-open connection (the
     Run is project-checked before this runs, so the entries carry no cross-project signal).
     """
@@ -85,8 +85,8 @@ _LIST_REDACTED_SYSTEM_SEEK = " AND (created_at, id) < (%s, %s)"
 _LIST_REDACTED_SYSTEM_ORDER = " ORDER BY created_at DESC, id DESC LIMIT %s"
 # The newest console artifact correlated to a Run (ADR-0374, #1238): same ``(created_at,
 # object_key) DESC`` total order as the ADR-0279 manifest, so this is ``manifest.entries[0]``
-# without loading the manifest. The ``owner_kind='systems'`` + ``run_id`` filter matches the boot
-# snapshot (``console-<run_id>``) and every attributed rotating part.
+# without loading the manifest. The ``owner_kind='systems'`` + ``run_id`` filter matches the
+# console text of each boot attempt and every attributed rotating part.
 _RUN_LATEST_CONSOLE_SQL = (
     "SELECT id FROM artifacts "
     "WHERE run_id = %s AND owner_kind = 'systems' AND sensitivity = %s "

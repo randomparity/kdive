@@ -194,7 +194,9 @@ def _boot_readiness_data(run: Run, boot_readiness: BootAttempt) -> dict[str, Jso
     ``expected_boot_failure``, a *failed* boot means the declared crash was not reproduced — a match
     records ``expected_crash_observed`` and succeeds the boot step, so a surviving failed boot job
     cannot coexist with a match. ``expected_crash_matched`` is therefore ``False`` here, telling the
-    agent to look for an unexpected failure rather than its declared signature (#1384).
+    agent to look for an unexpected failure rather than its declared signature (#1384). It is also
+    ``False`` for a job that failed with ``crash_evidence_not_saved``: that crash happened, but
+    nothing recorded it (#3942).
 
     ``detail`` is one plain-language line built from the recorded ``observed_crash_signature``
     and ``error_category`` (#2691), so an agent can tell "a crash, but not the declared one" from

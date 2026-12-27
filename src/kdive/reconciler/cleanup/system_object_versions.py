@@ -26,7 +26,10 @@ LOCAL_SYSTEM_ROOT = "local/systems/"
 REMOTE_SYSTEM_ROOT = "remote-libvirt/systems/"
 MAX_TARGETS_PER_LANE = 200
 MAX_TARGETS_PER_KEY = 20
+_UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 _LOCAL_NAME = "console-rotation-state.json"
+# console-<run id>-<attempt's own id>; the worker died before it saved the row (#3942).
+_BOOT_CONSOLE_NAME = re.compile(rf"console-{_UUID}-{_UUID}")
 _REMOTE_NAME_PREFIX = "console-parts-"
 _CANONICAL_INDEX = re.compile(r"(?:0|[1-9][0-9]*)\Z")
 
@@ -100,9 +103,11 @@ def _canonical_uuid(raw: str) -> UUID | None:
 
 
 def parse_local_system_object_key(key: str) -> UUID | None:
-    """Return the System id for one exact local rotation sidecar key."""
+    """Return the System id for a rotation sidecar or the console text of one boot attempt."""
     parts = key.split("/")
-    if len(parts) != 4 or parts[:2] != ["local", "systems"] or parts[3] != _LOCAL_NAME:
+    if len(parts) != 4 or parts[:2] != ["local", "systems"]:
+        return None
+    if parts[3] != _LOCAL_NAME and _BOOT_CONSOLE_NAME.fullmatch(parts[3]) is None:
         return None
     return _canonical_uuid(parts[2])
 
@@ -129,7 +134,7 @@ async def sweep_local_system_object_versions(
     conn: AsyncConnection,
     store: SystemObjectVersionStore,
 ) -> int:
-    """Sweep one bounded local sidecar inventory page."""
+    """Sweep one bounded page of the local inventory."""
     return await _sweep_lane(conn, store, _LOCAL_LANE, None)
 
 
@@ -165,7 +170,10 @@ async def _sweep_lane(
             category=ErrorCategory.INFRASTRUCTURE_FAILURE,
         )
     tally = _Tally(lane.name)
-    last_considered, consumed = await _consider_keys(conn, store, lane, gate, keys, tally)
+    registered = await _registered_keys(conn, keys)
+    last_considered, consumed = await _consider_keys(
+        conn, store, lane, gate, keys, registered, tally
+    )
     next_cursor = _next_cursor(observed, page, last_considered, consumed)
     if next_cursor != observed or not page.is_truncated:
         await _compare_and_set_cursor(conn, lane.name, observed, next_cursor)
@@ -180,12 +188,23 @@ def _page_keys(page: VersionPage) -> tuple[str, ...]:
     return tuple(keys)
 
 
+async def _registered_keys(conn: AsyncConnection, keys: tuple[str, ...]) -> frozenset[str]:
+    """Return the keys that have a row, so that kept console texts cost no store call."""
+    require_top_level_transaction(conn, "reading the registered System objects of a page")
+    async with conn.transaction():
+        rows = await conn.execute(
+            "SELECT object_key FROM artifacts WHERE object_key = ANY(%s)", (list(keys),)
+        )
+        return frozenset([row[0] async for row in rows])
+
+
 async def _consider_keys(
     conn: AsyncConnection,
     store: SystemObjectVersionStore,
     lane: _Lane,
     gate: SystemObjectHostingGate | None,
     keys: tuple[str, ...],
+    registered: frozenset[str],
     tally: _Tally,
 ) -> tuple[str | None, bool]:
     charged = 0
@@ -195,7 +214,7 @@ async def _consider_keys(
             return last_considered, False
         last_considered = key
         system_id = lane.parser(key)
-        if system_id is None:
+        if system_id is None or key in registered:
             continue
         limit = min(MAX_TARGETS_PER_KEY, MAX_TARGETS_PER_LANE - charged)
         batch = await _capture_or_count_failure(store, key, limit, tally)

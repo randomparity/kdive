@@ -47,6 +47,7 @@ from kdive.profiles.provisioning import ProvisioningProfile, profile_digest
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.fault_inject.composition import build_runtime
+from kdive.providers.fault_inject.guest import BootScript
 from kdive.providers.fault_inject.inventory import FaultInjectInventory, FaultInjectReaper
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from kdive.providers.fault_inject.work import FaultInjectWork
@@ -55,6 +56,7 @@ from kdive.security.authz.rbac import PlatformRole, Role
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.security.secrets.system_bootstrap_key import ensure_system_bootstrap_key
 from kdive.services.effects import EffectOperation
+from kdive.store.objectstore import ObjectStore
 from tests.integration.conftest import open_pool, request_context
 from tests.integration.ownership.resources import seed_system
 from tests.integration.ownership.workers import SPAWN
@@ -62,6 +64,7 @@ from tests.mcp.lifecycle.runs_support import seed_investigation_build
 from tests.reconcile_helpers import make_reconcile_config
 from tests.reconciler.conftest import seed_run
 from tests.support.effects import add_incarnation, end_incarnation, local_binding
+from tests.support.object_store import CreateOnlyStore
 from tests.support.worker_fence import incarnation_credential, register_worker
 
 AUTH = Authorizing(principal="user-1", agent_session="s", project="proj")
@@ -69,13 +72,6 @@ AGENT_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 agent@host"
 SHORT_LEASE = WorkerConfig(
     lease=timedelta(seconds=2), heartbeat_interval=timedelta(milliseconds=100)
 )
-
-
-class Store:
-    """The object store of Systems that saved no object."""
-
-    def delete_retired_key_batch(self, key: str, limit: int) -> bool:
-        return True
 
 
 class _Endpoint:
@@ -110,7 +106,12 @@ def _resolver(
 
 
 async def run_worker(
-    dsn: str, name: str, lane: str, resolver: ProviderResolver, config: WorkerConfig
+    dsn: str,
+    name: str,
+    lane: str,
+    resolver: ProviderResolver,
+    config: WorkerConfig,
+    store: ObjectStore,
 ) -> Job | None:
     """Run one registered worker, as its own database role, for one job."""
     registry, secrets, credential = (
@@ -122,14 +123,17 @@ async def run_worker(
         registry,
         resolver=resolver,
         secret_registry=secrets,
-        artifact_store=Store(),
+        artifact_store=store,
         external_boot=ExternalBootOperations(),
         incarnation_credential=credential,
     )
     runs.register_handlers(
         registry,
         ports=runs.RunHandlerPorts(
-            resolver=resolver, incarnation_credential=credential, secret_registry=secrets
+            resolver=resolver,
+            incarnation_credential=credential,
+            secret_registry=secrets,
+            artifact_store=store,
         ),
         external_boot=ExternalBootOperations(),
     )
@@ -158,7 +162,7 @@ def _child(
 ) -> None:
     os.setsid()  # as its service does, so that a kill ends the programs that it started too
     resolver = _resolver(domains, guests, accepted, delayed=True, ssh_port=ssh_port)
-    asyncio.run(run_worker(dsn, name, lane, resolver, SHORT_LEASE))
+    asyncio.run(run_worker(dsn, name, lane, resolver, SHORT_LEASE, CreateOnlyStore().port()))
 
 
 @dataclass
@@ -177,11 +181,17 @@ class Scene:
     duty: ModuleAttempt | None
     ssh_port: int | None = None
     names: list[str] = field(default_factory=list)
+    store: CreateOnlyStore = field(default_factory=CreateOnlyStore)
 
     def resolver(self, *, delayed: bool = False) -> ProviderResolver:
         return _resolver(
             self.domains, self.guests, self.accepted, delayed=delayed, ssh_port=self.ssh_port
         )
+
+    def script_boot(self, script: BootScript) -> None:
+        """Say what the later boots of the guest do."""
+        inventory = _shared_inventory(self.domains, self.guests)
+        inventory.script_boot(domain_name(self.system), script)
 
     async def register(self) -> str:
         name = f"worker-{len(self.names)}-{uuid4()}"
@@ -201,13 +211,13 @@ class Scene:
             resolver,
         )
         if renew:
-            return await run_worker(*args, DEFAULT_WORKER_CONFIG)
+            return await run_worker(*args, DEFAULT_WORKER_CONFIG, self.store.port())
 
         async def lost(*_args: Any, **_kwargs: Any) -> bool:
             return False
 
         with patch.object(queue, "heartbeat", lost):
-            return await run_worker(*args, SHORT_LEASE)
+            return await run_worker(*args, SHORT_LEASE, self.store.port())
 
     async def called(self) -> None:
         """Wait until the provider has accepted a call that is still running."""

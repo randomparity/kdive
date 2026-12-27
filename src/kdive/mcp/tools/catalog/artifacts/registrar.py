@@ -84,9 +84,10 @@ def _register_artifacts_list(app: FastMCP, pool: AsyncConnectionPool) -> None:
         tool is rejected with configuration_error `data.reason=invalid_cursor`, never a silent
         first page.
 
-        Console artifacts use two naming conventions — `console-<run_id>` is a Run's one-time
-        boot-window snapshot, and `console-part-<gen>-<index>` are the rotating post-readiness
-        console parts. Neither is correlated to a Run by this listing. To get the console artifacts
+        Console artifacts use two naming conventions — `console-<run_id>-<id>` is the console
+        text of one boot attempt of a Run (without `-<id>` if an older version saved it), and
+        `console-part-<gen>-<index>` are the rotating post-readiness console parts. Neither
+        is correlated to a Run by this listing. To get the console artifacts
         for a specific Run, prefer `runs.get`: `refs.latest_console` jumps straight to the newest
         console artifact, and `include_console_artifacts=true` returns the full Run-scoped console
         manifest under `data.console_artifacts`.

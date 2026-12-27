@@ -56,7 +56,7 @@ from kdive.store.objectstore import ObjectStore
 _log = logging.getLogger(__name__)
 
 # Local-libvirt parts and the sidecar share the tenant the per-Run console evidence uses
-# (boot_evidence.py), so ``artifacts.get`` serves them from the same owner prefix.
+# (boot_console.py), so ``artifacts.get`` serves them from the same owner prefix.
 _TENANT = "local"
 _OWNER_KIND = "systems"
 # Same retention class on both providers (remote sets it in console/wiring.py). No retention sweep

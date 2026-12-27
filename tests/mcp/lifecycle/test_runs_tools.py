@@ -5050,6 +5050,14 @@ async def _install_handler(conn: AsyncConnection, job: Job, *, resolver: Any) ->
     return await run_claimed(runs_handlers.install_handler, conn, job, resolver=resolver)
 
 
+async def _boot_handler(
+    conn: AsyncConnection, job: Job, *, resolver: Any, store: Any = INERT_OBJECT_STORE
+) -> str | None:
+    return await run_claimed(
+        runs_handlers.boot_handler, conn, job, resolver=resolver, artifact_store=store
+    )
+
+
 def test_authority_staging_worker_uses_payload_without_root_table_access(
     migrated_url: str, authority_role_dsns: Any
 ) -> None:
@@ -5579,13 +5587,13 @@ def test_boot_handler_records_step_run_stays_succeeded(migrated_url: str) -> Non
             job = await _enqueue_job(pool, JobKind.BOOT, run_id, "boot")
             booter = _FakeBooter()
             async with pool.connection() as conn:
-                result = await runs_handlers.boot_handler(
+                result = await _boot_handler(
                     conn,
                     job,
                     resolver=provider_resolver(
                         booter=booter,
                         console_snapshotter=LocalLibvirtConsoleSnapshotter(
-                            INERT_OBJECT_STORE, secret_registry=SecretRegistry()
+                            secret_registry=SecretRegistry()
                         ),
                     ),
                 )
@@ -5609,24 +5617,24 @@ def test_boot_handler_replay_does_not_reboot(migrated_url: str) -> None:
             job = await _enqueue_job(pool, JobKind.BOOT, run_id, "boot")
             booter = _FakeBooter()
             async with pool.connection() as conn:
-                await runs_handlers.boot_handler(
+                await _boot_handler(
                     conn,
                     job,
                     resolver=provider_resolver(
                         booter=booter,
                         console_snapshotter=LocalLibvirtConsoleSnapshotter(
-                            INERT_OBJECT_STORE, secret_registry=SecretRegistry()
+                            secret_registry=SecretRegistry()
                         ),
                     ),
                 )
             async with pool.connection() as conn:
-                await runs_handlers.boot_handler(
+                await _boot_handler(
                     conn,
                     job,
                     resolver=provider_resolver(
                         booter=booter,
                         console_snapshotter=LocalLibvirtConsoleSnapshotter(
-                            INERT_OBJECT_STORE, secret_registry=SecretRegistry()
+                            secret_registry=SecretRegistry()
                         ),
                     ),
                 )
@@ -5645,13 +5653,13 @@ def test_boot_handler_failure_records_no_step(migrated_url: str, category: Error
             booter = _FakeBooter(error=category)
             async with pool.connection() as conn:
                 with pytest.raises(CategorizedError) as caught:
-                    await runs_handlers.boot_handler(
+                    await _boot_handler(
                         conn,
                         job,
                         resolver=provider_resolver(
                             booter=booter,
                             console_snapshotter=LocalLibvirtConsoleSnapshotter(
-                                INERT_OBJECT_STORE, secret_registry=SecretRegistry()
+                                secret_registry=SecretRegistry()
                             ),
                         ),
                     )
@@ -5681,13 +5689,13 @@ def test_boot_handler_cleanup_failure_preserves_provider_category(
             monkeypatch.setattr(run_handler_common, "abandon_run_step", _fail_cleanup)
             async with pool.connection() as conn:
                 with pytest.raises(CategorizedError) as caught:
-                    await runs_handlers.boot_handler(
+                    await _boot_handler(
                         conn,
                         job,
                         resolver=provider_resolver(
                             booter=booter,
                             console_snapshotter=LocalLibvirtConsoleSnapshotter(
-                                INERT_OBJECT_STORE, secret_registry=SecretRegistry()
+                                secret_registry=SecretRegistry()
                             ),
                         ),
                     )
@@ -5709,6 +5717,7 @@ def test_register_handlers_binds_install_and_boot() -> None:
             ),
             incarnation_credential=incarnation_credential("runs-handler"),
             secret_registry=SecretRegistry(),
+            artifact_store=INERT_OBJECT_STORE,
         ),
         external_boot=ExternalBootOperations(),
     )
@@ -5738,13 +5747,14 @@ def test_boot_handler_registers_console_on_success(
                 on_boot=_append_console(tmp_path, b"[    0.0] KDIVE-BUSYBOX-READY\n")
             )
             async with pool.connection() as conn:
-                result = await runs_handlers.boot_handler(
+                result = await _boot_handler(
                     conn,
                     job,
+                    store=minio_store,
                     resolver=provider_resolver(
                         booter=booter,
                         console_snapshotter=LocalLibvirtConsoleSnapshotter(
-                            minio_store, secret_registry=SecretRegistry()
+                            secret_registry=SecretRegistry()
                         ),
                     ),
                 )
@@ -5786,13 +5796,14 @@ def test_boot_handler_registers_console_even_on_failure(
             )
             async with pool.connection() as conn:
                 with pytest.raises(CategorizedError):
-                    await runs_handlers.boot_handler(
+                    await _boot_handler(
                         conn,
                         job,
+                        store=minio_store,
                         resolver=provider_resolver(
                             booter=booter,
                             console_snapshotter=LocalLibvirtConsoleSnapshotter(
-                                minio_store, secret_registry=SecretRegistry()
+                                secret_registry=SecretRegistry()
                             ),
                         ),
                     )
@@ -5826,13 +5837,14 @@ def test_boot_handler_records_expected_crash_observed(
                 on_boot=_append_console(tmp_path, b"Kernel panic\nRIP: __d_lookup+0x1\n"),
             )
             async with pool.connection() as conn:
-                result = await runs_handlers.boot_handler(
+                result = await _boot_handler(
                     conn,
                     job,
+                    store=minio_store,
                     resolver=provider_resolver(
                         booter=booter,
                         console_snapshotter=LocalLibvirtConsoleSnapshotter(
-                            minio_store, secret_registry=SecretRegistry()
+                            secret_registry=SecretRegistry()
                         ),
                     ),
                 )
@@ -5877,13 +5889,14 @@ def test_expected_crash_observed_system_can_host_next_run(
                 on_boot=_append_console(tmp_path, b"Kernel panic\nRIP: __d_lookup+0x1\n"),
             )
             async with pool.connection() as conn:
-                await runs_handlers.boot_handler(
+                await _boot_handler(
                     conn,
                     job,
+                    store=minio_store,
                     resolver=provider_resolver(
                         booter=booter,
                         console_snapshotter=LocalLibvirtConsoleSnapshotter(
-                            minio_store, secret_registry=SecretRegistry()
+                            secret_registry=SecretRegistry()
                         ),
                     ),
                 )
@@ -5921,13 +5934,14 @@ def test_boot_handler_expected_crash_requires_matching_console(
             )
             async with pool.connection() as conn:
                 with pytest.raises(CategorizedError) as caught:
-                    await runs_handlers.boot_handler(
+                    await _boot_handler(
                         conn,
                         job,
+                        store=minio_store,
                         resolver=provider_resolver(
                             booter=booter,
                             console_snapshotter=LocalLibvirtConsoleSnapshotter(
-                                minio_store, secret_registry=SecretRegistry()
+                                secret_registry=SecretRegistry()
                             ),
                         ),
                     )
@@ -5960,13 +5974,14 @@ def test_boot_handler_skips_empty_console(
             job = await _enqueue_job(pool, JobKind.BOOT, run_id, "boot")
             booter = _FakeBooter()  # clean success, but no console file was written
             async with pool.connection() as conn:
-                result = await runs_handlers.boot_handler(
+                result = await _boot_handler(
                     conn,
                     job,
+                    store=minio_store,
                     resolver=provider_resolver(
                         booter=booter,
                         console_snapshotter=LocalLibvirtConsoleSnapshotter(
-                            minio_store, secret_registry=SecretRegistry()
+                            secret_registry=SecretRegistry()
                         ),
                     ),
                 )
@@ -6014,13 +6029,14 @@ def test_boot_handler_preserves_console_read_failure(
             booter = _FakeBooter()
             async with pool.connection() as conn:
                 with pytest.raises(CategorizedError) as caught:
-                    await runs_handlers.boot_handler(
+                    await _boot_handler(
                         conn,
                         job,
+                        store=minio_store,
                         resolver=provider_resolver(
                             booter=booter,
                             console_snapshotter=LocalLibvirtConsoleSnapshotter(
-                                minio_store, secret_registry=SecretRegistry()
+                                secret_registry=SecretRegistry()
                             ),
                         ),
                     )
@@ -6061,13 +6077,14 @@ def test_boot_handler_console_is_readable_via_artifacts(
                 on_boot=_append_console(tmp_path, b"[    0.0] KDIVE-BUSYBOX-READY\n")
             )
             async with pool.connection() as conn:
-                result = await runs_handlers.boot_handler(
+                result = await _boot_handler(
                     conn,
                     job,
+                    store=minio_store,
                     resolver=provider_resolver(
                         booter=booter,
                         console_snapshotter=LocalLibvirtConsoleSnapshotter(
-                            minio_store, secret_registry=SecretRegistry()
+                            secret_registry=SecretRegistry()
                         ),
                     ),
                 )
@@ -6094,10 +6111,7 @@ def test_boot_handler_reboot_preserves_prior_run_console(
 ) -> None:
     """A second boot of a System keeps the first Run's console intact (ADR-0235, #761).
 
-    The console object key includes the run id, so two boots of the same System write two
-    distinct immutable rows. Before the fix the key was System-scoped and the second boot
-    overwrote the first Run's bytes, destroying the "before" side of the reproduce→fix→verify
-    A/B loop. Each Run's `refs.console` must now resolve to *its own* boot's bytes.
+    Each Run's `refs.console` must now resolve to *its own* boot's bytes.
 
     The two boots run sequentially, matching M0 (a System's Runs boot one at a time). Two Runs
     booting one System *concurrently* is not serialized by boot_handler and is out of scope.
@@ -6115,13 +6129,14 @@ def test_boot_handler_reboot_preserves_prior_run_console(
                 on_boot=_truncating_console(tmp_path, b"FIRST-BOOT-MARKER ready\n")
             )
             async with pool.connection() as conn:
-                await runs_handlers.boot_handler(
+                await _boot_handler(
                     conn,
                     job1,
+                    store=minio_store,
                     resolver=provider_resolver(
                         booter=first_boot,
                         console_snapshotter=LocalLibvirtConsoleSnapshotter(
-                            minio_store, secret_registry=SecretRegistry()
+                            secret_registry=SecretRegistry()
                         ),
                     ),
                 )
@@ -6136,13 +6151,14 @@ def test_boot_handler_reboot_preserves_prior_run_console(
                 on_boot=_truncating_console(tmp_path, b"SECOND-BOOT-MARKER oops\n")
             )
             async with pool.connection() as conn:
-                await runs_handlers.boot_handler(
+                await _boot_handler(
                     conn,
                     job2,
+                    store=minio_store,
                     resolver=provider_resolver(
                         booter=second_boot,
                         console_snapshotter=LocalLibvirtConsoleSnapshotter(
-                            minio_store, secret_registry=SecretRegistry()
+                            secret_registry=SecretRegistry()
                         ),
                     ),
                 )
@@ -6152,20 +6168,12 @@ def test_boot_handler_reboot_preserves_prior_run_console(
                 "SELECT count(*) AS n FROM artifacts WHERE object_key LIKE %s",
                 ("%/console-%",),
             )
-            key1 = f"local/systems/{sid}/console-{run1}"
-            key2 = f"local/systems/{sid}/console-{run2}"
             async with pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
-                await cur.execute(
-                    "SELECT object_key, etag FROM artifacts WHERE object_key = %s", (key1,)
-                )
-                row1 = await cur.fetchone()
-                await cur.execute(
-                    "SELECT object_key, etag FROM artifacts WHERE object_key = %s", (key2,)
-                )
-                row2 = await cur.fetchone()
+                await cur.execute("SELECT object_key, etag, run_id FROM artifacts")
+                rows = {str(row["run_id"]): row for row in await cur.fetchall()}
 
+        row1, row2 = rows[run1], rows[run2]
         assert n == 2  # one immutable console row per Run, never collapsed onto one key
-        assert row1 is not None and row2 is not None
         # The first Run's console is preserved — it still resolves to ITS OWN boot's bytes,
         # not the second boot's (the A/B "before" evidence the issue exists to protect).
         first = minio_store.get_artifact(row1["object_key"], row1["etag"])

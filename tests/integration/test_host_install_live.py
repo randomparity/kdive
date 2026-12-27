@@ -197,8 +197,8 @@ async def _upload(client: LiveStackClient, run_id: str, bundle: Path) -> None:
 
 async def _console(client: LiveStackClient, system_id: str, run_id: str) -> str:
     listing = ok(await scalar(client, "artifacts.list", system_id=system_id), "console")
-    suffix = f"/console-{run_id}"
-    ids = [item.object_id for item in listing.items if item.refs.get("object", "").endswith(suffix)]
+    name = f"/console-{run_id}-"
+    ids = [item.object_id for item in listing.items if name in item.refs.get("object", "")]
     return await full_artifact_text(client, ids[0], "console") if ids else ""
 
 

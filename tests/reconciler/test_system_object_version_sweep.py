@@ -175,9 +175,11 @@ async def _run_remote(url: str, store: _Store, gate: _Gate | None) -> int:
     "key",
     [
         "local/systems/12345678-1234-1234-1234-123456789abc/console-rotation-state.json",
+        "local/systems/12345678-1234-1234-1234-123456789abc/"
+        "console-0b0e4c7e-52a0-4a55-8f07-6f8a3c1d2e4f-9a0e4c7e-52a0-4a55-8f07-6f8a3c1d2e4f",
     ],
 )
-def test_local_parser_accepts_only_the_rotation_sidecar(key: str) -> None:
+def test_local_parser_accepts_the_objects_that_may_lack_a_row(key: str) -> None:
     assert sweep.parse_local_system_object_key(key) == UUID("12345678-1234-1234-1234-123456789abc")
 
 
@@ -186,6 +188,10 @@ def test_local_parser_accepts_only_the_rotation_sidecar(key: str) -> None:
     [
         "local/systems/not-a-uuid/console-rotation-state.json",
         "local/systems/12345678-1234-1234-1234-123456789abc/console",
+        "local/systems/12345678-1234-1234-1234-123456789abc/"
+        "console-0b0e4c7e-52a0-4a55-8f07-6f8a3c1d2e4f",
+        "local/systems/12345678-1234-1234-1234-123456789abc/"
+        "console-0b0e4c7e-52a0-4a55-8f07-6f8a3c1d2e4f-9a0e4c7e-52a0-4a55-8f07-6f8a3c1d2e4f-1",
         "local/systems/12345678-1234-1234-1234-123456789abc/console-part-0-0",
         "local/systems/12345678-1234-1234-1234-123456789abc/diagnostic-sysrq-1",
         "local/systems/12345678-1234-1234-1234-123456789abc/console-rotation-state.json/extra",
@@ -413,21 +419,57 @@ def test_missing_system_fence_retains_every_version(migrated_url: str) -> None:
     assert store.deleted == []
 
 
-def test_exact_artifact_row_collision_retains_every_version(migrated_url: str) -> None:
+def _console_key(system_id: UUID) -> str:
+    return f"local/systems/{system_id}/console-{uuid4()}-{uuid4()}"
+
+
+def _insert_row(url: str, system_id: UUID, key: str) -> None:
+    with psycopg.connect(url) as conn:
+        conn.execute(
+            "INSERT INTO artifacts "
+            "(owner_kind, owner_id, object_key, etag, sensitivity, retention_class) "
+            "VALUES ('systems', %s, %s, 'etag', 'redacted', 'console')",
+            (system_id, key),
+        )
+
+
+@pytest.mark.parametrize("saved", ["before-the-pass", "during-the-pass"])
+def test_exact_artifact_row_collision_retains_every_version(migrated_url: str, saved: str) -> None:
     async def go() -> None:
         async with await connect(migrated_url) as seed:
             system_id = await seed_system(seed, system_state=SystemState.TORN_DOWN)
-            key = _local_key(system_id)
-            await seed.execute(
-                "INSERT INTO artifacts "
-                "(owner_kind, owner_id, object_key, etag, sensitivity, retention_class) "
-                "VALUES ('systems', %s, %s, 'etag', 'redacted', 'console')",
-                (system_id, key),
-            )
-        store = _Store({key: _history(key, 2)})
+        key = _console_key(system_id)
+
+        class Store(_Store):
+            def capture_exact_versions(self, key: str, limit: int) -> VersionBatch:
+                _insert_row(migrated_url, system_id, key)
+                return super().capture_exact_versions(key, limit)
+
+        store = Store({key: _history(key, 2)})
+        if saved == "before-the-pass":
+            _insert_row(migrated_url, system_id, key)
 
         assert await _run_local(migrated_url, store) == 0
         assert store.deleted == []
+        assert len(store.capture_calls) == (saved == "during-the-pass")
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("state", [SystemState.READY, SystemState.TORN_DOWN])
+def test_a_console_text_without_a_row_goes_after_its_system(
+    migrated_url: str, state: SystemState
+) -> None:
+    async def go() -> None:
+        async with await connect(migrated_url) as seed:
+            system_id = await seed_system(seed, system_state=state)
+        lost, saved = _console_key(system_id), _console_key(system_id)
+        _insert_row(migrated_url, system_id, saved)
+        store = _Store({lost: [_version(lost)], saved: [_version(saved)]})
+
+        gone = state is SystemState.TORN_DOWN
+        assert await _run_local(migrated_url, store) == gone
+        assert set(store.histories) == ({saved} if gone else {lost, saved})
 
     asyncio.run(go())
 
