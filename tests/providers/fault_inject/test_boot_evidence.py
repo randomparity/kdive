@@ -248,6 +248,21 @@ def test_only_a_lost_answer_to_the_boot_itself_leaves_the_change_open(
     _drive(migrated_url, body)
 
 
+def test_a_failed_question_about_the_kernel_ends_the_change(migrated_url: str) -> None:
+    async def body(scene: _Scene) -> None:
+        with (
+            patch.object(FaultInjectInventory, "running_kernel", side_effect=RuntimeError),
+            pytest.raises(RuntimeError),
+        ):
+            await scene.boot(BootScript(), None)
+
+        (change,) = await scene.rows("SELECT * FROM effects WHERE operation = 'boot'")
+        assert (change["result"], change["closed_at"] is None) == ("partial", False)
+        assert await scene.rows("SELECT 1 FROM run_steps WHERE step = 'boot'") == []
+
+    _drive(migrated_url, body)
+
+
 def test_a_snapshot_holds_only_the_boots_since_its_mark(migrated_url: str) -> None:
     async def body(scene: _Scene) -> None:
         marks = []

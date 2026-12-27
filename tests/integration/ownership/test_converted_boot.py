@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable
 from unittest.mock import patch
 from uuid import UUID
 
+import psycopg
 import pytest
 
 from kdive.db.repositories import JOBS
@@ -14,8 +15,8 @@ from kdive.domain.operations.jobs import JobKind
 from kdive.jobs.handlers.change_guard import PROVED_ON_FAKE, FakeCase
 from kdive.providers.fault_inject import work
 from kdive.providers.fault_inject.guest import BootScript
-from kdive.services.runs.steps import step_progress
-from tests.integration.ownership.converted import Scene, cancel
+from kdive.services.runs.steps import latest_booted_run_id, step_progress
+from tests.integration.ownership.converted import Scene, cancel, seed_built_run
 from tests.integration.ownership.current_install import (
     attach,
     first,
@@ -257,7 +258,7 @@ def test_a_boot_of_another_kernel_does_not_count(
         (row,) = await world.rows("SELECT * FROM jobs WHERE id = %s", world.job.id)
         assert (row["attempt"], row["error_category"]) == (1, "install_failure")
         assert row["failure_context"]["failure_detail_reason"] == "unexpected_kernel"
-        assert len(await world.rows("SELECT 1 FROM artifacts")) >= 1, "the console was not kept"
+        assert len(await world.rows("SELECT 1 FROM artifacts")) == 1, "one text per attempt"
         assert await attach(world, first(world)) is not None
 
         world.script_boot(BootScript())
@@ -266,5 +267,30 @@ def test_a_boot_of_another_kernel_does_not_count(
         await _expect(
             world, job="succeeded", step="succeeded", results=["partial", "completed"], calls=2
         )
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_console_parts_of_a_running_boot_belong_to_its_run(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    """Rotation goes on during a boot, and a sealed part never gets another Run."""
+
+    async def drive(world: Scene) -> None:
+        assert await world.work() is not None
+        other = await seed_built_run(world.pool, world.owner, world.system)
+        await request_install(world, other)
+        assert await world.work() is not None
+        await request_boot(world, other)
+        async with await psycopg.AsyncConnection.connect(
+            authority_role_dsns("kdive_worker")
+        ) as conn:
+            assert await latest_booted_run_id(conn, world.system) == first(world)
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(world.work(delayed=True))
+                await world.called()
+                assert await latest_booted_run_id(conn, world.system) == other
+                world.end_call()
+            assert await latest_booted_run_id(conn, world.system) == other
 
     _run(migrated_url, authority_role_dsns, drive)

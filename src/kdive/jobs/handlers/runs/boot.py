@@ -193,12 +193,14 @@ async def boot_handler(
             accel=system.accel,
             system_handle=binding.runtime.system_handle,
         )
-        await _require_own_kernel(binding, run, system.id)
     except _ReplyLost as lost:
         await _save_console_of_failure(console, lost)
         raise ReturnUnsaved(change, None) from lost.__cause__
     except Exception as exc:
         reported = await _save_console_of_failure(console, exc)
+    else:
+        reported = await _kernel_failure(binding, run, system.id)
+    if reported is not None:
         failure = describe_failure(job, reported, secret_registry)
         fail = functools.partial(fail_job, conn, job, failure, credential=incarnation_credential)
         return await end(change, EffectResult.PARTIAL, fail, failure=reported)
@@ -253,19 +255,24 @@ async def _begin(
         )
 
 
-async def _require_own_kernel(binding: ProviderBinding, run: Run, system_id: UUID) -> None:
-    """Fail a boot that came up with another kernel than the one this Run installed."""
+async def _kernel_failure(binding: ProviderBinding, run: Run, system_id: UUID) -> Exception | None:
+    """Return why the boot does not count: another kernel runs, or the question itself failed."""
     port = binding.runtime.running_kernel
     if port is None:
-        return
-    if await asyncio.to_thread(port.running_kernel, system_id, run.id) is RunningKernel.OTHER:
-        raise CategorizedError(
-            "the guest came up with another kernel than the one this Run installed; read the "
-            "console, then call runs.boot to try again, or systems.reprovision to replace the "
-            "guest",
-            category=ErrorCategory.INSTALL_FAILURE,
-            details={"reason": "unexpected_kernel", "run_id": str(run.id)},
-        )
+        return None
+    try:
+        answer = await asyncio.to_thread(port.running_kernel, system_id, run.id)
+    except Exception as exc:  # noqa: BLE001 - reported as the failure of the boot
+        return exc
+    if answer is not RunningKernel.OTHER:
+        return None
+    return CategorizedError(
+        "the guest came up with another kernel than the one this Run installed; read the "
+        "console, then call runs.boot to try again, or systems.reprovision to replace the "
+        "guest",
+        category=ErrorCategory.INSTALL_FAILURE,
+        details={"reason": "unexpected_kernel", "run_id": str(run.id)},
+    )
 
 
 async def _save_console_of_failure(console: BootConsole, failure: Exception) -> Exception:

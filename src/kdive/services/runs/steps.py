@@ -333,9 +333,11 @@ def observed_crash_signature(failure_context: Mapping[str, JsonValue]) -> str | 
 
 
 _LATEST_BOOTED_RUN_SQL: LiteralString = (
-    "SELECT r.id FROM runs r "
-    "JOIN run_steps st ON st.run_id = r.id AND st.step = 'boot' "
-    "WHERE r.system_id = %s "
+    "SELECT r.id FROM runs r WHERE r.system_id = %s AND ("
+    "EXISTS (SELECT 1 FROM run_steps st WHERE st.run_id = r.id AND st.step = 'boot') "
+    "OR EXISTS (SELECT 1 FROM effects e JOIN jobs j ON j.id = e.job_id "
+    "WHERE e.system_id = r.system_id AND e.operation = 'boot' AND e.closed_at IS NULL "
+    "AND j.payload->>'run_id' = r.id::text)) "
     "ORDER BY r.created_at DESC LIMIT 1"
 )
 
@@ -346,10 +348,10 @@ async def latest_booted_run_id(conn: AsyncConnection, system_id: UUID) -> UUID |
     The console-rotation worker calls this once per job (under the per-System advisory lock)
     to attribute the parts it seals to the Run that produced the current boot. "Most-recently-
     booted" is the most-recently *created* Run bound to ``system_id`` that has a ``boot``
-    ``run_steps`` row: a System hosts Runs sequentially and a Run is created before it boots, so
-    among Runs that reached boot the newest-created one owns the live boot. Ordering is on the
-    immutable ``runs.created_at`` rather than the trigger-bumped ``run_steps.updated_at``. A Run
-    still in the build phase has no ``boot`` step and is excluded by the join.
+    ``run_steps`` row or a boot that is still running: a System hosts Runs sequentially and a Run is
+    created before it boots, so among Runs that reached boot the newest-created one owns the live
+    boot. Ordering is on the immutable ``runs.created_at`` rather than the trigger-bumped
+    ``run_steps.updated_at``. A Run still in the build phase has neither and is excluded.
     """
     async with conn.cursor() as cur:
         await cur.execute(_LATEST_BOOTED_RUN_SQL, (system_id,))
