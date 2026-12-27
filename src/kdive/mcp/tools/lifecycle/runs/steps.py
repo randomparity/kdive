@@ -211,6 +211,16 @@ async def _in_flight_job(conn: AsyncConnection, run_id: UUID, step: str) -> Job 
     return prior
 
 
+async def _has_open_job(conn: AsyncConnection, run_id: UUID) -> bool:
+    """Whether any job of the Run, of whatever kind, is queued or running."""
+    cursor = await conn.execute(
+        "SELECT 1 FROM jobs WHERE payload->>'run_id' = %s AND state IN ('queued', 'running') "
+        "LIMIT 1",
+        (str(run_id),),
+    )
+    return await cursor.fetchone() is not None
+
+
 async def _settled_replay(
     conn: AsyncConnection, run_id: UUID, step: str, *, policy: queue.JobRecyclePolicy
 ) -> Job | None:
@@ -289,7 +299,7 @@ async def _restage_and_enqueue_install(
             if cmdline is not None
             else await build_baked_cmdline_extra(conn, locked_run.id)
         )
-        if await _in_flight_job(conn, run.id, "boot") is None:
+        if not await _has_open_job(conn, run.id):
             await delete_stale_run_step(conn, run.id, "boot")  # left by a worker that died
         progress = await step_progress(conn, run.id)
         refusal = await kernel_refusal(conn, run.id)

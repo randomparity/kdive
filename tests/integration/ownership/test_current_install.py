@@ -13,6 +13,7 @@ from unittest.mock import Mock, patch
 from uuid import UUID, uuid4
 
 import pytest
+from psycopg.types.json import Jsonb
 
 from kdive.db.repositories import RUNS
 from kdive.domain.catalog.resources import ResourceKind
@@ -423,7 +424,7 @@ def test_a_refused_boot_drops_the_claim_of_a_dead_worker(
 def test_an_old_claim_of_a_canceled_boot_does_not_block_an_install(
     migrated_url: str, authority_role_dsns: _Dsns
 ) -> None:
-    """While its worker may still be in the call, the install is refused as before."""
+    """It is refused while the claim is young or any job of the Run is open."""
 
     async def drive(world: Scene) -> None:
         run = first(world)
@@ -434,6 +435,14 @@ def test_an_old_claim_of_a_canceled_boot_does_not_block_an_install(
         assert refused.data["reason"] == "step_in_progress", refused
         await world.owner.execute("DELETE FROM run_steps WHERE step = 'boot'")
         await _leave_running_boot(world, run, age="31 minutes")
+        await world.owner.execute(
+            "INSERT INTO jobs (kind, state, max_attempts, payload, authorizing, dedup_key) "
+            "VALUES ('capture_traffic', 'queued', 1, %s, '{}', 'open')",
+            (Jsonb({"run_id": str(run)}),),
+        )
+        refused = await request_install(world, run)
+        assert refused.data["reason"] == "step_in_progress", refused
+        await world.owner.execute("DELETE FROM jobs WHERE dedup_key = 'open'")
         await _install(world, run)
         await _boot(world, run)
 

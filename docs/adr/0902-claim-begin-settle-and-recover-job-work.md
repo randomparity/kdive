@@ -234,9 +234,10 @@ they began:
 nothing has to be updated when a guest is replaced, and no failure in between can leave it wrong.
 The steps stay as the history of the Run, and `runs.get` adds `data.steps_outdated` with the reason
 and the next call. When the Run is installed again, its old install and boot steps are deleted in the
-transaction that queues the new install, and a boot claim that a dead worker left goes with them once
-it is 30 minutes old. So a saved boot always follows the last install of its Run.
-Console logs and other evidence of the old boot stay.
+transaction that queues the new install. A boot claim that a dead worker left goes with them once it
+is 30 minutes old by the clock of the database and no job of the Run is queued or running. So a saved
+boot always follows the last install of its Run. Console logs and other evidence of the old boot
+stay.
 
 The rule is checked when a boot is requested, when its job starts, and when its result is saved, each
 time under the locks of the System and the Run. A refused job fails at once, because a retry would
@@ -249,9 +250,11 @@ is refused and the saved steps stay, because a job would fail and end the Run.
 
 **Limits.** A boot is not a recorded change yet. So another change can begin while the provider call
 of a boot runs. If that change is an install, a reprovision or a teardown, the result of the boot is
-not saved. A worker that lost its lease can also still be in its call when a later attempt of the job
-is refused. That attempt then removes the claim, and a new install can begin beside the old call.
-Restoring a snapshot puts back the old disk of the guest without a record, so it is not seen either.
+not saved. A worker that lost its lease can also still be in its call when a later attempt of the
+job is refused. That attempt then removes the claim, and a new install can begin beside the old
+call. The same holds for the call of a canceled boot that still runs after 30 minutes. No recorded
+hold covers a boot, so this ends only when boots are recorded. Restoring a snapshot puts back the
+old disk of the guest without a record, so it is not seen either.
 
 **Older installs.** An install that finished before migration 0220 has no record, so nobody can tell
 in which guest it was made. It does not count, and the Run must be installed again.
