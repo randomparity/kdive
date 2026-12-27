@@ -36,17 +36,17 @@ fails. `runs.get` still shows the old `data.steps`, and adds `data.steps_outdate
 
 | `reason` | What happened | Next call |
 |---|---|---|
-| `guest_replaced` | The System was reprovisioned or torn down | `runs.install`, once the System is ready |
+| `guest_replaced` | The System was reprovisioned | `runs.install`, once the System is ready |
+| `system_gone` | The System failed or was torn down | `runs.create`, with a `build_ref` to reuse the build |
 | `other_run_installed` | Another Run installed its kernel later | `runs.install` |
-| `other_run_booted` | Another Run also booted its kernel | `runs.install` |
 | `install_failed` | A later install failed and may have left parts of its kernel | `runs.install` |
 | `install_unfinished` | A later install has not finished | `systems.get`, then `runs.install` |
 | `change_result_unknown` | Nobody can tell what the last install did | `systems.reprovision` or `systems.teardown` |
 | `install_not_recorded` | An older KDIVE version made the install | `runs.install` |
 
-Boot the Run again after the new install. `debug.start_session` is refused with the same reasons if
-the guest no longer runs the kernel that the Run booted. It is still possible while another Run has
-installed its kernel but has not booted it.
+Boot the Run again after the new install. `debug.start_session` is refused with the same reasons,
+also while the guest still runs the older kernel. So finish debugging a Run before you install
+another one in the same System.
 
 Change boot arguments through `runs.install` (`cmdline`/`crashkernel`), then boot again;
 `runs.boot` does not take a command line. Inspect `data.replayed` to distinguish an existing

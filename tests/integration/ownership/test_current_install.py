@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any, Literal
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -18,6 +18,7 @@ from kdive.db.repositories import RUNS
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.lifecycle.records import System
 from kdive.domain.operations.jobs import JobKind
+from kdive.jobs.handlers.runs import boot
 from kdive.mcp.responses import ToolResponse
 from kdive.mcp.tools.debug.sessions.lifecycle import _attach_preconditions
 from kdive.mcp.tools.lifecycle.runs.steps import boot_run, install_run
@@ -35,6 +36,7 @@ from kdive.services.debug.lifecycle import (
 )
 from tests.integration.conftest import request_context
 from tests.integration.ownership.converted import Scene, run_scene, seed_built_run
+from tests.support.effects import hold_system
 
 type _Dsns = Callable[[str], str]
 type _Change = Literal["reprovision", "install", "failed_install", "unknown_install"]
@@ -180,8 +182,7 @@ def test_a_boot_is_refused_after_the_guest_changed(
         assert outdated["reason"] == _REASONS[change]
         assert outdated["next_actions"] == next_calls
         assert next_calls[0] in seen.suggested_next_actions
-        attached = await attach(world, run)
-        assert attached == ("guest_replaced" if change == "reprovision" else None)
+        assert await attach(world, run) == _REASONS[change]
 
         if unknown:
             again = await request_install(world, run)
@@ -199,18 +200,29 @@ def test_a_boot_is_refused_after_the_guest_changed(
 def test_a_session_does_not_attach_to_the_kernel_of_another_run(
     migrated_url: str, authority_role_dsns: _Dsns
 ) -> None:
+    """It stays refused when a forced boot or a new install drops the saved steps of the other."""
+
     async def drive(world: Scene) -> None:
         run, other = first(world), await seed_built_run(world.pool, world.owner, world.system)
         assert await world.work() is not None
         await _boot(world, run)
         await _install(world, other)
-        assert await attach(world, run) is None, "the guest still runs the kernel of this Run"
         await _boot(world, other)
-        assert await attach(world, run) == "other_run_booted"
+        assert await attach(world, run) == "other_run_installed"
         assert await attach(world, other) is None
+
+        assert (await request_boot(world, other, force=True)).status == "queued"
+        assert await attach(world, run) == "other_run_installed"
+        assert await world.work() is not None
+        again = await install_run(
+            world.pool, _CTX, str(other), resolver=world.resolver(), cmdline="quiet"
+        )
+        assert again.status == "queued", again
+        assert await attach(world, run) == "other_run_installed"
+        assert await world.work() is not None
+
         await _install(world, run)
         await _boot(world, run)
-        assert await attach(world, other) == "other_run_booted"
         assert await attach(world, run) is None
 
     run_installed(migrated_url, authority_role_dsns, drive)
@@ -344,7 +356,7 @@ def test_an_install_that_did_nothing_does_not_count(
     run_installed(migrated_url, authority_role_dsns, drive)
 
 
-def test_a_session_is_refused_if_another_run_booted_while_it_was_opened(
+def test_a_session_is_refused_if_another_run_installed_while_it_was_opened(
     migrated_url: str, authority_role_dsns: _Dsns
 ) -> None:
     """The first check passed; the one under the System lock decides."""
@@ -359,17 +371,106 @@ def test_a_session_is_refused_if_another_run_booted_while_it_was_opened(
             system = await _attach_preconditions(conn, row, "gdbstub")
             assert isinstance(system, System)
         await _change(world, "install")
-        (other,) = await world.rows("SELECT id FROM runs WHERE id <> %s", run)
-        await _boot(world, other["id"])
         request = AttachRequest(
             run=row, system=system, session_id=uuid4(), transport="gdbstub", connector=connector
         )
         async with world.pool.connection() as conn:
             answer = await insert_session_locked(conn, _CTX, request, TransportHandle("handle"))
         assert isinstance(answer, DebugSessionRejected)
-        assert answer.data == {"reason": "other_run_booted"}
+        assert answer.data == {"reason": "other_run_installed"}
         assert answer.suggested_next_actions == ["runs.install"]
         connector.close_transport.assert_called_once()
         assert await world.rows("SELECT 1 FROM debug_sessions") == []
+
+    run_installed(migrated_url, authority_role_dsns, drive)
+
+
+async def _leave_running_boot(world: Scene, run: UUID, *, age: str) -> None:
+    """Leave the claim of a boot whose worker died."""
+    await world.owner.execute(
+        "INSERT INTO run_steps (run_id, step, state) VALUES (%s, 'boot', 'running')", (run,)
+    )
+    async with world.owner.transaction():
+        await world.owner.execute("SET LOCAL session_replication_role = replica")
+        await world.owner.execute(
+            "UPDATE run_steps SET updated_at = now() - %s::interval WHERE run_id = %s "
+            "AND step = 'boot'",
+            (age, run),
+        )
+
+
+def test_a_refused_boot_drops_the_claim_of_a_dead_worker(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        run = first(world)
+        assert await world.work() is not None
+        response = await request_boot(world, run)
+        await world.owner.execute("UPDATE jobs SET dispatch_lane = 'later' WHERE state = 'queued'")
+        await _change(world, "install")
+        await _leave_running_boot(world, run, age="1 minute")
+        assert await world.work(lane="later") is not None
+        assert (await job_row(world, response))["state"] == "failed"
+        await _install(world, run)
+        await _boot(world, run)
+
+    run_installed(migrated_url, authority_role_dsns, drive)
+
+
+def test_an_old_claim_of_a_canceled_boot_does_not_block_an_install(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    """While its worker may still be in the call, the install is refused as before."""
+
+    async def drive(world: Scene) -> None:
+        run = first(world)
+        assert await world.work() is not None
+        await _change(world, "install")
+        await _leave_running_boot(world, run, age="1 minute")
+        refused = await request_install(world, run)
+        assert refused.data["reason"] == "step_in_progress", refused
+        await world.owner.execute("DELETE FROM run_steps WHERE step = 'boot'")
+        await _leave_running_boot(world, run, age="31 minutes")
+        await _install(world, run)
+        await _boot(world, run)
+
+    run_installed(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_key_change_does_not_cost_a_finished_boot_its_result(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        run = first(world)
+        assert await world.work() is not None
+        response = await request_boot(world, run)
+        real = boot._run_boot_and_capture_outcome
+
+        async def call(*args: Any, **kwargs: Any) -> Any:
+            result = await real(*args, **kwargs)
+            await hold_system(world.owner, world.system, operation="authorize_ssh_key")
+            return result
+
+        with patch.object(boot, "_run_boot_and_capture_outcome", call):
+            assert await world.work() is not None
+        assert (await job_row(world, response))["state"] == "succeeded"
+
+    run_installed(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_run_of_a_removed_system_needs_a_new_run(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        run = first(world)
+        assert await world.work() is not None
+        await world.request_teardown()
+        lanes = await world.rows("SELECT dispatch_lane FROM jobs WHERE kind = 'teardown'")
+        assert await world.work(lane=lanes[0]["dispatch_lane"]) is not None
+        seen = await _view(world, run)
+        outdated = seen.data["steps_outdated"]
+        assert isinstance(outdated, dict)
+        assert (outdated["reason"], outdated["next_actions"]) == ("system_gone", ["runs.create"])
+        assert "runs.install" not in seen.suggested_next_actions
 
     run_installed(migrated_url, authority_role_dsns, drive)

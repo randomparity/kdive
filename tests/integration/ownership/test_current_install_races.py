@@ -29,9 +29,9 @@ type _Dsns = Callable[[str], str]
 
 # The function that each side calls under its locks to decide.
 _DECIDES: dict[str, tuple[Any, str]] = {
-    "request": (steps, "guest_kernel"),
-    "claim": (boot, "guest_kernel"),
-    "save": (boot, "guest_kernel"),
+    "request": (steps, "kernel_refusal"),
+    "claim": (boot, "kernel_refusal"),
+    "save": (boot, "kernel_refusal"),
     "install": (install, "begin"),
     "reprovision": (admin, "_admit_reprovision"),
 }
@@ -159,15 +159,15 @@ def test_a_boot_and_another_change_meet(
         saved = await world.rows("SELECT 1 FROM run_steps WHERE run_id = %s AND step = 'boot'", run)
         if step == "save" and boot_is_first:
             assert (row["state"], len(saved)) == ("succeeded", 1)
-            expected = None
             if change == "reprovision":
-                expected = "guest_replaced"
                 lane = (await job_row(world, answers["reprovision"]))["dispatch_lane"]
                 assert await world.work(lane=lane) is not None
-            assert await attach(world, run) == expected
+            assert await attach(world, run) == reason
         else:
             assert (row["state"], row["attempt"], len(saved)) == ("failed", 1, 0), row
-            assert row["failure_context"]["failure_detail_reason"] == reason
+            # A boot that ends while the other install still runs is refused because of that.
+            unfinished = {"install_unfinished"} if change == "install" else set()
+            assert row["failure_context"]["failure_detail_reason"] in {reason} | unfinished
             if not (step == "claim" and boot_is_first) and step != "save":
                 assert guest(world).generation == before, "a refused boot started the guest"
         refused = await request_boot(world, run)

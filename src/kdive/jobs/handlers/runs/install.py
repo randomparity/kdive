@@ -47,7 +47,7 @@ from kdive.services.effects import (
 )
 from kdive.services.external_boot.routing import require_worker_authority_route
 from kdive.services.runs.build_catalog import keep_active_build, resolve_build
-from kdive.services.runs.guest_kernel import WITHOUT_GUEST, KernelRefusal, guest_kernel
+from kdive.services.runs.guest_kernel import WITHOUT_GUEST, KernelRefusal, kernel_refusal
 from kdive.services.runs.steps import (
     cmdline_for,
     existing_build_result,
@@ -140,11 +140,11 @@ async def _begin(
     run, system = plan.run, plan.system
     async with before_call(conn, job, system.id):
         await require_free(conn, system.id)
-        kernel = await guest_kernel(conn, run.id)
-        if kernel.boot is None:
+        refusal = await kernel_refusal(conn, run.id)
+        if refusal is None:
             return None
-        if kernel.boot is KernelRefusal.UNKNOWN:
-            raise kernel.boot.error()
+        if refusal is KernelRefusal.UNKNOWN:
+            raise refusal.error()
         await _require_unchanged(conn, run, system)
         for step in ("install", "boot"):  # saved for a kernel that this install replaces
             await delete_run_step(conn, run.id, step)

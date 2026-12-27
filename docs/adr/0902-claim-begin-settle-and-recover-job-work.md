@@ -223,8 +223,9 @@ they began:
 
 - **Boot** needs the last install of the System to be a completed one of this Run, with no
   reprovision or teardown requested or recorded since.
-- **A debug session** needs the guest to run what this Run booted: the Run has a completed install
-  in this guest, and no Run that installed later has a saved boot.
+- **A debug session** needs the same, and a saved boot. So a later install by another Run ends new
+  sessions of this one, although the guest may still run the older kernel: a boot is not a recorded
+  change yet, so nothing says reliably when that ends. A session that is already open goes on.
 - **After an unknown result** no Run may boot or install. Only a reprovision or a teardown may
   follow. After a failed install a new one may, because a repeat is safe.
 - **A change that did nothing** is left out.
@@ -233,17 +234,18 @@ they began:
 nothing has to be updated when a guest is replaced, and no failure in between can leave it wrong.
 The steps stay as the history of the Run, and `runs.get` adds `data.steps_outdated` with the reason
 and the next call. When the Run is installed again, its old install and boot steps are deleted in the
-transaction that queues the new install. So a saved boot always follows the last install of its Run.
+transaction that queues the new install, and a boot claim that a dead worker left goes with them once
+it is 30 minutes old. So a saved boot always follows the last install of its Run.
 Console logs and other evidence of the old boot stay.
 
 The rule is checked when a boot is requested, when its job starts, and when its result is saved, each
 time under the locks of the System and the Run. A refused job fails at once, because a retry would
-not help. Its Run stays `succeeded` and can be installed again.
+not help. It also removes the claim of an earlier attempt, so that its Run, which stays `succeeded`,
+can be installed again. Another open change delays the start of a boot, but not the save of its
+result.
 
 **Limits.** A boot is not a recorded change yet. So another change can begin while the provider call
-of a boot runs. The result of such a boot is not saved. For the same reason `debug.start_session`
-does not see a failed boot of another Run, or a power cycle after its install, although the guest may
-then run that other kernel. Restoring a snapshot puts back the old
+of a boot runs. The result of such a boot is not saved. Restoring a snapshot puts back the old
 disk of the guest without a record, so it is not seen either.
 
 **Older installs.** An install that finished before migration 0220 has no record, so nobody can tell

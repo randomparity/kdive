@@ -21,7 +21,7 @@ from kdive.mcp.tools._common import job_envelope
 from kdive.mcp.tools.lifecycle.vmcore.view import CONSOLE_CRASH_GUIDANCE
 from kdive.services.artifacts.listing import ConsoleManifest
 from kdive.services.runs import states as run_states
-from kdive.services.runs.guest_kernel import GuestKernel
+from kdive.services.runs.guest_kernel import KernelRefusal
 from kdive.services.runs.liveness import Liveness
 from kdive.services.runs.steps import (
     READY_BOOT_OUTCOME,
@@ -155,7 +155,7 @@ def _run_artifact_refs(
 
 
 def _succeeded_next_step(
-    run: Run, progress: StepProgress | None, kernel: GuestKernel | None
+    run: Run, progress: StepProgress | None, kernel: KernelRefusal | None
 ) -> list[str]:
     """Second action(s) for a `SUCCEEDED` Run, walking the real progression (ADR-0179).
 
@@ -168,15 +168,12 @@ def _succeeded_next_step(
     attachable stub in `available_capture` while steering the agent at `vmcore.fetch`, which
     always rejects on this outcome.
 
-    If the saved steps no longer count, the call that ends that comes first. The later step is still
-    offered while the guest runs what this Run booted.
+    If the saved steps no longer count, only the call that ends that is offered.
     """
     if run.system_id is None:
         return ["runs.bind"]
-    if kernel is not None and kernel.boot is not None and kernel.outdated() is not None:
-        booted = progress is not None and progress.boot == RUN_STEP_SUCCEEDED
-        later = _succeeded_next_step(run, progress, None) if booted else []
-        return [*kernel.boot.next_actions, *(later if kernel.attach is None else [])]
+    if kernel is not None:
+        return kernel.next_actions
     if progress is None or progress.install != RUN_STEP_SUCCEEDED:
         return ["runs.install"]
     if progress.boot != RUN_STEP_SUCCEEDED:
@@ -247,7 +244,7 @@ def _declared_expectation(run: Run) -> str | None:
 def _run_step_data(
     run: Run,
     step_progress: StepProgress | None,
-    kernel: GuestKernel | None,
+    kernel: KernelRefusal | None,
     boot_readiness: BootAttempt | None,
 ) -> dict[str, JsonValue]:
     data: dict[str, JsonValue] = {}
@@ -392,7 +389,7 @@ def envelope_for_run(
     failing_job: Job | None = None,
     active_debug_session_ids: list[str] | None = None,
     step_progress: StepProgress | None = None,
-    kernel: GuestKernel | None = None,
+    kernel: KernelRefusal | None = None,
     boot_readiness: BootAttempt | None = None,
     build_provenance: dict[str, str | bool | list[str]] | None = None,
     console_manifest: ConsoleManifest | None = None,
@@ -416,7 +413,7 @@ def envelope_for_run(
     Run is already project-scoped before this is built, so the ids carry no cross-project
     signal. Surfaced only on a non-failed Run (a failed Run holds no live session).
 
-    `kernel` (#3942) says whether the saved steps still count for the guest; if not, they are
+    `kernel` (#3942) says why the saved steps do not count for the guest, if so. Then they are
     returned as history next to `data.steps_outdated`, which names the reason and the next call.
 
     `boot_readiness` (#750, ADR-0230) is the Run's terminally-failed boot job, surfaced as

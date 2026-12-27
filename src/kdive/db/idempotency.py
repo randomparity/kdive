@@ -136,12 +136,7 @@ async def claim_run_step(
     """
     while True:
         async with conn.transaction(), admit(), conn.cursor(row_factory=dict_row) as cur:
-            await cur.execute(
-                "DELETE FROM run_steps "
-                "WHERE run_id = %s AND step = %s AND state = %s "
-                "AND updated_at < now() - %s::interval",
-                (run_id, step, RUN_STEP_RUNNING, _STALE_RUNNING_INTERVAL),
-            )
+            await delete_stale_run_step(conn, run_id, step)
             await cur.execute(
                 "SELECT state, result FROM run_steps WHERE run_id = %s AND step = %s",
                 (run_id, step),
@@ -202,6 +197,15 @@ async def abandon_run_step(conn: AsyncConnection, run_id: UUID, step: str) -> No
             "DELETE FROM run_steps WHERE run_id = %s AND step = %s AND state = %s",
             (run_id, step, RUN_STEP_RUNNING),
         )
+
+
+async def delete_stale_run_step(conn: AsyncConnection, run_id: UUID, step: str) -> None:
+    """Delete a running claim that is over 30 minutes old, in the caller's transaction."""
+    await conn.execute(
+        "DELETE FROM run_steps WHERE run_id = %s AND step = %s AND state = %s "
+        "AND updated_at < now() - %s::interval",
+        (run_id, step, RUN_STEP_RUNNING, _STALE_RUNNING_INTERVAL),
+    )
 
 
 async def delete_run_step(conn: AsyncConnection, run_id: UUID, step: str) -> None:

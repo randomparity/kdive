@@ -33,8 +33,8 @@ from kdive.providers.ports.lifecycle import (
 )
 from kdive.security.authz.context import RequestContext
 from kdive.serialization import JsonValue
-from kdive.services.effects import locked_target, require_free
-from kdive.services.runs.guest_kernel import guest_kernel
+from kdive.services.effects import SystemHeld, locked_target, require_free
+from kdive.services.runs.guest_kernel import kernel_refusal
 
 
 async def _resolve_system_accel(conn: AsyncConnection, system_id: UUID) -> str | None:
@@ -144,11 +144,19 @@ async def _run_boot_and_capture_outcome(
 async def _bootable(conn: AsyncConnection, run_id: UUID, system_id: UUID) -> AsyncGenerator[None]:
     """Lock the System and the Run, and refuse if the guest does not hold this Run's kernel."""
     async with locked_target(conn, system_id, run_id):
-        await require_free(conn, system_id)
-        refusal = (await guest_kernel(conn, run_id)).boot
+        refusal = await kernel_refusal(conn, run_id)
         if refusal is not None:
             raise refusal.error()
         yield
+
+
+@asynccontextmanager
+async def _startable(conn: AsyncConnection, run_id: UUID, system_id: UUID) -> AsyncGenerator[None]:
+    """Also refuse while another change of the System is open."""
+    async with locked_target(conn, system_id, run_id):
+        await require_free(conn, system_id)
+        async with _bootable(conn, run_id, system_id):
+            yield
 
 
 async def boot_handler(
@@ -173,8 +181,15 @@ async def boot_handler(
         )
     job_ctx = job_context_from_job(job, run.project)
     system_id = run.require_system_id()
-    bootable = functools.partial(_bootable, conn, run_id, system_id)
-    claim = await claim_run_step(conn, run_id, "boot", admit=bootable)
+    startable = functools.partial(_startable, conn, run_id, system_id)
+    try:
+        claim = await claim_run_step(conn, run_id, "boot", admit=startable)
+    except SystemHeld:
+        raise  # the job runs again later
+    except CategorizedError:
+        # No attempt follows that could replace a claim left by a worker that died.
+        await abandon_run_step_best_effort(conn, run_id, "boot")
+        raise
     if not claim.claimed:
         return str(run_id)
     binding = await resolver.binding_for_run(conn, run_id, invocation=invocation_from_job(job))
@@ -213,7 +228,7 @@ async def boot_handler(
         await abandon_run_step_best_effort(conn, run_id, "boot")
         raise
     try:
-        async with bootable():
+        async with _bootable(conn, run_id, system_id):
             await complete_run_step(conn, run_id, "boot", cast(JsonValue, result))
     except CategorizedError:
         await abandon_run_step_best_effort(conn, run_id, "boot")

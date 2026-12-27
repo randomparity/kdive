@@ -83,7 +83,7 @@ from kdive.services.external_boot import (
     ExternalBootOperation,
     check_external_boot_admission,
 )
-from kdive.services.runs.guest_kernel import guest_kernel
+from kdive.services.runs.guest_kernel import kernel_refusal
 from kdive.services.systems.authority_owned import authority_ssh_forward_port
 
 if TYPE_CHECKING:
@@ -745,7 +745,7 @@ async def _attach_preconditions(
     # over SSH cannot reach a non-executing kernel. Every other non-READY state is refused.
     if system.state not in (SystemState.READY, SystemState.PAUSED):
         return _config_error(str(run.id), data={"current_status": system.state.value})
-    refusal = (await guest_kernel(conn, run.id)).attach
+    refusal = await kernel_refusal(conn, run.id)
     if refusal is not None:
         return ToolResponse.failure(
             str(run.id),

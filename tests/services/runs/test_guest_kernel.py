@@ -6,7 +6,7 @@ import asyncio
 
 import psycopg
 
-from kdive.services.runs.guest_kernel import GuestKernel, KernelRefusal, guest_kernel
+from kdive.services.runs.guest_kernel import KernelRefusal, kernel_refusal
 from tests.reconciler.conftest import seed_run, seed_system
 from tests.support.effects import save_install
 
@@ -23,10 +23,9 @@ def test_the_install_of_an_authority_system_always_counts(migrated_url: str) -> 
             recorded = await seed_run(conn, system)
             await save_install(conn, recorded)
             for run in runs:
-                assert await guest_kernel(conn, run) == GuestKernel(None, None)
+                assert await kernel_refusal(conn, run) is None
             await save_install(conn, second := await seed_run(conn, system))
-            assert (await guest_kernel(conn, second)).boot is None
-            refused = (await guest_kernel(conn, recorded)).boot
-            assert refused is KernelRefusal.OTHER_INSTALLED
+            assert await kernel_refusal(conn, second) is None
+            assert await kernel_refusal(conn, recorded) is KernelRefusal.OTHER_INSTALLED
 
     asyncio.run(drive())

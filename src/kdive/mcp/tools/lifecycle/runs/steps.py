@@ -14,7 +14,7 @@ from kdive.db.external_boot_activations import (
     ExternalBootActivationRepository,
     ExternalBootTeardownInProgress,
 )
-from kdive.db.idempotency import delete_run_step
+from kdive.db.idempotency import delete_run_step, delete_stale_run_step
 from kdive.db.locks import LockScope, advisory_xact_lock
 from kdive.db.repositories import RUNS, SYSTEMS
 from kdive.domain.capacity.state import (
@@ -60,7 +60,7 @@ from kdive.services.external_boot.routing import (
     authority_reservation_geometry,
 )
 from kdive.services.runs.build_catalog import resolve_build, resolve_build_expiry
-from kdive.services.runs.guest_kernel import KernelRefusal, guest_kernel
+from kdive.services.runs.guest_kernel import KernelRefusal, kernel_refusal
 from kdive.services.runs.steps import (
     build_baked_cmdline_extra,
     install_method_for,
@@ -289,8 +289,10 @@ async def _restage_and_enqueue_install(
             if cmdline is not None
             else await build_baked_cmdline_extra(conn, locked_run.id)
         )
+        if await _in_flight_job(conn, run.id, "boot") is None:
+            await delete_stale_run_step(conn, run.id, "boot")  # left by a worker that died
         progress = await step_progress(conn, run.id)
-        kernel = await guest_kernel(conn, run.id)
+        refusal = await kernel_refusal(conn, run.id)
         if progress.install == RUN_STEP_RUNNING or progress.boot == RUN_STEP_RUNNING:
             return _config_error(str(run.id), data={"reason": "step_in_progress"})
         prior = await _in_flight_job(conn, run.id, "install")
@@ -300,7 +302,7 @@ async def _restage_and_enqueue_install(
         repeat = (
             progress.installed_cmdline != requested_cmdline
             or progress.installed_crashkernel != requested_crashkernel
-            or kernel.outdated() is not None
+            or refusal not in (None, KernelRefusal.INSTALL_FIRST)
         )
         # A settled install that still counts re-enqueues nothing: no row is deleted, so
         # `_locked_enqueue` runs under the `NEVER` the present `run_steps` row selects and returns
@@ -326,8 +328,8 @@ async def _restage_and_enqueue_install(
                 )
             except ExternalBootDenied as exc:
                 return _external_boot_denial(str(run.id), exc, ctx)
-        if kernel.boot is KernelRefusal.UNKNOWN:
-            return _kernel_refusal(str(run.id), kernel.boot)
+        if refusal is KernelRefusal.UNKNOWN:
+            return _kernel_refusal(str(run.id), refusal)
         root_spec = None
         if settled is None and authority_instance is not None:
             try:
@@ -470,8 +472,8 @@ async def boot_run(
             if run.system_id is None:
                 return _not_bound(run_id)
             if not await _has_succeeded_step(conn, uid, "install"):
-                kernel = await guest_kernel(conn, uid)
-                return _kernel_refusal(run_id, kernel.boot or KernelRefusal.INSTALL_FIRST)
+                refusal = await kernel_refusal(conn, uid)
+                return _kernel_refusal(run_id, refusal or KernelRefusal.INSTALL_FIRST)
             if resolver is not None:
                 try:
                     binding = await resolver.binding_for_system(
@@ -831,9 +833,9 @@ async def _enqueue_step(
                 )
             except ExternalBootDenied as exc:
                 return _external_boot_denial(str(run.id), exc, ctx)
-        kernel = await guest_kernel(conn, run.id)
-        if kernel.boot is not None:
-            return _kernel_refusal(str(run.id), kernel.boot)
+        refusal = await kernel_refusal(conn, run.id)
+        if refusal is not None:
+            return _kernel_refusal(str(run.id), refusal)
         if force:
             progress = await step_progress(conn, run.id)
             if progress.boot == RUN_STEP_RUNNING:
