@@ -41,6 +41,7 @@ from kdive.providers.local_libvirt import console as local_console
 from kdive.providers.local_libvirt.discovery import LocalLibvirtDiscovery
 from kdive.providers.local_libvirt.lifecycle import storage
 from kdive.providers.ports.console import ConsoleWindowRead
+from kdive.providers.shared import runtime_paths
 from kdive.security.audit import args_digest
 from kdive.security.secrets.secret_registry import SecretRegistry
 from tests.mcp.systems_support import provider_resolver
@@ -208,6 +209,8 @@ _CRASH = b"[2] Kernel panic - not syncing\r\n"
         pytest.param(_BANNER, _CRASH + _BANNER, "fired", id="crash-before-the-restart"),
         pytest.param(_BANNER + _BANNER[:20], _BANNER[20:], "boot_ended", id="banner-half-read"),
         pytest.param(b"", _BANNER + _CRASH, "fired", id="guest-still-starting"),
+        pytest.param(b"[   41.5] up\r\n", _BANNER + _CRASH, "boot_ended", id="banner-not-kept"),
+        pytest.param(_BANNER[:24], _BANNER[24:] + _CRASH, "fired", id="own-banner-half-read"),
         pytest.param(b"", _BANNER + _BANNER + _CRASH, "boot_ended", id="started-twice"),
         pytest.param(
             b"",
@@ -427,7 +430,7 @@ def test_handler_fired_returns_verdict_with_slice(
         reads["n"] += 1
         return booting if reads["n"] == 1 else panicked
 
-    monkeypatch.setattr(local_console, "read_console_log", _fake_read)
+    monkeypatch.setattr(runtime_paths, "read_console_log", _fake_read)
 
     async def _go() -> tuple[str | None, object, list[tuple]]:
         async with _pool(migrated_url) as pool:

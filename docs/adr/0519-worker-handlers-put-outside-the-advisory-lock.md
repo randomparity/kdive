@@ -190,3 +190,10 @@ PUT loop for a bounded GET rather than moving both.
 - **Move `console_rotate`'s sidecar GET out of the lock too, for symmetry.** The cursor read is
   what decides which parts exist; unlocking it widens a peer-rotation window for a bounded
   single small read. The unbounded write loop was the defect.
+
+## Amendment (2026-12-27): console rotation plans without a lock (#3989)
+
+`console_rotate` no longer reads its position from the store. It plans without the System lock, and
+the transaction that saves the parts checks that the position has not changed since. Two rotations
+of one System can still do the same work, but only one of them saves it. Each attempt has object
+names of its own, so this handler needs no etag repair (ADR-0273, amendment of 2026-12-27).

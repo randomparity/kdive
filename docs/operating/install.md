@@ -50,7 +50,7 @@ These procedures own stopping old workers, migration, credentials, and restart o
 substitute raw lifecycle commands or an old image for their evidence checks. The historical
 versioning and schema decisions remain in ADRs; they do not authorize a current upgrade.
 
-### Migrations 0210, 0220, 0221 and 0223 need the old roles stopped first
+### Migrations 0210 and 0220 to 0223 need the old roles stopped first
 
 The release carrying migration 0210 (#3940) adds a column to the job table. Stop the server,
 reconciler and workers before migrating. An older worker would claim jobs and then drop them,
@@ -63,6 +63,11 @@ install that an older worker started is still working on the guest.
 The release carrying migration 0221 (#3989) needs the same stop. It adds a column to the table of
 recorded changes, and an older server, reconciler or worker fails when it reads a whole row of that
 table. Changes that are still open keep their Systems held.
+
+The release carrying migration 0222 (#3989) needs the same stop. It moves the position of console
+rotation from the object store into the database, and an older worker or reconciler would go on
+with the old one. For each local-libvirt System that runs during the upgrade, the console log of
+its current boot is saved once more, as a new generation of `console-part` artifacts.
 
 The release carrying migration 0223 (#3942) needs the same stop. Let running boots finish first. The
 migration removes the mark of boots that were running, and KDIVE cannot tell later whether a boot

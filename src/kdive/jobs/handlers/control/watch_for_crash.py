@@ -68,6 +68,8 @@ masked before it can be cut and the returned field still stays compact."""
 
 _KERNEL_START = re.compile(rb"\[ *0\.0+\](?:\[[^\]\n]*\])? Linux version ")
 """The banner, the first line of a kernel. Its zero timestamp sets it apart from firmware text."""
+_KERNEL_RUNNING = re.compile(rb"\[ *(?!0\.0+\])[0-9]+\.[0-9]+\]")
+"""A kernel line with a later timestamp, so the banner of that kernel is over."""
 
 Outcome = Literal["fired", "not_fired", "boot_ended"]
 
@@ -154,8 +156,9 @@ async def watch_console_for_crash(
     """
     start = clock()
     mark = len(first.data)
-    # With no banner yet, the guest is still starting and the next banner is its own.
-    own_banners = max(1, len(_KERNEL_START.findall(first.data)))
+    own_banners = len(_KERNEL_START.findall(first.data))
+    if own_banners == 0 and not _KERNEL_RUNNING.search(first.data):
+        own_banners = 1  # the guest is still starting, so the next banner is its own
     while True:
         window = await read_console()
         elapsed = clock() - start

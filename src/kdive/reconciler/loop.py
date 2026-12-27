@@ -166,6 +166,7 @@ _repair_stalled_creating_snapshots = system_repairs.repair_stalled_creating_snap
 _repair_stalled_device_ops = system_repairs.repair_stalled_device_ops
 _sweep_expired_allocations = allocation_repairs.sweep_expired_allocations
 _sweep_console_rotation = console_rotation_repairs.sweep_console_rotation
+_delete_gone_console_cursors = console_rotation_repairs.delete_gone_console_cursors
 
 __all__ = [
     "ALL_REPAIR_KINDS",
@@ -793,6 +794,9 @@ _REPAIR_CATALOG: tuple[_RepairCatalogEntry, ...] = (
     ),
     _RepairCatalogEntry(
         "console_rotations_enqueued", lambda _r, _c, _g, _state: _sweep_console_rotation
+    ),
+    _RepairCatalogEntry(
+        "gone_console_cursors_deleted", lambda _r, _c, _g, _state: _delete_gone_console_cursors
     ),
     _RepairCatalogEntry(
         "reaped_runtime_resources",

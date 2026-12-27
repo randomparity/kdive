@@ -11,7 +11,6 @@ not stop rotation, which continues until the System is torn down.
 from __future__ import annotations
 
 import logging
-import os
 from uuid import UUID, uuid4
 
 from psycopg import AsyncConnection
@@ -19,10 +18,10 @@ from psycopg.rows import dict_row
 
 from kdive.domain.capacity.state import JobState, SystemState
 from kdive.domain.catalog.resources import ResourceKind
+from kdive.domain.lifecycle.rules import TERMINAL_SYSTEM_STATES
 from kdive.domain.operations.jobs import JobKind
 from kdive.jobs import queue
 from kdive.jobs.payloads import ConsoleRotatePayload
-from kdive.providers.shared.runtime_paths import console_log_path, read_boot_nonce
 from kdive.reconciler.repairs.allocations import SYSTEM_RECONCILER_PRINCIPAL
 
 _log = logging.getLogger(__name__)
@@ -51,26 +50,11 @@ _LIVE_LOCAL_SYSTEMS_SQL = (
 _IN_FLIGHT_ROTATION_SQL = (
     "SELECT 1 FROM jobs WHERE kind = %s AND state = ANY(%s) AND payload->>'system_id' = %s LIMIT 1"
 )
-
-
-def _boot_id(system_id: UUID) -> str:
-    """Return a per-boot identity for ``system_id``'s console log, or ``""`` if it cannot stat.
-
-    The identity is the log's ``dev:ino`` plus the nonce the worker records beside it on every
-    start (#3254). The log keeps one inode across boots (ADR-0576) and its mtime advances on
-    every append, so neither can separate boots; the nonce changes exactly once per start, so a
-    power-cycle whose new boot has already grown past the prior cursor still reads as a new
-    boot (ADR-0258, ADR-0273 decision 4) while ordinary growth keeps its generation. The
-    reconciler may not be co-located with the worker that owns the file, so a log stat failure
-    degrades to ``""``: the handler treats ``""`` as a reset-forcing identity and still sees the
-    real file on the worker, where its own shrink check catches the common truncation case.
-    """
-    path = console_log_path(system_id)
-    try:
-        st = os.stat(path)
-    except OSError:
-        return ""
-    return f"{st.st_dev}:{st.st_ino}:{read_boot_nonce(path, st.st_uid)}"
+# A teardown deletes the position after it saved its end, so a worker that dies in between leaves
+# it, and so does a System that failed. No rotation saves one for a System in these states.
+_DELETE_GONE_CURSORS_SQL = (
+    "DELETE FROM console_cursors c USING systems s WHERE s.id = c.system_id AND s.state = ANY(%s)"
+)
 
 
 async def _has_in_flight_rotation(conn: AsyncConnection, system_id: UUID) -> bool:
@@ -86,7 +70,7 @@ async def _enqueue_rotation(conn: AsyncConnection, system_id: UUID, project: str
     await queue.enqueue(
         conn,
         JobKind.CONSOLE_ROTATE,
-        ConsoleRotatePayload(system_id=str(system_id), boot_id=_boot_id(system_id)),
+        ConsoleRotatePayload(system_id=str(system_id)),
         {"principal": SYSTEM_RECONCILER_PRINCIPAL, "agent_session": None, "project": project},
         f"console_rotate:{system_id}:{uuid4()}",
     )
@@ -96,9 +80,8 @@ async def sweep_console_rotation(conn: AsyncConnection) -> int:
     """Enqueue a ``console_rotate`` job for each live local System with none in flight.
 
     Selects booted local-libvirt Systems (``ready``/``crashed``, via the resource-kind join),
-    skips any that already have a pending/running ``console_rotate`` job (best-effort dedup; the
-    handler's per-System advisory lock and insert-if-absent part keys make a duplicate a safe
-    no-op), and enqueues one job carrying the System id and the console log's per-boot ``boot_id``.
+    skips any that already have a pending/running ``console_rotate`` job (best-effort dedup; of two
+    rotations from one position only one is saved), and enqueues one job carrying the System id.
     Each enqueue carries a unique ``dedup_key`` so a new job follows once the prior one finishes —
     rotation is continuous, not one-shot. Returns the number of jobs enqueued this pass.
     """
@@ -117,4 +100,14 @@ async def sweep_console_rotation(conn: AsyncConnection) -> int:
     return enqueued
 
 
-__all__ = ["sweep_console_rotation"]
+async def delete_gone_console_cursors(conn: AsyncConnection) -> int:
+    """Delete the saved positions of Systems that are gone, with the guest text in them.
+
+    A repair of its own, because ``ops.reconcile_now`` runs as the server role, which may queue
+    rotations but may not delete here.
+    """
+    async with conn.transaction():
+        return (await conn.execute(_DELETE_GONE_CURSORS_SQL, ([*TERMINAL_SYSTEM_STATES],))).rowcount
+
+
+__all__ = ["delete_gone_console_cursors", "sweep_console_rotation"]

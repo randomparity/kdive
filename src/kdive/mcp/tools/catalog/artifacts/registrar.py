@@ -86,7 +86,9 @@ def _register_artifacts_list(app: FastMCP, pool: AsyncConnectionPool) -> None:
 
         Console artifacts use two naming conventions — `console-<run_id>-<id>` is the console
         text of one boot attempt of a Run (without `-<id>` if an older version saved it), and
-        `console-part-<gen>-<index>` are the rotating post-readiness console parts. Neither
+        `console-part-<gen>-<index>-<id>` are the rotating post-readiness console parts (without
+        `-<id>` for remote-libvirt, or if an older version saved them). Order parts by `<gen>`
+        and `<index>`; `<id>` only names the attempt that saved them. Neither
         is correlated to a Run by this listing. To get the console artifacts
         for a specific Run, prefer `runs.get`: `refs.latest_console` jumps straight to the newest
         console artifact, and `include_console_artifacts=true` returns the full Run-scoped console

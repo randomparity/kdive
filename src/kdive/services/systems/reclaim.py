@@ -11,7 +11,7 @@ from uuid import UUID
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 
-from kdive.artifacts.console.sidecar import sidecar_object_name
+from kdive.artifacts.console.cursor import delete_cursor
 from kdive.db.locks import LockScope, advisory_xact_lock
 from kdive.db.remote_module_attempt_obligations import RemoteModuleAttemptObligationRepository
 from kdive.db.repositories import SYSTEMS, delete_devices_for_system, delete_snapshots_for_system
@@ -21,10 +21,8 @@ from kdive.providers.shared.runtime_paths import pcap_dir
 from kdive.security.secrets.system_bootstrap_key import delete_system_bootstrap_key
 from kdive.services.allocation.occupancy import OCCUPYING_ALLOCATION_STATE_VALUES
 from kdive.services.effects import EffectOperation, EffectResult, last_change
-from kdive.store.objectstore import artifact_key
 
 _log = logging.getLogger(__name__)
-_CONSOLE_TENANT = "local"
 _CONSOLE_PART_LIKE: LiteralString = "%console-part-%"
 _SYSRQ_DIAGNOSTIC_LIKE: LiteralString = "%sysrq-diagnostic-%"
 _SELECT_ARTIFACT_ROWS_SQL: LiteralString = (
@@ -82,26 +80,6 @@ async def _reclaim_system_artifact_rows(
             continue
         async with conn.transaction():
             await conn.execute(_DELETE_ARTIFACT_ROW_SQL, (artifact_id,))
-
-
-async def _reclaim_console_artifacts(
-    conn: AsyncConnection, store: RetiredKeyBatchDeleter, system_id: UUID
-) -> None:
-    await _reclaim_system_artifact_rows(conn, store, system_id, _CONSOLE_PART_LIKE)
-    sidecar_key = artifact_key(_CONSOLE_TENANT, "systems", str(system_id), sidecar_object_name())
-    try:
-        complete = await asyncio.to_thread(store.delete_retired_key_batch, sidecar_key, 20)
-    except Exception:  # noqa: BLE001 - the System-object sweep owns durable continuation
-        _log.warning(
-            "best-effort retired-key batch for System sidecar %s failed",
-            sidecar_key,
-            exc_info=True,
-        )
-    else:
-        if not complete:
-            _log.info(
-                "System sidecar %s has more retired versions; System sweep will retry", sidecar_key
-            )
 
 
 async def _reclaim_sysrq_artifacts(
@@ -168,9 +146,10 @@ async def reclaim_system_core_after_provider_teardown(
             await obligations.worker_discharge_system_mutation_obligations(conn, system_id)
     async with conn.transaction():
         await delete_system_bootstrap_key(conn, system_id)
+        await delete_cursor(conn, system_id)
     await asyncio.to_thread(shutil.rmtree, str(pcap_dir(system_id)), ignore_errors=True)
     try:
-        await _reclaim_console_artifacts(conn, artifact_store, system_id)
+        await _reclaim_system_artifact_rows(conn, artifact_store, system_id, _CONSOLE_PART_LIKE)
         await _reclaim_sysrq_artifacts(conn, artifact_store, system_id)
     except Exception:  # noqa: BLE001 - reclaim is best-effort; teardown must still succeed
         _log.warning(
