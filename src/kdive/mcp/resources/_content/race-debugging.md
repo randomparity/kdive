@@ -46,8 +46,14 @@ interpret its effect.
 4. **Read the evidence.** After the job succeeds, parse its `refs.result` JSON. `fired`
    means a recognized console signature appeared; inspect `signature`, `matched`, and
    `elapsed_s`. Signatures include non-halting diagnostics, so a match does not by itself
-   establish a fatal crash. `not_fired` means no match in the watched window. Neither
-   verdict, nor an SSH disconnect, establishes the guest's current state. Use `runs.get`
+   establish a fatal crash. `not_fired` means no match in the watched window. `boot_ended`
+   means that the guest started again during the watch, or that its console text got shorter.
+   The watch does not read the new boot, and a crash at the end of the watched one may have
+   been missed. A reset, a power cycle, a reboot inside the guest and every restart on
+   remote-libvirt are seen only by the first line of the new kernel, `Linux version ...`. If
+   the command line hides it (for example with `quiet`) or turns off kernel timestamps, the
+   watch runs on into the next boot. No verdict, nor an
+   SSH disconnect, establishes the guest's current state. Use `runs.get`
    and the artifact tools to read persisted console evidence, especially if SSH drops.
 5. **Capture or repeat.** The watch does not mark the System CRASHED. Check `systems.get`
    before `vmcore.fetch`, which requires that state; wait for capture success before

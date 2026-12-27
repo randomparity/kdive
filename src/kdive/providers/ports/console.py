@@ -55,11 +55,15 @@ class ConsoleWindowRead(NamedTuple):
     an empty window. Local reads are cumulative: start/next index is always zero. ``pumped`` is
     true after a successful local read, or when the remote console-hosting leader is alive. False
     means an un-pumped source, rather than a silent console; each control caller owns that policy.
+    ``boot_id`` changes with every start that creates the domain, and ``data`` is then empty of
+    earlier text. It does not change when a running domain is reset or reboots, so ``data`` can hold
+    text of several boots. It is ``None`` where the source does not know its start.
     """
 
     data: bytes
     next_index: int
     pumped: bool
+    boot_id: str | None = None
 
 
 class ConsoleReader(Protocol):

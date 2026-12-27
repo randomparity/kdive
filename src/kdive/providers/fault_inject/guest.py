@@ -31,7 +31,11 @@ class FakeGuest:
     gone: bool = False  # torn down here, so late work finds nothing to change
     script: BootScript = BootScript()
     booted: BootScript = BootScript()  # the script of the current boot
-    logs: tuple[tuple[int, bytes], ...] = ()  # by generation
+    logs: tuple[tuple[int, bytes], ...] = ()  # by generation, oldest first
+
+    def wrote(self, text: bytes) -> FakeGuest:
+        """Return the guest after its current boot added ``text`` to its log."""
+        return replace(self, logs=(*self.logs, (self.generation, text)))
 
     def started(self) -> FakeGuest:
         """Return the guest after it left its last boot for a new one; one that is gone stays."""

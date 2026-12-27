@@ -31,9 +31,9 @@ or omitting the Run does not bypass the restriction.
   the redacted console artifact ID; read it with `artifacts.get`. Guest configuration can
   reject the command or prevent output, so inspect failures rather than assuming a dump.
 - **`control.watch_for_crash`** observes console signatures while your workload runs.
-  After its job succeeds, parse the `refs.result` JSON for `fired` or `not_fired`; a match
-  can be a non-fatal diagnostic. The watch does not mark the System CRASHED. For observation
-  windows, concurrent reproduction, and repeat requests, read
+  After its job succeeds, parse the `refs.result` JSON for `fired`, `not_fired` or
+  `boot_ended`; a match can be a non-fatal diagnostic. The watch does not mark the System
+  CRASHED. For observation windows, concurrent reproduction, and repeat requests, read
   resource://kdive/docs/operating/race-debugging.md.
 
 ## Packet capture
