@@ -342,7 +342,8 @@ of a boot is saved. For a boot the rules mean:
   the transaction that closes the change, with the audit entry and the end of the job. The mark of a
   running boot, which another attempt could take over after 30 minutes, is gone. So is the code that
   removed it: a refused job has nothing to remove, and cannot touch an attempt that is still in its
-  call.
+  call. A boot whose job ended first, for example by a cancel, has only the audit entry of its
+  request, as an install does.
 - **A known failure may be repeated.** A boot starts by powering the guest off, so it does not depend
   on what an earlier attempt left. A guest that is not ready in time is a known failure. So is any
   other error that the provider reports, except a lost connection or a call that may still run.
@@ -366,7 +367,7 @@ is saved under the claim, and only while no change of the System is open.
 
 **A change requested during a boot** waits for it or is refused, as during an install. So
 `systems.reprovision` is refused with `system_held`, where it was queued before, and a teardown
-waits. Nothing interrupts a boot before its own time limit.
+or a packet capture waits. Nothing interrupts the wait for the guest before its own time limit.
 
 **Limits.** A power action or a crash request does not start during a boot, but it is not recorded
 itself yet, so a boot can begin while one runs. Debug sessions are not recorded either (#3989).

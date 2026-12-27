@@ -384,10 +384,10 @@ prove that an interrupted one has ended (#3940, #3941, #3942).
 - **`systems.reprovision` is refused while a boot runs.** It returns `conflict` with the reason
   `system_held`. Older versions queued it and dropped the result of the boot. Wait for the boot job
   and call it again, or call `systems.teardown`, which is queued and starts after the boot. Nothing
-  interrupts a boot that is stuck, not even `jobs.cancel`, before its own time limit. With local
-  libvirt that limit is `KDIVE_LIBVIRT_BOOT_WINDOW_S`, 900 seconds by default, after the old guest
-  was stopped. For a guest without KVM it is multiplied by
-  `KDIVE_LIBVIRT_TCG_DEADLINE_MULTIPLIER`, 10 by default.
+  interrupts the wait for a guest that never becomes ready, not even `jobs.cancel`, before its own
+  time limit. With local libvirt that limit is `KDIVE_LIBVIRT_BOOT_WINDOW_S`, 900 seconds by default,
+  after the old guest was stopped. For a guest without KVM it is multiplied by
+  `KDIVE_LIBVIRT_TCG_DEADLINE_MULTIPLIER`, 10 by default. A libvirt call that hangs has no limit.
 
 ### Local-libvirt host preparation
 
