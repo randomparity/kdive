@@ -264,7 +264,7 @@ def test_an_open_transaction_delays_the_end_but_not_the_next_start(
     assert systemd.ended() == {first: True, second: True, third: False}
 
 
-@pytest.mark.parametrize(("reply", "status"), [(b"{}\n", 0), (b'{"error": "no"}\n', 1)])
+@pytest.mark.parametrize(("reply", "status"), [(b"{}\n", 0), (b'{"error": "no"}\n', 1), (b"", 1)])
 def test_the_stop_command_of_the_unit_asks_for_the_end(
     tmp_path: Path, reply: bytes, status: int
 ) -> None:
