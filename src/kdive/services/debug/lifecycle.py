@@ -23,6 +23,7 @@ from kdive.security import audit
 from kdive.security.authz.context import RequestContext
 from kdive.serialization import JsonValue
 from kdive.services.external_boot import ExternalBootOperation, check_external_boot_admission
+from kdive.services.runs.guest_kernel import guest_kernel
 
 _log = logging.getLogger("kdive.services.debug.lifecycle")
 
@@ -117,6 +118,16 @@ async def insert_session_locked(
             project=request.run.project,
             run_id=request.run.id,
         )
+        refusal = (await guest_kernel(conn, request.run.id)).attach
+        if refusal is not None:
+            await close_transport(request.connector, str(handle))
+            return DebugSessionRejected(
+                object_id=str(request.run.id),
+                category=ErrorCategory.CONFIGURATION_ERROR,
+                detail=refusal.detail,
+                suggested_next_actions=refusal.next_actions,
+                data={"reason": refusal.value},
+            )
         now = datetime.now(UTC)
         session = await DEBUG_SESSIONS.insert(
             conn,

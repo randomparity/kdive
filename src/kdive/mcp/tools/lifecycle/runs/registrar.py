@@ -140,6 +140,9 @@ def _register_runs_get(
         args (e.g. `dhash_entries=1`) with the `cmdline` field on
         `runs.complete_build`.
 
+        `data.steps_outdated` appears when the saved steps no longer count, for example after a
+        reprovision or an install by another Run. It has `reason`, `detail` and `next_actions`.
+
         Boot failure: a boot that fails to reach readiness recycles its `data.steps.boot` back to
         `pending` (it never reports a `failed` value), so do NOT poll `steps.boot=="succeeded"` to
         detect a failed boot — it would wait forever. The failure signal is `data.boot_readiness`:
@@ -642,6 +645,10 @@ def _register_runs_install(
         without a rebuild; `runs.get` reports the live variant as `data.installed_cmdline` and
         `data.installed_crashkernel`.
 
+        If the guest was replaced or another Run installed its kernel since, a repeat installs this
+        Run again. After an install whose result is unknown, this call is refused with
+        `reason: "change_result_unknown"` until `systems.reprovision` has replaced the guest.
+
         For a reusable build, a new or restaged install at or after `data.build_expires_at` fails
         with `reason: "build_ref_expired"`, `data.expires_at`, and `data.server_time`. Recover by
         calling `runs.create` without `build_ref`, then upload and complete a fresh external build.
@@ -705,6 +712,10 @@ def _register_runs_boot(
         enqueuing a fresh boot (an already-booted or in-flight Run), and `false` for a fresh or
         force-recycled boot. Absent `force`, a fresh boot of an already-booted Run needs a
         `runs.install` re-stage (a changed cmdline/crashkernel) or `force=true`.
+
+        The last install in the System must be a succeeded one of this Run, in the current guest.
+        Otherwise the call is refused, also with `force`, and `data.reason` and the suggested next
+        action say what to do. See `data.steps_outdated` in `runs.get`.
 
         Remote-libvirt external boot requires an initrd with the build. Without one, this call
         returns `configuration_error` before activation. Create a new Run without `build_ref`,

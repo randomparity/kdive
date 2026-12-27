@@ -60,6 +60,7 @@ from kdive.services.external_boot.routing import (
     authority_reservation_geometry,
 )
 from kdive.services.runs.build_catalog import resolve_build, resolve_build_expiry
+from kdive.services.runs.guest_kernel import KernelRefusal, guest_kernel
 from kdive.services.runs.steps import (
     build_baked_cmdline_extra,
     install_method_for,
@@ -289,22 +290,25 @@ async def _restage_and_enqueue_install(
             else await build_baked_cmdline_extra(conn, locked_run.id)
         )
         progress = await step_progress(conn, run.id)
+        kernel = await guest_kernel(conn, run.id)
         if progress.install == RUN_STEP_RUNNING or progress.boot == RUN_STEP_RUNNING:
             return _config_error(str(run.id), data={"reason": "step_in_progress"})
         prior = await _in_flight_job(conn, run.id, "install")
         if prior is not None:
             return run_job_envelope(prior, run.id)
-        variant_changed = (
+        # The saved steps are not reused for another variant, or if the guest lost this kernel.
+        repeat = (
             progress.installed_cmdline != requested_cmdline
             or progress.installed_crashkernel != requested_crashkernel
+            or kernel.outdated() is not None
         )
-        # A settled install whose variant is unchanged re-enqueues nothing: no row is deleted, so
+        # A settled install that still counts re-enqueues nothing: no row is deleted, so
         # `_locked_enqueue` runs under the `NEVER` the present `run_steps` row selects and returns
-        # the prior job as it stands. A changed variant deletes the row below and recycles, which
-        # is fresh work the matrix must decide — so only the unchanged case skips the guard.
+        # the prior job as it stands. A repeat deletes the row below and recycles, which is fresh
+        # work the matrix must decide — so only the unchanged case skips the guard.
         settled = (
             None
-            if variant_changed
+            if repeat
             else await _settled_replay(
                 conn, run.id, "install", policy=await _step_recycle(conn, run.id, "install")
             )
@@ -322,6 +326,8 @@ async def _restage_and_enqueue_install(
                 )
             except ExternalBootDenied as exc:
                 return _external_boot_denial(str(run.id), exc, ctx)
+        if kernel.boot is KernelRefusal.UNKNOWN:
+            return _kernel_refusal(str(run.id), kernel.boot)
         root_spec = None
         if settled is None and authority_instance is not None:
             try:
@@ -337,13 +343,14 @@ async def _restage_and_enqueue_install(
                     ),
                     data={"reason": "root_provenance_missing"},
                 )
-        if progress.install != RUN_STEP_SUCCEEDED or variant_changed:
+        if progress.install != RUN_STEP_SUCCEEDED or repeat:
             build_error = await _reusable_build_install_error(conn, locked_run)
             if build_error is not None:
                 return build_error
-        if progress.install == RUN_STEP_SUCCEEDED and variant_changed:
-            await delete_run_step(conn, run.id, "install")
-            await delete_run_step(conn, run.id, "boot")
+        if progress.install == RUN_STEP_SUCCEEDED and repeat:
+            if await _in_flight_job(conn, run.id, "boot") is not None:
+                return _config_error(str(run.id), data={"reason": "step_in_progress"})
+            await _drop_steps(conn, ctx, run)
         # The install envelope carries no ``replayed`` marker (boot-only, #1063); discard it.
         job, _ = await _locked_enqueue(
             conn,
@@ -362,6 +369,27 @@ async def _restage_and_enqueue_install(
             audit_args,
         )
     return run_job_envelope(job, run.id)
+
+
+async def _drop_steps(conn: AsyncConnection, ctx: RequestContext, run: Run) -> None:
+    """Delete the saved install and boot steps, which the next install replaces.
+
+    Console logs and other evidence of the old boot are artifacts of the Run and stay.
+    """
+    await delete_run_step(conn, run.id, "install")
+    await delete_run_step(conn, run.id, "boot")
+    await audit.record(
+        conn,
+        ctx,
+        audit.AuditEvent(
+            tool="runs.install",
+            object_kind="runs",
+            object_id=run.id,
+            transition="steps_dropped",
+            args={"run_id": str(run.id)},
+            project=run.project,
+        ),
+    )
 
 
 async def _reusable_build_install_error(conn: AsyncConnection, run: Run) -> ToolResponse | None:
@@ -442,7 +470,8 @@ async def boot_run(
             if run.system_id is None:
                 return _not_bound(run_id)
             if not await _has_succeeded_step(conn, uid, "install"):
-                return _install_first(run_id)
+                kernel = await guest_kernel(conn, uid)
+                return _kernel_refusal(run_id, kernel.boot or KernelRefusal.INSTALL_FIRST)
             if resolver is not None:
                 try:
                     binding = await resolver.binding_for_system(
@@ -516,7 +545,7 @@ async def _enqueue_external_boot(
         if locked_run.state is not RunState.SUCCEEDED:
             return _config_error(str(run.id), data={"current_status": locked_run.state.value})
         if not await _has_succeeded_step(conn, locked_run.id, "install"):
-            return _install_first(str(run.id))
+            return _kernel_refusal(str(run.id), KernelRefusal.INSTALL_FIRST)
         try:
             await check_external_boot_admission(
                 conn,
@@ -658,18 +687,14 @@ def _not_bound(run_id: str) -> ToolResponse:
     )
 
 
-def _install_first(run_id: str) -> ToolResponse:
-    """Reject a boot before install succeeds, pointing the agent at runs.install (ADR-0404).
-
-    Mirrors :func:`_not_bound`: a boot needs a succeeded ``install`` step, so surface the
-    actionable next step rather than an opaque configuration error.
-    """
+def _kernel_refusal(run_id: str, refusal: KernelRefusal) -> ToolResponse:
+    """Reject a call because of the kernel in the guest, naming the next one (ADR-0404)."""
     return ToolResponse.failure(
         run_id,
         ErrorCategory.CONFIGURATION_ERROR,
-        detail="run must be installed before boot",
-        suggested_next_actions=["runs.install"],
-        data={"reason": "install_first"},
+        detail=refusal.detail,
+        suggested_next_actions=refusal.next_actions,
+        data={"reason": refusal.value},
     )
 
 
@@ -806,6 +831,9 @@ async def _enqueue_step(
                 )
             except ExternalBootDenied as exc:
                 return _external_boot_denial(str(run.id), exc, ctx)
+        kernel = await guest_kernel(conn, run.id)
+        if kernel.boot is not None:
+            return _kernel_refusal(str(run.id), kernel.boot)
         if force:
             progress = await step_progress(conn, run.id)
             if progress.boot == RUN_STEP_RUNNING:

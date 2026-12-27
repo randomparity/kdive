@@ -88,6 +88,9 @@ def register(
         The first actual GDB operation attaches, validates the protocol, and may halt the guest;
         an unreachable or invalid target is reported then as a categorized attach failure.
 
+        Refused if the guest no longer runs the kernel that this Run booted, for example after a
+        reprovision or a boot of another Run; `data.reason` and the next action say what to do.
+
         A `gdbstub` session on a System whose guest architecture differs from the worker host's
         (e.g. a ppc64le guest on an x86_64 host) needs a multiarch-capable gdb on the worker; a
         later debug op failing with `missing_dependency` naming `gdb-multiarch` means installing
