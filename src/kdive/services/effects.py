@@ -4,7 +4,7 @@ A change belongs to the claim of a job, or to one run of the server or reconcile
 
 An ``effects`` row is saved before the provider call. Until it is closed it is a hold: the call may
 still be changing the System, so nothing else may. ``kdive.reconciler.repairs.effects`` closes rows
-whose worker did not. Lock order is the System, then the job. No lock is held during the call.
+whose owner did not. Lock order is the System, then the job. No lock is held during the call.
 """
 
 from __future__ import annotations
@@ -111,7 +111,7 @@ class Hold:
         step = "started" if self.effect.returned_at is None else "call_returned"
         missing: list[JsonValue] = []
         if not self.worker_ended:
-            missing.append("worker_ended")
+            missing.append("worker_ended" if self.effect.service_run is None else "service_ended")
         if not self.host_rebooted and self.effect.operation != ENDS_WITH_ITS_WORKER:
             missing.append("provider_idle")
         return {
@@ -123,6 +123,12 @@ class Hold:
         }
 
     def _next_step(self) -> str:
+        if not self.worker_ended and self.effect.service_run is not None:
+            return (
+                "Wait for the call to finish. If the server or reconciler that made it has "
+                "stopped, ask the host operator to start it again on the same host, which "
+                "records that its earlier run ended."
+            )
         if not self.worker_ended:
             return (
                 "Wait for the call to finish. If its worker has died, ask the host operator to "
@@ -135,7 +141,7 @@ class Hold:
         if not self.host_rebooted:
             return (
                 "Wait for the reconciler to ask the provider. If the hold remains, ask the host "
-                "operator to reboot the System's host and start its workers again."
+                "operator to reboot the System's host and start KDIVE on it again."
             )
         return "Wait for the reconciler to inspect the System and release the hold."
 
@@ -282,13 +288,16 @@ async def read_hold(conn: AsyncConnection, system_id: UUID) -> Hold | None:
 async def read_stalled_hold(conn: AsyncConnection, system_id: UUID) -> Hold | None:
     """Return the System's hold, unless its worker still holds the job and is making the call.
 
-    A service run has no lease, so the hold of its change is always returned.
+    A service run has no lease. Its running call counts as stalled after five minutes.
     """
     effect = await _effect(
         conn,
         "SELECT * FROM effects e WHERE e.system_id = %s AND e.closed_at IS NULL "
         "AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id = e.job_id AND j.state = 'running' "
-        "AND j.claim_number = e.claim_number AND j.lease_expires_at > clock_timestamp())",
+        "AND j.claim_number = e.claim_number AND j.lease_expires_at > clock_timestamp()) "
+        "AND NOT (e.service_run IS NOT NULL "
+        "AND e.begun_at > clock_timestamp() - interval '5 minutes' "
+        "AND NOT (SELECT worker_ended FROM effect_proofs(e.id)))",
         (system_id,),
     )
     return None if effect is None else await with_proofs(conn, effect)
@@ -352,7 +361,7 @@ async def worker_has_boot_id(conn: AsyncConnection, *, credential: SecretStr) ->
     """Return whether a later reboot of this worker's host could be recognized."""
     row = await _one(
         conn,
-        "SELECT authority_binding->>'boot_id' IS NOT NULL "
+        "SELECT COALESCE(authority_binding->>'boot_id', '') <> '' "
         "FROM authenticate_worker_incarnation(sha256(convert_to(%s, 'UTF8')))",
         (credential.get_secret_value(),),
     )
@@ -376,7 +385,7 @@ async def read_job_hold(conn: AsyncConnection, job: Job) -> Hold | None:
 
 
 async def with_proofs(conn: AsyncConnection, effect: Effect) -> Hold:
-    """Pair ``effect`` with what is proved about its worker and that worker's host."""
+    """Pair ``effect`` with what is proved about its worker or service run, and about its host."""
     row = await _one(
         conn, "SELECT worker_ended, host_rebooted FROM effect_proofs(%s)", (effect.id,)
     )
@@ -465,6 +474,7 @@ async def begin_for_service(
         SystemHeld: Another change to the System is unfinished.
     """
     async with conn.transaction(), advisory_xact_lock(conn, LockScope.SYSTEM, system_id):
+        await _limit_idle_time(conn)
         await require_free(conn, system_id)
         effect = await _effect(
             conn,
@@ -481,6 +491,14 @@ async def begin_for_service(
     if effect is None:
         raise ServiceRunRefused
     return effect
+
+
+async def _limit_idle_time(conn: AsyncConnection) -> None:
+    """End this transaction if its client is lost, because it keeps the run's end from being saved.
+
+    Without a limit, the server of a client whose host lost power would wait for hours.
+    """
+    await conn.execute("SET LOCAL idle_in_transaction_session_timeout = '10s'")
 
 
 def _digest(credential: SecretStr) -> bytes:
@@ -556,6 +574,7 @@ async def _record_return(
 ) -> bool:
     query: LiteralString = "SELECT record_effect_return(%s, %s, %s)"
     if effect.service_run is not None:
+        await _limit_idle_time(conn)
         query = "SELECT record_service_effect_return(%s, %s, %s)"
     found = None if result is None else result.value
     return (await _one(conn, query, (effect.id, _digest(credential), found)))[0]

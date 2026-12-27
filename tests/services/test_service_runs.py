@@ -130,7 +130,7 @@ def test_a_detach_is_not_taken_for_a_change_to_whether_the_guest_exists(migrated
         last = await effects.last_change(owner, system)
         assert last is not None and last.id == provision
         assert await effects.current_guest(owner, system) == str(provision)
-        hold = await effects.read_stalled_hold(owner, system)
+        hold = await effects.read_hold(owner, system)
         assert hold is not None and hold.effect.operation == DETACH
 
     _run(migrated_url, drive)
@@ -448,3 +448,48 @@ def test_each_role_may_use_exactly_its_own_part(migrated_url: str) -> None:
                 assert conn.execute(
                     "SELECT has_table_privilege(%s, %s, 'DELETE, TRUNCATE')", (role, table)
                 ).fetchone() == (False,)
+
+
+def test_a_change_of_a_service_limits_how_long_a_lost_client_keeps_its_run_open(
+    migrated_url: str,
+) -> None:
+    async def drive(owner: AsyncConnection, system: UUID) -> None:
+        async def limit() -> object:
+            row = await (await owner.execute("SHOW idle_in_transaction_session_timeout")).fetchone()
+            return row and row[0]
+
+        _run_id, credential = await add_service_run(owner, "server")
+        usual = await limit()
+        async with owner.transaction():
+            change = await _begin(owner, system, credential)
+            assert await limit() == "10s" != usual
+        assert await limit() == usual
+        async with owner.transaction():
+            await effects.record_return(owner, change, None, credential=credential)
+            assert await limit() == "10s"
+
+    _run(migrated_url, drive)
+
+
+def test_a_call_that_a_service_is_making_is_not_shown_as_stalled(migrated_url: str) -> None:
+    async def drive(owner: AsyncConnection, system: UUID) -> None:
+        run, credential = await add_service_run(owner, "server")
+        change = await _begin(owner, system, credential)
+        assert await effects.read_stalled_hold(owner, system) is None
+        await owner.execute(
+            "UPDATE effects SET begun_at = begun_at - interval '6 minutes' WHERE id = %s",
+            (change.id,),
+        )
+        stalled = await effects.read_stalled_hold(owner, system)
+        assert stalled is not None
+        recovery = stalled.recovery()
+        missing, step = recovery["missing_evidence"], str(recovery["next_step"])
+        assert missing == ["service_ended", "provider_idle"]
+        assert "start it again" in step and "worker" not in step
+        await owner.execute("UPDATE effects SET begun_at = now() WHERE id = %s", (change.id,))
+        await owner.execute(_END, (run,))
+        ended = await effects.read_stalled_hold(owner, system)
+        assert ended is not None
+        assert ended.recovery()["missing_evidence"] == ["provider_idle"]
+
+    _run(migrated_url, drive)
