@@ -630,7 +630,9 @@ def test_the_change_functions_resolve_names_in_the_system_catalog_first(migrated
             ),
         ).fetchall()
     assert len(rows) == 11
-    assert {config[0] for _, config in rows} == {"search_path=pg_catalog, pg_temp"}
+    path = "search_path=pg_catalog, pg_temp"
+    extra = {"record_service_end": ["lock_timeout=5s"]}
+    assert dict(rows) == {name: [path, *extra.get(name, [])] for name, _ in rows}
 
 
 def test_a_job_starts_only_its_own_changes_on_its_own_system(

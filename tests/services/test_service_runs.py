@@ -171,6 +171,36 @@ def test_only_the_credential_of_a_running_service_in_its_own_role_starts_a_chang
     _run(migrated_url, drive)
 
 
+def test_a_change_is_finished_only_with_the_credential_of_its_own_run(
+    migrated_url: str, authority_role_dsns: _RoleDsns
+) -> None:
+    """Another run that may start changes of its own, or a worker, cannot end this one."""
+
+    async def drive(owner: AsyncConnection, system: UUID) -> None:
+        _run_id, credential = await add_service_run(owner, "server")
+        _other_run, other = await add_service_run(owner, "server")
+        _third_run, reconciler = await add_service_run(owner, "reconciler")
+        worker = SecretStr("credential-of-a-worker")
+        await _register_worker(owner, worker)
+        async with await connect(authority_role_dsns("kdive_server")) as conn:
+            change = await _begin(conn, system, credential)
+            finish = (change, EffectResult.COMPLETED)
+            assert await _begin(conn, await seed_system(owner), other)
+            assert not await effects.finish(conn, *finish, _nothing, credential=other)
+            for result in (None, EffectResult.NOTHING):
+                assert not await effects.record_return(conn, change, result, credential=other)
+        async with await connect(authority_role_dsns("kdive_reconciler")) as conn:
+            assert not await effects.record_return(conn, *finish, credential=reconciler)
+        async with await connect(authority_role_dsns("kdive_worker")) as conn:
+            query = "SELECT record_effect_return(%s, %s, 'completed')"
+            args = (change.id, credential_hash(worker))
+            assert await (await conn.execute(query, args)).fetchone() == (False,)
+        hold = await effects.read_hold(owner, system)
+        assert hold is not None and hold.effect.returned_at is None
+
+    _run(migrated_url, drive)
+
+
 async def _register_worker(owner: AsyncConnection, credential: SecretStr) -> None:
     await owner.execute(
         "SELECT register_worker_incarnation('worker', 'local', %s, %s, %s)",
@@ -268,8 +298,9 @@ def test_an_ended_run_is_final(migrated_url: str, authority_role_dsns: _RoleDsns
                 (uuid4(), "server", "host-a", "boot-1", digest),
             ]
             for other in changed:
-                with pytest.raises(psycopg.errors.UniqueViolation):
+                with pytest.raises(psycopg.errors.UniqueViolation) as refused:
                     await witness.execute(_START, other)
+                assert digest.hex() not in str(refused.value)
             assert await _ended(owner, run) is None
 
             assert await end(run) == (True,)

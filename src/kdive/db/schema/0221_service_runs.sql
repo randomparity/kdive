@@ -41,7 +41,8 @@ ALTER TABLE public.effects
         CHECK (closed_by = 'recovery' OR returned_at IS NOT NULL);
 
 -- Every run that can own a change, with the host and boot that it ran in. Both are NULL for a
--- worker in a container, and where they were recorded as empty, so that they prove nothing.
+-- worker in a container, and where they were recorded as empty, so that they prove nothing. A
+-- service in a container has no row in service_runs.
 CREATE VIEW public.effect_owners AS
 SELECT w.incarnation AS worker,
        NULL::uuid AS service_run,
@@ -96,7 +97,7 @@ AS $$
 $$;
 
 -- Record that a service started. The same start may be recorded again while the run lasts; other
--- facts for its ID, or an ID whose run has ended, are refused.
+-- facts for its ID, an ID whose run has ended, or the credential of another run are refused.
 CREATE FUNCTION public.record_service_start(
     p_run_id uuid, p_service text, p_host text, p_boot_id text, p_credential_hash bytea
 ) RETURNS void
@@ -107,13 +108,13 @@ AS $$
 BEGIN
     INSERT INTO public.service_runs (id, service, host, boot_id, credential_hash)
     VALUES (p_run_id, p_service, p_host, p_boot_id, p_credential_hash)
-    ON CONFLICT (id) DO NOTHING;
+    ON CONFLICT DO NOTHING;
     IF NOT FOUND AND NOT EXISTS (
         SELECT 1 FROM public.service_runs
         WHERE id = p_run_id AND service = p_service AND host = p_host AND boot_id = p_boot_id
           AND credential_hash = p_credential_hash AND ended_at IS NULL
     ) THEN
-        RAISE EXCEPTION 'this service run was already recorded with other facts, or has ended'
+        RAISE EXCEPTION 'this service run or its credential is already recorded with other facts, or has ended'
             USING ERRCODE = '23505';
     END IF;
 END

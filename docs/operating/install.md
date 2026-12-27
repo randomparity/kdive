@@ -61,14 +61,15 @@ The migration removes the mark of installs that were running, and KDIVE cannot t
 install that an older worker started is still working on the guest.
 
 The release carrying migration 0221 (#3989) needs the same stop. It adds a column to the table of
-recorded changes, and an older server, reconciler or worker cannot read a row that has it. Changes
-that are still open keep their Systems held.
+recorded changes, and an older server, reconciler or worker cannot read any row of that table
+afterwards. Changes that are still open keep their Systems held.
 
 ### Hosts that share a database need different host names
 
-KDIVE recognizes a reboot by the host name and the boot ID of the workers that start later. If two
-hosts had the same name, a worker that starts on one would look like a reboot of the other. A System
-could then be released while the other host may still change its guest.
+KDIVE recognizes a reboot by the host name and the boot ID of the workers that start later. The same
+rule will cover servers and reconcilers once KDIVE records their starts. If two hosts had the same
+name, a start on one would look like a reboot of the other. A System could then be released while
+the other host may still change its guest.
 
 ### Every host needs a KDIVE host ID
 

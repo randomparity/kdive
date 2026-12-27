@@ -221,7 +221,8 @@ The server and the reconciler change guests too, without a job. Such a change is
 
 - **A run has a row in `service_runs`.** It names the service, the host and the boot, and stores the
   hash of a credential. Only the lifecycle witness records the start and the end of a run. An ended
-  run is final: its ID cannot start again.
+  run is final: its ID cannot start again. A service in a container gets no row, because its host
+  name and boot ID would say nothing about the host.
 - **A run is not a worker.** Its credential is checked against `service_runs` alone, so it cannot
   claim a job or start a job's change. A worker's credential cannot start a change of a service. The
   database role must also be that of the service that the run belongs to.
@@ -229,7 +230,7 @@ The server and the reconciler change guests too, without a job. Such a change is
   service run. All others need a job, its claim number and its worker. The table enforces this.
 - **Recovery needs the same two proofs.** The first is that the call returned or that the witness
   recorded the end of the run. The second does not change. A service change holds its System for
-  everybody else, and only its own run or recovery closes it.
+  everybody else. A credential finishes only the changes of its own run; recovery closes the others.
 - **After an unknown result** the hold ends, the change is not repeated, and an audit entry says so.
   There is no job to fail.
 - **A run that ends and a change that it is saving cannot pass each other.** The change is saved
