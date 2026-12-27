@@ -68,7 +68,7 @@ prepare-local-libvirt-host:
     uv run python3 scripts/guards/check_ansible_collections.py --presence-only \
         deploy/ansible/requirements.yml ~/.ansible/collections \
         || { echo "missing Ansible collections -- run 'just install-ansible-collections'" >&2; exit 2; }
-    ANSIBLE_CONFIG=deploy/ansible/ansible.cfg uv run --with 'ansible-core==2.21.1' ansible-playbook deploy/ansible/playbooks/local-libvirt-host.yml --ask-become-pass -e "local_libvirt_host_operator_user=${USER:?set USER to the operator account}"
+    ANSIBLE_CONFIG=deploy/ansible/ansible.cfg uv run --with 'ansible-core==2.22.1' ansible-playbook deploy/ansible/playbooks/local-libvirt-host.yml --ask-become-pass -e "local_libvirt_host_operator_user=${USER:?set USER to the operator account}"
 
 # Fund a dev-stack project + mint a token (preflight, migrate, seed, verify; KDIVE_PROJECT=demo). See #834.
 onboard:
@@ -102,7 +102,7 @@ sync:
 # on every run, and the install claims those four names in ~/.ansible/collections, ansible's
 # default user path, which may hold unrelated collections this repository knows nothing about.
 install-ansible-collections:
-    uv run --with 'ansible-core==2.21.1' ansible-galaxy collection install \
+    uv run --with 'ansible-core==2.22.1' ansible-galaxy collection install \
         --requirements-file deploy/ansible/requirements-ci.lock.yml \
         --collections-path ~/.ansible/collections --no-deps --no-cache
 
@@ -640,31 +640,31 @@ lint-shell:
 
 # Lint and syntax-check the Ansible automation (deploy/ansible).
 lint-ansible:
-    uv run --with 'ansible-lint==26.4.0' --with 'ansible-core==2.21.1' \
+    uv run --with 'ansible-lint==26.4.0' --with 'ansible-core==2.22.1' \
         yamllint -c deploy/ansible/.yamllint deploy/ansible
     ANSIBLE_CONFIG=deploy/ansible/ansible.cfg \
-        uv run --with 'ansible-lint==26.4.0' --with 'ansible-core==2.21.1' \
+        uv run --with 'ansible-lint==26.4.0' --with 'ansible-core==2.22.1' \
         ansible-lint -c deploy/ansible/.ansible-lint deploy/ansible
     cd deploy/ansible && for p in site.yml playbooks/pki.yml playbooks/image.yml playbooks/local-libvirt-host.yml playbooks/installed-local-authority.yml playbooks/renew-local-authority-tls.yml; do \
-        uv run --with 'ansible-core==2.21.1' \
+        uv run --with 'ansible-core==2.22.1' \
         ansible-playbook "$p" --syntax-check -i inventory/hosts.yml; done
 
 # Run the Ansible role regression harnesses (libvirt_stack families #2392; gdbstub_acl ufw
 # prune #616; image admission + staged-volume confirmation #1629; remote module appliance #2128).
 test-ansible:
-    TIMEFORMAT='run-libvirt-stack-families.sh: %3R seconds'; time uv run --with 'ansible-core==2.21.1' ./deploy/ansible/tests/run-libvirt-stack-families.sh
-    TIMEFORMAT='run-gdbstub-acl-prune.sh: %3R seconds'; time uv run --with 'ansible-core==2.21.1' ./deploy/ansible/tests/run-gdbstub-acl-prune.sh
-    TIMEFORMAT='run-github-runner-preflight.sh: %3R seconds'; time uv run --with 'ansible-core==2.21.1' ./deploy/ansible/tests/run-github-runner-preflight.sh
-    TIMEFORMAT='run-guest-base-image-admission.sh: %3R seconds'; time uv run --with 'ansible-core==2.21.1' ./deploy/ansible/tests/run-guest-base-image-admission.sh
-    TIMEFORMAT='run-guest-image-console.py: %3R seconds'; time uv run --with 'ansible-core==2.21.1' python3 deploy/ansible/tests/run-guest-image-console.py
-    TIMEFORMAT='run-remote-libvirt-facts-render.sh: %3R seconds'; time uv run --with 'ansible-core==2.21.1' ./deploy/ansible/tests/run-remote-libvirt-facts-render.sh
-    TIMEFORMAT='run-remote-module-appliance.sh: %3R seconds'; time uv run --with 'ansible-core==2.21.1' ./deploy/ansible/tests/run-remote-module-appliance.sh
-    TIMEFORMAT='run-external-boot-recovery-root.sh: %3R seconds'; time uv run --with 'ansible-core==2.21.1' ./deploy/ansible/tests/run-external-boot-recovery-root.sh
-    TIMEFORMAT='run-local-worker-host.py: %3R seconds'; time uv run --with 'ansible-core==2.21.1' python3 deploy/ansible/tests/run-local-worker-host.py
-    TIMEFORMAT='run-local-libvirt-host.py: %3R seconds'; time uv run --with 'ansible-core==2.21.1' python3 deploy/ansible/tests/run-local-libvirt-host.py
-    TIMEFORMAT='run-remote-egress-preflight.py: %3R seconds'; time uv run --with 'ansible-core==2.21.1' python3 deploy/ansible/tests/run-remote-egress-preflight.py
-    TIMEFORMAT='run-authority-tls-expiry.py: %3R seconds'; time uv run --with 'ansible-core==2.21.1' python3 deploy/ansible/tests/run-authority-tls-expiry.py
-    TIMEFORMAT='run-authority-tls-renewal.py: %3R seconds'; time uv run --with 'ansible-core==2.21.1' python3 deploy/ansible/tests/run-authority-tls-renewal.py
+    TIMEFORMAT='run-libvirt-stack-families.sh: %3R seconds'; time uv run --with 'ansible-core==2.22.1' ./deploy/ansible/tests/run-libvirt-stack-families.sh
+    TIMEFORMAT='run-gdbstub-acl-prune.sh: %3R seconds'; time uv run --with 'ansible-core==2.22.1' ./deploy/ansible/tests/run-gdbstub-acl-prune.sh
+    TIMEFORMAT='run-github-runner-preflight.sh: %3R seconds'; time uv run --with 'ansible-core==2.22.1' ./deploy/ansible/tests/run-github-runner-preflight.sh
+    TIMEFORMAT='run-guest-base-image-admission.sh: %3R seconds'; time uv run --with 'ansible-core==2.22.1' ./deploy/ansible/tests/run-guest-base-image-admission.sh
+    TIMEFORMAT='run-guest-image-console.py: %3R seconds'; time uv run --with 'ansible-core==2.22.1' python3 deploy/ansible/tests/run-guest-image-console.py
+    TIMEFORMAT='run-remote-libvirt-facts-render.sh: %3R seconds'; time uv run --with 'ansible-core==2.22.1' ./deploy/ansible/tests/run-remote-libvirt-facts-render.sh
+    TIMEFORMAT='run-remote-module-appliance.sh: %3R seconds'; time uv run --with 'ansible-core==2.22.1' ./deploy/ansible/tests/run-remote-module-appliance.sh
+    TIMEFORMAT='run-external-boot-recovery-root.sh: %3R seconds'; time uv run --with 'ansible-core==2.22.1' ./deploy/ansible/tests/run-external-boot-recovery-root.sh
+    TIMEFORMAT='run-local-worker-host.py: %3R seconds'; time uv run --with 'ansible-core==2.22.1' python3 deploy/ansible/tests/run-local-worker-host.py
+    TIMEFORMAT='run-local-libvirt-host.py: %3R seconds'; time uv run --with 'ansible-core==2.22.1' python3 deploy/ansible/tests/run-local-libvirt-host.py
+    TIMEFORMAT='run-remote-egress-preflight.py: %3R seconds'; time uv run --with 'ansible-core==2.22.1' python3 deploy/ansible/tests/run-remote-egress-preflight.py
+    TIMEFORMAT='run-authority-tls-expiry.py: %3R seconds'; time uv run --with 'ansible-core==2.22.1' python3 deploy/ansible/tests/run-authority-tls-expiry.py
+    TIMEFORMAT='run-authority-tls-renewal.py: %3R seconds'; time uv run --with 'ansible-core==2.22.1' python3 deploy/ansible/tests/run-authority-tls-renewal.py
 
 # Seconds actionlint may run before lint-workflows fails it. A stall (0 CPU, blocked writing to a
 # shellcheck pipe, #3583) otherwise hangs the pre-push gate with no output. No retry: a retry would

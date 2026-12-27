@@ -640,7 +640,7 @@ vars file and single inventory alias:
 
 ```bash
 cd deploy/ansible
-uv run --with 'ansible-core==2.21.1' ansible-playbook \
+uv run --with 'ansible-core==2.22.1' ansible-playbook \
   playbooks/installed-local-authority.yml -i "$AUTHORITY_INVENTORY" \
   --limit "$LOCAL_AUTHORITY_LANE" --extra-vars "@$LOCAL_AUTHORITY_VARS"
 ```
@@ -714,7 +714,7 @@ resource's authority tuple. Keep TLS verification and SSH host-key checking enab
 
 ```bash
 cd deploy/ansible
-uv run --with 'ansible-core==2.21.1' ansible-playbook site.yml \
+uv run --with 'ansible-core==2.22.1' ansible-playbook site.yml \
   -i "$AUTHORITY_INVENTORY" --limit "$REMOTE_AUTHORITY_LANE" \
   --extra-vars "@$REMOTE_AUTHORITY_VARS"
 ```
@@ -820,7 +820,7 @@ at exactly the installed authority revision (the value of
 
 ```bash
 cd deploy/ansible
-uv run --with 'ansible-core==2.21.1' ansible-playbook \
+uv run --with 'ansible-core==2.22.1' ansible-playbook \
   playbooks/renew-local-authority-tls.yml -i "$AUTHORITY_INVENTORY" \
   --limit "$LOCAL_AUTHORITY_LANE" --extra-vars "@$LOCAL_AUTHORITY_VARS"
 ```
