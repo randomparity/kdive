@@ -7,7 +7,7 @@ was started and with which kernel.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from typing import Any, Literal
 from unittest.mock import Mock, patch
 from uuid import UUID, uuid4
@@ -16,65 +16,42 @@ import pytest
 from psycopg.types.json import Jsonb
 
 from kdive.db.repositories import RUNS
-from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.lifecycle.records import System
-from kdive.domain.operations.jobs import JobKind
 from kdive.jobs.handlers.runs import boot
 from kdive.mcp.responses import ToolResponse
 from kdive.mcp.tools.debug.sessions.lifecycle import _attach_preconditions
-from kdive.mcp.tools.lifecycle.runs.steps import boot_run, install_run
+from kdive.mcp.tools.lifecycle.runs.steps import install_run
 from kdive.mcp.tools.lifecycle.runs.view import get_run
-from kdive.mcp.tools.lifecycle.systems.admin import SystemAdminHandlers
-from kdive.providers.fault_inject.guest import FakeGuest
-from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from kdive.providers.ports.handles import TransportHandle
-from kdive.security.authz.rbac import Role
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.services.debug.lifecycle import (
     AttachRequest,
     DebugSessionRejected,
     insert_session_locked,
 )
-from tests.integration.conftest import request_context
-from tests.integration.ownership.converted import Scene, run_scene, seed_built_run
+from tests.integration.ownership.converted import Scene, seed_built_run
+from tests.integration.ownership.current_install import (
+    CTX,
+    attach,
+    first,
+    guest,
+    job_row,
+    request_boot,
+    request_install,
+    request_reprovision,
+    run_installed,
+)
 from tests.support.effects import hold_system
 
 type _Dsns = Callable[[str], str]
 type _Change = Literal["reprovision", "install", "failed_install", "unknown_install"]
 
-_CTX = request_context(Role.CONTRIBUTOR)
 _REASONS: dict[_Change, str] = {
     "reprovision": "guest_replaced",
     "install": "other_run_installed",
     "failed_install": "install_failed",
     "unknown_install": "change_result_unknown",
 }
-
-
-def run_installed(url: str, dsns: _Dsns, drive: Callable[[Scene], Awaitable[None]]) -> None:
-    run_scene(url, dsns, JobKind.INSTALL, drive)
-
-
-def first(world: Scene) -> UUID:
-    return UUID(world.job.payload["run_id"])
-
-
-def guest(world: Scene) -> FakeGuest:
-    return world.guests[domain_name(world.system)]
-
-
-async def job_row(world: Scene, response: ToolResponse) -> dict[str, Any]:
-    assert response.error_category is None, response
-    (row,) = await world.rows("SELECT * FROM jobs WHERE id = %s", UUID(response.object_id))
-    return row
-
-
-async def request_boot(world: Scene, run: UUID, *, force: bool = False) -> ToolResponse:
-    return await boot_run(world.pool, _CTX, str(run), resolver=world.resolver(), force=force)
-
-
-async def request_install(world: Scene, run: UUID) -> ToolResponse:
-    return await install_run(world.pool, _CTX, str(run), resolver=world.resolver())
 
 
 async def _install(world: Scene, run: UUID) -> None:
@@ -93,23 +70,6 @@ async def _boot(world: Scene, run: UUID) -> None:
     now = guest(world)
     assert now.generation > before, "the guest was not started"
     assert now.running is not None and now.running.run_id == run
-
-
-async def request_reprovision(world: Scene) -> ToolResponse:
-    """Ask for a new guest as a contributor does."""
-    runtime = world.resolver().resolve(ResourceKind.FAULT_INJECT)
-    handlers = SystemAdminHandlers(
-        profile_policy=runtime.profile_policy,
-        component_sources=runtime.support.component_sources,
-        rootfs_validator=lambda _root: None,
-        change_recovery=runtime.change_recovery,
-    )
-    (row,) = await world.rows(
-        "SELECT provisioning_profile AS p FROM systems WHERE id = %s", world.system
-    )
-    return await handlers.reprovision_system(
-        world.pool, _CTX, system_id=str(world.system), profile=row["p"]
-    )
 
 
 async def _reprovision(world: Scene) -> None:
@@ -139,17 +99,8 @@ async def _change(world: Scene, change: _Change) -> None:
 
 async def _view(world: Scene, run: UUID) -> ToolResponse:
     return await get_run(
-        world.pool, _CTX, str(run), resolver=world.resolver(), secret_registry=SecretRegistry()
+        world.pool, CTX, str(run), resolver=world.resolver(), secret_registry=SecretRegistry()
     )
-
-
-async def attach(world: Scene, run: UUID) -> str | None:
-    """Return why a debug session of the Run is refused, or ``None`` if it may start."""
-    async with world.pool.connection() as conn:
-        row = await RUNS.get(conn, run)
-        assert row is not None
-        answer = await _attach_preconditions(conn, row, "gdbstub")
-    return str(answer.data["reason"]) if isinstance(answer, ToolResponse) else None
 
 
 @pytest.mark.parametrize("change", _REASONS)
@@ -216,7 +167,7 @@ def test_a_session_does_not_attach_to_the_kernel_of_another_run(
         assert await attach(world, run) == "other_run_installed"
         assert await world.work() is not None
         again = await install_run(
-            world.pool, _CTX, str(other), resolver=world.resolver(), cmdline="quiet"
+            world.pool, CTX, str(other), resolver=world.resolver(), cmdline="quiet"
         )
         assert again.status == "queued", again
         assert await attach(world, run) == "other_run_installed"
@@ -379,7 +330,7 @@ def test_a_session_is_refused_after_an_install_while_it_was_opened(
             run=row, system=system, session_id=uuid4(), transport="gdbstub", connector=connector
         )
         async with world.pool.connection() as conn:
-            answer = await insert_session_locked(conn, _CTX, request, TransportHandle("handle"))
+            answer = await insert_session_locked(conn, CTX, request, TransportHandle("handle"))
         assert isinstance(answer, DebugSessionRejected)
         assert answer.data == {"reason": "boot_first" if again else "other_run_installed"}
         assert answer.suggested_next_actions[0] == ("runs.boot" if again else "runs.install")
