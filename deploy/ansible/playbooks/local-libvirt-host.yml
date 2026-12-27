@@ -74,6 +74,16 @@
           kind: file
         - path: deploy/systemd/system/kdive-live-worker-lifecycle@.service
           kind: file
+        - path: deploy/systemd/bin/kdive-service-witness
+          kind: file
+        - path: deploy/systemd/bin/kdive-service-run-end
+          kind: file
+        - path: deploy/systemd/system/kdive-service-witness.socket
+          kind: file
+        - path: deploy/systemd/system/kdive-service-witness@.service
+          kind: file
+        - path: deploy/systemd/system/kdive-service-run.conf
+          kind: file
         - path: deploy/systemd/libvirtd-live.conf
           kind: file
         - path: deploy/systemd/virtqemud-live.conf

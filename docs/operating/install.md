@@ -71,9 +71,9 @@ its current boot is saved once more, as a new generation of `console-part` artif
 
 ### Hosts that share a database need different host names
 
-KDIVE recognizes a reboot by the host name and the boot ID of the workers that start later. The same
-rule will cover servers and reconcilers once KDIVE records their starts. If two hosts had the same
-name, a start on one would look like a reboot of the other. A System could then be released while
+KDIVE recognizes a reboot by the host name and the boot ID of the workers that start later, and of
+servers and reconcilers whose [starts are recorded](systemd.md#recorded-starts-and-ends). If two hosts
+had the same name, a start on one would look like a reboot of the other. A System could then be released while
 the other host may still change its guest.
 
 ### Every host needs a KDIVE host ID

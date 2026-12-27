@@ -954,6 +954,8 @@
   loop:
     - {source: kdive-live-worker-gate, destination: kdive-live-worker-gate}
     - {source: kdive-live-worker-lifecycle, destination: kdive-live-worker-lifecycle}
+    - {source: kdive-service-witness, destination: kdive-service-witness}
+    - {source: kdive-service-run-end, destination: kdive-service-run-end}
 
 - name: Install the fixed live-worker units
   ansible.builtin.copy:
@@ -967,6 +969,32 @@
     - kdive-live-worker@.service
     - kdive-live-worker-lifecycle.socket
     - kdive-live-worker-lifecycle@.service
+    - kdive-service-witness.socket
+    - kdive-service-witness@.service
+
+- name: Create the group that may reach the service witness
+  ansible.builtin.group:
+    name: kdive-service-run
+    system: true
+
+- name: Create the drop-in directories of the server and reconciler units
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ item }}.d"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: [kdive-server.service, kdive-reconciler.service]
+
+- name: Let the server and reconciler units record their starts and ends
+  ansible.builtin.copy:
+    src: "{{ live_vm_venv }}/deploy/systemd/system/kdive-service-run.conf"
+    dest: "/etc/systemd/system/{{ item }}.d/50-service-run.conf"
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [kdive-server.service, kdive-reconciler.service]
 
 - name: Install the dedicated session-libvirt configuration
   ansible.builtin.copy:
@@ -1865,6 +1893,12 @@
   ansible.builtin.systemd_service:
     name: kdive-live-worker-lifecycle.socket
     daemon_reload: true
+    enabled: true
+    state: started
+
+- name: Enable the service witness socket
+  ansible.builtin.systemd_service:
+    name: kdive-service-witness.socket
     enabled: true
     state: started
 

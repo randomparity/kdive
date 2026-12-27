@@ -327,3 +327,30 @@ text is saved again. An attempt that fails after it saved its text may also save
 
 Rows and objects from older versions stay as they are and stay readable. A Run that is booted more
 often now keeps more than one text. They are kept as long as the single one was.
+
+### Amendment (2026-12-27): the systemd witness of the server and reconciler (#3989)
+
+Under systemd, each start of the server and the reconciler now has a service run:
+
+- **A root witness gives the secret.** The service asks for it over a Unix socket when it starts. The
+  kernel names the caller, and systemd must name it as the main process of one of the two system
+  units. The start is recorded before the answer, and each start gets one answer. The secret is in no
+  file, environment or log. The ID of the run is systemd's ID of that start.
+- **The unit reports its own end**, in `ExecStopPost`. The witness records it only if no other
+  process of the unit is left.
+- **A missed end is made up for.** The witness keeps a list of open runs that only root can read. The
+  next start of the unit ends the runs on it, for example after a power loss or when the database
+  was down. A run stays open while one of its processes is left.
+- **A start that cannot be recorded fails**, and systemd tries again without a limit.
+- **An open transaction cannot block the end for good.** One that locks a run is dropped by the
+  database after ten idle seconds.
+
+Services in Compose and Helm, user units, and hosts without the witness work as before and have no
+service run. They may not change a guest without a job once such changes must be recorded.
+
+**Considered and rejected**
+
+- **A root command in `ExecStartPre` that writes the secret to a file.** judgment: it would need
+  root for something the socket already does.
+- **The worker lifecycle socket.** judgment: it serves one operator and changes workers, while this
+  one serves the two services and only records.

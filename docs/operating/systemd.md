@@ -91,6 +91,33 @@ its first boot. Stop workers when they are idle. See
 and how to raise it; for the generic units, edit `kdive-worker.service` instead (add `--user` for
 the user unit).
 
+## Recorded starts and ends
+
+A recorded change to a guest that has no job belongs to one start of the server or reconciler
+([ADR-0902](../adr/0902-claim-begin-settle-and-recover-job-work.md)).
+A root service, the *service witness*, records each start and its end in the database and gives the
+process a secret for that start. No operation needs this yet; debugger calls that change a guest
+will.
+
+The [live-worker lifecycle installer](../../deploy/systemd/README.md#fixed-live-worker-lifecycle-contract)
+installs the witness and a drop-in for `kdive-server.service` and `kdive-reconciler.service`. Restart
+both units after the installation. The witness uses the installer's lifecycle DSN, so that DSN must
+name the same database as `kdive.env`. It needs systemd 257 and Linux 6.5 or later; every
+[supported worker host](install.md) has them.
+
+- **The database is down at start.** The process logs `the service witness did not record this
+  start` and exits. systemd starts it again every few seconds, with no limit on the number of tries.
+  The cause is in `journalctl -u 'kdive-service-witness@*'`.
+- **The end cannot be recorded.** The stop takes at most about 20 seconds longer and does not fail.
+  The next start of the unit on this host records the missed end. The same holds after a power loss
+  or a host reboot.
+- **Several hosts share a database.** Give each its own host name. A start on a host with the same
+  name but another boot counts as a reboot of the first one.
+
+Compose, Helm, user units and hosts without the witness have no recorded starts. The services work
+there as before. When debugger calls that change a guest are recorded, such deployments will not be
+able to make them on real hosts.
+
 ## User scope
 
 The `--user` server/reconciler units run without root, reading the environment from
