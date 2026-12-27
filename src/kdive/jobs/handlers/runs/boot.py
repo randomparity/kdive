@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import cast
@@ -28,6 +29,7 @@ from kdive.jobs.provider_context import set_provider_kind
 from kdive.profiles.provider_policy import ProfilePolicy
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import SystemHandleResolver
+from kdive.providers.ports.console import ConsoleSnapshotReadError
 from kdive.providers.ports.lifecycle import (
     Booter,
     Connector,
@@ -37,6 +39,8 @@ from kdive.serialization import JsonValue
 from kdive.services.effects import SystemHeld, locked_target, require_free
 from kdive.services.runs.guest_kernel import kernel_refusal
 from kdive.store.objectstore import ObjectStore
+
+_log = logging.getLogger(__name__)
 
 
 async def _resolve_system_accel(conn: AsyncConnection, system_id: UUID) -> str | None:
@@ -211,12 +215,15 @@ async def boot_handler(
             accel=accel,
             system_handle=binding.runtime.system_handle,
         )
-    except Exception:
+    except Exception as failure:
         await abandon_run_step_best_effort(conn, run_id, "boot")
         try:
             await console.read_and_save()
-        finally:
-            raise
+        except ConsoleSnapshotReadError:
+            if isinstance(failure, CategorizedError):
+                raise  # it tells the operator what to repair
+            _log.warning("reading the console of run %s failed", run_id, exc_info=True)
+        raise
     try:
         async with _bootable(conn, run_id, system_id):
             await complete_run_step(conn, run_id, "boot", cast(JsonValue, result))

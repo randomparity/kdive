@@ -94,8 +94,8 @@ async def discard_unregistered_objects(
             await asyncio.to_thread(store.delete_version, obj.key, obj.version_id)
         except Exception as error:  # noqa: BLE001 - abort-path compensation is best-effort
             _log.warning(
-                "deleting unregistered object %s failed; it has no artifacts row, so no "
-                "reclaim sweep will reach it (%s)",
+                "deleting unregistered object %s failed; it has no artifacts row, so "
+                "artifact retention will not reach it (%s)",
                 obj.key,
                 type(error).__name__,
             )

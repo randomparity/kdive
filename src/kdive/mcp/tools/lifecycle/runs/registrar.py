@@ -156,7 +156,9 @@ def _register_runs_get(
         `expected_crash_matched:false` on this path, and `detail` ends by naming your declared
         expectation — a matched crash instead succeeds the boot as `expected_crash_observed`, so a
         failed `boot_readiness` means your declared crash was NOT reproduced (look for an
-        unrelated failure, not your declared signature).
+        unrelated failure, not your declared signature). One exception: if `jobs.wait` for that
+        job shows `failure_detail_reason` = `crash_evidence_not_saved`, the crash did happen, but
+        its console text could not be saved.
 
         Console evidence: each boot attempt saves its own console text. `refs.console` is that of
         the recorded boot and
@@ -166,14 +168,14 @@ def _register_runs_get(
         readiness-failed boot, for which `refs.console` equals `refs.latest_console`, so one field
         works whether the boot succeeded or failed.
         `refs.latest_console` jumps straight to the **newest** console artifact correlated to this
-        Run (the text of the last boot attempt, or the newest rotating part on a chatty Run) — read
-        it the same way as `refs.console`. Use it to reach the latest console evidence without
-        listing or the opt-in manifest.
+        Run (the last text that a boot attempt saved, or the newest rotating part on a chatty
+        Run) — read it the same way as `refs.console`. Use it to reach the latest console
+        evidence without listing or the opt-in manifest.
         `data.console_artifacts` is the Run-scoped console manifest and is **opt-in**: it appears
         only when you pass `include_console_artifacts=true`. When requested it is an ordered,
         newest-first list of `{artifact_id, object_key, created_at}` for every console artifact
-        correlated to this Run (one text per boot attempt plus the post-readiness rotating parts),
-        read with `artifacts.get`. It is bounded: when more exist than the cap,
+        correlated to this Run (the texts of the boot attempts plus the post-readiness rotating
+        parts), read with `artifacts.get`. It is bounded: when more exist than the cap,
         `data.console_artifacts_total` is the full count and `data.console_artifacts_truncated` is
         true (the oldest entries are dropped; the boot console stays at `refs.console`). The key is
         absent when not requested or when the Run has no correlated console.

@@ -15,7 +15,7 @@ sweep. Specifically:
 2. ``artifacts.get`` inflates new console parts until one contains the unique post-readiness proof
    marker written over loopback SSH (local-libvirt domains carry no qemu guest-agent channel)
    AFTER the boot step completed and captured the frozen evidence.
-3. ``artifacts.get`` on the frozen per-Run ``console-<run>`` evidence (``runs.get``
+3. ``artifacts.get`` on the frozen ``console-<run>-<id>`` evidence (``runs.get``
    ``refs["console"]``) does NOT contain that marker — proving it was captured before the
    workload and cannot have drifted post-hoc.
 
@@ -215,7 +215,7 @@ def test_post_readiness_console_parts_grow_beyond_run_evidence() -> None:
     1. New ``console-part-*`` artifacts appeared after the Run became terminal — proving
        rotation is keyed on System liveness, not Run terminality (#892).
     2. ``artifacts.get`` on a new part's plaintext contains the unique proof marker.
-    3. ``artifacts.get`` on the frozen per-Run ``console-<run>`` evidence does NOT contain
+    3. ``artifacts.get`` on the frozen ``console-<run>-<id>`` evidence does NOT contain
        the proof marker — proving the boot-window snapshot cannot drift post-hoc.
     """
     issuer, base_url, db_url = _preflight()
@@ -339,7 +339,7 @@ def test_post_readiness_console_parts_grow_beyond_run_evidence() -> None:
                     interval_s=_PARTS_POLL_INTERVAL_S,
                 )
 
-            # Fetch the frozen per-Run boot-window console evidence (the ``console-<run>``
+            # Fetch the frozen per-Run boot-window console evidence (the ``console-<run>-<id>``
             # artifact captured at the time the boot step completed).
             async with phase("read-frozen-evidence"):
                 run_env = ok(await scalar(op, "runs.get", run_id=run_id), "runs.get")

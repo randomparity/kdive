@@ -282,7 +282,9 @@ worker that had lost its job could replace the evidence of the attempt that foll
 
 A failure to save is logged and does not change the result of a boot that was ready. A crash that
 the user expected is reported only with saved evidence. If its text cannot be saved, the attempt
-fails, also when the crash came after the guest was ready.
+fails, also when the crash came after the guest was ready. One case differs: if the guest was not
+ready and its debugger stub answers, the boot is still recorded as `crashed_halted_live`, and the
+text is saved again. An attempt that fails after it saved its text may also save a second one.
 
 Rows and objects from older versions stay as they are and stay readable. A Run that is booted more
 often now keeps more than one text. They are kept as long as the single one was.

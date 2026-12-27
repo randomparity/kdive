@@ -29,6 +29,7 @@ from kdive.providers.fault_inject.guest import BootScript
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from kdive.providers.fault_inject.profile_policy import FaultInjectProfilePolicy
+from kdive.providers.ports.console import ConsoleSnapshotReadError
 from kdive.security.secrets.secret_registry import SecretRegistry
 from tests.integration.conftest import open_pool
 from tests.integration.ownership.resources import seed_system
@@ -177,6 +178,35 @@ def test_a_boot_that_ends_with_an_unexpected_error_keeps_its_console(migrated_ur
 
         assert list(scene.store.objects.values()) == [_PANIC]
         assert len(await scene.rows("SELECT 1 FROM artifacts")) == 1
+
+    _drive(migrated_url, body)
+
+
+@pytest.mark.parametrize(
+    ("failure", "reported"),
+    [
+        (RuntimeError("bug"), RuntimeError),
+        (
+            CategorizedError("too slow", category=ErrorCategory.BOOT_TIMEOUT),
+            ConsoleSnapshotReadError,
+        ),
+    ],
+    ids=["unexpected", "categorized"],
+)
+def test_an_unreadable_console_does_not_hide_an_unexpected_error(
+    migrated_url: str, failure: Exception, reported: type[Exception]
+) -> None:
+    unreadable = ConsoleSnapshotReadError(
+        "no access", category=ErrorCategory.INFRASTRUCTURE_FAILURE
+    )
+
+    async def body(scene: _Scene) -> None:
+        with (
+            patch.object(type(scene.runtime.booter), "boot", side_effect=failure),
+            patch.object(FaultInjectConsole, "snapshot", side_effect=unreadable),
+            pytest.raises(reported),
+        ):
+            await scene.boot(BootScript(), None)
 
     _drive(migrated_url, body)
 
