@@ -213,3 +213,51 @@ they mean for it:
 The server, the workers and the reconciler are stopped before the upgrade to this version. A running
 install has no recorded change in the older versions, so nothing could tell afterwards whether such
 a call still runs.
+
+### Amendment (2026-12-26): an install belongs to its guest (#3942)
+
+A saved install step says that an install succeeded, not that the guest still holds that kernel. A
+reprovision creates another guest, and Runs that share a System replace each other's kernel. So the
+recorded changes of the System decide whether the saved steps of a Run count, in the order in which
+they began:
+
+- **Boot** needs the last install of the System to be a completed one of this Run, with no
+  reprovision or teardown requested or recorded since.
+- **A debug session** needs the same, and a saved boot. So a later install by another Run ends new
+  sessions of this one, although the guest may still run the older kernel: a boot is not a recorded
+  change yet, so nothing says reliably when that ends. A session that is already open goes on.
+- **After an unknown result** no Run may boot or install. Only a reprovision or a teardown may
+  follow. After a failed install a new one may, because a repeat is safe.
+- **A change that did nothing** is left out.
+
+`kdive.services.runs.guest_kernel` is the only place that decides this. The rule is not saved, so
+nothing has to be updated when a guest is replaced, and no failure in between can leave it wrong.
+The steps stay as the history of the Run, and `runs.get` adds `data.steps_outdated` with the reason
+and the next call. When the Run is installed again, its old install and boot steps are deleted in the
+transaction that queues the new install. A boot claim that a dead worker left goes with them once it
+is 30 minutes old by the clock of the database and no job of the Run is queued or running. So a saved
+boot always follows the last install of its Run. Console logs and other evidence of the old boot
+stay.
+
+The rule is checked when a boot is requested, when its job starts, and when its result is saved, each
+time under the locks of the System and the Run. A refused job fails at once, because a retry would
+not help. It also removes the claim of an earlier attempt, so that its Run, which stays `succeeded`,
+can be installed again. Any open change delays the start of a boot. Only an open install or a
+replaced guest also keeps its result from being saved; a key change, for example, does not.
+
+A Run is not installed while its System has no guest, for example during a reprovision. The request
+is refused and the saved steps stay, because a job would fail and end the Run.
+
+**Limits.** A boot is not a recorded change yet. So another change can begin while the provider call
+of a boot runs. If that change is an install, a reprovision or a teardown, the result of the boot is
+not saved. A worker that lost its lease can also still be in its call when a later attempt of the
+job is refused. That attempt then removes the claim, and a new install can begin beside the old
+call. The same holds for the call of a canceled boot that still runs after 30 minutes. No recorded
+hold covers a boot, so this ends only when boots are recorded. Restoring a snapshot puts back the
+old disk of the guest without a record, so it is not seen either.
+
+**Older installs.** An install that finished before migration 0220 has no record, so nobody can tell
+in which guest it was made. It does not count, and the Run must be installed again.
+
+**Systems of a provider-host authority** keep their rule. The authority applies the kernel later, so
+such an install records no change, and these Systems cannot be reprovisioned. The saved step counts.

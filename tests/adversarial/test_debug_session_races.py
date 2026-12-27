@@ -53,6 +53,7 @@ from kdive.security.authz.rbac import Role
 from kdive.security.secrets.secret_registry import SecretRegistry
 from tests.adversarial.conftest import seed_allocation, seed_resource
 from tests.mcp.systems_support import provider_resolver
+from tests.support.effects import save_install
 
 _DT = datetime(2026, 1, 1, tzinfo=UTC)
 _PROFILE_POLICY = LocalLibvirtProfilePolicy()
@@ -178,6 +179,8 @@ async def _seed_booted_run(pool: AsyncConnectionPool, system_id: str) -> str:
                 build_profile={},
             ),
         )
+        # Two Runs can be booted at once only where an authority applies their installs.
+        await save_install(conn, run.id, for_authority=True)
         await conn.execute(
             "INSERT INTO run_steps (run_id, step, state, result) "
             "VALUES (%s, 'boot', 'succeeded', %s)",

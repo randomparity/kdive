@@ -33,6 +33,7 @@ from kdive.store.objectstore import ObjectStore
 from tests.integration.conftest import open_pool
 from tests.integration.ownership.resources import seed_system
 from tests.mcp._seed import seed_run_on_system
+from tests.support.effects import save_install
 from tests.support.worker_fence import enqueue_and_claim, run_claimed
 
 _AUTH = Authorizing(principal="user-1", agent_session="s", project="proj")
@@ -99,10 +100,14 @@ class _Scene:
         runtime = replace(self.runtime, profile_policy=_StubPolicy(), binding=None)
         resolver = ProviderResolver({ResourceKind.FAULT_INJECT: runtime})
         async with self.pool.connection() as conn:
+            await save_install(conn, run)
+        async with self.pool.connection() as conn:
             payload = BootPayload(run_id=str(run))
             job = await enqueue_and_claim(conn, JobKind.BOOT, payload, _AUTH, str(run))
             await run_claimed(boot_handler, conn, job, resolver=resolver)
-        (step,) = await self.rows("SELECT result FROM run_steps WHERE run_id = %s", run)
+        (step,) = await self.rows(
+            "SELECT result FROM run_steps WHERE run_id = %s AND step = 'boot'", run
+        )
         return step["result"]
 
     async def rows(self, query: Any, *params: Any) -> list[dict[str, Any]]:

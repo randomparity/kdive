@@ -12,16 +12,13 @@ from psycopg import AsyncConnection
 from pydantic import SecretStr
 
 from kdive.build_artifacts.limits import MAX_LEGACY_INSTALL_MODULE_BYTES
-from kdive.db.idempotency import run_step
+from kdive.db.idempotency import delete_run_step, run_step
 from kdive.db.repositories import RUNS, SYSTEMS
-from kdive.domain.capacity.state import SystemState
 from kdive.domain.capture import KDUMP_FAMILY, CaptureMethod
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.external_boot_values import RootSpecV1
 from kdive.domain.lifecycle.records import Run, System
-from kdive.domain.lifecycle.rules import TERMINAL_SYSTEM_STATES
-from kdive.domain.lifecycle.run_steps import RUN_STEP_SUCCEEDED
 from kdive.domain.operations.jobs import Job
 from kdive.jobs.context import context_from_job as job_context_from_job
 from kdive.jobs.context import invocation_from_job
@@ -50,25 +47,15 @@ from kdive.services.effects import (
 )
 from kdive.services.external_boot.routing import require_worker_authority_route
 from kdive.services.runs.build_catalog import keep_active_build, resolve_build
+from kdive.services.runs.guest_kernel import WITHOUT_GUEST, KernelRefusal, kernel_refusal
 from kdive.services.runs.steps import (
     cmdline_for,
     existing_build_result,
     install_method_for,
-    step_progress,
     system_arch,
 )
 
 _log = logging.getLogger(__name__)
-
-# In these states a System has no guest, or another job is about to remove it or to create one.
-_WITHOUT_GUEST = frozenset(
-    {
-        SystemState.PROVISIONING,
-        SystemState.REPROVISIONING,
-        SystemState.TEARING_DOWN,
-        *TERMINAL_SYSTEM_STATES,
-    }
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,17 +133,21 @@ async def _begin(
     *,
     credential: SecretStr,
 ) -> Effect | None:
-    """Record the change, or return ``None`` if the `install` step is already saved.
+    """Record the change, or return ``None`` if the kernel of this Run is already installed.
 
     The build's row stays locked until the change is saved, so cleanup cannot retire it in between.
     """
     run, system = plan.run, plan.system
     async with before_call(conn, job, system.id):
         await require_free(conn, system.id)
-        progress = await step_progress(conn, run.id)
-        if progress.install == RUN_STEP_SUCCEEDED:
+        refusal = await kernel_refusal(conn, run.id)
+        if refusal is None:
             return None
+        if refusal is KernelRefusal.UNKNOWN:
+            raise refusal.error()
         await _require_unchanged(conn, run, system)
+        for step in ("install", "boot"):  # saved for a kernel that this install replaces
+            await delete_run_step(conn, run.id, step)
         return await begin(
             conn,
             job,
@@ -171,7 +162,7 @@ async def _begin(
 async def _require_unchanged(conn: AsyncConnection, run: Run, system: System) -> None:
     """Refuse an install whose guest or build has gone since it was planned."""
     now = await SYSTEMS.get(conn, system.id)
-    if now is None or now.state in _WITHOUT_GUEST:
+    if now is None or now.state in WITHOUT_GUEST:
         raise CategorizedError(
             "the System of this Run has no guest to install a kernel in",
             category=ErrorCategory.CONFIGURATION_ERROR,

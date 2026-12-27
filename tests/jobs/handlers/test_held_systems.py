@@ -35,7 +35,7 @@ from kdive.jobs.worker import Worker
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.services.effects import SystemHeld
 from tests.reconciler.conftest import connect, seed_run, seed_system
-from tests.support.effects import hold_system, release_hold
+from tests.support.effects import hold_system, release_hold, save_install
 from tests.support.worker_fence import (
     dequeue_as_current_worker,
     incarnation_credential,
@@ -196,6 +196,8 @@ async def _seed(conn: AsyncConnection, case: _Case) -> tuple[UUID, Job]:
     run = await seed_run(conn, system)
     row = uuid4()
     await conn.execute("UPDATE runs SET kernel_ref = 'k' WHERE id = %s", (run,))
+    if case.kind is JobKind.BOOT:
+        await save_install(conn, run)
     await conn.execute(
         "INSERT INTO system_devices (id, system_id, kind, state) VALUES (%s, %s, 'nic', %s)",
         (row, system, "plugging" if case.kind is JobKind.PLUG_DEVICE else "attached"),

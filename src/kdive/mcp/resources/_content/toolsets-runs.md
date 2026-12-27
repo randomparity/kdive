@@ -29,6 +29,28 @@ canceled, and its Run keeps its state. In both cases the guest may hold parts of
 `systems.reprovision` to replace the guest, then create a new Run, which can reuse the build through
 `build_ref`. `systems.teardown` removes the System instead.
 
+An install counts only for the guest that it was made in, and only until another Run installs its
+kernel in the same System. After that `runs.boot` is refused, and a boot that was already queued
+fails. `runs.get` still shows the old `data.steps`, and adds `data.steps_outdated` with `reason`,
+`detail` and `next_actions`:
+
+| `reason` | What happened | Next call |
+|---|---|---|
+| `guest_replaced` | The System was reprovisioned | `runs.install` |
+| `guest_not_ready` | The guest is being created or replaced | `systems.get`, then `runs.install` once the System is ready |
+| `system_gone` | The System failed or was torn down | `runs.create`, with a `build_ref` to reuse the build |
+| `other_run_installed` | Another Run installed its kernel later | `runs.install` |
+| `install_failed` | A later install failed and may have left parts of its kernel | `runs.install` |
+| `install_unfinished` | A later install has not finished | `systems.get`, then `runs.install` |
+| `change_result_unknown` | Nobody can tell what the last install did | `systems.reprovision` or `systems.teardown` |
+| `install_not_recorded` | An older KDIVE version made the install | `runs.install` |
+
+`runs.install` is refused with `guest_not_ready` or `system_gone` too, and then changes nothing.
+
+Boot the Run again after the new install. `debug.start_session` is refused with the same reasons,
+also while the guest still runs the older kernel. So finish debugging a Run before you install
+another one in the same System.
+
 Change boot arguments through `runs.install` (`cmdline`/`crashkernel`), then boot again;
 `runs.boot` does not take a command line. Inspect `data.replayed` to distinguish an existing
 boot job from a fresh attempt. Follow the schema's restage/force rules before requesting one.

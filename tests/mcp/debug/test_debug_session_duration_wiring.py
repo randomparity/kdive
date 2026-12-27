@@ -47,6 +47,7 @@ from kdive.providers.ports.lifecycle import (
 from kdive.security.secrets.secret_registry import SecretRegistry
 from tests.mcp.systems_support import provider_resolver
 from tests.providers.local_libvirt.fakes import FakeLibvirtConn
+from tests.support.effects import save_install
 
 _DT = datetime(2026, 1, 1, tzinfo=UTC)
 _PROFILE_POLICY = LocalLibvirtProfilePolicy()
@@ -194,6 +195,7 @@ async def _seed_run(pool: AsyncConnectionPool, sys_id: str) -> str:
                 build_profile={},
             ),
         )
+        await save_install(conn, run.id)
         await conn.execute(
             "INSERT INTO run_steps (run_id, step, state, result) "
             "VALUES (%s, 'boot', 'succeeded', %s)",

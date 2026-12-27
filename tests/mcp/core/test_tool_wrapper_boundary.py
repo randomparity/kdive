@@ -54,6 +54,7 @@ from tests.mcp.systems_support import (
     upload_profile,
 )
 from tests.providers.local_libvirt.fakes import FakeLibvirtConn
+from tests.support.effects import save_install
 from tests.support.open_hosts import open_hosts
 
 _DT = datetime(2026, 1, 1, tzinfo=UTC)
@@ -254,6 +255,7 @@ async def _seed_fault_inject_run(pool: AsyncConnectionPool) -> str:
                 build_profile=_RUN_BUILD_PROFILE,
             ),
         )
+        await save_install(conn, run.id)
         await conn.execute(
             "INSERT INTO run_steps (run_id, step, state, result) "
             "VALUES (%s, 'boot', 'succeeded', %s)",

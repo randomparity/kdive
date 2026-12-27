@@ -37,6 +37,7 @@ from kdive.services.artifacts.listing import (
 from kdive.services.debug.sessions import active_session_ids_for_run
 from kdive.services.job_ports import JobQueryPort
 from kdive.services.runs.build_catalog import resolve_build_expiry
+from kdive.services.runs.guest_kernel import KernelRefusal, kernel_refusal
 from kdive.services.runs.liveness import Liveness, derive_liveness
 from kdive.services.runs.steps import (
     READY_BOOT_OUTCOME,
@@ -62,6 +63,7 @@ class RunReadDetails:
     failing_job: Job | None
     active_debug_session_ids: list[str]
     step_progress: StepProgress | None
+    kernel: KernelRefusal | None
     boot_readiness: BootAttempt | None
     build_result: BuildStepResult | None
     console_manifest: ConsoleManifest | None
@@ -111,6 +113,7 @@ async def get_run(
             failing_job=details.failing_job,
             active_debug_session_ids=details.active_debug_session_ids,
             step_progress=details.step_progress,
+            kernel=details.kernel,
             boot_readiness=details.boot_readiness,
             build_provenance=(
                 details.build_result.build_provenance if details.build_result is not None else None
@@ -140,17 +143,21 @@ async def _load_run_read_details(
         else None
     )
     progress = await _step_progress(conn, run.id) if run.state is RunState.SUCCEEDED else None
+    kernel = None
+    if progress is not None and run.system_id is not None:
+        kernel = await kernel_refusal(conn, run.id)
     build_expires_at = await _build_expires_at(conn, run)
     return RunReadDetails(
         required_cmdline=_required_cmdline(system, runtime),
         failing_job=await _failing_job(conn, run),
         active_debug_session_ids=await active_session_ids_for_run(conn, run.id),
         step_progress=progress,
+        kernel=kernel,
         boot_readiness=await _boot_readiness(conn, run, progress, jobs),
         build_result=await _build_result(conn, run),
         console_manifest=await _console_manifest(conn, run, include_console_artifacts),
         latest_console_id=await _latest_console_id(conn, run),
-        liveness=await _liveness(conn, run, progress, secret_registry, jobs),
+        liveness=await _liveness(conn, run, progress, kernel, secret_registry, jobs),
         vmcore_artifact_id=await redacted_vmcore_artifact_id(conn, run.id),
         build_expires_at=build_expires_at,
         server_time=await _server_time(conn) if build_expires_at is not None else None,
@@ -189,17 +196,20 @@ async def _liveness(
     conn: AsyncConnection,
     run: Run,
     progress: StepProgress | None,
+    kernel: KernelRefusal | None,
     secret_registry: SecretRegistry,
     jobs: JobQueryPort,
 ) -> Liveness | None:
     # Gated to a ready-booted local-libvirt Run — the only place a "healthy vs wedged" question is
     # meaningful, and the only provider whose console log and loopback SSH forward live on this host
-    # (ADR-0373). Mirrors the data.boot_outcome gate in envelope_for_run.
+    # (ADR-0373). Mirrors the data.boot_outcome gate in envelope_for_run. A guest that holds
+    # another kernel now says nothing about this Run.
     if (
         run.system_id is None
         or run.target_kind is not ResourceKind.LOCAL_LIBVIRT
         or progress is None
         or progress.boot_outcome != READY_BOOT_OUTCOME
+        or kernel is not None
     ):
         return None
 

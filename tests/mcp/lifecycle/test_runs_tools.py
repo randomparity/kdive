@@ -87,7 +87,7 @@ from tests.mcp.lifecycle.runs_support import (
 )
 from tests.mcp.systems_support import provider_resolver
 from tests.services.external_boot.conftest import seed_activation
-from tests.support.effects import hold_system
+from tests.support.effects import hold_system, save_install
 from tests.support.object_store import INERT_OBJECT_STORE
 from tests.support.worker_fence import (
     dequeue_as_current_worker,
@@ -1381,6 +1381,9 @@ async def _insert_step(
     pool: AsyncConnectionPool, run_id: str, step: str, state: str, result: dict[str, Any]
 ) -> None:
     async with pool.connection() as conn:
+        if (step, state) == ("install", "succeeded"):
+            await save_install(conn, run_id, result)
+            return
         await conn.execute(
             "INSERT INTO run_steps (run_id, step, state, result) VALUES (%s, %s, %s, %s)",
             (UUID(run_id), step, state, Jsonb(result)),
@@ -3829,11 +3832,7 @@ async def _seed_succeeded_run_on_system(pool: AsyncConnectionPool, system_id: st
 
 async def _record_install_step(pool: AsyncConnectionPool, run_id: str) -> None:
     async with pool.connection() as conn:
-        await conn.execute(
-            "INSERT INTO run_steps (run_id, step, state, result) "
-            "VALUES (%s, 'install', 'succeeded', '{}'::jsonb)",
-            (run_id,),
-        )
+        await save_install(conn, run_id)
 
 
 async def _set_expected_boot_failure(
@@ -3971,10 +3970,11 @@ async def _seed_installed_and_booted(
             "cmdline": installed_cmdline,
             "crashkernel": installed_crashkernel,
         }
+        await save_install(conn, run_id, install_result)
         await conn.execute(
             "INSERT INTO run_steps (run_id, step, state, result) "
-            "VALUES (%s, 'install', 'succeeded', %s), (%s, 'boot', 'succeeded', '{}'::jsonb)",
-            (run_id, Jsonb(install_result), run_id),
+            "VALUES (%s, 'boot', 'succeeded', '{}'::jsonb)",
+            (run_id,),
         )
     for kind, step, payload in (
         (
@@ -4131,11 +4131,11 @@ def test_install_rejected_while_boot_running(migrated_url: str) -> None:
         async with runs_support.pool(migrated_url) as pool:
             run_id = await _seed_succeeded_run(pool)
             async with pool.connection() as conn:
+                await save_install(conn, run_id)
                 await conn.execute(
                     "INSERT INTO run_steps (run_id, step, state, result) "
-                    "VALUES (%s, 'install', 'succeeded', '{}'::jsonb), "
-                    "(%s, 'boot', 'running', NULL)",
-                    (run_id, run_id),
+                    "VALUES (%s, 'boot', 'running', NULL)",
+                    (run_id,),
                 )
             resp = await install_run(
                 pool,

@@ -68,6 +68,7 @@ _EXEMPT = {
     "jobs/capture_operations/supervisor.py": "_acknowledge",  # ends the checked job's own capture
     "jobs/handlers/module_volume_reaping.py": "remote_module_volume_reap_handler",  # no guest
     "jobs/handlers/runs/boot_evidence.py": "gdbstub_reachable",  # opens and closes a probe
+    "services/debug/lifecycle.py": "_not_booted",  # reads the saved boot step
 }
 
 

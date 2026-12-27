@@ -42,6 +42,7 @@ from tests.integration.external_boot_support import (
 )
 from tests.mcp.lifecycle import runs_support
 from tests.mcp.systems_support import provider_resolver
+from tests.support.effects import save_install
 
 pytestmark = pytest.mark.usefixtures("resource_routed_to_server_authority")
 
@@ -82,11 +83,7 @@ async def _second_run(pool: AsyncConnectionPool, first_run: str) -> str:
             "build_ref, principal, project FROM runs WHERE id = %s",
             (run_id, first_run),
         )
-        await conn.execute(
-            "INSERT INTO run_steps (run_id, step, state, result) "
-            "VALUES (%s,'install','succeeded','{}'::jsonb)",
-            (run_id,),
-        )
+        await save_install(conn, run_id, for_authority=True)
     return run_id
 
 
