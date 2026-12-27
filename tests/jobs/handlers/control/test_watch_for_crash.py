@@ -209,6 +209,8 @@ _CRASH = b"[2] Kernel panic - not syncing\r\n"
         pytest.param(_BANNER, _CRASH + _BANNER, "fired", id="crash-before-the-restart"),
         pytest.param(_BANNER + _BANNER[:20], _BANNER[20:], "boot_ended", id="banner-half-read"),
         pytest.param(b"", _BANNER + _CRASH, "fired", id="guest-still-starting"),
+        pytest.param(b"[   41.5] up\r\n", _BANNER + _CRASH, "boot_ended", id="banner-not-kept"),
+        pytest.param(_BANNER[:24], _BANNER[24:] + _CRASH, "fired", id="own-banner-half-read"),
         pytest.param(b"", _BANNER + _BANNER + _CRASH, "boot_ended", id="started-twice"),
         pytest.param(
             b"",
