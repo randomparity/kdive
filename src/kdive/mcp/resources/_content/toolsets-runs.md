@@ -31,7 +31,9 @@ canceled, and its Run keeps its state. In both cases the guest may hold parts of
 
 A boot holds its System in the same way until its result is saved. Meanwhile `runs.install` and a
 forced `runs.boot` of the Run return `step_in_progress`, and `systems.reprovision` returns
-`conflict`. If the result of a boot cannot be found out, only its job fails and KDIVE does not
+`conflict`: wait for the boot job, then call it again. `systems.teardown` is accepted and starts
+after the boot. A stuck boot ends only at its own time limit (15 minutes by default with KVM);
+`jobs.cancel` does not end it sooner. If the result of a boot cannot be found out, only its job fails and KDIVE does not
 repeat it. The Run keeps its state: after `systems.reprovision`, install and boot it again. A boot
 fails with `unexpected_kernel` if the provider can tell that the guest runs another kernel than the
 one that the Run installed. The libvirt providers cannot tell yet, so nothing is checked there.

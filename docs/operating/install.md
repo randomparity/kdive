@@ -374,13 +374,20 @@ prove that an interrupted one has ended (#3940, #3941, #3942).
   that libvirt has finished. Until then the System is held; `systems.get` shows why in
   `data.recovery`.
 - **A boot that loses its worker or its connection to libvirt now holds its System.** Older versions
-  started such a boot again by themselves. Now nothing else can change the System: no boot, install,
-  reprovision, teardown or key change. A boot that only fails or reaches its time limit does not do
+  started such a boot again by themselves. Now no other job can change the System until the hold
+  ends. A boot that only fails or reaches its time limit does not do
   this. To find a hold, look in `systems.get` for a `data.recovery` whose `operation` is `boot`. The
   way out is the one for other holds: record that the worker ended, then reboot the host. See
   [stopping a busy worker](runbooks/live-stack.md#stopping-a-busy-worker). KDIVE does
   not repeat the boot afterwards. Its job fails with `change_result_unknown`, and the user calls
   `systems.reprovision` or `systems.teardown`.
+- **`systems.reprovision` is refused while a boot runs.** It returns `conflict` with the reason
+  `system_held`. Older versions queued it and dropped the result of the boot. Wait for the boot job
+  and call it again, or call `systems.teardown`, which is queued and starts after the boot. Nothing
+  interrupts a boot that is stuck, not even `jobs.cancel`, before its own time limit. With local
+  libvirt that limit is `KDIVE_LIBVIRT_BOOT_WINDOW_S`, 900 seconds by default, after the old guest
+  was stopped. For a guest without KVM it is multiplied by
+  `KDIVE_LIBVIRT_TCG_DEADLINE_MULTIPLIER`, 10 by default.
 
 ### Local-libvirt host preparation
 

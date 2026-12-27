@@ -364,8 +364,13 @@ provider has the port. The real providers get it with #3948.
 **An install for a provider-host authority** makes no provider call, so it begins no change. Its step
 is saved under the claim, and only while no change of the System is open.
 
-**Limits.** Changes that are not recorded yet can still happen during a boot, such as a power action
-or a debug session (#3989). Restoring a snapshot still puts back the old disk without a record. A
+**A change requested during a boot** waits for it or is refused, as during an install. So
+`systems.reprovision` is refused with `system_held`, where it was queued before, and a teardown
+waits. Nothing interrupts a boot before its own time limit.
+
+**Limits.** A power action or a crash request does not start during a boot, but it is not recorded
+itself yet, so a boot can begin while one runs. Debug sessions are not recorded either (#3989).
+Restoring a snapshot still puts back the old disk without a record. A
 shorter hold after a lost boot would need proof from libvirt that the old call has ended. #3934 may
 add that for local libvirt.
 
