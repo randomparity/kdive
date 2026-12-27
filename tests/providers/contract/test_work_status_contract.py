@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import pytest
 
-from kdive.providers.ports.work_status import WorkAnswer, WorkFound, WorkState
+from kdive.providers.ports.work_status import RecordedChange, WorkAnswer, WorkFound, WorkState
 from tests.providers.contract.work_bindings import BINDINGS, WorkBinding, WorkCase
 
 
@@ -59,6 +59,8 @@ def test_another_change_by_the_same_job_is_unknown(case: WorkCase) -> None:
     for change in (
         replace(case.change, claim_number=case.change.claim_number + 1),
         replace(case.change, operation="teardown"),
+        # A change without a job that happens to have the ID of this job.
+        RecordedChange.without_job(case.change.call_id, case.change.operation),
     ):
         assert case.runtime.check_work(change, case.target) == WorkAnswer(WorkState.UNKNOWN)
 

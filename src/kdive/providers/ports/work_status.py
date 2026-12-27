@@ -30,15 +30,21 @@ class WorkFound(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class RecordedChange:
-    """One provider call, named by the job claim that made it.
+    """One provider call, named by the job claim that made it, or by itself if no job made it.
 
     ``operation`` is the port method that was called, such as ``provision``. A job's claim number
-    never repeats, even when the job is recycled, so a later claim's calls have other names.
+    never repeats, even when the job is recycled, so a later claim's calls have other names. It is
+    never 0, so no call :meth:`without_job` has the name of a job's call.
     """
 
-    job_id: UUID
+    call_id: UUID
     claim_number: int
     operation: str
+
+    @classmethod
+    def without_job(cls, change_id: UUID, operation: str) -> RecordedChange:
+        """Name the one call of a recorded change that a service run made."""
+        return cls(change_id, 0, operation)
 
 
 @dataclass(frozen=True, slots=True)
