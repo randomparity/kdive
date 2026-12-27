@@ -200,9 +200,9 @@ declared an `expected_boot_failure` at `runs.create`, `data.boot_readiness` also
 `expected_crash_matched:false` on this path, and `detail` ends by naming your declared
 expectation — a matched crash instead succeeds the boot as `expected_crash_observed`, so a
 failed `boot_readiness` means your declared crash was NOT reproduced (look for an
-unrelated failure, not your declared signature). One exception: if `jobs.wait` for that
-job shows `failure_detail_reason` = `crash_evidence_not_saved`, the crash did happen, but
-its console text could not be saved.
+unrelated failure, not your declared signature). One exception: if the
+`failure_detail_reason` of that job is `crash_evidence_not_saved`, the crash did happen,
+but its console text could not be saved.
 
 Console evidence: each boot attempt saves its own console text. `refs.console` is that of
 the recorded boot and
