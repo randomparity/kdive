@@ -13,11 +13,13 @@ import pytest
 from kdive.db.repositories import JOBS
 from kdive.domain.operations.jobs import JobKind
 from kdive.jobs.handlers.change_guard import PROVED_ON_FAKE, FakeCase
+from kdive.mcp.tools import jobs as jobs_tools
 from kdive.providers.fault_inject import work
 from kdive.providers.fault_inject.guest import BootScript
 from kdive.services.runs.steps import latest_booted_run_id, step_progress
 from tests.integration.ownership.converted import Scene, cancel, seed_built_run
 from tests.integration.ownership.current_install import (
+    CTX,
     attach,
     first,
     guest,
@@ -271,8 +273,9 @@ def test_a_boot_of_another_kernel_does_not_count(
     _run(migrated_url, authority_role_dsns, drive)
 
 
-def test_console_parts_of_a_running_boot_belong_to_its_run(
-    migrated_url: str, authority_role_dsns: _Dsns
+@pytest.mark.parametrize("canceled", [False, True])
+def test_console_parts_belong_to_the_run_that_booted_last(
+    migrated_url: str, authority_role_dsns: _Dsns, canceled: bool
 ) -> None:
     """Rotation goes on during a boot, and a sealed part never gets another Run."""
 
@@ -281,7 +284,7 @@ def test_console_parts_of_a_running_boot_belong_to_its_run(
         other = await seed_built_run(world.pool, world.owner, world.system)
         await request_install(world, other)
         assert await world.work() is not None
-        await request_boot(world, other)
+        boot = await request_boot(world, other)
         async with await psycopg.AsyncConnection.connect(
             authority_role_dsns("kdive_worker")
         ) as conn:
@@ -290,7 +293,15 @@ def test_console_parts_of_a_running_boot_belong_to_its_run(
                 tasks.create_task(world.work(delayed=True))
                 await world.called()
                 assert await latest_booted_run_id(conn, world.system) == other
+                if canceled:
+                    done = await jobs_tools.cancel_job(world.pool, CTX, boot.object_id)
+                    assert done.status == "canceled", done
                 world.end_call()
             assert await latest_booted_run_id(conn, world.system) == other
+            await request_install(world, first(world))
+            assert await world.work() is not None
+            await request_boot(world, first(world), force=True)
+            assert await world.work() is not None
+            assert await latest_booted_run_id(conn, world.system) == first(world)
 
     _run(migrated_url, authority_role_dsns, drive)
