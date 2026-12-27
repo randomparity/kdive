@@ -852,11 +852,12 @@ def test_ready_path_threads_collaborator_args_and_builds_result(
         *,
         system_id: object,
         profile_policy: object,
+        text: object,
         artifact: object,
         system_handle: object,
     ) -> object:
         assert system_handle is libvirt_system_handle
-        eval_calls.append((c, ctx, r, system_id, profile_policy, artifact))
+        eval_calls.append((c, ctx, r, system_id, profile_policy, text, artifact))
         return None
 
     async def _audit(c: object, ctx: object, r: object) -> None:
@@ -881,7 +882,7 @@ def test_ready_path_threads_collaborator_args_and_builds_result(
 
     assert booter.system_id_seen == system_id
     assert console.saved == [console.text]
-    assert eval_calls == [(conn, job_ctx, run, system_id, profile_policy, artifact)]
+    assert eval_calls == [(conn, job_ctx, run, system_id, profile_policy, console.text, artifact)]
     assert audit_calls == [(conn, job_ctx, run)]
     assert result == {
         "system_id": str(system_id),
@@ -1365,7 +1366,7 @@ def test_expected_crash_capture_propagates_unexpected_parser_fault(
         )
 
 
-def test_evaluate_expected_failure_none_when_artifact_missing() -> None:
+def test_evaluate_expected_failure_none_without_text() -> None:
     run = _FakeRun({"kind": "console_crash", "pattern": "panic"})  # expectation declared
     out = asyncio.run(
         boot_evidence.evaluate_expected_failure_after_ready(
@@ -1374,11 +1375,12 @@ def test_evaluate_expected_failure_none_when_artifact_missing() -> None:
             cast(Run, run),
             system_id=uuid4(),
             profile_policy=cast(ProfilePolicy, object()),
+            text=None,
             artifact=None,
             system_handle=libvirt_system_handle,
         )
     )
-    assert out is None  # a declared expectation with no artifact must not deref None.data
+    assert out is None
 
 
 def test_evaluate_expected_failure_threads_args_to_record(
@@ -1405,6 +1407,7 @@ def test_evaluate_expected_failure_threads_args_to_record(
             cast(Run, run),
             system_id=sid,
             profile_policy=cast(ProfilePolicy, pol),
+            text=artifact.data,
             artifact=artifact,
             system_handle=libvirt_system_handle,
         )

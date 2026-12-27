@@ -105,7 +105,8 @@ async def _run_boot_and_capture_outcome(
             if crash is not None:
                 return crash
         raise
-    artifact = await console.read_and_save()
+    text = await console.read()
+    artifact = await console.save(text)
     downgraded = await boot_evidence.evaluate_expected_failure_after_ready(
         conn,
         job_ctx,
@@ -113,6 +114,7 @@ async def _run_boot_and_capture_outcome(
         system_id=system_id,
         profile_policy=profile_policy,
         system_handle=system_handle,
+        text=text,
         artifact=artifact,
     )
     if downgraded is not None:
@@ -209,15 +211,12 @@ async def boot_handler(
             accel=accel,
             system_handle=binding.runtime.system_handle,
         )
-    except CategorizedError:
+    except Exception:
         await abandon_run_step_best_effort(conn, run_id, "boot")
         try:
             await console.read_and_save()
         finally:
             raise
-    except Exception:
-        await abandon_run_step_best_effort(conn, run_id, "boot")
-        raise
     try:
         async with _bootable(conn, run_id, system_id):
             await complete_run_step(conn, run_id, "boot", cast(JsonValue, result))

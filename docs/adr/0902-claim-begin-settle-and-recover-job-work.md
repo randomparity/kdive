@@ -269,18 +269,20 @@ worker that had lost its job could replace the evidence of the attempt that foll
 [ADR-0235](0235-per-run-console-evidence.md) no longer applies:
 
 - **Each boot attempt has its own key**, `console-<run>-<random id>`. It is only created, never
-  overwritten, and its row is never changed. `runs.get` shows the text of the saved boot step, or
-  the newest one if there is no such step.
+  overwritten, and its row is never changed. `runs.get` points to the text of the saved boot step.
+  After a failed boot it points to the newest console artifact of the Run.
 - **A provider only reads the text.** The boot handler saves it, in the same way for every provider.
   The provider ports have no store and no database for this.
 - **The row needs the claim.** It is saved in one transaction, under the lock of the System, that
   finds the job still running under this worker's claim and the System not gone. Otherwise the
-  attempt saves nothing and deletes the object that it created. It knows no other key.
-- **An object without a row** remains if the worker dies in between. The reconciler removes it once
-  the System is gone. No row can be saved then, so it never removes evidence.
+  attempt saves nothing and tries to delete the object that it created. It knows no other key.
+- **An object without a row** remains if the worker dies in between, or if the upload or the delete
+  fails halfway. The reconciler removes it once the System is gone. No row can be saved then, so it
+  never removes evidence.
 
 A failure to save is logged and does not change the result of a boot that was ready. A crash that
-the user expected is reported only with saved evidence, as before.
+the user expected is reported only with saved evidence. If its text cannot be saved, the attempt
+fails, also when the crash came after the guest was ready.
 
 Rows and objects from older versions stay as they are and stay readable. A Run that is booted more
 often now keeps more than one text. They are kept as long as the single one was.

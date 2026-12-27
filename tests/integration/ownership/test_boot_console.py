@@ -10,6 +10,7 @@ import asyncio
 import threading
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import patch
 from uuid import UUID
@@ -21,6 +22,9 @@ from kdive.artifacts.storage import (
     ConditionalArtifactWriteRequest,
     ConditionalCreateConflict,
     ConditionalCreateResult,
+    ObjectVersion,
+    VersionBatch,
+    VersionPage,
 )
 from kdive.db.repositories import ARTIFACTS
 from kdive.domain.catalog.artifacts import Artifact
@@ -28,6 +32,7 @@ from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.mcp.responses import ToolResponse
 from kdive.mcp.tools import jobs as jobs_tools
 from kdive.providers.fault_inject.guest import BootScript
+from kdive.reconciler.cleanup.system_object_versions import sweep_local_system_object_versions
 from kdive.security.authz.rbac import Role
 from tests.integration.conftest import request_context
 from tests.integration.ownership.converted import Scene
@@ -53,6 +58,13 @@ async def _saved(world: Scene) -> dict[str, bytes]:
     assert {row["run_id"] for row in rows} <= {first(world)}
     assert {row["owner_id"] for row in rows} <= {world.system}
     return {str(row["id"]): world.store.objects[row["object_key"]] for row in rows}
+
+
+async def _expect_crash(world: Scene, script: BootScript) -> None:
+    await world.owner.execute(
+        "UPDATE runs SET expected_boot_failure = %s WHERE id = %s", (_EXPECTED, first(world))
+    )
+    world.script_boot(script)
 
 
 async def _step(world: Scene) -> dict[str, Any] | None:
@@ -137,11 +149,14 @@ def test_a_late_worker_cannot_touch_the_evidence_of_the_next_attempt(
     run_installed(migrated_url, authority_role_dsns, drive)
 
 
+@pytest.mark.parametrize("crash", [False, True], ids=["ready", "crash-after-ready"])
 @pytest.mark.parametrize("event", ["canceled", "lease-expired", "system-gone"])
 def test_a_console_is_not_saved_after(
-    migrated_url: str, authority_role_dsns: _Dsns, event: str
+    migrated_url: str, authority_role_dsns: _Dsns, event: str, crash: bool
 ) -> None:
     async def drive(world: Scene) -> None:
+        if crash:
+            await _expect_crash(world, BootScript(console=b"kdive-ready\n" + _PANIC))
         job = (await _installed_and_boot_requested(world)).object_id
         async with _worker_after_its_upload(world, world.work):
             if event == "canceled":
@@ -160,6 +175,8 @@ def test_a_console_is_not_saved_after(
 
         assert guest(world).generation > 0
         assert await _saved(world) == {}
+        if crash:
+            assert await _step(world) is None, "a crash without evidence was recorded"
 
     run_installed(migrated_url, authority_role_dsns, drive)
 
@@ -191,6 +208,71 @@ class _Down(CreateOnlyStore):
         raise CategorizedError("store is down", category=ErrorCategory.INFRASTRUCTURE_FAILURE)
 
 
+class _Swept:
+    """What the reconciler's sweep needs of the store of a Scene."""
+
+    def __init__(self, store: CreateOnlyStore) -> None:
+        self._store = store
+
+    def list_version_page(self, prefix: str, **_page: Any) -> VersionPage:
+        keys = sorted(key for key in self._store.objects if key.startswith(prefix))
+        return VersionPage(tuple(map(self._version, keys)), False, None, None)
+
+    def capture_exact_versions(self, key: str, limit: int) -> VersionBatch:
+        assert limit > 0
+        return VersionBatch(key, (self._version(key),), True)
+
+    def delete_batch(self, batch: VersionBatch) -> bool:
+        self._store.delete_version(batch.key, "v1")
+        return True
+
+    @staticmethod
+    def _version(key: str) -> ObjectVersion:
+        return ObjectVersion(
+            key=key,
+            version_id="v1",
+            last_modified=datetime.now(UTC),
+            etag="etag",
+            is_latest=True,
+            is_delete_marker=False,
+        )
+
+
+def test_the_sweep_waits_for_a_save_that_has_begun(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        await _installed_and_boot_requested(world)
+        insert, saving, swept = ARTIFACTS.insert, asyncio.Event(), asyncio.Event()
+
+        async def slow(*args: Any) -> Artifact:
+            row = await insert(*args)
+            saving.set()
+            await swept.wait()
+            return row
+
+        async def work() -> None:
+            await world.work()
+
+        with patch.object(type(ARTIFACTS), "insert", lambda _self, *args: slow(*args)):
+            async with asyncio.timeout(60), asyncio.TaskGroup() as tasks:
+                tasks.create_task(work())
+                await saving.wait()
+                await world.owner.execute(
+                    "UPDATE systems SET state = 'failed' WHERE id = %s", (world.system,)
+                )
+                async with await psycopg.AsyncConnection.connect(
+                    authority_role_dsns("kdive_reconciler"), autocommit=True
+                ) as conn:
+                    deleted = await sweep_local_system_object_versions(conn, _Swept(world.store))
+                swept.set()
+
+        assert deleted == 0
+        assert list((await _saved(world)).values()) == [b"kdive-ready\n"]
+
+    run_installed(migrated_url, authority_role_dsns, drive)
+
+
 def _failing_insert(url: str, *, saves: bool) -> Callable[..., Awaitable[Artifact]]:
     """Fail the insert, either before the row is saved or because only the reply was lost."""
     insert = ARTIFACTS.insert
@@ -204,18 +286,22 @@ def _failing_insert(url: str, *, saves: bool) -> Callable[..., Awaitable[Artifac
     return fail
 
 
-@pytest.mark.parametrize("crash", [False, True], ids=["ready", "expected-crash"])
+_SCRIPTS = {
+    "ready": BootScript(),
+    "crash": BootScript(console=_PANIC, ready=False, debugger=False),
+    "crash-after-ready": BootScript(console=b"kdive-ready\n" + _PANIC),
+}
+
+
+@pytest.mark.parametrize("boot", _SCRIPTS)
 @pytest.mark.parametrize("fault", ["store", "row", "reply"])
 def test_only_an_expected_crash_needs_its_console_saved(
-    migrated_url: str, authority_role_dsns: _Dsns, fault: str, crash: bool
+    migrated_url: str, authority_role_dsns: _Dsns, fault: str, boot: str
 ) -> None:
     async def drive(world: Scene) -> None:
+        crash = boot != "ready"
         if crash:
-            await world.owner.execute(
-                "UPDATE runs SET expected_boot_failure = %s WHERE id = %s",
-                (_EXPECTED, first(world)),
-            )
-            world.script_boot(BootScript(console=_PANIC, ready=False, debugger=False))
+            await _expect_crash(world, _SCRIPTS[boot])
         await _installed_and_boot_requested(world)
         if fault == "store":
             world.store = _Down()

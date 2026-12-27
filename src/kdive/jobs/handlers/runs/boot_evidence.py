@@ -274,22 +274,31 @@ async def evaluate_expected_failure_after_ready(
     system_handle: SystemHandleResolver,
     system_id: UUID,
     profile_policy: ProfilePolicy,
+    text: bytes | None,
     artifact: SavedConsole | None,
 ) -> BootStepResult | None:
     """Downgrade a ready boot to ``expected_crash_observed`` iff the declared failure is present.
 
     The readiness marker fires before a late crash, so ``booter.boot`` returns and the boot
     reaches the ready path even when the kernel panics *after* ``kdive-ready`` (ADR-0383, #1267).
-    When the Run declared ``expected_boot_failure`` and its captured console — which includes the
+    When the Run declared ``expected_boot_failure`` and its console ``text`` — which includes the
     post-marker output — shows the declared signature, record ``expected_crash_observed`` via the
     same path the readiness-failure branch uses; otherwise return ``None`` and leave ``ready``
     intact. Gated on a declared expectation, so a Run without one is never reclassified.
+
+    Raises:
+        CategorizedError: The crash is there, but ``artifact`` is ``None`` because the text was not
+            saved. Without evidence the boot counts neither as the crash nor as ready.
     """
-    if run.expected_boot_failure is None or artifact is None:
-        return None
-    matched_line = expected_crash_matched_line(run, artifact.data)
+    matched_line = None if text is None else expected_crash_matched_line(run, text)
     if matched_line is None:
         return None
+    if artifact is None:
+        raise CategorizedError(
+            "the expected crash happened, but its console text could not be saved",
+            category=ErrorCategory.INFRASTRUCTURE_FAILURE,
+            details={"reason": "crash_evidence_not_saved", "run_id": str(run.id)},
+        )
     return await record_expected_crash(
         conn,
         job_ctx,
