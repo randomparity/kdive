@@ -14,7 +14,7 @@ from kdive.jobs.handlers.runs import boot, install
 from kdive.mcp.tools.lifecycle.runs import steps
 from kdive.mcp.tools.lifecycle.systems import admin
 from tests.integration.ownership.converted import Scene, seed_built_run
-from tests.integration.ownership.test_current_install import (
+from tests.integration.ownership.current_install import (
     attach,
     first,
     guest,
