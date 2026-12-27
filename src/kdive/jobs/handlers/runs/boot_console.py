@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import NamedTuple
 from uuid import UUID, uuid4
 
@@ -39,7 +39,7 @@ class SavedConsole(NamedTuple):
     data: bytes
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(slots=True, kw_only=True)
 class BootConsole:
     """The console of the boot that one job attempt makes.
 
@@ -55,18 +55,21 @@ class BootConsole:
     store: ObjectStore
     credential: SecretStr
     mark: int = 0
+    _last_read: bytes | None = field(init=False, default=None)
 
     async def read(self) -> bytes | None:
         """Return the redacted text that this boot has written so far, or ``None``."""
         if self.snapshotter is None:
             return None
         try:
-            return await self.snapshotter.snapshot(self.system_id, self.mark) or None
+            text = await self.snapshotter.snapshot(self.system_id, self.mark) or None
         except ConsoleSnapshotReadError:
             raise
         except Exception:
             self._warn("reading the console failed")
             return None
+        self._last_read = text or self._last_read
+        return text
 
     async def save(self, data: bytes | None) -> SavedConsole | None:
         """Save ``data`` as an object and a row of its own, or return ``None``."""
@@ -88,8 +91,12 @@ class BootConsole:
         return SavedConsole(row.id, data)
 
     async def read_and_save(self) -> SavedConsole | None:
-        """Read the console and save it."""
-        return await self.save(await self.read())
+        """Read the console and save it, or what an earlier read of this boot returned."""
+        try:
+            await self.read()
+        finally:
+            saved = await self.save(self._last_read)
+        return saved
 
     def _create(self, data: bytes) -> StoredArtifact:
         """Create the object under a key that no other attempt uses."""

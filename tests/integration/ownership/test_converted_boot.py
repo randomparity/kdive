@@ -226,6 +226,31 @@ def test_a_boot_whose_last_attempt_failed_can_be_requested_again(
     _run(migrated_url, authority_role_dsns, drive, max_attempts=1)
 
 
+def test_a_failing_boot_delays_a_teardown_by_one_call(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        world.script_boot(BootScript(ready=False))
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(world.work(delayed=True))
+            await world.called()
+            teardown = await world.request_teardown()
+            assert await world.work() is None, "the hold was skipped"
+            world.end_call()
+        await _expect(world, job="queued", step="pending", results=["partial"], calls=1)
+        refused = await world.work()
+        assert refused is not None and refused.id == world.job.id
+        await _expect(world, job="failed", step="pending", results=["partial"], calls=1)
+        (row,) = await world.rows("SELECT * FROM jobs WHERE id = %s", world.job.id)
+        assert row["failure_context"]["failure_detail_reason"] == "system_not_ready"
+        done = await world.work()
+        assert done is not None and str(done.id) == teardown
+        (system,) = await world.rows("SELECT state FROM systems WHERE id = %s", world.system)
+        assert system["state"] == "torn_down"
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
 def test_a_timeout_does_not_end_the_call(migrated_url: str, authority_role_dsns: _Dsns) -> None:
     async def drive(world: Scene) -> None:
         with patch.object(work, "_DELAY_LIMIT_S", 0.1):

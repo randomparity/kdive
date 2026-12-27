@@ -350,8 +350,8 @@ prove that an interrupted one has ended (#3940, #3941, #3942).
 
 - **Remote-libvirt cannot prove that yet.** Provision and teardown there fail with
   `provider_change_not_recoverable`, except for Systems that the provider-host authority owns.
-  Reprovision there is refused for every System. `runs.install` there fails in the same way, unless
-  the provider-host authority will apply the kernel.
+  Reprovision there is refused for every System. `runs.install` and `runs.boot` there fail in the
+  same way, unless the provider-host authority applies the kernel.
   **Before you upgrade, tear down every remote System**: after the upgrade KDIVE cannot do it.
 - **Let running provisions, reprovisions, installs and boots finish before you upgrade.** KDIVE has no
   record of a call that the old version made. An interrupted job runs again if it has attempts left.
@@ -389,7 +389,8 @@ prove that an interrupted one has ended (#3940, #3941, #3942).
   `systems.reprovision` or `systems.teardown`.
 - **`systems.reprovision` is refused while a boot runs.** It returns `conflict` with the reason
   `system_held`. Older versions queued it and dropped the result of the boot. Wait for the boot job
-  and call it again, or call `systems.teardown`, which is queued and starts after the boot. Nothing
+  and call it again, or call `systems.teardown`, which is queued and starts after the current boot
+  attempt. A boot that failed is not tried again while a teardown waits. Nothing
   interrupts the wait for a guest that never becomes ready, not even `jobs.cancel`, before its own
   time limit. With local libvirt that limit is `KDIVE_LIBVIRT_BOOT_WINDOW_S`, 900 seconds by default,
   after the old guest was stopped. For a guest without KVM it is multiplied by
