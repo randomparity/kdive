@@ -359,11 +359,15 @@ of a boot is saved. For a boot the rules mean:
 **Which kernel runs.** A provider may have a read-only port that says whether the guest runs the
 kernel that a Run installed. The handler asks it before it saves a boot. If another kernel runs, the
 boot fails with `unexpected_kernel` and is not retried, also if the guest was ready or crashed as
-expected. If the provider has no such port or cannot tell, the boot is judged as before. The fake
-provider has the port. The real providers get it with #3948.
+expected. If the provider has no such port or cannot tell, the boot is judged as before. If the port
+reports an error, the boot fails with that error. The fake provider has the port. The real providers
+get it with #3948.
 
 **An install for a provider-host authority** makes no provider call, so it begins no change. Its step
 is saved under the claim, and only while no change of the System is open.
+
+**Console parts** that rotation saves belong to the Run of the latest recorded boot, whatever its
+result, because that boot started the guest again.
 
 **A change requested during a boot** waits for it or is refused, as during an install. So
 `systems.reprovision` is refused with `system_held`, where it was queued before, and a teardown

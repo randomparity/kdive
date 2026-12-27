@@ -352,7 +352,8 @@ prove that an interrupted one has ended (#3940, #3941, #3942).
   record of a call that the old version made. An interrupted job runs again if it has attempts left.
   If it has none, the System becomes `failed` without a teardown; run `systems.teardown` on it.
   After an install only the job and its Run fail. The guest may then hold parts of the kernel, so
-  run `systems.reprovision` or `systems.teardown`.
+  run `systems.reprovision` or `systems.teardown`. After a boot only the job fails;
+  install and boot the Run again.
 - **Install every Run again before you boot or debug it.** KDIVE did not record in which guest an
   older version installed a kernel, so it refuses `runs.boot` and `debug.start_session` with
   `install_not_recorded` until `runs.install` has succeeded again. This also holds for a guest that
