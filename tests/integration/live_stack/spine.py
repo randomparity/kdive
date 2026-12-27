@@ -314,7 +314,7 @@ class ConsoleObservation:
                 # Parts are keyed under the System's provider: local- or remote-libvirt.
                 match = re.fullmatch(
                     rf"(?:local|remote-libvirt)/systems/{re.escape(system_id)}"
-                    r"/console-part-(\d+)-(\d+)",
+                    r"/console-part-(\d+)-(\d+)(?:-[0-9a-f-]{36})?",
                     key,
                 )
                 if match is None:

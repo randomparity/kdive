@@ -165,3 +165,30 @@ an object-store sidecar, not a DB column.
   `systems` column. Rejected: the offset is internal capture bookkeeping with no query/authz need, so an
   object-store sidecar co-located with the parts is lighter than a schema column. (The one migration
   this work does take, 0053, is only the additive `jobs_kind_check` widening for the job kind.)
+
+## Amendment (2026-12-27): the position is saved with the parts (#3989)
+
+This record kept the position of local rotation in an object, because nothing queries it. That
+reason is still true, but it is not enough. The object was written after the rows of the parts and
+without a check of the worker's claim (ADR 0902). A worker that had lost its job could move the
+position back. A failure between the two writes, followed by a power cycle, could lose the first
+parts of the next boot, because they got the names of the parts that were already saved.
+
+- **One transaction.** The table `console_cursors` (migration 0222) holds one row per local System.
+  The worker takes the System lock and checks that the System is live, that it still holds the job,
+  and that the position is the one it started from. Then it saves the rows of the parts and the
+  new position together. If a check fails, it saves nothing.
+- **Names of its own.** Each attempt uploads its parts as `console-part-<gen>-<index>-<id>`, with an
+  id that no other attempt uses. So it cannot replace the bytes of a saved part. It deletes its
+  objects if it could not save them. If the worker dies first, the System-object sweep (ADR-0524)
+  deletes them once the System is gone.
+- **The boot is read with the text.** The worker reads the marker of the boot together with the log.
+  Before, the reconciler read it when it queued the job, so a restart in between could put text of
+  the new boot under the old generation.
+- **Access.** The row holds guest text that is not yet in a part. Only the worker can read it. The
+  reconciler can only delete the row, when it finishes a teardown.
+- **Upgrade.** The old positions are not read. A System that has parts starts a new generation, so
+  the log of its current boot is saved once more. The sweep deletes the old objects once their
+  System is gone.
+
+Remote parts and their names do not change.

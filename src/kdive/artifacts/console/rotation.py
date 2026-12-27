@@ -17,7 +17,7 @@ ever holds a secret raw. A secret straddling the delta's trailing edge stays raw
 the held-back carry and is rejoined and redacted on the next feed.
 
 The job is stateless across invocations, so the carry and the monotonic per-boot
-part index live in :class:`RotationState` (persisted by the sidecar). Keying parts
+part index live in :class:`RotationState` (saved by ``cursor``). Keying parts
 by a monotonic ``index`` — not a plaintext byte offset — is required because the
 carry means a part's logical start is not a clean file offset.
 """
@@ -36,7 +36,7 @@ Redact = Callable[[bytes], bytes]
 
 @dataclass(frozen=True, slots=True)
 class RotationState:
-    """Resumable rotation cursor for one System (persisted by the sidecar).
+    """Resumable rotation cursor for one System (saved by ``cursor``).
 
     Attributes:
         plaintext_offset: Plaintext bytes consumed from the file so far; the next feed
@@ -170,11 +170,11 @@ def rotate(
     Pure: no I/O. Processes only the unconsumed delta ``file_bytes[offset:]`` through a
     :class:`SeamRotator`, so per-job work is bounded by the new bytes and the held-back tail
     lives in the carry rather than being re-read. A re-run from the same (un-advanced) state
-    reproduces the identical ``(gen, index)`` parts, so a retry after a crash-before-sidecar is a
-    no-op.
+    reproduces the identical ``(gen, index)`` parts, so an
+    attempt that saved nothing loses nothing.
 
     Args:
-        state: The resumable cursor from the prior run (the sidecar's persisted state).
+        state: The resumable cursor from the prior run (the saved cursor).
         file_bytes: The full current console file contents.
         boot_id: The boot identity of ``file_bytes``; a change starts a new generation.
         redact: A pure ``bytes -> bytes`` redaction applied before any part is sealed.
