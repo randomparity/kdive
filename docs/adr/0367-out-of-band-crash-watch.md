@@ -141,8 +141,10 @@ boot is left to a new watch. Two signs show a new boot:
   the marker and the log stay. The watch then ends at the next `Linux version` line with timestamp
   zero, and it still scans the text before that line. This also works on remote consoles. It does
   not work if the command line hides that line (`quiet`) or turns off kernel timestamps; there a
-  watch can still run on into the next boot. The same is true if the first read holds no kernel
-  line with a timestamp, although the guest is long up: the watch then takes the guest for one
-  that is still starting, and the next banner for its own.
+  watch can still run on into the next boot.
 
 A guest that writes a copy of that line to its console ends the watch as well.
+
+A watch can also run on into the next boot if its first read holds no kernel line with a timestamp,
+although the guest is long up. The watch then takes the guest for one that is still starting, and
+the next banner for its own.
