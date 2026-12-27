@@ -144,3 +144,7 @@ boot is left to a new watch. Two signs show a new boot:
   watch can still run on into the next boot.
 
 A guest that writes a copy of that line to its console ends the watch as well.
+
+A watch can also run on into the next boot if its first read holds no kernel line with a timestamp,
+although the guest is long up. The watch then takes the guest for one that is still starting, and
+the next banner for its own.

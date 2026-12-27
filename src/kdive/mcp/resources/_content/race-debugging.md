@@ -52,8 +52,9 @@ interpret its effect.
    been missed. A reset, a power cycle, a reboot inside the guest and every restart on
    remote-libvirt are seen only by the first line of the new kernel, `Linux version ...`. If
    the command line hides it (for example with `quiet`) or turns off kernel timestamps, the
-   watch runs on into the next boot. No verdict, nor an
-   SSH disconnect, establishes the guest's current state. Use `runs.get`
+   watch runs on into the next boot. It does so too if the console had no kernel line with a
+   timestamp when the watch began, for example because collection had only just started.
+   No verdict, nor an SSH disconnect, establishes the guest's current state. Use `runs.get`
    and the artifact tools to read persisted console evidence, especially if SSH drops.
 5. **Capture or repeat.** The watch does not mark the System CRASHED. Check `systems.get`
    before `vmcore.fetch`, which requires that state; wait for capture success before

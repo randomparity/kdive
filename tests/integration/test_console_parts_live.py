@@ -7,7 +7,7 @@ issuer or the stack; an unresolvable KDIVE_GUEST_IMAGE fails loud instead, so th
 prerequisite can no longer go missing and still read as a passing tier (#2518).
 
 Proves the #892 gap is closed: a System whose Run has already reached ``succeeded`` continues
-to accumulate ``console-part-<gen>-<index>`` artifacts via the reconciler's ``console_rotate``
+to accumulate ``console-part-<gen>-<index>-<id>`` artifacts via the reconciler's ``console_rotate``
 sweep. Specifically:
 
 1. ``artifacts.list(system_id)`` grows new ``console-part-*`` rows after the Run is terminal

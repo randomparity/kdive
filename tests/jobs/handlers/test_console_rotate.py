@@ -12,10 +12,9 @@ from __future__ import annotations
 import asyncio
 import gzip
 import hashlib
-import struct
+import threading
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
 from uuid import UUID, uuid4
@@ -24,23 +23,26 @@ import psycopg
 import pytest
 from psycopg_pool import AsyncConnectionPool
 
+from kdive.artifacts.console.cursor import ZERO, read_cursor
 from kdive.artifacts.console.rotation import RotationState, rotate
-from kdive.artifacts.console.sidecar import read_sidecar
 from kdive.artifacts.storage import (
     ArtifactWriteRequest,
-    FetchedArtifact,
     HeadResult,
     StoredArtifact,
 )
 from kdive.db.locks import LockScope, advisory_xact_lock
-from kdive.domain.capacity.state import JobState
 from kdive.domain.catalog.artifacts import Sensitivity
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import Job, JobKind
 from kdive.jobs.handlers.console import console_rotate
+from kdive.jobs.payloads import Authorizing, ConsoleRotatePayload
+from kdive.providers.local_libvirt.lifecycle import storage
+from kdive.providers.shared import runtime_paths
 from kdive.security.secrets.secret_registry import SecretRegistry
+from kdive.services.effects import ClaimLost
 from kdive.store.objectstore import ObjectStore
 from tests.clock import STORE_MTIME
+from tests.support.worker_fence import enqueue_and_claim, run_claimed
 
 _CONSOLE = b"console-line payload bytes\n" * 6000  # ~158 KiB -> several rotation parts (64 KiB)
 _WORKER_DSN: ContextVar[str] = ContextVar("console_rotate_worker_dsn")
@@ -62,6 +64,8 @@ class _FakeStore:
     def __init__(self) -> None:
         self.objects: dict[str, tuple[bytes, Sensitivity, str, str | None]] = {}
         self.put_calls: list[str] = []
+        self.deleted: list[str] = []
+        self.backend_pid: int | None = None
 
     def put_artifact(self, request: ArtifactWriteRequest) -> StoredArtifact:
         key = request.key()
@@ -76,12 +80,6 @@ class _FakeStore:
         return StoredArtifact(
             key, etag, request.sensitivity, request.retention_class, version_id="test-version"
         )
-
-    def get_artifact(self, key: str, _etag: str | None) -> FetchedArtifact:
-        if key not in self.objects:
-            raise KeyError(key)
-        data, sensitivity, retention, _enc = self.objects[key]
-        return FetchedArtifact(data, sensitivity, retention)
 
     def head(self, key: str) -> HeadResult | None:
         if key not in self.objects:
@@ -100,28 +98,23 @@ class _FakeStore:
             version_id="test-version",
         )
 
+    def delete_version(self, key: str, version_id: str) -> None:
+        self.deleted.append(key)
+        self.objects.pop(key, None)
+
     def part_puts(self) -> list[str]:
         return [k for k in self.put_calls if "console-part-" in k]
 
 
-def _job(system_id: UUID, boot_id: str) -> Job:
-    now = datetime(2026, 1, 1, tzinfo=UTC)
-    return Job(
-        id=uuid4(),
-        created_at=now,
-        updated_at=now,
-        kind=JobKind.CONSOLE_ROTATE,
-        payload={"system_id": str(system_id), "boot_id": boot_id},
-        state=JobState.RUNNING,
-        max_attempts=1,
-        authorizing={"principal": "reconciler", "agent_session": None, "project": "local"},
-        dedup_key=f"console_rotate:{system_id}",
-    )
+def _boot(log: Path, data: bytes) -> None:
+    """Start the guest as the provider does, and let the new boot write ``data``."""
+    storage._prepare_console_log(log)
+    log.write_bytes(data)
 
 
 def _write_console(tmp_path: Path, system_id: UUID, data: bytes) -> Path:
     log = tmp_path / f"{system_id}.log"
-    log.write_bytes(data)
+    _boot(log, data)
     return log
 
 
@@ -141,18 +134,33 @@ async def _seed_system(pool: AsyncConnectionPool, system_id: UUID, state: str) -
         )
 
 
-async def _run_handler(pool: AsyncConnectionPool, store: _FakeStore, job: Job) -> str | None:
-    del pool
-    async with (
-        AsyncConnectionPool(_WORKER_DSN.get(), min_size=1, max_size=2, open=False) as worker_pool,
-        worker_pool.connection() as conn,
-    ):
-        return await console_rotate.console_rotate_handler(
+async def _claim(pool: AsyncConnectionPool, system_id: UUID) -> Job:
+    async with pool.connection() as conn:
+        return await enqueue_and_claim(
+            conn,
+            JobKind.CONSOLE_ROTATE,
+            ConsoleRotatePayload(system_id=str(system_id)),
+            Authorizing(principal="reconciler", project="local"),
+            f"console_rotate:{system_id}:{uuid4()}",
+        )
+
+
+async def _run_handler(pool: AsyncConnectionPool, store: _FakeStore, system_id: UUID) -> str | None:
+    """Claim a rotation and run it as the worker does: under its role and in autocommit."""
+    job = await _claim(pool, system_id)
+    async with await psycopg.AsyncConnection.connect(_WORKER_DSN.get()) as conn:
+        store.backend_pid = conn.info.backend_pid
+        return await run_claimed(
+            console_rotate.console_rotate_handler,
             conn,
             job,
-            secret_registry=SecretRegistry(),
             artifact_store=cast(ObjectStore, store),
         )
+
+
+async def _cursor(pool: AsyncConnectionPool, system_id: UUID) -> RotationState:
+    async with pool.connection() as conn:
+        return await read_cursor(conn, system_id)
 
 
 async def _row_keys(pool: AsyncConnectionPool, system_id: UUID) -> list[str]:
@@ -165,21 +173,25 @@ async def _row_keys(pool: AsyncConnectionPool, system_id: UUID) -> list[str]:
         return [row[0] for row in await cur.fetchall()]
 
 
-def _expected_parts(boot_id: str) -> list[tuple[str, bytes]]:
-    """Independent oracle: the pure rotate() parts the handler must store, keyed by object name."""
+def _name(key: str) -> str:
+    """The name of a part without the id of its attempt."""
+    return key.rsplit("/", 1)[1][:-37]
+
+
+def _expected_parts() -> list[tuple[str, bytes]]:
+    """Independent oracle: the pure rotate() parts the handler must store, keyed by name."""
     redact = console_rotate._make_redactor(SecretRegistry())
-    state = RotationState(plaintext_offset=0, carry=b"", next_index=0, boot_gen=0, boot_id=None)
-    result = rotate(state, _CONSOLE, boot_id, redact)
+    result = rotate(ZERO, _CONSOLE, "any", redact)
     return [(console_rotate.part_object_name(p.gen, p.index), p.redacted) for p in result.parts]
 
 
-def test_growing_console_seals_redacted_gzip_parts_and_advances_sidecar(
+def test_growing_console_seals_redacted_gzip_parts_and_advances_cursor(
     migrated_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     system_id = uuid4()
     log = _write_console(tmp_path, system_id, _CONSOLE)
     monkeypatch.setattr(console_rotate, "console_log_path", lambda _sid: log)
-    expected = _expected_parts("boot-A")
+    expected = _expected_parts()
     assert expected, "fixture console must exceed the 64 KiB rotation threshold"
 
     async def _run() -> tuple[_FakeStore, list[str], RotationState]:
@@ -187,59 +199,21 @@ def test_growing_console_seals_redacted_gzip_parts_and_advances_sidecar(
             await pool.open()
             await _seed_system(pool, system_id, "ready")
             store = _FakeStore()
-            await _run_handler(pool, store, _job(system_id, "boot-A"))
-            keys = await _row_keys(pool, system_id)
-            state = read_sidecar(cast(ObjectStore, store), "local", system_id)
-        return store, keys, state
+            await _run_handler(pool, store, system_id)
+            await _run_handler(pool, store, system_id)  # nothing new to save
+            return store, await _row_keys(pool, system_id), await _cursor(pool, system_id)
 
     store, row_keys, state = asyncio.run(_run())
 
-    for name, redacted in expected:
-        key = f"local/systems/{system_id}/{name}"
-        assert key in store.objects, f"missing part object {name}"
+    assert set(row_keys) == set(store.objects) and len(row_keys) == len(expected)
+    for key, (name, redacted) in zip(sorted(row_keys), expected, strict=True):
+        assert key.startswith(f"local/systems/{system_id}/") and _name(key) == name
         data, sensitivity, retention, encoding = store.objects[key]
-        assert sensitivity is Sensitivity.REDACTED
-        assert retention == "console"
-        assert encoding == "gzip"
-        head = store.head(key)
-        assert head is not None and head.content_encoding == "gzip"
+        assert (sensitivity, retention, encoding) == (Sensitivity.REDACTED, "console", "gzip")
         assert gzip.decompress(data) == redacted
-        assert key in row_keys
     assert state.plaintext_offset == len(_CONSOLE)
-    assert state.boot_id == "boot-A"
+    assert state.boot_id == log.with_suffix(".boot").read_text()
     assert state.next_index == len(expected)
-
-
-def test_idempotent_retry_after_crash_before_sidecar_write(
-    migrated_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    system_id = uuid4()
-    log = _write_console(tmp_path, system_id, _CONSOLE)
-    monkeypatch.setattr(console_rotate, "console_log_path", lambda _sid: log)
-    sidecar_key = f"local/systems/{system_id}/console-rotation-state.json"
-
-    async def _run() -> tuple[list[str], list[str], list[str]]:
-        async with AsyncConnectionPool(migrated_url, min_size=1, max_size=2, open=False) as pool:
-            await pool.open()
-            await _seed_system(pool, system_id, "ready")
-            store = _FakeStore()
-            await _run_handler(pool, store, _job(system_id, "boot-A"))
-            first_parts = list(store.part_puts())
-            # Simulate a crash before the sidecar advanced: drop the cursor so the retry
-            # re-rotates from the pre-run (ZERO) state and must seal nothing new.
-            store.objects.pop(sidecar_key, None)
-            await _run_handler(pool, store, _job(system_id, "boot-A"))
-            all_parts = list(store.part_puts())
-            rows = await _row_keys(pool, system_id)
-        return first_parts, all_parts, rows
-
-    first_parts, all_parts, rows = asyncio.run(_run())
-
-    assert first_parts, "first run must seal at least one part"
-    assert sorted(first_parts) == sorted(set(first_parts)), "no duplicate part puts within a run"
-    assert all_parts == first_parts, "retry must not re-store any part object"
-    assert sorted(rows) == sorted(set(rows)), "no duplicate artifact rows on retry"
-    assert len(rows) == len(first_parts)
 
 
 def test_best_effort_when_console_unreadable_registers_no_parts(
@@ -255,14 +229,14 @@ def test_best_effort_when_console_unreadable_registers_no_parts(
         )
 
     monkeypatch.setattr(console_rotate, "console_log_path", lambda _sid: Path("/nonexistent.log"))
-    monkeypatch.setattr(console_rotate, "read_console_log", _raise)
+    monkeypatch.setattr(runtime_paths, "read_console_log", _raise)
 
     async def _run() -> tuple[str | None, list[str], list[str]]:
         async with AsyncConnectionPool(migrated_url, min_size=1, max_size=2, open=False) as pool:
             await pool.open()
             await _seed_system(pool, system_id, "ready")
             store = _FakeStore()
-            result = await _run_handler(pool, store, _job(system_id, "boot-A"))
+            result = await _run_handler(pool, store, system_id)
             rows = await _row_keys(pool, system_id)
         return result, rows, store.part_puts()
 
@@ -273,7 +247,7 @@ def test_best_effort_when_console_unreadable_registers_no_parts(
     assert part_puts == []
 
 
-def test_boot_id_change_starts_new_part_generation(
+def test_the_next_boot_starts_new_part_generation(
     migrated_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     system_id = uuid4()
@@ -285,14 +259,15 @@ def test_boot_id_change_starts_new_part_generation(
             await pool.open()
             await _seed_system(pool, system_id, "ready")
             store = _FakeStore()
-            await _run_handler(pool, store, _job(system_id, "boot-A"))
-            await _run_handler(pool, store, _job(system_id, "boot-B"))
+            await _run_handler(pool, store, system_id)
+            _boot(log, _CONSOLE)
+            await _run_handler(pool, store, system_id)
             return await _row_keys(pool, system_id)
 
     rows = asyncio.run(_run())
 
     assert any("console-part-0-" in key for key in rows), "first boot seals generation 0"
-    assert any("console-part-1-" in key for key in rows), "boot-id change seals generation 1"
+    assert any("console-part-1-" in key for key in rows), "the next boot seals generation 1"
 
 
 def test_rotate_decodes_invalid_utf8_and_locates_log_by_system_id(
@@ -307,14 +282,14 @@ def test_rotate_decodes_invalid_utf8_and_locates_log_by_system_id(
     system_id = uuid4()
     monkeypatch.setattr(console_rotate, "console_log_path", lambda sid: tmp_path / f"{sid}.log")
     bad = b"console-line payload \xff bytes\n" * 6000  # invalid UTF-8, > 64 KiB -> seals parts
-    (tmp_path / f"{system_id}.log").write_bytes(bad)
+    _write_console(tmp_path, system_id, bad)
 
     async def _run() -> tuple[str | None, _FakeStore]:
         async with AsyncConnectionPool(migrated_url, min_size=1, max_size=2, open=False) as pool:
             await pool.open()
             await _seed_system(pool, system_id, "ready")
             store = _FakeStore()
-            result = await _run_handler(pool, store, _job(system_id, "boot-A"))
+            result = await _run_handler(pool, store, system_id)
             return result, store
 
     result, store = asyncio.run(_run())
@@ -331,10 +306,9 @@ def test_terminal_system_seals_no_parts_after_teardown(
 ) -> None:
     """A console_rotate job that runs after teardown must seal nothing (teardown-race guard).
 
-    Teardown reclaims the parts/sidecar and sets the System ``torn_down`` under the per-System
-    advisory lock; a console_rotate job swept while the System was ``ready`` can still run after
-    that. Without the live-state guard it would re-seal gen-0 parts from the still-present console
-    log (the sidecar is gone, so it resumes from ZERO) and orphan them past teardown.
+    A job queued while the System was ``ready`` can still run after its teardown. Without the
+    live-state guard it would save parts of the log that is still there, and nothing would remove
+    them.
     """
     system_id = uuid4()
     log = _write_console(tmp_path, system_id, _CONSOLE)
@@ -345,7 +319,7 @@ def test_terminal_system_seals_no_parts_after_teardown(
             await pool.open()
             await _seed_system(pool, system_id, "torn_down")
             store = _FakeStore()
-            result = await _run_handler(pool, store, _job(system_id, "boot-A"))
+            result = await _run_handler(pool, store, system_id)
             rows = await _row_keys(pool, system_id)
         return result, rows, store.part_puts()
 
@@ -403,7 +377,7 @@ def test_parts_attributed_to_booted_run(
             await pool.open()
             await _seed_system(pool, system_id, "ready")
             run_id = await _seed_booted_run(pool, system_id)
-            result = await _run_handler(pool, _FakeStore(), _job(system_id, "boot-A"))
+            result = await _run_handler(pool, _FakeStore(), system_id)
             return run_id, await _part_run_ids(pool, system_id), result
 
     run_id, part_run_ids, result = asyncio.run(_run())
@@ -423,7 +397,7 @@ def test_parts_uncorrelated_when_no_boot_step(
         async with AsyncConnectionPool(migrated_url, min_size=1, max_size=2, open=False) as pool:
             await pool.open()
             await _seed_system(pool, system_id, "ready")  # no Run / no boot step
-            result = await _run_handler(pool, _FakeStore(), _job(system_id, "boot-A"))
+            result = await _run_handler(pool, _FakeStore(), system_id)
             return await _part_run_ids(pool, system_id), result
 
     part_run_ids, result = asyncio.run(_run())
@@ -432,7 +406,7 @@ def test_parts_uncorrelated_when_no_boot_step(
     assert all(rid is None for rid in part_run_ids), part_run_ids
 
 
-def test_resolver_failure_degrades_to_null_and_advances_sidecar(
+def test_resolver_failure_degrades_to_null_and_advances_cursor(
     migrated_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     system_id = uuid4()
@@ -450,14 +424,14 @@ def test_resolver_failure_degrades_to_null_and_advances_sidecar(
             await _seed_system(pool, system_id, "ready")
             await _seed_booted_run(pool, system_id)
             store = _FakeStore()
-            result = await _run_handler(pool, store, _job(system_id, "boot-A"))
-            state = read_sidecar(cast(ObjectStore, store), "local", system_id)
+            result = await _run_handler(pool, store, system_id)
+            state = await _cursor(pool, system_id)
             return await _part_run_ids(pool, system_id), result, state.plaintext_offset
 
     part_run_ids, result, offset = asyncio.run(_run())
     assert result == str(system_id), "a resolver failure must not fail the rotation job"
     assert part_run_ids and all(rid is None for rid in part_run_ids), part_run_ids
-    assert offset == len(_CONSOLE), "the sidecar still advances so rotation does not stall"
+    assert offset == len(_CONSOLE), "the cursor still advances so rotation does not stall"
 
 
 # --- Lock span over the part PUTs (#1725, ADR-0519) ------------------------------------
@@ -500,21 +474,13 @@ class _LockProbingStore(_FakeStore):
     def __init__(self, url: str) -> None:
         super().__init__()
         self._url = url
-        self.backend_pid: int | None = None
         self.locks_at_part_put: list[int] = []
-        self.deleted: list[str] = []
-        self.deleted_versions: list[tuple[str, str]] = []
 
     def put_artifact(self, request: ArtifactWriteRequest) -> StoredArtifact:
         if "console-part-" in request.key():
             assert self.backend_pid is not None, "the test must publish the handler's backend pid"
             self.locks_at_part_put.append(_advisory_locks_held_by(self._url, self.backend_pid))
         return super().put_artifact(request)
-
-    def delete_version(self, key: str, version_id: str) -> None:
-        self.deleted.append(key)
-        self.deleted_versions.append((key, version_id))
-        self.objects.pop(key, None)
 
 
 class _TearingDownStore(_LockProbingStore):
@@ -535,33 +501,6 @@ class _TearingDownStore(_LockProbingStore):
         return super().put_artifact(request)
 
 
-async def _run_probing(pool: AsyncConnectionPool, store: _LockProbingStore, job: Job) -> str | None:
-    """Drive the handler the way the worker dispatches it, exposing its backend pid to the store.
-
-    ``set_autocommit(True)`` mirrors ``JobWorker._run_handler`` and is load-bearing, not
-    incidental: on a pooled non-autocommit connection the handler's ``conn.transaction()`` blocks
-    are savepoints inside one implicit transaction that the pool ends, so a
-    ``pg_advisory_xact_lock`` would outlive every block regardless of where the PUTs sit
-    (ADR-0506/ADR-0516). Only under the worker's dispatch does releasing the lock mean anything.
-    """
-    del pool
-    async with (
-        AsyncConnectionPool(_WORKER_DSN.get(), min_size=1, max_size=2, open=False) as worker_pool,
-        worker_pool.connection() as conn,
-    ):
-        await conn.set_autocommit(True)
-        store.backend_pid = conn.info.backend_pid
-        try:
-            return await console_rotate.console_rotate_handler(
-                conn,
-                job,
-                secret_registry=SecretRegistry(),
-                artifact_store=cast(ObjectStore, store),
-            )
-        finally:
-            await conn.set_autocommit(False)
-
-
 def test_part_puts_hold_no_advisory_lock(
     migrated_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -580,7 +519,7 @@ def test_part_puts_hold_no_advisory_lock(
             await pool.open()
             await _seed_system(pool, system_id, "ready")
             store = _LockProbingStore(migrated_url)
-            result = await _run_probing(pool, store, _job(system_id, "boot-A"))
+            result = await _run_handler(pool, store, system_id)
             return (
                 result,
                 store,
@@ -601,21 +540,20 @@ def test_teardown_during_part_puts_discards_the_unregistered_objects(
 ) -> None:
     """A teardown landing while the part objects are in flight registers none and deletes them.
 
-    ``_reclaim_console_artifacts`` selects the keys to delete *from the artifacts rows*, so parts
-    written after that sweep has run would survive it permanently. The sidecar must also stay
-    where it was, so the next rotation re-derives these parts rather than skipping them.
+    The teardown selects the keys to delete *from the artifacts rows*, so parts
+    written after that sweep has run would outlive it.
     """
     system_id = uuid4()
     log = _write_console(tmp_path, system_id, _CONSOLE)
     monkeypatch.setattr(console_rotate, "console_log_path", lambda _sid: log)
-    sidecar_key = f"local/systems/{system_id}/console-rotation-state.json"
 
     async def _run():
         async with AsyncConnectionPool(migrated_url, min_size=1, max_size=2, open=False) as pool:
             await pool.open()
             await _seed_system(pool, system_id, "ready")
             store = _TearingDownStore(migrated_url, system_id)
-            result = await _run_probing(pool, store, _job(system_id, "boot-A"))
+            result = await _run_handler(pool, store, system_id)
+            assert await _cursor(pool, system_id) == ZERO
             return result, store, await _row_keys(pool, system_id)
 
     result, store, rows = asyncio.run(_run())
@@ -623,8 +561,7 @@ def test_teardown_during_part_puts_discards_the_unregistered_objects(
     assert store.torn_down  # the race actually fired
     assert len(store.deleted) > 1  # every part this attempt wrote was deleted
     assert store.deleted == store.part_puts()  # ...and exactly those, in the order written
-    assert store.objects == {}  # nothing survived, sidecar included
-    assert sidecar_key not in store.objects  # the cursor was not advanced past unsealed parts
+    assert store.objects == {}
     assert rows == []
 
 
@@ -639,7 +576,6 @@ def test_discard_failure_does_not_mask_the_teardown_outcome(
     class _UndeletableStore(_TearingDownStore):
         def delete_version(self, key: str, version_id: str) -> None:
             self.deleted.append(key)
-            self.deleted_versions.append((key, version_id))
             raise CategorizedError(
                 "delete_object failed", category=ErrorCategory.INFRASTRUCTURE_FAILURE
             )
@@ -649,7 +585,7 @@ def test_discard_failure_does_not_mask_the_teardown_outcome(
             await pool.open()
             await _seed_system(pool, system_id, "ready")
             store = _UndeletableStore(migrated_url, system_id)
-            result = await _run_probing(pool, store, _job(system_id, "boot-A"))
+            result = await _run_handler(pool, store, system_id)
             return result, store, await _row_keys(pool, system_id)
 
     result, store, rows = asyncio.run(_run())
@@ -658,42 +594,98 @@ def test_discard_failure_does_not_mask_the_teardown_outcome(
     assert rows == []
 
 
-def test_part_objects_are_byte_deterministic(
-    migrated_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+# --- One conditional write (#3989) ------------------------------------------------------
+
+
+class _StallingStore(_FakeStore):
+    """Holds the first upload until the test lets it go on."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reached, self.go_on = threading.Event(), threading.Event()
+
+    def put_artifact(self, request: ArtifactWriteRequest) -> StoredArtifact:
+        if not self.reached.is_set():
+            self.reached.set()
+            assert self.go_on.wait(30)
+        return super().put_artifact(request)
+
+
+@pytest.mark.parametrize("lost", ["claim", "race"])
+def test_a_late_attempt_changes_nothing(
+    migrated_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lost: str
 ) -> None:
-    """A re-derived part must compress to the same bytes, so its etag is a stable identity.
+    """While one attempt uploads, the guest is started again and another job rotates that boot.
 
-    A wall-clock stamp in the gzip header would give the same ``(gen, index)`` a different object
-    and a different etag on every rotation — defeating the insert-if-absent identity these parts
-    are keyed on, and manufacturing the etag drift ADR-0519's repair exists to correct.
-
-    CPython's ``gzip.compress`` default for ``mtime`` is 0 from 3.13 on (it was the current time
-    before), and this project pins ``requires-python = "==3.14.*"``, so today the handler would
-    be deterministic even without pinning it. That is exactly why this assertion is on the object
-    rather than on the call: it holds the property whoever supplies it, and it is the thing that
-    notices if the call or the runtime default moves again.
-
-    Asserted on the header's MTIME field rather than by compressing twice — two calls inside one
-    wall-clock second agree even when the stamp is live, so a "compress twice" test would pass
-    vacuously.
+    The late attempt has the same generation and part numbers. It lost its claim, or it still holds
+    it and is only too late.
     """
     system_id = uuid4()
     log = _write_console(tmp_path, system_id, _CONSOLE)
     monkeypatch.setattr(console_rotate, "console_log_path", lambda _sid: log)
 
-    async def _run() -> _FakeStore:
+    async def _run() -> None:
+        async with AsyncConnectionPool(migrated_url, min_size=1, max_size=3, open=False) as pool:
+            await pool.open()
+            await _seed_system(pool, system_id, "ready")
+            store = _StallingStore()
+            late = asyncio.create_task(_run_handler(pool, store, system_id))
+            assert await asyncio.to_thread(store.reached.wait, 30)
+            if lost == "claim":
+                async with pool.connection() as conn:
+                    await conn.execute("UPDATE jobs SET claim_number = claim_number + 1")
+            else:
+                _boot(log, b"text of the next boot\n" * 9000)
+                await _run_handler(pool, store, system_id)
+            objects = dict(store.objects)
+            before = await _cursor(pool, system_id), await _row_keys(pool, system_id)
+            store.go_on.set()
+            if lost == "claim":
+                with pytest.raises(ClaimLost):
+                    await late
+            else:
+                assert await late is None
+
+            assert (await _cursor(pool, system_id), await _row_keys(pool, system_id)) == before
+            assert store.objects == objects
+            assert set(objects) == set(before[1])
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("fails", ["upload", "position"])
+def test_a_failed_attempt_leaves_nothing_and_the_next_one_saves_all(
+    migrated_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    system_id = uuid4()
+    log = _write_console(tmp_path, system_id, _CONSOLE)
+    monkeypatch.setattr(console_rotate, "console_log_path", lambda _sid: log)
+
+    class _FailingStore(_FakeStore):
+        def put_artifact(self, request: ArtifactWriteRequest) -> StoredArtifact:
+            if fails == "upload" and self.objects:
+                raise RuntimeError("stopped")
+            return super().put_artifact(request)
+
+    async def _stop(*_args: object) -> None:
+        raise RuntimeError("stopped")
+
+    async def _run() -> None:
         async with AsyncConnectionPool(migrated_url, min_size=1, max_size=2, open=False) as pool:
             await pool.open()
             await _seed_system(pool, system_id, "ready")
-            store = _FakeStore()
-            await _run_handler(pool, store, _job(system_id, "boot-A"))
-            return store
+            store = _FailingStore()
+            with monkeypatch.context() as patch, pytest.raises(RuntimeError, match="stopped"):
+                if fails == "position":
+                    patch.setattr(console_rotate, "save_cursor", _stop)
+                await _run_handler(pool, store, system_id)
+            assert store.deleted and store.objects == {}
+            assert await _row_keys(pool, system_id) == []
+            assert await _cursor(pool, system_id) == ZERO
 
-    store = asyncio.run(_run())
-    part_keys = store.part_puts()
-    assert part_keys, "the fixture console must seal at least one part"
-    for key in part_keys:
-        data = store.objects[key][0]
-        assert data[:2] == b"\x1f\x8b", f"{key} is not a gzip member"
-        # Bytes 4..8 of a gzip member are its MTIME field, little-endian (RFC 1952 §2.3.1).
-        assert struct.unpack("<I", data[4:8])[0] == 0, f"{key} carries a wall-clock gzip stamp"
+            _boot(log, _CONSOLE)  # the next boot must not lose the parts of the failed attempt
+            await _run_handler(pool, _FakeStore(), system_id)
+            names = [_name(key) for key in await _row_keys(pool, system_id)]
+            assert names == [name for name, _data in _expected_parts()]
+
+    asyncio.run(_run())

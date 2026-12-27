@@ -166,6 +166,7 @@ _PROTECTED_TABLES = {
     "byo_console_leases",
     "capture_operation_cutoff",
     "capture_operations",
+    "console_cursors",
     "external_boot_acknowledged_retry_consumptions",
     "external_boot_activation_settlements",
     "external_boot_authorities",
@@ -283,6 +284,7 @@ _WORKER_SELECT = {
     "artifacts",
     "budgets",
     "component_uploads",
+    "console_cursors",
     "cost_class_coefficients",
     "debug_sessions",
     "effects",
@@ -320,6 +322,7 @@ _WORKER_MUTATIONS = {
     "INSERT": {
         "artifacts",
         "component_uploads",
+        "console_cursors",
         "egress_probe_guests",
         "host_dump_volume_leases",
         "image_catalog",
@@ -337,6 +340,7 @@ _WORKER_MUTATIONS = {
         "artifacts",
         "budgets",
         "component_uploads",
+        "console_cursors",
         "debug_sessions",
         "egress_probe_guests",
         "image_catalog",
@@ -352,6 +356,7 @@ _WORKER_MUTATIONS = {
     },
     "DELETE": {
         "artifacts",
+        "console_cursors",
         "host_dump_volume_leases",
         "object_write_leases",
         "rootfs_fetch_leases",
@@ -403,6 +408,7 @@ _RECONCILER_MUTATIONS = {
     },
     "DELETE": {
         "artifacts",
+        "console_cursors",
         "host_dump_volume_leases",
         "idempotency_keys",
         "image_catalog",

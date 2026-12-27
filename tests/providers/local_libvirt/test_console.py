@@ -18,7 +18,7 @@ from kdive.providers.core.runtime import ProviderRuntime
 from kdive.providers.local_libvirt import console
 from kdive.providers.local_libvirt.lifecycle import storage
 from kdive.providers.ports.console import ConsoleSnapshotReadError
-from kdive.providers.shared import console_evidence
+from kdive.providers.shared import console_evidence, runtime_paths
 from kdive.providers.shared.runtime_paths import libvirt_system_handle, read_console_log
 from kdive.security.secrets.secret_registry import SecretRegistry
 
@@ -53,12 +53,12 @@ def test_local_reader_never_mixes_two_boots(
     first = asyncio.run(reader.read_window(_CONN, uuid4()))
 
     def start_then_read(path: Path) -> bytes:
-        monkeypatch.setattr(console, "read_console_log", read_console_log)
+        monkeypatch.setattr(runtime_paths, "read_console_log", read_console_log)
         storage._prepare_console_log(path)
         path.write_bytes(b"second boot\n")
         return read_console_log(path)
 
-    monkeypatch.setattr(console, "read_console_log", start_then_read)
+    monkeypatch.setattr(runtime_paths, "read_console_log", start_then_read)
     second = asyncio.run(reader.read_window(_CONN, uuid4()))
 
     assert (first.data, second.data) == (b"first boot\n", b"second boot\n")
@@ -87,7 +87,7 @@ def test_local_reader_preserves_source_exception(monkeypatch: pytest.MonkeyPatch
     def fail(_path: Path) -> bytes:
         raise error
 
-    monkeypatch.setattr(console, "read_console_log", fail)
+    monkeypatch.setattr(runtime_paths, "read_console_log", fail)
     with pytest.raises(CategorizedError) as caught:
         asyncio.run(console.LocalLibvirtConsoleReader().read_window(_CONN, uuid4()))
     assert caught.value is error

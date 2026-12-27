@@ -242,6 +242,7 @@ def register_all_handlers(registry: HandlerRegistry, assembly: WorkerHandlerAsse
     )
     console_rotate.register_handlers(
         registry,
+        incarnation_credential=assembly.incarnation_credential,
         secret_registry=assembly.secret_registry,
         artifact_store=assembly.object_stores.store,
     )

@@ -177,6 +177,8 @@ async def _run_remote(url: str, store: _Store, gate: _Gate | None) -> int:
         "local/systems/12345678-1234-1234-1234-123456789abc/console-rotation-state.json",
         "local/systems/12345678-1234-1234-1234-123456789abc/"
         "console-0b0e4c7e-52a0-4a55-8f07-6f8a3c1d2e4f-9a0e4c7e-52a0-4a55-8f07-6f8a3c1d2e4f",
+        "local/systems/12345678-1234-1234-1234-123456789abc/"
+        "console-part-2-000013-9a0e4c7e-52a0-4a55-8f07-6f8a3c1d2e4f",
     ],
 )
 def test_local_parser_accepts_the_objects_that_may_lack_a_row(key: str) -> None:

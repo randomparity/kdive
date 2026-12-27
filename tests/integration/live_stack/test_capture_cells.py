@@ -1154,7 +1154,9 @@ def test_force_crash_preserves_evidence_and_original_failure(
         "old", "ready", refs={"object": "local/systems/system-1/console-part-1-000008"}
     )
     new = ToolResponse.success(
-        "new", "ready", refs={"object": "local/systems/system-1/console-part-1-000009"}
+        "new",
+        "ready",
+        refs={"object": f"local/systems/system-1/console-part-1-000009-{UUID(int=1)}"},
     )
     text = PANIC + "\nCPU: 0 PID: 1 6.18.54-kdive #1\n"
     responses: list[object] = [
