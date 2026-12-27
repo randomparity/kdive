@@ -241,8 +241,9 @@ time under the locks of the System and the Run. A refused job fails at once, bec
 not help. Its Run stays `succeeded` and can be installed again.
 
 **Limits.** A boot is not a recorded change yet. So another change can begin while the provider call
-of a boot runs. The result of such a boot is not saved. For the same reason a boot of another Run
-that failed is not seen when a debug session is requested. Restoring a snapshot puts back the old
+of a boot runs. The result of such a boot is not saved. For the same reason `debug.start_session`
+does not see a failed boot of another Run, or a power cycle after its install, although the guest may
+then run that other kernel. Restoring a snapshot puts back the old
 disk of the guest without a record, so it is not seen either.
 
 **Older installs.** An install that finished before migration 0220 has no record, so nobody can tell
