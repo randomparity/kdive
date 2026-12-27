@@ -11,12 +11,15 @@ watch's start offset (``mark``); the local serial log only grows while the guest
 (``append="on"`` plus the worker's per-start truncate, ADR-0576), so concurrent growth between
 polls is harmless.
 
-A watch belongs to the boot of its first read. If the provider starts the guest again during the
-watch, the log then holds another boot, and the last lines of the watched one were perhaps never
-read. So the watch stops with ``boot_ended``: it neither scans the new boot nor claims that no
-crash happened. It sees this by ``ConsoleWindowRead.boot_id``, or by a log that got shorter. A
-provider that reports no boot and only adds text (remote parts) gives neither sign, and there a
-watch can still run into the next boot.
+A watch belongs to the boot of its first read. If the guest starts again, the watch stops with
+``boot_ended``: it does not scan the new boot, and it does not claim that no crash happened. There
+are two ways to see a new boot:
+
+- A start that creates the domain empties the local log and changes ``ConsoleWindowRead.boot_id``.
+  The last lines of the watched boot are then perhaps lost. A log that got shorter counts too.
+- A reset, a power cycle or a reboot inside the guest keeps the domain and adds to the log. The
+  next kernel then prints its banner. The text before the banner is of the watched boot and is
+  still scanned. A kernel that hides its banner (``quiet``) is not seen.
 
 Because ``mark`` is snapshotted at worker pickup, a panic that landed before it (queue latency,
 or an at-least-once retry) is outside the scanned suffix and returns ``not_fired``.
@@ -29,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -61,6 +65,9 @@ CONTEXT_LINES = 3
 MATCHED_MAX_BYTES = 4096
 """Byte cap applied to the matched slice **after** redaction, so a boundary-straddling secret is
 masked before it can be cut and the returned field still stays compact."""
+
+_KERNEL_START = re.compile(rb"\[ *0\.0+\](?:\[[^\]\n]*\])? Linux version ")
+"""The banner, the first line of a kernel. Its zero timestamp sets it apart from firmware text."""
 
 Outcome = Literal["fired", "not_fired", "boot_ended"]
 
@@ -131,32 +138,38 @@ async def watch_console_for_crash(
     redact: Callable[[str], str],
     now: Callable[[], str],
     *,
-    mark: int,
-    boot_id: str | None,
+    first: ConsoleWindowRead,
     deadline_s: float,
     poll_interval: float,
     context_lines: int,
     max_bytes: int,
 ) -> WatchVerdict:
-    """Poll the console suffix past ``mark`` for a crash signature until the first hit or deadline.
+    """Poll the console text after ``first`` for a crash signature until a hit or the deadline.
 
     Pure and fully injectable: ``read_console`` yields the current console window, ``clock`` is a
     monotonic time source, ``redact`` masks the returned slice, and ``now`` stamps
-    ``observed_at``. Returns ``fired`` on the first ``first_crash_signature`` match past ``mark``,
-    else ``not_fired`` at the deadline. A read of another boot than ``boot_id``, or one shorter than
-    ``mark``, ends the watch with ``boot_ended``.
+    ``observed_at``. Returns ``fired`` on the first ``first_crash_signature`` match past
+    ``first``, ``boot_ended`` when the boot of ``first`` is over, and otherwise ``not_fired`` at
+    the deadline.
     """
     start = clock()
+    mark = len(first.data)
+    # With no banner yet, the guest is still starting and the next banner is its own.
+    own_banners = max(1, len(_KERNEL_START.findall(first.data)))
     while True:
         window = await read_console()
         elapsed = clock() - start
-        if window.boot_id != boot_id or len(window.data) < mark:
+        if window.boot_id != first.boot_id or len(window.data) < mark:
             return WatchVerdict("boot_ended", None, None, elapsed, now())
-        text = window.data[mark:].decode("utf-8", "replace")
+        banners = [found.start() for found in _KERNEL_START.finditer(window.data)]
+        next_boot = banners[own_banners] if len(banners) > own_banners else None
+        text = window.data[mark:next_boot].decode("utf-8", "replace")
         match = first_crash_signature(text)
         if match is not None:
             slice_text = _redacted_slice(text, match.start(), redact, context_lines, max_bytes)
             return WatchVerdict("fired", match.group(0), slice_text, elapsed, now())
+        if next_boot is not None:
+            return WatchVerdict("boot_ended", None, None, elapsed, now())
         if elapsed >= deadline_s:
             return WatchVerdict("not_fired", None, None, elapsed, now())
         await sleep(min(poll_interval, deadline_s - elapsed))
@@ -234,8 +247,7 @@ async def watch_for_crash_handler(
         time.monotonic,
         redactor.redact_text,
         _observed_at,
-        mark=len(first.data),
-        boot_id=first.boot_id,
+        first=first,
         # deadline_s is already clamped to WATCH_MAX_DEADLINE_S by WatchForCrashPayload's
         # validator (the worker-side backstop), so the payload value is authoritative here.
         deadline_s=payload.deadline_s,

@@ -24,16 +24,18 @@ from tests.integration.ownership.resources import seed_system
 from tests.support.worker_fence import enqueue_and_claim
 
 _AUTH = Authorizing(principal="user-1", agent_session="s", project="proj")
+_BANNER = b"[    0.000000] Linux version 6.9.0 (b@h) #1\n"
 _PANIC = b"Kernel panic - not syncing: test\n"
 
 
 @pytest.mark.parametrize(
-    ("restarts", "outcome"), [(False, "fired"), (True, "boot_ended")], ids=["same", "next"]
+    ("restart", "outcome"),
+    [("no", "fired"), ("new-domain", "boot_ended"), ("same-domain", "boot_ended")],
 )
 def test_a_watch_reports_only_the_boot_it_began_in(
-    migrated_url: str, restarts: bool, outcome: str
+    migrated_url: str, restart: str, outcome: str
 ) -> None:
-    """Both guests end with the same log, but only one wrote the crash in the watched boot."""
+    """Every guest writes the crash, but only one writes it in the watched boot."""
     inventory = FaultInjectInventory()
 
     async def run() -> str | None:
@@ -44,11 +46,13 @@ def test_a_watch_reports_only_the_boot_it_began_in(
             name = domain_name(system)
             inventory.record(system, name)
             inventory.restart(name)
+            inventory.change_guest(name, lambda guest: guest.wrote(_BANNER))
 
             async def meanwhile(_seconds: float) -> None:
-                if restarts:
+                if restart == "new-domain":
                     inventory.restart(name)
-                inventory.change_guest(name, lambda guest: guest.wrote(_PANIC))
+                text = _PANIC if restart == "no" else _BANNER + _PANIC
+                inventory.change_guest(name, lambda guest: guest.wrote(text))
 
             runtime = build_runtime(
                 invocation=ProviderInvocation.synchronous(), inventory=inventory

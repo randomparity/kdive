@@ -129,12 +129,18 @@ When the guest was started again during a watch, the watch began again at the st
 log. It then reported a crash of the next boot as one of the watched boot. If the new log had
 already grown past the old position, its first part was skipped.
 
-A watch now belongs to the boot of its first read. The console reader reports which boot its text
-is from, and the watch stops with the new outcome `boot_ended` when that changes or when the log
-gets shorter. `fired` is then false. `not_fired` would be wrong here: the last lines of the watched
-boot may never have been read, so a crash in them is possible. Reading the new boot is left to a
-new watch.
+A watch now belongs to the boot of its first read. When the guest starts again, the watch stops
+with the new outcome `boot_ended`, and `fired` is false. `not_fired` would be wrong here: the last
+lines of the watched boot may never have been read, so a crash in them is possible. Reading the new
+boot is left to a new watch. Two signs show a new boot:
 
-The local reader takes the boot from the marker that every start writes beside the log (#3254).
-Remote console parts do not say which boot they are from. There the reader reports no boot, and a
-watch can still run on into the next one.
+- **The start marker.** The console reader reports a boot identity. The local reader takes it from
+  the marker that every start of the domain writes beside the log (#3254). The remote reader has
+  none. A log that got shorter counts as a new start too.
+- **The kernel banner.** A reset, a power cycle or a reboot inside the guest keeps the domain, so
+  the marker and the log stay. The watch then ends at the next `Linux version` line with timestamp
+  zero, and it still scans the text before that line. This also works on remote consoles. It does
+  not work if the command line hides that line (`quiet`) or turns off kernel timestamps; there a
+  watch can still run on into the next boot.
+
+A guest that writes a copy of that line to its console ends the watch as well.

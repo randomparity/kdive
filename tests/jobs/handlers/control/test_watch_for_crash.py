@@ -92,14 +92,14 @@ async def _run_core(
     context_lines: int = CONTEXT_LINES,
     max_bytes: int = MATCHED_MAX_BYTES,
 ) -> WatchVerdict:
+    data = states[0] if isinstance(states[0], bytes) else states[0].data
     return await watch_console_for_crash(
         _reader(states),
         _noop_sleep,
         _clock(times),
         redact,
         lambda: _NOW,
-        mark=mark,
-        boot_id=boot,
+        first=ConsoleWindowRead(data[:mark], 0, True, boot),
         deadline_s=deadline_s,
         poll_interval=0.5,
         context_lines=context_lines,
@@ -195,6 +195,35 @@ def test_core_ends_with_the_watched_boot(boot: str, body: bytes) -> None:
     verdict = asyncio.run(_run_core(windows, [0.0, 0.5, 1.5, 20.0], mark=len(first), boot="a"))
     assert verdict == WatchVerdict("boot_ended", None, None, 1.5, _NOW)
     assert verdict.fired is False
+
+
+_BANNER = b"[    0.000000][    T0] Linux version 6.9.0 (b@h) #1\r\n"
+_CRASH = b"[2] Kernel panic - not syncing\r\n"
+
+
+@pytest.mark.parametrize(
+    ("first", "later", "outcome"),
+    [
+        pytest.param(_BANNER, _BANNER + _CRASH, "boot_ended", id="crash-in-the-next-boot"),
+        pytest.param(_BANNER, _CRASH + _BANNER, "fired", id="crash-before-the-restart"),
+        pytest.param(_BANNER + _BANNER[:20], _BANNER[20:], "boot_ended", id="banner-half-read"),
+        pytest.param(b"", _BANNER + _CRASH, "fired", id="guest-still-starting"),
+        pytest.param(b"", _BANNER + _BANNER + _CRASH, "boot_ended", id="started-twice"),
+        pytest.param(
+            b"",
+            b"Preparing to boot Linux version 6.9.0\r\n" + _BANNER + _CRASH,
+            "fired",
+            id="power",
+        ),
+    ],
+)
+def test_core_ends_at_the_banner_of_the_next_kernel(
+    first: bytes, later: bytes, outcome: str
+) -> None:
+    """A reset or a reboot in the guest keeps the domain, its log and its boot identity."""
+    windows = [ConsoleWindowRead(text, 0, True, "a") for text in (first, first + later)]
+    verdict = asyncio.run(_run_core(windows, [0.0, 0.5, 1.5, 20.0], mark=len(first), boot="a"))
+    assert verdict.outcome == outcome
 
 
 def test_core_keeps_watching_a_boot_that_has_no_identity() -> None:
@@ -508,7 +537,7 @@ def test_handler_not_fired_at_deadline(
     assert doc["fired"] is False
 
 
-def test_handler_does_not_scan_the_boot_after_a_power_cycle(
+def test_handler_does_not_scan_the_boot_after_power_off_and_on(
     migrated_url: str,
     authority_role_dsns: Callable[[str], str],
     tmp_path: Path,
@@ -521,7 +550,7 @@ def test_handler_does_not_scan_the_boot_after_a_power_cycle(
     storage._prepare_console_log(log)
     log.write_bytes(b"[1] watched boot\n")
 
-    async def _power_cycle(_seconds: float) -> None:
+    async def _power_off_and_on(_seconds: float) -> None:
         storage._prepare_console_log(log)
         log.write_bytes(b"[1] the boot after it\n[2] Kernel panic - not syncing: die\n")
 
@@ -530,7 +559,9 @@ def test_handler_does_not_scan_the_boot_after_a_power_cycle(
             await pool.open()
             system_id = await _seed_system(pool, SystemState.READY)
             job = _job(system_id, 30.0)
-            monkeypatch.setattr(watch_for_crash, "asyncio", SimpleNamespace(sleep=_power_cycle))
+            monkeypatch.setattr(
+                watch_for_crash, "asyncio", SimpleNamespace(sleep=_power_off_and_on)
+            )
             return await _run_handler(authority_role_dsns("kdive_worker"), job)
 
     ref = asyncio.run(_go())

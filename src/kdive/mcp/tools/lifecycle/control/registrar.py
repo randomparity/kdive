@@ -847,8 +847,8 @@ def _register_control_watch_for_crash(
 
         After job success, parse refs.result JSON: outcome is fired (with signature, redacted
         matched text, and elapsed_s), not_fired (no match during the observed window), or
-        boot_ended (the guest was started again, so the watch stopped before its deadline and
-        may have missed a crash at the end of the watched boot; local-libvirt only).
+        boot_ended (the guest started again, so the watch stopped before its deadline and may
+        have missed a crash at the end of the watched boot).
         Every outcome is a successful job. A signature may be non-fatal; neither an outcome nor
         an SSH disconnect establishes guest state. Read console evidence with runs.get and the
         artifact tools. The watch does not mark the System CRASHED; check systems.get before
