@@ -10,6 +10,7 @@ from typing import cast
 from uuid import UUID
 
 from psycopg import AsyncConnection
+from pydantic import SecretStr
 
 from kdive.db.idempotency import claim_run_step, complete_run_step
 from kdive.db.repositories import RUNS, SYSTEMS
@@ -20,13 +21,13 @@ from kdive.domain.operations.jobs import Job
 from kdive.jobs.context import context_from_job as job_context_from_job
 from kdive.jobs.context import invocation_from_job
 from kdive.jobs.handlers.runs import boot_evidence
+from kdive.jobs.handlers.runs.boot_console import BootConsole
 from kdive.jobs.handlers.runs.common import abandon_run_step_best_effort
 from kdive.jobs.payloads import BootPayload, load_payload
 from kdive.jobs.provider_context import set_provider_kind
 from kdive.profiles.provider_policy import ProfilePolicy
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import SystemHandleResolver
-from kdive.providers.ports.console import ConsoleSnapshotter
 from kdive.providers.ports.lifecycle import (
     Booter,
     Connector,
@@ -35,6 +36,7 @@ from kdive.security.authz.context import RequestContext
 from kdive.serialization import JsonValue
 from kdive.services.effects import SystemHeld, locked_target, require_free
 from kdive.services.runs.guest_kernel import kernel_refusal
+from kdive.store.objectstore import ObjectStore
 
 
 async def _resolve_system_accel(conn: AsyncConnection, system_id: UUID) -> str | None:
@@ -55,8 +57,7 @@ async def _run_boot_and_capture_outcome(
     booter: Booter,
     connector: Connector,
     profile_policy: ProfilePolicy,
-    snapshotter: ConsoleSnapshotter | None,
-    mark: int,
+    console: BootConsole,
     *,
     accel: str | None,
     system_handle: SystemHandleResolver,
@@ -65,23 +66,16 @@ async def _run_boot_and_capture_outcome(
     try:
         await asyncio.to_thread(booter.boot, system_id, accel=accel)
     except CategorizedError as exc:
-        artifact = None
+        text = None
         if (
             exc.category is ErrorCategory.READINESS_FAILURE
             and run.expected_boot_failure is not None
         ):
-            artifact = await boot_evidence.capture_run_console(
-                conn,
-                system_id,
-                run.id,
-                snapshotter=snapshotter,
-                mark=mark,
-            )
+            text = await console.read()
         matched_line = (
-            boot_evidence.expected_crash_matched_line(run, artifact.data)
-            if artifact is not None and artifact.data
-            else None
+            boot_evidence.expected_crash_matched_line(run, text) if text is not None else None
         )
+        artifact = await console.save(text) if matched_line is not None else None
         if artifact is not None and matched_line is not None:
             return await boot_evidence.record_expected_crash(
                 conn,
@@ -106,19 +100,12 @@ async def _run_boot_and_capture_outcome(
                 connector=connector,
                 profile_policy=profile_policy,
                 system_handle=system_handle,
-                snapshotter=snapshotter,
-                mark=mark,
+                console=console,
             )
             if crash is not None:
                 return crash
         raise
-    artifact = await boot_evidence.capture_run_console(
-        conn,
-        system_id,
-        run.id,
-        snapshotter=snapshotter,
-        mark=mark,
-    )
+    artifact = await console.read_and_save()
     downgraded = await boot_evidence.evaluate_expected_failure_after_ready(
         conn,
         job_ctx,
@@ -164,12 +151,14 @@ async def boot_handler(
     job: Job,
     *,
     resolver: ProviderResolver,
+    artifact_store: ObjectStore,
+    incarnation_credential: SecretStr,
 ) -> str | None:
     """Boot the installed kernel and confirm run-readiness, recording the `boot` step.
 
     The guest must hold this Run's kernel both when the boot starts and when its result is saved. A
     boot is not a recorded change yet, so a reprovision or an install can still begin while the
-    provider call runs. The result is then dropped.
+    provider call runs. The result is then dropped. Each attempt saves its console text on its own.
     """
     run_id = UUID(load_payload(job, BootPayload).run_id)
     run = await RUNS.get(conn, run_id)
@@ -196,7 +185,16 @@ async def boot_handler(
     set_provider_kind(binding.kind.value)
     booter = binding.runtime.booter
     snapshotter = None if binding.runtime.console is None else binding.runtime.console.snapshotter
-    mark = await boot_evidence.mark_boot_window(system_id, snapshotter)
+    console = BootConsole(
+        conn=conn,
+        job=job,
+        system_id=system_id,
+        run_id=run_id,
+        snapshotter=snapshotter,
+        store=artifact_store,
+        credential=incarnation_credential,
+        mark=await boot_evidence.mark_boot_window(system_id, snapshotter),
+    )
     accel = await _resolve_system_accel(conn, system_id)
 
     try:
@@ -207,21 +205,14 @@ async def boot_handler(
             booter,
             binding.runtime.connector,
             binding.runtime.profile_policy,
-            snapshotter,
-            mark,
+            console,
             accel=accel,
             system_handle=binding.runtime.system_handle,
         )
     except CategorizedError:
         await abandon_run_step_best_effort(conn, run_id, "boot")
         try:
-            await boot_evidence.capture_run_console(
-                conn,
-                system_id,
-                run_id,
-                snapshotter=snapshotter,
-                mark=mark,
-            )
+            await console.read_and_save()
         finally:
             raise
     except Exception:

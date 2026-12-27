@@ -10,20 +10,16 @@ from uuid import uuid4
 import pytest
 from psycopg import AsyncConnection
 
-from kdive.artifacts.storage import ArtifactWriteRequest, StoredArtifact
-from kdive.domain.catalog.artifacts import Sensitivity
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.jobs.handlers.control import diagnostic_sysrq, watch_for_crash
-from kdive.jobs.handlers.runs import boot_evidence
 from kdive.providers.core.resolver import ProviderBinding
 from kdive.providers.core.runtime import ProviderRuntime
 from kdive.providers.local_libvirt import console
-from kdive.providers.ports.console import ConsoleSnapshot, ConsoleSnapshotReadError
+from kdive.providers.ports.console import ConsoleSnapshotReadError
 from kdive.providers.shared import console_evidence
 from kdive.providers.shared.runtime_paths import libvirt_system_handle
 from kdive.security.secrets.secret_registry import SecretRegistry
-from kdive.store.objectstore import ObjectStore
 
 _CONN = cast(AsyncConnection, object())
 
@@ -92,15 +88,7 @@ def test_fatal_snapshot_read_does_not_depend_on_diagnostic_string(
     monkeypatch.setattr(console_evidence, "read_console_log", fail)
     snapshotter = console.LocalLibvirtConsoleSnapshotter(secret_registry=SecretRegistry())
     with pytest.raises(ConsoleSnapshotReadError) as caught:
-        asyncio.run(
-            boot_evidence.capture_run_console(
-                _CONN,
-                uuid4(),
-                uuid4(),
-                snapshotter=snapshotter,
-                mark=0,
-            )
-        )
+        asyncio.run(snapshotter.snapshot(uuid4()))
     assert caught.value.category is category
     assert caught.value.details == error.details
     assert caught.value.terminal is terminal
@@ -108,86 +96,20 @@ def test_fatal_snapshot_read_does_not_depend_on_diagnostic_string(
 
 
 @pytest.mark.parametrize("available", [False, True])
-def test_empty_or_missing_local_snapshot_registers_nothing(log_path: Path, available: bool) -> None:
+def test_empty_or_missing_local_snapshot_has_no_text(log_path: Path, available: bool) -> None:
     if available:
         log_path.write_bytes(b"")
     snapshotter = console.LocalLibvirtConsoleSnapshotter(secret_registry=SecretRegistry())
     assert asyncio.run(snapshotter.mark_boot_window(uuid4())) == 0
-    assert asyncio.run(snapshotter.snapshot(_CONN, uuid4(), uuid4())) is None
+    assert asyncio.run(snapshotter.snapshot(uuid4())) is None
 
 
-def test_local_snapshot_redacts_before_object_storage(
-    log_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_local_snapshot_is_redacted(log_path: Path) -> None:
     registry = SecretRegistry()
     registry.register("console-fixture-value", scope=None)
     log_path.write_bytes(b"\xff console-fixture-value booted")
-    requests: list[ArtifactWriteRequest] = []
-
-    class Store:
-        def put_artifact(self, request: ArtifactWriteRequest) -> StoredArtifact:
-            requests.append(request)
-            return StoredArtifact(
-                request.key(), "etag", Sensitivity.REDACTED, "console", version_id="v1"
-            )
-
-    async def upsert(conn, sid, rid, stored, data):
-        assert requests[0].data == data
-        return ConsoleSnapshot(uuid4(), stored.key, data)
-
-    monkeypatch.setattr(console, "_upsert_console_artifact_row", upsert)
-    sid, rid = uuid4(), uuid4()
-    snapshotter = console.LocalLibvirtConsoleSnapshotter(
-        cast(ObjectStore, Store()),
-        secret_registry=registry,
-    )
-    result = asyncio.run(snapshotter.snapshot(_CONN, sid, rid))
-    assert result is not None
-    assert result.data == "\ufffd [REDACTED] booted".encode()
-    assert requests[0].owner_id == str(sid)
-    assert requests[0].name == f"console-{rid}"
-    assert requests[0].sensitivity is Sensitivity.REDACTED
-
-
-@pytest.mark.parametrize("phase", ["store", "database"])
-def test_registration_failure_is_best_effort_even_with_source_diagnostic(
-    log_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str
-) -> None:
-    log_path.write_bytes(b"booted")
-    error = CategorizedError(
-        "registration failed",
-        category=ErrorCategory.INFRASTRUCTURE_FAILURE,
-        details={"operation": "read_console_log"},
-    )
-
-    class Store:
-        def put_artifact(self, request: ArtifactWriteRequest) -> StoredArtifact:
-            if phase == "store":
-                raise error
-            return StoredArtifact(
-                request.key(), "etag", Sensitivity.REDACTED, "console", version_id="v1"
-            )
-
-    async def fail_database(*_args):
-        raise error
-
-    monkeypatch.setattr(console, "_upsert_console_artifact_row", fail_database)
-    snapshotter = console.LocalLibvirtConsoleSnapshotter(
-        cast(ObjectStore, Store()),
-        secret_registry=SecretRegistry(),
-    )
-    assert (
-        asyncio.run(
-            boot_evidence.capture_run_console(
-                _CONN,
-                uuid4(),
-                uuid4(),
-                snapshotter=snapshotter,
-                mark=0,
-            )
-        )
-        is None
-    )
+    snapshotter = console.LocalLibvirtConsoleSnapshotter(secret_registry=registry)
+    assert asyncio.run(snapshotter.snapshot(uuid4())) == "\ufffd [REDACTED] booted".encode()
 
 
 def test_controls_reject_absent_reader_without_local_fallback() -> None:

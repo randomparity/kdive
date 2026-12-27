@@ -261,3 +261,26 @@ in which guest it was made. It does not count, and the Run must be installed aga
 
 **Systems of a provider-host authority** keep their rule. The authority applies the kernel later, so
 such an install records no change, and these Systems cannot be reprovisioned. The saved step counts.
+
+### Amendment (2026-12-27): the console text of a boot (#3942)
+
+The console text of a boot was stored under one key per Run, and a later attempt replaced it. So a
+worker that had lost its job could replace the evidence of the attempt that followed. That part of
+[ADR-0235](0235-per-run-console-evidence.md) no longer applies:
+
+- **Each boot attempt has its own key**, `console-<run>-<random id>`. It is only created, never
+  overwritten, and its row is never changed. `runs.get` shows the text of the saved boot step, or
+  the newest one if there is no such step.
+- **A provider only reads the text.** The boot handler saves it, in the same way for every provider.
+  The provider ports have no store and no database for this.
+- **The row needs the claim.** It is saved in one transaction, under the lock of the System, that
+  finds the job still running under this worker's claim and the System not gone. Otherwise the
+  attempt saves nothing and deletes the object that it created. It knows no other key.
+- **An object without a row** remains if the worker dies in between. The reconciler removes it once
+  the System is gone. No row can be saved then, so it never removes evidence.
+
+A failure to save is logged and does not change the result of a boot that was ready. A crash that
+the user expected is reported only with saved evidence, as before.
+
+Rows and objects from older versions stay as they are and stay readable. A Run that is booted more
+often now keeps more than one text. They are kept as long as the single one was.

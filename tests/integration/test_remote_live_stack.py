@@ -469,9 +469,9 @@ async def _assert_console_captured(client: LiveStackClient, *, system_id: str, r
 
     Two things this asserts that the naive form did not. ``artifacts.list`` answers with ONE
     envelope carrying the artifact rows in ``items`` — never a bare list — so the listing must
-    be unwrapped before any ref is read. And teardown-finalize names the assembled artifact
-    ``console-{run_id}``: the same listing also carries the still-open ``/console`` stream and
-    its ``console-part-*`` chunks, which exist whether or not the finalize ever ran, so
+    be unwrapped before any ref is read. And each boot attempt names its console text
+    ``console-{run_id}-{own id}``: the same listing also carries the still-open ``/console``
+    stream and its ``console-part-*`` chunks, which exist whether or not the finalize ever ran, so
     matching those would let this phase pass without proving the crash was spanned.
     """
     listing = await client.call_tool("artifacts.list", system_id=system_id)

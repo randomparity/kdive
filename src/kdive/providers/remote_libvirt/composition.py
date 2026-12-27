@@ -527,8 +527,7 @@ def build_runtime(
             projector=_resource_detail_projector(config_factory),
         ),
         # ADR-0235: the reconciler-resident collector streams the console to S3 parts; the boot
-        # worker assembles them into an immutable per-Run `console-<run>` artifact so a later boot
-        # of the same System never overwrites earlier crash→fix evidence. Builds its store lazily
+        # worker assembles the text of one boot from them. Builds its store lazily
         # (this composition stays buildable without S3 config, ADR-0076).
         # ``reader_factory`` is the strict worker-side console read seam (ADR-0429, #1431) the
         # remote ``diagnostic_sysrq``/``watch_for_crash`` handlers use to read back a running

@@ -1,8 +1,4 @@
-"""Console artifact capture and boot-failure evidence helpers.
-
-The per-Run boot-evidence snapshot (``console-<run_id>``) is stamped with its Run id for
-Run-scoped correlation (ADR-0279); ownership stays ``owner_kind='systems'``.
-"""
+"""Boot-failure evidence helpers."""
 
 from __future__ import annotations
 
@@ -22,14 +18,11 @@ from kdive.domain.lifecycle.run_steps import (
     BOOT_OUTCOME_EXPECTED_CRASH_OBSERVED,
     BootStepResult,
 )
+from kdive.jobs.handlers.runs.boot_console import BootConsole, SavedConsole
 from kdive.profiles.provider_policy import ProfilePolicy
 from kdive.profiles.provisioning import ProvisioningProfile
 from kdive.providers.core.runtime import SystemHandleResolver
-from kdive.providers.ports.console import (
-    ConsoleSnapshot,
-    ConsoleSnapshotReadError,
-    ConsoleSnapshotter,
-)
+from kdive.providers.ports.console import ConsoleSnapshotter
 from kdive.providers.ports.handles import SystemHandle
 from kdive.providers.ports.lifecycle import Connector
 from kdive.security import audit
@@ -39,31 +32,6 @@ from kdive.security.authz.context import RequestContext
 _log = logging.getLogger(__name__)
 
 _GENERIC_PANIC_PATTERN = "Kernel panic - not syncing"
-
-
-async def capture_run_console(
-    conn: AsyncConnection,
-    system_id: UUID,
-    run_id: UUID,
-    *,
-    snapshotter: ConsoleSnapshotter | None,
-    mark: int,
-) -> ConsoleSnapshot | None:
-    """Persist this Run's boot-window console, dispatching to the provider."""
-    if snapshotter is None:
-        return None
-    try:
-        return await snapshotter.snapshot(conn, system_id, run_id, mark)
-    except ConsoleSnapshotReadError:
-        raise
-    except Exception:
-        _log.warning(
-            "console snapshot failed for system %s run %s; boot outcome unaffected",
-            system_id,
-            run_id,
-            exc_info=True,
-        )
-        return None
 
 
 async def mark_boot_window(system_id: UUID, snapshotter: ConsoleSnapshotter | None) -> int:
@@ -164,8 +132,7 @@ async def record_crash_halted_live(
     system_id: UUID,
     connector: Connector,
     profile_policy: ProfilePolicy,
-    snapshotter: ConsoleSnapshotter | None,
-    mark: int,
+    console: BootConsole,
 ) -> BootStepResult | None:
     """Record ``crashed_halted_live`` iff console panics and the provisioned stub answers."""
     system = await SYSTEMS.get(conn, system_id)
@@ -174,18 +141,15 @@ async def record_crash_halted_live(
     profile = ProvisioningProfile.parse(system.provisioning_profile)
     if not profile_policy.gdbstub_provisioned(profile):
         return None
-    artifact = await capture_run_console(
-        conn,
-        system_id,
-        run.id,
-        snapshotter=snapshotter,
-        mark=mark,
-    )
-    if artifact is None or not artifact.data or not generic_panic_matches(artifact.data):
+    text = await console.read()
+    if text is None or not generic_panic_matches(text):
         return None
     if not await asyncio.to_thread(
         gdbstub_reachable, connector, system_handle(system.id, system.domain_name)
     ):
+        return None
+    artifact = await console.save(text)
+    if artifact is None:
         return None
     await record_boot_audit(conn, job_ctx, run)
     return {
@@ -272,7 +236,7 @@ async def record_expected_crash(
     system_handle: SystemHandleResolver,
     system_id: UUID,
     profile_policy: ProfilePolicy,
-    artifact: ConsoleSnapshot,
+    artifact: SavedConsole,
     matched_line: str,
     connector: Connector | None = None,
 ) -> BootStepResult:
@@ -310,7 +274,7 @@ async def evaluate_expected_failure_after_ready(
     system_handle: SystemHandleResolver,
     system_id: UUID,
     profile_policy: ProfilePolicy,
-    artifact: ConsoleSnapshot | None,
+    artifact: SavedConsole | None,
 ) -> BootStepResult | None:
     """Downgrade a ready boot to ``expected_crash_observed`` iff the declared failure is present.
 
@@ -321,7 +285,7 @@ async def evaluate_expected_failure_after_ready(
     same path the readiness-failure branch uses; otherwise return ``None`` and leave ``ready``
     intact. Gated on a declared expectation, so a Run without one is never reclassified.
     """
-    if run.expected_boot_failure is None or artifact is None or not artifact.data:
+    if run.expected_boot_failure is None or artifact is None:
         return None
     matched_line = expected_crash_matched_line(run, artifact.data)
     if matched_line is None:

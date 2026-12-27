@@ -129,11 +129,11 @@ class SystemHeld(CategorizedError):
 
 
 class ClaimLost(CategorizedError):
-    """Refuse to start a change for a job that the worker no longer holds."""
+    """Refuse to act for a job that the worker no longer holds."""
 
     def __init__(self, job_id: UUID) -> None:
         super().__init__(
-            "the worker no longer holds this job, so it may not start a change",
+            "the worker no longer holds this job, so it may not change anything for it",
             category=ErrorCategory.CONFLICT,
             details={"reason": "job_claim_lost", "job_id": str(job_id)},
         )
@@ -356,6 +356,17 @@ async def _claim(
         (job_id, worker, credential.get_secret_value(), number),
     )
     return row[0]
+
+
+async def require_claim(conn: AsyncConnection, job: Job, *, credential: SecretStr) -> None:
+    """Lock the job for the caller's transaction, or raise if the worker no longer holds it.
+
+    Raises:
+        ClaimLost: The job ended or was canceled, the claim was taken over, or its lease expired.
+    """
+    claim = await _claim(conn, job.id, job.worker_id or "", job.claim_number, credential)
+    if claim != "current":
+        raise ClaimLost(job.id)
 
 
 async def begin(

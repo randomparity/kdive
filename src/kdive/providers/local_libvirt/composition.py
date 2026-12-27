@@ -489,7 +489,7 @@ def build_runtime(
     return ProviderRuntime(
         system_handle=libvirt_system_handle,
         console=ConsoleCapabilities(
-            snapshotter=LocalLibvirtConsoleSnapshotter(store, secret_registry=secret_registry),
+            snapshotter=LocalLibvirtConsoleSnapshotter(secret_registry=secret_registry),
             reader_factory=LocalLibvirtConsoleReader,
         ),
         authority=build_authority_capability(authority_sender),

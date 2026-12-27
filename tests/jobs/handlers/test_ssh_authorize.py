@@ -322,8 +322,7 @@ def test_handler_preflight_reason_survives_failure_context() -> None:
     assert context["failure_detail_reason"] == "banner_timeout"
 
 
-# Async-DB tests follow the PROVEN in-repo pattern in
-# tests/jobs/handlers/test_boot_evidence_run_id.py: a SYNC `def test_(migrated_url)` with an
+# Async-DB tests follow the PROVEN in-repo pattern: a SYNC `def test_(migrated_url)` with an
 # inner `async def _run()` driven by `asyncio.run(_run())`. The handler now loads the per-System
 # bootstrap key from Postgres (kdive.security.secrets.system_bootstrap_key), so these tests need
 # a REAL conn — a MagicMock conn cannot answer a real `SELECT`. The mock-based tests above stay

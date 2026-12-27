@@ -45,8 +45,7 @@ def test_materialized_private_key_cleans_up_on_exception() -> None:
     assert captured is not None and not captured.exists()
 
 
-# Async-DB tests follow the PROVEN in-repo pattern in
-# tests/jobs/handlers/test_boot_evidence_run_id.py: a SYNC `def test_(migrated_url)` with an
+# Async-DB tests follow the PROVEN in-repo pattern: a SYNC `def test_(migrated_url)` with an
 # inner `async def _run()` driven by `asyncio.run(_run())`, a conn from
 # `AsyncConnectionPool(migrated_url, min_size=1, max_size=2, open=False)`, and an
 # `async def _seed_system(conn: AsyncConnection)` using the real FK chain. There is NO
@@ -56,8 +55,8 @@ def test_materialized_private_key_cleans_up_on_exception() -> None:
 async def _seed_system(conn: AsyncConnection) -> UUID:
     """Seed the resources -> allocations -> systems FK chain; return the system_id.
 
-    Mirrors _seed_run in tests/jobs/handlers/test_boot_evidence_run_id.py (allocations requires a
-    NOT NULL resource_id -> resources(id); systems requires allocation_id + provisioning_profile).
+    Allocations requires a NOT NULL resource_id -> resources(id); systems requires allocation_id +
+    provisioning_profile.
     """
     resource_id, allocation_id, system_id = uuid4(), uuid4(), uuid4()
     await conn.execute(

@@ -10,12 +10,9 @@ from uuid import UUID, uuid4
 
 import pytest
 from psycopg import AsyncConnection
-from psycopg_pool import AsyncConnectionPool
 from pydantic import SecretStr
 
-from kdive.artifacts.storage import StoredArtifact
 from kdive.domain.capture import CaptureMethod
-from kdive.domain.catalog.artifacts import Sensitivity
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.lifecycle.records import Run
 from kdive.domain.lifecycle.run_steps import BootStepResult
@@ -25,13 +22,14 @@ from kdive.jobs.handlers.runs import boot as runs_boot
 from kdive.jobs.handlers.runs import boot_evidence
 from kdive.jobs.handlers.runs import registrar as runs
 from kdive.jobs.handlers.runs import registrar as runs_registrar
+from kdive.jobs.handlers.runs.boot_console import BootConsole, SavedConsole
 from kdive.jobs.models import HandlerRegistry, JobHandlerResult
 from kdive.profiles.provider_policy import ProfilePolicy
 from kdive.profiles.provisioning import ProvisioningProfile
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import SystemHandleResolver
 from kdive.providers.local_libvirt import console as local_console
-from kdive.providers.ports.console import ConsoleSnapshot, ConsoleSnapshotter
+from kdive.providers.ports.console import ConsoleSnapshotter
 from kdive.providers.ports.handles import SystemHandle
 from kdive.providers.ports.lifecycle import Booter, Connector
 from kdive.providers.shared import console_evidence
@@ -42,6 +40,7 @@ from kdive.security.artifacts.artifact_search import (
 )
 from kdive.security.authz.context import RequestContext
 from kdive.security.secrets.secret_registry import SecretRegistry
+from tests.support.object_store import INERT_OBJECT_STORE
 
 
 def test_boot_handler_facade_and_leaf_console_patch_surface() -> None:
@@ -50,27 +49,26 @@ def test_boot_handler_facade_and_leaf_console_patch_surface() -> None:
     assert console_evidence.read_console_log is not None
 
 
-def test_capture_without_console_port_never_reads_local_storage(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    reads: list[object] = []
+class _Console:
+    """A boot console that holds ``text`` and counts what is saved."""
 
-    async def read_local(system_id: UUID, secret_registry: SecretRegistry) -> bytes:
-        reads.append(system_id)
-        return b"unrelated worker-local console"
+    def __init__(self, text: bytes | None, *, saves: bool = True) -> None:
+        self.text = text
+        self.saves = saves
+        self.artifact = SavedConsole(uuid4(), text or b"")
+        self.saved: list[bytes] = []
 
-    monkeypatch.setattr(local_console, "read_redacted_console", read_local)
-    result = asyncio.run(
-        boot_evidence.capture_run_console(
-            cast(AsyncConnection, object()),
-            uuid4(),
-            uuid4(),
-            snapshotter=None,
-            mark=0,
-        )
-    )
-    assert result is None
-    assert reads == [], "absence of a provider port must not read local storage"
+    async def read(self) -> bytes | None:
+        return self.text
+
+    async def save(self, data: bytes | None) -> SavedConsole | None:
+        if not data or not self.saves:
+            return None
+        self.saved.append(data)
+        return self.artifact
+
+    async def read_and_save(self) -> SavedConsole | None:
+        return await self.save(await self.read())
 
 
 class _FakeRun:
@@ -178,6 +176,7 @@ def _ports() -> runs.RunHandlerPorts:
         resolver=cast(ProviderResolver, object()),
         incarnation_credential=SecretStr("worker-test-incarnation-credential"),
         secret_registry=SecretRegistry(),
+        artifact_store=INERT_OBJECT_STORE,
     )
 
 
@@ -242,6 +241,8 @@ def test_register_handlers_binds_each_run_kind_to_its_handler(
     assert calls["boot"][0] is conn and calls["boot"][1] is job
     assert calls["boot"][2] == {
         "resolver": ports.resolver,
+        "artifact_store": ports.artifact_store,
+        "incarnation_credential": ports.incarnation_credential,
     }
 
 
@@ -392,16 +393,10 @@ def _record(
     async def _fake_get(_conn: object, _system_id: object) -> _FakeSystem:
         return _FakeSystem(_PROFILE_DICT)
 
-    async def _fake_capture(*_a: object, **_k: object) -> object:
-        if console is None:
-            return None
-        return ConsoleSnapshot(uuid4(), "tenant/console", console)
-
     async def _fake_audit(_conn: object, _ctx: object, run: object) -> None:
         audits.append(run)
 
     monkeypatch.setattr(boot_evidence.SYSTEMS, "get", _fake_get)
-    monkeypatch.setattr(boot_evidence, "capture_run_console", _fake_capture)
     monkeypatch.setattr(boot_evidence, "record_boot_audit", _fake_audit)
 
     async def _run() -> BootStepResult | None:
@@ -412,8 +407,7 @@ def _record(
             system_id=uuid4(),
             connector=cast(Connector, _Connector(raises=not reachable, category=failure_category)),
             profile_policy=cast(ProfilePolicy, _Pol(gdbstub=gdbstub, host_dump=host_dump)),
-            snapshotter=None,
-            mark=0,
+            console=cast(BootConsole, _Console(console)),
             system_handle=system_handle,
         )
 
@@ -501,7 +495,7 @@ def _record_expected(
     monkeypatch.setattr(boot_evidence.SYSTEMS, "get", _fake_get)
     monkeypatch.setattr(boot_evidence, "record_boot_audit", _fake_audit)
 
-    artifact = ConsoleSnapshot(uuid4(), "tenant/console", console)
+    artifact = SavedConsole(uuid4(), console)
 
     async def _run() -> BootStepResult | None:
         return await boot_evidence.record_expected_crash(
@@ -683,71 +677,6 @@ def test_record_expected_crash_degrades_when_profile_unparseable(
     assert len(audits) == 1
 
 
-def test_local_console_artifact_is_per_run_immutable(migrated_url: str) -> None:
-    # ADR-0235: two Runs against one System write distinct, immutable console rows; a same-Run
-    # re-boot refreshes that Run's own row rather than inserting a duplicate, so an earlier Run's
-    # evidence id never resolves to a later boot's bytes.
-    system_id = uuid4()
-    run_a, run_b = uuid4(), uuid4()
-
-    def _stored(run_id: object, etag: str) -> StoredArtifact:
-        key = f"local/systems/{system_id}/console-{run_id}"
-        return StoredArtifact(key, etag, Sensitivity.REDACTED, "console", version_id="test-version")
-
-    async def _seed(conn: AsyncConnection) -> None:
-        # run_id is an FK (ADR-0279); both Runs must exist for their console rows to insert.
-        resource_id, allocation_id, investigation_id = uuid4(), uuid4(), uuid4()
-        await conn.execute(
-            "INSERT INTO resources (id, kind, pool, cost_class, status, host_uri) VALUES "
-            "(%s, 'local-libvirt', 'default', 'standard', 'available', 'qemu:///system')",
-            (resource_id,),
-        )
-        await conn.execute(
-            "INSERT INTO allocations (id, resource_id, state, principal, project) "
-            "VALUES (%s, %s, 'granted', 'p', 'proj')",
-            (allocation_id, resource_id),
-        )
-        await conn.execute(
-            "INSERT INTO systems (id, allocation_id, state, provisioning_profile, principal, "
-            "project) VALUES (%s, %s, 'ready', '{}'::jsonb, 'p', 'proj')",
-            (system_id, allocation_id),
-        )
-        await conn.execute(
-            "INSERT INTO investigations (id, principal, project, title, state) "
-            "VALUES (%s, 'p', 'proj', 't', 'open')",
-            (investigation_id,),
-        )
-        for run_id in (run_a, run_b):
-            await conn.execute(
-                "INSERT INTO runs (id, investigation_id, system_id, target_kind, state, "
-                "build_profile, principal, project) "
-                "VALUES (%s, %s, %s, 'local-libvirt', 'created', '{}'::jsonb, 'p', 'proj')",
-                (run_id, investigation_id, system_id),
-            )
-
-    async def _run() -> tuple[ConsoleSnapshot, ...]:
-        async with AsyncConnectionPool(migrated_url, min_size=1, max_size=2, open=False) as pool:
-            await pool.open()
-            async with pool.connection() as conn:
-                await _seed(conn)
-                a1 = await local_console._upsert_console_artifact_row(
-                    conn, system_id, run_a, _stored(run_a, "etag-a"), b"crash-A"
-                )
-                b1 = await local_console._upsert_console_artifact_row(
-                    conn, system_id, run_b, _stored(run_b, "etag-b"), b"boot-B"
-                )
-                a2 = await local_console._upsert_console_artifact_row(
-                    conn, system_id, run_a, _stored(run_a, "etag-a2"), b"crash-A"
-                )
-        return a1, b1, a2
-
-    a1, b1, a2 = asyncio.run(_run())
-    assert a1.id != b1.id  # distinct Runs -> distinct rows (no cross-Run overwrite)
-    assert a2.id == a1.id  # same Run re-boot -> refreshes its own row, no duplicate
-    assert a1.object_key.endswith(f"console-{run_a}")
-    assert b1.object_key.endswith(f"console-{run_b}")
-
-
 def test_mark_boot_window_local_is_zero_regardless_of_log_size(tmp_path, monkeypatch) -> None:
     # The explicit local snapshotter takes no slice: per-start truncation makes the file
     # one boot window (ADR-0258), even when a previous boot left bytes on disk.
@@ -765,7 +694,7 @@ def test_mark_boot_window_remote_uses_snapshotter() -> None:
         async def mark_boot_window(self, system_id):
             return 7
 
-        async def snapshot(self, conn, system_id, run_id, start_index=0):
+        async def snapshot(self, system_id, start_index=0):
             return None
 
     assert asyncio.run(boot_evidence.mark_boot_window(uuid4(), _Snap())) == 7
@@ -776,7 +705,7 @@ def test_mark_boot_window_degrades_to_zero_on_failure() -> None:
         async def mark_boot_window(self, system_id):
             raise RuntimeError("s3 down")
 
-        async def snapshot(self, conn, system_id, run_id, start_index=0):
+        async def snapshot(self, system_id, start_index=0):
             return None
 
     # Best-effort: a mark-read failure must not propagate; it degrades to cumulative (0).
@@ -863,13 +792,9 @@ def test_resolve_system_accel_none_when_system_gone(monkeypatch: pytest.MonkeyPa
 def test_boot_and_capture_forwards_accel_to_booter(monkeypatch: pytest.MonkeyPatch) -> None:
     spy = _SpyBooter()
 
-    async def _cap(*_a: object, **_k: object) -> None:
-        return None
-
     async def _audit(*_a: object, **_k: object) -> None:
         return None
 
-    monkeypatch.setattr(boot_evidence, "capture_run_console", _cap)
     monkeypatch.setattr(boot_evidence, "record_boot_audit", _audit)
 
     result = asyncio.run(
@@ -880,8 +805,7 @@ def test_boot_and_capture_forwards_accel_to_booter(monkeypatch: pytest.MonkeyPat
             cast(Booter, spy),
             cast(Connector, object()),
             cast(ProfilePolicy, object()),
-            None,
-            0,
+            cast(BootConsole, _Console(None)),
             accel="tcg",
             system_handle=libvirt_system_handle,
         )
@@ -906,7 +830,7 @@ def test_ready_path_threads_collaborator_args_and_builds_result(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # The ready path drives booter.boot(system_id) and threads (conn, system_id, run.id, deps)
-    # verbatim into capture_run_console / evaluate_expected_failure_after_ready / record_boot_audit,
+    # verbatim into evaluate_expected_failure_after_ready / record_boot_audit,
     # then returns {system_id, boot_outcome, evidence_artifact_id} — pin every one so an arg swapped
     # to None or a mistyped result key is caught.
     system_id = uuid4()
@@ -914,25 +838,12 @@ def test_ready_path_threads_collaborator_args_and_builds_result(
     conn = cast(AsyncConnection, object())
     job_ctx = cast(RequestContext, object())
     profile_policy = cast(ProfilePolicy, object())
-    artifact = ConsoleSnapshot(uuid4(), "tenant/console", b"[ 1.0] kdive-ready\n")
+    console = _Console(b"[ 1.0] kdive-ready\n")
+    artifact = console.artifact
     booter = _SpyBooterFull()
-    # A non-None sentinel snapshotter so a snapshotter=None arg swap is observable.
-    snapshotter = cast(ConsoleSnapshotter, object())
 
-    cap_calls: list[tuple[object, ...]] = []
     eval_calls: list[tuple[object, ...]] = []
     audit_calls: list[tuple[object, ...]] = []
-
-    async def _cap(
-        c: object,
-        sid: object,
-        rid: object,
-        *,
-        snapshotter: object,
-        mark: object,
-    ) -> object:
-        cap_calls.append((c, sid, rid, snapshotter, mark))
-        return artifact
 
     async def _eval(
         c: object,
@@ -951,7 +862,6 @@ def test_ready_path_threads_collaborator_args_and_builds_result(
     async def _audit(c: object, ctx: object, r: object) -> None:
         audit_calls.append((c, ctx, r))
 
-    monkeypatch.setattr(boot_evidence, "capture_run_console", _cap)
     monkeypatch.setattr(boot_evidence, "evaluate_expected_failure_after_ready", _eval)
     monkeypatch.setattr(boot_evidence, "record_boot_audit", _audit)
 
@@ -963,15 +873,14 @@ def test_ready_path_threads_collaborator_args_and_builds_result(
             cast(Booter, booter),
             cast(Connector, object()),
             profile_policy,
-            snapshotter,
-            0,
+            cast(BootConsole, console),
             accel="kvm",
             system_handle=libvirt_system_handle,
         )
     )
 
     assert booter.system_id_seen == system_id
-    assert cap_calls == [(conn, system_id, run.id, snapshotter, 0)]
+    assert console.saved == [console.text]
     assert eval_calls == [(conn, job_ctx, run, system_id, profile_policy, artifact)]
     assert audit_calls == [(conn, job_ctx, run)]
     assert result == {
@@ -1014,16 +923,12 @@ def _run_ready_path(
 ) -> tuple[BootStepResult, list[object]]:
     audits: list[object] = []
 
-    async def _cap(*_a: object, **_k: object) -> object:
-        return ConsoleSnapshot(uuid4(), "tenant/console", console)
-
     async def _audit(_conn: object, _ctx: object, run: object) -> None:
         audits.append(run)
 
     async def _system(_conn: object, _sid: object) -> _FakeSystem | None:
         return _FakeSystem(_PROFILE_DICT) if system_present else None
 
-    monkeypatch.setattr(boot_evidence, "capture_run_console", _cap)
     monkeypatch.setattr(boot_evidence, "record_boot_audit", _audit)
     monkeypatch.setattr(boot_evidence.SYSTEMS, "get", _system)
 
@@ -1039,8 +944,7 @@ def _run_ready_path(
             cast(Booter, _ReadyBooter()),
             cast(Connector, object() if connector is None else connector),
             cast(ProfilePolicy, policy),
-            None,
-            0,
+            cast(BootConsole, _Console(console)),
             accel=None,
             system_handle=system_handle,
         )
@@ -1215,7 +1119,7 @@ class _RecordingSnap:
         self.seen.append(system_id)
         return self.mark
 
-    async def snapshot(self, conn: object, system_id: object, run_id: object, start_index: int = 0):
+    async def snapshot(self, system_id: object, start_index: int = 0):
         return None
 
 
@@ -1226,110 +1130,14 @@ def test_mark_boot_window_passes_system_id_to_snapshotter() -> None:
     assert snap.seen == [sid]
 
 
-def test_capture_run_console_threads_provider_snapshot_args() -> None:
-    seen: list[tuple[object, ...]] = []
-    conn, sid, rid = object(), uuid4(), uuid4()
-    expected = ConsoleSnapshot(uuid4(), "k", b"x")
-
-    class Snapshotter:
-        async def snapshot(self, c, s, r, start_index=0):
-            seen.append((c, s, r, start_index))
-            return expected
-
-    result = asyncio.run(
-        boot_evidence.capture_run_console(
-            cast(AsyncConnection, conn),
-            sid,
-            rid,
-            snapshotter=cast(ConsoleSnapshotter, Snapshotter()),
-            mark=7,
-        )
-    )
-    assert result is expected
-    assert seen == [(conn, sid, rid, 7)]
-
-
-def _seed_system_and_run(conn: AsyncConnection, system_id: UUID, run_id: UUID):
-    async def _seed() -> None:
-        resource_id, allocation_id, investigation_id = uuid4(), uuid4(), uuid4()
-        await conn.execute(
-            "INSERT INTO resources (id, kind, pool, cost_class, status, host_uri) VALUES "
-            "(%s, 'local-libvirt', 'default', 'standard', 'available', 'qemu:///system')",
-            (resource_id,),
-        )
-        await conn.execute(
-            "INSERT INTO allocations (id, resource_id, state, principal, project) "
-            "VALUES (%s, %s, 'granted', 'p', 'proj')",
-            (allocation_id, resource_id),
-        )
-        await conn.execute(
-            "INSERT INTO systems (id, allocation_id, state, provisioning_profile, principal, "
-            "project) VALUES (%s, %s, 'ready', '{}'::jsonb, 'p', 'proj')",
-            (system_id, allocation_id),
-        )
-        await conn.execute(
-            "INSERT INTO investigations (id, principal, project, title, state) "
-            "VALUES (%s, 'p', 'proj', 't', 'open')",
-            (investigation_id,),
-        )
-        await conn.execute(
-            "INSERT INTO runs (id, investigation_id, system_id, target_kind, state, "
-            "build_profile, principal, project) "
-            "VALUES (%s, %s, %s, 'local-libvirt', 'created', '{}'::jsonb, 'p', 'proj')",
-            (run_id, investigation_id, system_id),
-        )
-
-    return _seed()
-
-
-def test_upsert_row_and_existing_row_carry_etag_key_and_data(migrated_url: str) -> None:
-    """The console row round-trips its etag/object_key/bytes and refreshes a changed etag."""
-    system_id, run_id = uuid4(), uuid4()
-    key = f"local/systems/{system_id}/console-{run_id}"
-
-    def _stored(etag: str) -> StoredArtifact:
-        return StoredArtifact(key, etag, Sensitivity.REDACTED, "console", version_id="test-version")
-
-    async def _run():
-        async with AsyncConnectionPool(migrated_url, min_size=1, max_size=2, open=False) as pool:
-            await pool.open()
-            async with pool.connection() as conn:
-                await _seed_system_and_run(conn, system_id, run_id)
-                a1 = await local_console._upsert_console_artifact_row(
-                    conn, system_id, run_id, _stored("etag-1"), b"AAAA"
-                )
-                existing = await local_console._existing_console_row(conn, system_id, key)
-                a2 = await local_console._upsert_console_artifact_row(
-                    conn, system_id, run_id, _stored("etag-2"), b"BBBB"
-                )
-                row = await (
-                    await conn.execute("SELECT etag FROM artifacts WHERE id = %s", (a1.id,))
-                ).fetchone()
-            return a1, existing, a2, row
-
-    a1, existing, a2, row = asyncio.run(_run())
-    # Insert path returns the redacted bytes it stored, keyed by the stored object key.
-    assert a1.data == b"AAAA"
-    # _existing_console_row surfaces the exact persisted id + etag.
-    assert existing is not None
-    assert existing.id == a1.id
-    assert existing.etag == "etag-1"
-    # Same-Run refresh path keeps the row id + key and carries the new bytes.
-    assert a2.id == a1.id
-    assert a2.object_key == key
-    assert a2.data == b"BBBB"
-    # A changed etag is refreshed in place (the != guard fires, not its inverse).
-    assert row is not None and row[0] == "etag-2"
-
-
 def test_record_crash_halted_live_threads_args_and_pins_result(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     conn, ctx = object(), object()
     run = _FakeRun(None)
     sid = uuid4()
-    connector, snap = object(), object()
-    artifact = ConsoleSnapshot(uuid4(), "tenant/console", _PANIC_CONSOLE)
+    connector = object()
+    console = _Console(_PANIC_CONSOLE)
     profile = object()
     profiles_seen: list[object] = []
     seen: dict[str, object] = {}
@@ -1350,10 +1158,6 @@ def test_record_crash_halted_live_threads_args_and_pins_result(
         def capture_method(self, p):
             return CaptureMethod.CONSOLE
 
-    async def _cap(c, s, r, *, snapshotter, mark):
-        seen["cap"] = (c, s, r, snapshotter, mark)
-        return artifact
-
     def _reach(connector_arg, system_id):
         seen["reach"] = (connector_arg, system_id)
         return True
@@ -1365,7 +1169,6 @@ def test_record_crash_halted_live_threads_args_and_pins_result(
     monkeypatch.setattr(
         boot_evidence.ProvisioningProfile, "parse", staticmethod(lambda _pd: profile)
     )
-    monkeypatch.setattr(boot_evidence, "capture_run_console", _cap)
     monkeypatch.setattr(boot_evidence, "gdbstub_reachable", _reach)
     monkeypatch.setattr(boot_evidence, "record_boot_audit", _audit)
 
@@ -1377,8 +1180,7 @@ def test_record_crash_halted_live_threads_args_and_pins_result(
             system_id=sid,
             connector=cast(Connector, connector),
             profile_policy=cast(ProfilePolicy, _Pol2()),
-            snapshotter=cast(ConsoleSnapshotter, snap),
-            mark=5,
+            console=cast(BootConsole, console),
             system_handle=libvirt_system_handle,
         )
     )
@@ -1386,27 +1188,24 @@ def test_record_crash_halted_live_threads_args_and_pins_result(
         "system_id": str(sid),
         "boot_outcome": "crashed_halted_live",
         "evidence_kind": "console",
-        "evidence_artifact_id": str(artifact.id),
+        "evidence_artifact_id": str(console.artifact.id),
         "available_capture": ["gdbstub", "console", "host_dump"],
     }
     assert seen["get"] == (conn, sid)
-    assert seen["cap"] == (conn, sid, run.id, snap, 5)
+    assert console.saved == [_PANIC_CONSOLE]
     assert seen["reach"] == (connector, "boot-provider-target")
     assert seen["audit"] == (conn, ctx, run)
     assert None not in profiles_seen  # the parsed profile threads into every predicate
 
 
-def test_record_crash_halted_live_returns_none_when_no_console(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("console", [_Console(None), _Console(_PANIC_CONSOLE, saves=False)])
+def test_record_crash_halted_live_needs_saved_evidence(
+    monkeypatch: pytest.MonkeyPatch, console: _Console
 ) -> None:
     async def _get(_c, _s):
         return _FakeSystem(_PROFILE_DICT)
 
-    async def _cap(*_a, **_k):
-        return None  # no console artifact captured
-
     monkeypatch.setattr(boot_evidence.SYSTEMS, "get", _get)
-    monkeypatch.setattr(boot_evidence, "capture_run_console", _cap)
 
     result = asyncio.run(
         boot_evidence.record_crash_halted_live(
@@ -1416,12 +1215,11 @@ def test_record_crash_halted_live_returns_none_when_no_console(
             system_id=uuid4(),
             connector=cast(Connector, _Connector(raises=False)),
             profile_policy=cast(ProfilePolicy, _Pol(gdbstub=True, host_dump=False)),
-            snapshotter=None,
-            mark=0,
+            console=cast(BootConsole, console),
             system_handle=libvirt_system_handle,
         )
     )
-    assert result is None  # a missing artifact short-circuits without dereferencing None.data
+    assert result is None
 
 
 def test_record_expected_crash_threads_args_and_pins_result(
@@ -1431,7 +1229,7 @@ def test_record_expected_crash_threads_args_and_pins_result(
     run = _FakeRun({"kind": "console_crash", "pattern": "panic"})
     sid = uuid4()
     pol = object()
-    artifact = ConsoleSnapshot(uuid4(), "k", _PANIC_CONSOLE)
+    artifact = SavedConsole(uuid4(), _PANIC_CONSOLE)
     seen: dict[str, object] = {}
 
     async def _capture(c, s, p, *, connector, panicked, system_handle):
@@ -1589,7 +1387,7 @@ def test_evaluate_expected_failure_threads_args_to_record(
     conn, ctx = object(), object()
     run = _FakeRun({"kind": "console_crash", "pattern": "Kernel panic"})
     sid, pol = uuid4(), object()
-    artifact = ConsoleSnapshot(uuid4(), "k", _PANIC_CONSOLE)
+    artifact = SavedConsole(uuid4(), _PANIC_CONSOLE)
     seen: dict[str, object] = {}
 
     async def _record_exp(
