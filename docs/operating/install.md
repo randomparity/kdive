@@ -50,7 +50,7 @@ These procedures own stopping old workers, migration, credentials, and restart o
 substitute raw lifecycle commands or an old image for their evidence checks. The historical
 versioning and schema decisions remain in ADRs; they do not authorize a current upgrade.
 
-### Migrations 0210 and 0220 need the old roles stopped first
+### Migrations 0210, 0220 and 0221 need the old roles stopped first
 
 The release carrying migration 0210 (#3940) adds a column to the job table. Stop the server,
 reconciler and workers before migrating. An older worker would claim jobs and then drop them,
@@ -59,6 +59,16 @@ because it rejects a job row with the new column. Both procedures above stop all
 The release carrying migration 0220 (#3942) needs the same stop. Let running installs finish first.
 The migration removes the mark of installs that were running, and KDIVE cannot tell later whether an
 install that an older worker started is still working on the guest.
+
+The release carrying migration 0221 (#3989) needs the same stop. It adds a column to the table of
+recorded changes, and an older server, reconciler or worker cannot read a row that has it. Changes
+that are still open keep their Systems held.
+
+### Hosts that share a database need different host names
+
+KDIVE recognizes a reboot by the host name and the boot ID of the workers that start later. If two
+hosts had the same name, a worker that starts on one would look like a reboot of the other. A System
+could then be released while the other host may still change its guest.
 
 ### Every host needs a KDIVE host ID
 

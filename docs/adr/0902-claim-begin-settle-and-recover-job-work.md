@@ -213,3 +213,40 @@ they mean for it:
 The server, the workers and the reconciler are stopped before the upgrade to this version. A running
 install has no recorded change in the older versions, so nothing could tell afterwards whether such
 a call still runs.
+
+### Amendment (2026-12-26): changes that a service makes (#3989)
+
+The server and the reconciler change guests too, without a job. Such a change is recorded in
+`effects` like the others, but its owner is a *service run*: one start of one of the two services.
+
+- **A run has a row in `service_runs`.** It names the service, the host and the boot, and stores the
+  hash of a credential. Only the lifecycle witness records the start and the end of a run. An ended
+  run is final: its ID cannot start again.
+- **A run is not a worker.** Its credential is checked against `service_runs` alone, so it cannot
+  claim a job or start a job's change. A worker's credential cannot start a change of a service. The
+  database role must also be that of the service that the run belongs to.
+- **Each operation has one kind of owner.** `debug_detach`, the only one of a service so far, needs a
+  service run. All others need a job, its claim number and its worker. The table enforces this.
+- **Recovery needs the same two proofs.** The first is that the call returned or that the witness
+  recorded the end of the run. The second does not change. A service change holds its System for
+  everybody else, and only its own run or recovery closes it.
+- **After an unknown result** the hold ends, the change is not repeated, and an audit entry says so.
+  There is no job to fail.
+- **A run that ends and a change that it is saving cannot pass each other.** The change is saved
+  before the end is, or it is refused.
+
+One rule now decides for both kinds of owner whether a host has rebooted: a run that was recorded
+later, on a host with the same name, has another boot ID. An empty host name or boot ID proves
+nothing. The rule compares only names, as before. Hosts that share a database therefore need
+different host names. If two had the same name, a start on one would count as a reboot of the other,
+and a hold could end while the other host may still act.
+
+No deployment records a service run yet. The systemd units do not hand out credentials or report an
+end, and no debugger call is recorded. #3989 adds both later.
+
+**Considered and rejected**
+
+- **A role column in `worker_incarnations`.** judgment: every function that checks a worker would
+  need to check the role as well, and one that did not would let a service act as a worker.
+- **Let each service record its own start.** judgment: a service could then name a run that is not
+  its own.
