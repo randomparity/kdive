@@ -4207,7 +4207,7 @@ def test_authority_proof_resolves_the_role_siblings_it_imports() -> None:
     proof = _text(AUTHORITY_PROOF)
     runs = re.findall(
         r'(ANSIBLE_ROLES_PATH="?\$source_root/deploy/ansible/roles"?(?: \\\n\s*| ))?'
-        r"uv run --with ansible-core==2\.21\.1 ansible-playbook",
+        r"uv run --with ansible-core==2\.22\.1 ansible-playbook",
         proof,
     )
     assert len(runs) == 3

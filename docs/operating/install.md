@@ -409,7 +409,7 @@ recipe itself does not forward extra arguments):
 
 ```bash
 export KDIVE_LIFECYCLE_WITNESS_DATABASE_URL='<witness database URL>'
-ANSIBLE_CONFIG=deploy/ansible/ansible.cfg uv run --with 'ansible-core==2.21.1' \
+ANSIBLE_CONFIG=deploy/ansible/ansible.cfg uv run --with 'ansible-core==2.22.1' \
   ansible-playbook deploy/ansible/playbooks/local-libvirt-host.yml --ask-become-pass \
   -e "local_libvirt_host_operator_user=${USER:?set USER to the operator account}" \
   -e live_vm_host_external_boot_concurrent_activations=2

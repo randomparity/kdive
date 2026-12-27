@@ -39,7 +39,7 @@ workers on the host so they can access KVM and libvirt.
   `deploy/ansible/roles/live_vm_host`; apply the runner playbook with the revision to install:
 
   ```bash
-  ANSIBLE_CONFIG=deploy/ansible/ansible.cfg uv run --with 'ansible-core==2.21.1' \
+  ANSIBLE_CONFIG=deploy/ansible/ansible.cfg uv run --with 'ansible-core==2.22.1' \
     ansible-playbook deploy/ansible/playbooks/runner.yml \
     -i deploy/ansible/inventory/hosts.yml --limit <runner> \
     -e "live_vm_repo_version=$(git rev-parse HEAD)"

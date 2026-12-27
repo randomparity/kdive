@@ -142,7 +142,8 @@ command_ca() {
   openssl req -x509 -new -sha256 -key "$key_file" -days "$days" -subj "/CN=$subject" \
     -out "$temporary" \
     -addext basicConstraints=critical,CA:TRUE,pathlen:0 \
-    -addext keyUsage=critical,keyCertSign,cRLSign
+    -addext keyUsage=critical,keyCertSign,cRLSign \
+    -addext subjectKeyIdentifier=hash
   openssl verify -x509_strict -CAfile "$temporary" "$temporary" >/dev/null
   install_issued "$temporary" "$key_file" "$dir/ca.pem" "$dir/ca.key"
 }
@@ -176,6 +177,7 @@ command_leaf() {
     echo '[proof]'
     echo 'basicConstraints=critical,CA:FALSE'
     echo 'keyUsage=critical,digitalSignature'
+    echo 'authorityKeyIdentifier=keyid:always'
     echo "extendedKeyUsage=$eku"
     [[ $usage_kind != server ]] || echo "subjectAltName=DNS:$(server_name "$instance")"
   } >"$work/request.ext"

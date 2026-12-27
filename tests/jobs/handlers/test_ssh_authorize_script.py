@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import shutil
 import signal
 import subprocess
@@ -42,8 +43,10 @@ class Guest:
             text=True,
         )
         assert run.stdin is not None
-        run.stdin.write(_KEY[:-4] if key is None else f"{key}\n")
-        run.stdin.close()
+        # A script that is cut off early can be gone before it reads the key.
+        with contextlib.suppress(BrokenPipeError) if cut_at else contextlib.nullcontext():
+            run.stdin.write(_KEY[:-4] if key is None else f"{key}\n")
+            run.stdin.close()
         run.stdin = None
         return run
 

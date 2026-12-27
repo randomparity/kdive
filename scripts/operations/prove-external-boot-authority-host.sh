@@ -76,7 +76,7 @@ elif [[ -f $source_root/deploy/ansible/playbooks/authority_host_teardown.yml \
   && -f $remote_root/inventory ]]; then
   cd "$remote_root"
   env ANSIBLE_ROLES_PATH="$source_root/deploy/ansible/roles" \
-    uv run --with ansible-core==2.21.1 ansible-playbook -i inventory \
+    uv run --with ansible-core==2.22.1 ansible-playbook -i inventory \
     "$source_root/deploy/ansible/playbooks/authority_host_teardown.yml" \
     --extra-vars "authority_database_admin_dsn=postgresql:///$database?host=/var/run/postgresql" \
     --extra-vars "authority_database_login=$database_login" \
@@ -153,7 +153,7 @@ authority_instance=$7
 proof_incarnation=$8
 source_root="$remote_root/source"
 secrets="$remote_root/secrets"
-ansible="env ANSIBLE_ROLES_PATH=$source_root/deploy/ansible/roles uv run --with ansible-core==2.21.1 ansible-playbook"
+ansible="env ANSIBLE_ROLES_PATH=$source_root/deploy/ansible/roles uv run --with ansible-core==2.22.1 ansible-playbook"
 
 git clone -q "$remote_root/kdive.bundle" "$source_root"
 git -C "$source_root" checkout -q "$revision"
@@ -361,7 +361,7 @@ database_login=$6
 authority_instance=$7
 proof_incarnation=$8
 source_root="$remote_root/source"
-ansible="env ANSIBLE_ROLES_PATH=$source_root/deploy/ansible/roles uv run --with ansible-core==2.21.1 ansible-playbook"
+ansible="env ANSIBLE_ROLES_PATH=$source_root/deploy/ansible/roles uv run --with ansible-core==2.22.1 ansible-playbook"
 cd "$remote_root"
 
 echo "reboot: validating boot-persistent authority services"
