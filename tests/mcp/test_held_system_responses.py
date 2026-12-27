@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from functools import partial
 from typing import cast
 from uuid import UUID, uuid4
 
@@ -26,7 +27,14 @@ from kdive.services.external_boot import (
     check_external_boot_admission,
 )
 from tests.reconciler.conftest import connect, seed_system
-from tests.support.effects import add_incarnation, end_incarnation, hold_system, local_binding
+from tests.support.effects import (
+    BOOT_1,
+    BOOT_2,
+    add_incarnation,
+    end_owner,
+    hold_system,
+    local_binding,
+)
 from tests.support.worker_fence import register_worker
 
 _CTX = RequestContext(
@@ -44,11 +52,13 @@ _ADMITTED = {
 }
 
 
-def _recovery(system: UUID, *missing: str, step: str = "teardown_started") -> dict[str, object]:
+def _recovery(
+    system: UUID, *missing: str, step: str = "started", operation: str = "teardown"
+) -> dict[str, object]:
     return {
         "object": f"systems/{system}",
-        "operation": "teardown",
-        "last_confirmed_step": step,
+        "operation": operation,
+        "last_confirmed_step": f"{operation}_{step}",
         "missing_evidence": list(missing),
     }
 
@@ -56,7 +66,7 @@ def _recovery(system: UUID, *missing: str, step: str = "teardown_started") -> di
 def _shown(data: object) -> dict[str, JsonValue]:
     """Return ``data.recovery`` without its prose, checking that it names nothing private."""
     recovery = dict(cast(dict[str, dict[str, JsonValue]], data)["recovery"])
-    assert not any(word in str(recovery) for word in ("holder-", "host-a", "boot-1", "boot-2"))
+    assert not any(word in str(recovery) for word in ("holder-", "host-a", BOOT_1, BOOT_2))
     assert recovery.pop("next_step")
     return recovery
 
@@ -86,8 +96,9 @@ def test_a_hold_refuses_every_operation_that_changes_the_system(
     asyncio.run(drive())
 
 
+@pytest.mark.parametrize("operation", ["teardown", "debug_detach"])
 def test_a_refusal_the_waiting_job_and_the_system_all_show_the_recovery(
-    migrated_url: str, authority_role_dsns: Callable[[str], str]
+    migrated_url: str, authority_role_dsns: Callable[[str], str], operation: str
 ) -> None:
     async def drive() -> None:
         async with (
@@ -112,22 +123,23 @@ def test_a_refusal_the_waiting_job_and_the_system_all_show_the_recovery(
 
             assert all("recovery" not in data for data in await reads())
 
-            effect, worker = await hold_system(owner, system)
+            effect, holder = await hold_system(owner, system, operation=operation)
+            expected = partial(_recovery, system, operation=operation)
             refused = await control_tools.power_system(
                 pool, _CTX, system_id=str(system), action=PowerAction.OFF.value
             )
             assert refused.error_category == "conflict"
             assert refused.data["reason"] == "system_held"
             for data in [refused.data, *await reads()]:
-                assert _shown(data) == _recovery(system, "worker_ended", "provider_idle")
+                assert _shown(data) == expected("worker_ended", "provider_idle")
 
-            await end_incarnation(owner, worker)
+            await end_owner(owner, holder)
             for data in await reads():
-                assert _shown(data) == _recovery(system, "provider_idle")
-            await add_incarnation(owner, "later", local_binding(boot_id="boot-2"))
+                assert _shown(data) == expected("provider_idle")
+            await add_incarnation(owner, "later", local_binding(boot_id=BOOT_2))
             await owner.execute("UPDATE effects SET returned_at = now() WHERE id = %s", (effect,))
             for data in await reads():
-                assert _shown(data) == _recovery(system, step="teardown_call_returned")
+                assert _shown(data) == expected(step="call_returned")
 
             # A running job is not waiting, and an ended one shows only what it left itself.
             await register_worker(owner, "w")
@@ -142,6 +154,8 @@ def test_a_refusal_the_waiting_job_and_the_system_all_show_the_recovery(
                 (waiting.id,),
             )
             assert "recovery" in (await reads())[0]
+            if operation == "debug_detach":  # no job leaves one
+                return
             await owner.execute("UPDATE jobs SET state = 'failed' WHERE id = %s", (waiting.id,))
             await owner.execute("UPDATE effects SET job_id = %s", (waiting.id,))
             assert "recovery" in (await reads())[0]

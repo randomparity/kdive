@@ -163,11 +163,14 @@ async def host(migrated_url: str) -> AsyncIterator[Host]:
         ("failed", [("provision", "partial"), ("teardown", "completed")], False),
         ("failed", [("teardown", "completed"), ("provision", "nothing")], False),
         ("failed", [("teardown", "completed"), ("provision", "partial")], True),
-        # Neither a key change nor an install says nothing about whether the guest is there.
+        # No key change, install or debugger call says whether the guest is there.
         ("failed", [("teardown", "completed"), ("authorize_ssh_key", "partial")], False),
         ("failed", [("authorize_ssh_key", "completed")], False),
         ("failed", [("teardown", "completed"), ("install", "unknown")], False),
         ("failed", [("provision", "partial"), ("install", "completed")], True),
+        ("failed", [("teardown", "completed"), ("debug_detach", "unknown")], False),
+        ("failed", [("provision", "partial"), ("debug_detach", "completed")], True),
+        ("torn_down", [("teardown", "completed"), ("debug_detach", None)], True),
     ],
 )
 async def test_an_ended_allocation_holds_its_slot_while_its_system_may_exist(

@@ -180,6 +180,7 @@ _PROTECTED_TABLES = {
     "investigation_build_use_recoveries",
     "investigation_build_uses",
     "schema_migrations",
+    "service_runs",
     "worker_incarnations",
 }
 _ORDINARY_TABLES = {
