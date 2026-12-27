@@ -176,6 +176,7 @@ command_leaf() {
     echo '[proof]'
     echo 'basicConstraints=critical,CA:FALSE'
     echo 'keyUsage=critical,digitalSignature'
+    echo 'authorityKeyIdentifier=keyid:always'
     echo "extendedKeyUsage=$eku"
     [[ $usage_kind != server ]] || echo "subjectAltName=DNS:$(server_name "$instance")"
   } >"$work/request.ext"
