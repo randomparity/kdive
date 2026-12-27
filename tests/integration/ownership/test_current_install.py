@@ -20,12 +20,14 @@ from kdive.mcp.responses import ToolResponse
 from kdive.mcp.tools.debug.sessions.lifecycle import _attach_preconditions
 from kdive.mcp.tools.lifecycle.runs.steps import install_run
 from kdive.mcp.tools.lifecycle.runs.view import get_run
+from kdive.providers.fault_inject.guest import BootScript
 from kdive.providers.ports.handles import TransportHandle
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.services.debug.lifecycle import (
     AttachRequest,
     DebugSessionRejected,
     insert_session_locked,
+    succeeded_boot,
 )
 from tests.integration.ownership.converted import Scene, seed_built_run
 from tests.integration.ownership.current_install import (
@@ -320,32 +322,56 @@ def test_an_install_that_did_nothing_does_not_count(
     run_installed(migrated_url, authority_role_dsns, drive)
 
 
-@pytest.mark.parametrize("again", [False, True], ids=["another-run", "same-run"])
-def test_a_session_is_refused_after_an_install_while_it_was_opened(
-    migrated_url: str, authority_role_dsns: _Dsns, again: bool
+@pytest.mark.parametrize("consoles", [True, False], ids=["console", "no-console"])
+@pytest.mark.parametrize(
+    ("change", "next_action"),
+    [
+        ("other_run_installed", "runs.install"),
+        ("boot_first", "runs.boot"),
+        ("booted_again", "debug.start_session"),
+    ],
+)
+def test_a_session_is_refused_after_a_change_while_it_was_opened(
+    migrated_url: str,
+    authority_role_dsns: _Dsns,
+    change: str,
+    next_action: str,
+    consoles: bool,
 ) -> None:
     """The first check passed; the one under the System lock decides."""
 
     async def drive(world: Scene) -> None:
         run, connector = first(world), Mock()
+        if not consoles:  # the results of two boots are then equal
+            world.script_boot(BootScript(console=b""))
         assert await world.work() is not None
         await _boot(world, run)
         async with world.pool.connection() as conn:
             row = await RUNS.get(conn, run)
             assert row is not None
+            boot = await succeeded_boot(conn, run)
             system = await _attach_preconditions(conn, row, "gdbstub")
             assert isinstance(system, System)
-        await _change(world, "install")
-        if again:
+        if change == "booted_again":
+            await request_boot(world, run, force=True)
+            assert await world.work() is not None
+        else:
+            await _change(world, "install")
+        if change == "boot_first":
             await _install(world, run)
         request = AttachRequest(
-            run=row, system=system, session_id=uuid4(), transport="gdbstub", connector=connector
+            run=row,
+            system=system,
+            session_id=uuid4(),
+            transport="gdbstub",
+            connector=connector,
+            checked_boot=boot,
         )
         async with world.pool.connection() as conn:
             answer = await insert_session_locked(conn, CTX, request, TransportHandle("handle"))
         assert isinstance(answer, DebugSessionRejected)
-        assert answer.data == {"reason": "boot_first" if again else "other_run_installed"}
-        assert answer.suggested_next_actions[0] == ("runs.boot" if again else "runs.install")
+        assert answer.data == {"reason": change}
+        assert answer.suggested_next_actions[0] == next_action
         connector.close_transport.assert_called_once()
         assert await world.rows("SELECT 1 FROM debug_sessions") == []
 

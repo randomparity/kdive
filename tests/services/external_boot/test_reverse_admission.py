@@ -1376,6 +1376,7 @@ def test_debug_attach_is_denied_for_a_run_that_does_not_own_the_activation(
                     session_id=uuid4(),
                     transport="gdbstub",
                     connector=cast(Any, connector),
+                    checked_boot=await debug_lifecycle.succeeded_boot(conn, run.id),
                 )
                 with pytest.raises(ExternalBootDenied) as denied:
                     await debug_lifecycle.insert_session_locked(
@@ -1408,6 +1409,7 @@ def test_debug_attach_is_admitted_for_the_run_that_owns_the_activation(
                     session_id=uuid4(),
                     transport="gdbstub",
                     connector=cast(Any, connector),
+                    checked_boot=await debug_lifecycle.succeeded_boot(conn, run.id),
                 )
                 admitted = await debug_lifecycle.insert_session_locked(
                     conn, _ctx(), request, TransportHandle("handle-1")
@@ -1466,6 +1468,7 @@ def test_a_non_owning_run_may_detach_in_a_restricting_state(
                         session_id=uuid4(),
                         transport="gdbstub",
                         connector=cast(Any, connector),
+                        checked_boot=await debug_lifecycle.succeeded_boot(conn, run.id),
                     ),
                     TransportHandle("handle-1"),
                 )

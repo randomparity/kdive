@@ -24,9 +24,10 @@ from kdive.jobs.handlers.external_boot.lifecycle import activate_handler
 from kdive.jobs.handlers.external_boot.ports import ExternalBootHandlerPorts
 from kdive.jobs.models import HandlerRegistry
 from kdive.jobs.worker import Worker
-from kdive.mcp.tools.debug.sessions.lifecycle import _attach_preconditions, _succeeded_boot_result
+from kdive.mcp.tools.debug.sessions.lifecycle import _attach_preconditions
 from kdive.mcp.tools.lifecycle.runs.steps import boot_run
 from kdive.security.secrets.secret_registry import SecretRegistry
+from kdive.services.debug.lifecycle import succeeded_boot
 from tests.jobs.handlers.external_boot.conftest import resolver_for, role_connection
 from tests.jobs.handlers.external_boot.seeding import (
     AUTHORITY_INSTANCE,
@@ -94,12 +95,13 @@ def test_committed_activation_records_succeeded_boot_step(
         ) as pool:
             assert await _worker(pool, case)._commit_external_result(job, result) is False
         async with await psycopg.AsyncConnection.connect(migrated_url, autocommit=True) as observer:
-            step = await _succeeded_boot_result(observer, case.vehicle.run_id)
+            step = await succeeded_boot(observer, case.vehicle.run_id)
             persisted = await JOBS.get(observer, job.id)
             built_run = await RUNS.get(observer, case.vehicle.run_id)
             assert built_run is not None
             gate = await _attach_preconditions(observer, built_run, "drgn-live")
-        assert step == {"system_id": str(case.vehicle.system_id), "boot_outcome": "ready"}
+        assert step is not None
+        assert step.result == {"system_id": str(case.vehicle.system_id), "boot_outcome": "ready"}
         assert persisted is not None and persisted.state is JobState.SUCCEEDED
         assert isinstance(gate, System)
 
@@ -119,7 +121,7 @@ def test_worker_with_wrong_incarnation_cannot_publish_boot_readiness(
                 is False
             )
         async with await psycopg.AsyncConnection.connect(migrated_url, autocommit=True) as observer:
-            assert await _succeeded_boot_result(observer, case.vehicle.run_id) is None
+            assert await succeeded_boot(observer, case.vehicle.run_id) is None
             persisted = await JOBS.get(observer, job.id)
         assert persisted is not None and persisted.state is JobState.RUNNING
 
