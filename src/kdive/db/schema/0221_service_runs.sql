@@ -9,7 +9,9 @@ CREATE TABLE public.service_runs (
     id uuid PRIMARY KEY,
     service text NOT NULL CHECK (service IN ('server', 'reconciler')),
     host text NOT NULL CHECK (octet_length(host) BETWEEN 1 AND 255),
-    boot_id text NOT NULL CHECK (octet_length(boot_id) BETWEEN 1 AND 128),
+    -- The form that workers store. Another form of the same ID would look like a reboot.
+    boot_id text NOT NULL
+        CHECK (boot_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'),
     credential_hash bytea NOT NULL UNIQUE CHECK (octet_length(credential_hash) = 32),
     started_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     ended_at timestamptz

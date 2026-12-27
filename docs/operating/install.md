@@ -61,8 +61,8 @@ The migration removes the mark of installs that were running, and KDIVE cannot t
 install that an older worker started is still working on the guest.
 
 The release carrying migration 0221 (#3989) needs the same stop. It adds a column to the table of
-recorded changes, and an older server, reconciler or worker cannot read any row of that table
-afterwards. Changes that are still open keep their Systems held.
+recorded changes, and an older server, reconciler or worker fails when it reads a whole row of that
+table. Changes that are still open keep their Systems held.
 
 ### Hosts that share a database need different host names
 

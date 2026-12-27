@@ -12,8 +12,12 @@ from pydantic import SecretStr
 
 from kdive.worker_lifecycle.authority_store import CURRENT_WORKER_FENCE_PROTOCOL
 
+# As the kernel writes a boot ID, and as workers and service runs store it.
+BOOT_1 = "11111111-1111-4111-8111-111111111111"
+BOOT_2 = "22222222-2222-4222-8222-222222222222"
 
-def local_binding(*, host: str = "host-a", boot_id: str = "boot-1") -> dict[str, str]:
+
+def local_binding(*, host: str = "host-a", boot_id: str = BOOT_1) -> dict[str, str]:
     return {
         "unit": "kdive-worker@1.service",
         "generation": "g",
@@ -39,7 +43,7 @@ async def add_service_run(
     service: str,
     *,
     host: str = "host-a",
-    boot_id: str = "boot-1",
+    boot_id: str = BOOT_1,
 ) -> tuple[UUID, SecretStr]:
     """Record one start of a service, as its witness would; return its ID and credential."""
     run, credential = uuid4(), SecretStr(uuid4().hex)

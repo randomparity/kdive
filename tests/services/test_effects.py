@@ -25,6 +25,8 @@ from kdive.services.effects import EffectOperation, EffectResult
 from tests.conftest import _RoleDsns
 from tests.reconciler.conftest import connect, seed_run, seed_system
 from tests.support.effects import (
+    BOOT_1,
+    BOOT_2,
     add_incarnation,
     add_service_run,
     end_incarnation,
@@ -368,8 +370,8 @@ def test_a_change_is_tied_to_the_boot_it_was_made_in(
             hold = await effects.read_hold(reconciler, system)
             assert hold is not None
             change = hold.effect
-            assert await effects.made_in_boot(reconciler, change, "boot-1")
-            assert not await effects.made_in_boot(reconciler, change, "boot-2")
+            assert await effects.made_in_boot(reconciler, change, BOOT_1)
+            assert not await effects.made_in_boot(reconciler, change, BOOT_2)
 
     asyncio.run(drive())
 
@@ -473,9 +475,9 @@ def test_every_job_kind_that_changes_a_system_waits(migrated_url: str) -> None:
     ("host", "boot", "rebooted"),
     [
         (None, "", False),
-        ("host-a", "boot-1", False),
-        ("host-b", "boot-2", False),
-        ("host-a", "boot-2", True),
+        ("host-a", BOOT_1, False),
+        ("host-b", BOOT_2, False),
+        ("host-a", BOOT_2, True),
     ],
     ids=["no-later-run", "same-boot", "another-host", "same-host-rebooted"],
 )
@@ -519,7 +521,7 @@ def test_a_worker_without_a_host_or_boot_id_neither_proves_nor_has_a_reboot(
             system = await seed_system(owner)
             _change, worker = await hold_system(owner, system)
             # Every other fact would prove a reboot.
-            nameless = {**local_binding(boot_id="boot-2"), empty: ""}
+            nameless = {**local_binding(boot_id=BOOT_2), empty: ""}
             await add_incarnation(owner, "nameless", nameless)
             held = [await effects.read_hold(owner, system)]
             await add_incarnation(owner, "later", local_binding(boot_id="boot-3"))
@@ -540,7 +542,7 @@ def test_a_reboot_proves_nothing_about_a_provider_elsewhere(migrated_url: str) -
         async with await connect(migrated_url) as owner:
             system = await seed_system(owner)
             await hold_system(owner, system, local_endpoint=None)
-            await add_incarnation(owner, "later", local_binding(boot_id="boot-2"))
+            await add_incarnation(owner, "later", local_binding(boot_id=BOOT_2))
             hold = await effects.read_hold(owner, system)
             assert hold is not None and not hold.host_rebooted
             assert "provider_idle" in cast(list[str], hold.recovery()["missing_evidence"])

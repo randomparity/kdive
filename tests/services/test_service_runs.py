@@ -22,6 +22,8 @@ from kdive.worker_lifecycle.authority_store import CURRENT_WORKER_FENCE_PROTOCOL
 from tests.conftest import _RoleDsns
 from tests.reconciler.conftest import connect, seed_system
 from tests.support.effects import (
+    BOOT_1,
+    BOOT_2,
     add_service_run,
     credential_hash,
     hold_system,
@@ -281,7 +283,7 @@ def test_a_change_has_exactly_the_owner_that_its_operation_needs(
 def test_an_ended_run_is_final(migrated_url: str, authority_role_dsns: _RoleDsns) -> None:
     async def drive(owner: AsyncConnection, _system: UUID) -> None:
         run, digest = uuid4(), b"d" * 32
-        facts = (run, "server", "host-a", "boot-1", digest)
+        facts = (run, "server", "host-a", BOOT_1, digest)
         async with await connect(authority_role_dsns("kdive_lifecycle_witness")) as witness:
 
             async def end(which: UUID) -> object:
@@ -291,11 +293,11 @@ def test_an_ended_run_is_final(migrated_url: str, authority_role_dsns: _RoleDsns
             await witness.execute(_START, facts)
             await witness.execute(_START, facts)  # the reply to the first was lost
             changed = [
-                (run, "reconciler", "host-a", "boot-1", digest),
-                (run, "server", "host-b", "boot-1", digest),
-                (run, "server", "host-a", "boot-2", digest),
-                (run, "server", "host-a", "boot-1", b"e" * 32),
-                (uuid4(), "server", "host-a", "boot-1", digest),
+                (run, "reconciler", "host-a", BOOT_1, digest),
+                (run, "server", "host-b", BOOT_1, digest),
+                (run, "server", "host-a", BOOT_2, digest),
+                (run, "server", "host-a", BOOT_1, b"e" * 32),
+                (uuid4(), "server", "host-a", BOOT_1, digest),
             ]
             for other in changed:
                 with pytest.raises(psycopg.errors.UniqueViolation) as refused:
@@ -318,12 +320,15 @@ def test_an_ended_run_is_final(migrated_url: str, authority_role_dsns: _RoleDsns
 @pytest.mark.parametrize(
     "facts",
     [
-        ("worker", "host-a", "boot-1", b"d" * 32),
-        ("server", "", "boot-1", b"d" * 32),
+        ("worker", "host-a", BOOT_1, b"d" * 32),
+        ("server", "", BOOT_1, b"d" * 32),
         ("server", "host-a", "", b"d" * 32),
-        ("server", "host-a", "boot-1", b"short"),
+        ("server", "host-a", BOOT_1.replace("-", ""), b"d" * 32),
+        ("server", "host-a", BOOT_1.replace("1", "A"), b"d" * 32),
+        ("server", "host-a", f"{BOOT_1}\n", b"d" * 32),
+        ("server", "host-a", BOOT_1, b"short"),
     ],
-    ids=["service", "host", "boot-id", "hash"],
+    ids=["service", "host", "no-boot", "undashed-boot", "uppercase-boot", "boot-newline", "hash"],
 )
 def test_a_start_without_usable_facts_is_refused(
     migrated_url: str, facts: tuple[object, ...]

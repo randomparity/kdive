@@ -27,7 +27,14 @@ from kdive.services.external_boot import (
     check_external_boot_admission,
 )
 from tests.reconciler.conftest import connect, seed_system
-from tests.support.effects import add_incarnation, end_owner, hold_system, local_binding
+from tests.support.effects import (
+    BOOT_1,
+    BOOT_2,
+    add_incarnation,
+    end_owner,
+    hold_system,
+    local_binding,
+)
 from tests.support.worker_fence import register_worker
 
 _CTX = RequestContext(
@@ -59,7 +66,7 @@ def _recovery(
 def _shown(data: object) -> dict[str, JsonValue]:
     """Return ``data.recovery`` without its prose, checking that it names nothing private."""
     recovery = dict(cast(dict[str, dict[str, JsonValue]], data)["recovery"])
-    assert not any(word in str(recovery) for word in ("holder-", "host-a", "boot-1", "boot-2"))
+    assert not any(word in str(recovery) for word in ("holder-", "host-a", BOOT_1, BOOT_2))
     assert recovery.pop("next_step")
     return recovery
 
@@ -129,7 +136,7 @@ def test_a_refusal_the_waiting_job_and_the_system_all_show_the_recovery(
             await end_owner(owner, holder)
             for data in await reads():
                 assert _shown(data) == expected("provider_idle")
-            await add_incarnation(owner, "later", local_binding(boot_id="boot-2"))
+            await add_incarnation(owner, "later", local_binding(boot_id=BOOT_2))
             await owner.execute("UPDATE effects SET returned_at = now() WHERE id = %s", (effect,))
             for data in await reads():
                 assert _shown(data) == expected(step="call_returned")
