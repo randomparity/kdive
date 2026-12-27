@@ -58,6 +58,7 @@ from tests.integration.ownership.cases import AUTH
 from tests.integration.ownership.faults import METHODS, DelegateLog, MutationLog, _expected_decision
 from tests.integration.ownership.resources import Bucket, seed_system
 from tests.mcp._seed import seed_run_on_system
+from tests.support.effects import save_install
 from tests.support.worker_fence import register_worker
 
 QUEUED = (
@@ -274,6 +275,8 @@ async def seed(pool: AsyncConnectionPool, method: str, *, fault: bool) -> Scenar
             ),
         }
         kind, payload = operations[method]
+        if kind is JobKind.BOOT:
+            await save_install(conn, run)
         job = await queue.enqueue(conn, kind, payload, AUTH, f"{run}:invocation")
     return Scenario(system, run, job)
 
@@ -319,7 +322,9 @@ async def abandon_claim(url: str, case: Scenario, resolver: ProviderResolver, pr
             steps = await (
                 await conn.execute("SELECT step FROM run_steps WHERE run_id=%s", (case.run,))
             ).fetchall()
-            assert steps == [], "undispatched claim wrote an operation marker"
+            assert steps == ([("install",)] if case.job.kind is JobKind.BOOT else []), (
+                "undispatched claim wrote an operation marker"
+            )
             executions = await (
                 await conn.execute(
                     "SELECT id FROM vmcore_capture_executions WHERE run_id=%s", (case.run,)

@@ -38,6 +38,7 @@ from tests.jobs.handlers.external_boot.support import RecordingExecutor
 from tests.jobs.handlers.external_boot.vehicle import build_vehicle
 from tests.mcp.lifecycle.runs_support import LOCAL_PROFILE_POLICY, ctx, mark_authority_owned
 from tests.mcp.systems_support import provider_resolver
+from tests.support.effects import save_install
 from tests.support.object_store import INERT_OBJECT_STORE
 
 
@@ -49,6 +50,7 @@ async def _prepared_activation(
     vehicle.port.activate(vehicle.recovery_point, OpaqueProviderRef(ref="fixture/activated"))
     async with await psycopg.AsyncConnection.connect(migrated_url, autocommit=True) as seed:
         case = await seed_case(seed, vehicle, purpose="activate", activation_state="activating")
+        await save_install(seed, case.vehicle.run_id, for_authority=True)
         job = await JOBS.get(seed, case.job_id)
     assert job is not None
     handler = activate_handler(
@@ -142,11 +144,6 @@ def test_force_boot_preserves_active_authority_admission_and_readiness(
                     "JOIN systems s ON s.allocation_id=a.id "
                     "WHERE s.id=%s)",
                     (case.vehicle.system_id,),
-                )
-                await seed.execute(
-                    "INSERT INTO run_steps (run_id,step,state,result) "
-                    "VALUES (%s,'install','succeeded','{}'::jsonb)",
-                    (case.vehicle.run_id,),
                 )
                 before = await (
                     await seed.execute(

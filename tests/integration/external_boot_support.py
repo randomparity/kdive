@@ -18,6 +18,7 @@ from kdive.providers.local_libvirt.lifecycle.boot.external_boot import LocalObse
 from kdive.worker_lifecycle.authority_store import CURRENT_WORKER_FENCE_PROTOCOL
 from tests.jobs.handlers.external_boot.seeding import AUTHORITY_INSTANCE
 from tests.mcp.lifecycle import runs_support
+from tests.support.effects import save_install
 
 CREDENTIAL = SecretStr("external-boot-e2e-incarnation-credential")
 
@@ -161,11 +162,7 @@ async def seed_public_external_boot(
             "VALUES (%s,%s,'proj','x86_64',%s,%s)",
             (system_id, uuid4(), DIGEST, Jsonb(root_spec)),
         )
-        await conn.execute(
-            "INSERT INTO run_steps (run_id, step, state, result) "
-            "VALUES (%s,'install','succeeded','{}'::jsonb)",
-            (run_id,),
-        )
+        await save_install(conn, run_id, for_authority=True)
     return run_id, system_id
 
 

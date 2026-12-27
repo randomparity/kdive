@@ -81,6 +81,7 @@ from tests.mcp.systems_support import (
 )
 from tests.services.external_boot.admission_support import GUARDED_TOOLS
 from tests.services.external_boot.conftest import SeedActivation
+from tests.support.effects import save_install
 
 _real_admission_routes = authority_admission_routes_for_resource
 pytestmark = pytest.mark.usefixtures("resource_routed_to_server_authority")
@@ -219,10 +220,7 @@ async def _insert_run(
 
 async def _mark_installed(pool: AsyncConnectionPool, run_id: str) -> None:
     async with pool.connection() as conn:
-        await conn.execute(
-            "INSERT INTO run_steps (run_id, step, state) VALUES (%s, 'install', 'succeeded')",
-            (UUID(run_id),),
-        )
+        await save_install(conn, run_id)
 
 
 async def _prepare_external_boot_admission(
@@ -1399,6 +1397,7 @@ def test_debug_attach_is_admitted_for_the_run_that_owns_the_activation(
                 run = await RUNS.get(conn, UUID(restricted.owning_run_id))
                 system = await SYSTEMS.get(conn, UUID(restricted.system_id))
                 assert run is not None and system is not None
+                await save_install(conn, run.id, for_authority=True)
                 request = debug_lifecycle.AttachRequest(
                     run=run,
                     system=system,
@@ -1449,6 +1448,7 @@ def test_a_non_owning_run_may_detach_in_a_restricting_state(
                 run = await RUNS.get(conn, UUID(other_run))
                 system = await SYSTEMS.get(conn, UUID(system_id))
                 assert run is not None and system is not None
+                await save_install(conn, run.id, for_authority=True)
                 admitted = await debug_lifecycle.insert_session_locked(
                     conn,
                     _ctx(),

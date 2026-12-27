@@ -32,6 +32,7 @@ from kdive.providers.local_libvirt.profile_policy import LocalLibvirtProfilePoli
 from kdive.providers.ports.lifecycle import TransportHandleData, TransportHandleKind
 from kdive.security.authz.rbac import Role
 from tests.providers.local_libvirt.fakes import FakeLibvirtConn
+from tests.support.effects import save_install
 
 FIXED_TIME = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -213,6 +214,7 @@ async def seed_run(
             ),
         )
         if booted:
+            await save_install(conn, run.id)
             await conn.execute(
                 "INSERT INTO run_steps (run_id, step, state, result) "
                 "VALUES (%s, 'boot', 'succeeded', %s)",
