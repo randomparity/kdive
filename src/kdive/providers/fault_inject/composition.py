@@ -109,9 +109,8 @@ def build_runtime(
     hotplug = FaultInjectHotplug(inventory, hotplug_behaviour)
     connector = FaultInjectConnect(inventory)
     controller = FaultInjectControl(hotplug)
-    console = ConsoleCapabilities(
-        FaultInjectConsole(inventory, secret_registry or SecretRegistry())
-    )
+    guest_console = FaultInjectConsole(inventory, secret_registry or SecretRegistry())
+    console = ConsoleCapabilities(guest_console, reader_factory=lambda: guest_console)
     debug = DebugCapabilities(attach_seam=fault_inject_attach_seam, engine=FaultInjectDebugEngine())
 
     def assemble(
@@ -217,6 +216,7 @@ def _support() -> ProviderSupport:
     return ProviderSupport(
         supports_build=True,
         supports_boot=True,
+        supports_crash_watch=True,
         component_sources=_component_sources(),
         capture_methods=frozenset(
             {
