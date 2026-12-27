@@ -23,7 +23,7 @@ staged/force guards and pre-stage ordering. On Linux it also executes the extrac
 shell with temporary guest paths and a harmless `grub2-mkconfig`, checking rewrite,
 idempotence, unrelated defaults, regeneration order and error propagation. Other
 hosts explicitly report this Linux script proof as **NOT RUN**; Linux CI runs it.
-Use `uv run --with 'ansible-core==2.21.1' python3 deploy/ansible/tests/run-guest-image-console.py`.
+Use `uv run --with 'ansible-core==2.22.1' python3 deploy/ansible/tests/run-guest-image-console.py`.
 
 The existing prerequisite role adds Fedora's `guestfs-tools` package for
 `virt-builder`, `virt-customize` and `virt-inspector`; the console harness also
@@ -80,7 +80,7 @@ the current-CIDR allow, the SSH allow, and the deny rules all survive.
 ```sh
 just test-ansible
 # or directly:
-uv run --with 'ansible-core==2.21.1' ./deploy/ansible/tests/run-gdbstub-acl-prune.sh
+uv run --with 'ansible-core==2.22.1' ./deploy/ansible/tests/run-gdbstub-acl-prune.sh
 ```
 
 CI runs `just test-ansible` as its own step (`.github/workflows/ci.yml`).
