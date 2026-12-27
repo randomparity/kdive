@@ -33,6 +33,12 @@
 | `KDIVE_SERVER_URL` | — | `http://127.0.0.1:8080/mcp` | no | MCP server URL kdivectl connects to. |
 | `KDIVE_TOKEN` | — | — | no | secret (ref only) |
 
+## core
+
+| Variable | Processes | Default | Required | Value |
+|----------|-----------|---------|----------|-------|
+| `KDIVE_SERVICE_RUN_SOCKET` | reconciler, server | — | no | Unix socket of the service witness, which records each start of the server and reconciler (ADR-0902). The systemd drop-in sets it; do not set it by hand. If it is set and the start cannot be recorded, the process exits and systemd starts it again. If it is unset, as in containers and user units, starts are not recorded. |
+
 ## database
 
 | Variable | Processes | Default | Required | Value |

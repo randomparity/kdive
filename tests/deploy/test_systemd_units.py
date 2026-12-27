@@ -152,3 +152,38 @@ def test_external_boot_authority_unit_is_isolated_and_supervised() -> None:
     assert "service-credential:" in text
     assert "remote-module-preparations" not in text
     assert "sentinel" not in text
+
+
+def _directives(path: Path) -> list[str]:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    return [line for line in lines if line and not line.startswith("#")]
+
+
+def test_service_runs_are_recorded_by_the_witness_and_the_unit_itself() -> None:
+    drop_in = _directives(SYSTEM / "kdive-service-run.conf")
+    witness_socket = _directives(SYSTEM / "kdive-service-witness.socket")
+    path = "/run/kdive/service-witness.sock"
+    assert f"ListenStream={path}" in witness_socket
+    assert f"Environment=KDIVE_SERVICE_RUN_SOCKET={path}" in drop_in
+    # Only the two units hold the group, so no local account can take up the connections.
+    assert {"SocketGroup=kdive-service-run", "SocketMode=0660"} <= set(witness_socket)
+    assert "SupplementaryGroups=kdive-service-run" in drop_in
+    assert "StartLimitIntervalSec=0" in drop_in
+    # Without "+": this command needs no root.
+    assert "ExecStopPost=-/usr/local/libexec/kdive-service-run-end" in drop_in
+
+
+def test_the_service_witness_takes_nothing_from_an_environment_file() -> None:
+    unit = _directives(SYSTEM / "kdive-service-witness@.service")
+    assert not [line for line in unit if line.startswith(("Environment", "PassEnvironment"))]
+    assert {
+        "User=root",
+        "StandardInput=socket",
+        "StandardOutput=journal",
+        "ExecStart=/usr/local/libexec/kdive-service-witness",
+        "StateDirectory=kdive-service-witness",
+        "StateDirectoryMode=0700",
+        "RuntimeMaxSec=60",
+        "NoNewPrivileges=yes",
+        "CapabilityBoundingSet=",
+    } <= set(unit)

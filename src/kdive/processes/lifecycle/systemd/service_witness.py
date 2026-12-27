@@ -1,0 +1,281 @@
+"""Record each start and end of the server and reconciler as a service run (#3989, ADR 0902).
+
+A root unit runs this once for every connection to its socket. ``start`` gives the main process of
+a known unit the secret of its run, and ``end`` comes from the unit's ``ExecStopPost``. Neither
+names a run: the kernel says who the caller is, and systemd says which start of which unit it is.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import re
+import secrets
+import select
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from hashlib import sha256
+from pathlib import Path
+from uuid import UUID
+
+import psycopg
+
+SERVICES = {"kdive-server.service": "server", "kdive-reconciler.service": "reconciler"}
+
+_SO_PEERPIDFD = 77  # Linux 6.5; Python has no name for it
+_DSN = Path("etc/kdive/credentials/live-worker-witness.dsn")
+_STATE = Path("/var/lib/kdive-service-witness")
+_PROPERTIES = ("InvocationID", "MainPID", "ControlPID", "SubState", "ControlGroup")
+_REQUEST_SECONDS = 2.0
+_CONNECT_SECONDS = 5
+# An open transaction of the dead service blocks its end. PostgreSQL drops it soon after.
+_END_SECONDS = 10.0
+
+
+class Refused(Exception):
+    """The caller may not have what it asked for; the text is the reply."""
+
+
+@dataclass(frozen=True, slots=True)
+class Unit:
+    """One start of a unit, as systemd describes it."""
+
+    name: str
+    run: UUID
+    main_pid: int
+    control_pid: int
+    sub_state: str
+    cgroup: str
+
+
+def show_unit(name: str) -> dict[str, str]:
+    """Ask systemd for the properties of a unit."""
+    shown = subprocess.run(  # noqa: S603
+        ["/usr/bin/systemctl", "show", f"--property={','.join(_PROPERTIES)}", name],
+        capture_output=True,
+        check=True,
+        text=True,
+        timeout=5,
+    )
+    return dict(line.split("=", 1) for line in shown.stdout.splitlines() if "=" in line)
+
+
+@dataclass(frozen=True, slots=True)
+class Host:
+    """What the witness reads from this host."""
+
+    show: Callable[[str], dict[str, str]] = show_unit
+    proc: Path = Path("/proc")
+    cgroups: Path = Path("/sys/fs/cgroup")
+
+    def unit_of(self, pid: int) -> Unit:
+        """Return the known unit that ``pid`` runs in, or raise :class:`Refused`."""
+        lines = (self.proc / str(pid) / "cgroup").read_text(encoding="utf-8").splitlines()
+        path = next((line[3:] for line in lines if line.startswith("0::")), "")
+        name = path.rpartition("/")[2]
+        if name in SERVICES:
+            shown = self.show(name)
+            # A user can give a unit of the user manager the same name, but not the same cgroup.
+            if shown["ControlGroup"] == path:
+                return Unit(
+                    name,
+                    UUID(shown["InvocationID"]),
+                    int(shown["MainPID"]),
+                    int(shown["ControlPID"]),
+                    shown["SubState"],
+                    path,
+                )
+        raise Refused("only the KDIVE server and reconciler system units have service runs")
+
+    def is_alone(self, unit: Unit, pid: int) -> bool:
+        """Return whether ``pid`` is the only process in the unit."""
+        found: set[int] = set()
+        for procs in (self.cgroups / unit.cgroup.lstrip("/")).rglob("cgroup.procs"):
+            found.update(map(int, procs.read_text(encoding="utf-8").split()))
+        return found == {pid}
+
+    def boot_id(self) -> str:
+        path = self.proc / "sys/kernel/random/boot_id"
+        return path.read_text(encoding="utf-8").strip()
+
+
+class OpenRuns:
+    """The runs of one unit whose end is not recorded yet, in a file that only root can read.
+
+    A run is added before its start is recorded, so none is forgotten when the power fails.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self.runs = [UUID(run) for run in json.loads(path.read_text())] if path.exists() else []
+
+    def add(self, run: UUID) -> None:
+        self._save([*self.runs, run])
+
+    def remove(self, run: UUID) -> None:
+        self._save([kept for kept in self.runs if kept != run])
+
+    def _save(self, runs: list[UUID]) -> None:
+        new = self._path.with_suffix(".new")
+        with new.open("w", encoding="utf-8") as file:
+            json.dump([str(run) for run in runs], file)
+            file.flush()
+            os.fsync(file.fileno())
+        new.replace(self._path)
+        directory = os.open(self._path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+        self.runs = runs
+
+
+@contextmanager
+def open_runs(state: Path, unit: str) -> Generator[OpenRuns]:
+    """Lock and read the open runs of ``unit``."""
+    with (state / f"{unit}.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield OpenRuns(state / f"{unit}.json")
+
+
+def _end_all(conn: psycopg.Connection, listed: OpenRuns, seconds: float) -> None:
+    """Record the end of every listed run; one that an open transaction blocks stays listed."""
+    deadline = time.monotonic() + seconds
+    for run in list(listed.runs):
+        while True:
+            try:
+                conn.execute("SELECT public.record_service_end(%s)", (run,))
+            except psycopg.errors.LockNotAvailable:
+                if time.monotonic() < deadline:
+                    continue
+                print(f"the end of service run {run} is blocked; it stays listed", file=sys.stderr)
+            else:
+                listed.remove(run)
+            break
+
+
+def _start(conn: psycopg.Connection, host: Host, unit: Unit, listed: OpenRuns) -> str:
+    # A process that outlived an earlier run can still act for it, so that run is not ended.
+    if host.is_alone(unit, unit.main_pid):
+        _end_all(conn, listed, 0)
+    credential = secrets.token_urlsafe(32)
+    listed.add(unit.run)
+    conn.execute(
+        "SELECT public.record_service_start(%s, %s, %s, %s, %s)",
+        (
+            unit.run,
+            SERVICES[unit.name],
+            socket.gethostname(),
+            host.boot_id(),
+            sha256(credential.encode()).digest(),
+        ),
+    )
+    return credential
+
+
+def answer(request: bytes, pidfd: int, host: Host, state: Path, dsn: str) -> dict[str, str]:
+    """Check the caller behind ``pidfd``, record what it asks for and return the reply."""
+    pid = _pid_of(pidfd)
+    unit = host.unit_of(pid)
+    if request == b"start\n":
+        allowed = pid == unit.main_pid
+    elif request == b"end\n":
+        allowed = (
+            (unit.main_pid, unit.control_pid, unit.sub_state) == (0, pid, "stop-post")
+        ) and host.is_alone(unit, pid)
+    else:
+        raise Refused("the request must be start or end")
+    # The PID has not been reused since the first look at it if its process is still there.
+    if not allowed or _has_exited(pidfd):
+        raise Refused("this process may not start or end the unit's service run")
+    with open_runs(state, unit.name) as listed:
+        if request == b"start\n" and unit.run in listed.runs:
+            raise Refused("this start of the unit already has its service run")
+        with psycopg.connect(
+            dsn, autocommit=True, connect_timeout=_CONNECT_SECONDS, tcp_user_timeout=10_000
+        ) as conn:
+            if request == b"end\n":
+                _end_all(conn, listed, _END_SECONDS)
+                return {}
+            return {"credential": _start(conn, host, unit, listed)}
+
+
+def _pid_of(pidfd: int) -> int:
+    info = Path(f"/proc/self/fdinfo/{pidfd}").read_text(encoding="utf-8")
+    found = re.search(r"^Pid:\s*(\d+)$", info, re.MULTILINE)
+    if found is None:
+        raise Refused("the caller has already exited")
+    return int(found[1])
+
+
+def _has_exited(pidfd: int) -> bool:
+    poll = select.poll()
+    poll.register(pidfd, select.POLLIN)
+    return bool(poll.poll(0))
+
+
+def serve(connection: socket.socket, host: Host, state: Path, read_dsn: Callable[[], str]) -> None:
+    """Handle one connection. A failure is logged here, and the caller gets a short reason."""
+    try:
+        raw = connection.getsockopt(socket.SOL_SOCKET, _SO_PEERPIDFD, struct.calcsize("i"))
+        pidfd: int = struct.unpack("i", raw)[0]
+        try:
+            connection.settimeout(_REQUEST_SECONDS)
+            with connection.makefile("rb") as lines:
+                request = lines.readline(16)
+            reply = answer(request, pidfd, host, state, read_dsn())
+        finally:
+            os.close(pidfd)
+    except Refused as exc:
+        reply = {"error": str(exc)}
+    except psycopg.Error as exc:
+        reply = {"error": "the database did not record the service run"}
+        print(f"{reply['error']}: {exc}", file=sys.stderr)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        reply = {"error": "the service witness failed; see its journal"}
+        print(f"service witness failed: {exc!r}", file=sys.stderr)
+    connection.sendall(json.dumps(reply).encode() + b"\n")
+
+
+def read_private(path: Path, *, root: Path = Path("/"), owner: int = 0) -> str:
+    """Read a file below ``root`` that nobody but ``owner`` can read, replace or redirect."""
+    flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
+    descriptor = os.open(root, flags | os.O_DIRECTORY)
+    try:
+        for part in (*path.parts, None):
+            found = os.fstat(descriptor)
+            unsafe = 0o022 if part is not None else 0o077
+            if found.st_uid != owner or stat.S_IMODE(found.st_mode) & unsafe:
+                raise PermissionError(f"{root / path} or a directory above it is not private")
+            if part is None:
+                break
+            child = os.open(part, flags, dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = child
+        if not stat.S_ISREG(found.st_mode) or found.st_nlink != 1:
+            raise PermissionError(f"{root / path} is not a plain file")
+        text = os.read(descriptor, 4096).decode().strip()
+    finally:
+        os.close(descriptor)
+    if not text:
+        raise ValueError(f"{root / path} is empty")
+    return text
+
+
+def main() -> int:
+    """Serve the connection that systemd passes as standard input."""
+    with socket.socket(fileno=0) as connection:
+        serve(connection, Host(), _STATE, lambda: read_private(_DSN))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
