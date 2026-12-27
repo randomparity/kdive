@@ -380,8 +380,6 @@ _FAKE_WAIVERS: dict[str, str] = {
     "support.introspection:live-script": _DEFERRED_0_6,
     "support.capture_methods:fadump": _DEFERRED_0_6,
     "support.supports_diagnostic_sysrq": _RETAINED_UNMODELLED,
-    "support.supports_crash_watch": _RETAINED_UNMODELLED,
-    "port:console.reader_factory": _RETAINED_UNMODELLED,
     "port:domain_presence": _RETAINED_UNMODELLED,
     "port:discovery_registrar": _HOST_SPECIFIC,
     "port:bootstrap_key.customizer": _HOST_SPECIFIC,

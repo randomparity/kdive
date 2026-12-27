@@ -11,9 +11,10 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
@@ -38,6 +39,7 @@ from kdive.jobs.provider_context import take_provider_kind
 from kdive.providers.core.resource_registration import register_discovered_resource
 from kdive.providers.local_libvirt import console as local_console
 from kdive.providers.local_libvirt.discovery import LocalLibvirtDiscovery
+from kdive.providers.local_libvirt.lifecycle import storage
 from kdive.providers.ports.console import ConsoleWindowRead
 from kdive.security.audit import args_digest
 from kdive.security.secrets.secret_registry import SecretRegistry
@@ -48,14 +50,17 @@ _DT = datetime(2026, 1, 1, tzinfo=UTC)
 _NOW = "2026-07-16T00:00:00+00:00"
 
 
-def _reader(states: list[bytes]) -> Callable[[], Awaitable[bytes]]:
+def _reader(
+    states: Sequence[bytes | ConsoleWindowRead],
+) -> Callable[[], Awaitable[ConsoleWindowRead]]:
     """A read_console seam returning each state in turn, then repeating the last."""
     idx = {"i": 0}
 
-    async def read() -> bytes:
+    async def read() -> ConsoleWindowRead:
         i = min(idx["i"], len(states) - 1)
         idx["i"] += 1
-        return states[i]
+        state = states[i]
+        return ConsoleWindowRead(state, 0, True) if isinstance(state, bytes) else state
 
     return read
 
@@ -77,10 +82,11 @@ async def _noop_sleep(_seconds: float) -> None:
 
 
 async def _run_core(
-    states: list[bytes],
+    states: Sequence[bytes | ConsoleWindowRead],
     times: list[float],
     *,
     mark: int = 0,
+    boot: str | None = None,
     deadline_s: float = 10.0,
     redact: Callable[[str], str] = lambda s: s,
     context_lines: int = CONTEXT_LINES,
@@ -93,6 +99,7 @@ async def _run_core(
         redact,
         lambda: _NOW,
         mark=mark,
+        boot_id=boot,
         deadline_s=deadline_s,
         poll_interval=0.5,
         context_lines=context_lines,
@@ -175,14 +182,24 @@ def test_core_not_fired_when_elapsed_exactly_reaches_deadline() -> None:
     assert verdict.elapsed_s == 10.0
 
 
-def test_core_truncation_resets_mark_and_still_matches() -> None:
-    # First read is long; second read is shorter than mark (power-cycle truncation) and carries a
-    # fresh panic — mark resets to 0 and the panic is found.
-    long = b"x" * 500 + b"\n"
-    short = b"[1] fresh boot\n[2] general protection fault: 0000\n"
-    verdict = asyncio.run(_run_core([long, short], [0.0, 0.5, 1.0], mark=400, deadline_s=10.0))
-    assert verdict.outcome == "fired"
-    assert verdict.signature == "general protection fault"
+@pytest.mark.parametrize(
+    ("boot", "body"),
+    [
+        pytest.param("b", b"[1] watched boot\n[2] Kernel panic - not syncing\n", id="other-boot"),
+        pytest.param("a", b"Kernel panic\n", id="shorter-log"),
+    ],
+)
+def test_core_ends_with_the_watched_boot(boot: str, body: bytes) -> None:
+    first = b"[1] watched boot\n"
+    windows = [ConsoleWindowRead(first, 0, True, "a"), ConsoleWindowRead(body, 0, True, boot)]
+    verdict = asyncio.run(_run_core(windows, [0.0, 0.5, 1.5, 20.0], mark=len(first), boot="a"))
+    assert verdict == WatchVerdict("boot_ended", None, None, 1.5, _NOW)
+    assert verdict.fired is False
+
+
+def test_core_keeps_watching_a_boot_that_has_no_identity() -> None:
+    windows = [b"[1] boot\n", b"[1] boot\n[2] Kernel panic - not syncing\n"]
+    assert asyncio.run(_run_core(windows, [0.0, 0.5, 1.0], mark=9)).outcome == "fired"
 
 
 def test_core_non_halting_signature_fires() -> None:
@@ -489,6 +506,38 @@ def test_handler_not_fired_at_deadline(
     doc = json.loads(result_ref)
     assert doc["outcome"] == "not_fired"
     assert doc["fired"] is False
+
+
+def test_handler_does_not_scan_the_boot_after_a_power_cycle(
+    migrated_url: str,
+    authority_role_dsns: Callable[[str], str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The next boot is longer than the watched one, so the length alone does not show it."""
+    monkeypatch.setattr(watch_for_crash, "POLL_INTERVAL_S", 0.0)
+    log = tmp_path / "console.log"
+    monkeypatch.setattr(local_console, "console_log_path", lambda _sid: log)
+    storage._prepare_console_log(log)
+    log.write_bytes(b"[1] watched boot\n")
+
+    async def _power_cycle(_seconds: float) -> None:
+        storage._prepare_console_log(log)
+        log.write_bytes(b"[1] the boot after it\n[2] Kernel panic - not syncing: die\n")
+
+    async def _go() -> str | None:
+        async with _pool(migrated_url) as pool:
+            await pool.open()
+            system_id = await _seed_system(pool, SystemState.READY)
+            job = _job(system_id, 30.0)
+            monkeypatch.setattr(watch_for_crash, "asyncio", SimpleNamespace(sleep=_power_cycle))
+            return await _run_handler(authority_role_dsns("kdive_worker"), job)
+
+    ref = asyncio.run(_go())
+    assert ref is not None
+    doc = json.loads(ref)
+    assert (doc["outcome"], doc["fired"]) == ("boot_ended", False)
+    assert "matched" not in doc
 
 
 def test_handler_remote_fires_via_console_read_seam(

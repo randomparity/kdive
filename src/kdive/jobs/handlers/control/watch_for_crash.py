@@ -9,15 +9,14 @@ cannot: catching the crash on the out-of-band console after the panic drops SSH.
 The console is polled lock-free: each poll snapshots the log and scans the suffix past the
 watch's start offset (``mark``); the local serial log only grows while the guest is up
 (``append="on"`` plus the worker's per-start truncate, ADR-0576), so concurrent growth between
-polls is harmless. A power-cycle *during* a watch (a ``panic=N`` auto-reboot, or
-``control.power reset``) truncates the log; the watch resets ``mark`` to 0 when it observes the
-shrink (`len(body) < mark`). If the new boot regrows past the old ``mark`` within one poll
-interval the shrink is missed and a crash in the new boot's head could be skipped — a narrow
-gap that mainly affects auto-rebooting guests; the tool's target debug guests halt on panic
-(``panic=0``), preserving the console. A boot-identity check (``dev:ino:mtime``) is
-deliberately **not** used: serial-log mtime advances on every append
-(the defect #3254 removed from console rotation's identity), so it would false-reset ``mark``
-mid-boot and resurface a pre-watch panic as a false ``fired``.
+polls is harmless.
+
+A watch belongs to the boot of its first read. If the provider starts the guest again during the
+watch, the log then holds another boot, and the last lines of the watched one were perhaps never
+read. So the watch stops with ``boot_ended``: it neither scans the new boot nor claims that no
+crash happened. It sees this by ``ConsoleWindowRead.boot_id``, or by a log that got shorter. A
+provider that reports no boot and only adds text (remote parts) gives neither sign, and there a
+watch can still run into the next boot.
 
 Because ``mark`` is snapshotted at worker pickup, a panic that landed before it (queue latency,
 or an at-least-once retry) is outside the scanned suffix and returns ``not_fired``.
@@ -30,7 +29,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -50,12 +48,11 @@ from kdive.jobs.models import HandlerRegistry
 from kdive.jobs.payloads import WatchForCrashPayload, load_payload
 from kdive.jobs.provider_context import set_provider_kind
 from kdive.providers.core.resolver import ProviderBinding, ProviderResolver
+from kdive.providers.ports.console import ConsoleWindowRead
 from kdive.security import audit
 from kdive.security.secrets.redaction import Redactor
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.serialization import JsonValue
-
-_log = logging.getLogger(__name__)
 
 POLL_INTERVAL_S = 1.0
 """Seconds between console reads. The fired/not-fired verdict is accurate to within one poll."""
@@ -65,7 +62,7 @@ MATCHED_MAX_BYTES = 4096
 """Byte cap applied to the matched slice **after** redaction, so a boundary-straddling secret is
 masked before it can be cut and the returned field still stays compact."""
 
-Outcome = Literal["fired", "not_fired"]
+Outcome = Literal["fired", "not_fired", "boot_ended"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,13 +125,14 @@ def _redacted_slice(
 
 
 async def watch_console_for_crash(
-    read_console: Callable[[], Awaitable[bytes]],
+    read_console: Callable[[], Awaitable[ConsoleWindowRead]],
     sleep: Callable[[float], Awaitable[None]],
     clock: Callable[[], float],
     redact: Callable[[str], str],
     now: Callable[[], str],
     *,
     mark: int,
+    boot_id: str | None,
     deadline_s: float,
     poll_interval: float,
     context_lines: int,
@@ -142,22 +140,20 @@ async def watch_console_for_crash(
 ) -> WatchVerdict:
     """Poll the console suffix past ``mark`` for a crash signature until the first hit or deadline.
 
-    Pure and fully injectable: ``read_console`` yields the current console bytes, ``clock`` is a
+    Pure and fully injectable: ``read_console`` yields the current console window, ``clock`` is a
     monotonic time source, ``redact`` masks the returned slice, and ``now`` stamps
     ``observed_at``. Returns ``fired`` on the first ``first_crash_signature`` match past ``mark``,
-    else ``not_fired`` at the deadline. A read shorter than ``mark`` (a power-cycle truncation)
-    resets ``mark`` to 0.
+    else ``not_fired`` at the deadline. A read of another boot than ``boot_id``, or one shorter than
+    ``mark``, ends the watch with ``boot_ended``.
     """
     start = clock()
-    current_mark = mark
     while True:
-        body = await read_console()
-        if len(body) < current_mark:
-            _log.info("console truncated below watch mark (%d < %d); rescanning", len(body), mark)
-            current_mark = 0
-        text = body[current_mark:].decode("utf-8", "replace")
-        match = first_crash_signature(text)
+        window = await read_console()
         elapsed = clock() - start
+        if window.boot_id != boot_id or len(window.data) < mark:
+            return WatchVerdict("boot_ended", None, None, elapsed, now())
+        text = window.data[mark:].decode("utf-8", "replace")
+        match = first_crash_signature(text)
         if match is not None:
             slice_text = _redacted_slice(text, match.start(), redact, context_lines, max_bytes)
             return WatchVerdict("fired", match.group(0), slice_text, elapsed, now())
@@ -172,7 +168,7 @@ def _observed_at() -> str:
 
 def _console_reader(
     conn: AsyncConnection, system_id: UUID, binding: ProviderBinding
-) -> Callable[[], Awaitable[bytes]]:
+) -> Callable[[], Awaitable[ConsoleWindowRead]]:
     """Use the provider's reader; a missing collaborator is unavailable (ADR-0864).
 
     Crash-watch is a poll loop, so an un-pumped read is not fatal
@@ -183,12 +179,7 @@ def _console_reader(
     console = binding.runtime.console
     if console is not None and console.reader_factory is not None:
         reader = console.reader_factory()
-
-        async def _read() -> bytes:
-            window = await reader.read_window(conn, system_id)
-            return window.data
-
-        return _read
+        return lambda: reader.read_window(conn, system_id)
 
     raise CategorizedError(
         "provider has no console reader; configure a console collaborator",
@@ -206,7 +197,7 @@ async def watch_for_crash_handler(
 ) -> str | None:
     """Watch a ready System's console for a crash signature; return the JSON verdict.
 
-    Both outcomes (fired / not_fired) are successful runs — only an inability to run raises. A
+    Every outcome is a successful run; only an inability to run raises. A
     rising failure rate for ``kind=watch_for_crash`` in the worker's per-kind job telemetry
     surfaces a silently-broken console read.
 
@@ -235,7 +226,7 @@ async def watch_for_crash_handler(
             details={"reason": "crash_watch_unsupported", "provider_kind": binding.kind.value},
         )
     read_console = _console_reader(conn, system_id, binding)
-    mark = len(await read_console())
+    first = await read_console()
     redactor = Redactor(registry=secret_registry)
     verdict = await watch_console_for_crash(
         read_console,
@@ -243,7 +234,8 @@ async def watch_for_crash_handler(
         time.monotonic,
         redactor.redact_text,
         _observed_at,
-        mark=mark,
+        mark=len(first.data),
+        boot_id=first.boot_id,
         # deadline_s is already clamped to WATCH_MAX_DEADLINE_S by WatchForCrashPayload's
         # validator (the worker-side backstop), so the payload value is authoritative here.
         deadline_s=payload.deadline_s,

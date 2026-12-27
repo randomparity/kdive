@@ -106,8 +106,10 @@ poll jobs.wait concurrently; do not wait for the watch to finish before starting
 The console baseline is taken at worker pickup, so queue delay can exclude early output.
 
 After job success, parse refs.result JSON: outcome is fired (with signature, redacted
-matched text, and elapsed_s) or not_fired (no match during the observed window).
-Both outcomes are successful jobs. A signature may be non-fatal; neither outcome nor
+matched text, and elapsed_s), not_fired (no match during the observed window), or
+boot_ended (the guest was started again, so the watch stopped before its deadline and
+may have missed a crash at the end of the watched boot; local-libvirt only).
+Every outcome is a successful job. A signature may be non-fatal; neither an outcome nor
 an SSH disconnect establishes guest state. Read console evidence with runs.get and the
 artifact tools. The watch does not mark the System CRASHED; check systems.get before
 vmcore.fetch. Only one watch is queued or running per System. For another batch, let

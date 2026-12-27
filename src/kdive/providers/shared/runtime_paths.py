@@ -7,6 +7,7 @@ import logging
 import os
 import pwd
 import re
+import stat
 from pathlib import Path
 from uuid import UUID
 
@@ -147,6 +148,37 @@ def console_log_path(system_id: UUID) -> Path:
 def console_boot_marker_path(log_path: Path) -> Path:
     """The per-start boot marker beside a console log: ``<id>.log`` -> ``<id>.boot`` (#3254)."""
     return log_path.with_suffix(".boot")
+
+
+# The worker's per-start nonce (storage.record_console_boot): 128 bits, lowercase hex.
+_BOOT_NONCE = re.compile(r"[0-9a-f]{32}")
+_BOOT_MARKER_READ_LIMIT = 64
+
+
+def read_boot_nonce(log_path: Path, owner_uid: int) -> str:
+    """Read the nonce of the log's current boot, or ``""`` without a well-formed owned marker.
+
+    The value lands in a persisted job payload, so only a regular file owned by the log's owner
+    holding exactly one nonce is trusted. ``O_NONBLOCK`` keeps a planted FIFO from stalling the
+    caller. A missing marker (a System started before #3254) yields a stable empty nonce.
+    """
+    try:
+        fd = os.open(
+            console_boot_marker_path(log_path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        )
+    except OSError:
+        return ""
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != owner_uid:
+            return ""
+        raw = os.read(fd, _BOOT_MARKER_READ_LIMIT)
+    except OSError:
+        return ""
+    finally:
+        os.close(fd)
+    nonce = raw.decode("ascii", errors="replace")
+    return nonce if _BOOT_NONCE.fullmatch(nonce) else ""
 
 
 def pcap_dir(system_id: UUID) -> Path:

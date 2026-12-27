@@ -16,9 +16,10 @@ from kdive.jobs.handlers.control import diagnostic_sysrq, watch_for_crash
 from kdive.providers.core.resolver import ProviderBinding
 from kdive.providers.core.runtime import ProviderRuntime
 from kdive.providers.local_libvirt import console
+from kdive.providers.local_libvirt.lifecycle import storage
 from kdive.providers.ports.console import ConsoleSnapshotReadError
 from kdive.providers.shared import console_evidence
-from kdive.providers.shared.runtime_paths import libvirt_system_handle
+from kdive.providers.shared.runtime_paths import libvirt_system_handle, read_console_log
 from kdive.security.secrets.secret_registry import SecretRegistry
 
 _CONN = cast(AsyncConnection, object())
@@ -42,12 +43,36 @@ def test_local_reader_preserves_raw_capture_offsets(log_path: Path, body: bytes)
     assert result.pumped is True
 
 
+def test_local_reader_never_mixes_two_boots(
+    log_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A start between reading the nonce and the text must not put new text under the old boot."""
+    storage._prepare_console_log(log_path)
+    log_path.write_bytes(b"first boot\n")
+    reader = console.LocalLibvirtConsoleReader()
+    first = asyncio.run(reader.read_window(_CONN, uuid4()))
+
+    def start_then_read(path: Path) -> bytes:
+        monkeypatch.setattr(console, "read_console_log", read_console_log)
+        storage._prepare_console_log(path)
+        path.write_bytes(b"second boot\n")
+        return read_console_log(path)
+
+    monkeypatch.setattr(console, "read_console_log", start_then_read)
+    second = asyncio.run(reader.read_window(_CONN, uuid4()))
+
+    assert (first.data, second.data) == (b"first boot\n", b"second boot\n")
+    assert first.boot_id and second.boot_id and first.boot_id != second.boot_id
+    assert asyncio.run(reader.read_window(_CONN, uuid4())).boot_id == second.boot_id
+
+
 def test_local_reader_missing_file_is_empty(log_path: Path) -> None:
     assert not log_path.exists()
     result = asyncio.run(console.LocalLibvirtConsoleReader().read_window(_CONN, uuid4()))
     assert result.data == b""
     assert result.next_index == 0
     assert result.pumped is True
+    assert result.boot_id is None
 
 
 @pytest.mark.parametrize("index", [-1, 1])

@@ -122,3 +122,19 @@ observing) a guest that SSH can no longer reach.
 - **A caller-supplied / custom signature pattern.** Deferred, not built: no user need is
   established, and the readiness matcher is the single source of truth the issue names. Adding a
   pattern knob now would be a speculative surface.
+
+## Amendment (2026-12-27): a watch belongs to one boot (#3989)
+
+When the guest was started again during a watch, the watch began again at the start of the new
+log. It then reported a crash of the next boot as one of the watched boot. If the new log had
+already grown past the old position, its first part was skipped.
+
+A watch now belongs to the boot of its first read. The console reader reports which boot its text
+is from, and the watch stops with the new outcome `boot_ended` when that changes or when the log
+gets shorter. `fired` is then false. `not_fired` would be wrong here: the last lines of the watched
+boot may never have been read, so a crash in them is possible. Reading the new boot is left to a
+new watch.
+
+The local reader takes the boot from the marker that every start writes beside the log (#3254).
+Remote console parts do not say which boot they are from. There the reader reports no boot, and a
+watch can still run on into the next one.
