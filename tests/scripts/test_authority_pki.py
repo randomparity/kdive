@@ -116,6 +116,42 @@ def test_issues_the_carrier_profile(pki: Path) -> None:
     _verify(pki, pki / "health-client.pem", "sslclient")
 
 
+def test_leaves_name_the_ca_key(pki: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#4028: OpenSSL 4 adds no key identifiers itself, and its strict check requires them.
+
+    OpenSSL 3 adds them, so the recorded requests prove there that the script names them. The
+    empty configuration keeps a host's ``openssl.cnf`` from supplying them.
+    """
+    real = shutil.which("openssl")
+    assert real is not None
+    record = tmp_path / "requests"
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    shim = bindir / "openssl"
+    shim.write_text(
+        "#!/bin/bash\n"
+        f'printf "%s\\n" "$@" >>"{record}"\n'
+        f'for arg; do [[ $arg != *.ext ]] || cat "$arg" >>"{record}"; done\n'
+        f'exec "{real}" "$@"\n'
+    )
+    shim.chmod(0o755)
+    config = tmp_path / "openssl.cnf"
+    config.touch()
+    monkeypatch.setenv("PATH", f"{bindir}:{os.environ['PATH']}")
+    monkeypatch.setenv("OPENSSL_CONF", str(config))
+
+    _ca(pki)
+    assert "subjectKeyIdentifier=hash" in record.read_text().splitlines()
+    ca_key = _cert(pki / "ca.pem").extensions.get_extension_for_class(x509.SubjectKeyIdentifier)
+    for name, usage in (("server", "server"), ("health-client", "client")):
+        record.write_text("")
+        _leaf(pki, name, usage)
+        assert "authorityKeyIdentifier=keyid:always" in record.read_text().splitlines()
+        leaf = _cert(pki / f"{name}.pem")
+        authority = leaf.extensions.get_extension_for_class(x509.AuthorityKeyIdentifier)
+        assert authority.value.key_identifier == ca_key.value.digest
+
+
 def test_server_name_matches_the_authority_derivation() -> None:
     out = _ok("server-name", "--authority-instance", INSTANCE)
     assert out == authority_server_name(INSTANCE) + "\n"
