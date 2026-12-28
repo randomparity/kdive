@@ -827,8 +827,9 @@ not hold the System for the whole session, nor while the guest runs after `debug
 still the one that the session was started for. A boot, a power action, a forced crash or a new guest
 makes the session outdated if it ended after the session had started, unless it is known to have done
 nothing. The call then fails with
-`session_outdated`, and the user starts a new session. The time of a session now comes from the
-database, as the time of a change does, so that the two can be compared.
+`session_outdated`, and the user starts a new session. Both times are those of the database. A
+session counts from the moment at which it began to wait for the System lock, so a restart that ends
+during that wait makes it outdated too.
 
 **Errors.** No call is repeated. If gdb reports an error, the call may have done a part of its work, but
 it has ended. The change is closed as `partial`, which does not count as an unknown result. The fake has

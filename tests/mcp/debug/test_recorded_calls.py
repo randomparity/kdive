@@ -33,6 +33,7 @@ from kdive.mcp.tools.debug.operations.runtime import DebugRuntimeResolver
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.fault_inject.composition import build_runtime
+from kdive.providers.fault_inject.debug.gdb import FaultInjectDebugEngine
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.services.debug.changes import DebugChanges
 from tests.mcp.debug.session_support import pool as open_pool
@@ -210,6 +211,35 @@ def test_a_caller_that_leaves_does_not_end_the_change_early(migrated_url: str) -
         with pytest.raises(asyncio.CancelledError):
             await call
         assert (await world.changes())[-1] == ("debug_breakpoint", "completed")
+
+    _run(migrated_url, drive)
+
+
+def test_a_second_call_of_the_session_waits_for_the_first(migrated_url: str) -> None:
+    async def drive(world: _World) -> None:
+        entered, release = threading.Event(), threading.Event()
+        set_breakpoint = FaultInjectDebugEngine.set_breakpoint
+
+        def slow(self: FaultInjectDebugEngine, *args: Any) -> Any:
+            entered.set()
+            assert release.wait(30)
+            return set_breakpoint(self, *args)
+
+        with patch.object(FaultInjectDebugEngine, "set_breakpoint", slow):
+            first = asyncio.create_task(world.call("debug.set_breakpoint"))
+            try:
+                assert await asyncio.to_thread(entered.wait, 10)
+                second = asyncio.create_task(world.call("debug.interrupt"))
+                await asyncio.wait((second,), timeout=0.5)
+                assert not second.done()
+            finally:
+                release.set()
+            assert (await first).error_category is None
+            assert (await second).error_category is None
+        assert (await world.changes())[-2:] == [
+            ("debug_breakpoint", "completed"),
+            ("debug_interrupt", "completed"),
+        ]
 
     _run(migrated_url, drive)
 

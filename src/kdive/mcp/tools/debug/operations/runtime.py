@@ -595,11 +595,11 @@ async def run_to_completion[T](call: Callable[[], T]) -> T:
 
 
 async def _live_session(
-    pool: AsyncConnectionPool, ctx: RequestContext, session_id: str
+    pool: AsyncConnectionPool, ctx: RequestContext, session_id: str, *, held_ok: bool = False
 ) -> DebugSession | ToolResponse:
     """UUID-parse, load, project/role-gate, and require ``live`` state (ADR-0034 §5a codes).
 
-    Also refuses while an unfinished change holds the System (#3940).
+    Also refuses while an unfinished change holds the System (#3940), unless ``held_ok``.
     """
     async with pool.connection() as conn:
         resolved = await resolve_debug_session_context(
@@ -608,7 +608,7 @@ async def _live_session(
         if isinstance(resolved, ToolResponse):
             return resolved
         held = None
-        if resolved.system_id is not None:
+        if resolved.system_id is not None and not held_ok:
             held = await held_refusal(conn, session_id, resolved.system_id)
     return resolved.session if held is None else held
 
@@ -694,7 +694,8 @@ async def _run_engine_op(
     gets the not-live refusal instead of attaching a new gdb to a detached session (#3244).
     """
     with bind_context(principal=ctx.principal):
-        gated = await _live_session(pool, ctx, session_id)
+        # The hold may be a call of this session, which the lock below waits for.
+        gated = await _live_session(pool, ctx, session_id, held_ok=True)
         if isinstance(gated, ToolResponse):
             return gated
         session = gated

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import LiteralString, NamedTuple
 from uuid import UUID
 
@@ -137,13 +137,6 @@ async def _boot_refusal(
     )
 
 
-async def _database_time(conn: AsyncConnection) -> datetime:
-    """Read the clock that recorded changes use, so that a session can be compared with them."""
-    row = await (await conn.execute("SELECT clock_timestamp()")).fetchone()
-    assert row is not None
-    return row[0]
-
-
 async def insert_session_locked(
     conn: AsyncConnection,
     ctx: RequestContext,
@@ -179,7 +172,7 @@ async def insert_session_locked(
         if rejected is not None:
             await close_transport(request.connector, str(handle))
             return rejected
-        now = await _database_time(conn)
+        now = datetime.now(UTC)
         session = await DEBUG_SESSIONS.insert(
             conn,
             DebugSession(
