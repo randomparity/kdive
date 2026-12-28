@@ -116,6 +116,7 @@ class _SecretBearingCrash:
         self,
         *,
         vmcore_ref: str,
+        vmcore_version_id: str,
         debuginfo_ref: str,
         debuginfo_version_id: str | None = None,
         expected_build_id: str,

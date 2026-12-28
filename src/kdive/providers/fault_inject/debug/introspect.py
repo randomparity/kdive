@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
+from kdive.providers.fault_inject._common import StorePort, read_fake_core
 from kdive.providers.ports.retrieve import (
     IntrospectOutput,
     LiveScriptOutput,
@@ -11,14 +14,19 @@ from kdive.providers.ports.retrieve import (
 class FaultInjectIntrospect:
     """VmcoreIntrospector + LiveIntrospector ports: synthetic introspection output."""
 
+    def __init__(self, *, store_factory: Callable[[], StorePort]) -> None:
+        self._store_factory = store_factory
+
     def from_vmcore(
         self,
         *,
         vmcore_ref: str,
+        vmcore_version_id: str,
         debuginfo_ref: str,
         debuginfo_version_id: str | None = None,
         expected_build_id: str,
     ) -> IntrospectOutput:
+        read_fake_core(self._store_factory(), vmcore_ref, vmcore_version_id)
         return IntrospectOutput(tasks={}, modules={}, sysinfo={}, truncated=False)
 
     def introspect_live(

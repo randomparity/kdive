@@ -269,6 +269,7 @@ class LocalLibvirtRetrieve:
         self,
         *,
         vmcore_ref: str,
+        vmcore_version_id: str,
         debuginfo_ref: str,
         debuginfo_version_id: str | None = None,
         expected_build_id: str,
@@ -287,13 +288,18 @@ class LocalLibvirtRetrieve:
                 ``STALE_HANDLE`` when a referenced object is missing; or
                 ``INFRASTRUCTURE_FAILURE`` for object-store IO failures.
         """
-        if self._fetch_object is None or self._run_crash is None:
+        if (
+            self._fetch_object is None
+            or self._fetch_versioned_object is None
+            or self._run_crash is None
+        ):
             raise CategorizedError(
                 "crash seams not configured on this Retriever",
                 category=ErrorCategory.MISSING_DEPENDENCY,
             )
         return _run_crash_postmortem(
             vmcore_ref=vmcore_ref,
+            vmcore_version_id=vmcore_version_id,
             debuginfo_ref=debuginfo_ref,
             debuginfo_version_id=debuginfo_version_id,
             expected_build_id=expected_build_id,

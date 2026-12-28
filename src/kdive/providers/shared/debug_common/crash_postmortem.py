@@ -18,6 +18,7 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
+from kdive.artifacts.vmcore_retention import read_recorded_vmcore
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.providers.ports.retrieve import (
     CrashOutput,
@@ -48,11 +49,12 @@ _CRASH_TIMEOUT_S = 300.0
 def run_crash_postmortem(
     *,
     vmcore_ref: str,
+    vmcore_version_id: str,
     debuginfo_ref: str,
     expected_build_id: str,
     commands: list[str],
     fetch_object: FetchObject,
-    fetch_versioned_object: FetchVersionedObject | None = None,
+    fetch_versioned_object: FetchVersionedObject,
     debuginfo_version_id: str | None = None,
     read_build_id: ReadBuildId,
     run_crash: RunCrash,
@@ -72,7 +74,7 @@ def run_crash_postmortem(
             category=ErrorCategory.CONFIGURATION_ERROR,
             details={"reason": rejected},
         )
-    vmcore_bytes = fetch_object(vmcore_ref)
+    vmcore_bytes = read_recorded_vmcore(fetch_versioned_object, vmcore_ref, vmcore_version_id)
     observed = read_build_id(vmcore_bytes)
     if observed != expected_build_id:
         raise CategorizedError(
@@ -82,10 +84,8 @@ def run_crash_postmortem(
         )
     if debuginfo_version_id is None:
         vmlinux_bytes = fetch_object(debuginfo_ref)
-    elif fetch_versioned_object is not None:
-        vmlinux_bytes = fetch_versioned_object(debuginfo_ref, debuginfo_version_id)
     else:
-        raise RuntimeError("versioned crash debuginfo fetch seam is not configured")
+        vmlinux_bytes = fetch_versioned_object(debuginfo_ref, debuginfo_version_id)
     with (
         tempfile.NamedTemporaryFile(suffix=".vmcore") as core_file,
         tempfile.NamedTemporaryFile(suffix=".vmlinux") as vmlinux_file,

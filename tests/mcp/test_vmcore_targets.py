@@ -86,6 +86,7 @@ def test_resolve_run_vmcore_target_returns_port_inputs(migrated_url: str) -> Non
         assert resolved.debuginfo_version_id == "version-7"
         assert resolved.build_id == "deadbeef"
         assert resolved.vmcore_ref.endswith("/vmcore-host_dump")
+        assert resolved.vmcore_version_id == "test-version"
 
     asyncio.run(_run())
 

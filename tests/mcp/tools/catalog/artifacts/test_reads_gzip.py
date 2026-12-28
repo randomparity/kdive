@@ -55,7 +55,7 @@ class _GzipStore:
         self.body = body
         self.sensitivity = sensitivity
 
-    def head(self, key: str) -> HeadResult | None:
+    def head(self, key: str, *, version_id: str | None = None) -> HeadResult | None:
         return HeadResult(
             size_bytes=len(self.body),
             checksum_sha256=None,
@@ -66,7 +66,9 @@ class _GzipStore:
             version_id="test-version",
         )
 
-    def get_artifact(self, key: str, etag: str | None) -> FetchedArtifact:
+    def get_artifact(
+        self, key: str, etag: str | None, *, version_id: str | None = None
+    ) -> FetchedArtifact:
         return FetchedArtifact(self.body, self.sensitivity, "console")
 
     def presign_get(self, key: str, *, expires_in: int, version_id: str) -> str:
@@ -80,7 +82,7 @@ class _PlainStore:
         self.body = body
         self.sensitivity = sensitivity
 
-    def head(self, key: str) -> HeadResult | None:
+    def head(self, key: str, *, version_id: str | None = None) -> HeadResult | None:
         return HeadResult(
             size_bytes=len(self.body),
             checksum_sha256=None,
@@ -90,7 +92,9 @@ class _PlainStore:
             version_id="test-version",
         )
 
-    def get_artifact(self, key: str, etag: str | None) -> FetchedArtifact:
+    def get_artifact(
+        self, key: str, etag: str | None, *, version_id: str | None = None
+    ) -> FetchedArtifact:
         return FetchedArtifact(self.body, self.sensitivity, "console")
 
     def presign_get(self, key: str, *, expires_in: int, version_id: str) -> str:
