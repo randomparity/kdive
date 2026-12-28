@@ -571,3 +571,61 @@ so a power action can begin while one of them runs. Restoring a snapshot is not 
 The server, the workers and the reconciler are stopped before the upgrade to this version. Migration
 0225 fails the `cycle` and `reset` jobs that were running or waited for another attempt, with
 `power_not_repeated`. An `on` or `off` is tried again.
+
+### Amendment (2026-12-28): forced crash (#3989)
+
+A forced crash is a recorded change of its System and follows the rules above. This replaces the limit
+of the amendment "power actions" that it is not recorded.
+
+**A call that returned does not prove a crash.** The guest can ignore the request. Before, KDIVE called
+the System `crashed` when the provider call returned, and also when the job failed, was canceled or ran
+out of attempts. Now a System becomes `crashed` only when its provider has seen the crash.
+
+**How the crash is seen.** The optional port `guest_crash` reads and never changes the guest. Before
+the call it returns a mark, which names where the guest is. Afterwards it answers whether the guest
+crashed after that mark: `crashed`, `not_seen` or `unknown`. A provider without the port cannot crash a
+guest: the tool and the worker refuse with `crash_not_observable`. A guest that is off or has already
+stopped is refused with `guest_not_running`, because it could not crash again.
+
+**Two parts.** The recorded change covers only the provider call. One transaction saves the change, the
+mark in `guest_crashes`, and the step from `ready` to `crashing`. When the call has returned, the change
+is closed, also after a failure. Then the job asks once a second, for 60 seconds, without holding the
+System. When the crash is seen, one transaction saves `seen_at`, moves the System to `crashed`, detaches
+the debug sessions, writes the audit entries and ends the job.
+
+| What the job saw | How it ends |
+|---|---|
+| The crash | It succeeds, also if the call itself failed |
+| No crash in time | It fails with `crash_not_observed` |
+| The provider cannot tell | It fails with `crash_unknown` |
+| The question itself failed | It fails with `crash_check_failed` |
+
+**Not repeated.** A second request could damage a dump that is being written. The call is made again only
+if the earlier one is proved to have changed nothing. The first mark stays then.
+
+**After the job** the reconciler goes on asking for each System that is `crashing`, has no open change
+and no waiting or running crash job. So a crash that comes late, or after the job was canceled, still
+counts. A crash between the mark and the call counts too: the guest is crashed, whoever caused it. One
+before the mark does not.
+
+**The way out of `crashing`** without a seen crash is `systems.reprovision` or `systems.teardown`. Both
+lose the evidence in the guest. Reprovision is refused with `crash_in_progress` while a crash job waits
+or runs. So the state change `crashing` to `reprovisioning` is new. This replaces the recovery to
+`crashed` of [ADR-0325](0325-force-crash-crashing-state.md).
+
+**Installs and boots** are refused with `system_crashed` while the System is `crashing` or `crashed`. An
+install by a provider-host authority has its own rules and is not refused here.
+
+**After an unknown result** the call may still reach the guest, so a crash is asked for as above. No
+forced crash is accepted while the result of the last install, boot or power action is unknown.
+
+**Remote libvirt** has no port yet, so it refuses a forced crash (#3934). A new vmcore capture there needs
+a `crashed` System, so it is not possible for now either.
+
+**Limits.** A diagnostic SysRq command and debug sessions are not recorded yet (#3989), nor is the
+capture of a dump (#3943). A System that was `crashed` before the upgrade has no row in `guest_crashes`.
+
+The server, the workers and the reconciler are stopped before the upgrade to this version. Migration
+0226 fails the crash jobs that were running or waited for another attempt, with `crash_not_repeated`. A
+System that is `crashing` at that time has no mark. It is never called `crashed` and needs one of the
+ways out.

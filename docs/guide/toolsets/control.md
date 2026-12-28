@@ -21,8 +21,9 @@ or omitting the Run does not bypass the restriction.
 
 ## Crash and diagnostic evidence
 
-- **`control.force_crash`** requests a deliberate panic through the provider and advances
-  KDIVE's crash state. It does not capture a vmcore or prove that the guest produced one.
+- **`control.force_crash`** crashes the guest through the provider. Its job succeeds, and the System
+  becomes CRASHED, only when the provider saw the crash. It does not capture a vmcore or prove that
+  the guest produced one. If no crash was seen, see [below](#when-no-crash-was-seen).
   Wait for its job, check System state and console evidence, then use `vmcore.fetch` when
   the System is CRASHED. Wait for capture success before analysis. See
   resource://kdive/docs/guide/toolsets/postmortem.md.
@@ -66,6 +67,27 @@ job fails with `power_not_repeated`. Look at the console, then call `control.pow
 If nobody can tell what the last install, boot or power action did, every action except `resume` is
 refused with `change_result_unknown`. Call `systems.reprovision` or `systems.teardown` then.
 Remote-libvirt refuses every action except `resume` for now (`provider_change_not_recoverable`).
+
+### When no crash was seen
+
+KDIVE asks the guest to crash only once, because a second request could damage a dump. It then
+looks for the crash for 60 seconds. If it sees none, the job fails and the System stays CRASHING:
+
+| `reason` of the job | Meaning |
+|---|---|
+| `crash_not_observed` | No crash was seen. The guest may have ignored the request, or the crash takes longer |
+| `crash_unknown` | The provider cannot tell |
+| `crash_check_failed` | The provider could not be asked |
+
+KDIVE goes on looking, so check `systems.get` again after a few minutes. Read the console before you give
+up. `systems.reprovision` and `systems.teardown` are the ways out, and **both destroy all evidence in
+the guest**, including a dump that is still being written.
+
+`control.force_crash` is refused with `guest_not_running` if the guest is off or has stopped, for example
+after it crashed by itself. It is refused with `crash_not_observable` if the provider cannot see a crash,
+as remote-libvirt for now.
+
+### Other states
 
 For a CRASHED System, capture evidence before teardown. For other states,
 inspect `systems.get` and the failed job's recovery guidance. Reinstalling and booting is not
