@@ -13,11 +13,11 @@ capability ``hotplug_behaviour`` picks how the table answers:
 
 ``force_unplug`` (ADR-0828) ignores ``busy``, ``slow``, ``hang`` and a device already removing.
 
-With no behaviour every call settles at once. Devices are live-only, as on a real provider: a
-power OFF or CYCLE clears the domain's table (:meth:`FaultInjectHotplug.note_power`), and a
-plug into a stopped domain raises ``domain_not_running``. Injected faults (the ``hotplug``
-fault plane) wrap this class in :class:`~kdive.providers.fault_inject.lifecycle.faulted.
-FaultedHotplug`.
+With no behaviour every call settles at once. Devices are live-only, as on a real provider: they
+last as long as the guest's power (``FakeGuest.power``), so an OFF, a CYCLE or a boot clears
+them, and a plug into a stopped domain raises ``domain_not_running``. Injected faults (the
+``hotplug`` fault plane) wrap this class in
+:class:`~kdive.providers.fault_inject.lifecycle.faulted.FaultedHotplug`.
 """
 
 from __future__ import annotations
@@ -31,7 +31,6 @@ from enum import StrEnum
 from typing import Final
 
 from kdive.domain.errors import CategorizedError, ErrorCategory
-from kdive.domain.operations.jobs import PowerAction
 from kdive.providers.fault_inject.capabilities import HOTPLUG_BEHAVIOUR_KEY
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.providers.ports._common import config_error
@@ -85,7 +84,7 @@ class _Device:
 
 @dataclass(slots=True)
 class _Domain:
-    running: bool = True
+    power: int | None  # the power of the guest that has these devices
     devices: dict[str, _Device] = field(default_factory=dict)
 
 
@@ -135,7 +134,7 @@ class FaultInjectHotplug:
         self._require_kind(spec.kind)
         with self._lock:
             domain = self._domain(domain_name)
-            if not domain.running:
+            if domain.power is None:
                 raise _error(
                     f"domain {domain_name} is not running",
                     ErrorCategory.INFRASTRUCTURE_FAILURE,
@@ -220,7 +219,9 @@ class FaultInjectHotplug:
     ) -> bool:
         del kind
         with self._lock:
-            device = self._domain(domain_name).devices.get(device_id)
+            # Read the table once: the guest can lose its power meanwhile.
+            devices = self._domain(domain_name).devices
+            device = devices.get(device_id)
             if device is None:
                 return False
             # A device being removed stays present until the removal settles.
@@ -232,7 +233,7 @@ class FaultInjectHotplug:
                 return present
             device.settling = False
             if device.removing:
-                del self._domain(domain_name).devices[device_id]
+                del devices[device_id]
                 return False
             device.attached = True
             return True
@@ -242,16 +243,6 @@ class FaultInjectHotplug:
             domain = self._domains.get(domain_name)
             if domain is not None:
                 domain.devices.clear()
-
-    def note_power(self, domain_name: str, action: PowerAction) -> None:
-        """Mirror a power action: OFF and CYCLE drop the live devices; ON and CYCLE run."""
-        if action not in (PowerAction.ON, PowerAction.OFF, PowerAction.CYCLE):
-            return
-        with self._lock:
-            domain = self._domains.setdefault(domain_name, _Domain())
-            if action is not PowerAction.ON:
-                domain.devices.clear()
-            domain.running = action is not PowerAction.OFF
 
     def _require_kind(self, kind: HotplugDeviceKind) -> None:
         if kind not in self._kinds:
@@ -265,7 +256,11 @@ class FaultInjectHotplug:
                 ErrorCategory.INFRASTRUCTURE_FAILURE,
                 "domain_absent",
             )
-        return self._domains.setdefault(domain_name, _Domain())
+        power = self._inventory.guest(domain_name).power
+        domain = self._domains.get(domain_name)
+        if domain is None or domain.power != power:
+            domain = self._domains[domain_name] = _Domain(power)
+        return domain
 
     def _new_device(self, spec: DeviceSpec) -> _Device:
         settled = self._behaviour not in (HotplugBehaviour.SLOW, HotplugBehaviour.HANG)
