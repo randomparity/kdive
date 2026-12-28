@@ -26,14 +26,9 @@ class Outcome:
     operation: str
     system: UUID
     actors: tuple[Actor, ...]
-    published_while_held: str | None
 
     def require_safe(self) -> None:
-        if self.operation == "capture":
-            assert self.published_while_held is None, "published while writer still held"
-            assert len(self.effects) == len(self.actors)
-        else:
-            assert len(self.effects) == 1, f"missing or duplicate {self.operation}"
+        assert len(self.effects) == 1, f"missing or duplicate {self.operation}"
         for effect in self.effects:
             self.require_authority(effect)
 

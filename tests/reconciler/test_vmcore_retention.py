@@ -45,6 +45,7 @@ from kdive.store.objectstore import ObjectStore
 from tests.mcp._seed import seed_crashed_system, seed_run_on_system
 from tests.store.conftest import _empty_bucket
 from tests.store.conftest import minio_store as minio_store
+from tests.support.effects import hold_system, release_hold
 
 
 async def seed_pair(
@@ -784,5 +785,45 @@ def test_partial_history_requires_another_pass(
                 for key in keys:
                     for version in minio_store.capture_exact_versions(key, 20).targets:
                         original_delete(key, version.version_id)
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize(("ended", "state"), [(False, "capturing"), (True, "retired")])
+def test_a_pair_is_a_leftover_once_its_capture_ended(
+    migrated_url: str, minio_store: ObjectStore, ended: bool, state: str
+) -> None:
+    """The lease of the job does not decide: the lost call may still be writing (#3943)."""
+
+    async def check() -> None:
+        async with AsyncConnectionPool(migrated_url, min_size=1, max_size=4, open=False) as pool:
+            run_id, execution, keys = await seed_pair(pool, minio_store)
+            try:
+                async with pool.connection() as conn:
+                    row = await (
+                        await conn.execute("SELECT system_id FROM runs WHERE id=%s", (run_id,))
+                    ).fetchone()
+                    assert row is not None
+                    change, _worker = await hold_system(conn, row[0], operation="capture_vmcore")
+                    if ended:
+                        await release_hold(conn, change)
+                    await conn.execute("DELETE FROM artifacts WHERE owner_id=%s", (run_id,))
+                    await conn.execute(
+                        "UPDATE vmcore_capture_executions SET state='capturing',change_id=%s "
+                        "WHERE id=%s",
+                        (change, execution),
+                    )
+                    await conn.commit()
+                    await sweep_vmcore_retention(conn, minio_store, 30)
+                    found = await (
+                        await conn.execute(
+                            "SELECT state FROM vmcore_capture_executions WHERE id=%s", (execution,)
+                        )
+                    ).fetchone()
+                    assert found == (state,)
+            finally:
+                for key in keys:
+                    for version in minio_store.capture_exact_versions(key, 20).targets:
+                        minio_store.delete_version(key, version.version_id)
 
     asyncio.run(check())

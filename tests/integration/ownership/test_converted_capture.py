@@ -1,0 +1,249 @@
+"""What must hold for a vmcore capture, before a real provider may run one (#3943)."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+
+from kdive.domain.capture import CaptureMethod
+from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.domain.operations.jobs import JobKind, dispatch_lane_for_kind
+from kdive.jobs.handlers.artifacts import vmcore
+from kdive.jobs.handlers.change_guard import PROVED_ON_FAKE, FakeCase
+from kdive.providers.fault_inject import work
+from kdive.providers.fault_inject._common import fake_core
+from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
+from kdive.providers.fault_inject.retrieve import FaultInjectRetrieve
+from tests.integration.ownership.converted import Scene, cancel, request_capture, run_scene
+
+type _Dsns = Callable[[str], str]
+type _Drive = Callable[[Scene], Awaitable[None]]
+
+# How far the provider came: after no object, after the raw one, or after both.
+_STEPS = {0: "nothing", 1: "partial", 2: "completed"}
+
+
+def _run(url: str, dsns: _Dsns, drive: _Drive, *, max_attempts: int = 3) -> None:
+    run_scene(url, dsns, JobKind.CAPTURE_VMCORE, drive, max_attempts=max_attempts)
+
+
+async def _expect(world: Scene, *, job: str, results: list[str | None], published: bool) -> None:
+    """Expect one journal row for each change, of which only the last may be published."""
+    calls = len(world.accepted)
+    await world.expect(job=job, system="crashed", results=results, calls=calls, domain=True)
+    rows = await world.rows(
+        "SELECT v.* FROM effects e LEFT JOIN vmcore_capture_executions v ON v.change_id = e.id "
+        "ORDER BY e.begun_at"
+    )
+    states = ["capturing"] * len(results)
+    if published:
+        states[-1] = "published"
+    assert [row["state"] for row in rows] == states
+    artifacts = await world.rows(
+        "SELECT object_key FROM artifacts WHERE owner_kind = 'runs' ORDER BY sensitivity DESC"
+    )
+    audited = await world.rows("SELECT 1 FROM audit_log WHERE transition = 'capture_vmcore'")
+    assert len(audited) == int(published)
+    if not published:
+        assert artifacts == []
+        return
+    keys = [rows[-1]["raw_key"], rows[-1]["redacted_key"]]
+    assert [row["object_key"] for row in artifacts] == keys
+    core = fake_core(world.system, *world.guests[domain_name(world.system)].dumped)
+    assert [world.store.objects[key] for key in keys] == [core, core]
+
+
+async def _repeated(world: Scene, first: str) -> None:
+    """Expect that the next attempt captures the same crash again, into new objects."""
+    await world.lease_expired()
+    assert await world.work() is not None
+    await _expect(world, job="succeeded", results=[first, "completed"], published=True)
+    assert await world.work() is None
+
+
+async def _worker_killed(world: Scene, steps: int) -> None:
+    killed = await world.kill_worker_during_the_call()
+    await world.lease_expired()
+    await world.reconcile()
+    await world.held()
+    await world.witness_end(killed)
+    await world.reconcile()
+    await world.held()  # the worker is dead, but the provider is not done
+    world.end_call(steps=steps)
+    await world.reconcile()
+    await _expect(world, job="running", results=[_STEPS[steps]], published=False)
+    await _repeated(world, _STEPS[steps])
+
+
+async def _late_completion(world: Scene, steps: int) -> None:
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(world.work(delayed=True, renew=False))
+        await world.called()
+        await world.lease_expired()
+        await world.reconcile()
+        await world.held()
+        world.end_call(steps=steps)
+    # The worker does not ask how far a failed call came.
+    returned = "completed" if steps == 2 else "partial"
+    await _expect(world, job="running", results=[returned], published=False)
+    await _repeated(world, returned)
+
+
+async def _canceled(world: Scene, steps: int) -> None:
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(world.work(delayed=True))
+        await world.called()
+        await cancel(world)
+        await world.reconcile()
+        await world.held(job="canceled")
+        world.end_call(steps=steps)
+    assert await world.work() is None, "a canceled capture was repeated"
+    await world.reconcile()
+    returned = "completed" if steps == 2 else "partial"
+    await _expect(world, job="canceled", results=[returned], published=False)
+
+
+async def _unknown_result(world: Scene, _steps: int) -> None:
+    await world.lose_call()
+    await _repeated(world, "unknown")
+
+
+_CASES: dict[FakeCase, Callable[[Scene, int], Awaitable[None]]] = {
+    FakeCase.WORKER_KILLED: _worker_killed,
+    FakeCase.LATE_COMPLETION: _late_completion,
+    FakeCase.CANCELED: _canceled,
+    FakeCase.UNKNOWN_RESULT: _unknown_result,
+}
+
+
+@pytest.mark.parametrize(
+    ("case", "steps"),
+    [
+        (case, steps)
+        for case in sorted(PROVED_ON_FAKE[JobKind.CAPTURE_VMCORE])
+        # Nobody can tell how far a lost call came.
+        for steps in ([0] if case is FakeCase.UNKNOWN_RESULT else _STEPS)
+    ],
+)
+def test_case_that_a_real_provider_requires(
+    migrated_url: str, authority_role_dsns: _Dsns, case: FakeCase, steps: int
+) -> None:
+    _run(migrated_url, authority_role_dsns, lambda world: _CASES[case](world, steps))
+
+
+def test_an_undisturbed_capture(migrated_url: str, authority_role_dsns: _Dsns) -> None:
+    async def drive(world: Scene) -> None:
+        # A System that crashed before migration 0226 has no such row and can be captured too.
+        assert await world.rows("SELECT id FROM guest_crashes") == []
+        assert await world.work() is not None
+        await _expect(world, job="succeeded", results=["completed"], published=True)
+        (row,) = await world.rows(
+            "SELECT j.result_ref = a.id::text AS same FROM jobs j, artifacts a "
+            "WHERE j.id = %s AND a.sensitivity = 'redacted'",
+            world.job.id,
+        )
+        assert row["same"]
+        assert await world.rows("SELECT 1 FROM object_write_leases") == []
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_teardown_waits_for_the_capture(migrated_url: str, authority_role_dsns: _Dsns) -> None:
+    async def drive(world: Scene) -> None:
+        lane = dispatch_lane_for_kind(JobKind.TEARDOWN)
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(world.work(delayed=True))
+            await world.called()
+            await world.request_teardown()
+            assert await world.work(lane=lane) is None, "the guest was removed while it was read"
+            world.end_call()
+        await _expect(world, job="succeeded", results=["completed"], published=True)
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_lost_reply_does_not_end_the_call(migrated_url: str, authority_role_dsns: _Dsns) -> None:
+    async def drive(world: Scene) -> None:
+        with patch.object(work, "_DELAY_LIMIT_S", 0.1):
+            assert await world.work(delayed=True) is not None
+        await world.reconcile()
+        await world.held(job="queued")
+        world.end_call()
+        await world.reconcile()
+        assert await world.work() is not None
+        await _expect(world, job="succeeded", results=["completed", "completed"], published=True)
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_system_that_is_being_torn_down_is_not_captured_again(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        await world.witness_end(await world.kill_worker_during_the_call())
+        world.end_call(steps=1)
+        await world.reconcile()
+        await world.request_teardown()
+        await world.lease_expired()
+        assert await world.work() is not None
+        await _expect(world, job="failed", results=["partial"], published=False)
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_the_last_attempt_is_not_repeated(migrated_url: str, authority_role_dsns: _Dsns) -> None:
+    async def drive(world: Scene) -> None:
+        await world.witness_end(await world.kill_worker_during_the_call())
+        world.end_call()
+        await world.lease_expired()
+        await world.reconcile()
+        await world.reconcile()
+        assert await world.work() is None
+        await _expect(world, job="failed", results=["completed"], published=False)
+
+    _run(migrated_url, authority_role_dsns, drive, max_attempts=1)
+
+
+def test_a_failed_capture_frees_the_system_and_may_be_repeated(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        no_core = CategorizedError("no core", category=ErrorCategory.READINESS_FAILURE)
+        with patch.object(FaultInjectRetrieve, "capture", side_effect=no_core):
+            assert await world.work() is not None
+        await _expect(world, job="queued", results=["partial"], published=False)
+        assert await world.work() is not None
+        await _expect(world, job="succeeded", results=["partial", "completed"], published=True)
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_core_that_was_published_meanwhile_is_not_replaced(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    """Two jobs may read the same crash with two methods, and both pass the first check."""
+
+    async def drive(world: Scene) -> None:
+        (run,) = await world.rows("SELECT id FROM runs")
+        other = await request_capture(world.pool, run["id"], CaptureMethod.HOST_DUMP)
+        assert other.error_category is None, other
+        checked = vmcore.require_recoverable
+
+        async def let_the_other_go_first(*args: Any, **kwargs: Any) -> Any:
+            with patch.object(vmcore, "require_recoverable", checked):
+                assert await world.work() is not None
+            return await checked(*args, **kwargs)
+
+        with patch.object(vmcore, "require_recoverable", let_the_other_go_first):
+            assert await world.work() is not None
+        rows = await world.rows("SELECT method, state FROM vmcore_capture_executions")
+        assert rows == [{"method": "host_dump", "state": "published"}]
+        assert len(world.accepted) == 1
+        jobs = await world.rows("SELECT state FROM jobs ORDER BY created_at")
+        assert [row["state"] for row in jobs] == ["failed", "succeeded"]
+
+    _run(migrated_url, authority_role_dsns, drive)

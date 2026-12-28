@@ -16,20 +16,17 @@ A skipped case provides no evidence.
 ```sh
 export KDIVE_REQUIRE_DOCKER=1
 just test-verbose --tb=short tests/integration/ownership
-just test-verbose --tb=short tests/integration/ownership/reproduce.py
 ```
 
-The first command runs the ordinary controls. The second explicitly selects the
-failure cases outside pytest's default filename pattern. Expect assertion failures
-on the original implementation. A setup error, absent worker, missed live claim,
-unexpected failure or timeout invalidates that observation. On macOS use the
+A setup error, absent worker, missed live claim, unexpected failure or timeout
+invalidates an observation. On macOS use the
 [Linux container](cross-platform.md#macos-run-the-suite-in-a-linux-container)
 with committed inputs, for example
 `just test-linux HEAD tests/integration/ownership`.
 For one failure select its function by path, for example
 
 ```sh
-just test-verbose --tb=short tests/integration/ownership/reproduce.py::test_unsafe_capture_replay
+just test-verbose --tb=short tests/integration/ownership/test_converted_capture.py::test_an_undisturbed_capture
 ```
 
 ## What the controller observes
@@ -68,19 +65,22 @@ each case during each call, and also ends the job between the calls.
 fake's steps, repeats it, and checks that exactly the requested kernel is staged and installed, and
 that the build is kept for as long as the hold.
 
+`test_converted_capture.py` runs the cases for a vmcore capture, and cuts the call before its first
+object, between the two, and after both. It checks that only the attempt that wrote a pair publishes it.
+
 ## Observations for #3921
 
-The table below records historical failures at the named revision. `reproduce.py` now holds one
-of them: a capture published while its predecessor could still write (#3943). The missing-fault
-family moved to `test_faults.py`, the create, destroy, duty and stale-cleanup cases to
-`test_converted.py`, and the slot released during a teardown to `test_slot_return.py`.
+The table below records historical failures at the named revision. All are fixed, so `reproduce.py`
+is gone. The missing-fault family moved to `test_faults.py`, the create, destroy, duty and
+stale-cleanup cases to `test_converted.py`, the slot released during a teardown to
+`test_slot_return.py`, and the capture cases to `test_converted_capture.py`.
 
 On production revision `fd8173b37` with Linux arm64, Python 3.14 and Docker,
 the explicit selection exposed the following gaps. In the parameterized replay
 cases `True` means the controller killed the first worker and verified exit.
 `False` means the predecessor returned late.
 
-| Selection in reproduce.py | Observation | Required check with the repair |
+| Former selection in reproduce.py | Observation | Required check with the repair |
 |---|---|---|
 | `test_missing_fault` | Both transport opens, power, diagnostic SysRq, forced crash and core capture returned normally at 100%. | Verify the matching seeded category and zero effects for each method. |
 | `test_unsafe_replay` before or after create | A late return on either side of creation or death after creation produced two creates under one name. | Count calls, prove quiescence and adopt a verified domain or stop. |
@@ -90,8 +90,7 @@ cases `True` means the controller killed the first worker and verified exit.
 | `test_unresolved_cleanup` early and late | Release let a second project acquire the same Resource on both sides of destruction, including after replacement while the predecessor waited. | Retain occupancy while a prior actor can still act. |
 | `test_unresolved_cleanup` duty | The successor discharged the protected mutation obligation before the predecessor returned. | Require quiescence before discharge and preserve the unrelated Run artifact. |
 
-Run each affected reproducer before its fix. Promote the corrected invariant into
-ordinary collection with the fix. If the new behavior stops, verify the retained
+If the new behavior stops, verify the retained
 owner, reason, safe action and withheld effect at the stop before proceeding.
 Keep unresolved slots drained. Adapt the success-specific observations when the
 approved recovery path changes. The tests witness process death externally.
@@ -116,13 +115,8 @@ database clock. Before releasing effects it checks actual inventory or exact sto
 versions. A raw-only capture has one raw object and no redacted object. A held destroy
 retains its original target and generation until one matching removal is released.
 
-The replacement capture cases claim the same job at attempt two against the same executor.
-They verify distinct capture executions, the retained history prefix and both completion
-orders. At second acceptance only the original raw version may exist. After explicitly
-releasing the second raw write, both exact raw versions must exist without redacted objects.
-Between completions, the earlier attempt has its exact pair while the later remains raw-only;
-early physical writes fail even when their observations are delayed. A completed effect can
-remain observable with no reply to the dead worker. Driver
+A second capture no longer begins while the first can still write, so the cases for that are gone.
+A completed effect can remain observable with no reply to the dead worker. Driver
 adoption checks exact completion and physical evidence without replay. A separate hold
 retains the original owner, names missing completion evidence, offers `inspect-executor`,
 and withholds replay, publication and cleanup. These driver assertions provide no production

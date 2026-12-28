@@ -55,7 +55,10 @@ from kdive.reconciler.cleanup.uploads.upload_orphans import repair_leaked_upload
 from tests.capture_store import WrittenObjects
 from tests.mcp._seed import seed_crashed_system, seed_run_on_system
 from tests.mcp.systems_support import provider_resolver
-from tests.support.worker_fence import dequeue_as_current_worker
+from tests.support.worker_fence import (
+    dequeue_as_current_worker,
+    run_claimed,
+)
 
 _AUTH = Authorizing(principal="alice", agent_session="s", project="proj")
 _METHOD = CaptureMethod.HOST_DUMP
@@ -180,7 +183,8 @@ async def _drive_capture_and_probe(
         async def _handle() -> object:
             async with pool.connection() as conn:
                 try:
-                    return await vmcore_plane.capture_handler(
+                    return await run_claimed(
+                        vmcore_plane.capture_handler,
                         conn,
                         job,
                         resolver=provider_resolver(retriever=retriever),
@@ -237,7 +241,7 @@ def test_the_run_lock_is_not_held_across_the_capture(migrated_url: str) -> None:
 
 
 def test_a_successful_capture_releases_its_lease(migrated_url: str) -> None:
-    """``finalize_capture`` drops the lease, so a finished capture stops fencing its prefix.
+    """``capture_handler`` drops the lease, so a finished capture stops fencing its prefix.
 
     Paired with the visibility test above: together they pin held-then-released rather than merely
     "a row exists at some point", which a mint with no release would also satisfy.
@@ -323,7 +327,7 @@ class _SweepableCaptureStore:
     age)``.
 
     The joined test needs both: the ADR-0455 sweep lists, heads and deletes through it while the
-    capture is suspended, and ``finalize_capture`` then heads through it. ``age`` fixes
+    capture is suspended, and ``capture_handler`` then heads through it. ``age`` fixes
     ``last_modified`` at ``now - age``, which is what lets a key sit past the sweep's grace — the
     state a first attempt that died before finalize leaves behind.
     """
@@ -475,7 +479,8 @@ def test_the_real_sweep_cannot_reclaim_under_a_claimed_capture(migrated_url: str
 
             async def _handle() -> object:
                 async with pool.connection() as conn:
-                    return await vmcore_plane.capture_handler(
+                    return await run_claimed(
+                        vmcore_plane.capture_handler,
                         conn,
                         job,
                         resolver=provider_resolver(retriever=retriever),
@@ -516,7 +521,8 @@ def test_the_same_pass_reclaims_once_the_lease_is_gone(migrated_url: str) -> Non
 
             async def _handle() -> object:
                 async with pool.connection() as conn:
-                    return await vmcore_plane.capture_handler(
+                    return await run_claimed(
+                        vmcore_plane.capture_handler,
                         conn,
                         job,
                         resolver=provider_resolver(retriever=retriever),

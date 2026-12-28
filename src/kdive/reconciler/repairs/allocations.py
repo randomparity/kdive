@@ -101,8 +101,9 @@ DEFAULT_CRASHED_IDLE_GRACE = timedelta(minutes=30)
 # signals can, and all three must be silent:
 #   1. the System row itself has not changed within the window (`crashed` is stamped by the
 #      force_crash finalize, so this clock starts at the crash);
-#   2. no job naming the System is active (`queued`/`running`) or was touched within the window
-#      — capture_vmcore, power, teardown all carry `payload.system_id`;
+#   2. no job of the System is active (`queued`/`running`) or was touched within the window — power
+#      and teardown name the System, capture_vmcore names its Run. A capture whose worker was lost
+#      can wait for hours, until its call is proved to have ended (ADR 0902);
 #   3. no DebugSession on any of the System's Runs is non-terminal (`attach`/`live`) or was
 #      touched within the window — a drgn/gdb session is the analysis half of the workflow.
 # Any one signal firing keeps the allocation live, so a genuinely in-progress investigation is
@@ -118,7 +119,8 @@ _CRASHED_SYSTEM_IDLE_SQL = """
         s.updated_at < now() - %(crashed_idle_grace)s
         AND NOT EXISTS (
             SELECT 1 FROM jobs j
-            WHERE j.payload->>'system_id' = s.id::text
+            WHERE (j.payload->>'system_id' = s.id::text OR j.payload->>'run_id' IN (
+                      SELECT r.id::text FROM runs r WHERE r.system_id = s.id))
               AND j.authorizing->>'principal' IS DISTINCT FROM %(reconciler_principal)s
               AND (j.state = ANY(%(active_job_states)s)
                    OR j.updated_at >= now() - %(crashed_idle_grace)s)

@@ -82,7 +82,7 @@ async def execute(
     assert budget == queue.DEFAULT_MAX_ATTEMPTS and budget > 1, (
         "ordinary capture retry budget changed"
     )
-    registry = HandlerRegistry()
+    registry, secrets = HandlerRegistry(), SecretRegistry()
     live: list[tuple[object, ...]] = []
 
     async def capture(conn, claimed):
@@ -96,7 +96,12 @@ async def execute(
         assert row
         live.append(row)
         return await vmcore.capture_handler(
-            conn, claimed, resolver=resolver, artifact_store=probe.store
+            conn,
+            claimed,
+            resolver=resolver,
+            artifact_store=probe.store,
+            secret_registry=secrets,
+            incarnation_credential=credential,
         )
 
     registry.register(JobKind.CAPTURE_VMCORE, capture)
@@ -105,7 +110,7 @@ async def execute(
         registry,
         worker_id=worker_id,
         incarnation_credential=credential,
-        secret_registry=SecretRegistry(),
+        secret_registry=secrets,
         config=WorkerConfig(
             lease=timedelta(seconds=10), heartbeat_interval=timedelta(milliseconds=100)
         ),
