@@ -536,7 +536,8 @@ begins while a teardown of the System waits or after its allocation has ended.
 of the last install, boot or power action of the guest is unknown. Before, a user could reset a guest
 whose boot was lost. That is refused now, because a power action does not make the kernel known. The
 refusal is `change_result_unknown` and names both ways out, `systems.reprovision` and
-`systems.teardown`. `runs.install` and `runs.boot` are refused after an unknown power action as well.
+`systems.teardown`. `runs.install` and `runs.boot` are refused after an unknown power action as well,
+except for a Run whose kernel a provider-host authority applies.
 
 **What a finished action says.** It says that the provider reported success, no more. With libvirt,
 `cycle` asks the guest to reboot, and success means that libvirt accepted the request. A guest that
@@ -555,7 +556,8 @@ rotation of the console only read, so they go on. A crash watch that sees the gu
 with `boot_ended`, as before.
 
 **The request is audited too**, not only the end, as for a boot. So a canceled or failed action also
-has an entry that names who asked for it.
+has an entry that names who asked for it. An action whose job was canceled during the call has only
+the entries of the request and of the cancel, also if it was carried out.
 
 **Remote libvirt** refuses these actions with `provider_change_not_recoverable`, as it refuses other
 recorded changes, because nothing proves yet that a lost request on another host has ended (#3934).
@@ -566,5 +568,5 @@ so a power action can begin while one of them runs. Restoring a snapshot is not 
 (#3951).
 
 The server, the workers and the reconciler are stopped before the upgrade to this version. Migration
-0225 fails the `cycle` and `reset` jobs that were running, with `power_not_repeated`. An `on` or `off`
-that was running is tried again.
+0225 fails the `cycle` and `reset` jobs that were running or waited for another attempt, with
+`power_not_repeated`. An `on` or `off` is tried again.

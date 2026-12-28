@@ -88,8 +88,9 @@ while a download link that a tool gave out is valid. An older worker or reconcil
 - The clocks of the server, the database and the object store may differ by up to 15 minutes.
 
 The release carrying migration 0225 (#3989) needs the same stop. Let running power actions finish
-first. The migration fails a `cycle` or `reset` job that was running, with `power_not_repeated`,
-because KDIVE cannot tell later whether the guest has restarted. An `on` or `off` is tried again.
+first. The migration fails a `cycle` or `reset` job that was running or waited for another attempt,
+with `power_not_repeated`, because KDIVE cannot tell later whether the guest has restarted. An `on`
+or `off` is tried again.
 
 ### Hosts that share a database need different host names
 
@@ -363,13 +364,14 @@ See [remote-libvirt](providers/remote-libvirt.md) for remote-provider requiremen
 
 ### Provider limits while 0.6.0 is in development
 
-A provision, reprovision, teardown, kernel install or boot now starts only if KDIVE could later
-prove that an interrupted one has ended (#3940, #3941, #3942).
+A provision, reprovision, teardown, kernel install, boot or power action now starts only if KDIVE
+could later prove that an interrupted one has ended (#3940, #3941, #3942, #3989).
 
 - **Remote-libvirt cannot prove that yet.** Provision and teardown there fail with
   `provider_change_not_recoverable`, except for Systems that the provider-host authority owns.
   Reprovision there is refused for every System. `runs.install` and `runs.boot` there fail in the
-  same way, unless the provider-host authority applies the kernel.
+  same way, unless the provider-host authority applies the kernel. So does `control.power` for every
+  System, except for `resume`.
   **Before you upgrade, tear down every remote System**: after the upgrade KDIVE cannot do it.
 - **Let running provisions, reprovisions, installs and boots finish before you upgrade.** KDIVE has no
   record of a call that the old version made. An interrupted job runs again if it has attempts left.
