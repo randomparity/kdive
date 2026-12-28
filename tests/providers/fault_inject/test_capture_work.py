@@ -152,6 +152,9 @@ def test_a_second_crash_and_another_guest_have_other_cores() -> None:
     assert cores == [first, second, new, third]
     assert len(set(cores)) == 4
     assert fake_core(_SYSTEM, 1, 1) != fake_core(uuid4(), 1, 1)
+    # A provision of a live domain also makes a new guest, without a teardown first.
+    lab.inventory.record(_SYSTEM, _NAME)
+    assert lab.capture() == lab.running()
 
 
 def _turn_off(lab: _Lab) -> None:
