@@ -127,7 +127,8 @@ async def _rearm_expiry(pool: AsyncConnectionPool, uid: UUID, *, seconds: int) -
                 str(uid),
                 detail=(
                     "the removal of this image has begun, so it cannot be extended; "
-                    "publish the image again with images.upload"
+                    "when images.list no longer shows it, a project operator can upload it again "
+                    "with images.upload"
                 ),
                 data={"reason": BEING_REMOVED},
             )
