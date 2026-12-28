@@ -20,6 +20,7 @@ from kdive.profiles.provisioning import ProvisioningProfile
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import ProviderRuntime
+from kdive.providers.fault_inject._common import fake_core
 from kdive.providers.fault_inject.composition import build_runtime
 from kdive.providers.fault_inject.faulting.engine import (
     FaultDecision,
@@ -135,9 +136,8 @@ class Call:
             assert head and head.version_id and head.version_id == stored.version_id
             assert head.sensitivity == sensitivity
             assert head.metadata["vmcore-execution"] == str(self.execution)
-            assert (
-                store.get_artifact(key, head.etag, version_id=head.version_id).data
-                == b"fault-inject-vmcore"
+            assert store.get_artifact(key, head.etag, version_id=head.version_id).data == fake_core(
+                self.system, 1
             )
 
 

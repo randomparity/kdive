@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Protocol
+from uuid import UUID
 
 from kdive.artifacts.storage import (
     ArtifactWriteRequest,
@@ -36,3 +37,8 @@ def read_fake_core(store: StorePort, key: str, version_id: str) -> bytes:
         key,
         version_id,
     )
+
+
+def fake_core(system_id: UUID, boot: int, crash: int | None = None) -> bytes:
+    """Return the core of a boot of the System's guest, and of its crash if that is known."""
+    return f"fault-inject-vmcore {system_id} boot {boot} crash {crash}".encode()

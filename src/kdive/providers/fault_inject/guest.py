@@ -43,6 +43,7 @@ class FakeGuest:
     logs: tuple[tuple[int, bytes], ...] = ()  # by generation, oldest first
     crashes: int = 0  # never goes back, as the generation
     stopped: bool = False  # by a crash, although it still has its power
+    dumped: tuple[int, int] | None = None  # the boot and the crash whose core kdump keeps on disk
 
     def wrote(self, text: bytes) -> FakeGuest:
         """Return the guest after its current boot added ``text`` to its log."""
@@ -52,7 +53,10 @@ class FakeGuest:
         """Return the guest after a crash call; one that is stopped already cannot crash again."""
         if self.gone or self.stopped or self.power is None or self.booted.crash == "ignored":
             return self
-        guest = replace(self.wrote(PANIC), crashes=self.crashes + 1, stopped=True)
+        crash = self.crashes + 1
+        guest = replace(
+            self.wrote(PANIC), crashes=crash, stopped=True, dumped=(self.generation, crash)
+        )
         if self.booted.crash == "turns_off":
             return replace(guest, power=None)
         return guest.started() if self.booted.crash == "restarts" else guest

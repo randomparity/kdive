@@ -270,9 +270,19 @@ def test_power_and_force_crash_succeed_on_the_happy_path() -> None:
 # --- Retrieve / postmortem / introspect ------------------------------------------------
 
 
+def _retrieve(store: _FakeStore) -> FaultInjectRetrieve:
+    inventory = FaultInjectInventory()
+    return FaultInjectRetrieve(
+        inventory,
+        FaultInjectWork(inventory, store=store),
+        invocation=ProviderInvocation.synchronous(),
+        store_factory=lambda: store,
+    )
+
+
 def test_capture_stores_a_synthetic_vmcore_with_raw_and_redacted_artifacts() -> None:
     store = _FakeStore()
-    retrieve = FaultInjectRetrieve(store_factory=lambda: store)
+    retrieve = _retrieve(store)
 
     output = retrieve.capture(_SYSTEM, _RUN, CaptureMethod.HOST_DUMP, execution_id=UUID(int=1))
 
@@ -283,7 +293,7 @@ def test_capture_stores_a_synthetic_vmcore_with_raw_and_redacted_artifacts() -> 
 
 
 def test_crash_postmortem_returns_a_bounded_synthetic_transcript() -> None:
-    retrieve = FaultInjectRetrieve(store_factory=_FakeStore)
+    retrieve = _retrieve(_FakeStore())
 
     output = retrieve.run_crash_postmortem(
         vmcore_ref="v",
@@ -298,7 +308,7 @@ def test_crash_postmortem_returns_a_bounded_synthetic_transcript() -> None:
 
 
 def test_crash_postmortem_rejects_disallowed_commands() -> None:
-    retrieve = FaultInjectRetrieve(store_factory=_FakeStore)
+    retrieve = _retrieve(_FakeStore())
 
     with pytest.raises(CategorizedError) as exc:
         retrieve.run_crash_postmortem(
