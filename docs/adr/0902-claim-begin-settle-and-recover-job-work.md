@@ -747,3 +747,44 @@ that names a command. If the host rotates the console log while the output is re
 
 The server, the workers and the reconciler are stopped before the upgrade to this version. Migration
 0227 fails the SysRq jobs that were running or waited for another attempt, with `sysrq_not_repeated`.
+
+### Amendment (2026-12-28): debugger calls (#3989)
+
+A debugger call that changes a guest is a recorded change of its System, owned by the service run of
+the server. This replaces the statement of the amendment "changes that a service makes" that
+`debug_detach` is the only operation of a service. **Only the fake provider records these calls so
+far.** On local-libvirt and remote-libvirt the debugger works as before, without a record.
+
+**What is recorded.** Attaching, continuing, interrupting, stepping, and setting or clearing a
+breakpoint or watchpoint. The first call of a session attaches gdb, so even a read can record an
+attach. Reads, the selected CPU and module symbols change only gdb, or nothing, and are not recorded.
+
+**How long it holds.** The change is saved before the call and closed when the call returns. It does
+not hold the System for the whole session, nor while the guest runs after `debug.continue` with
+`wait=false`. A caller that goes away does not end the call or the change.
+
+**What is checked** under the System lock, when the change is saved: the session is live, the System is
+`ready` or `paused`, no teardown waits, no earlier change has an unknown result, and the guest is
+still the one that the session was started for. A boot, a power action, a forced crash or a new guest since then
+makes the session outdated, unless it is known to have done nothing. The call then fails with
+`session_outdated`, and the user starts a new session. The time of a session now comes from the
+database, as the time of a change does, so that the two can be compared.
+
+**Errors.** No call is repeated. If gdb reports an error or stops answering, nobody knows how far the
+call got, but the server that made it still runs and still owns gdb. The change is closed as `partial`,
+which does not count as an unknown result.
+
+**Lost database replies.** If the database does not confirm that a change was saved, the call is not
+made. The server closes the change by its ID, which it chose itself. If the end of a change cannot be
+saved, the server keeps it in memory and tries again every 30 seconds and when it shuts down. Until
+then the System stays held.
+
+**After an unknown result** the state of the guest counts as unknown, as after a power action, and
+`systems.reprovision` or `systems.teardown` is the way out.
+
+**Refusals.** A provider that records its debugger calls refuses them with `service_run_missing` if
+nobody recorded the start of the server, because nobody could then prove its end.
+
+**Limits.** Detaching, ending a session and the cleanup of ended sessions are not recorded yet
+(#3989), and neither is opening the transport. Restoring a snapshot leaves no record (#3951), so it
+does not make a session outdated.
