@@ -41,7 +41,7 @@ from kdive.jobs.payloads import (
 from kdive.jobs.worker import DEFAULT_WORKER_CONFIG, Worker, WorkerConfig
 from kdive.mcp.responses import ToolResponse
 from kdive.mcp.tools import jobs as jobs_tools
-from kdive.mcp.tools.lifecycle.control.registrar import power_system
+from kdive.mcp.tools.lifecycle.control.registrar import force_crash_system, power_system
 from kdive.mcp.tools.lifecycle.runs.steps import install_run
 from kdive.mcp.tools.lifecycle.systems import admin, ssh_access
 from kdive.mcp.tools.ops.security import breakglass
@@ -379,6 +379,7 @@ class Scene:
             JobKind.INSTALL: "ready",
             JobKind.BOOT: "ready",
             JobKind.POWER: "ready",
+            JobKind.FORCE_CRASH: "crashing",
         }[self.operation]
         effects = await self.rows("SELECT result, closed_at FROM effects ORDER BY begun_at")
         assert [effect["closed_at"] is None for effect in effects].count(True) == 1
@@ -489,6 +490,23 @@ async def request_power(
     return await power_system(pool, ctx, system_id=str(system), action=action.value, **options)
 
 
+async def request_crash(
+    pool: AsyncConnectionPool, system: UUID, resolver: ProviderResolver, **options: Any
+) -> ToolResponse:
+    """Ask for a forced crash as an administrator does."""
+    ctx = request_context(Role.ADMIN)
+    return await force_crash_system(pool, ctx, system_id=str(system), resolver=resolver, **options)
+
+
+async def allow_crash(owner: psycopg.AsyncConnection, system: UUID) -> None:
+    """Let the profile of the System opt in to forced crashes."""
+    await owner.execute(
+        "UPDATE systems SET provisioning_profile = jsonb_set(provisioning_profile, "
+        "'{provider,fault-inject,destructive_ops}', '[\"force_crash\"]') WHERE id = %s",
+        (system,),
+    )
+
+
 async def add_device(owner: psycopg.AsyncConnection, system: UUID) -> None:
     await owner.execute(
         "INSERT INTO system_devices (system_id, kind, state) VALUES (%s, 'nic', 'attached')",
@@ -564,6 +582,18 @@ async def scene(
                 await owner.execute("UPDATE systems SET state = 'ready' WHERE id = %s", (system,))
                 await add_device(owner, system)
                 response = await request_power(pool, system, power)
+                assert response.error_category is None, response
+                await owner.execute(
+                    "UPDATE jobs SET max_attempts = %s WHERE id = %s",
+                    (max_attempts, response.object_id),
+                )
+                job = await JOBS.get(owner, UUID(response.object_id))
+            elif operation is JobKind.FORCE_CRASH:
+                domains[domain_name(system)] = system
+                await owner.execute("UPDATE systems SET state = 'ready' WHERE id = %s", (system,))
+                await allow_crash(owner, system)
+                resolver = _resolver(domains, guests, {}, delayed=False)
+                response = await request_crash(pool, system, resolver)
                 assert response.error_category is None, response
                 await owner.execute(
                     "UPDATE jobs SET max_attempts = %s WHERE id = %s",

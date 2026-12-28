@@ -7,6 +7,8 @@ from typing import Literal
 
 from kdive.providers.ports.lifecycle import InstallRequest
 
+PANIC = b"Kernel panic - not syncing: NMI\n"
+
 
 @dataclass(frozen=True, slots=True)
 class BootScript:
@@ -17,6 +19,10 @@ class BootScript:
     debugger: bool = True  # whether the gdbstub answers
     # The kernel that comes up: the installed one, the one that ran before, or any other.
     kernel: Literal["installed", "previous"] | InstallRequest = "installed"
+    # What a crash call does: the guest panics and then stops, turns off or restarts, or it ignores
+    # the call.
+    crash: Literal["stops", "turns_off", "restarts", "ignored"] = "stops"
+    crash_visible: bool = True  # whether the provider can tell that the guest crashed
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,10 +41,21 @@ class FakeGuest:
     script: BootScript = BootScript()
     booted: BootScript = BootScript()  # the script of the current boot
     logs: tuple[tuple[int, bytes], ...] = ()  # by generation, oldest first
+    crashes: int = 0  # never goes back, as the generation
+    stopped: bool = False  # by a crash, although it still has its power
 
     def wrote(self, text: bytes) -> FakeGuest:
         """Return the guest after its current boot added ``text`` to its log."""
         return replace(self, logs=(*self.logs, (self.generation, text)))
+
+    def crashed(self) -> FakeGuest:
+        """Return the guest after a crash call; one that is stopped already cannot crash again."""
+        if self.gone or self.stopped or self.power is None or self.booted.crash == "ignored":
+            return self
+        guest = replace(self.wrote(PANIC), crashes=self.crashes + 1, stopped=True)
+        if self.booted.crash == "turns_off":
+            return replace(guest, power=None)
+        return guest.started() if self.booted.crash == "restarts" else guest
 
     def powered_on(self) -> FakeGuest:
         """Return the guest after a power-on, which changes nothing if it is on already."""
@@ -61,5 +78,6 @@ class FakeGuest:
             generation=generation,
             power=generation if self.power is None else self.power,
             booted=self.script,
+            stopped=False,
             logs=self.logs if log is None else (*self.logs, (generation, log)),
         )

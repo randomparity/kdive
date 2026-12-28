@@ -48,7 +48,12 @@ from kdive.services.effects import (
 )
 from kdive.services.external_boot.routing import require_worker_authority_route
 from kdive.services.runs.build_catalog import keep_active_build, resolve_build
-from kdive.services.runs.guest_kernel import WITHOUT_GUEST, KernelRefusal, kernel_refusal
+from kdive.services.runs.guest_kernel import (
+    WITHOUT_GUEST,
+    KernelRefusal,
+    crash_refusal,
+    kernel_refusal,
+)
 from kdive.services.runs.steps import (
     cmdline_for,
     existing_build_result,
@@ -147,7 +152,8 @@ async def _begin(
 ) -> Effect | KernelRefusal | None:
     """Record the change, or return ``None`` if the kernel of this Run is already installed.
 
-    An earlier change with an unknown result is returned as the refusal, and nothing is recorded.
+    A refusal that must not fail the Run is returned, and nothing is recorded: an earlier change has
+    an unknown result, or the guest was asked to crash.
 
     The build's row stays locked until the change is saved, so cleanup cannot retire it in between.
     """
@@ -157,8 +163,10 @@ async def _begin(
         refusal = await kernel_refusal(conn, run.id)
         if refusal is None:
             return None
-        if refusal is KernelRefusal.UNKNOWN:
-            return refusal
+        now = await SYSTEMS.get(conn, system.id)
+        crashed = None if now is None else crash_refusal(now.state)
+        if crashed is not None or refusal is KernelRefusal.UNKNOWN:
+            return crashed or refusal
         await _require_unchanged(conn, run, system)
         for step in ("install", "boot"):  # saved for a kernel that this install replaces
             await delete_run_step(conn, run.id, step)

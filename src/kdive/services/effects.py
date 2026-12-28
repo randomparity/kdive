@@ -51,6 +51,7 @@ class EffectOperation(StrEnum):
     POWER_OFF = "power_off"
     POWER_CYCLE = "power_cycle"
     POWER_RESET = "power_reset"
+    FORCE_CRASH = "force_crash"
     DEBUG_DETACH = "debug_detach"
 
 

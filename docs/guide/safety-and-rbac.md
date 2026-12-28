@@ -236,7 +236,8 @@ CLI confirmation behavior is described in the [CLI runbook](
 `control.power` requires project `contributor` without profile opt-in. Its `on`, `off`, `cycle`,
 and `reset` actions require a `READY` System; `resume` requires `PAUSED`. These actions are
 refused on `CRASHING` or `CRASHED` Systems. `systems.reprovision` also uses contributor authority
-without the force-crash gate. Follow the [control](reference/control.md) and
+without the force-crash gate. It also accepts a `CRASHING` System whose crash job has ended, and then
+destroys the evidence in the guest. Follow the [control](reference/control.md) and
 [systems](reference/systems.md) references for lifecycle constraints and arguments.
 
 ## Secrets by reference

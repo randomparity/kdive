@@ -169,3 +169,16 @@ must be a durable marker the power path already respects.
   rather than claimed closed. (An earlier draft reordered `power_handler` to shrink B; dropped
   because it changed error precedence for a System that is both non-`READY` and
   binding-unresolvable, for a marginal gain.)
+
+### Amendment (2026-12-28): a crash is seen, not assumed (#3989)
+
+- **Context:** The recovery in decision 4 called a `crashing` System `crashed` when no crash job was
+  active. Nobody had checked whether the guest crashed.
+- **Changed:** Decision 4 no longer applies, and `repair_stalled_crashing_systems` is gone. A System
+  becomes `crashed` only when its provider has seen the crash, as
+  [ADR-0902](0902-claim-begin-settle-and-recover-job-work.md) says in its amendment "forced crash". A
+  `crashing` System without a seen crash can stay that way. `systems.reprovision` accepts it, so the
+  state change `crashing` to `reprovisioning` is new.
+- **Unchanged:** The marker is saved before the request, and `control.power` is refused while it stands.
+  The remaining race of decision 3, in which both operations run at once, is closed: each of them now
+  holds the System while its provider call is open.

@@ -116,6 +116,7 @@ from kdive.reconciler.repairs import console_rotation as console_rotation_repair
 from kdive.reconciler.repairs import debug_sessions as debug_session_repairs
 from kdive.reconciler.repairs import effects as effect_repairs
 from kdive.reconciler.repairs import external_boot as external_boot_repairs
+from kdive.reconciler.repairs import guest_crashes as guest_crash_repairs
 from kdive.reconciler.repairs import jobs as job_repairs
 from kdive.reconciler.repairs import systems as system_repairs
 from kdive.services.allocation import promotion as allocation_promotion
@@ -161,7 +162,6 @@ _repair_orphaned_systems = system_repairs.repair_orphaned_systems
 _repair_leaked_mutation_obligations = system_repairs.repair_leaked_mutation_obligations
 _repair_stalled_tearing_down_systems = system_repairs.repair_stalled_tearing_down_systems
 _report_stranded_orphan_teardowns = system_repairs.report_stranded_orphan_teardowns
-_repair_stalled_crashing_systems = system_repairs.repair_stalled_crashing_systems
 _repair_stalled_restoring_systems = system_repairs.repair_stalled_restoring_systems
 _repair_stalled_creating_snapshots = system_repairs.repair_stalled_creating_snapshots
 _repair_stalled_device_ops = system_repairs.repair_stalled_device_ops
@@ -649,6 +649,15 @@ def _effect_recovery(
     return lambda conn: effect_repairs.recover_unfinished_effects(conn, resolver)
 
 
+def _guest_crash_search(
+    _reaper: InfraReaper, config: ReconcileConfig, _grace: timedelta, _state: _RepairState
+) -> _AnyRepairFn | None:
+    resolver = config.provider_resolver
+    if resolver is None:
+        return None
+    return lambda conn: guest_crash_repairs.find_guest_crashes(conn, resolver)
+
+
 def _leaked_domains_repair(
     reaper: InfraReaper, config: ReconcileConfig, _grace: timedelta, state: _RepairState
 ) -> _AnyRepairFn | None:
@@ -776,9 +785,7 @@ _REPAIR_CATALOG: tuple[_RepairCatalogEntry, ...] = (
         report_field="module_volume_reap_jobs_enqueued",
     ),
     # Runs after abandoned_jobs, which dead-letters a lease-lapsed-and-exhausted force_crash job.
-    _RepairCatalogEntry(
-        "stalled_crashing_systems", lambda _r, _c, _g, _state: _repair_stalled_crashing_systems
-    ),
+    _RepairCatalogEntry("guest_crashes_found", _guest_crash_search),
     # Runs after abandoned_jobs, which dead-letters a lease-lapsed-and-exhausted restore/snapshot
     # job (ADR-0378): a stranded RESTORING System -> failed, a stranded creating snapshot -> failed.
     _RepairCatalogEntry(

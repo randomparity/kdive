@@ -250,7 +250,7 @@ def ssh_banner_reachable(  # pragma: no cover - live_vm
     """One connect + sshd identification-banner read; True iff the peer speaks SSH.
 
     The harness owns its own probe (rather than importing the provider-internal, live-only
-    ``_real_ssh_connect``) so test-support code does not reach into provider privates.
+    ``real_ssh_connect``) so test-support code does not reach into provider privates.
     """
     deadline = time.monotonic() + timeout_s
     sock = socket.create_connection((host, port), timeout=timeout_s)
