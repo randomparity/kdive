@@ -59,6 +59,7 @@ class _Host:
         self.log = folder / "guest.log"
         self.status: tuple[int, int] = _RUNS
         self.ssh = True
+        self.ssh_misses = 0
         self.xml = _XML
         self.shares = [0.003, 0.003]  # of the window, by virtual CPU
         self.times = [5_000_000_000, 7_000_000_000]
@@ -83,6 +84,9 @@ class _Host:
         assert (host, port) == ("127.0.0.1", 2222)
         if self.status != _RUNS:
             raise ConnectionRefusedError
+        if self.ssh_misses:
+            self.ssh_misses -= 1
+            return False
         return self.ssh
 
     def sleep(self, seconds: float) -> None:
@@ -135,6 +139,13 @@ def test_a_guest_whose_ssh_server_went_silent_after_crash_text_crashed(
     assert host.port.crashed_since(_NAME, mark) is CrashAnswer.NOT_SEEN, "it still answers"
     host.ssh = False
     assert host.port.crashed_since(_NAME, mark) is CrashAnswer.CRASHED
+
+
+def test_one_missed_answer_of_the_ssh_server_is_not_silence(host: _Host) -> None:
+    mark = host.port.mark(_NAME)
+    host.prints(_PANIC)
+    host.ssh_misses = 1
+    assert host.port.crashed_since(_NAME, mark) is CrashAnswer.NOT_SEEN
 
 
 @pytest.mark.parametrize(
@@ -208,12 +219,16 @@ def test_a_guest_that_does_not_run_cannot_be_marked(host: _Host, state: tuple[in
     assert refused.value.details["reason"] == "guest_not_running"
 
 
-def test_a_guest_without_console_text_cannot_be_observed(host: _Host) -> None:
-    host.start(b"")
+@pytest.mark.parametrize(
+    "text", [b"", b"kdive login: ", b"Linux version 6.19.10\r\nCommand line: ro\r\n"]
+)
+def test_a_guest_without_timed_kernel_messages_cannot_be_observed(host: _Host, text: bytes) -> None:
+    host.start(text)
     with pytest.raises(CategorizedError) as refused:
         host.port.mark(_NAME)
     assert refused.value.terminal
     assert refused.value.details["reason"] == "crash_not_observable"
+    assert "CONFIG_PRINTK_TIME" in str(refused.value)
 
 
 def test_a_failing_libvirt_is_an_error_and_not_an_answer(host: _Host) -> None:

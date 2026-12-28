@@ -1,7 +1,8 @@
 """See whether a local guest crashed, without changing it (#3989, ADR-0902).
 
 The console text alone never counts, because a program in the guest can write it. A second sign has
-to agree, and it comes from outside the guest's kernel log:
+to agree, and it comes from outside the guest's kernel log. This
+protects against mistakes, not against a hostile root user in the guest, who can forge both signs:
 
 - libvirt says that the guest has ended, or that it stopped after a panic;
 - the guest's SSH server answered at the mark and no longer does; or
@@ -35,6 +36,7 @@ from kdive.providers.shared.runtime_paths import (
 )
 
 _RECORD = rb"^\[ *\d+\.\d+\](?:\[[^\]\n]*\])? "
+_TIMED = re.compile(_RECORD, re.MULTILINE)
 _PANIC = re.compile(_RECORD + rb"(?:---\[ end )?Kernel panic - not syncing", re.MULTILINE)
 # The kernel that saves the dump. Its panic text often reaches only the dump, not the console.
 _CRASH_KERNEL = re.compile(
@@ -43,6 +45,7 @@ _CRASH_KERNEL = re.compile(
     re.MULTILINE,
 )
 _ENDED = {libvirt.VIR_DOMAIN_SHUTOFF_SHUTDOWN, libvirt.VIR_DOMAIN_SHUTOFF_CRASHED}
+_SSH_AGAIN_S = 1.0
 _CPU_WINDOW_S = 3.0
 _SPINS = 0.5  # of the window; a busy host may give the guest less than all of it
 _STANDS_STILL = 0.02
@@ -71,10 +74,12 @@ class LocalLibvirtGuestCrash:
     def mark(self, domain_name: str) -> str:
         """Return the end of the console text, and whether the SSH server answers."""
         boot, text = self._console(domain_name)
-        if not text:
+        if _TIMED.search(text) is None:
             raise CategorizedError(
-                "this guest was not crashed, because KDIVE has no console text of its current boot "
-                "and could not see the crash; check that the guest writes to its serial console",
+                "this guest was not crashed, because KDIVE could not see the crash: the console "
+                "text of its current boot has no kernel message with a time. Check that the kernel "
+                "writes to the serial console, and that it has CONFIG_PRINTK_TIME=y or the boot "
+                "argument printk.time=1",
                 category=ErrorCategory.CONFIGURATION_ERROR,
                 details={"reason": "crash_not_observable", "domain": domain_name},
                 terminal=True,
@@ -108,7 +113,7 @@ class LocalLibvirtGuestCrash:
             if state != libvirt.VIR_DOMAIN_RUNNING:
                 return False
             if before["ssh"]:
-                return not self._ssh(domain)
+                return self._ssh_is_silent(domain)
             return panicked and self._one_cpu_spins(domain)
 
         down = self._ask(domain_name, is_down)
@@ -145,6 +150,13 @@ class LocalLibvirtGuestCrash:
             return port is not None and self._ssh_answers("127.0.0.1", port)
         except OSError:
             return False
+
+    def _ssh_is_silent(self, domain: Any) -> bool:
+        """Whether two questions got no answer; a busy server may miss one."""
+        if self._ssh(domain):
+            return False
+        self._sleep(_SSH_AGAIN_S)
+        return not self._ssh(domain)
 
     def _one_cpu_spins(self, domain: Any) -> bool:
         """Whether one virtual CPU used most of a few seconds, and the others none of them."""
