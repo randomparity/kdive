@@ -102,6 +102,10 @@ async def _not_repeated(world: Scene) -> None:
     assert await _outputs(world) == {UUID(again.object_id): _MEMORY}
 
 
+async def _goes_last(world: Scene) -> None:
+    await world.owner.execute("UPDATE jobs SET created_at = now() WHERE id = %s", (world.job.id,))
+
+
 async def _worker_killed(world: Scene) -> None:
     killed = await world.kill_worker_during_the_call()
     await world.lease_expired()
@@ -351,9 +355,7 @@ def test_a_command_does_not_wait_for_a_dead_worker(
                 tasks.create_task(world.work(renew=False))
                 await reached.wait()
                 await world.lease_expired()
-                await world.owner.execute(
-                    "UPDATE jobs SET created_at = now() WHERE id = %s", (world.job.id,)
-                )
+                await _goes_last(world)
                 done = await world.work()
                 assert done is not None and str(done.id) == second.object_id
                 go_on.set()
@@ -404,9 +406,9 @@ def test_commands_whose_console_could_not_be_read_are_sent_later(
             return once
 
         with patch.object(diagnostic_sysrq, "_console_reader", failing):
-            async with asyncio.TaskGroup() as tasks:
-                tasks.create_task(world.work())
-                tasks.create_task(world.work())
+            assert await world.work() is not None
+            await _goes_last(world)
+            assert await world.work() is not None
         await _expect(world, job="queued", results=["nothing"] * 2, calls=0)
         with patch.object(diagnostic_sysrq, "WAIT_FOR_OTHER_S", 5):
             async with asyncio.TaskGroup() as tasks:
