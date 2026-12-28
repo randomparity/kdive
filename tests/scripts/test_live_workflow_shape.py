@@ -1378,6 +1378,9 @@ def test_no_live_file_names_a_renamed_entry_point() -> None:
 
 
 def test_workflow_script_paths_exist() -> None:
-    workflow = _LIVE.read_text(encoding="utf-8")
+    # The raw file for every step, plus each job's run text for what its spine file calls.
+    workflow = (
+        _LIVE.read_text(encoding="utf-8") + _job_run_blocks("tcg") + _job_run_blocks("native")
+    )
     for match in re.findall(r"scripts/live-stack/[\w.-]+\.sh", workflow):
         assert (_ROOT / match).is_file(), f"live.yml names a missing script: {match}"
