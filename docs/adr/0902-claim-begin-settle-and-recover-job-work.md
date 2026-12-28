@@ -705,7 +705,7 @@ crash watch only reads and is not affected.
 
 **Limits.** Debug sessions are not recorded yet (#3989). A guest can answer after the job of a command has
 ended, for example a job that was canceled or that failed with `no_console_output`. If a second request for the
-same command follows and only the late answer comes in time, it is saved for the second request. Nothing
+same command follows, or for the other one of the two that a kernel can lack, and only the late answer comes in time, it is saved for the second request. Nothing
 in the text of the kernel tells the two apart. If a worker is lost after it stored the object, the object
 has no row and stays until the reconciler removes it after the System is gone. A root user in the guest can print the line
 that names a command. If the host rotates the console log while the output is read, the job can fail with

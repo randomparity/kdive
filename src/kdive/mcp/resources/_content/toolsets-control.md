@@ -115,7 +115,7 @@ line with which the kernel names the command, for example `sysrq: Show Memory`.
 
 | `reason` of the job | Meaning | What to do |
 |---|---|---|
-| `sysrq_not_repeated` | The call failed, an earlier attempt did not save the output, or the console names the command more than once | Read the console, then call again if needed |
+| `sysrq_not_repeated` | The call failed, an earlier attempt did not save the output, or the console names the command more than once | Read the message and the console, correct the cause, then call again if needed. On ppc64le this includes a guest that did not answer the call |
 | `no_console_output` | The kernel did not name the command on the console within about ten seconds | Check the kernel configuration that the error names |
 | `sysrq_disabled` | `kernel.sysrq` in the guest forbids the command | Allow it in the guest |
 | `system_changed_state` | Something else changed the System while the output was read | Check `systems.get`, then call again |
@@ -124,7 +124,9 @@ line with which the kernel names the command, for example `sysrq: Show Memory`.
 | `provider_change_not_recoverable` | The provider is remote-libvirt | Not possible for now |
 
 If a command failed with `no_console_output` or was canceled, the guest may still answer it later. Read
-the console before you send the same command again: a late answer can be saved for the new request.
+the console before you send the same command again: a late answer can be saved for the new request. The
+same holds for `show_locks` and `show_backtrace_all_cpus`: a kernel without them prints the same help
+for both.
 
 The output can contain other console text that the guest printed at the same time. A root user in the
 guest can print the same line, so the output is no proof against a hostile guest.
