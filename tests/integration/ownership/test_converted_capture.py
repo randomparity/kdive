@@ -14,6 +14,7 @@ from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import JobKind, dispatch_lane_for_kind
 from kdive.jobs.handlers.artifacts import vmcore
 from kdive.jobs.handlers.change_guard import PROVED_ON_FAKE, FakeCase
+from kdive.providers.fault_inject import work
 from kdive.providers.fault_inject._common import fake_core
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from kdive.providers.fault_inject.retrieve import FaultInjectRetrieve
@@ -163,6 +164,20 @@ def test_a_teardown_waits_for_the_capture(migrated_url: str, authority_role_dsns
     _run(migrated_url, authority_role_dsns, drive)
 
 
+def test_a_lost_reply_does_not_end_the_call(migrated_url: str, authority_role_dsns: _Dsns) -> None:
+    async def drive(world: Scene) -> None:
+        with patch.object(work, "_DELAY_LIMIT_S", 0.1):
+            assert await world.work(delayed=True) is not None
+        await world.reconcile()
+        await world.held(job="queued")
+        world.end_call()
+        await world.reconcile()
+        assert await world.work() is not None
+        await _expect(world, job="succeeded", results=["completed", "completed"], published=True)
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
 def test_a_system_that_is_being_torn_down_is_not_captured_again(
     migrated_url: str, authority_role_dsns: _Dsns
 ) -> None:
@@ -226,5 +241,7 @@ def test_a_core_that_was_published_meanwhile_is_not_replaced(
         rows = await world.rows("SELECT method, state FROM vmcore_capture_executions")
         assert rows == [{"method": "host_dump", "state": "published"}]
         assert len(world.accepted) == 1
+        jobs = await world.rows("SELECT state FROM jobs ORDER BY created_at")
+        assert [row["state"] for row in jobs] == ["failed", "succeeded"]
 
     _run(migrated_url, authority_role_dsns, drive)
