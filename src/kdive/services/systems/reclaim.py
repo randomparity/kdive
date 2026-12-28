@@ -12,7 +12,8 @@ from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 
 from kdive.artifacts.console.cursor import delete_cursor
-from kdive.db.locks import LockScope, advisory_xact_lock
+from kdive.artifacts.downloads import begin_removal, finish_removal
+from kdive.db.locks import LockScope, advisory_xact_lock, require_top_level_transaction
 from kdive.db.remote_module_attempt_obligations import RemoteModuleAttemptObligationRepository
 from kdive.db.repositories import SYSTEMS, delete_devices_for_system, delete_snapshots_for_system
 from kdive.domain.capacity.state import SystemState
@@ -52,7 +53,7 @@ async def guest_is_leaving(conn: AsyncConnection, system: System) -> bool:
 async def _system_artifact_rows(
     conn: AsyncConnection, system_id: UUID, object_key_like: LiteralString
 ) -> list[tuple[UUID, str]]:
-    async with conn.cursor(row_factory=dict_row) as cur:
+    async with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(_SELECT_ARTIFACT_ROWS_SQL, (system_id, object_key_like))
         return [(row["id"], row["object_key"]) for row in await cur.fetchall()]
 
@@ -63,7 +64,10 @@ async def _reclaim_system_artifact_rows(
     system_id: UUID,
     object_key_like: LiteralString,
 ) -> None:
+    require_top_level_transaction(conn, "removing the artifacts of a System")
     for artifact_id, key in await _system_artifact_rows(conn, system_id, object_key_like):
+        if not await begin_removal(conn, [key]):
+            continue
         try:
             complete = await asyncio.to_thread(store.delete_retired_key_batch, key, 20)
         except Exception:  # noqa: BLE001 - teardown must preserve every retryable row
@@ -80,6 +84,7 @@ async def _reclaim_system_artifact_rows(
             continue
         async with conn.transaction():
             await conn.execute(_DELETE_ARTIFACT_ROW_SQL, (artifact_id,))
+            await finish_removal(conn, [key])
 
 
 async def _reclaim_sysrq_artifacts(

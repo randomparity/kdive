@@ -6,7 +6,7 @@ import asyncio
 import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import LiteralString
+from typing import LiteralString, NamedTuple
 from uuid import UUID
 
 from psycopg import AsyncConnection
@@ -25,11 +25,13 @@ from kdive.security.authz.context import RequestContext
 from kdive.serialization import JsonValue
 from kdive.services.external_boot import ExternalBootOperation, check_external_boot_admission
 from kdive.services.runs.guest_kernel import kernel_refusal
-from kdive.services.runs.steps import step_progress
 
 _log = logging.getLogger("kdive.services.debug.lifecycle")
 
 BOOT_FIRST_DETAIL = "run has no successful boot; boot it before starting a live session"
+_BOOT_RESULT_SQL: LiteralString = (
+    "SELECT result, created_at FROM run_steps WHERE run_id = %s AND step = 'boot' AND state = %s"
+)
 _OCCUPIED_SQL: LiteralString = (
     "SELECT 1 FROM debug_sessions s "
     "JOIN runs r ON r.id = s.run_id "
@@ -52,6 +54,13 @@ class DebugSessionRejected:
     data: dict[str, JsonValue] = field(default_factory=dict)
 
 
+class SucceededBoot(NamedTuple):
+    """The saved result of one boot. ``saved_at`` tells two boots with equal results apart."""
+
+    result: dict[str, JsonValue]
+    saved_at: datetime
+
+
 @dataclass(frozen=True, slots=True)
 class AttachRequest:
     """A prepared attach whose provider transport has not been persisted yet."""
@@ -61,6 +70,8 @@ class AttachRequest:
     session_id: UUID
     transport: DebugTransportKind
     connector: Connector
+    #: The boot whose outcome was checked before the transport was opened.
+    checked_boot: SucceededBoot | None
     missing_debuginfo: dict[str, JsonValue] | None = None
 
 
@@ -90,13 +101,31 @@ async def system_occupied(
         return await cur.fetchone() is not None
 
 
-async def _not_booted(conn: AsyncConnection, run_id: UUID) -> DebugSessionRejected | None:
-    """Refuse a Run whose kernel is not in the guest, or was installed again and not booted yet."""
+async def succeeded_boot(conn: AsyncConnection, run_id: UUID) -> SucceededBoot | None:
+    """Return the succeeded ``boot`` step of the Run, or ``None`` without one."""
+    async with conn.cursor() as cur:
+        await cur.execute(_BOOT_RESULT_SQL, (run_id, RUN_STEP_SUCCEEDED))
+        row = await cur.fetchone()
+    if row is None:
+        return None
+    return SucceededBoot(row[0] if isinstance(row[0], dict) else {}, row[1])
+
+
+async def _boot_refusal(
+    conn: AsyncConnection, request: AttachRequest
+) -> DebugSessionRejected | None:
+    """Refuse a Run whose kernel is not in the guest, or that was booted again since the attach."""
+    run_id = request.run.id
+    boot = await succeeded_boot(conn, run_id)
     refusal = await kernel_refusal(conn, run_id)
     if refusal is not None:
         detail, next_actions, reason = refusal.detail, refusal.next_actions, refusal.value
-    elif (await step_progress(conn, run_id)).boot != RUN_STEP_SUCCEEDED:
+    elif boot is None:
         detail, next_actions, reason = BOOT_FIRST_DETAIL, ["runs.boot", "runs.get"], "boot_first"
+    elif boot != request.checked_boot:
+        # The transport and the outcome that was checked are of the older boot.
+        detail = "the guest was booted again while the session was opened; start the session again"
+        next_actions, reason = ["debug.start_session"], "booted_again"
     else:
         return None
     return DebugSessionRejected(
@@ -139,7 +168,7 @@ async def insert_session_locked(
             project=request.run.project,
             run_id=request.run.id,
         )
-        rejected = await _not_booted(conn, request.run.id)
+        rejected = await _boot_refusal(conn, request)
         if rejected is not None:
             await close_transport(request.connector, str(handle))
             return rejected

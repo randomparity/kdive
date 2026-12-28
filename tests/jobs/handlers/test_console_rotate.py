@@ -386,6 +386,35 @@ def test_parts_attributed_to_booted_run(
     assert all(rid == run_id for rid in part_run_ids), part_run_ids
 
 
+def test_a_boot_that_begins_during_a_rotation_does_not_get_the_older_text(
+    migrated_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    system_id = uuid4()
+    log = _write_console(tmp_path, system_id, _CONSOLE)
+    monkeypatch.setattr(console_rotate, "console_log_path", lambda _sid: log)
+    read = console_rotate.read_boot_log
+
+    async def _run() -> tuple[UUID, list[UUID | None]]:
+        async with AsyncConnectionPool(migrated_url, min_size=1, max_size=2, open=False) as pool:
+            await pool.open()
+            await _seed_system(pool, system_id, "ready")
+            run_id = await _seed_booted_run(pool, system_id)
+            loop = asyncio.get_running_loop()
+
+            def read_then_boot(path: Path) -> tuple[str, bytes]:
+                answer = read(path)
+                booted = _seed_booted_run(pool, system_id)
+                asyncio.run_coroutine_threadsafe(booted, loop).result(30)
+                return answer
+
+            monkeypatch.setattr(console_rotate, "read_boot_log", read_then_boot)
+            await _run_handler(pool, _FakeStore(), system_id)
+            return run_id, await _part_run_ids(pool, system_id)
+
+    run_id, part_run_ids = asyncio.run(_run())
+    assert part_run_ids and set(part_run_ids) == {run_id}
+
+
 def test_parts_uncorrelated_when_no_boot_step(
     migrated_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

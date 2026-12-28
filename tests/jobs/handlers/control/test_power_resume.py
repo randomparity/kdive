@@ -6,6 +6,7 @@ import asyncio
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
+from functools import partial
 from typing import LiteralString
 from uuid import UUID, uuid4
 
@@ -14,6 +15,7 @@ import pytest
 from psycopg import AsyncConnection
 from psycopg.errors import InsufficientPrivilege
 from psycopg_pool import AsyncConnectionPool
+from pydantic import SecretStr
 
 from kdive.db.locks import LockScope, try_advisory_xact_lock
 from kdive.db.repositories import ALLOCATIONS, RESOURCES, SYSTEMS
@@ -22,10 +24,11 @@ from kdive.domain.catalog.resources import Resource, ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.lifecycle.records import Allocation, System
 from kdive.domain.operations.jobs import Job, JobKind, PowerAction
-from kdive.jobs.handlers.control.control import power_handler
+from kdive.jobs.handlers.control import control
 from kdive.jobs.provider_context import take_provider_kind
 from kdive.providers.shared.runtime_paths import domain_name_for
 from kdive.security.audit import args_digest
+from kdive.security.secrets.secret_registry import SecretRegistry
 from tests.mcp.systems_support import provider_resolver
 
 _DT = datetime(2026, 7, 17, tzinfo=UTC)
@@ -137,6 +140,14 @@ async def _sys_state(conn: AsyncConnection, sid: UUID) -> SystemState:
     row = await SYSTEMS.get(conn, sid)
     assert row is not None
     return row.state
+
+
+# A resume records no change, so it uses neither.
+power_handler = partial(
+    control.power_handler,
+    secret_registry=SecretRegistry(),
+    incarnation_credential=SecretStr("unused"),
+)
 
 
 def _pool(url: str) -> AsyncConnectionPool:
@@ -376,12 +387,10 @@ def test_resume_surfaces_a_missing_worker_update_grant(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("action", [PowerAction.RESUME, PowerAction.OFF])
 @pytest.mark.parametrize("provider_fails", [False, True])
-async def test_cancelled_power_drains_provider_under_system_fence(
+async def test_cancelled_resume_drains_provider_under_system_fence(
     migrated_url: str,
     authority_role_dsns: Callable[[str], str],
-    action: PowerAction,
     provider_fails: bool,
 ) -> None:
     loop = asyncio.get_running_loop()
@@ -390,26 +399,21 @@ async def test_cancelled_power_drains_provider_under_system_fence(
     provider_error = RuntimeError("power failed after cancellation")
     metric_tags: list[str | None] = []
 
-    selected_action = action
-
     class BlockedControl(_FakeControl):
         def power(self, domain_name: str, action: PowerAction) -> None:
-            assert action is selected_action
+            assert action is PowerAction.RESUME
             loop.call_soon_threadsafe(entered.set)
             assert release.wait(5)
             super().power(domain_name, action)
 
     control = BlockedControl(error=provider_error if provider_fails else None)
     resolver = provider_resolver(controller=control)
-    initial = SystemState.PAUSED if action is PowerAction.RESUME else SystemState.READY
     async with (
         _pool(migrated_url) as owner_pool,
         _pool(authority_role_dsns("kdive_worker")) as worker_pool,
     ):
-        sid = await _seed_system(owner_pool, initial)
-        job = _resume_job(sid).model_copy(
-            update={"payload": {"system_id": str(sid), "action": action.value}}
-        )
+        sid = await _seed_system(owner_pool, SystemState.PAUSED)
+        job = _resume_job(sid)
         async with worker_pool.connection() as conn:
             assert not conn.autocommit
 
@@ -436,15 +440,11 @@ async def test_cancelled_power_drains_provider_under_system_fence(
                 assert not conn.autocommit
                 async with owner_pool.connection() as probe, probe.transaction():
                     assert await try_advisory_xact_lock(probe, LockScope.SYSTEM, sid)
-                    expected = (
-                        SystemState.READY
-                        if action is PowerAction.RESUME and not provider_fails
-                        else initial
-                    )
+                    expected = SystemState.PAUSED if provider_fails else SystemState.READY
                     assert await _sys_state(probe, sid) is expected
                 assert metric_tags == ["local-libvirt"]
-                assert control.calls == [("kdive-x", action)]
-                expected_audits = int(action is PowerAction.RESUME and not provider_fails)
+                assert control.calls == [("kdive-x", PowerAction.RESUME)]
+                expected_audits = int(not provider_fails)
                 assert len(await _fetch_audit(owner_pool, sid)) == expected_audits
             finally:
                 release.set()

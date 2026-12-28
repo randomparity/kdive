@@ -24,6 +24,7 @@ from psycopg.rows import class_row
 from pydantic import SecretStr
 
 from kdive.db.locks import LockScope, advisory_xact_lock
+from kdive.db.repositories import mark_attached_devices_lost
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import Job
 from kdive.providers.ports.work_status import RecordedChange
@@ -46,12 +47,19 @@ class EffectOperation(StrEnum):
     AUTHORIZE_SSH_KEY = "authorize_ssh_key"
     INSTALL = "install"
     BOOT = "boot"
+    POWER_ON = "power_on"
+    POWER_OFF = "power_off"
+    POWER_CYCLE = "power_cycle"
+    POWER_RESET = "power_reset"
     DEBUG_DETACH = "debug_detach"
 
 
 # The changes that create or remove a guest. Only they say whether a System still has one; a key
 # change or an install happens to the guest that is there.
 GUEST_CHANGES: LiteralString = "operation IN ('provision', 'teardown')"
+
+# These replace the running device set, so hot-plugged devices are gone (ADR-0823).
+_REPLACES_DEVICES = frozenset({EffectOperation.POWER_OFF, EffectOperation.POWER_CYCLE})
 
 # The one operation whose hold ends with the proof that its worker ended (ADR 0902, amendment of
 # 2026-12-26). Its call travels over a connection to one guest and ends with that guest, and adding
@@ -570,6 +578,15 @@ async def record_return(
         return await _record_return(conn, effect, result, credential)
 
 
+async def save_lost_devices(conn: AsyncConnection, effect: Effect) -> None:
+    """Mark the devices of the System as lost if ``effect``, which took place, replaced them.
+
+    Call it in the transaction that closes the change, whatever became of its job.
+    """
+    if effect.operation in _REPLACES_DEVICES:
+        await mark_attached_devices_lost(conn, effect.system_id)
+
+
 async def _record_return(
     conn: AsyncConnection, effect: Effect, result: EffectResult | None, credential: SecretStr
 ) -> bool:
@@ -578,4 +595,9 @@ async def _record_return(
         await _limit_idle_time(conn)
         query = "SELECT record_service_effect_return(%s, %s, %s)"
     found = None if result is None else result.value
-    return (await _one(conn, query, (effect.id, _digest(credential), found)))[0]
+    recorded = (await _one(conn, query, (effect.id, _digest(credential), found)))[0]
+    # A failed call does not say whether it reached the guest. A device that is gone but counts as
+    # attached can still be unplugged; one that is there but counts as lost cannot.
+    if recorded and result is EffectResult.COMPLETED:
+        await save_lost_devices(conn, effect)
+    return recorded

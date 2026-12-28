@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, LiteralString
 from uuid import UUID
 
+from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
@@ -30,15 +31,23 @@ async def fetch_visible_image(
 ) -> ImageCatalogEntry | None:
     """Return the catalog row visible to ``ctx``, or ``None`` for absent/invisible ids."""
     with bind_context(principal=ctx.principal):
-        params = {
-            "id": str(uid),
-            "public": ImageVisibility.PUBLIC.value,
-            "private": ImageVisibility.PRIVATE.value,
-            "projects": projects_with_role(ctx, Role.VIEWER),
-        }
-        async with pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
-            await cur.execute(_VISIBLE_IMAGE_SQL, params)
-            row = await cur.fetchone()
+        async with pool.connection() as conn:
+            return await visible_image(conn, ctx, uid)
+
+
+async def visible_image(
+    conn: AsyncConnection, ctx: RequestContext, uid: UUID, *, lock: LiteralString = ""
+) -> ImageCatalogEntry | None:
+    """As :func:`fetch_visible_image`, on ``conn``. ``lock`` keeps the row."""
+    params = {
+        "id": str(uid),
+        "public": ImageVisibility.PUBLIC.value,
+        "private": ImageVisibility.PRIVATE.value,
+        "projects": projects_with_role(ctx, Role.VIEWER),
+    }
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(_VISIBLE_IMAGE_SQL + lock, params)
+        row = await cur.fetchone()
     return validate_stored(ImageCatalogEntry, row) if row is not None else None
 
 

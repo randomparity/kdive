@@ -9,6 +9,7 @@ from typing import Literal
 from uuid import UUID, uuid4
 
 from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.providers.fault_inject.guest import FakeGuest
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.providers.ports.lifecycle import InstallRequest
 from kdive.providers.ports.work_status import (
@@ -20,8 +21,27 @@ from kdive.providers.ports.work_status import (
 )
 
 # "start" reboots into the installed kernel, and "ready" waits until the guest is ready. "detach"
-# changes nothing here yet, because the fake's debugger has no state.
-type Step = Literal["create", "destroy", "stage", "install", "start", "ready", "detach"]
+# changes nothing here yet, because the fake's debugger has no state. "shut_down" is "power_off"
+# for a guest that must be on. "write" adds to the console log, which is all that a crash or a
+# SysRq does here; a test that wants the reboot after a crash calls the inventory's ``restart``.
+# A cycle has two steps, because a real guest can shut down and not come back. The power-off and the
+# power-on of a boot are one step, "start": a boot that is cut off between them is not modelled.
+type Step = Literal[
+    "create",
+    "destroy",
+    "stage",
+    "install",
+    "start",
+    "ready",
+    "detach",
+    "power_on",
+    "power_off",
+    "shut_down",
+    "reset",
+    "write",
+]
+
+_NEEDS_POWER: frozenset[Step] = frozenset({"shut_down", "reset", "write"})
 
 _POLL_S = 0.01
 _DELAY_LIMIT_S = 60.0
@@ -37,6 +57,7 @@ class AcceptedWork:
     steps: tuple[Step, ...]
     host: str | None = None
     kernel: InstallRequest | None = None  # what "stage" stages
+    text: bytes = b""  # what "write" writes
     found: WorkFound | None = None
     # What the caller gets when the work did not complete.
     failure: ErrorCategory = ErrorCategory.INFRASTRUCTURE_FAILURE
@@ -79,10 +100,15 @@ class FaultInjectWork:
         steps: tuple[Step, ...],
         host: str | None = None,
         kernel: InstallRequest | None = None,
+        *,
+        text: bytes = b"",
+        failure: ErrorCategory = ErrorCategory.INFRASTRUCTURE_FAILURE,
     ) -> None:
         """Accept a call and return once it has finished; raise if it did not complete."""
         key = uuid4()
-        self._accepted[key] = AcceptedWork(change, system_id, domain_name, steps, host, kernel)
+        self._accepted[key] = AcceptedWork(
+            change, system_id, domain_name, steps, host, kernel, text, failure=failure
+        )
         if not self._delayed:
             self._end(key, len(steps))
         deadline = time.monotonic() + _DELAY_LIMIT_S
@@ -121,6 +147,8 @@ class FaultInjectWork:
             if step == "ready" and not guest.booted.ready:
                 failure = ErrorCategory.READINESS_FAILURE
                 break
+            if step in _NEEDS_POWER and guest.power is None:
+                break
             self._apply(work, step)
             done += 1
         if done == len(work.steps):
@@ -144,8 +172,18 @@ class FaultInjectWork:
                 self._inventory.change_guest(
                     name, lambda guest: replace(guest, installed=guest.staged)
                 )
-            case "start":
+            case "start":  # as the local provider does it: power off, then on
+                self._inventory.change_guest(
+                    name, lambda guest: replace(guest, power=None).started()
+                )
+            case "reset":
                 self._inventory.restart(name)
+            case "power_on":
+                self._inventory.change_guest(name, FakeGuest.powered_on)
+            case "power_off" | "shut_down":
+                self._inventory.change_guest(name, lambda guest: replace(guest, power=None))
+            case "write":
+                self._inventory.change_guest(name, lambda guest: guest.wrote(work.text))
 
     def check_work(self, change: RecordedChange, target: ChangeTarget) -> WorkAnswer:
         # Copy first: another thread may accept a call meanwhile.

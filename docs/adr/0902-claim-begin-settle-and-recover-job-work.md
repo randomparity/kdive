@@ -382,6 +382,196 @@ add that for local libvirt.
 The server, the workers and the reconciler are stopped before the upgrade to this version, for the
 same reason as for installs. Migration 0223 removes the marks of boots that were running.
 
+### Amendment (2026-12-27): requests around a boot (#3942)
+
+This amendment adds to the two before it. The rules about holds and unknown results stay.
+
+- **A teardown goes before another attempt.** A failed boot may be repeated, and each attempt holds
+  its System. So the worker does not begin an attempt while a teardown of the System waits, or after
+  its allocation has ended. The job fails with `system_not_ready` and is not retried. The attempt that
+  is running is not interrupted. The request itself is not refused, and an install is not covered,
+  because a failed install job ends its Run.
+- **A canceled install or boot can be requested again.** A new request starts the same job from the
+  beginning. Before, it returned the canceled job for ever, and the user needed a new Run. An open
+  change still refuses the request. A boot through a provider-host authority keeps the old rule,
+  because its activation outlives the job. The job keeps the name of whoever requested it first, as
+  after a failure; the audit entry of each request names who made it.
+- **Console parts.** The Run of a part is looked up before the log is read, so a boot that begins
+  during the read does not get the older text. A boot is recorded a moment before it empties the log,
+  so a part that is read at just that moment can still name the wrong one of the two Runs.
+- **A debug session belongs to the boot that was checked.** Opening the transport takes time, and the
+  System is not locked meanwhile. When the session is saved under the lock, the saved boot must still
+  be the one whose outcome allowed the session. Otherwise it is refused with `booted_again`.
+- **An expected crash without evidence is an error in both cases.** If the guest crashed as expected
+  before it was ready and the text cannot be saved, the boot fails with `crash_evidence_not_saved`, as
+  it already did for a crash after readiness.
+
+### Amendment (2026-12-27): download links (#3942)
+
+This is an amendment because it applies the rule of this decision, record first and act afterwards,
+to a promise that KDIVE makes to a user: a signed link. It changes nothing in the parts above.
+
+**A link names one version, is audited and keeps its object.** This holds for `artifacts.get`,
+`artifacts.fetch_raw`, `images.kernel_config` and `reports.generate`. The server signs the link
+first. Then one transaction locks the row that owns the object, checks the caller's rights again,
+saves until when the object is protected, and writes the audit entry. The link is returned only after
+the commit. If anything fails, no link is given out. `reports.generate` writes its objects itself, so
+it saves the protection of each file, and then one audit entry for the report in the platform log; it
+does not read the rights again. A new link extends the protection and never
+shortens it. The store must keep versions, as it had to before: the server is not ready with a bucket
+without versioning, and nothing is signed for an object without a version.
+
+**The time is taken from the signed link itself.** Three clocks take part: the server signs, the
+store checks the expiry, and the database ends the protection. So the protection lasts 15 minutes
+longer than the link, and the clocks may differ by that much. Whether a link expired while it was
+being saved is decided by the clock that signed it.
+
+**A removal is recorded before it starts.** It marks the object, which is possible only if no link is
+valid. From then on no link is given. If the removal is cut off, the mark stays, the next pass
+finishes it, and `artifacts.get` says `being_removed` in place of the link. A removal that finds a
+valid link does nothing, logs the object and the time, and is tried again. This holds for artifact
+retention, teardown, reusable kernel builds and images. The two sides meet at the row of the
+protection, and only one of them can change it. A grant locks the owning row before that, so it does
+not protect an object whose removal has just finished. `images.extend` refuses an expired image whose
+removal has begun, because one of its objects may be gone.
+
+The protections are in a table of their own, because a link can outlive the row of its image. The
+reconciler deletes a protection that has ended and a mark whose object has no row any more, in every
+pass. So the table is no larger than the number of objects with a valid link or a running removal.
+
+**`artifacts.get` gives a link only when it is asked to**, or when the artifact is too large to
+return. Before, every read signed one, and now each would keep an object and write an audit entry.
+
+**Limits.**
+
+- An expired private image is removed in one transaction that holds its row, and the mark is part of
+  it. If the database connection is lost while an object is being deleted, the mark is lost too. A
+  link that is given before the next pass can then lead to an object that is gone.
+- A project member who may read an object of the project can ask for a new link before the old one
+  expires, and so keep the object past its retention without a limit. Each link is audited, and the
+  cleanup logs each object that waits. This is not possible for a deleted image, because its row is
+  gone, nor needed for a public image, which does not expire.
+- The links that a remote-libvirt install hands to its guest name a version, but they are neither
+  protected here nor audited. Only links that a tool returns are.
+- Vmcore links keep the protection of [ADR 0786](0786-vmcore-retention-write-fence.md), which ends with
+  the link and has no allowance for clocks. Links to the redacted copy are now audited as well.
+- Who may read a packet capture is not changed here (#3951).
+
+### Amendment (2026-12-27): interrupted uploads (#3942)
+
+`runs.complete_build` publishes files that a client uploaded through links. Links of an earlier
+upload window stay valid until they expire, replies get lost and servers stop. None of this may
+change what a Run publishes. The upload rules of
+[ADR-0104](0104-chunked-external-upload-reassembly.md) and
+[ADR-0448](0448-enforce-upload-deadline-at-run-finalize.md) stay as they are, except for the first point.
+
+**The start time of a window is its identity.** Only `artifacts.create_run_upload` sets it, also when
+the same files are declared again. An extension moves the deadline but not the start. A chunked
+`runs.complete_build` read the manifest before it took the locks of the investigation and the Run.
+If the window was replaced in between, it extended the new window and published the old manifest. It
+now compares the start under those locks, before it extends or assembles anything, and refuses with
+`upload_window_replaced`, as an upload in one piece already did. The new window and its chunks stay
+as they are. If the Run already has a recorded result, that result is returned.
+
+**The kernel config is read in the version that was checked.** The finalize records the version of
+the uploaded `effective_config` in the build step of the Run, also if the Run reuses a build that
+already exists. Every check of the config reads that version: crash capture at install, `vmcore.fetch`,
+and the warnings of `runs.complete_build` and of the debug tools. If that version is gone from the
+store, a newer one never takes its place. The two crash checks then refuse with
+`effective_config_version_gone` and the advice to upload the build to a new Run, and the warnings are
+left out. A Run that was finalized before this has no recorded version, so its newest config is read,
+as before. Every other failure to read the config still fails open, as in
+[ADR-0318](0318-debug-feature-config-gate.md).
+
+**What holds when an upload is interrupted:**
+
+- *A late object* becomes another version under the same key. The published version is the one that
+  was checked.
+- *A lost reply* of the store while the file is assembled publishes nothing. The retry assembles the
+  file again and checks digests, symbols and modules again. After a lost reply of the database
+  commit, the retry returns the recorded result.
+- *A lost server* before the commit leaves the Run `created`, and another server can finish it once
+  the database has ended the session of the lost one. After the commit, only files that nobody needs
+  are left: the chunks, or the copy of a build that already existed. The reconciler deletes them.
+- *A cancel* during a chunked finalize waits, because the finalize holds the lock of the Run from the
+  assembly to its commit. If the checks pass, the Run succeeds and the cancel is refused with a
+  conflict. If they fail, the Run is canceled. An upload in one piece holds no lock while it is
+  checked, so there the cancel wins.
+
+**Limits.**
+
+- The role and the project of the caller are checked at the start of the call. The publication checks
+  the Run, the investigation and the window again, but not the role.
+- A chunked finalize also holds the lock of the investigation until its commit, and a server checks
+  one build at a time. Other requests for the investigation wait that long. A waiting cancel holds
+  the lock of the System of its Run.
+- If a server stops while it assembles a file, the store keeps an unfinished multipart upload that
+  KDIVE does not see. The lifecycle rule that the
+  [runbook](../operating/runbooks/live-stack.md#required-abort-incomplete-multipart-upload-lifecycle-rule)
+  requires removes it.
+- Other versions of a published file, from a late object or a lost reply, stay in the store until the
+  published file is removed.
+- The config of a Run is removed by its age, as before, even if the build is kept longer. After that
+  the Run counts as one without an uploaded config. A check that runs while the config is being
+  removed can answer `effective_config_version_gone`.
+
+### Amendment (2026-12-27): power actions (#3989)
+
+`on`, `off`, `cycle` and `reset` of `control.power` are recorded changes of their System. They follow
+the rules above. This replaces the limit of the amendment "booting a guest" that a power action is not
+recorded. `resume` is not recorded yet; it belongs to #3951.
+
+**Whether a failed action is repeated** depends on what a second one would do:
+
+| Action | After a known failure | Why |
+|---|---|---|
+| `on`, `off` | Repeated, up to the attempts of the job | A second one leads to the same state |
+| `cycle`, `reset` | The job fails with `power_not_repeated` | A second one could restart a guest that has restarted already |
+
+An attempt that is proved to have changed nothing may always be repeated. An attempt that is known to
+have succeeded is not: the next attempt of the job only saves its result. As for a boot, no attempt
+begins while a teardown of the System waits or after its allocation has ended.
+
+**After an unknown result** no action is repeated. No power action is accepted either while the result
+of the last install, boot or power action of the guest is unknown. Before, a user could reset a guest
+whose boot was lost. That is refused now, because a power action does not make the kernel known. The
+refusal is `change_result_unknown` and names both ways out, `systems.reprovision` and
+`systems.teardown`. `runs.install`, `runs.boot` and `debug.start_session` are refused after an unknown
+power action as well, except for a Run that already has a saved install by a provider-host
+authority.
+
+**What a finished action says.** It says that the provider reported success, no more. With libvirt,
+`cycle` asks the guest to reboot, and success means that libvirt accepted the request. A guest that
+ignores it goes on running. The proof on real guests belongs to #3949.
+
+**Hot-plugged devices** are marked lost after an `off` or a `cycle`, as before. This now happens in the
+transaction that closes the change, also if recovery closes it. Recovery marks them after a partial
+result too, because the provider then said that the guest was changed. A call that failed does not say
+that, so the devices stay attached: a device that is gone can still be unplugged, but one that counts
+as lost cannot. After an unknown result they stay as they are until the guest is replaced. After a
+`cycle` that the guest ignored, the marks are wrong: the devices are still there.
+A boot also powers the guest off, but does not mark them (#3951).
+
+**While the change is open**, no other recorded change of the System begins. A crash watch and the
+rotation of the console only read, so they go on. A crash watch that sees the guest start again ends
+with `boot_ended`, as before.
+
+**The request is audited too**, not only the end, as for a boot. So a canceled or failed action also
+has an entry that names who asked for it. An action whose job was canceled during the call has only
+the entries of the request and of the cancel, also if it was carried out.
+
+**Remote libvirt** refuses these actions with `provider_change_not_recoverable`, as it refuses other
+recorded changes, because nothing proves yet that a lost request on another host has ended (#3934).
+A local worker without a recorded boot ID is refused with `worker_boot_id_missing`.
+
+**Limits.** A forced crash, a diagnostic SysRq command and debug sessions are not recorded yet (#3989),
+so a power action can begin while one of them runs. Restoring a snapshot is not recorded either
+(#3951).
+
+The server, the workers and the reconciler are stopped before the upgrade to this version. Migration
+0225 fails the `cycle` and `reset` jobs that were running or waited for another attempt, with
+`power_not_repeated`. An `on` or `off` is tried again.
+
 ### Amendment (2026-12-27): the systemd witness of the server and reconciler (#3989)
 
 Under systemd, each start of the server and the reconciler now has a service run:

@@ -83,14 +83,16 @@ def _kernel(world: Scene) -> tuple[UUID | None, UUID | None]:
     return staged and staged.run_id, installed and installed.run_id
 
 
-async def _settled(world: Scene, *, results: list[str | None], calls: int) -> None:
+async def _settled(
+    world: Scene, *, results: list[str | None], calls: int, requests: int = 1
+) -> None:
     """Expect the requested kernel, saved once, and a build that may be retired again."""
     await _expect(world, job="succeeded", step="succeeded", results=results, calls=calls)
     assert _kernel(world) == (_run_id(world), _run_id(world))
     (row,) = await world.rows(
         "SELECT count(*) AS n FROM audit_log WHERE tool = 'runs.install' AND transition = 'install'"
     )
-    assert row["n"] == 2, "one entry is the request, the other the installed kernel"
+    assert row["n"] == requests + 1, "one entry per request, and one for the installed kernel"
     await _build_can_go(world)
 
 
@@ -137,7 +139,11 @@ async def _canceled(world: Scene) -> None:
         world.end_call()
     await _expect(world, job="canceled", step="pending", results=["completed"], calls=1)
     assert await world.work() is None, "a canceled install restarted by itself"
-    await _build_can_go(world)
+    ctx, run = request_context(Role.CONTRIBUTOR), str(_run_id(world))
+    again = await install_run(world.pool, ctx, run, resolver=world.resolver())
+    assert (again.object_id, again.status) == (str(world.job.id), "queued")
+    assert await world.work() is not None
+    await _settled(world, results=["completed", "completed"], calls=2, requests=2)
 
 
 async def _unknown_result(world: Scene) -> None:

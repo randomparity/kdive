@@ -414,6 +414,7 @@ def test_locked_recheck_closes_transport_when_system_crashed(migrated_url: str) 
                     session_id=uuid4(),
                     transport="gdbstub",
                     connector=conn_fake,
+                    checked_boot=await debug_service_lifecycle.succeeded_boot(conn, run.id),
                 )
                 resp = await debug_lifecycle._insert_session_locked(
                     conn, request_context(), request, handle
@@ -450,6 +451,7 @@ def test_locked_recheck_closes_transport_when_conflict_appears(migrated_url: str
                     session_id=uuid4(),
                     transport="gdbstub",
                     connector=conn_fake,
+                    checked_boot=await debug_service_lifecycle.succeeded_boot(conn, run.id),
                 )
                 resp = await debug_lifecycle._insert_session_locked(
                     conn, request_context(), request, handle
@@ -495,6 +497,7 @@ def test_locked_recheck_torn_down_system_reports_torn_down(migrated_url: str) ->
                     session_id=uuid4(),
                     transport="gdbstub",
                     connector=conn_fake,
+                    checked_boot=await debug_service_lifecycle.succeeded_boot(conn, run.id),
                 )
                 resp = await debug_lifecycle._insert_session_locked(
                     conn, request_context(), request, handle

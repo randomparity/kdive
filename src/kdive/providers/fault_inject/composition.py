@@ -108,7 +108,6 @@ def build_runtime(
     external_boot = FaultInjectExternalBoot()
     hotplug = FaultInjectHotplug(inventory, hotplug_behaviour)
     connector = FaultInjectConnect(inventory)
-    controller = FaultInjectControl(hotplug)
     guest_console = FaultInjectConsole(inventory, secret_registry or SecretRegistry())
     console = ConsoleCapabilities(guest_console, reader_factory=lambda: guest_console)
     debug = DebugCapabilities(attach_seam=fault_inject_attach_seam, engine=FaultInjectDebugEngine())
@@ -135,6 +134,7 @@ def build_runtime(
             else install
         )
         provisioner = FaultInjectProvisioning(inventory, work, invocation=invocation, host=host)
+        controller = FaultInjectControl(inventory, work, invocation=invocation)
         port = hotplug.with_behaviour(behaviour)
         return ProviderRuntime(
             system_handle=fault_inject_system_handle,

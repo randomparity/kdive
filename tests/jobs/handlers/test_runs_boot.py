@@ -1280,6 +1280,20 @@ def test_expected_crash_capture_propagates_unexpected_parser_fault(
         )
 
 
+def test_a_crash_that_was_not_saved_keeps_the_signature_that_the_provider_saw() -> None:
+    seen = CategorizedError(
+        "the guest crashed",
+        category=ErrorCategory.READINESS_FAILURE,
+        details={"crash_signature": "Kernel panic", "reason": "older"},
+    )
+    run = cast(Run, _FakeRun(None))
+    assert boot_evidence.crash_not_saved(run, seen).details == {
+        "crash_signature": "Kernel panic",
+        "reason": "crash_evidence_not_saved",
+        "run_id": str(run.id),
+    }
+
+
 def test_evaluate_expected_failure_none_without_text() -> None:
     run = _FakeRun({"kind": "console_crash", "pattern": "panic"})  # expectation declared
     out = asyncio.run(

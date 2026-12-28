@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from concurrent.futures import Future
 from typing import Any
@@ -210,3 +211,15 @@ async def _has_waiting_lock(
             "AND pg_backend_pid() = ANY(pg_blocking_pids(l.pid)) LIMIT 1"
         )
     return await cur.fetchone() is not None
+
+
+def commit_soon(url: str, change: str, args: tuple[object, ...] = ()) -> None:
+    """Make ``change`` now and commit it half a second later, so that others meet its row lock."""
+    conn = psycopg.connect(url)
+    conn.execute(change.encode(), args)
+
+    def finish() -> None:
+        with conn:
+            pass
+
+    threading.Timer(0.5, finish).start()

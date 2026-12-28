@@ -62,7 +62,7 @@ _OTHER_RECEIVERS = _names(
 _CHECKED = {
     "jobs/capture_operations/recovery.py": "_recover_identified",
     "jobs/handlers/artifacts/vmcore.py": "capture_handler",
-    "jobs/handlers/control/control.py": "_power_non_resume _resume_handler force_crash_handler",
+    "jobs/handlers/control/control.py": "_resume_handler power_handler force_crash_handler",
     "jobs/handlers/control/diagnostic_sysrq.py": "diagnostic_sysrq_handler",
     "jobs/handlers/devices.py": "_drive_plug _drive_unplug",
     "jobs/handlers/runs/boot.py": "_run_boot_and_capture_outcome",
@@ -84,7 +84,6 @@ _EXEMPT = {
     "jobs/capture_operations/supervisor.py": "_acknowledge",  # ends the checked job's own capture
     "jobs/handlers/module_volume_reaping.py": "remote_module_volume_reap_handler",  # no guest
     "jobs/handlers/runs/boot_evidence.py": "gdbstub_reachable",  # opens and closes a probe
-    "services/debug/lifecycle.py": "_not_booted",  # reads the saved boot step
 }
 
 

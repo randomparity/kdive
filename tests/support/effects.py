@@ -111,7 +111,7 @@ async def hold_system(
         "INSERT INTO effects (system_id, job_id, claim_number, worker, operation, domain_name, "
         "local_endpoint) SELECT %s, id, 1, %s, %s, %s, %s FROM job RETURNING id",
         (
-            operation,
+            "power" if operation.startswith("power_") else operation,
             worker,
             worker,
             system_id,

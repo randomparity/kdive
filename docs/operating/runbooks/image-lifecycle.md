@@ -281,6 +281,13 @@ capture kernel is armed or that a capture succeeded.
 | `images prune-expired --expired --reason R` | operator | `platform_admin` break-glass | force the expired-private sweep now |
 | `images extend <image_id> --seconds S --reason R` | operator | `platform_admin` break-glass | re-arm a private image's lifetime |
 
+An expired image is not removed while a link from `images.kernel_config` is valid. After `images
+delete` only its kernel config waits; the disk image goes as before. A link is valid 15 minutes by
+default and at most 7 days (`KDIVE_ARTIFACT_DOWNLOAD_TTL_SECONDS`), plus 15 minutes for clocks that
+differ. While an expired image is still listed, a project member can ask for another link, which starts
+that time again and can keep the image past its lifetime; the audit log names who asked. The process that waits logs `removal of object … waits for a download link until …` at each
+attempt, and the next pass of the reconciler tries again.
+
 `prune-expired` requires the explicit `--expired` flag and an audited reason. Project-scoped
 image mutations require the owning project's role; a platform role does not grant a
 cross-project delete path.

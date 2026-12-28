@@ -648,10 +648,15 @@ def _register_runs_install(
         `data.installed_crashkernel`.
 
         If the guest was replaced or another Run installed its kernel since, a repeat installs this
-        Run again. After an install whose result is unknown, this call is refused with
-        `reason: "change_result_unknown"` until `systems.reprovision` has replaced the guest.
+        Run again. After an install, boot or power action whose result is unknown, it is refused
+        with `reason: "change_result_unknown"` until `systems.reprovision` has replaced the guest.
         While the System has no guest, it is refused with `reason: "guest_not_ready"`; call it again
         when `systems.get` shows the System `ready`.
+
+        While a worker installs or boots this Run, the call is refused with
+        `reason: "step_in_progress"`. `data.job_id` names the job to wait for; if it is absent, the
+        job has ended but its call has not, and `systems.get` shows what is missing. A canceled
+        install can be requested again when it no longer holds the System.
 
         For a reusable build, a new or restaged install at or after `data.build_expires_at` fails
         with `reason: "build_ref_expired"`, `data.expires_at`, and `data.server_time`. Recover by
@@ -697,7 +702,9 @@ def _register_runs_boot(
                     "this to reboot a wedged guest. A force call that reuses a prior "
                     "idempotency_key replays the stored envelope instead of re-booting; pass a "
                     "distinct (or no) idempotency_key to force a boot. Rejected with "
-                    "configuration_error (step_in_progress) while a boot is already running."
+                    "configuration_error (step_in_progress) while a boot job is queued or running; "
+                    "data.job_id names the job to wait for. If the job has ended but its call has "
+                    "not, the reason is system_held, and systems.get shows what is missing."
                 )
             ),
         ] = False,
@@ -723,7 +730,8 @@ def _register_runs_boot(
 
         A boot holds its System until its result is saved. If the result cannot be found out, the
         job fails with `change_result_unknown` and is not repeated: call `systems.reprovision` or
-        `systems.teardown`.
+        `systems.teardown`. A canceled boot can be requested again when it no longer holds the
+        System, except a boot through an external-boot authority.
 
         Remote-libvirt external boot requires an initrd with the build. Without one, this call
         returns `configuration_error` before activation. Create a new Run without `build_ref`,

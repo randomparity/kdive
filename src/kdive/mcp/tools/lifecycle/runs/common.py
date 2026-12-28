@@ -251,10 +251,11 @@ def _run_step_data(
 ) -> dict[str, JsonValue]:
     data: dict[str, JsonValue] = {}
     if step_progress is not None:
-        data["steps"] = cast(JsonValue, step_progress.steps_map())
-    if kernel is not None and (outdated := kernel.outdated()) is not None:
-        # The steps stay as history, but the guest no longer holds this Run's kernel (#3942).
-        data["steps_outdated"] = outdated
+        steps = step_progress.steps_map()
+        data["steps"] = cast(JsonValue, steps)
+        if kernel is not None and steps["install"] == RUN_STEP_SUCCEEDED:
+            # The steps stay as history, but the guest no longer holds this Run's kernel (#3942).
+            data["steps_outdated"] = kernel.outdated()
     if boot_readiness is not None:
         # The boot step row was deleted on terminal failure (ADR-0185), so `steps.boot` reads
         # `pending`; surface the surviving failed boot job as evidence (#750, ADR-0230). Only the

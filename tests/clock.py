@@ -52,3 +52,12 @@ class FrozenClock:
     def now(self, _tz: object = None) -> datetime:
         """Return the frozen instant, ignoring any ``tz`` argument (it is already aware)."""
         return self._instant
+
+
+def signed_url(key: str, *, expires_in: int, version_id: str) -> str:
+    """A download URL that names its version and signing time as SigV4 does."""
+    signed = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    return (
+        f"https://store.example/{key}?versionId={version_id}"
+        f"&X-Amz-Date={signed}&X-Amz-Expires={expires_in}"
+    )

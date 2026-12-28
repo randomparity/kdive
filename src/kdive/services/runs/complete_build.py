@@ -477,7 +477,7 @@ class _ExternalBuildFinalization:
     chunk_heads: dict[str, HeadResult]
     window_deadline: datetime
     external_boot_evidence: dict[str, JsonValue] | None
-    """The deadline of the manifest these artifacts were validated against — the window's identity.
+    """The deadline of the validated window, after an extension by this finalize.
 
     A manifest row carrying a different deadline at commit time is one a concurrent re-mint
     replaced, not the one this finalize read (ADR-0448 §2).
@@ -561,20 +561,33 @@ async def _reassemble_chunked_artifacts(
         advisory_xact_lock(conn, LockScope.INVESTIGATION, investigation_id),
         advisory_xact_lock(conn, LockScope.RUN, run_id),
     ):
-        refreshed = await upload_manifest.refresh_deadline(
-            conn, "runs", run_id, ttl, max_window=max_window
+        # `manifest_row` was read before these locks, so a re-mint may have committed since. Compare
+        # the start and not the deadline: a failed finalize elsewhere extends the same window.
+        current = await upload_manifest.get_manifest(conn, "runs", run_id)
+        replaced = (
+            current is not None and current.window_started_at != manifest_row.window_started_at
+        )
+        refreshed = (
+            None
+            if replaced
+            else await upload_manifest.refresh_deadline(
+                conn, "runs", run_id, ttl, max_window=max_window
+            )
         )
     if refreshed is None:
         # `_require_open_window` passed on this transaction's clock, and `now()` is
         # `transaction_timestamp()`, so the refresh predicate cannot have flipped on time since:
-        # a declined refresh here means the row is gone. That has two causes — an ordinary reap,
-        # or a concurrent finalize for this Run that committed and deleted the manifest between
-        # `_prepare`'s read and this locked refresh (#2696) — so check for a recorded result
-        # before reporting the manifest missing, matching the reassembly-error branch below.
+        # unless a re-mint replaced the window, a declined refresh here means the row is gone.
+        # That has two causes — an ordinary reap, or a concurrent finalize for this Run that
+        # committed and deleted the manifest between `_prepare`'s read and this locked refresh
+        # (#2696) — so check for a recorded result before reporting the window gone, matching the
+        # reassembly-error branch below.
         recorded = await _existing_build_result(conn, run_id)
         if recorded is not None:
             raise _CompleteBuildAlreadyRecorded(recorded)
-        raise CompleteBuildConfigurationError({"reason": NO_UPLOAD_MANIFEST})
+        reason = UPLOAD_WINDOW_REPLACED if replaced else NO_UPLOAD_MANIFEST
+        _log.info("runs.complete_build rejected before reassembly: %s (run %s)", reason, run_id)
+        raise CompleteBuildConfigurationError({"reason": reason})
     if refreshed.capped:
         # The one place a spent extension budget is visible. The reassembly still runs — it holds
         # the `RUN` lock the reaper needs — but this window will not outlive its deadline again,
@@ -697,7 +710,8 @@ async def _finalize_external_build(
         result = _published_result(publication)
         if publication.created:
             await _insert_published_artifact_rows(conn, run.investigation_id, result, heads)
-        await _insert_run_only_artifact_rows(conn, run.id, candidate, finalization)
+        run_only = await _insert_run_only_artifact_rows(conn, run.id, candidate, finalization)
+        result = replace(result, artifact_versions={**(result.artifact_versions or {}), **run_only})
         await _record_build_step(conn, run.id, result)
         await _mark_run_succeeded(conn, run.id, state, result)
         await _record_complete_build_audit(conn, ctx, run)
@@ -801,9 +815,13 @@ async def _insert_run_only_artifact_rows(
     run_id: UUID,
     result: BuildStepResult,
     finalization: _ExternalBuildFinalization,
-) -> None:
-    """Keep non-reusable uploaded provenance, such as effective config, Run-owned."""
+) -> dict[str, str]:
+    """Keep non-reusable uploaded provenance, such as effective config, Run-owned.
+
+    Returns the checked version of each, for the Run's own build step.
+    """
     reusable_keys = set(result.refs().values())
+    versions: dict[str, str] = {}
     for name, head in finalization.heads.items():
         key = finalization.keys[name]
         if key in reusable_keys:
@@ -811,6 +829,8 @@ async def _insert_run_only_artifact_rows(
         stored = StoredArtifact(key, head.etag, Sensitivity.SENSITIVE, "build", head.version_id)
         row = register_artifact_row(stored, owner_kind="runs", owner_id=run_id)
         await ARTIFACTS.insert(conn, row)
+        versions[name] = head.version_id
+    return versions
 
 
 async def _record_build_step(

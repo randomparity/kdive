@@ -49,9 +49,13 @@ class _Store:
     def __init__(self, data: bytes = b"", exc: Exception | None = None) -> None:
         self._data, self._exc = data, exc
         self.keys: list[str] = []
+        self.versions: list[str | None] = []
 
-    def get_artifact(self, key: str, etag: str | None) -> FetchedArtifact:
+    def get_artifact(
+        self, key: str, etag: str | None, *, version_id: str | None = None
+    ) -> FetchedArtifact:
         self.keys.append(key)
+        self.versions.append(version_id)
         if self._exc is not None:
             raise self._exc
         return FetchedArtifact(self._data, Sensitivity.SENSITIVE, "build")
@@ -83,7 +87,7 @@ def test_no_row_returns_none():
 
 
 def test_present_config_parses():
-    conn = _conn({"object_key": "local/runs/x/effective_config"})
+    conn = _conn({"object_key": "local/runs/x/effective_config", "version_id": None})
     got = asyncio.run(load_effective_config(conn, uuid4(), store_factory=lambda: _Store(_GOOD)))
     assert got is not None and got.is_enabled("KEXEC")
 
@@ -141,7 +145,7 @@ def test_present_config_selects_run_owned_effective_config_from_schema(migrated_
 
 
 def test_store_error_fails_open_to_none():
-    conn = _conn({"object_key": "k"})
+    conn = _conn({"object_key": "k", "version_id": None})
     exc = CategorizedError("gone", category=ErrorCategory.STALE_HANDLE)
     got = asyncio.run(load_effective_config(conn, uuid4(), store_factory=lambda: _Store(exc=exc)))
     assert got is None
@@ -152,7 +156,7 @@ def test_store_factory_runtime_error_fails_open_with_traceback(caplog: pytest.Lo
     with caplog.at_level(logging.WARNING, logger="kdive.kernel_config.fetch"):
         got = asyncio.run(
             load_effective_config(
-                _conn({"object_key": "k"}),
+                _conn({"object_key": "k", "version_id": None}),
                 run_id,
                 store_factory=lambda: (_ for _ in ()).throw(RuntimeError("factory failed")),
             )
@@ -169,7 +173,7 @@ def test_store_fetch_value_error_fails_open_with_traceback(caplog: pytest.LogCap
     with caplog.at_level(logging.WARNING, logger="kdive.kernel_config.fetch"):
         got = asyncio.run(
             load_effective_config(
-                _conn({"object_key": "k"}),
+                _conn({"object_key": "k", "version_id": None}),
                 run_id,
                 store_factory=lambda: _Store(exc=ValueError("fetch failed")),
             )
@@ -188,10 +192,12 @@ def test_key_lookup_runtime_error_fails_open_with_traceback(caplog: pytest.LogCa
         raise RuntimeError("lookup failed")
 
     with (
-        patch("kdive.kernel_config.fetch.effective_config_key", _boom),
+        patch("kdive.kernel_config.fetch.effective_config_ref", _boom),
         caplog.at_level(logging.WARNING, logger="kdive.kernel_config.fetch"),
     ):
-        got = asyncio.run(load_effective_config(_conn({"object_key": "k"}), run_id))
+        got = asyncio.run(
+            load_effective_config(_conn({"object_key": "k", "version_id": None}), run_id)
+        )
 
     assert got is None
     assert len(caplog.records) == 1
@@ -211,7 +217,9 @@ def test_parse_runtime_error_fails_open_with_traceback(caplog: pytest.LogCapture
     ):
         got = asyncio.run(
             load_effective_config(
-                _conn({"object_key": "k"}), run_id, store_factory=lambda: _Store(_GOOD)
+                _conn({"object_key": "k", "version_id": None}),
+                run_id,
+                store_factory=lambda: _Store(_GOOD),
             )
         )
 
@@ -235,7 +243,9 @@ def test_degenerate_decision_runtime_error_fails_open_with_traceback(
     ):
         got = asyncio.run(
             load_effective_config(
-                _conn({"object_key": "k"}), run_id, store_factory=lambda: _Store(_GOOD)
+                _conn({"object_key": "k", "version_id": None}),
+                run_id,
+                store_factory=lambda: _Store(_GOOD),
             )
         )
 
@@ -252,17 +262,17 @@ def test_key_lookup_cancellation_propagates_without_fail_open_warning(
         raise asyncio.CancelledError
 
     with (
-        patch("kdive.kernel_config.fetch.effective_config_key", _cancel),
+        patch("kdive.kernel_config.fetch.effective_config_ref", _cancel),
         caplog.at_level(logging.WARNING, logger="kdive.kernel_config.fetch"),
         pytest.raises(asyncio.CancelledError),
     ):
-        asyncio.run(load_effective_config(_conn({"object_key": "k"}), uuid4()))
+        asyncio.run(load_effective_config(_conn({"object_key": "k", "version_id": None}), uuid4()))
 
     assert not caplog.records
 
 
 def test_degenerate_config_fails_open_to_none():
-    conn = _conn({"object_key": "k"})
+    conn = _conn({"object_key": "k", "version_id": None})
     got = asyncio.run(
         load_effective_config(conn, uuid4(), store_factory=lambda: _Store(b"# empty\n"))
     )

@@ -67,6 +67,13 @@ sensitivity. The raw vmcore and vmlinux stay classified `SENSITIVE`.
    console / gdb / OTel output) is not on this path, and secrets are never stored as
    vmcore/vmlinux artifacts, so this egress cannot expose them.
 
+### Amendment (2026-12-27): download links keep their object (#3942)
+
+This is an amendment because a later decision qualifies one part of this record:
+a link to a `vmlinux` names one version, and the object is not removed
+while the link is valid.
+See the amendment on download links in [ADR 0902](0902-claim-begin-settle-and-recover-job-work.md).
+
 ## Consequences
 
 - The owning project's agent downloads its raw core + vmlinux and runs `drgn`/`nm`/`gdb` locally

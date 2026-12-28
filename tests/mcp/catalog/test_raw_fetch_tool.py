@@ -52,6 +52,7 @@ class _FakeStore:
         self.missing_head = missing_head
         self.size = size
         self.presigned_keys: list[str] = []
+        self.presigned_versions: list[str] = []
 
     def head(self, key: str, *, version_id: str | None = None) -> HeadResult | None:
         if self.missing_head:
@@ -62,10 +63,11 @@ class _FakeStore:
             etag="e",
             sensitivity=None,
             last_modified=STORE_MTIME,
-            version_id="test-version",
+            version_id=version_id or "test-version",
         )
 
-    def presign_get(self, key: str, *, expires_in: int, version_id: str | None = None) -> str:
+    def presign_get(self, key: str, *, expires_in: int, version_id: str) -> str:
+        self.presigned_versions.append(version_id)
         self.presigned_keys.append(key)
         return self.url
 
@@ -78,12 +80,11 @@ class _VersionedStore(_FakeStore):
     def head(self, key: str, *, version_id: str | None = None) -> HeadResult | None:
         assert version_id is not None
         self.versioned.append((key, version_id))
-        return super().head(key)
+        return super().head(key, version_id=version_id)
 
-    def presign_get(self, key: str, *, expires_in: int, version_id: str | None = None) -> str:
-        assert version_id is not None
+    def presign_get(self, key: str, *, expires_in: int, version_id: str) -> str:
         self.versioned.append((key, version_id))
-        return super().presign_get(key, expires_in=expires_in)
+        return super().presign_get(key, expires_in=expires_in, version_id=version_id)
 
 
 def _ctx(
@@ -106,6 +107,13 @@ async def _pool(url: str) -> AsyncGenerator[AsyncConnectionPool]:
 async def _seed_run_with_vmlinux(pool: AsyncConnectionPool) -> str:
     """Seed a crashed System + a succeeded Run on it carrying a vmlinux ref; return run id."""
     sys_id = await seed_crashed_system(pool)
+    async with pool.connection() as conn:
+        await conn.execute(
+            "INSERT INTO artifacts (owner_kind, owner_id, object_key, etag, sensitivity, "
+            "retention_class) VALUES ('investigations', %s, %s, 'e', 'sensitive', 'build') "
+            "ON CONFLICT DO NOTHING",
+            (uuid4(), _VMLINUX_REF),
+        )
     return await seed_run_on_system(pool, sys_id, debuginfo_ref=_VMLINUX_REF, build_id="deadbeef")
 
 
@@ -614,3 +622,32 @@ def test_retired_raw_read_has_no_url_or_cross_project_detail(
             assert response.suggested_next_actions == (["runs.get"] if visible else [])
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("gone", [False, True])
+def test_a_vmlinux_link_names_the_current_version_if_none_is_recorded(
+    migrated_url: str, gone: bool
+) -> None:
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            run_id = await _seed_run_with_vmlinux(pool)
+            if gone:  # the object is still in the store, but its removal has finished in KDIVE
+                async with pool.connection() as conn:
+                    await conn.execute("DELETE FROM artifacts")
+            store = _FakeStore()
+            resp = await fetch_raw(
+                pool, _ctx(), run_id=run_id, asset=RawAsset.VMLINUX, store_factory=lambda: store
+            )
+            assert store.presigned_versions == ["test-version"]
+            async with pool.connection() as conn:
+                cur = await conn.execute("SELECT object_key FROM object_downloads")
+                kept = await cur.fetchall()
+                audits = (await conn.execute("SELECT 1 FROM audit_log")).rowcount
+        if gone:
+            assert resp.data["reason"] == "removed" and resp.refs == {}
+            assert (kept, audits) == ([], 0)
+        else:
+            assert "download_expires_at" in resp.data
+            assert (kept, audits) == ([(_VMLINUX_REF,)], 1)
+
+    asyncio.run(_run())

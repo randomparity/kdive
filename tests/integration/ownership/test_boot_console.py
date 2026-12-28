@@ -303,6 +303,7 @@ def test_only_an_expected_crash_needs_its_console_saved(
         if crash:
             await _expect_crash(world, _SCRIPTS[boot])
         await _installed_and_boot_requested(world)
+        await world.owner.execute("UPDATE jobs SET max_attempts = 1 WHERE kind = 'boot'")
         if fault == "store":
             world.store = _Down()
             await world.work()
@@ -314,6 +315,8 @@ def test_only_an_expected_crash_needs_its_console_saved(
         step = await _step(world)
         if crash:
             assert step is None, "an expected crash was reported without evidence"
+            (job,) = await world.rows("SELECT failure_context FROM jobs WHERE kind = 'boot'")
+            assert job["failure_context"]["failure_detail_reason"] == "crash_evidence_not_saved"
         else:
             assert step == {"system_id": str(world.system), "boot_outcome": "ready"}
         kept = set((await _saved(world)).values())

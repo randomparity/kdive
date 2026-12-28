@@ -3,10 +3,10 @@
 A worker handler that writes its object *outside* the advisory lock and registers the row
 *inside* it can find the lock's guard refusing the registration — the job was canceled, or the
 System left its live state — after the object has already landed. Nothing else reclaims that
-object: every System-artifact sweep is **row-driven** (``_reclaim_console_artifacts`` and
-``_reclaim_sysrq_artifacts`` in ``kdive.services.systems.reclaim`` select ``object_key``
-*from the ``artifacts`` rows*), so an object with no row is invisible to teardown and permanent.
-This module is the compensating delete that closes that gap.
+object in time: teardown and artifact retention find objects through their ``artifacts`` rows. The
+reconciler's sweep of System objects without a row (``system_object_versions``) covers only the
+names that it can parse, and only after the System has ended. This module is the compensating
+delete.
 
 The delete runs after the lock is released, so it cannot simply trust the row probe the locked
 phase made. The worker tier is at-least-once by design — a lapsed lease lets a second attempt of

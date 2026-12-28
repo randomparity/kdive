@@ -286,7 +286,10 @@ async def _fetch_vmcore(
                     # profile must stay the typed configuration_error the implicit path already
                     # returns, never a 500 escaping the handler.
                     return ToolResponse.failure_from_error(run_id, exc)
-                refusal = await crash_capture_refusal(conn, uid, arch=arch)
+                try:
+                    refusal = await crash_capture_refusal(conn, uid, arch=arch)
+                except CategorizedError as exc:
+                    return ToolResponse.failure_from_error(run_id, exc)
                 if refusal is not None:
                     return _config_error(
                         run_id,

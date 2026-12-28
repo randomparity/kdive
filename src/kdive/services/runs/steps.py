@@ -347,10 +347,10 @@ _LATEST_BOOTED_RUN_SQL: LiteralString = (
 async def latest_booted_run_id(conn: AsyncConnection, system_id: UUID) -> UUID | None:
     """Return the System's most-recently-booted Run id, or ``None`` (ADR-0279, #935).
 
-    The console-rotation worker calls this once per job (under the per-System advisory lock)
-    to attribute the parts it seals to the Run that produced the current boot. That is the Run of
-    the latest recorded boot, also while it runs and if it failed, was canceled or was lost: the
-    guest was started again with the kernel of that Run (#3942).
+    The console-rotation worker calls this once per job, without a lock, to attribute the parts it
+    seals to the Run that produced the current boot. That is the Run of the latest recorded boot,
+    also while it runs and if it failed, was canceled or was lost (#3942). Such a boot has normally
+    started the guest again. It counts too if it failed before that.
 
     Boots of older versions and of a provider-host authority have no such record. Without one, it
     is the most-recently *created* Run bound to ``system_id`` that has a ``boot`` ``run_steps``

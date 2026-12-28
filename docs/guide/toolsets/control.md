@@ -59,6 +59,13 @@ a successful capture with no matching packets. Cancellation does not promise a u
 For an unrestricted READY System, `control.power(action="reset")` can recover a hung guest;
 `resume` returns a PAUSED System to READY after a paused restore. Preserve needed evidence
 before either action. Power job success alone does not prove guest boot or SSH readiness.
+On libvirt, `cycle` only asks the guest to reboot, and a hung guest can ignore it: use `reset`.
+
+A failed `cycle` or `reset` is not repeated by itself, because the guest may have restarted. Its
+job fails with `power_not_repeated`. Look at the console, then call `control.power` again if needed.
+If nobody can tell what the last install, boot or power action did, every action except `resume` is
+refused with `change_result_unknown`. Call `systems.reprovision` or `systems.teardown` then.
+Remote-libvirt refuses every action except `resume` for now (`provider_change_not_recoverable`).
 
 For a CRASHED System, capture evidence before teardown. For other states,
 inspect `systems.get` and the failed job's recovery guidance. Reinstalling and booting is not

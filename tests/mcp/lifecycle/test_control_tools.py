@@ -15,6 +15,7 @@ import pytest
 from fastmcp import FastMCP
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
+from pydantic import SecretStr
 
 from kdive.db.repositories import (
     ALLOCATIONS,
@@ -45,8 +46,11 @@ from kdive.providers.core.resource_registration import register_discovered_resou
 from kdive.providers.local_libvirt.discovery import LocalLibvirtDiscovery
 from kdive.providers.ports.handles import SystemHandle
 from kdive.security.authz.rbac import AuthorizationError, Role
+from kdive.security.secrets.secret_registry import SecretRegistry
 from tests.mcp.systems_support import provider_resolver
 from tests.providers.local_libvirt.fakes import FakeLibvirtConn
+from tests.support.effects import hold_system, release_hold
+from tests.support.worker_fence import enqueue_and_claim, run_claimed
 
 _DT = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -265,7 +269,12 @@ def test_power_keyed_retry_replays_one_job(migrated_url: str) -> None:
                     (f"{sys_id}:power:on:k1",),
                 )
                 row = await cur.fetchone()
+                await cur.execute(
+                    "SELECT transition FROM audit_log WHERE object_id = %s", (sys_id,)
+                )
+                audited = await cur.fetchall()
         assert row is not None and row["n"] == 1
+        assert audited == [{"transition": "power:on"}], "a replay is not another request"
 
     asyncio.run(_run())
 
@@ -286,6 +295,36 @@ def test_power_unkeyed_calls_are_distinct_jobs(migrated_url: str) -> None:
                 )
                 row = await cur.fetchone()
         assert row is not None and row["n"] == 2
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("operation", ["install", "boot", "power_reset"])
+def test_power_is_refused_after_an_unknown_change(migrated_url: str, operation: str) -> None:
+    """Only a resume is still taken, and a refused request leaves neither a job nor a record."""
+
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            alloc_id = await _granted_allocation(pool)
+            sys_id = await _seed_system(pool, alloc_id, SystemState.READY)
+            async with pool.connection() as conn:
+                change, _ = await hold_system(conn, UUID(sys_id), operation=operation)
+                await release_hold(conn, change, result="unknown")
+            for action in ("on", "off", "cycle", "reset"):
+                refused = await _power(pool, _ctx(), system_id=sys_id, action=action)
+                assert refused.error_category == "configuration_error"
+                assert refused.data["reason"] == "change_result_unknown"
+                assert refused.suggested_next_actions
+            async with pool.connection() as conn, conn.cursor() as cur:
+                await cur.execute(
+                    "SELECT (SELECT count(*) FROM jobs WHERE dedup_key LIKE %s), "
+                    "(SELECT count(*) FROM audit_log WHERE object_id = %s)",
+                    (f"{sys_id}:power:%", sys_id),
+                )
+                assert await cur.fetchone() == (0, 0)
+                await cur.execute("UPDATE systems SET state = 'paused' WHERE id = %s", (sys_id,))
+            resumed = await _power(pool, _ctx(), system_id=sys_id, action="resume")
+            assert resumed.status == "queued", resumed
 
     asyncio.run(_run())
 
@@ -443,7 +482,7 @@ def test_power_handler_calls_provider_and_audits(migrated_url: str) -> None:
             alloc_id = await _granted_allocation(pool)
             sys_id = await _seed_system(pool, alloc_id, SystemState.READY, domain_name="kdive-x")
             async with pool.connection() as conn:
-                job = await queue.enqueue(
+                job = await enqueue_and_claim(
                     conn,
                     JobKind.POWER,
                     PowerPayload(system_id=sys_id, action=PowerAction.RESET),
@@ -458,7 +497,7 @@ def test_power_handler_calls_provider_and_audits(migrated_url: str) -> None:
             )
             resolver = ProviderResolver({ResourceKind.LOCAL_LIBVIRT: runtime})
             async with pool.connection() as conn:
-                await control_plane.power_handler(conn, job, resolver=resolver)
+                await run_claimed(control_plane.power_handler, conn, job, resolver=resolver)
             assert ctrl.powered == [("power-target", "reset")]
             async with pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute("SELECT state FROM systems WHERE id = %s", (sys_id,))
@@ -483,7 +522,7 @@ def test_power_handler_refuses_non_ready_system(migrated_url: str) -> None:
             alloc_id = await _granted_allocation(pool)
             sys_id = await _seed_system(pool, alloc_id, SystemState.CRASHED, domain_name="kdive-x")
             async with pool.connection() as conn:
-                job = await queue.enqueue(
+                job = await enqueue_and_claim(
                     conn,
                     JobKind.POWER,
                     PowerPayload(system_id=sys_id, action=PowerAction.RESET),
@@ -493,8 +532,11 @@ def test_power_handler_refuses_non_ready_system(migrated_url: str) -> None:
             ctrl = _FakeControl()
             async with pool.connection() as conn:
                 with pytest.raises(CategorizedError) as exc:
-                    await control_plane.power_handler(
-                        conn, job, resolver=provider_resolver(controller=ctrl)
+                    await run_claimed(
+                        control_plane.power_handler,
+                        conn,
+                        job,
+                        resolver=provider_resolver(controller=ctrl),
                     )
             assert exc.value.category is ErrorCategory.CONFIGURATION_ERROR
             assert exc.value.terminal is True  # dead-letters, does not retry (ADR-0320)
@@ -507,7 +549,7 @@ def test_power_handler_missing_system_is_infra_failure(migrated_url: str) -> Non
     async def _run() -> None:
         async with _pool(migrated_url) as pool:
             async with pool.connection() as conn:
-                job = await queue.enqueue(
+                job = await enqueue_and_claim(
                     conn,
                     JobKind.POWER,
                     PowerPayload(system_id=str(uuid4()), action=PowerAction.OFF),
@@ -517,8 +559,11 @@ def test_power_handler_missing_system_is_infra_failure(migrated_url: str) -> Non
             ctrl = _FakeControl()
             async with pool.connection() as conn:
                 with pytest.raises(CategorizedError) as exc:
-                    await control_plane.power_handler(
-                        conn, job, resolver=provider_resolver(controller=ctrl)
+                    await run_claimed(
+                        control_plane.power_handler,
+                        conn,
+                        job,
+                        resolver=provider_resolver(controller=ctrl),
                     )
         assert exc.value.category is ErrorCategory.INFRASTRUCTURE_FAILURE
 
@@ -765,7 +810,12 @@ def test_force_crash_handler_missing_system_is_infra_failure(migrated_url: str) 
 
 def test_register_handlers_binds_power_and_force_crash() -> None:
     registry = HandlerRegistry()
-    control_plane.register_handlers(registry, resolver=provider_resolver(controller=_FakeControl()))
+    control_plane.register_handlers(
+        registry,
+        resolver=provider_resolver(controller=_FakeControl()),
+        secret_registry=SecretRegistry(),
+        incarnation_credential=SecretStr("unused"),
+    )
     assert registry.get(JobKind.POWER) is not None
     assert registry.get(JobKind.FORCE_CRASH) is not None
 

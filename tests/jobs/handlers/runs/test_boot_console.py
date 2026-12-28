@@ -6,6 +6,7 @@ Who may save is tested with real workers in tests/integration/ownership/test_boo
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from typing import cast
 from uuid import uuid4
 
@@ -15,14 +16,16 @@ from pydantic import SecretStr
 
 from kdive.domain.errors import ErrorCategory
 from kdive.domain.operations.jobs import Job
-from kdive.jobs.handlers.runs.boot_console import BootConsole
+from kdive.jobs.handlers.runs.boot_console import BootConsole, SavedConsole
 from kdive.providers.ports.console import ConsoleSnapshotReadError, ConsoleSnapshotter
 from tests.support.object_store import CreateOnlyStore
 
 
 class _Snapshotter:
-    def __init__(self, answer: bytes | Exception | None) -> None:
-        self.answer = answer
+    """Give each of ``answers`` once, and the last one from then on."""
+
+    def __init__(self, *answers: bytes | Exception | None) -> None:
+        self.answers = list(answers)
         self.calls: list[tuple[object, int]] = []
 
     async def mark_boot_window(self, _system_id: object) -> int:
@@ -30,9 +33,10 @@ class _Snapshotter:
 
     async def snapshot(self, system_id: object, start_index: int = 0) -> bytes | None:
         self.calls.append((system_id, start_index))
-        if isinstance(self.answer, Exception):
-            raise self.answer
-        return self.answer
+        answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
 
 def _console(snapshotter: _Snapshotter | None, store: CreateOnlyStore | None = None) -> BootConsole:
@@ -69,3 +73,40 @@ def test_a_fatal_read_failure_is_raised() -> None:
     with pytest.raises(ConsoleSnapshotReadError) as caught:
         asyncio.run(_console(_Snapshotter(error)).read_and_save())
     assert caught.value is error
+
+
+_UNREADABLE = ConsoleSnapshotReadError("no access", category=ErrorCategory.INFRASTRUCTURE_FAILURE)
+
+
+@pytest.mark.parametrize("later", [None, b"", RuntimeError("s3"), _UNREADABLE], ids=repr)
+def test_the_text_of_an_earlier_read_is_saved_when_a_later_one_fails(
+    later: bytes | Exception | None,
+) -> None:
+    saved: list[bytes | None] = []
+
+    class _Recorded(BootConsole):
+        async def save(self, data: bytes | None) -> SavedConsole | None:
+            saved.append(data)
+            return None
+
+    plain = _console(_Snapshotter(b"first", later))
+    console = _Recorded(
+        **{f.name: getattr(plain, f.name) for f in dataclasses.fields(plain) if f.init}
+    )
+
+    async def read_twice() -> None:
+        assert await console.read() == b"first"
+        await console.read_and_save()
+
+    if later is _UNREADABLE:
+        with pytest.raises(ConsoleSnapshotReadError):
+            asyncio.run(read_twice())
+    else:
+        asyncio.run(read_twice())
+    assert saved == [b"first"]
+
+
+def test_a_later_text_replaces_an_earlier_one() -> None:
+    console = _console(_Snapshotter(b"first", b"first and more"))
+    assert asyncio.run(console.read()) == b"first"
+    assert asyncio.run(console.read()) == b"first and more"

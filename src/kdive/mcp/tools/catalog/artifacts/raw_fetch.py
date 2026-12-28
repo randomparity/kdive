@@ -23,10 +23,10 @@ from psycopg_pool import AsyncConnectionPool
 
 import kdive.config as config
 from kdive.artifacts.catalog.read_model import (
-    RunFetchContext,
     fetch_context_for_run,
     raw_pcap_key,
 )
+from kdive.artifacts.downloads import DownloadStore, grant_download, lock_artifact_row
 from kdive.artifacts.storage import HeadResult
 from kdive.artifacts.vmcore_retention import (
     await_vmcore_io,
@@ -57,9 +57,8 @@ class RawAsset(StrEnum):
     PCAP = "pcap"
 
 
-class _RawStore(Protocol):
+class _RawStore(DownloadStore, Protocol):
     def head(self, key: str, *, version_id: str | None = None) -> HeadResult | None: ...
-    def presign_get(self, key: str, *, expires_in: int, version_id: str | None = None) -> str: ...
 
 
 _DEFAULT_STORE_FACTORY = cast("Callable[[], _RawStore]", object_store_from_env)
@@ -67,6 +66,7 @@ _DEFAULT_STORE_FACTORY = cast("Callable[[], _RawStore]", object_store_from_env)
 
 @dataclass(frozen=True, slots=True)
 class _ResolvedRaw:
+    project: str
     key: str
     version_id: str | None = None
 
@@ -74,7 +74,6 @@ class _ResolvedRaw:
 async def _resolve_key(
     conn: AsyncConnection,
     ctx: RequestContext,
-    run: RunFetchContext,
     asset: RawAsset,
     run_uid: UUID,
     artifact_id: str | None,
@@ -91,6 +90,9 @@ async def _resolve_key(
     ``*_unavailable`` reason.
     """
     run_id = str(run_uid)
+    run = await fetch_context_for_run(conn, run_uid)
+    if run is None or run.project not in ctx.projects:
+        return _not_found(run_id)
     require_role(ctx, run.project, Role.CONTRIBUTOR)
     if asset is RawAsset.VMLINUX:
         if run.debuginfo_ref is None:
@@ -103,7 +105,7 @@ async def _resolve_key(
                     category=ErrorCategory.INFRASTRUCTURE_FAILURE,
                 ),
             )
-        return _ResolvedRaw(run.debuginfo_ref, run.debuginfo_version_id)
+        return _ResolvedRaw(run.project, run.debuginfo_ref, run.debuginfo_version_id)
     if asset is RawAsset.PCAP:
         aid = _as_uuid(artifact_id) if artifact_id is not None else None
         if artifact_id is not None and aid is None:
@@ -111,7 +113,7 @@ async def _resolve_key(
         pcap_key = await raw_pcap_key(conn, run_uid, aid)
         if pcap_key is None:
             return _config_error(run_id, data={"reason": "pcap_unavailable"})
-        return _ResolvedRaw(pcap_key)
+        return _ResolvedRaw(run.project, pcap_key)
     raise ValueError("vmcore reads require the protected Run transaction")
 
 
@@ -127,11 +129,11 @@ async def fetch_raw(
     """Mint a presigned download URL for a Run's raw ``vmcore``, ``vmlinux``, or ``pcap``.
 
     Resolves the asset's object key from existing row data, HEADs the object to confirm it exists,
-    presigns a short-lived download URL (``KDIVE_ARTIFACT_DOWNLOAD_TTL_SECONDS``), and audits the
-    egress. Returns the URL under ``refs.download_uri`` with ``data.asset``/``data.size_bytes``;
-    never returns inline bytes. ``artifact_id`` selects a specific ``pcap`` (a Run may own several;
-    ADR-0385) and is ignored for ``vmcore``/``vmlinux``. Requires ``contributor`` on the asset's
-    owning project.
+    signs a short-lived download URL to that version (``KDIVE_ARTIFACT_DOWNLOAD_TTL_SECONDS``), and
+    audits the egress. The object stays until the URL has expired. Returns the URL under
+    ``refs.download_uri`` with ``data.asset``/``data.size_bytes``; never returns inline bytes.
+    ``artifact_id`` selects a specific ``pcap`` (a Run may own several; ADR-0385) and is ignored for
+    ``vmcore``/``vmlinux``. Requires ``contributor`` on the asset's owning project.
     """
     if asset is RawAsset.VMCORE:
         with bind_context(principal=ctx.principal):
@@ -141,58 +143,51 @@ async def fetch_raw(
         return _config_error(run_id)
     with bind_context(principal=ctx.principal):
         async with pool.connection() as conn:
-            run = await fetch_context_for_run(conn, uid)
-            if run is None or run.project not in ctx.projects:
-                return _not_found(run_id)
-            resolved = await _resolve_key(conn, ctx, run, asset, uid, artifact_id)
-            if isinstance(resolved, ToolResponse):
-                return resolved
-            try:
-                store = store_factory()
-                if resolved.version_id is None:
-                    head = await asyncio.to_thread(store.head, resolved.key)
-                else:
-                    head = await asyncio.to_thread(
-                        store.head, resolved.key, version_id=resolved.version_id
-                    )
-            except CategorizedError as exc:
-                return ToolResponse.failure_from_error(run_id, exc)
+            resolved = await _resolve_key(conn, ctx, asset, uid, artifact_id)
+        if isinstance(resolved, ToolResponse):
+            return resolved
+
+        async def confirm(conn: AsyncConnection) -> None:
+            if await _resolve_key(conn, ctx, asset, uid, artifact_id) != resolved:
+                raise CategorizedError(
+                    f"the {asset.value} of this Run has changed; call again",
+                    category=ErrorCategory.CONFLICT,
+                )
+            await lock_artifact_row(conn, resolved.key)
+            await audit.record(
+                conn,
+                ctx,
+                audit.AuditEvent(
+                    tool="artifacts.fetch_raw",
+                    object_kind="runs",
+                    object_id=uid,
+                    transition="fetch_raw",
+                    args={"run_id": run_id, "asset": asset.value}
+                    | ({"artifact_id": artifact_id} if artifact_id is not None else {}),
+                    project=resolved.project,
+                ),
+            )
+
+        try:
+            store = store_factory()
+            head = await asyncio.to_thread(store.head, resolved.key, version_id=resolved.version_id)
             if head is None:
                 return _config_error(run_id, data={"reason": f"{asset.value}_unavailable"})
-            ttl = config.require(ARTIFACT_DOWNLOAD_TTL_SECONDS)
-            try:
-                if resolved.version_id is None:
-                    url = await asyncio.to_thread(store.presign_get, resolved.key, expires_in=ttl)
-                else:
-                    url = await asyncio.to_thread(
-                        store.presign_get,
-                        resolved.key,
-                        expires_in=ttl,
-                        version_id=resolved.version_id,
-                    )
-            except CategorizedError as exc:
-                return ToolResponse.failure_from_error(run_id, exc)
-            async with conn.transaction():
-                await audit.record(
-                    conn,
-                    ctx,
-                    audit.AuditEvent(
-                        tool="artifacts.fetch_raw",
-                        object_kind="runs",
-                        object_id=uid,
-                        transition="fetch_raw",
-                        args={"run_id": run_id, "asset": asset.value}
-                        | ({"artifact_id": artifact_id} if artifact_id is not None else {}),
-                        project=run.project,
-                    ),
-                )
-            return ToolResponse.success(
-                run_id,
-                "available",
-                suggested_next_actions=["artifacts.fetch_raw"],
-                refs={"download_uri": url},
-                data={"asset": asset.value, "size_bytes": head.size_bytes, "ttl": ttl},
-            )
+            link = await grant_download(pool, store, resolved.key, head.version_id, confirm=confirm)
+        except CategorizedError as exc:
+            return ToolResponse.failure_from_error(run_id, exc)
+    return ToolResponse.success(
+        run_id,
+        "available",
+        suggested_next_actions=["artifacts.fetch_raw"],
+        refs={"download_uri": link.url},
+        data={
+            "asset": asset.value,
+            "size_bytes": head.size_bytes,
+            "ttl": config.require(ARTIFACT_DOWNLOAD_TTL_SECONDS),
+            **link.times(),
+        },
+    )
 
 
 async def _fetch_vmcore_raw(
@@ -237,7 +232,7 @@ async def _fetch_vmcore_raw(
                         store.presign_get,
                         execution.raw_key,
                         expires_in=ttl,
-                        version_id=execution.raw_version_id,
+                        version_id=head.version_id,
                     ),
                 )
                 server_time, expires_at = await protect_vmcore_url(conn, uid, url)

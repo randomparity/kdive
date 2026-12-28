@@ -28,6 +28,7 @@ from psycopg import AsyncConnection
 from psycopg.cursor_async import AsyncCursor
 from psycopg.rows import DictRow, dict_row
 
+from kdive.artifacts.downloads import waits_for_download
 from kdive.artifacts.storage import HeadResult, ObjectListing
 from kdive.db.locks import LockScope, require_top_level_transaction, try_advisory_xact_lock
 from kdive.domain.catalog.images import ImageCatalogEntry, ImageState, ImageVisibility
@@ -86,7 +87,8 @@ async def _delete_if_leaked(
         )
         row = await cur.fetchone()
     protected = bool(row[0]) if row is not None else True
-    if protected:
+    # Read after the row: a link is given only while its row exists.
+    if protected or await waits_for_download(conn, [obj.key]):
         return False
     await asyncio.to_thread(store.delete_version, obj.key, head.version_id)
     _log.info("reconciler: leaked image object %s deleted (no row, past grace)", obj.key)

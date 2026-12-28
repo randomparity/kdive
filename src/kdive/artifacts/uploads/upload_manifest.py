@@ -36,11 +36,15 @@ UPLOAD_WINDOW_EXPIRED = "upload_window_expired"
 
 
 class UploadManifest(NamedTuple):
-    """A persisted manifest: the declared entries, the key prefix, and the deadline."""
+    """A persisted manifest: the declared entries, the key prefix, and the window's two times.
+
+    ``window_started_at`` identifies the window: a mint sets it, and an extension leaves it alone.
+    """
 
     entries: tuple[ManifestEntry, ...]
     prefix: str
     deadline: datetime
+    window_started_at: datetime
 
 
 class ManifestStamp(NamedTuple):
@@ -182,7 +186,7 @@ async def get_manifest(
     """Return an owner's persisted manifest, or ``None`` when absent."""
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
-            "SELECT prefix, manifest, deadline FROM upload_manifests "
+            "SELECT prefix, manifest, deadline, window_started_at FROM upload_manifests "
             "WHERE owner_kind = %s AND owner_id = %s",
             (owner_kind, owner_id),
         )
@@ -190,7 +194,7 @@ async def get_manifest(
     if row is None:
         return None
     entries = tuple(_entry_from_payload(e) for e in row["manifest"])
-    return UploadManifest(entries=entries, prefix=row["prefix"], deadline=row["deadline"])
+    return UploadManifest(entries, row["prefix"], row["deadline"], row["window_started_at"])
 
 
 def get_manifest_sync(
@@ -199,7 +203,7 @@ def get_manifest_sync(
     """Return an owner's manifest over a sync connection for off-event-loop provider fetches."""
     with conn.cursor(row_factory=dict_row) as cur:
         cur.execute(
-            "SELECT prefix, manifest, deadline FROM upload_manifests "
+            "SELECT prefix, manifest, deadline, window_started_at FROM upload_manifests "
             "WHERE owner_kind = %s AND owner_id = %s",
             (owner_kind, owner_id),
         )
@@ -207,7 +211,7 @@ def get_manifest_sync(
     if row is None:
         return None
     entries = tuple(_entry_from_payload(e) for e in row["manifest"])
-    return UploadManifest(entries=entries, prefix=row["prefix"], deadline=row["deadline"])
+    return UploadManifest(entries, row["prefix"], row["deadline"], row["window_started_at"])
 
 
 def _entry_from_payload(payload: Any) -> ManifestEntry:

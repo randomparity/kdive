@@ -330,6 +330,7 @@ def test_bad_arguments_nested_wrapper_lists_nested_fields(monkeypatch: pytest.Mo
         "find",
         "byte_offset",
         "max_bytes",
+        "download_link",
         "direction",
     }
     # The exact follow-up call, not just a bare pointer to tools.search.

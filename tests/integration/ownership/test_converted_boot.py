@@ -11,6 +11,7 @@ import psycopg
 import pytest
 
 from kdive.db.repositories import JOBS
+from kdive.domain.capacity.state import AllocationState
 from kdive.domain.operations.jobs import JobKind
 from kdive.jobs.handlers.change_guard import PROVED_ON_FAKE, FakeCase
 from kdive.mcp.tools import jobs as jobs_tools
@@ -71,13 +72,21 @@ async def _held(world: Scene, *, job: str = "running") -> None:
     await world.held(job=job)
     run = first(world)
     assert (await step_progress(world.owner, run)).boot == "running"
-    assert (await request_install(world, run)).data["reason"] == "step_in_progress"
-    assert (await request_boot(world, run, force=True)).data["reason"] == "step_in_progress"
-    again = await request_boot(world, run)
+    install = await request_install(world, run)
+    assert install.data["reason"] == "step_in_progress"
+    forced, again = await request_boot(world, run, force=True), await request_boot(world, run)
     if job in ("queued", "running"):
+        for refused in (install, forced):
+            assert refused.suggested_next_actions == ["jobs.wait"]
+            assert refused.data == {
+                "reason": "step_in_progress", "step": "boot", "job_id": str(world.job.id)
+            }  # fmt: skip
         assert (again.object_id, again.data["replayed"]) == (str(world.job.id), True)
     else:
-        assert again.data["reason"] == "step_in_progress", again
+        assert install.suggested_next_actions == ["systems.get"]
+        for refused in (forced, again):
+            assert refused.data["reason"] == "system_held", refused
+            assert refused.suggested_next_actions == ["systems.get"]
     assert await attach(world, run) is not None, "a session may attach during the boot"
 
 
@@ -133,6 +142,10 @@ async def _canceled(world: Scene) -> None:
         world.end_call()
     await _expect(world, job="canceled", step="pending", results=["completed"], calls=1)
     assert await world.work() is None, "a canceled boot restarted by itself"
+    again = await request_boot(world, first(world))
+    assert (again.object_id, again.status) == (str(world.job.id), "queued")
+    assert await world.work() is not None
+    await _settled(world, results=["completed", "completed"], calls=2)
 
 
 async def _unknown_result(world: Scene) -> None:
@@ -224,6 +237,50 @@ def test_a_boot_whose_last_attempt_failed_can_be_requested_again(
         )
 
     _run(migrated_url, authority_role_dsns, drive, max_attempts=1)
+
+
+def test_a_failing_boot_delays_a_teardown_by_one_call(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        world.script_boot(BootScript(ready=False))
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(world.work(delayed=True))
+            await world.called()
+            teardown = await world.request_teardown()
+            assert await world.work() is None, "the hold was skipped"
+            world.end_call()
+        await _expect(world, job="queued", step="pending", results=["partial"], calls=1)
+        refused = await world.work()
+        assert refused is not None and refused.id == world.job.id
+        await _expect(world, job="failed", step="pending", results=["partial"], calls=1)
+        (row,) = await world.rows("SELECT * FROM jobs WHERE id = %s", world.job.id)
+        assert row["failure_context"]["failure_detail_reason"] == "system_not_ready"
+        done = await world.work()
+        assert done is not None and str(done.id) == teardown
+        (system,) = await world.rows("SELECT state FROM systems WHERE id = %s", world.system)
+        assert system["state"] == "torn_down"
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_guest_whose_allocation_has_ended_is_not_booted(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        async with await psycopg.AsyncConnection.connect(migrated_url) as conn:
+            ended = await conn.execute(
+                "UPDATE allocations SET state = %s FROM systems s "
+                "WHERE s.id = %s AND allocations.id = s.allocation_id",
+                (AllocationState.EXPIRED.value, world.system),
+            )
+        assert ended.rowcount == 1
+        assert await world.work() is not None
+        await _expect(world, job="failed", step="pending", results=[], calls=0)
+        (row,) = await world.rows("SELECT * FROM jobs WHERE id = %s", world.job.id)
+        assert row["failure_context"]["failure_detail_reason"] == "system_not_ready"
+
+    _run(migrated_url, authority_role_dsns, drive)
 
 
 def test_a_timeout_does_not_end_the_call(migrated_url: str, authority_role_dsns: _Dsns) -> None:

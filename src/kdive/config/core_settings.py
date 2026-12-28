@@ -355,7 +355,7 @@ ARTIFACT_INLINE_MAX_BYTES = Setting(
         "returned window is the smaller of this, the caller's `max_bytes`, and a fixed "
         "24 KiB token-safe ceiling (ADR-0257) — so raising this above 24 KiB has no effect; "
         "lowering it narrows the window further. Objects above the 1 MiB fetch ceiling omit "
-        "inline content and are retrieved via the presigned `refs.download_uri` (ADR-0140, "
+        "inline content and return the presigned `refs.download_uri` instead (ADR-0140, "
         "ADR-0247)."
     ),
     suggest="an integer number of bytes, e.g. 65536 (64 KiB)",
@@ -368,9 +368,9 @@ ARTIFACT_DOWNLOAD_TTL_SECONDS = Setting(
     group="artifacts",
     processes=_SERVER,
     help=(
-        "Expiry in seconds of the presigned download URL `artifacts.get` mints in "
-        "`refs.download_uri` for a redacted artifact (ADR-0140). From 1 to 604800 (7 days), "
-        "the SigV4 presigned-URL range."
+        "Expiry in seconds of every presigned download URL that the server gives out (ADR-0140). "
+        "An object is not removed while a link to it is valid (ADR-0902). From 1 to 604800 "
+        "(7 days), the SigV4 presigned-URL range."
     ),
     suggest="an integer number of seconds from 1 to 604800, e.g. 900",
 )

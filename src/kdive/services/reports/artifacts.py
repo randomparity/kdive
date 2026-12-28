@@ -2,7 +2,7 @@
 
 ``register_artifact_row`` only builds the row — the caller inserts it after the object
 write (ADR-0005 write-before-commit). This helper therefore takes ``conn`` and, per
-rendered file, does put → build-row → ``ARTIFACTS.insert`` → presign, returning the
+rendered file, does put → build-row → ``ARTIFACTS.insert`` → presign → protect, returning the
 ``{ref_key: presigned_url}`` map the tool surfaces in ``refs``. A synthetic report
 ``owner_id`` (no foreign key) means a reconciler GC sweep, not a row teardown, reaps the
 object later.
@@ -17,6 +17,7 @@ from uuid import UUID
 from psycopg import AsyncConnection
 
 from kdive.artifacts.catalog.registration import register_artifact_row
+from kdive.artifacts.downloads import DownloadStore, protect_download
 from kdive.artifacts.storage import ArtifactWriteRequest, StoredArtifact
 from kdive.db.repositories import ARTIFACTS
 from kdive.domain.catalog.artifacts import Sensitivity
@@ -28,11 +29,10 @@ _RETENTION_CLASS = "report"
 _OWNER_KIND = "reports"
 
 
-class ReportArtifactStore(Protocol):
+class ReportArtifactStore(DownloadStore, Protocol):
     """The object-store surface the report write path needs."""
 
     def put_artifact(self, request: ArtifactWriteRequest) -> StoredArtifact: ...
-    def presign_get(self, key: str, *, expires_in: int) -> str: ...
 
 
 def _rendered_files(report: Report, formats: tuple[str, ...]) -> list[tuple[str, str, bytes]]:
@@ -77,5 +77,9 @@ async def write_report_artifacts(
         row = register_artifact_row(stored, owner_kind=_OWNER_KIND, owner_id=report_id)
         async with conn.transaction():
             await ARTIFACTS.insert(conn, row)
-        refs[ref_key] = await asyncio.to_thread(store.presign_get, stored.key, expires_in=ttl)
+        url = await asyncio.to_thread(
+            store.presign_get, stored.key, expires_in=ttl, version_id=stored.version_id
+        )
+        async with conn.transaction():
+            refs[ref_key] = (await protect_download(conn, stored.key, url)).url
     return refs

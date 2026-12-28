@@ -110,7 +110,7 @@ class _StorePort(Protocol):
     # Both methods: install() mints the GET and the InTargetArtifactChannel persists the
     # redacted transcript via put_artifact, and the one injected factory serves both.
     def head(self, key: str, *, version_id: str | None = None) -> HeadResult | None: ...
-    def presign_get(self, key: str, *, expires_in: int, version_id: str | None = None) -> str: ...
+    def presign_get(self, key: str, *, expires_in: int, version_id: str) -> str: ...
     def put_artifact(self, request: ArtifactWriteRequest) -> StoredArtifact: ...
 
 
@@ -216,10 +216,17 @@ class RemoteLibvirtInstall:
         validate_guest_routable_endpoint()
         versions = request.artifact_versions or {}
         store = self._store_factory()
+        kernel_version = versions.get("kernel")
+        if kernel_version is None:
+            kernel = store.head(request.kernel_ref)
+            if kernel is None:
+                raise CategorizedError(
+                    "The kernel bundle of this Run is missing from the object store.",
+                    category=ErrorCategory.STALE_HANDLE,
+                )
+            kernel_version = kernel.version_id
         url = store.presign_get(
-            request.kernel_ref,
-            expires_in=self._get_expiry_s,
-            version_id=versions.get("kernel"),
+            request.kernel_ref, expires_in=self._get_expiry_s, version_id=kernel_version
         )
         argv = [
             _HELPER,

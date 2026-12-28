@@ -2,21 +2,54 @@
 
 from __future__ import annotations
 
+from kdive.domain.errors import ErrorCategory
 from kdive.domain.operations.jobs import PowerAction
-from kdive.providers.fault_inject.lifecycle.hotplug import FaultInjectHotplug
+from kdive.providers.core.invocation import ProviderInvocation
+from kdive.providers.fault_inject.inventory import FaultInjectInventory
+from kdive.providers.fault_inject.work import FaultInjectWork, Step
+from kdive.providers.ports.work_status import RecordedChange
+
+# What the real providers raise when libvirt reports an error, also for a missing domain. The fake
+# misses only a domain that was torn down in its own inventory.
+_FAILURE = ErrorCategory.CONTROL_FAILURE
+
+_POWER_STEPS: dict[PowerAction, tuple[Step, ...]] = {
+    PowerAction.ON: ("power_on",),
+    PowerAction.OFF: ("power_off",),
+    PowerAction.CYCLE: ("shut_down", "power_on"),
+    PowerAction.RESET: ("reset",),
+}
 
 
 class FaultInjectControl:
-    def __init__(self, hotplug: FaultInjectHotplug | None = None) -> None:
-        self._hotplug = hotplug
+    """Record each call as work of its own operation: ``power_<action>`` or the method's name."""
+
+    def __init__(
+        self,
+        inventory: FaultInjectInventory,
+        work: FaultInjectWork,
+        *,
+        invocation: ProviderInvocation,
+    ) -> None:
+        self._inventory = inventory
+        self._work = work
+        self._invocation = invocation
 
     def power(self, domain_name: str, action: PowerAction) -> None:
-        # Hot-plugged devices are live-only (ADR-0823): the table follows the power state.
-        if self._hotplug is not None:
-            self._hotplug.note_power(domain_name, action)
+        if action is PowerAction.RESUME:
+            return  # a fake guest is never paused
+        self._run(f"power_{action.value}", domain_name, _POWER_STEPS[action])
 
     def force_crash(self, domain_name: str) -> None:
-        return None
+        self._run("force_crash", domain_name, ("write",), b"Kernel panic - not syncing: NMI\n")
 
     def diagnostic_sysrq(self, domain_name: str, trigger: str) -> None:
-        return None
+        text = f"sysrq: trigger {trigger}\n".encode()
+        self._run("diagnostic_sysrq", domain_name, ("write",), text)
+
+    def _run(
+        self, operation: str, domain_name: str, steps: tuple[Step, ...], text: bytes = b""
+    ) -> None:
+        change = RecordedChange(self._invocation.identity, self._invocation.claim_number, operation)
+        system_id = self._inventory.system_id_of(domain_name)
+        self._work.run(change, system_id, domain_name, steps, text=text, failure=_FAILURE)
