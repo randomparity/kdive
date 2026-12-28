@@ -103,8 +103,8 @@ The [live-worker lifecycle installer](../../deploy/systemd/README.md#fixed-live-
 installs the witness and a drop-in for `kdive-server.service` and `kdive-reconciler.service`. If
 `/opt/kdive` is the checkout itself, pass `--source /opt/kdive`. Restart both units after the
 installation. The witness uses the installer's lifecycle DSN, so that DSN must name the same
-database as `kdive.env`. It needs systemd 257 and Linux 6.5 or later; every
-[supported worker host](install.md) has them. On an older kernel the start fails with `the service
+database as `kdive.env`. It needs systemd 254 and Linux 6.5 or later, and was tested with
+systemd 257 and 259. On an older kernel the start fails with `the service
 witness needs Linux 6.5 or later`.
 
 A start is recorded whatever database login the service uses. The changes that a service will record
