@@ -585,7 +585,9 @@ out of attempts. Now a System becomes `crashed` only when its provider has seen 
 the call it returns a mark, which names where the guest is. Afterwards it answers whether the guest
 crashed after that mark: `crashed`, `not_seen` or `unknown`. A provider without the port cannot crash a
 guest: the tool and the worker refuse with `crash_not_observable`. A guest that is off or has already
-stopped is refused with `guest_not_running`, because it could not crash again.
+stopped is refused with `guest_not_running`, because it could not crash again. A local guest that has
+crashed by itself and that libvirt still calls running is not refused. Its job then finds no crash after
+the mark, and the System stays `crashing`.
 
 **Two parts.** The recorded change covers only the provider call. One transaction saves the change, the
 mark in `guest_crashes`, and the step from `ready` to `crashing`. When the call has returned, the change
@@ -599,14 +601,18 @@ the debug sessions, writes the audit entries and ends the job.
 | No crash in time | It fails with `crash_not_observed` |
 | The provider cannot tell | It fails with `crash_unknown` |
 | The question itself failed | It fails with `crash_check_failed` |
+| The System was torn down or failed meanwhile | It fails with `system_not_ready` |
 
 **Not repeated.** A second request could damage a dump that is being written. The call is made again only
-if the earlier one is proved to have changed nothing. The first mark stays then.
+if the earlier one is proved to have changed nothing. The first mark stays then, and if the guest has
+crashed since that mark, it is not asked again. A new request after an ended job is a new job, so the
+audit entries name its own requester.
 
 **After the job** the reconciler goes on asking for each System that is `crashing`, has no open change
 and no waiting or running crash job. So a crash that comes late, or after the job was canceled, still
 counts. A crash between the mark and the call counts too: the guest is crashed, whoever caused it. One
-before the mark does not.
+before the mark does not. One pass asks for five Systems at most, because an answer can take some
+seconds.
 
 **The way out of `crashing`** without a seen crash is `systems.reprovision` or `systems.teardown`. Both
 lose the evidence in the guest. Reprovision is refused with `crash_in_progress` while a crash job waits
@@ -621,18 +627,20 @@ forced crash is accepted while the result of the last install, boot or power act
 
 **Local libvirt** counts a guest as crashed only if two signs agree. The first is in the console text
 after the mark: the panic of the kernel, or the start of the kernel that saves the dump. This text alone
-never counts, because a program in the guest can write it. The second sign comes from the host:
+never counts, because a program in the guest can write it. A second sign, read from outside, must agree.
+This protects against mistakes, not against a hostile root user in the guest, who can forge both signs:
 
 | Second sign | When it is used |
 |---|---|
 | libvirt says that the guest shut down, or stopped or ended by a panic | Always |
-| The SSH server of the guest does not answer any more | If it answered at the mark |
+| The SSH server of the guest does not answer any more, twice in a row | If it answered at the mark |
 | One virtual CPU spins and all others stand still for 3 seconds, as after a panic without a dump | If SSH did not answer at the mark, and only with the panic text |
 
 A guest whose SSH server does not answer and that saves a dump is seen when it has shut down. That can
 take longer than the job waits. A guest that restarts after its dump is seen only if KDIVE asks while the
-dump is saved. A guest without console text of its current boot is refused with
-`crash_not_observable`. The `pvpanic` device of `debug.preserve_on_crash` is not enough: the Fedora
+dump is saved. The console must have a kernel message with a time from the current boot, because only
+such messages count. Otherwise the guest is refused with `crash_not_observable`. The server and the
+reconciler read the console log too, so they need the console directory of the worker. The `pvpanic` device of `debug.preserve_on_crash` is not enough: the Fedora
 44 image did not report its panic through it, because libvirt kept the state "running".
 
 **Remote libvirt** has no port yet, so it refuses a forced crash (#3934). A new vmcore capture there needs

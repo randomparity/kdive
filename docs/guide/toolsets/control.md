@@ -79,16 +79,23 @@ looks for the crash for 60 seconds. If it sees none, the job fails and the Syste
 | `crash_unknown` | The provider cannot tell |
 | `crash_check_failed` | The provider could not be asked |
 
+The job also fails, with `system_not_ready`, if the System is torn down while it waits.
+
 KDIVE goes on looking, so check `systems.get` again after a few minutes. Read the console before you give
 up. `systems.reprovision` and `systems.teardown` are the ways out, and **both destroy all evidence in
 the guest**, including a dump that is still being written.
 
-`control.force_crash` is refused with `guest_not_running` if the guest is off or has stopped, for example
-after it crashed by itself. It is refused with `crash_not_observable` if the provider cannot see a crash,
-as remote-libvirt for now, or if a local-libvirt guest has written nothing to its serial console.
+`control.force_crash` is refused with `guest_not_running` if the guest is off or has stopped. A guest
+that crashed by itself can still count as running. It is not refused, but a crash from before the request
+does not count, so the System stays CRASHING. If the guest no longer answers, read its console first.
+
+It is refused with `crash_not_observable` if the provider cannot see a crash, as remote-libvirt for now. On
+local-libvirt the serial console must have kernel messages with a time, so the kernel needs
+`CONFIG_PRINTK_TIME=y` or the boot argument `printk.time=1`.
 
 Local-libvirt needs the panic, or the start of the kernel that saves the dump, on the serial console. A
-guest that ignores the NMI, for example without `kernel.unknown_nmi_panic=1`, does not crash.
+guest that ignores the NMI, for example without `kernel.unknown_nmi_panic=1`, does not crash. A root user
+in the guest can make a running guest look crashed, so CRASHED is no proof against a hostile guest.
 
 ### Other states
 

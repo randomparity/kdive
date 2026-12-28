@@ -434,7 +434,9 @@ if KDIVE could later prove that an interrupted one has ended (#3940, #3941, #394
   `systems.teardown`, destroy the evidence in the guest.
 - **`control.force_crash` refuses a guest that does not run** (`guest_not_running`), for example one that
   has crashed or shut down by itself. It refuses every remote-libvirt System with
-  `crash_not_observable`.
+  `crash_not_observable`, and a local guest whose console has no kernel messages with a time.
+- **The server and the reconciler read the console logs of local guests.** If you set
+  `KDIVE_LIBVIRT_CONSOLE_ROOT` for the worker, set it for them too, and let them read that directory.
 - **`runs.install` and `runs.boot` are refused for a `crashing` or `crashed` System**, with
   `system_crashed`. They would destroy the evidence.
 
