@@ -50,7 +50,7 @@ These procedures own stopping old workers, migration, credentials, and restart o
 substitute raw lifecycle commands or an old image for their evidence checks. The historical
 versioning and schema decisions remain in ADRs; they do not authorize a current upgrade.
 
-### Migrations 0210, 0220 to 0226 and 0228 need the old roles stopped first
+### Migrations 0210 and 0220 to 0228 need the old roles stopped first
 
 The release carrying migration 0210 (#3940) adds a column to the job table. Stop the server,
 reconciler and workers before migrating. An older worker would claim jobs and then drop them,
@@ -97,6 +97,10 @@ first. The migration fails a `force_crash` job that was running or waited for an
 `crash_not_repeated`, because a second request could damage a dump that is being written. A System that
 is `crashing` during the upgrade is never called `crashed` afterwards: call `systems.reprovision` or
 `systems.teardown`. A System that was `crashed` stays as it is.
+
+The release carrying migration 0227 (#3989) needs the same stop. Let running SysRq commands finish
+first. The migration fails a `diagnostic_sysrq` job that was running or waited for another attempt,
+with `sysrq_not_repeated`, because the guest may have run the command already.
 
 The release carrying migration 0228 (#3943) needs the same stop. Let running captures finish first.
 The migration fails a `capture_vmcore` job that was running or waited for another attempt, with
@@ -383,14 +387,15 @@ See [remote-libvirt](providers/remote-libvirt.md) for remote-provider requiremen
 
 ### Provider limits while 0.6.0 is in development
 
-A provision, reprovision, teardown, kernel install, boot, power action or forced crash now starts only
-if KDIVE could later prove that an interrupted one has ended (#3940, #3941, #3942, #3989).
+A provision, reprovision, teardown, kernel install, boot, power action, forced crash, SysRq command or
+vmcore capture now starts only if KDIVE could later prove that an interrupted one has ended (#3940,
+#3941, #3942, #3943, #3989).
 
 - **Remote-libvirt cannot prove that yet.** Provision and teardown there fail with
   `provider_change_not_recoverable`, except for Systems that the provider-host authority owns.
   Reprovision there is refused for every System. `runs.install` and `runs.boot` there fail in the
   same way, unless the provider-host authority applies the kernel. So does `control.power` for every
-  System, except for `resume`.
+  System, except for `resume`, and `control.diagnostic_sysrq`.
   **Before you upgrade, tear down every remote System**: after the upgrade KDIVE cannot do it.
 - **Let running provisions, reprovisions, installs and boots finish before you upgrade.** KDIVE has no
   record of a call that the old version made. An interrupted job runs again if it has attempts left.
@@ -438,7 +443,7 @@ if KDIVE could later prove that an interrupted one has ended (#3940, #3941, #394
   libvirt is lost during the action, the way out is the one for a boot. A `cycle` or `reset` that
   failed is not repeated by itself; its job fails with `power_not_repeated`.
 - **`control.power` is refused after an unknown result.** If nobody can tell what the last install,
-  boot or power action did, it returns `change_result_unknown`. Older versions let you reset such a
+  boot, power action or SysRq command did, it returns `change_result_unknown`. Older versions let you reset such a
   guest. Call `systems.reprovision` or `systems.teardown`.
 - **`control.force_crash` succeeds only if the guest was seen to crash.** Older versions called the
   System `crashed` after every request. If no crash is seen within 60 seconds, the job fails and the
@@ -452,6 +457,10 @@ if KDIVE could later prove that an interrupted one has ended (#3940, #3941, #394
 - **`control.force_crash` refuses a guest that does not run** (`guest_not_running`), for example one that
   has crashed or shut down by itself. It refuses every remote-libvirt System with
   `crash_not_observable`, and a local guest whose console has no kernel messages with a time.
+- **`control.diagnostic_sysrq` sends its command only once.** Older versions sent it again after a
+  failure. Now the job fails with `sysrq_not_repeated`, and the user calls it again if needed. The
+  command holds its System only while it is sent, not while the output is read. If the worker or its
+  connection to libvirt is lost while it is sent, the way out is the one for a boot.
 - **The server and the reconciler read the console logs of local guests.** If you set
   `KDIVE_LIBVIRT_CONSOLE_ROOT` for the worker, set it for them too, and let them read that directory.
 - **`runs.install` and `runs.boot` are refused for a `crashing` or `crashed` System**, with

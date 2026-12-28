@@ -9,6 +9,7 @@ import pytest
 
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import PowerAction
+from kdive.domain.operations.sysrq import SYSRQ_HEADERS
 from kdive.providers.local_libvirt.lifecycle import control as control_module
 from kdive.providers.local_libvirt.lifecycle.control import LocalLibvirtControl
 from kdive.providers.local_libvirt.settings import LIBVIRT_TCG_DEADLINE_MULTIPLIER
@@ -614,8 +615,8 @@ def test_diagnostic_sysrq_pseries_unknown_trigger_opens_nothing() -> None:
 
 def test_sysrq_tables_have_the_same_triggers() -> None:
     # A trigger in one table only would send bytes with no acknowledgement text to wait for.
-    assert set(control_module._SYSRQ_ACK_TEXT) == set(control_module._SYSRQ_KEYCODES)
-    assert set(control_module._SYSRQ_ACK_TEXT) == set(_SYSRQ_HEADERS)
+    assert set(SYSRQ_HEADERS) == set(control_module._SYSRQ_KEYCODES)
+    assert set(SYSRQ_HEADERS) == set(_SYSRQ_HEADERS)
 
 
 def test_from_env_connect_opens_configured_uri(monkeypatch: pytest.MonkeyPatch) -> None:

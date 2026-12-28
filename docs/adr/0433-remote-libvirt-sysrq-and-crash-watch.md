@@ -74,3 +74,10 @@ changes.
   #1423 provider-parity ADRs. The injection and read paths are unit-proven against injected
   libvirt/console fakes; a live remote SysRq capture and crash-watch fire are the remaining
   end-to-end proof.
+
+### Amendment (2026-12-28): SysRq commands are refused for now (#3989)
+
+- **Changed:** On remote-libvirt `control.diagnostic_sysrq` fails with
+  `provider_change_not_recoverable` until a lost request on another host can be proved to have ended
+  (#3934). See [ADR-0902](0902-claim-begin-settle-and-recover-job-work.md), amendment "diagnostic SysRq commands".
+- **Unchanged:** The console read path stays, and `control.watch_for_crash` works as before.

@@ -696,6 +696,58 @@ The server, the workers and the reconciler are stopped before the upgrade to thi
 System that is `crashing` at that time has no mark. It is never called `crashed` and needs one of the
 ways out.
 
+### Amendment (2026-12-28): diagnostic SysRq commands (#3989)
+
+A diagnostic SysRq command is a recorded change of its System and follows the rules above. This replaces
+the limits of the amendments "power actions" and "forced crash" that it is not recorded. The command
+only asks the kernel for a report, but it is input for the guest, and a lost request may still arrive
+later.
+
+**Two parts.** The recorded change covers only the provider call. The console is read before the call,
+while the System is held, and its length is the mark. When the call has returned, the change is closed.
+The output is then read without holding the System, so a teardown does not wait for it. One transaction
+saves the artifact, its audit entry and the end of the job, and only if the job still has its claim, the
+System is `ready` and no other recorded change of it began after the command. A new SSH key does not
+count. Otherwise the stored object is deleted, and the job fails with `system_changed_state`.
+
+**Whose output it is.** Before, any new console text counted as the output. Now it begins at the line
+with which the kernel names the command, and only after the mark. Without such a line the job fails with
+`no_console_output`. So output from before a request is never saved for it. For the same reason a
+command waits while the output of another command of the System is being read, for a minute at most, and
+then fails with `sysrq_in_progress`. If the console names the command more than once after the mark, or
+redaction changed one of these lines, it is not certain where the output begins. Nothing is saved then,
+and the job fails with `sysrq_not_repeated`. The text before that line is redacted together with the output, so
+that a secret across the mark is found, and is then dropped. Other text that the guest prints during
+the report stays in it. The locks and the backtraces of all CPUs can be missing in a kernel. It
+then prints its SysRq help instead, which counts as the output, as before.
+
+**Not repeated.** The command is sent again only if the earlier attempt is proved to have changed
+nothing. Otherwise the job fails with `sysrq_not_repeated`. This includes a worker that is lost while it
+reads the output: the command succeeded, but its output is not saved. The user calls the tool again.
+
+**After an unknown result** the guest may still receive the command, so its state counts as unknown, as
+after a power action. Installs, boots, power actions, forced crashes, debug sessions and further SysRq
+commands are refused with `change_result_unknown`, and `systems.reprovision` or `systems.teardown` is
+the way out. No command is sent while a teardown waits or after the allocation has ended.
+
+**The request is audited too**, as for a power action.
+
+**Remote libvirt** refuses the command with `provider_change_not_recoverable` until a lost request on
+another host can be proved to have ended (#3934). So the remote part of
+[ADR-0433](0433-remote-libvirt-sysrq-and-crash-watch.md) for this tool is not usable for now. The
+crash watch only reads and is not affected.
+
+**Limits.** Debug sessions are not recorded yet (#3989). A guest can answer after the job of a command has
+ended, for example a job that was canceled or that failed with `no_console_output`. If a second request for the
+same command follows, or for the other one of the two that a kernel can lack, and only the late answer comes in time, it is saved for the second request. Nothing
+in the text of the kernel tells the two apart. If a worker is lost after it stored the object, the object
+has no row and stays until the reconciler removes it after the System is gone. A root user in the guest can print the line
+that names a command. If the host rotates the console log while the output is read, the job can fail with
+`no_console_output`, or the output can be incomplete.
+
+The server, the workers and the reconciler are stopped before the upgrade to this version. Migration
+0227 fails the SysRq jobs that were running or waited for another attempt, with `sysrq_not_repeated`.
+
 ### Amendment (2026-12-28): capturing a vmcore (#3943)
 
 `capture_vmcore` records its change before the provider call, by the rules above. This replaces "nor is
