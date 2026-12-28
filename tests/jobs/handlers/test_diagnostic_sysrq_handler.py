@@ -344,19 +344,27 @@ def test_dump_secret_is_redacted_in_the_stored_object(
     log = tmp_path / "console.log"
     log.write_bytes(b"boot\n")
     monkeypatch.setattr(local_console, "console_log_path", lambda _sid: log)
-    control = _FakeControl(log, b"sysrq: Show Memory\ndump password=hunter2 more\n")
+    registry = SecretRegistry()
+
+    class _Registering(_FakeControl):
+        def diagnostic_sysrq(self, domain_name: str, trigger: str) -> None:
+            registry.register("late-value", scope=None)
+            super().diagnostic_sysrq(domain_name, trigger)
+
+    control = _Registering(log, b"sysrq: Show Memory\ndump password=hunter2 more late-value\n")
     store = _FakeStore()
 
     async def _go() -> None:
         async with _pool(migrated_url) as pool:
             await pool.open()
             system_id = await _seed_ready_system(pool, SystemState.READY)
-            await _run(pool, store, control, await _job(pool, system_id, "show_memory"))
+            job = await _job(pool, system_id, "show_memory")
+            await _run(pool, store, control, job, secret_registry=registry)
 
     asyncio.run(_go())
 
     stored = b"".join(data for data, _s, _r in store.objects.values())
-    assert b"hunter2" not in stored
+    assert b"hunter2" not in stored and b"late-value" not in stored
     assert b"[REDACTED]" in stored
 
 

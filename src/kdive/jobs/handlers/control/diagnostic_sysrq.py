@@ -125,10 +125,11 @@ def header_pattern(command: SysRqCommand) -> re.Pattern[bytes]:
 
     Older kernels write ``SysRq : `` for ``sysrq: ``.
     """
-    texts = [re.escape(SYSRQ_HEADERS[command.trigger])]
+    texts = re.escape(SYSRQ_HEADERS[command.trigger]) + rb"[\r\n]"
     if command.trigger in MAY_LACK_HANDLER:
-        texts.append(re.escape(SYSRQ_HELP.removeprefix(b"sysrq: ")) + rb"[^\r\n]*")
-    return re.compile(rb"sysrq ?: (?:" + b"|".join(texts) + rb")[\r\n]", re.IGNORECASE)
+        # Without the end of the line: a guest can write a long one, and each try would read it all.
+        texts += b"|" + re.escape(SYSRQ_HELP.removeprefix(b"sysrq: "))
+    return re.compile(rb"sysrq ?: (?:" + texts + b")", re.IGNORECASE)
 
 
 async def capture_console_delta(
@@ -183,13 +184,20 @@ async def capture_console_delta(
     return CaptureResult(raw, exit_reason, earlier)
 
 
-def redacted_output(result: CaptureResult, header: re.Pattern[bytes], redactor: Redactor) -> bytes:
-    """Redact the capture as a whole, then drop what was printed before the own header."""
+def redacted_output(
+    result: CaptureResult, header: re.Pattern[bytes], redactor: Redactor
+) -> bytes | None:
+    """Redact the capture as a whole, then drop what was printed before the own header.
+
+    Return ``None`` if the place of the own header is not certain: the guest answered this command
+    more than once, so an answer may belong to an earlier request, or redaction removed a header.
+    """
     redacted = redactor.redact_text(result.raw.decode("utf-8", "replace")).encode("utf-8")
-    own = list(header.finditer(redacted))[result.earlier :]
-    if not own:  # redaction took a header away, so the place is not known
-        return redacted
-    return redacted[redacted.rfind(b"\n", 0, own[0].start()) + 1 :]
+    headers = list(header.finditer(redacted))
+    count = sum(1 for _ in header.finditer(result.raw))
+    if count != result.earlier + 1 or len(headers) != count:
+        return None
+    return redacted[redacted.rfind(b"\n", 0, headers[-1].start()) + 1 :]
 
 
 def _console_reader(
@@ -396,7 +404,7 @@ def _not_repeated(exc: Exception) -> CategorizedError:
         f"{exc}; the command is not repeated automatically, because the guest may have run it; "
         "call control.diagnostic_sysrq again if it is needed",
         category=failure_category(exc),
-        details={"reason": "sysrq_not_repeated", **details},
+        details={**details, "reason": "sysrq_not_repeated"},
         terminal=True,
     )
 
@@ -450,7 +458,6 @@ async def diagnostic_sysrq_handler(
     ``kernel.sysrq`` restricts the requested operation, ADR-0292).
     """
     credential = incarnation_credential
-    redactor = Redactor(registry=secret_registry)
     payload = load_payload(job, SysRqPayload)
     system_id = UUID(payload.system_id)
     system = await SYSTEMS.get(conn, system_id)
@@ -492,7 +499,9 @@ async def diagnostic_sysrq_handler(
         )
     try:
         await require_claim(conn, job, credential=credential)
-        output = await _read_output(conn, change, payload.command, mark, read_console, redactor)
+        output = await _read_output(
+            conn, change, payload.command, mark, read_console, secret_registry
+        )
         return await _store_capture(
             conn, artifact_store, job, change, payload.command, output, credential=credential
         )
@@ -529,13 +538,13 @@ async def _read_output(
     command: SysRqCommand,
     mark: int,
     read_console: Callable[[], Awaitable[bytes]],
-    redactor: Redactor,
+    secret_registry: SecretRegistry,
 ) -> bytes:
     """Return what the kernel printed for ``command`` after ``mark``, redacted.
 
     Raises:
         CategorizedError: Another change of the System began meanwhile, the guest refused the
-            command, or it printed no header for it.
+            command, it printed no header for it, or its output cannot be told from other output.
     """
     header = header_pattern(command)
     result = await capture_console_delta(
@@ -550,7 +559,16 @@ async def _read_output(
     )
     await _require_undisturbed(conn, change)
     _refuse_without_output(result.exit_reason)
-    return redacted_output(result, header, redactor)
+    output = redacted_output(result, header, Redactor(registry=secret_registry))
+    if output is None:
+        raise _not_repeated(
+            CategorizedError(
+                "the start of the output is not certain: the console names this command more than "
+                "once, or the line was redacted",
+                category=ErrorCategory.CONFLICT,
+            )
+        )
+    return output
 
 
 def register_handlers(

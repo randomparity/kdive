@@ -678,9 +678,11 @@ count. Otherwise the stored object is deleted, and the job fails with `system_ch
 
 **Whose output it is.** Before, any new console text counted as the output. Now it begins at the line
 with which the kernel names the command, and only after the mark. Without such a line the job fails with
-`no_console_output`. So the output of one request is never saved for another. For the same reason a
+`no_console_output`. So output from before a request is never saved for it. For the same reason a
 command waits while the output of another command of the System is being read, for a minute at most, and
-then fails with `sysrq_in_progress`. The text before that line is redacted together with the output, so
+then fails with `sysrq_in_progress`. If the console names the command more than once after the mark, or
+redaction changed one of these lines, it is not certain where the output begins. Nothing is saved then,
+and the job fails with `sysrq_not_repeated`. The text before that line is redacted together with the output, so
 that a secret across the mark is found, and is then dropped. Other text that the guest prints during
 the report stays in it. The locks and the backtraces of all CPUs can be missing in a kernel. It
 then prints its SysRq help instead, which counts as the output, as before.
@@ -701,7 +703,11 @@ another host can be proved to have ended (#3934). So the remote part of
 [ADR-0433](0433-remote-libvirt-sysrq-and-crash-watch.md) for this tool is not usable for now. The
 crash watch only reads and is not affected.
 
-**Limits.** Debug sessions are not recorded yet (#3989). A root user in the guest can print the line
+**Limits.** Debug sessions are not recorded yet (#3989). A guest can answer after the job of a command has
+ended, for example a job that was canceled or that failed with `no_console_output`. If a second request for the
+same command follows and only the late answer comes in time, it is saved for the second request. Nothing
+in the text of the kernel tells the two apart. If a worker is lost after it stored the object, the object
+has no row and stays until the reconciler removes it after the System is gone. A root user in the guest can print the line
 that names a command. If the host rotates the console log while the output is read, the job can fail with
 `no_console_output`, or the output can be incomplete.
 

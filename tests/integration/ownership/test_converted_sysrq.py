@@ -11,12 +11,14 @@ from uuid import UUID
 import psycopg
 import pytest
 
+from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import JobKind, PowerAction
 from kdive.domain.operations.sysrq import SysRqCommand
 from kdive.jobs.handlers.change_guard import PROVED_ON_FAKE, FakeCase
 from kdive.jobs.handlers.control import diagnostic_sysrq
 from kdive.providers.fault_inject import work
 from kdive.providers.fault_inject.guest import FakeGuest
+from kdive.providers.fault_inject.lifecycle.control import FaultInjectControl
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from tests.integration.ownership.converted import (
     Scene,
@@ -207,6 +209,42 @@ def test_a_failed_call_is_not_repeated(migrated_url: str, authority_role_dsns: _
             world.end_call(steps=0)
         await _expect(world, job="failed", results=["partial"], calls=1)
         await _not_repeated(world)
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_failure_with_its_own_reason_is_not_repeated_either(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        unanswered = CategorizedError(
+            "the guest did not answer",
+            category=ErrorCategory.CONFIGURATION_ERROR,
+            details={"reason": "no_console_output"},
+        )
+        with patch.object(FaultInjectControl, "diagnostic_sysrq", side_effect=unanswered):
+            assert await world.work() is not None
+        await _expect(world, job="failed", results=["partial"], calls=0)
+        assert "did not answer" in await _failed(world, "sysrq_not_repeated")
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_two_answers_are_not_saved(migrated_url: str, authority_role_dsns: _Dsns) -> None:
+    """The first may be a late answer to an earlier request."""
+
+    async def drive(world: Scene) -> None:
+        real = diagnostic_sysrq.capture_console_delta
+
+        async def answered_twice(*args: Any, **kwargs: Any) -> Any:
+            _write(world, _MEMORY)
+            return await real(*args, **kwargs)
+
+        with patch.object(diagnostic_sysrq, "capture_console_delta", answered_twice):
+            assert await world.work() is not None
+        await _expect(world, job="failed", results=["completed"], calls=1)
+        await _failed(world, "sysrq_not_repeated")
+        assert await _outputs(world) == {}
 
     _run(migrated_url, authority_role_dsns, drive)
 

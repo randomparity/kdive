@@ -115,13 +115,16 @@ line with which the kernel names the command, for example `sysrq: Show Memory`.
 
 | `reason` of the job | Meaning | What to do |
 |---|---|---|
-| `sysrq_not_repeated` | The call failed, or an earlier attempt did not save the output | Read the console, then call again if needed |
+| `sysrq_not_repeated` | The call failed, an earlier attempt did not save the output, or the console names the command more than once | Read the console, then call again if needed |
 | `no_console_output` | The kernel did not name the command on the console within about ten seconds | Check the kernel configuration that the error names |
 | `sysrq_disabled` | `kernel.sysrq` in the guest forbids the command | Allow it in the guest |
 | `system_changed_state` | Something else changed the System while the output was read | Check `systems.get`, then call again |
 | `sysrq_in_progress` | Another SysRq command was still being read for a minute | Wait for its job, then call again |
 | `change_result_unknown` | Nobody can tell whether the guest got the command | `systems.reprovision` or `systems.teardown` |
 | `provider_change_not_recoverable` | The provider is remote-libvirt | Not possible for now |
+
+If a command failed with `no_console_output` or was canceled, the guest may still answer it later. Read
+the console before you send the same command again: a late answer can be saved for the new request.
 
 The output can contain other console text that the guest printed at the same time. A root user in the
 guest can print the same line, so the output is no proof against a hostile guest.

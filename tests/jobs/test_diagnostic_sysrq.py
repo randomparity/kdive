@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Awaitable, Callable
 from uuid import UUID, uuid4
 
@@ -235,6 +236,29 @@ def test_a_secret_across_the_mark_is_redacted() -> None:
     result = asyncio.run(_capture([before, before + b"ter2\n" + _H], seam_overlap=64))
     assert b"password=hunter2" in result.raw
     assert redacted_output(result, _HEADER, Redactor(registry=SecretRegistry())) == _H
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (b"", _H + b"late answer to an earlier request\n" + _H + b"own\n"),
+        (_H + b"earlier\nPassword: ", _H + b"own\n"),
+        (b"Password: " + _H + b"earlier\n", _H + b"own\n"),
+    ],
+    ids=["two answers", "own header redacted", "earlier header redacted"],
+)
+def test_output_with_an_uncertain_start_is_not_saved(before: bytes, after: bytes) -> None:
+    result = asyncio.run(_capture([before, before + after], seam_overlap=4096))
+    assert result.exit_reason == "stabilized"
+    assert redacted_output(result, _HEADER, Redactor(registry=SecretRegistry())) is None
+
+
+def test_a_long_console_line_does_not_stall_the_worker() -> None:
+    pattern = header_pattern(SysRqCommand.SHOW_LOCKS)
+    line = b"sysrq: HELP : loglevel(0-9) " * 40_000
+    started = time.monotonic()
+    assert sum(1 for _ in pattern.finditer(line)) == 40_000
+    assert time.monotonic() - started < 5
 
 
 @pytest.mark.parametrize("command", list(SysRqCommand))
