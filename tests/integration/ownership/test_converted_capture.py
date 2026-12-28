@@ -137,6 +137,8 @@ def test_case_that_a_real_provider_requires(
 
 def test_an_undisturbed_capture(migrated_url: str, authority_role_dsns: _Dsns) -> None:
     async def drive(world: Scene) -> None:
+        # A System that crashed before migration 0226 has no such row and can be captured too.
+        assert await world.rows("SELECT id FROM guest_crashes") == []
         assert await world.work() is not None
         await _expect(world, job="succeeded", results=["completed"], published=True)
         (row,) = await world.rows(
