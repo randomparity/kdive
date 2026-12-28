@@ -294,9 +294,10 @@ async def authorize_ssh_key_handler(
         CategorizedError: Nothing was changed. ``CONFLICT`` ``reason="guest_replaced"`` when the
             System got another guest after the request; ``CONFIGURATION_ERROR``
             ``reason="system_not_ready"`` when it left ``ready`` or is
-            about to be torn down; ``reason="change_result_unknown"`` after another change with an
-            unknown result; ``reason="ssh_not_provisioned"``
-            when it has no recorded SSH forward, or no bootstrap key; the provider's own
+            about to be torn down; ``reason="change_result_unknown"`` or
+            ``"debugger_result_unknown"`` after another change with an unknown result;
+            ``reason="ssh_not_provisioned"`` when it has no recorded SSH forward, or no
+            bootstrap key; the provider's own
             ``reason="system_domain_not_found"`` propagates unchanged when the System has no
             libvirt domain on the worker's connection, which is a different fault with a different
             fix (ADR-0658). The worker prefixes detail keys, so a client reads these as

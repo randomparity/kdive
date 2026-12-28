@@ -33,7 +33,6 @@ from kdive.mcp.tools.debug.operations.runtime import DebugRuntimeResolver
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.fault_inject.composition import build_runtime
-from kdive.providers.fault_inject.debug.gdb import FaultInjectDebugEngine
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.services.debug.changes import DebugChanges
 from tests.mcp.debug.session_support import pool as open_pool
@@ -66,8 +65,10 @@ _TOOLS: dict[str, tuple[dict[str, Any], str | None]] = {
 
 
 class _World:
-    def __init__(self, pool: AsyncConnectionPool, session: str, client: Client) -> None:
-        self.pool, self.session, self.client = pool, session, client
+    def __init__(
+        self, pool: AsyncConnectionPool, session: str, client: Client, owner: DebugRuntimeResolver
+    ) -> None:
+        self.pool, self.session, self.client, self.owner = pool, session, client, owner
 
     async def call(self, tool: str) -> ToolResponse:
         arguments = {"session_id": self.session, **_TOOLS[tool][0]}
@@ -104,7 +105,7 @@ async def _world(url: str) -> AsyncGenerator[_World]:
         app: FastMCP = FastMCP(name="t")
         registrar.register(app, pool, owner)
         async with Client(app) as client:
-            yield _World(pool, session, client)
+            yield _World(pool, session, client, owner)
 
 
 def _run(url: str, drive: Callable[[_World], Awaitable[None]]) -> None:
@@ -180,22 +181,34 @@ def test_a_caller_that_leaves_does_not_end_the_change_early(migrated_url: str) -
     async def drive(world: _World) -> None:
         await world.call("debug.list_threads")
         entered, release = threading.Event(), threading.Event()
-        set_breakpoint = FaultInjectDebugEngine.set_breakpoint
 
-        def slow(self: FaultInjectDebugEngine, *args: Any) -> Any:
+        def slow(*_args: Any) -> ToolResponse:
             entered.set()
             assert release.wait(30)
-            return set_breakpoint(self, *args)
+            return ToolResponse.success(world.session, "done")
 
-        with patch.object(FaultInjectDebugEngine, "set_breakpoint", slow):
-            call = asyncio.create_task(world.call("debug.set_breakpoint"))
+        # Canceling a client call does not reach the tool, so this cancels the call in the server.
+        call = asyncio.create_task(
+            runtime.run_engine_op_with_resolver(
+                world.pool,
+                request_context(),
+                world.session,
+                world.owner,
+                slow,
+                audit=runtime._op_audit("debug.set_breakpoint"),
+            )
+        )
+        try:
             assert await asyncio.to_thread(entered.wait, 10)
-            call.cancel()
-            await asyncio.wait((call,), timeout=1)
+            for _ in range(2):
+                call.cancel()
+                await asyncio.wait((call,), timeout=0.2)
+            assert not call.done()
             assert (await world.changes())[-1] == ("debug_breakpoint", None)
+        finally:
             release.set()
-            while (await world.changes())[-1][1] is None:
-                await asyncio.sleep(0.01)
+        with pytest.raises(asyncio.CancelledError):
+            await call
         assert (await world.changes())[-1] == ("debug_breakpoint", "completed")
 
     _run(migrated_url, drive)

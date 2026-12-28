@@ -7,7 +7,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
@@ -22,7 +22,7 @@ from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from kdive.services.debug import changes as debug_changes
 from kdive.services.debug.changes import DebugChanges
-from kdive.services.effects import EffectOperation, SystemHeld, is_held
+from kdive.services.effects import EffectOperation, EffectResult, SystemHeld, is_held
 from tests.reconciler.conftest import connect, seed_debug_session, seed_run, seed_system
 from tests.support.effects import add_service_run, hold_system, release_hold
 
@@ -203,6 +203,20 @@ def test_a_session_ends_with_the_guest_that_it_was_started_for(
     _run(migrated_url, authority_role_dsns, drive)
 
 
+def test_a_restart_that_was_running_when_the_session_started_makes_it_outdated(
+    migrated_url: str, authority_role_dsns: Callable[[str], str]
+) -> None:
+    async def drive(case: _Case) -> None:
+        change, _owner = await hold_system(case.owner, case.system, operation="power_reset")
+        await case.owner.execute("UPDATE debug_sessions SET created_at = clock_timestamp()")
+        await release_hold(case.owner, change, result="completed")
+        with pytest.raises(CategorizedError) as refused:
+            await case.make()
+        assert refused.value.details["code"] == "session_outdated"
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
 @pytest.mark.parametrize("operation", ["install", "authorize_ssh_key", "diagnostic_sysrq"])
 def test_a_change_that_leaves_the_guest_running_keeps_the_session(
     migrated_url: str, authority_role_dsns: Callable[[str], str], operation: str
@@ -277,6 +291,29 @@ def test_an_end_that_was_not_saved_is_saved_later(
         await case.changes.save_unsaved()
         assert await case.results() == [("debug_breakpoint", "completed", "service")]
         assert case.calls == 1 and not case.changes._unsaved
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_unsaved_ends_do_not_wait_for_each_other(
+    migrated_url: str,
+    authority_role_dsns: Callable[[str], str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """So a lost database delays the shutdown of a server only once."""
+
+    async def drive(case: _Case) -> None:
+        together = asyncio.Barrier(3)
+
+        async def settle(*_args: Any, **_kwargs: Any) -> bool:
+            async with together:
+                return True
+
+        monkeypatch.setattr(debug_changes, "settle_service_change", settle)
+        for _ in range(3):
+            case.changes._unsaved[uuid4()] = (case.system, EffectResult.COMPLETED)
+        await case.changes.save_unsaved()
+        assert not case.changes._unsaved
 
     _run(migrated_url, authority_role_dsns, drive)
 

@@ -40,10 +40,11 @@ _log = logging.getLogger(__name__)
 
 _SAVE_TIMEOUT_S = 5.0
 
-# These replace or restart the guest, so the session's gdb is no longer attached to it.
+# These replace or restart the guest, so the session's gdb is no longer attached to it. One that had
+# begun before the session counts too if it ended later. The caller sees that none is unfinished.
 _RESTARTED: LiteralString = (
     "SELECT 1 FROM effects e JOIN debug_sessions d ON d.id = %s "
-    "WHERE e.system_id = %s AND e.begun_at > d.created_at "
+    "WHERE e.system_id = %s AND e.closed_at > d.created_at "
     "AND e.operation IN ('provision', 'teardown', 'boot', 'power_on', 'power_off', 'power_cycle', "
     "'power_reset', 'force_crash') AND e.result IS DISTINCT FROM 'nothing' LIMIT 1"
 )
@@ -90,8 +91,8 @@ class DebugChanges:
 
     async def save_unsaved(self) -> None:
         """Try again to close each change whose end the database did not confirm."""
-        for change_id in tuple(self._unsaved):
-            await self._save(change_id)
+        # At the same time, so that a lost database delays a shutdown by one timeout only.
+        await asyncio.gather(*map(self._save, tuple(self._unsaved)))
 
     async def _begin(
         self, runtime: ProviderRuntime, session: DebugSession, operation: EffectOperation

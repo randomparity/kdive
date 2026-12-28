@@ -824,8 +824,9 @@ not hold the System for the whole session, nor while the guest runs after `debug
 
 **What is checked** under the System lock, when the change is saved: the session is live, the System is
 `ready` or `paused`, no teardown waits, no earlier change has an unknown result, and the guest is
-still the one that the session was started for. A boot, a power action, a forced crash or a new guest since then
-makes the session outdated, unless it is known to have done nothing. The call then fails with
+still the one that the session was started for. A boot, a power action, a forced crash or a new guest
+makes the session outdated if it ended after the session had started, unless it is known to have done
+nothing. The call then fails with
 `session_outdated`, and the user starts a new session. The time of a session now comes from the
 database, as the time of a change does, so that the two can be compared.
 
@@ -843,9 +844,11 @@ then the System stays held.
 **After an unknown result** the guest may be halted, or may run on with breakpoints that nobody knows.
 Whatever the call left there is part of the process that runs the guest, and ends with it. So the way
 out is wider than after a power action: besides `systems.reprovision` and `systems.teardown`,
-`control.power` with `off` and `runs.boot` are allowed. Everything else that changes the guest is
-refused with `debugger_result_unknown`. That includes `cycle`, `reset` and `on`: on libvirt the first
-two keep the process, and the third does nothing to a guest that is on. Once a power-off or a boot has
+`control.power` with `off` and `runs.boot` are allowed. Refused with `debugger_result_unknown` are an
+install, a new SSH key, a forced crash, a SysRq command, a new debug session, further debugger calls,
+and the power actions `cycle`, `reset` and `on`: on libvirt the first two keep the process, and the third
+does nothing to a guest that is on. Resuming a paused guest, restoring a snapshot, devices and traffic
+capture are not checked yet (#3951). Once a power-off or a boot has
 completed, the call no longer counts. A failed one changes nothing about it. If another change of the
 guest has an unknown result too, only the stricter rule of that change applies. For a Run that is
 already booted, `runs.boot` needs `force=true`, because it would otherwise only return the old job.

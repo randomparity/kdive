@@ -486,8 +486,9 @@ def _register_systems_authorize_ssh_key(
         the System was reprovisioned after the call, and ``system_not_ready`` if a teardown
         of the System is waiting or its allocation has ended. After an install, boot, power action
         or SysRq command with an unknown result it fails ``change_result_unknown``;
-        ``systems.reprovision`` and ``systems.teardown`` are the ways out. A new request is then
-        refused.
+        ``systems.reprovision`` and ``systems.teardown`` are the ways out. After a debugger call
+        with an unknown result it fails ``debugger_result_unknown``, and ``runs.boot`` with
+        ``force=true`` is a way out too. A new request is then refused.
 
         Each authorization job gives guest sshd up to {authorize_preflight_deadline_s} seconds on
         the worker's monotonic clock to answer its preflight, including reconnecting a forward
