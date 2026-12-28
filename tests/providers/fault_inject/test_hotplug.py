@@ -13,8 +13,10 @@ from kdive.providers.fault_inject.capabilities import HOTPLUG_BEHAVIOUR_KEY
 from kdive.providers.fault_inject.composition import build_runtime
 from kdive.providers.fault_inject.faulting.engine import FaultEngine
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
+from kdive.providers.fault_inject.lifecycle.control import FaultInjectControl
 from kdive.providers.fault_inject.lifecycle.faulted import FaultedHotplug
 from kdive.providers.fault_inject.lifecycle.hotplug import FaultInjectHotplug, HotplugBehaviour
+from kdive.providers.fault_inject.work import FaultInjectWork
 from kdive.providers.ports.lifecycle import DeviceHotplugger, DeviceSpec, HotplugDeviceKind
 
 _SYSTEM = UUID("44444444-4444-4444-4444-444444444444")
@@ -27,6 +29,13 @@ def _port(behaviour: HotplugBehaviour | None = None) -> FaultInjectHotplug:
     inventory = FaultInjectInventory()
     inventory.record(_SYSTEM, _DOMAIN)
     return FaultInjectHotplug(inventory, behaviour)
+
+
+def _power(port: FaultInjectHotplug, action: PowerAction) -> None:
+    inventory = port._inventory
+    work = FaultInjectWork(inventory)
+    control = FaultInjectControl(inventory, work, invocation=ProviderInvocation.synchronous())
+    control.power(_DOMAIN, action)
 
 
 def _raises(category: ErrorCategory, reason: str) -> pytest.RaisesExc[CategorizedError]:
@@ -182,7 +191,7 @@ def test_hang_unplug_never_settles() -> None:
 
 def test_plug_into_a_stopped_domain_is_domain_not_running() -> None:
     port = _port()
-    port.note_power(_DOMAIN, PowerAction.OFF)
+    _power(port, PowerAction.OFF)
 
     with _raises(ErrorCategory.INFRASTRUCTURE_FAILURE, "domain_not_running"):
         port.plug(_DOMAIN, _NIC)
@@ -192,7 +201,7 @@ def test_power_off_drops_devices_and_unplug_still_succeeds_with_a_handle() -> No
     port = _port()
     handle = port.plug(_DOMAIN, _DISK).provider_handle
 
-    port.note_power(_DOMAIN, PowerAction.OFF)
+    _power(port, PowerAction.OFF)
 
     assert port.is_attached(_DOMAIN, _DISK.device_id, handle, kind=HotplugDeviceKind.DISK) is False
     assert port.unplug(_DOMAIN, _DISK.device_id, handle, kind=HotplugDeviceKind.DISK) is True
@@ -200,11 +209,11 @@ def test_power_off_drops_devices_and_unplug_still_succeeds_with_a_handle() -> No
 
 def test_power_on_after_off_accepts_a_plug_and_cycle_drops_devices() -> None:
     port = _port()
-    port.note_power(_DOMAIN, PowerAction.OFF)
-    port.note_power(_DOMAIN, PowerAction.ON)
+    _power(port, PowerAction.OFF)
+    _power(port, PowerAction.ON)
     handle = port.plug(_DOMAIN, _NIC).provider_handle
 
-    port.note_power(_DOMAIN, PowerAction.CYCLE)
+    _power(port, PowerAction.CYCLE)
 
     assert port.is_attached(_DOMAIN, _NIC.device_id, handle, kind=HotplugDeviceKind.NIC) is False
     assert port.plug(_DOMAIN, _NIC).settled is True
@@ -215,7 +224,7 @@ def test_reset_and_resume_keep_devices(action: PowerAction) -> None:
     port = _port()
     handle = port.plug(_DOMAIN, _NIC).provider_handle
 
-    port.note_power(_DOMAIN, action)
+    _power(port, action)
 
     assert port.is_attached(_DOMAIN, _NIC.device_id, handle, kind=HotplugDeviceKind.NIC) is True
 
@@ -234,7 +243,7 @@ def test_release_all_clears_the_domain_and_is_idempotent() -> None:
 
 def test_release_all_keeps_a_stopped_domain_stopped() -> None:
     port = _port()
-    port.note_power(_DOMAIN, PowerAction.OFF)
+    _power(port, PowerAction.OFF)
 
     port.release_all(_DOMAIN)
 

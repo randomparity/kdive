@@ -50,7 +50,8 @@ class FaultInjectInventory:
             self._domains[domain_name] = system_id
             self._draws.pop(domain_name, None)
             old = self._guests.get(domain_name, FakeGuest())
-            self._guests[domain_name] = FakeGuest(generation=old.generation + 1)
+            generation = old.generation + 1
+            self._guests[domain_name] = FakeGuest(generation=generation, power=generation)
 
     def forget(self, domain_name: str) -> None:
         with self._lock:
@@ -74,14 +75,14 @@ class FaultInjectInventory:
             self._guests[domain_name] = change(self._guests.get(domain_name, FakeGuest()))
 
     def running_kernel(self, system_id: UUID, run_id: UUID) -> RunningKernel:
-        """Answer ``RunningKernelPort``; without an install seen here, the kernel is unknown."""
+        """Answer ``RunningKernelPort``; unknown without an install seen here or without power."""
         with self._lock:
             guests = [
                 self._guests[name]
                 for name, owner in self._domains.items()
                 if owner == system_id and name in self._guests
             ]
-        if len(guests) != 1 or guests[0].installed is None:
+        if len(guests) != 1 or guests[0].installed is None or guests[0].power is None:
             return RunningKernel.UNKNOWN
         running = guests[0].running
         own = running is not None and running.run_id == run_id
@@ -92,7 +93,7 @@ class FaultInjectInventory:
         self.change_guest(domain_name, lambda guest: replace(guest, script=script))
 
     def restart(self, domain_name: str) -> None:
-        """Boot the domain again, as a boot job, a power cycle, a reset or a crash does."""
+        """Boot the domain again, as a boot job, a reset or a crash does. This turns it on."""
         self.change_guest(domain_name, FakeGuest.started)
 
     def next_draw(self, domain_name: str) -> tuple[UUID, int] | None:

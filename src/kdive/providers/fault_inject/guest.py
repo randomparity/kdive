@@ -1,4 +1,4 @@
-"""What install and boot leave on a fake guest, for a test to read and to script (#3942)."""
+"""What provider calls leave on a fake guest, for a test to read and to script (#3942, #3989)."""
 
 from __future__ import annotations
 
@@ -28,6 +28,9 @@ class FakeGuest:
     running: InstallRequest | None = None
     # Rises with each boot and with each new guest of the same name, and never goes back.
     generation: int = 0
+    # The generation in which the guest got its power, or None while it is off. A hot-plugged device
+    # lasts as long as this value. An off guest keeps ``running`` and ``booted`` of its last boot.
+    power: int | None = 0
     gone: bool = False  # torn down here, so late work finds nothing to change
     script: BootScript = BootScript()
     booted: BootScript = BootScript()  # the script of the current boot
@@ -36,6 +39,10 @@ class FakeGuest:
     def wrote(self, text: bytes) -> FakeGuest:
         """Return the guest after its current boot added ``text`` to its log."""
         return replace(self, logs=(*self.logs, (self.generation, text)))
+
+    def powered_on(self) -> FakeGuest:
+        """Return the guest after a power-on, which changes nothing if it is on already."""
+        return self.started() if self.power is None else self
 
     def started(self) -> FakeGuest:
         """Return the guest after it left its last boot for a new one; one that is gone stays."""
@@ -52,6 +59,7 @@ class FakeGuest:
             self,
             running=kernel,
             generation=generation,
+            power=generation if self.power is None else self.power,
             booted=self.script,
             logs=self.logs if log is None else (*self.logs, (generation, log)),
         )

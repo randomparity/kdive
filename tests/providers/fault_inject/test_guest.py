@@ -11,6 +11,7 @@ from uuid import uuid4
 import pytest
 
 from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.domain.operations.jobs import PowerAction
 from kdive.profiles.provisioning import ProvisioningProfile
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.runtime import ProviderRuntime
@@ -19,7 +20,8 @@ from kdive.providers.fault_inject.guest import BootScript, FakeGuest
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from kdive.providers.fault_inject.work import FaultInjectWork
-from kdive.providers.ports.lifecycle import InstallRequest
+from kdive.providers.ports.lifecycle import DeviceSpec, HotplugDeviceKind, InstallRequest
+from kdive.providers.ports.running_kernel import RunningKernel
 from kdive.providers.ports.work_status import (
     ChangeTarget,
     RecordedChange,
@@ -54,6 +56,9 @@ class _Fake:
 
     def boot(self) -> None:
         self.runtime.booter.boot(_SYSTEM)
+
+    def power(self, action: PowerAction) -> None:
+        self.runtime.controller.power(_NAME, action)
 
     def found(self, operation: str) -> WorkAnswer:
         change = RecordedChange(self.claim.identity, self.claim.claim_number, operation)
@@ -223,7 +228,9 @@ def test_a_reprovision_makes_a_new_guest_for_the_same_system(
     fake.runtime.provisioner.provision(_SYSTEM, cast(ProvisioningProfile, object()))
 
     assert fake.inventory.system_id_of(_NAME) == _SYSTEM
-    assert fake.inventory.guest(_NAME) == FakeGuest(generation=before.generation + 1)
+    assert fake.inventory.guest(_NAME) == FakeGuest(
+        generation=before.generation + 1, power=before.generation + 1
+    )
 
 
 def test_a_script_lasts_until_the_next_script_or_guest(fake: _Fake) -> None:
@@ -261,3 +268,193 @@ def test_the_gdbstub_answers_unless_the_current_boot_says_otherwise(fake: _Fake)
         connector.open_transport(handle, "gdbstub")
     assert refused.value.category is ErrorCategory.DEBUG_ATTACH_FAILURE
     connector.open_transport(handle, "drgn-live")
+
+
+_DISK = DeviceSpec(HotplugDeviceKind.DISK, "dev-disk", network=None, size_gb=4)
+_COMPLETED = WorkAnswer(WorkState.FINISHED, WorkFound.COMPLETED)
+_NOTHING = WorkAnswer(WorkState.FINISHED, WorkFound.NOTHING)
+
+
+def _has_disk(fake: _Fake) -> bool:
+    hotplug = fake.runtime.device_hotplug
+    assert hotplug is not None
+    return hotplug.is_attached(_NAME, _DISK.device_id, None, kind=HotplugDeviceKind.DISK)
+
+
+def _plug(fake: _Fake) -> None:
+    hotplug = fake.runtime.device_hotplug
+    assert hotplug is not None
+    hotplug.plug(_NAME, _DISK)
+    assert _has_disk(fake)
+
+
+@pytest.mark.parametrize(
+    ("action", "boots", "on", "keeps_devices"),
+    [
+        (PowerAction.ON, 0, True, True),
+        (PowerAction.OFF, 0, False, False),
+        (PowerAction.CYCLE, 1, True, False),
+        (PowerAction.RESET, 1, True, True),
+    ],
+)
+def test_a_power_action_on_a_guest_that_is_on(
+    fake: _Fake, action: PowerAction, boots: int, on: bool, keeps_devices: bool
+) -> None:
+    fake.install()
+    _plug(fake)
+    before = fake.inventory.guest(_NAME)
+
+    fake.power(action)
+
+    guest = fake.inventory.guest(_NAME)
+    assert fake.found(f"power_{action.value}") == _COMPLETED
+    assert guest.generation == before.generation + boots
+    assert guest.running == (_FIRST if boots else None)
+    assert (guest.power is not None) is on
+    assert _has_disk(fake) is keeps_devices
+
+
+@pytest.mark.parametrize(
+    ("action", "answer", "boots"),
+    [
+        (PowerAction.ON, _COMPLETED, 1),
+        (PowerAction.OFF, _COMPLETED, 0),
+        (PowerAction.CYCLE, _NOTHING, 0),
+        (PowerAction.RESET, _NOTHING, 0),
+    ],
+)
+def test_a_power_action_on_a_guest_that_is_off(
+    fake: _Fake, action: PowerAction, answer: WorkAnswer, boots: int
+) -> None:
+    fake.power(PowerAction.OFF)
+    fake.claim = replace(fake.claim, claim_number=3)
+    fake.runtime = fake.bind(delayed=False)
+    before = fake.inventory.guest(_NAME)
+
+    if answer == _COMPLETED:
+        fake.power(action)
+    else:
+        with pytest.raises(CategorizedError) as refused:
+            fake.power(action)
+        assert refused.value.category is ErrorCategory.CONTROL_FAILURE
+
+    guest = fake.inventory.guest(_NAME)
+    assert fake.found(f"power_{action.value}") == answer
+    assert guest.generation == before.generation + boots
+    assert (guest.power is not None) is bool(boots)
+
+
+def _force_crash(runtime: ProviderRuntime) -> None:
+    runtime.controller.force_crash(_NAME)
+
+
+def _sysrq(runtime: ProviderRuntime) -> None:
+    runtime.controller.diagnostic_sysrq(_NAME, "w")
+
+
+_SIGNALS = pytest.mark.parametrize(
+    ("operation", "call", "text"),
+    [
+        ("force_crash", _force_crash, b"Kernel panic - not syncing: NMI\n"),
+        ("diagnostic_sysrq", _sysrq, b"sysrq: trigger w\n"),
+    ],
+)
+
+
+@_SIGNALS
+def test_a_crash_or_sysrq_writes_to_the_log_of_the_current_boot(
+    fake: _Fake, operation: str, call: Callable[[ProviderRuntime], None], text: bytes
+) -> None:
+    before = fake.inventory.guest(_NAME)
+    call(fake.runtime)
+    assert fake.found(operation) == _COMPLETED
+    assert fake.inventory.guest(_NAME) == before.wrote(text)
+
+
+@_SIGNALS
+def test_a_guest_that_is_off_takes_no_crash_or_sysrq(
+    fake: _Fake, operation: str, call: Callable[[ProviderRuntime], None], text: bytes
+) -> None:
+    fake.power(PowerAction.OFF)
+    before = fake.inventory.guest(_NAME)
+    with pytest.raises(CategorizedError) as refused:
+        call(fake.runtime)
+    assert refused.value.category is ErrorCategory.CONTROL_FAILURE
+    assert fake.found(operation) == _NOTHING
+    assert fake.inventory.guest(_NAME) == before
+
+
+@pytest.mark.parametrize(
+    ("operation", "call"),
+    [
+        *(
+            (f"power_{action}", lambda runtime, a=action: runtime.controller.power(_NAME, a))
+            for action in PowerAction
+            if action is not PowerAction.RESUME
+        ),
+        ("force_crash", _force_crash),
+        ("diagnostic_sysrq", _sysrq),
+    ],
+)
+def test_a_control_call_that_was_cut_off_at_once_changed_nothing(
+    fake: _Fake, operation: str, call: Callable[[ProviderRuntime], None]
+) -> None:
+    before = fake.inventory.guest(_NAME)
+    assert fake.cut_short(operation, 0, call) == ErrorCategory.INFRASTRUCTURE_FAILURE
+    assert fake.found(operation) == _NOTHING
+    assert fake.inventory.guest(_NAME) == before
+
+
+def test_a_cycle_that_ended_halfway_left_the_guest_off(fake: _Fake) -> None:
+    _plug(fake)
+    before = fake.inventory.guest(_NAME)
+    fake.cut_short(
+        "power_cycle", 1, lambda runtime: runtime.controller.power(_NAME, PowerAction.CYCLE)
+    )
+    assert fake.found("power_cycle") == WorkAnswer(WorkState.FINISHED, WorkFound.PARTIAL)
+    assert fake.inventory.guest(_NAME) == replace(before, power=None)
+    assert not _has_disk(fake)
+
+
+def test_late_control_work_does_not_touch_a_guest_that_is_gone(fake: _Fake) -> None:
+    late = fake.bind(delayed=True)
+    change = RecordedChange(fake.claim.identity, fake.claim.claim_number, "power_reset")
+    with ThreadPoolExecutor(1) as pool:
+        running = pool.submit(late.controller.power, _NAME, PowerAction.RESET)
+        while fake.found("power_reset").state is not WorkState.RUNNING:
+            assert not running.done()
+        fake.runtime.provisioner.teardown(_NAME)
+        gone = fake.inventory.guest(_NAME)
+        fake.work.finish(change)
+        assert isinstance(running.exception(timeout=10), CategorizedError)
+    assert fake.found("power_reset") == _NOTHING
+    assert fake.inventory.guest(_NAME) == gone
+
+
+def test_a_guest_that_is_off_has_no_debugger_and_no_running_kernel(fake: _Fake) -> None:
+    fake.install()
+    fake.boot()
+    fake.power(PowerAction.OFF)
+    handle = fake.runtime.system_handle(_SYSTEM, None)
+    with pytest.raises(CategorizedError):
+        fake.runtime.connector.open_transport(handle, "gdbstub")
+    assert fake.inventory.running_kernel(_SYSTEM, _FIRST.run_id) is RunningKernel.UNKNOWN
+
+    fake.power(PowerAction.ON)
+    fake.runtime.connector.open_transport(handle, "gdbstub")
+    assert fake.inventory.running_kernel(_SYSTEM, _FIRST.run_id) is RunningKernel.EXPECTED
+
+
+def test_a_boot_turns_a_guest_on(fake: _Fake) -> None:
+    fake.power(PowerAction.OFF)
+    fake.boot()
+    guest = fake.inventory.guest(_NAME)
+    assert guest.power == guest.generation
+
+
+def test_a_new_guest_has_power_and_none_of_the_old_devices(fake: _Fake) -> None:
+    _plug(fake)
+    fake.power(PowerAction.OFF)
+    fake.runtime.provisioner.provision(_SYSTEM, cast(ProvisioningProfile, object()))
+    assert not _has_disk(fake)
+    _plug(fake)

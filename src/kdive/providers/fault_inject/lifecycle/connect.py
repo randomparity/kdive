@@ -31,7 +31,8 @@ def synthetic_port(handle: str) -> int:
 class FaultInjectConnect:
     """Connector port: open and close a loopback debug transport.
 
-    With an inventory, a guest whose current boot has no debugger refuses ``gdbstub``.
+    With an inventory, a guest that is off or whose current boot has no debugger refuses
+    ``gdbstub``.
     """
 
     def __init__(self, inventory: FaultInjectInventory | None = None) -> None:
@@ -46,15 +47,13 @@ class FaultInjectConnect:
     ) -> TransportHandle:
         if kind not in DEBUG_TRANSPORT_KINDS:
             raise config_error(f"unknown transport kind {kind!r}")
-        if (
-            kind == "gdbstub"
-            and self._inventory is not None
-            and not self._inventory.guest(str(system)).booted.debugger
-        ):
-            raise CategorizedError(
-                f"the gdbstub of {str(system)!r} does not answer in this boot",
-                category=ErrorCategory.DEBUG_ATTACH_FAILURE,
-            )
+        if kind == "gdbstub" and self._inventory is not None:
+            guest = self._inventory.guest(str(system))
+            if guest.power is None or not guest.booted.debugger:
+                raise CategorizedError(
+                    f"the gdbstub of {str(system)!r} does not answer",
+                    category=ErrorCategory.DEBUG_ATTACH_FAILURE,
+                )
         handle_kind = cast(TransportHandleKind, kind)
         endpoint = TransportHandleData(handle_kind, _LOOPBACK_HOST, synthetic_port(str(system)))
         return TransportHandle(endpoint.encode())

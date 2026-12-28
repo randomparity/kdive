@@ -250,7 +250,10 @@ def test_decode_rejects_out_of_range_port(port: int) -> None:
 
 
 def test_power_and_force_crash_succeed_on_the_happy_path() -> None:
-    control = FaultInjectControl()
+    inventory = FaultInjectInventory()
+    control = FaultInjectControl(
+        inventory, FaultInjectWork(inventory), invocation=ProviderInvocation.synchronous()
+    )
 
     control.power("fault-inject-domain", PowerAction.CYCLE)
     control.force_crash("fault-inject-domain")
