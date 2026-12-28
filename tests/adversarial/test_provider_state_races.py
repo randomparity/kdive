@@ -697,6 +697,8 @@ def test_force_crash_marker_refuses_racing_power(migrated_url: str) -> None:
                 assert (len(ctrl.crashed), crashed) in {(0, False), (1, True)}
                 assert len(ctrl.crashed) + len(ctrl.powered) >= 1
                 assert len(ctrl.powered) <= 1
+                async with pool.connection() as conn:
+                    await require_free(conn, UUID(system_id))  # neither order leaves a hold
 
     asyncio.run(_run())
 
