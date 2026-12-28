@@ -46,6 +46,10 @@ workers on the host so they can access KVM and libvirt.
     -e "live_vm_repo_version=$(git rev-parse HEAD)"
   ```
 
+  If the runner already takes jobs, add `-e github_runner_service_enabled=true`. Without it the play
+  stops the service of the runner and disables it. Run the play while no job runs. It fetches the
+  revision from GitHub, so push it first.
+
   A disposable hosted runner uses `deploy/systemd/install-live-worker-lifecycle.sh` after `uv
   sync`, passing the witness-member DSN only on standard input. That installer is the hosted-only
   provisioning step; persistent hosts use Ansible so accounts, directories, socket DAC, installed
