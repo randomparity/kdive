@@ -228,6 +228,7 @@ def test_build_runtime_crash_postmortem_reads_the_vmcore_build_id() -> None:
     with pytest.raises(LookupError, match="debuginfo fetched"):
         runtime.crash_postmortem.run_crash_postmortem(
             vmcore_ref="vmcore-ref",
+            vmcore_version_id="core-v1",
             debuginfo_ref="vmlinux-ref",
             expected_build_id=build_id,
             commands=["bt"],

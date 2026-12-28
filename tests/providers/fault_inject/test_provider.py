@@ -12,6 +12,7 @@ import kdive.providers.fault_inject.lifecycle.connect as connect_module
 from kdive.artifacts.storage import (
     ArtifactWriteRequest,
     ConditionalArtifactWriteRequest,
+    FetchedArtifact,
     StoredArtifact,
 )
 from kdive.domain.capture import CaptureMethod
@@ -47,6 +48,7 @@ _PROVISIONING_PROFILE = cast(ProvisioningProfile, object())
 class _FakeStore:
     def __init__(self) -> None:
         self.writes: list[ConditionalArtifactWriteRequest] = []
+        self.reads: list[tuple[str, str | None]] = []
 
     def put_artifact(self, request: ArtifactWriteRequest) -> StoredArtifact:
         return StoredArtifact(
@@ -63,6 +65,12 @@ class _FakeStore:
         return StoredArtifact(
             request.key, "etag", request.sensitivity, request.retention_class, "test-version"
         )
+
+    def get_artifact(
+        self, key: str, etag: str | None, *, version_id: str | None = None
+    ) -> FetchedArtifact:
+        self.reads.append((key, version_id))
+        return FetchedArtifact(b"core", Sensitivity.SENSITIVE, "vmcore")
 
 
 # --- Provision -------------------------------------------------------------------------
@@ -279,6 +287,7 @@ def test_crash_postmortem_returns_a_bounded_synthetic_transcript() -> None:
 
     output = retrieve.run_crash_postmortem(
         vmcore_ref="v",
+        vmcore_version_id="core-v1",
         debuginfo_ref="d",
         expected_build_id="b",
         commands=["bt"],
@@ -294,6 +303,7 @@ def test_crash_postmortem_rejects_disallowed_commands() -> None:
     with pytest.raises(CategorizedError) as exc:
         retrieve.run_crash_postmortem(
             vmcore_ref="v",
+            vmcore_version_id="core-v1",
             debuginfo_ref="d",
             expected_build_id="b",
             commands=["bt | sh"],
@@ -303,9 +313,11 @@ def test_crash_postmortem_rejects_disallowed_commands() -> None:
 
 
 def test_introspect_from_vmcore_and_live_return_plausible_shapes() -> None:
-    introspect = FaultInjectIntrospect()
+    introspect = FaultInjectIntrospect(store_factory=_FakeStore)
 
-    offline = introspect.from_vmcore(vmcore_ref="v", debuginfo_ref="d", expected_build_id="b")
+    offline = introspect.from_vmcore(
+        vmcore_ref="v", vmcore_version_id="core-v1", debuginfo_ref="d", expected_build_id="b"
+    )
     live = introspect.introspect_live(
         transport_handle="gdbstub://127.0.0.1:1234", helper="drgn", key_path="/tmp/key"
     )

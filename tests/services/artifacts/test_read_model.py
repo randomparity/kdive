@@ -8,7 +8,8 @@ from uuid import UUID, uuid4
 import psycopg
 from psycopg_pool import AsyncConnectionPool
 
-from kdive.artifacts.catalog.read_model import raw_pcap_key, raw_vmcore_key
+from kdive.artifacts.catalog.read_model import raw_pcap_key
+from kdive.artifacts.vmcore_retention import published_vmcore
 from kdive.domain.capture import CaptureMethod
 from tests.capture_store import journal_existing_test_pair
 from tests.integration._seed import seed_unbound_running_run
@@ -54,7 +55,7 @@ async def _artifact(
     )
 
 
-def test_raw_vmcore_key_returns_only_matching_unredacted_run_key(migrated_url: str) -> None:
+def test_published_vmcore_returns_only_the_pair_of_its_run(migrated_url: str) -> None:
     async def _run() -> None:
         async with AsyncConnectionPool(migrated_url, open=False) as pool:
             run_id = UUID(await seed_unbound_running_run(pool))
@@ -68,13 +69,14 @@ def test_raw_vmcore_key_returns_only_matching_unredacted_run_key(migrated_url: s
             await journal_existing_test_pair(
                 conn, str(run_id), raw_key, method=CaptureMethod.HOST_DUMP
             )
-            assert await raw_vmcore_key(conn, run_id) == raw_key
-            assert await raw_vmcore_key(conn, uuid4()) is None
+            published = await published_vmcore(conn, run_id)
+            assert published is not None and published.raw_key == raw_key
+            assert await published_vmcore(conn, uuid4()) is None
 
     asyncio.run(_run())
 
 
-def test_raw_vmcore_key_ignores_system_owned_core(migrated_url: str) -> None:
+def test_published_vmcore_ignores_system_owned_core(migrated_url: str) -> None:
     """A core owned by a System (the pre-ADR-0244 shape) is not resolved by run id."""
 
     async def _run() -> None:
@@ -86,7 +88,7 @@ def test_raw_vmcore_key_ignores_system_owned_core(migrated_url: str) -> None:
                 f"local/systems/{ident}/vmcore-host_dump",
                 owner_kind="systems",
             )
-            assert await raw_vmcore_key(conn, ident) is None
+            assert await published_vmcore(conn, ident) is None
 
     asyncio.run(_run())
 

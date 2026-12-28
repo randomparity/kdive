@@ -57,7 +57,8 @@ def _vmcore_introspect(
 ):
     return RemoteLibvirtVmcoreIntrospect(
         fetch_object=fetch or (lambda ref: b"core" if "core" in ref else b"vmlinux"),
-        fetch_versioned_object=fetch_versioned,
+        fetch_versioned_object=fetch_versioned
+        or (lambda ref, version: fetch(ref) if fetch else b"core"),
         read_vmcore_build_id=build_id,
         secret_registry=secret_registry or SecretRegistry(),
         open_program=open_program,
@@ -68,7 +69,12 @@ def _vmcore_introspect(
 def test_from_vmcore_off_gate_is_missing_dependency():
     introspect = _vmcore_introspect()  # no drgn seams
     with pytest.raises(CategorizedError) as exc:
-        introspect.from_vmcore(vmcore_ref="core", debuginfo_ref="vmlinux", expected_build_id="BID")
+        introspect.from_vmcore(
+            vmcore_ref="core",
+            vmcore_version_id="core-v1",
+            debuginfo_ref="vmlinux",
+            expected_build_id="BID",
+        )
     assert exc.value.category is ErrorCategory.MISSING_DEPENDENCY
     assert str(exc.value) == "offline drgn introspection runs only under the live_vm gate"
 
@@ -83,12 +89,13 @@ def test_from_vmcore_reusable_debuginfo_fetches_exact_version():
 
     introspect.from_vmcore(
         vmcore_ref="core",
+        vmcore_version_id="core-v1",
         debuginfo_ref="vmlinux",
         debuginfo_version_id="version-9",
         expected_build_id="BID",
     )
 
-    assert seen == [("vmlinux", "version-9")]
+    assert seen == [("core", "core-v1"), ("vmlinux", "version-9")]
 
 
 def test_from_vmcore_off_gate_does_not_fetch_when_either_seam_missing():
@@ -102,7 +109,12 @@ def test_from_vmcore_off_gate_does_not_fetch_when_either_seam_missing():
 
     introspect = _vmcore_introspect(run_helper=lambda prog, name: {}, fetch=tracking_fetch)
     with pytest.raises(CategorizedError) as exc:
-        introspect.from_vmcore(vmcore_ref="core", debuginfo_ref="vmlinux", expected_build_id="BID")
+        introspect.from_vmcore(
+            vmcore_ref="core",
+            vmcore_version_id="core-v1",
+            debuginfo_ref="vmlinux",
+            expected_build_id="BID",
+        )
     assert exc.value.category is ErrorCategory.MISSING_DEPENDENCY
     assert fetched == []  # gate short-circuited before fetching
 
@@ -137,7 +149,12 @@ def test_from_vmcore_build_id_mismatch_is_configuration_error():
         build_id=lambda b: "OTHER",
     )
     with pytest.raises(CategorizedError) as exc:
-        introspect.from_vmcore(vmcore_ref="core", debuginfo_ref="vmlinux", expected_build_id="BID")
+        introspect.from_vmcore(
+            vmcore_ref="core",
+            vmcore_version_id="core-v1",
+            debuginfo_ref="vmlinux",
+            expected_build_id="BID",
+        )
     assert exc.value.category is ErrorCategory.CONFIGURATION_ERROR
     assert str(exc.value) == (
         "captured vmcore build-id does not match the Run's debuginfo build-id"
@@ -159,7 +176,12 @@ def test_from_vmcore_opens_temp_files_holding_the_fetched_core_and_vmlinux():
         run_helper=lambda prog, name: {},
         fetch=lambda ref: b"CORE-DATA" if "core" in ref else b"VMLINUX-DATA",
     )
-    introspect.from_vmcore(vmcore_ref="core", debuginfo_ref="vmlinux", expected_build_id="BID")
+    introspect.from_vmcore(
+        vmcore_ref="core",
+        vmcore_version_id="core-v1",
+        debuginfo_ref="vmlinux",
+        expected_build_id="BID",
+    )
     assert contents == [(b"CORE-DATA", b"VMLINUX-DATA")]
 
 
@@ -177,7 +199,12 @@ def test_from_vmcore_reads_build_id_from_fetched_core_bytes():
         fetch=lambda ref: b"core-bytes" if "core" in ref else b"vmlinux",
         build_id=build_id,
     )
-    introspect.from_vmcore(vmcore_ref="core", debuginfo_ref="vmlinux", expected_build_id="BID")
+    introspect.from_vmcore(
+        vmcore_ref="core",
+        vmcore_version_id="core-v1",
+        debuginfo_ref="vmlinux",
+        expected_build_id="BID",
+    )
     assert seen == [b"core-bytes"]
 
 
@@ -194,7 +221,10 @@ def test_from_vmcore_returns_redacted_report():
         run_helper=lambda prog, name: helpers[name](prog),
     )
     out = introspect.from_vmcore(
-        vmcore_ref="core", debuginfo_ref="vmlinux", expected_build_id="BID"
+        vmcore_ref="core",
+        vmcore_version_id="core-v1",
+        debuginfo_ref="vmlinux",
+        expected_build_id="BID",
     )
     assert out.sysinfo["release"] == "6.1.0"
     assert out.truncated is False
@@ -212,7 +242,10 @@ def test_from_vmcore_routes_each_helper_section_into_its_report_field():
         run_helper=lambda prog, name: sections[name],
     )
     out = introspect.from_vmcore(
-        vmcore_ref="core", debuginfo_ref="vmlinux", expected_build_id="BID"
+        vmcore_ref="core",
+        vmcore_version_id="core-v1",
+        debuginfo_ref="vmlinux",
+        expected_build_id="BID",
     )
     assert out.tasks == {"tasks": [{"pid": 1}]}
     assert out.modules == {"modules": ["mod_a"]}
@@ -231,7 +264,10 @@ def test_from_vmcore_redacts_using_the_provider_secret_registry():
         secret_registry=registry,
     )
     out = introspect.from_vmcore(
-        vmcore_ref="core", debuginfo_ref="vmlinux", expected_build_id="BID"
+        vmcore_ref="core",
+        vmcore_version_id="core-v1",
+        debuginfo_ref="vmlinux",
+        expected_build_id="BID",
     )
     assert "hunter2-secret" not in str(out.sysinfo)
     assert "[REDACTED]" in str(out.sysinfo)

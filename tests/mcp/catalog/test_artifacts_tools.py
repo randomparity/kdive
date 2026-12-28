@@ -137,7 +137,7 @@ class _SearchStore:
         self.presigned_key: str | None = None
         self.presigned_expires_in: int | None = None
 
-    def head(self, key: str) -> HeadResult | None:
+    def head(self, key: str, *, version_id: str | None = None) -> HeadResult | None:
         self.headed = True
         if self.head_error is not None:
             raise self.head_error
@@ -152,7 +152,9 @@ class _SearchStore:
             version_id="test-version",
         )
 
-    def get_artifact(self, key: str, etag: str | None) -> FetchedArtifact:
+    def get_artifact(
+        self, key: str, etag: str | None, *, version_id: str | None = None
+    ) -> FetchedArtifact:
         self.got = True
         if self.get_error is not None:
             raise self.get_error
