@@ -215,6 +215,7 @@ def test_other_console_text_is_not_the_output() -> None:
     result = asyncio.run(_capture([b"", noise, noise, noise, noise + _H, noise + _H, noise + _H]))
     assert (result.exit_reason, result.raw) == ("stabilized", noise + _H)
     assert asyncio.run(_capture([b"", noise])).exit_reason == "no_output"
+    assert asyncio.run(_capture([_H, _H + noise])).exit_reason == "no_output", "an old answer"
 
 
 @pytest.mark.parametrize(

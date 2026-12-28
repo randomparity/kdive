@@ -496,7 +496,7 @@ async def diagnostic_sysrq_handler(
         return await _store_capture(
             conn, artifact_store, job, change, payload.command, output, credential=credential
         )
-    except ClaimLost:  # canceled, for example, so nobody waits for the output any more
+    except ClaimLost:  # the worker would log that no change was started
         return Finalized(None)
 
 

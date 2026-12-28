@@ -8,6 +8,7 @@ from typing import Any
 from unittest.mock import patch
 from uuid import UUID
 
+import psycopg
 import pytest
 
 from kdive.domain.operations.jobs import JobKind, PowerAction
@@ -24,6 +25,7 @@ from tests.integration.ownership.converted import (
     request_sysrq,
     run_scene,
 )
+from tests.support.effects import hold_system, release_hold
 
 type _Dsns = Callable[[str], str]
 type _Drive = Callable[[Scene], Awaitable[None]]
@@ -326,6 +328,83 @@ def test_a_command_does_not_wait_for_ever(migrated_url: str, authority_role_dsns
     async def _settled_first(world: Scene) -> None:
         await _expect(world, job="succeeded", results=["completed"], calls=1)
         assert await _outputs(world) == {world.job.id: _MEMORY}
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_command_does_not_wait_for_a_dead_worker(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        second = await request_sysrq(world.pool, world.system, world.resolver())
+        reached, go_on = asyncio.Event(), asyncio.Event()
+        real = diagnostic_sysrq.capture_console_delta
+
+        async def paused(*args: Any, **kwargs: Any) -> Any:
+            if not reached.is_set():
+                reached.set()
+                await go_on.wait()
+            return await real(*args, **kwargs)
+
+        with patch.object(diagnostic_sysrq, "capture_console_delta", paused):
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(world.work(renew=False))
+                await reached.wait()
+                await world.lease_expired()
+                await world.owner.execute(
+                    "UPDATE jobs SET created_at = now() WHERE id = %s", (world.job.id,)
+                )
+                done = await world.work()
+                assert done is not None and str(done.id) == second.object_id
+                go_on.set()
+        assert await _outputs(world) == {UUID(second.object_id): _MEMORY}
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+@pytest.mark.parametrize(
+    ("operation", "result"), [("authorize_ssh_key", "completed"), ("power_reset", "nothing")]
+)
+def test_a_change_that_leaves_the_guest_alone_keeps_the_output(
+    migrated_url: str, authority_role_dsns: _Dsns, operation: str, result: str
+) -> None:
+    async def drive(world: Scene) -> None:
+        real = diagnostic_sysrq.capture_console_delta
+
+        async def changed(*args: Any, **kwargs: Any) -> Any:
+            async with await psycopg.AsyncConnection.connect(migrated_url, autocommit=True) as conn:
+                change, _ = await hold_system(conn, world.system, operation=operation)
+                await release_hold(conn, change, result=result)
+            return await real(*args, **kwargs)
+
+        with patch.object(diagnostic_sysrq, "capture_console_delta", changed):
+            assert await world.work() is not None
+        assert await _outputs(world) == {world.job.id: _MEMORY}
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_command_is_sent_later_if_the_console_could_not_be_read(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        real = diagnostic_sysrq._console_reader
+
+        def failing(*args: Any) -> Callable[[], Awaitable[bytes]]:
+            read, reads = real(*args), iter([True])
+
+            async def once() -> bytes:
+                if next(reads, False):
+                    return await read()
+                raise ConnectionError("console is away")
+
+            return once
+
+        with patch.object(diagnostic_sysrq, "_console_reader", failing):
+            assert await world.work() is not None
+        await _expect(world, job="queued", results=["nothing"], calls=0)
+        assert await world.work() is not None
+        await _settled(world, results=["nothing", "completed"], calls=1)
 
     _run(migrated_url, authority_role_dsns, drive)
 
