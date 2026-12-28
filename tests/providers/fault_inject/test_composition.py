@@ -22,7 +22,7 @@ from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.profiles.provisioning import ProvisioningProfile
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.fault_inject import composition
-from kdive.providers.fault_inject._common import SYNTHETIC_BUILD_ID, TENANT
+from kdive.providers.fault_inject._common import SYNTHETIC_BUILD_ID, TENANT, fake_core
 from kdive.providers.fault_inject.debug.gdb import (
     FaultInjectDebugEngine,
     fault_inject_attach_seam,
@@ -42,6 +42,7 @@ from kdive.providers.fault_inject.lifecycle.install import FaultInjectInstall
 from kdive.providers.fault_inject.lifecycle.provisioning import FaultInjectProvisioning
 from kdive.providers.fault_inject.profile_policy import FaultInjectProfilePolicy
 from kdive.providers.fault_inject.retrieve import FaultInjectRetrieve
+from kdive.providers.fault_inject.work import FaultInjectWork
 from kdive.providers.infra.reaping import HostDomains, OwnedDomain
 from kdive.providers.ports.handles import SystemHandle
 from kdive.providers.ports.lifecycle import (
@@ -240,6 +241,16 @@ class _RecordingStore:
         return FetchedArtifact(b"core", Sensitivity.SENSITIVE, "vmcore")
 
 
+def _retrieve(store: _RecordingStore) -> FaultInjectRetrieve:
+    inventory = FaultInjectInventory()
+    return FaultInjectRetrieve(
+        inventory,
+        FaultInjectWork(inventory, store=store),
+        invocation=ProviderInvocation.synchronous(),
+        store_factory=lambda: store,
+    )
+
+
 def test_introspect_outputs_are_empty_but_non_null_collections() -> None:
     introspect = FaultInjectIntrospect(store_factory=_RecordingStore)
 
@@ -346,7 +357,7 @@ def test_clear_breakpoint_is_a_noop_for_an_unknown_number(tmp_path) -> None:
 
 def test_capture_writes_sensitive_and_redacted_vmcore_artifacts() -> None:
     store = _RecordingStore()
-    retrieve = FaultInjectRetrieve(store_factory=lambda: store)
+    retrieve = _retrieve(store)
     system_id = uuid4()
 
     run_id = uuid4()
@@ -359,7 +370,7 @@ def test_capture_writes_sensitive_and_redacted_vmcore_artifacts() -> None:
     assert redacted_req.sensitivity is Sensitivity.REDACTED
 
     for req in store.requests:
-        assert req.data == b"fault-inject-vmcore"
+        assert req.data == fake_core(system_id, 0)
         assert req.retention_class == "vmcore"
 
     assert output.raw.key == raw_req.key
@@ -367,11 +378,11 @@ def test_capture_writes_sensitive_and_redacted_vmcore_artifacts() -> None:
     assert output.redacted.key == redacted_req.key
     assert output.redacted.sensitivity is Sensitivity.REDACTED
     assert output.vmcore_build_id == SYNTHETIC_BUILD_ID
-    assert output.raw_size_bytes == len(b"fault-inject-vmcore")
+    assert output.raw_size_bytes == len(fake_core(system_id, 0))
 
 
 def test_crash_postmortem_maps_each_command_to_a_synthetic_result() -> None:
-    retrieve = FaultInjectRetrieve(store_factory=_RecordingStore)
+    retrieve = _retrieve(_RecordingStore())
 
     output = retrieve.run_crash_postmortem(
         vmcore_ref="v",
@@ -387,7 +398,7 @@ def test_crash_postmortem_maps_each_command_to_a_synthetic_result() -> None:
 
 
 def test_crash_postmortem_rejection_carries_the_reason_in_details() -> None:
-    retrieve = FaultInjectRetrieve(store_factory=_RecordingStore)
+    retrieve = _retrieve(_RecordingStore())
     bad_command = "bt | sh"
     reason = validate_crash_commands([bad_command])
     assert reason is not None

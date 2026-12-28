@@ -15,11 +15,8 @@ def test_queued_retry(migrated_url: str, bucket: Bucket, method: str, fault: boo
     exercise_retry(migrated_url, bucket, method, fault=fault)
 
 
-@pytest.mark.parametrize("method", ["diagnostic_sysrq", "gdbstub"])
-def test_ordinary_fake_keeps_unsupported_and_no_probe_boundaries(
-    migrated_url: str, bucket: Bucket, method: str
-) -> None:
-    exercise_ordinary_boundary(migrated_url, bucket, method)
+def test_ordinary_fake_keeps_the_no_probe_boundary(migrated_url: str, bucket: Bucket) -> None:
+    exercise_ordinary_boundary(migrated_url, bucket)
 
 
 def test_a_parent_slower_than_the_first_lease_keeps_the_claim_proof(
@@ -36,7 +33,7 @@ def test_a_parent_slower_than_the_first_lease_keeps_the_claim_proof(
         return claimed
 
     monkeypatch.setattr(retries.queue, "dequeue", slow_dequeue)
-    exercise_ordinary_boundary(migrated_url, bucket, "gdbstub")
+    exercise_ordinary_boundary(migrated_url, bucket)
     assert slowed == [1]
 
 
