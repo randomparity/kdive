@@ -754,3 +754,14 @@ The server, the workers and the reconciler are stopped before the upgrade to thi
 0228 fails the capture jobs that were running or waited for another attempt, with
 `capture_not_repeated`, because nothing recorded whether their call has ended. A job that had not begun
 runs as usual.
+
+### Amendment (2026-12-28): vmcore links and leftovers (#3943)
+
+This is an amendment because it removes one limit of the amendment on download links and changes
+nothing else in it. The limit said that the protection of a vmcore link "ends with the link and has
+no allowance for clocks". It now lasts 15 minutes longer than the link, like that of every other
+artifact. The protection is still the one of
+[ADR 0786](0786-vmcore-retention-write-fence.md), which records the change.
+
+The amendment on capturing a vmcore says that the sweep of unfinished pairs needs a retention time. That
+no longer holds: it needs only the verified baseline.

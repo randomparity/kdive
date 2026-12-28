@@ -1069,9 +1069,11 @@ VMCORE_RETENTION_DAYS = Setting(
     processes=_STORE_USERS,
     help=(
         "Optional positive days before Run-owned raw/redacted vmcore evidence is eligible for "
-        "retirement; unset disables deletion. Both Run and Investigation must be terminal. "
-        "Uses PostgreSQL time and the later sibling capture timestamp. Eligibility is not a "
-        "cleanup completion deadline. Disabling cannot restore retired evidence."
+        "retirement; unset keeps every published pair. Leftovers of captures that published "
+        "nothing are deleted either way, once the retention baseline exists. A published pair "
+        "is retired only when both its Run and its Investigation are terminal. Uses PostgreSQL "
+        "time and the later sibling capture timestamp. Eligibility is not a cleanup completion "
+        "deadline. Disabling cannot restore retired evidence."
     ),
     suggest="a positive integer number of days; leave unset to retain evidence",
 )
