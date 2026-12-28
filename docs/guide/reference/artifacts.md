@@ -181,6 +181,8 @@ protected_until, retired_at and protection_reason. Timestamps are absolute UTC o
 PostgreSQL reference clock, per Run raw/redacted pair. eligible_at is earliest possible
 reclamation, not a cleanup completion deadline; open Investigations remain protected.
 A retired authorized Run returns not_found with reason vmcore_retired; use runs.get.
+Only the object version recorded at capture is read. If it is gone, the call returns
+stale_handle with reason vmcore_version_gone; no other version is read in its place.
 Original retired bytes cannot be restored by recapture. Reads remain protected while
 their database session holds the Run lock; session loss returns infrastructure_failure
 and requires retrying the read.
@@ -233,6 +235,8 @@ protected_until, retired_at and protection_reason. Timestamps are absolute UTC o
 PostgreSQL reference clock, per Run raw/redacted pair. eligible_at is earliest possible
 reclamation, not a cleanup completion deadline; open Investigations remain protected.
 A retired authorized Run returns not_found with reason vmcore_retired; use runs.get.
+Only the object version recorded at capture is read. If it is gone, the call returns
+stale_handle with reason vmcore_version_gone; no other version is read in its place.
 Original retired bytes cannot be restored by recapture. Reads remain protected while
 their database session holds the Run lock; session loss returns infrastructure_failure
 and requires retrying the read.

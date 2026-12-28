@@ -69,6 +69,7 @@ class CrashPostmortem(Protocol):
         self,
         *,
         vmcore_ref: str,
+        vmcore_version_id: str,
         debuginfo_ref: str,
         debuginfo_version_id: str | None = None,
         expected_build_id: str,
@@ -76,10 +77,14 @@ class CrashPostmortem(Protocol):
     ) -> CrashOutput:
         """Run a bounded crash-command batch over a captured vmcore.
 
+        ``vmcore_version_id`` is the object version that the capture recorded. When it is gone,
+        the port raises ``vmcore_version_gone``; it never reads another version of the key.
+
         Raises:
             CategorizedError: ``CONFIGURATION_ERROR`` for malformed refs, command batches, or
                 build-id mismatch, ``MISSING_DEPENDENCY`` for unavailable object-store or
-                crash seams, or ``INFRASTRUCTURE_FAILURE`` for object-store IO failures.
+                crash seams, ``STALE_HANDLE`` when an object is gone, or
+                ``INFRASTRUCTURE_FAILURE`` for object-store IO failures.
         """
         ...
 
@@ -91,16 +96,20 @@ class VmcoreIntrospector(Protocol):
         self,
         *,
         vmcore_ref: str,
+        vmcore_version_id: str,
         debuginfo_ref: str,
         debuginfo_version_id: str | None = None,
         expected_build_id: str,
     ) -> IntrospectOutput:
         """Inspect a captured vmcore through the provider's offline helper.
 
+        ``vmcore_version_id`` is bound as in :meth:`CrashPostmortem.run_crash_postmortem`.
+
         Raises:
             CategorizedError: ``CONFIGURATION_ERROR`` for malformed refs or build-id
                 mismatch, ``MISSING_DEPENDENCY`` for unavailable object-store or helper
-                seams, or ``INFRASTRUCTURE_FAILURE`` for object-store IO failures.
+                seams, ``STALE_HANDLE`` when an object is gone, or ``INFRASTRUCTURE_FAILURE``
+                for object-store IO failures.
         """
         ...
 
