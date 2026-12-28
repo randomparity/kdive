@@ -123,6 +123,7 @@ reads that file after `kdive.env`. systemd reads it as root, so mode 0600 and ow
   that earlier runs stay open. They end when the process is gone and the unit stops or starts again.
   A System that such a run was changing stays held until then.
 - **No core dumps.** A process with a recorded start writes none, because its memory holds the secret.
+  To attach a debugger or a profiler to it, be root.
 - **Several hosts share a database.** Give each its own host name. A start on a host with the same
   name but another boot counts as a reboot of the first one.
 

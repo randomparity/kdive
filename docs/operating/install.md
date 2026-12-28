@@ -84,6 +84,8 @@ released while the other host may still change its guest.
 
 This applies to a server and a reconciler that run as system units on a host with the live-worker
 lifecycle. The start fails with `the service witness needs Linux 6.5 or later` on an older kernel.
+If the witness's journal says that a directory `must belong to root`, the directory named there must
+belong to root; run the installer again.
 See [recorded starts and ends](systemd.md#recorded-starts-and-ends).
 
 ### Every host needs a KDIVE host ID
