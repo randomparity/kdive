@@ -33,7 +33,7 @@ run the same recipes locally rather than reinventing the underlying command:
 | `uv run python -m pytest tests/mcp/lifecycle/test_allocations_tools.py::test_request_under_cap_grants -q` | example single database-backed test, including disposable Postgres startup | ~4 s |
 | `just test-changed` | tests mapped from branch and working-tree changes; unmappable changes fall back to the full suite | Selection-dependent |
 | `just test-lf` | cached last failures; an empty/stale cache can run the full suite | Selection-dependent |
-| `just test-shard mcp-db` / `just test-shard other` | CI partitions: `tests/mcp` + `tests/db`, or the remaining tests; same exclusions and parallelism as `just test` | — |
+| `just test-shard mcp-db` / `just test-shard stack-scripts` / `just test-shard other` | CI partitions: `tests/mcp` + `tests/db`, `tests/integration/live_stack` + `tests/scripts`, or the remaining tests; same exclusions and parallelism as `just test` | — |
 | `just test-verbose` | same selection as `just test` with full error output (`-vv --tb=long`); optional path arguments scope the run, and passing any argument makes it serial | — |
 | `just test-live` | the native `live_vm` suite (needs a KVM/libvirt host + kdump guest image); declares the `throwaway`, `provisioned` and `debug-stepping` env families up front, and fails loud naming the tier rather than exiting 0 when no proof actually ran | — |
 | `just test-live-tcg` | the emulated foreign-arch (`live_vm_tcg`) tier: the four ppc64le proofs; needs the foreign qemu emulator + a running stack, and fails loud naming the tier rather than exiting 0 when no proof actually ran | — |
@@ -105,7 +105,7 @@ For the timed unit-test file without Docker, use
 For a single database-backed test (requires Docker):
 `uv run python -m pytest tests/mcp/lifecycle/test_allocations_tools.py::test_request_under_cap_grants -q`.
 
-CI partitions the ordinary suite into `mcp-db` and `other` with `just test-shard`;
+CI partitions the ordinary suite into `mcp-db`, `stack-scripts` and `other` with `just test-shard`;
 local `just test` and `just ci` run the whole selection. The required CI check also
 includes a separate Compose volume-persistence proof that `just ci` does not run.
 See [the contributor gate guide](CONTRIBUTING.md#pull-request-gate).
