@@ -202,16 +202,20 @@ def test_version_deleted_between_the_two_store_reads_is_refused(
     _check(migrated_url, minio_store, body)
 
 
+def _store_down(*_args: object, **_kwargs: object) -> object:
+    raise CategorizedError("store down", category=ErrorCategory.INFRASTRUCTURE_FAILURE)
+
+
 def test_store_outage_is_not_reported_as_a_lost_version(
     migrated_url: str, minio_store: ObjectStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def body(pool: AsyncConnectionPool, core: _Core) -> None:
-        def down(*_args: object, **_kwargs: object) -> object:
-            raise CategorizedError("store down", category=ErrorCategory.INFRASTRUCTURE_FAILURE)
-
-        monkeypatch.setattr(minio_store, "head", down)
+        monkeypatch.setattr(minio_store, "head", _store_down)
         response = await _get(pool, core, minio_store)
         assert response.data["content_unavailable"] == "store_error"
+        raw = await _raw(pool, core, minio_store)
+        assert raw.error_category == ErrorCategory.INFRASTRUCTURE_FAILURE
+        assert raw.data.get("reason") != "vmcore_version_gone" and raw.refs == {}
 
     _check(migrated_url, minio_store, body)
 
@@ -321,6 +325,22 @@ def test_analysis_refuses_when_the_recorded_version_is_gone(
     async def body(pool: AsyncConnectionPool, core: _Core) -> None:
         minio_store.delete_version(core.keys[0], core.versions[0])
         _assert_gone(await analyze(pool, core, _fake_provider(minio_store)))
+
+    _check(migrated_url, minio_store, body)
+
+
+@_ANALYZERS
+def test_analysis_does_not_call_an_outage_a_lost_version(
+    migrated_url: str,
+    minio_store: ObjectStore,
+    monkeypatch: pytest.MonkeyPatch,
+    analyze: _Analyze,
+) -> None:
+    async def body(pool: AsyncConnectionPool, core: _Core) -> None:
+        monkeypatch.setattr(minio_store, "get_artifact", _store_down)
+        response = await analyze(pool, core, _fake_provider(minio_store))
+        assert response.error_category == ErrorCategory.INFRASTRUCTURE_FAILURE
+        assert response.data.get("reason") != "vmcore_version_gone"
 
     _check(migrated_url, minio_store, body)
 

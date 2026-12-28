@@ -22,14 +22,17 @@ from kdive.store.objectstore import ObjectStore
 class _Versions:
     """A store with several versions of one core; a read without a version gets the newest."""
 
-    def __init__(self, cores: dict[str, bytes]) -> None:
+    def __init__(self, cores: dict[str, bytes], *, down: bool = False) -> None:
         self.cores = cores
+        self.down = down
 
     def get_artifact(
         self, key: str, etag: str | None, *, version_id: str | None = None
     ) -> FetchedArtifact:
         if key == "vmlinux":
             return FetchedArtifact(b"vmlinux", Sensitivity.SENSITIVE, "build")
+        if self.down:
+            raise CategorizedError("store down", category=ErrorCategory.INFRASTRUCTURE_FAILURE)
         data = self.cores.get(version_id or list(self.cores)[-1])
         if data is None:
             raise CategorizedError("gone", category=ErrorCategory.STALE_HANDLE)
@@ -119,3 +122,14 @@ def test_real_provider_refuses_when_the_recorded_core_is_gone(read: _Read) -> No
 
     assert refused.value.category is ErrorCategory.STALE_HANDLE
     assert refused.value.details == {"reason": "vmcore_version_gone"}
+
+
+@_READERS
+def test_real_provider_does_not_call_an_outage_a_lost_core(read: _Read) -> None:
+    store = cast(ObjectStore, _Versions({"recorded": b"recorded core"}, down=True))
+
+    with pytest.raises(CategorizedError) as failed:
+        read(store, lambda _data: "BID")
+
+    assert failed.value.category is ErrorCategory.INFRASTRUCTURE_FAILURE
+    assert failed.value.details.get("reason") != "vmcore_version_gone"
