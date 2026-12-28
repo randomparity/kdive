@@ -50,6 +50,7 @@ from kdive.profiles.provisioning import ProvisioningProfile
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import ProviderRuntime
 from kdive.providers.ports.retrieve import CrashPostmortem
+from kdive.security import audit
 from kdive.security.artifacts.crash_commands import validate_crash_commands
 from kdive.security.authz.context import RequestContext
 from kdive.security.authz.rbac import Role, require_role
@@ -315,8 +316,8 @@ async def _fetch_vmcore(
                 # unkeyed — default — path has no envelope replay at all. Its replay is the fixed
                 # dedup key below, which `queue.enqueue` returns unchanged, so the same rule needs
                 # its own probe here. A succeeded or unfinished job replays. A failed or canceled
-                # one is restarted (#3943): it published no core, the System is still crashed, and
-                # the admission below refuses while its call may still be running.
+                # one is restarted (#3943): the System is still crashed, and the admission below
+                # refuses while its call may still be running.
                 #
                 # Which control tools need this varies, and the difference is load-bearing:
                 # `control.power`, `control.diagnostic_sysrq` and `control.capture_traffic` mix a
@@ -325,8 +326,8 @@ async def _fetch_vmcore(
                 # `control.watch_for_crash` use stable keys with no suffix and do need one.
                 #
                 # Unconditional, and against the exact key the enqueue uses. `dedup_key` here
-                # does not vary with `idempotency_key`, so a fresh key cannot mint fresh work --
-                # `queue.enqueue` returns the prior row either way -- and denying it would be the
+                # does not vary with `idempotency_key`, so a fresh key never makes a second job.
+                # The state of the prior row alone decides, and denying a replay would be the
                 # same divergence as denying an unkeyed repeat (#2117 review).
                 replay = await dedup_replay(conn, dedup_key, recycle=_RESTART)
                 if replay is not None:
@@ -348,6 +349,19 @@ async def _fetch_vmcore(
                     job_authorizing(ctx, run.project),
                     dedup_key,
                     recycle=_RESTART,
+                )
+                # A job that starts again keeps its first requester, so record this one.
+                await audit.record(
+                    conn,
+                    ctx,
+                    audit.AuditEvent(
+                        tool=_VMCORE_FETCH_KIND,
+                        object_kind="runs",
+                        object_id=uid,
+                        transition="capture_vmcore:queued",
+                        args={"run_id": str(uid), "job_id": str(job.id)},
+                        project=run.project,
+                    ),
                 )
                 return job_envelope(job, "run_id", uid)
 

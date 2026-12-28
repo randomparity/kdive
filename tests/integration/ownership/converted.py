@@ -528,10 +528,11 @@ async def request_capture(
     method: CaptureMethod = CaptureMethod.KDUMP,
     *,
     key: str | None = None,
+    principal: str = "user-1",
 ) -> ToolResponse:
     """Ask for the vmcore of the Run's System as a contributor does."""
     handlers = VmcoreHandlers(_resolver({}, {}, {}, delayed=False), SecretRegistry())
-    ctx = request_context(Role.CONTRIBUTOR)
+    ctx = request_context(Role.CONTRIBUTOR, principal=principal)
     return await handlers.fetch_vmcore(
         pool, ctx, run_id=str(run), method=method, idempotency_key=key
     )

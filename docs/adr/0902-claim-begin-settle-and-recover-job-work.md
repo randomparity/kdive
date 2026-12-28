@@ -740,10 +740,12 @@ again. A job that succeeded, waits or runs is returned as it is.
 - **Only the same crash.** The System must still be `crashed`. The worker checks this again under the
   System lock before it calls the provider. No state leads from `crashed` back to a running guest.
 - **Never a second core.** The core is published in the transaction that completes its job. A failed or
-  canceled job therefore has none. The new attempt writes two new objects, and those of a lost attempt
-  remain leftovers for the retention sweep.
+  canceled job therefore has none. Before migration 0228 a core could be published shortly before its
+  job ended; a restart then returns that core and calls no provider. Otherwise the new attempt writes
+  two new objects, and those of a lost attempt remain leftovers for the retention sweep.
 - **Two callers** who ask at the same time restart the job once and get the same job.
 - **A repeated idempotency key** returns its old answer and restarts nothing.
+- **Each request that queues the job is audited** with the user who made it. A restarted job keeps its
+  first requester, and the audit entry of the published core names that one.
 
-A different method is a different job, as before. A restarted job keeps the user who asked first as its
-requester.
+A different method is a different job, as before.

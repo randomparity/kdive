@@ -67,6 +67,52 @@ async def _captured_again(world: Scene, asked: ToolResponse) -> None:
     assert {row["object_key"] for row in named} == published
 
 
+async def _requests(world: Scene) -> list[str]:
+    rows = await world.rows(
+        "SELECT transition FROM audit_log WHERE tool = 'vmcore.fetch' "
+        "AND transition <> 'capture_vmcore' ORDER BY ts"
+    )
+    return [row["transition"] for row in rows]
+
+
+def test_an_unfinished_capture_is_returned_and_not_restarted(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        before = await _requests(world)
+        waiting = await _ask(world)
+        assert (waiting.status, waiting.object_id) == ("queued", str(world.job.id))
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(world.work(delayed=True))
+            await world.called()
+            running = await _ask(world)
+            assert (running.status, running.object_id) == ("running", str(world.job.id))
+            await _jobs(world, "running")
+            world.end_call()
+        await _jobs(world, "succeeded")
+        assert await _requests(world) == before
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_restart_is_audited_with_the_user_who_asked(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        await _fail(world)
+        await _ask(world, principal="second")
+        rows = await world.rows(
+            "SELECT principal, object_id FROM audit_log WHERE transition = 'capture_vmcore:queued' "
+            "ORDER BY ts DESC LIMIT 1"
+        )
+        (run,) = await world.rows("SELECT id FROM runs")
+        assert [(row["principal"], row["object_id"]) for row in rows] == [("second", run["id"])]
+        (job,) = await world.rows("SELECT authorizing FROM jobs")
+        assert job["authorizing"]["principal"] != "second"
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
 def test_a_failed_capture_is_made_again(migrated_url: str, authority_role_dsns: _Dsns) -> None:
     async def drive(world: Scene) -> None:
         await _fail(world)
@@ -173,11 +219,13 @@ def test_two_callers_restart_a_job_once(
 ) -> None:
     async def drive(world: Scene) -> None:
         await _fail(world)
+        before = await _requests(world)
         with caplog.at_level(logging.INFO, logger="kdive.jobs.queue"):
             answers = await asyncio.gather(_ask(world), _ask(world))
         assert {UUID(answer.object_id) for answer in answers} == {world.job.id}
         restarts = [record for record in caplog.records if "recycled job" in record.getMessage()]
         assert len(restarts) == 1
+        assert await _requests(world) == [*before, "capture_vmcore:queued"]
         await _captured_again(world, answers[0])
         assert await world.work() is None
 
