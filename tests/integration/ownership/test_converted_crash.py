@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Generator
-from itertools import repeat
+from itertools import chain, repeat
 from typing import Any
 from unittest.mock import patch
 
@@ -258,24 +258,24 @@ def test_a_crash_between_two_attempts_counts_also_if_it_is_seen_later(
 
 
 @pytest.mark.parametrize(
-    ("answer", "reason"),
-    [
-        (CrashAnswer.UNKNOWN, "crash_unknown"),
-        (CategorizedError("no", category=ErrorCategory.CONTROL_FAILURE), "crash_check_failed"),
-    ],
+    "answer", [CrashAnswer.UNKNOWN, CategorizedError("no", category=ErrorCategory.CONTROL_FAILURE)]
 )
+@pytest.mark.parametrize("later", [None, CrashAnswer.NOT_SEEN])
 def test_a_call_that_did_nothing_is_not_repeated_without_a_clear_answer(
-    migrated_url: str, authority_role_dsns: _Dsns, answer: Any, reason: str
+    migrated_url: str, authority_role_dsns: _Dsns, answer: Any, later: Any
 ) -> None:
     async def drive(world: Scene) -> None:
         await world.witness_end(await world.kill_worker_during_the_call())
         world.end_call(steps=0)
         await world.reconcile()
         await world.lease_expired()
-        with patch.object(FaultInjectInventory, "crashed_since", side_effect=repeat(answer)):
+        answers = chain([answer], repeat(later or answer))
+        with patch.object(FaultInjectInventory, "crashed_since", side_effect=answers):
             assert await world.work() is not None
-        message = await _not_seen(world, reason, results=["nothing"])
-        assert "it was not repeated" in message
+        message = await _not_seen(world, "crash_not_repeated", results=["nothing"])
+        assert message.startswith(
+            "the request to crash did not reach the guest, and it was not repe"
+        )
 
     _run(migrated_url, authority_role_dsns, drive)
 

@@ -19,6 +19,7 @@ from kdive.config.core_settings import (
     REPORT_ARTIFACT_RETENTION_DAYS,
 )
 from kdive.db.pool import create_pool
+from kdive.processes.lifecycle.service_run import request_service_run
 from kdive.processes.runtime import cancel, install_stop, run_process_runtime
 from kdive.providers.external_boot_authority.settings import AUTHORITY_INSTANCE
 from kdive.providers.infra.console_hosting import start_console_hosting
@@ -58,6 +59,7 @@ async def run_reconciler(secret_registry: SecretRegistry, telemetry: Telemetry) 
         del probe
         await run_reconciler_body(pool, heartbeat, stop, secret_registry, telemetry)
 
+    await request_service_run(secret_registry)
     await run_process_runtime(
         process="reconciler",
         pool=create_pool(min_size=1),
