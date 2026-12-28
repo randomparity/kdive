@@ -290,6 +290,14 @@ live_units_installed() {
   systemctl cat --no-pager "${LIVE_UNITS[@]}" >/dev/null 2>&1 && [[ -O "$LIVE_UNIT_LAUNCH_DIR" ]]
 }
 
+require_live_units() {
+  live_units_installed && return
+  echo "this host lacks the units of the live server and reconciler, or they belong to another" >&2
+  echo "operator than $(id -un). Run deploy/systemd/install-live-worker-lifecycle.sh from this" >&2
+  echo "checkout again." >&2
+  return 1
+}
+
 manage_live_units() {
   systemctl --no-ask-password "$1" "${LIVE_UNITS[@]}" && return
   echo "could not $1 ${LIVE_UNITS[*]}; see systemctl status for each." >&2
@@ -325,12 +333,7 @@ restart_host_processes() {
     echo "no venv python at ${py}; run 'just setup' first" >&2
     return 1
   }
-  live_units_installed || {
-    echo "this host lacks the units of the live server and reconciler, or they belong to another" >&2
-    echo "operator than $(id -un). Run deploy/systemd/install-live-worker-lifecycle.sh from this" >&2
-    echo "checkout again." >&2
-    return 1
-  }
+  require_live_units || return 1
   mkdir -p "$log_dir"
   # The witness owns the whole worker fleet, so bring-up asks it to sweep before starting anything:
   # `diagnostics` proves the control plane answers, then `stop` retires any retained slots so the

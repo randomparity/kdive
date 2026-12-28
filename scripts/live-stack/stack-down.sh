@@ -108,6 +108,13 @@ reap_run() {
   fi
 }
 
+# systemd would start their processes again if another account killed them.
+if [[ -d "$LIVE_UNIT_LAUNCH_DIR" && ! -O "$LIVE_UNIT_LAUNCH_DIR" ]]; then
+  echo "the live server and reconciler belong to $(stat -c %U "$LIVE_UNIT_LAUNCH_DIR"); run this as" \
+    "that account" >&2
+  exit 1
+fi
+
 # --wipe is the one operation here that needs the endpoint, so it is refused up front rather than
 # after the teardown has begun. Half a wipe is worse than none: the header above pairs the volume
 # drop with the domain reap because the domains and overlays live outside compose, so dropping the
@@ -232,13 +239,6 @@ if [[ "$wipe" == "1" && "$assume_yes" != "1" ]]; then
     echo "aborted"
     exit 1
   }
-fi
-
-# systemd would start their processes again if another account killed them.
-if [[ -d "$LIVE_UNIT_LAUNCH_DIR" && ! -O "$LIVE_UNIT_LAUNCH_DIR" ]]; then
-  echo "the live server and reconciler belong to $(stat -c %U "$LIVE_UNIT_LAUNCH_DIR"); run this as" \
-    "that account" >&2
-  exit 1
 fi
 
 echo "=== stopping host processes ==="

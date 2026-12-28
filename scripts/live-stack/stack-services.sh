@@ -73,6 +73,9 @@ fi
 
 banner() { printf '\n=== %s ===\n' "$1"; }
 
+# Before anything is wiped or migrated: the daemons of an older checkout may still run.
+[[ "$stage" == "backends" ]] || require_live_units || exit 1
+
 if [[ "$reset_db" == "1" ]]; then
   banner "reset-db (down --wipe)"
   "${here}/stack-down.sh" --wipe --yes

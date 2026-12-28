@@ -935,8 +935,9 @@ def test_down_stops_the_units_first_and_forgets_their_environment(
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="needs a directory of another account")
-def test_down_refuses_the_units_of_another_operator_before_it_stops_anything(
-    tmp_path: Path,
+@pytest.mark.parametrize("option", ["--force", "--wipe"])
+def test_down_refuses_the_units_of_another_operator_before_anything_else(
+    tmp_path: Path, option: str
 ) -> None:
     script_dir = tmp_path / "scripts/live-stack"
     script_dir.mkdir(parents=True)
@@ -946,7 +947,7 @@ def test_down_refuses_the_units_of_another_operator_before_it_stops_anything(
         f'repo_root="{tmp_path}"\nLIVE_UNIT_LAUNCH_DIR=/proc/1\n', encoding="utf-8"
     )
     result = subprocess.run(
-        ["bash", str(script_dir / "stack-down.sh"), "--force"],
+        ["bash", str(script_dir / "stack-down.sh"), option],
         capture_output=True,
         text=True,
         check=False,
@@ -4777,7 +4778,11 @@ def _stub_live_stack_scripts(root: Path, *, oidc_image: str | None) -> Path:
         (live_stack / name).chmod(0o755)
     export_line = f'export KDIVE_OIDC_IMAGE="{oidc_image}"\n' if oidc_image is not None else ""
     env_sh = live_stack / "env.sh"
-    env_sh.write_text(f"#!/usr/bin/env bash\nset -euo pipefail\n{export_line}", encoding="utf-8")
+    # lib.sh is sourced first, so this replaces its directory; the units are there by default.
+    units = f'LIVE_UNIT_LAUNCH_DIR="${{FAKE_LAUNCH_DIR:-{root}}}"\n'
+    env_sh.write_text(
+        f"#!/usr/bin/env bash\nset -euo pipefail\n{export_line}{units}", encoding="utf-8"
+    )
     env_sh.chmod(0o755)
     apply_migrations = live_stack / "apply-migrations.sh"
     apply_migrations.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
@@ -4967,6 +4972,18 @@ def test_stack_backends_recipe_delegates_to_the_script() -> None:
     body = body.split("\n\n", 1)[0]
     assert "stack-services.sh --stage backends" in body
     assert "docker compose" not in body
+
+
+@pytest.mark.parametrize("args", [(), ("--reset-db",)])
+def test_services_stage_refuses_a_host_without_the_units_before_it_changes_anything(
+    tmp_path: Path, args: tuple[str, ...]
+) -> None:
+    """Migrating first would change the database under the daemons of an older checkout."""
+    result, log = _run_stack_services(tmp_path, *args, env_extra={"FAKE_LAUNCH_DIR": "/absent"})
+    assert result.returncode == 1
+    assert "install-live-worker-lifecycle.sh" in result.stderr
+    assert "===" not in result.stdout, "no phase may have begun"
+    assert [line for line in log.read_text().splitlines() if "systemctl cat" not in line] == []
 
 
 def test_services_stage_reconciles_the_app_tier(tmp_path: Path) -> None:
