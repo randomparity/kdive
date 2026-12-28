@@ -20,7 +20,7 @@ from kdive.artifacts.vmcore_retention import vmcore_keys
 from kdive.domain.capture import CaptureMethod
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.runtime import ProviderRuntime
-from kdive.providers.fault_inject._common import SYNTHETIC_BUILD_ID
+from kdive.providers.fault_inject._common import SYNTHETIC_BUILD_ID, fake_core
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from kdive.providers.fault_inject.retrieve import FaultInjectRetrieve
@@ -151,7 +151,7 @@ def submit_worker(run: Attempt, target: Target, channel: Channel, reply: Any) ->
             raw=pair[0],
             redacted=pair[1],
             vmcore_build_id=SYNTHETIC_BUILD_ID,
-            raw_size_bytes=len(b"fault-inject-vmcore"),
+            raw_size_bytes=len(fake_core(system_id, None)),
         )
 
     with (

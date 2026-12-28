@@ -5,50 +5,69 @@ from __future__ import annotations
 from collections.abc import Callable
 from uuid import UUID
 
-from kdive.artifacts.storage import ConditionalArtifactWriteRequest, StoredArtifact
-from kdive.artifacts.vmcore_retention import (
-    capture_metadata,
-    require_capture_write,
-    vmcore_keys,
-)
+from kdive.artifacts.vmcore_retention import vmcore_keys
 from kdive.domain.capture import CaptureMethod
-from kdive.domain.catalog.artifacts import Sensitivity
 from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.fault_inject._common import (
     SYNTHETIC_BUILD_ID,
     TENANT,
     StorePort,
+    fake_core,
     read_fake_core,
 )
+from kdive.providers.fault_inject.guest import PANIC
+from kdive.providers.fault_inject.inventory import FaultInjectInventory
+from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
+from kdive.providers.fault_inject.work import CoreUpload, FaultInjectWork
 from kdive.providers.ports.retrieve import (
     CaptureOutput,
     CrashOutput,
 )
+from kdive.providers.ports.work_status import RecordedChange
 from kdive.security.artifacts.crash_commands import validate_crash_commands
-
-_RETENTION_CLASS = "vmcore"
 
 
 class FaultInjectRetrieve:
     """Retriever + CrashPostmortem ports: store a synthetic vmcore, symbolize synthetically."""
 
-    def __init__(self, *, store_factory: Callable[[], StorePort]) -> None:
+    def __init__(
+        self,
+        inventory: FaultInjectInventory,
+        work: FaultInjectWork,
+        *,
+        invocation: ProviderInvocation,
+        store_factory: Callable[[], StorePort],
+    ) -> None:
+        self._inventory = inventory
+        self._work = work
+        self._invocation = invocation
         self._store_factory = store_factory
-        self._store: StorePort | None = None
-
-    _SYNTHETIC_DATA = b"fault-inject-vmcore"
 
     def capture(
         self, system_id: UUID, run_id: UUID, method: CaptureMethod, *, execution_id: UUID
     ) -> CaptureOutput:
-        raw_key, redacted_key = vmcore_keys(TENANT, run_id, method, execution_id)
-        raw = self._put(raw_key, execution_id, Sensitivity.SENSITIVE)
-        redacted = self._put(redacted_key, execution_id, Sensitivity.REDACTED)
+        name = domain_name(system_id)
+        guest = self._inventory.guest(name)
+        # Kdump keeps the core of the guest's last crash; a host dump reads the guest as it is now.
+        # The count goes on in a new guest of the System, but the log does not.
+        kept = method is CaptureMethod.KDUMP and any(PANIC in text for _, text in guest.logs)
+        data = fake_core(system_id, guest.crashes if kept or guest.stopped else None)
+        keys = vmcore_keys(TENANT, run_id, method, execution_id)
+        done = self._work.run(
+            RecordedChange(self._invocation.identity, self._invocation.claim_number, "capture"),
+            system_id,
+            name,
+            ("write_raw", "write_redacted"),
+            core=None if guest.gone else CoreUpload(execution_id, *keys, data),
+            failure=ErrorCategory.READINESS_FAILURE,
+        )
+        raw, redacted = done.stored
         return CaptureOutput(
             raw=raw,
             redacted=redacted,
             vmcore_build_id=SYNTHETIC_BUILD_ID,
-            raw_size_bytes=len(self._SYNTHETIC_DATA),
+            raw_size_bytes=len(data),
         )
 
     def run_crash_postmortem(
@@ -68,24 +87,6 @@ class FaultInjectRetrieve:
                 category=ErrorCategory.CONFIGURATION_ERROR,
                 details={"reason": rejected},
             )
-        read_fake_core(self._open_store(), vmcore_ref, vmcore_version_id)
+        read_fake_core(self._store_factory(), vmcore_ref, vmcore_version_id)
         results: dict[str, object] = {command: "synthetic" for command in commands}
         return CrashOutput(results=results, transcript="fault-inject postmortem", truncated=False)
-
-    def _open_store(self) -> StorePort:
-        if self._store is None:
-            self._store = self._store_factory()
-        return self._store
-
-    def _put(self, key: str, execution_id: UUID, sens: Sensitivity) -> StoredArtifact:
-        return require_capture_write(
-            self._open_store().create_if_absent(
-                ConditionalArtifactWriteRequest(
-                    key=key,
-                    data=self._SYNTHETIC_DATA,
-                    metadata=capture_metadata(execution_id),
-                    sensitivity=sens,
-                    retention_class=_RETENTION_CLASS,
-                )
-            )
-        )

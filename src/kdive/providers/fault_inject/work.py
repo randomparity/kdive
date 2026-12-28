@@ -8,7 +8,15 @@ from dataclasses import dataclass, replace
 from typing import Literal
 from uuid import UUID, uuid4
 
+from kdive.artifacts.storage import (
+    ConditionalArtifactWriteRequest,
+    ConditionalCreateConflict,
+    StoredArtifact,
+)
+from kdive.artifacts.vmcore_retention import capture_metadata, require_capture_write
+from kdive.domain.catalog.artifacts import Sensitivity
 from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.providers.fault_inject._common import StorePort
 from kdive.providers.fault_inject.guest import FakeGuest
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.providers.ports.lifecycle import InstallRequest
@@ -19,11 +27,14 @@ from kdive.providers.ports.work_status import (
     WorkFound,
     WorkState,
 )
+from kdive.store.assembly import UNCONFIGURED_OBJECT_STORE
 
 # "start" reboots into the installed kernel, and "ready" waits until the guest is ready. "detach"
 # changes nothing here yet, because the fake's debugger has no state. "shut_down" is "power_off"
 # for a guest that must be on. "write" adds to the console log, which is all that a SysRq
-# does here. What a "crash" does depends on the script of the boot.
+# does here. What a "crash" does depends on the script of the boot. "write_raw" and
+# "write_redacted" store a core that was read when the call began, so they go on after the guest is
+# gone, as an upload does.
 # A cycle has two steps, because a real guest can shut down and not come back. The power-off and the
 # power-on of a boot are one step, "start": a boot that is cut off between them is not modelled.
 type Step = Literal[
@@ -40,12 +51,24 @@ type Step = Literal[
     "reset",
     "write",
     "crash",
+    "write_raw",
+    "write_redacted",
 ]
 
 _NEEDS_POWER: frozenset[Step] = frozenset({"shut_down", "reset", "write", "crash"})
 
 _POLL_S = 0.01
 _DELAY_LIMIT_S = 60.0
+
+
+@dataclass(frozen=True, slots=True)
+class CoreUpload:
+    """What a capture read from its guest, and where it goes."""
+
+    execution_id: UUID
+    raw_key: str
+    redacted_key: str
+    data: bytes
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +82,10 @@ class AcceptedWork:
     host: str | None = None
     kernel: InstallRequest | None = None  # what "stage" stages
     text: bytes = b""  # what "write" writes
+    core: CoreUpload | None = None  # what a capture stores; None if there is no core
+    stored: tuple[StoredArtifact, ...] = ()
+    conflict: bool = False  # another object was at the destination
+    unclear: bool = False  # the store failed, and the object may be there or not
     found: WorkFound | None = None
     # What the caller gets when the work did not complete.
     failure: ErrorCategory = ErrorCategory.INFRASTRUCTURE_FAILURE
@@ -78,7 +105,8 @@ class FaultInjectWork:
     Work normally finishes inside the call. With ``delayed``, the call blocks for up to a minute
     until someone else calls :meth:`finish`, as libvirt runs a request whether or not its sender is
     alive. To finish work after its worker process has died, share ``accepted`` and the inventory's
-    domains and guests between processes, for example as ``multiprocessing`` manager dicts.
+    domains and guests between processes, for example as ``multiprocessing`` manager dicts. Whoever
+    finishes a capture writes its objects, so each instance that does so needs a ``store``.
     """
 
     def __init__(
@@ -87,11 +115,13 @@ class FaultInjectWork:
         *,
         accepted: MutableMapping[UUID, AcceptedWork] | None = None,
         delayed: bool = False,
+        store: StorePort = UNCONFIGURED_OBJECT_STORE,
     ) -> None:
         self._inventory = inventory
         # Never dropped: up to about 850 bytes a call, so 1,000 calls a day add under 1 MB.
         self._accepted = accepted if accepted is not None else {}
         self._delayed = delayed
+        self._store = store
 
     def run(
         self,
@@ -103,33 +133,37 @@ class FaultInjectWork:
         kernel: InstallRequest | None = None,
         *,
         text: bytes = b"",
+        core: CoreUpload | None = None,
         failure: ErrorCategory = ErrorCategory.INFRASTRUCTURE_FAILURE,
-    ) -> None:
+    ) -> AcceptedWork:
         """Accept a call and return once it has finished; raise if it did not complete."""
         key = uuid4()
         self._accepted[key] = AcceptedWork(
-            change, system_id, domain_name, steps, host, kernel, text, failure=failure
+            change, system_id, domain_name, steps, host, kernel, text, core, failure=failure
         )
         if not self._delayed:
             self._end(key, len(steps))
         deadline = time.monotonic() + _DELAY_LIMIT_S
-        while (work := self._accepted[key]).found is None:
+        while (work := self._accepted[key]).found is None and not work.unclear:
             if time.monotonic() > deadline:
                 raise TimeoutError(f"nobody finished delayed fault-inject {change.operation}")
             time.sleep(_POLL_S)
+        if work.conflict:
+            require_capture_write(ConditionalCreateConflict(work.domain_name))
         if work.found is not WorkFound.COMPLETED:
             raise CategorizedError(
                 f"fault-inject {change.operation} ended early on {domain_name!r}: "
-                f"{work.found.value}",
+                f"{work.found.value if work.found else 'unclear'}",
                 category=work.failure,
             )
+        return work
 
     def finish(self, change: RecordedChange, *, steps: int | None = None) -> None:
         """End running work after its first ``steps`` steps, or after all of them."""
         running = [
             (key, work)
             for key, work in list(self._accepted.items())
-            if work.change == change and work.found is None
+            if work.change == change and work.found is None and not work.unclear
         ]
         if not running:
             raise LookupError(f"no running fault-inject work for {change}")
@@ -142,6 +176,12 @@ class FaultInjectWork:
             raise ValueError(f"{work.change.operation} has {len(work.steps)} steps, not {count}")
         done, failure = 0, work.failure
         for step in work.steps[:count]:
+            if step in ("write_raw", "write_redacted"):
+                work = self._store_core(key, work, step)
+                if work.core is None or work.conflict:
+                    break
+                done += 1
+                continue
             guest = self._inventory.guest(work.domain_name)
             if guest.gone and step not in ("create", "destroy"):
                 break
@@ -157,6 +197,29 @@ class FaultInjectWork:
         else:
             found = WorkFound.PARTIAL if done else WorkFound.NOTHING
         self._accepted[key] = replace(work, found=found, failure=failure)
+
+    def _store_core(self, key: UUID, work: AcceptedWork, step: Step) -> AcceptedWork:
+        if (core := work.core) is None:
+            return work
+        raw = step == "write_raw"
+        request = ConditionalArtifactWriteRequest(
+            key=core.raw_key if raw else core.redacted_key,
+            data=core.data,
+            metadata=capture_metadata(core.execution_id),
+            sensitivity=Sensitivity.SENSITIVE if raw else Sensitivity.REDACTED,
+            retention_class="vmcore",
+        )
+        try:
+            result = self._store.create_if_absent(request)
+        except Exception:
+            # The object may have landed, so nobody may say what this work left.
+            self._accepted[key] = replace(
+                work, unclear=True, failure=ErrorCategory.INFRASTRUCTURE_FAILURE
+            )
+            raise
+        if isinstance(result, ConditionalCreateConflict):
+            return replace(work, conflict=True)
+        return replace(work, stored=(*work.stored, result))
 
     def _apply(self, work: AcceptedWork, step: Step) -> None:
         name = work.domain_name
@@ -194,6 +257,8 @@ class FaultInjectWork:
         owner = self._inventory.system_id_of(target.domain_name)
         if owner not in (None, target.system_id) or not all(w.targets(target) for w in works):
             return WorkAnswer(WorkState.WRONG_TARGET)
+        if any(work.unclear for work in works):
+            return WorkAnswer(WorkState.UNKNOWN)
         results = {work.found for work in works}
         if None in results:
             return WorkAnswer(WorkState.RUNNING)

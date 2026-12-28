@@ -99,11 +99,10 @@ def build_runtime(
 
     The runtime also binds per resource row: ``for_resource(name, capabilities)`` re-assembles the
     fault wrappers and hot-plug behaviour from that row's capabilities over the same stateful
-    ports (ADR-0074 amendment, #3716).
+    ports (ADR-0074 amendment, #3716). A given ``work`` brings the store that captures write to.
     """
     inventory = inventory if inventory is not None else FaultInjectInventory()
-    work = work if work is not None else FaultInjectWork(inventory)
-    retrieve = FaultInjectRetrieve(store_factory=lambda: store)
+    work = work if work is not None else FaultInjectWork(inventory, store=store)
     introspect = FaultInjectIntrospect(store_factory=lambda: store)
     external_boot = FaultInjectExternalBoot()
     hotplug = FaultInjectHotplug(inventory, hotplug_behaviour)
@@ -135,6 +134,9 @@ def build_runtime(
         )
         provisioner = FaultInjectProvisioning(inventory, work, invocation=invocation, host=host)
         controller = FaultInjectControl(inventory, work, invocation=invocation)
+        retrieve = FaultInjectRetrieve(
+            inventory, work, invocation=invocation, store_factory=lambda: store
+        )
         port = hotplug.with_behaviour(behaviour)
         return ProviderRuntime(
             system_handle=fault_inject_system_handle,

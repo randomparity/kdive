@@ -10,13 +10,13 @@ from queue import Empty
 from typing import Any
 from uuid import UUID
 
-from kdive.artifacts.storage import StoredArtifact
-from kdive.artifacts.vmcore_retention import vmcore_keys
+from kdive.artifacts.storage import ConditionalArtifactWriteRequest, StoredArtifact
+from kdive.artifacts.vmcore_retention import capture_metadata, require_capture_write, vmcore_keys
 from kdive.domain.capture import CaptureMethod
 from kdive.domain.catalog.artifacts import Sensitivity
 from kdive.providers.core.invocation import ProviderInvocation
+from kdive.providers.fault_inject._common import fake_core
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
-from kdive.providers.fault_inject.retrieve import FaultInjectRetrieve
 from tests.integration.ownership.evidence import require_object
 from tests.integration.ownership.resources import Bucket
 from tests.integration.ownership.workers import SPAWN, Actor
@@ -115,7 +115,7 @@ class Machine:
         self.channel = channel
         self.inventory = _Inventory(channel)
         self.pending: dict[UUID, Pending] = {}
-        self.retriever = FaultInjectRetrieve(store_factory=bucket.open)
+        self.open_store = bucket.open
 
     def observe(self, pending: Pending, phase: str, detail: str = "") -> None:
         event = Observation(
@@ -155,7 +155,14 @@ class Machine:
             keys = vmcore_keys("fault-inject", op.run, CaptureMethod.KDUMP, op.execution)
             index = 0 if stage == "raw" else 1
             sensitivity = Sensitivity.SENSITIVE if index == 0 else Sensitivity.REDACTED
-            pending.stored += (self.retriever._put(keys[index], op.execution, sensitivity),)
+            request = ConditionalArtifactWriteRequest(
+                key=keys[index],
+                data=fake_core(op.target.system, None),
+                metadata=capture_metadata(op.execution),
+                sensitivity=sensitivity,
+                retention_class="vmcore",
+            )
+            pending.stored += (require_capture_write(self.open_store().create_if_absent(request)),)
         elif stage == "reply":
             pending.reply.put(pending.stored)
         phase = {"apply": "applied", "complete": "completed", "received": "delivered"}.get(
@@ -325,7 +332,7 @@ def _require_capture(operation: Operation, stored: tuple[StoredArtifact, ...], s
             "executor capture execution metadata mismatch"
         )
         assert head.metadata.get("vmcore-kind") == "capture", "executor capture kind mismatch"
-        require_object(store, artifact, b"fault-inject-vmcore")
+        require_object(store, artifact, fake_core(operation.target.system, None))
 
 
 def require_completed(
