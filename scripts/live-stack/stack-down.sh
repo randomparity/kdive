@@ -108,6 +108,13 @@ reap_run() {
   fi
 }
 
+# systemd would start their processes again if another account killed them.
+if [[ -d "$LIVE_UNIT_LAUNCH_DIR" && ! -O "$LIVE_UNIT_LAUNCH_DIR" ]]; then
+  echo "the live server and reconciler belong to $(stat -c %U "$LIVE_UNIT_LAUNCH_DIR"); run this as" \
+    "that account" >&2
+  exit 1
+fi
+
 # --wipe is the one operation here that needs the endpoint, so it is refused up front rather than
 # after the teardown has begun. Half a wipe is worse than none: the header above pairs the volume
 # drop with the domain reap because the domains and overlays live outside compose, so dropping the
@@ -243,6 +250,11 @@ if ! "${here}/worker-lifecycle.sh" stop; then
   fi
   echo "WARNING: --force cannot publish worker termination evidence and may strand fences." >&2
 fi
+if live_units_installed; then
+  manage_live_units stop || [[ "$force" == "1" ]] || exit 1
+  rm -f "${LIVE_UNIT_LAUNCH_DIR}/server" "${LIVE_UNIT_LAUNCH_DIR}/reconciler"
+fi
+# Then those that no unit runs, such as the daemons of an older checkout.
 stop_daemons
 if [[ "$force" == "1" ]]; then
   echo "=== force-stopping host processes still running ==="

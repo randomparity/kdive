@@ -343,6 +343,55 @@ def test_real_systemd_workers_register_heartbeat_and_terminate(
             )
 
 
+def _service_runs(context: ProofContext) -> dict[str, tuple[str, bool]]:
+    """Return service and whether it ended, for each recorded start."""
+    with psycopg.connect(context.admin_dsn) as connection:
+        rows = connection.execute(
+            "SELECT id, service, ended_at IS NOT NULL FROM service_runs"
+        ).fetchall()
+    return {run.hex: (service, ended) for run, service, ended in rows}
+
+
+def test_the_operator_restarts_a_live_unit_and_the_witness_records_it(
+    proof_context: ProofContext,
+) -> None:
+    for service in ("server", "reconciler"):
+        unit = f"kdive-live-{service}.service"
+        first = _properties(unit)["InvocationID"]
+        assert _service_runs(proof_context)[first] == (service, False)
+        support.run("systemctl", "--no-ask-password", "restart", unit)
+        deadline = time.monotonic() + 60
+        while (second := _properties(unit)["InvocationID"]) not in _service_runs(proof_context):
+            assert time.monotonic() < deadline, f"the new start of {unit} was not recorded"
+            time.sleep(0.5)
+        assert second != first
+        runs = _service_runs(proof_context)
+        assert (runs[first], runs[second]) == ((service, True), (service, False))
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("systemctl", "--no-ask-password", "stop", "kdive-live-worker-lifecycle.socket"),
+        ("systemctl", "--no-ask-password", "restart", "kdive-service-witness.socket"),
+        ("systemctl", "--no-ask-password", "enable", "kdive-live-server.service"),
+        ("systemctl", "--no-ask-password", "kill", "kdive-live-server.service"),
+        ("sudo", "-n", "-u", "kdive-worker-1", "--")
+        + ("systemctl", "--no-ask-password", "stop", "kdive-live-server.service"),
+    ],
+    ids=["another-unit", "the-witness", "enable", "kill", "another-user"],
+)
+def test_polkit_refuses_everything_but_the_two_units(
+    proof_context: ProofContext, argv: tuple[str, ...]
+) -> None:
+    del proof_context
+    before = _properties("kdive-live-server.service")
+    refused = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=30)
+    assert refused.returncode != 0
+    assert "authentication required" in refused.stderr or "Access denied" in refused.stderr
+    assert _properties("kdive-live-server.service") == before
+
+
 def _assert_retained_after_database_outage(
     context: ProofContext, before: UnitEvidence, row: IncarnationRow
 ) -> None:

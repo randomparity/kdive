@@ -474,19 +474,20 @@ require(
     "runner system Python probe must immediately precede the Ubuntu guard",
 )
 actual_tasks.pop(python_guard - 1)
-require(len(actual_tasks) == 403, f"runner listed {len(actual_tasks)} baseline tasks, expected 403")
+require(len(actual_tasks) == 407, f"runner listed {len(actual_tasks)} baseline tasks, expected 407")
 for index, (expected, actual) in enumerate(zip(expected_tasks, actual_tasks, strict=True), 1):
     require(expected == actual, f"runner task {index} changed: {expected!r} -> {actual!r}")
-print("ok runner: 403 ordered task names and tags match the updated baseline")
+print("ok runner: 407 ordered task names and tags match the updated baseline")
 
 defaults = yaml.safe_load((ANSIBLE / "roles/local_worker_host/defaults/main.yml").read_text())
 expected_packages = (TESTS / "fixtures/ubuntu-worker-packages-2391.txt").read_text().splitlines()
 # The fixture records the pre-extraction baseline; native BTF builds add pahole after it.
 expected_packages.insert(expected_packages.index("gdb") + 1, "pahole")
+expected_packages.append("polkitd")  # later still: the operator manages the live units through it
 require(
     defaults["live_vm_host_packages"] == expected_packages, "Ubuntu worker package list changed"
 )
-print(f"ok runner: {len(expected_packages)} Ubuntu worker packages match baseline plus pahole")
+print(f"ok runner: {len(expected_packages)} Ubuntu worker packages match baseline plus additions")
 
 python_version_script = "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')"
 system_python = subprocess.check_output(

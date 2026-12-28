@@ -221,9 +221,9 @@ backends step ahead of it. `just stack-backends` is that same script stopped ear
 (`--stage backends`): Postgres, SeaweedFS, and the mock OIDC issuer up, the one-shot
 `seaweedfs-init` run to completion (bucket + versioning), and migrations applied. It is **not**
 a running stack. `scripts/live-stack/stack-services.sh` is what starts libvirt and the app tier — `server`
-and `reconciler` as ordinary operator-owned host processes, workers in the fixed
-`kdive-live-worker@1..8.service` units through the installed lifecycle socket, with no
-direct-process fallback (ADR-0574). That host contract is installed by the `live_vm_host` Ansible
+and `reconciler` as the operator in `kdive-live-server.service` and `kdive-live-reconciler.service`,
+workers in the fixed `kdive-live-worker@1..8.service` units through the installed lifecycle socket,
+with no direct-process fallback (ADR-0574). That host contract is installed by the `live_vm_host` Ansible
 role or `deploy/systemd/install-live-worker-lifecycle.sh`, not by the recipes above.
 
 `just compose-up` is a different deployment, not a shortcut to the one the live suites need:

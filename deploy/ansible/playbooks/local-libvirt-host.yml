@@ -84,6 +84,12 @@
           kind: file
         - path: deploy/systemd/system/kdive-service-run.conf
           kind: file
+        - path: deploy/systemd/system/kdive-live-server.service
+          kind: file
+        - path: deploy/systemd/system/kdive-live-reconciler.service
+          kind: file
+        - path: deploy/systemd/polkit/50-kdive-live-stack.rules
+          kind: file
         - path: deploy/systemd/libvirtd-live.conf
           kind: file
         - path: deploy/systemd/virtqemud-live.conf
