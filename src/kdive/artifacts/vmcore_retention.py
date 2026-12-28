@@ -24,6 +24,8 @@ from kdive.domain.capture import CaptureMethod
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.serialization import JsonValue
 
+VMCORE_VERSION_GONE = "vmcore_version_gone"
+
 
 def vmcore_keys(
     tenant: str, run_id: UUID, method: CaptureMethod, execution_id: UUID
@@ -82,6 +84,16 @@ async def published_vmcore(conn: AsyncConnection, run_id: UUID) -> VmcoreExecuti
         return None
     row["method"] = CaptureMethod(row["method"])
     return VmcoreExecution(**row)
+
+
+def vmcore_version_gone() -> CategorizedError:
+    """The recorded version of a published vmcore is not in the store; no other one replaces it."""
+    return CategorizedError(
+        "the recorded version of this vmcore is no longer in the object store, and no other "
+        "version is read in its place",
+        category=ErrorCategory.STALE_HANDLE,
+        details={"reason": VMCORE_VERSION_GONE},
+    )
 
 
 async def require_vmcore_available(conn: AsyncConnection, run_id: UUID) -> None:
