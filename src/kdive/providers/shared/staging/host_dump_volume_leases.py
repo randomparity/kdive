@@ -71,7 +71,7 @@ async def release_host_dump_volume_lease(
     """Drop ``job_id``'s claim on this System's dump volume — its operation is over.
 
     Takes no lock and opens no transaction: the caller supplies both. The intended caller is
-    ``finalize_capture``, which runs this inside the transaction committing the ``artifacts`` rows,
+    the capture handler, which runs this inside the transaction committing the ``artifacts`` rows,
     by which point the provider has already removed the volume in its own ``finally``. No advisory
     lock is needed because the row's disappearance can only ever *permit* a reap, never mislead one.
 

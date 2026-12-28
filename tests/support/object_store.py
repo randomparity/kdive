@@ -37,6 +37,7 @@ class CreateOnlyStore:
     def __init__(self) -> None:
         self.objects: dict[str, bytes] = {}
         self.created: list[ConditionalArtifactWriteRequest] = []
+        self.requests: dict[str, ArtifactWriteRequest | ConditionalArtifactWriteRequest] = {}
         self.before_reply: Callable[[], None] | None = None
 
     def port(self) -> ObjectStore:
@@ -47,6 +48,7 @@ class CreateOnlyStore:
             return ConditionalCreateConflict(request.key)
         assert isinstance(request.data, bytes)
         self.objects[request.key] = request.data
+        self.requests[request.key] = request
         self.created.append(request)
         if self.before_reply is not None:
             self.before_reply()
@@ -58,12 +60,24 @@ class CreateOnlyStore:
         key = request.key()
         assert key not in self.objects
         self.objects[key] = request.data
+        self.requests[key] = request
         return StoredArtifact(key, "etag", request.sensitivity, request.retention_class, "v1")
 
     def head(self, key: str) -> HeadResult | None:
         if key not in self.objects:
             return None
-        return HeadResult(len(self.objects[key]), None, "etag", datetime.now(UTC), "v1")
+        request = self.requests[key]
+        return HeadResult(
+            len(self.objects[key]),
+            None,
+            "etag",
+            datetime.now(UTC),
+            "v1",
+            sensitivity=request.sensitivity,
+            metadata=request.metadata
+            if isinstance(request, ConditionalArtifactWriteRequest)
+            else {},
+        )
 
     def delete_version(self, key: str, version_id: str) -> None:
         assert version_id == "v1"

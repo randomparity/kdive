@@ -63,7 +63,11 @@ from kdive.reconciler.cleanup.provider_resources.dump_volume_reaping import (
 from tests.capture_store import WrittenObjects
 from tests.mcp._seed import seed_crashed_system, seed_run_on_system
 from tests.mcp.systems_support import provider_resolver
-from tests.support.worker_fence import dequeue_as_current_worker
+from tests.support.effects import release_hold
+from tests.support.worker_fence import (
+    dequeue_as_current_worker,
+    run_claimed,
+)
 
 _AUTH = Authorizing(principal="alice", agent_session="s", project="proj")
 _GRACE = timedelta(minutes=30)
@@ -352,7 +356,8 @@ def test_the_sweep_cannot_delete_the_volume_of_a_capture_claimed_mid_pass(
 
                 async def _handle() -> object:
                     async with pool.connection() as conn:
-                        return await vmcore_plane.capture_handler(
+                        return await run_claimed(
+                            vmcore_plane.capture_handler,
                             conn,
                             claimed,
                             resolver=provider_resolver(retriever=retriever),
@@ -417,7 +422,8 @@ def test_a_live_lease_holds_the_sweep_off_an_hour_old_volume(migrated_url: str) 
 
             async def _handle() -> object:
                 async with pool.connection() as conn:
-                    return await vmcore_plane.capture_handler(
+                    return await run_claimed(
+                        vmcore_plane.capture_handler,
                         conn,
                         claimed,
                         resolver=provider_resolver(retriever=retriever),
@@ -445,7 +451,7 @@ def test_a_live_lease_holds_the_sweep_off_an_hour_old_volume(migrated_url: str) 
         assert volume in storage.present()
         assert isinstance(outcome, str), f"the capture should have finalized, got {outcome!r}"
         assert await _lease_holders(migrated_url, system_id) == [], (
-            "finalize_capture must release the lease"
+            "capture_handler must release the lease"
         )
 
     asyncio.run(_run())
@@ -459,8 +465,9 @@ def test_the_same_pass_reclaims_the_volume_once_no_holder_remains(migrated_url: 
     outside session while the provider operation is still suspended, and the same pass destroys the
     same volume — so the refusal above is a refusal and not a no-op.
 
-    It removes **both** holders, because they are independent and either alone defeats the arm: the
-    lease row (ADR-0562) and the ``running`` job ADR-0557's predicate matches. What the lease
+    It removes **all** holders, because they are independent and each alone defeats the arm: the
+    lease row (ADR-0562), the open change (ADR 0902), and the ``running`` job ADR-0557's predicate
+    matches. What the lease
     contributes that the job-state predicate cannot is isolated in
     ``tests/reconciler/test_loop.py::test_a_live_lease_fences_a_volume_whose_job_state_does_not_match``,
     and the ordering it contributes is the interleaving test at the top of this module.
@@ -481,7 +488,8 @@ def test_the_same_pass_reclaims_the_volume_once_no_holder_remains(migrated_url: 
 
             async def _handle() -> object:
                 async with pool.connection() as conn:
-                    return await vmcore_plane.capture_handler(
+                    return await run_claimed(
+                        vmcore_plane.capture_handler,
                         conn,
                         claimed,
                         resolver=provider_resolver(retriever=retriever),
@@ -498,6 +506,9 @@ def test_the_same_pass_reclaims_the_volume_once_no_holder_remains(migrated_url: 
                     migrated_url, autocommit=True
                 ) as outside:
                     await outside.execute("DELETE FROM host_dump_volume_leases")
+                    change = await (await outside.execute("SELECT id FROM effects")).fetchone()
+                    assert change is not None
+                    await release_hold(outside, change[0])
                     await outside.execute(
                         "UPDATE jobs SET state = 'succeeded' WHERE id = %s", (claimed.id,)
                     )
@@ -505,7 +516,7 @@ def test_the_same_pass_reclaims_the_volume_once_no_holder_remains(migrated_url: 
                     assert (await reap_orphaned_dump_volumes(conn, reaper, _GRACE)).reaped == 1
             finally:
                 retriever.resume.set()
-            with pytest.raises(CategorizedError, match="no longer owns publication"):
+            with pytest.raises(AssertionError, match="ended before its change finished"):
                 await handler
 
         assert reaper.deleted == [(volume, aged)]
@@ -542,7 +553,8 @@ def test_a_failed_capture_leaves_its_lease_for_the_reap(migrated_url: str) -> No
             retriever.resume.set()
             with pytest.raises(CategorizedError):
                 async with pool.connection() as conn:
-                    await vmcore_plane.capture_handler(
+                    await run_claimed(
+                        vmcore_plane.capture_handler,
                         conn,
                         job,
                         resolver=provider_resolver(retriever=retriever),
@@ -568,7 +580,7 @@ def test_a_kdump_capture_mints_no_dump_volume_lease(migrated_url: str) -> None:
     an unrelated kdump harvest.
 
     The sample is taken **while the provider operation is in flight**, because that is the only
-    window in which the gate is observable: ``finalize_capture`` releases unconditionally, so an
+    window in which the gate is observable: ``capture_handler`` releases unconditionally, so an
     end-state check passes whether the mint happened or not.
     """
 
@@ -586,7 +598,8 @@ def test_a_kdump_capture_mints_no_dump_volume_lease(migrated_url: str) -> None:
 
             async def _handle() -> object:
                 async with pool.connection() as conn:
-                    return await vmcore_plane.capture_handler(
+                    return await run_claimed(
+                        vmcore_plane.capture_handler,
                         conn,
                         claimed,
                         resolver=provider_resolver(retriever=retriever),

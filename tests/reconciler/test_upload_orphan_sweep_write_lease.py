@@ -274,9 +274,9 @@ def test_releasing_one_holder_s_lease_leaves_a_concurrent_holder_s_standing(
 ) -> None:
     """The primary key carries the holder, which is why a capture cannot un-fence its twin.
 
-    Two concurrent ``capture_vmcore`` attempts on one Run are reachable — ``finalize_capture``'s
-    replay arm exists for exactly that — and on a row keyed ``(owner_kind, owner_id)`` alone the
-    first to finalize would delete the second's fence mid-write. That is one of the three reasons
+    Two ``capture_vmcore`` jobs on one Run are reachable, one for each method, and both take their
+    lease before one of them holds the System. On a row keyed ``(owner_kind, owner_id)`` alone the
+    first to finish would delete the second's fence. That is one of the three reasons
     ADR-0502 rejects the issue's ``upload_manifests`` proposal, and this pins that the replacement
     does not inherit it.
     """

@@ -3,7 +3,7 @@
 ``_claim_abandoned_prefix`` commits the ``upload_manifests`` row delete and returns a key list that
 stops being true at that commit. Phase 2 used to delete that list unconditionally, so any writer
 reaching the owner prefix in between had its bytes destroyed: a re-mint (the documented recovery
-from a reap), a ``control.capture_traffic`` retry, or the vmcore ``put_stream``/``finalize_capture``
+from a reap), a ``control.capture_traffic`` retry, or the vmcore ``put_stream``/``capture_handler``
 pair. These tests drive each of those writers into the gap and assert the bytes survive.
 
 **How the gap is reached.** ``_HookedStore.before_delete`` fires from inside ``store.delete``, on

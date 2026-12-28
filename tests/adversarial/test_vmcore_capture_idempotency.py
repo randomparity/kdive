@@ -1,23 +1,18 @@
-"""Adversarial: per-Run vmcore capture stays idempotent under concurrency (ADR-0244).
+"""Adversarial: a Run keeps one vmcore, and two Runs keep two (ADR-0244).
 
-The capture handler's first-method-wins guard is enforced under a per-Run advisory lock
-(``LockScope.RUN``) in both ``precheck_run`` (before the slow ``capture()`` seam) and
-``finalize_capture`` (the race backstop). The falsifying case: two workers dispatch the same
-Run+method capture concurrently, both pass ``precheck_run`` before either ``finalize_capture``
-commits (a ``threading.Barrier`` in the capture seam forces both past precheck), so the *finalize*
-re-check is the sole thing that prevents a second core row. These tests pin that exactly one
-Run-owned raw core persists, and that two distinct Runs retain two distinct cores.
+The change that holds the System lets only one capture run at a time (#3943, ADR 0902). What an
+interrupted one leaves behind is tested in ``integration/ownership/test_converted_capture.py``.
 """
 
 from __future__ import annotations
 
 import asyncio
-import threading
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Any
 from uuid import UUID
 
+import psycopg
 import pytest
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
@@ -39,7 +34,11 @@ from kdive.security.audit import args_digest
 from tests.capture_store import WrittenObjects
 from tests.mcp._seed import seed_crashed_system, seed_run_on_system
 from tests.mcp.systems_support import provider_resolver
-from tests.support.worker_fence import dequeue_as_current_worker
+from tests.support.worker_fence import (
+    dequeue_as_current_worker,
+    enqueue_and_claim,
+    run_claimed,
+)
 
 _AUTH = Authorizing(principal="alice", agent_session="s", project="proj")
 
@@ -78,7 +77,7 @@ def _core(run_id: str, method: CaptureMethod, execution_id: UUID) -> CaptureOutp
 
 
 class _CaptureDouble:
-    """Base for this module's capture fakes: also the store ``finalize_capture`` verifies through.
+    """Base for this module's capture fakes: also the store ``capture_handler`` verifies through.
 
     ADR-0497 makes a retriever double incomplete on its own — the handler heads both objects the
     ``CaptureOutput`` names before committing. Recording them here keeps the double self-consistent
@@ -98,73 +97,12 @@ class _CaptureDouble:
         return self._objects.head(key)
 
 
-class _BarrierRetriever(_CaptureDouble):
-    """A retriever whose capture seam rendezvouses on a barrier, forcing the precheck race."""
-
-    def __init__(self, run_id: str, barrier: threading.Barrier) -> None:
-        super().__init__(run_id)
-        self._barrier = barrier
-        self._lock = threading.Lock()
-        self.calls = 0
-
-    def capture(
-        self, system_id: UUID, run_id: UUID, method: CaptureMethod, *, execution_id: UUID
-    ) -> CaptureOutput:
-        with self._lock:
-            self.calls += 1
-        self._barrier.wait()  # both handlers reach here only after both passed precheck
-        return self._output(method, execution_id)
-
-
 async def _raw_core_count(pool: AsyncConnectionPool, run_id: str) -> int:
     async with pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(_RAW_CORE_SQL, (run_id,))
         row = await cur.fetchone()
     assert row is not None
     return int(row["n"])
-
-
-def test_concurrent_same_run_capture_writes_one_core(migrated_url: str) -> None:
-    # The barrier forces both handlers past precheck_run before either finalize commits, so the
-    # finalize re-check (under LockScope.RUN) is the only thing preventing a second core. Exactly
-    # one Run-owned raw core must persist, even though the capture seam ran twice.
-    async def _run() -> None:
-        async with _pool(migrated_url) as pool:
-            sys_id = await seed_crashed_system(pool)
-            run_id = await seed_run_on_system(pool, sys_id, debuginfo_ref=None, build_id=None)
-            async with pool.connection() as conn:
-                job = await queue.enqueue(
-                    conn,
-                    JobKind.CAPTURE_VMCORE,
-                    CaptureVmcorePayload(run_id=run_id, method=CaptureMethod.HOST_DUMP),
-                    _AUTH,
-                    f"{run_id}:capture_vmcore:host_dump",
-                )
-                if job.state.value == "queued":
-                    claimed = await dequeue_as_current_worker(conn, "vmcore-test-worker")
-                    assert claimed is not None and claimed.id == job.id
-                    job = claimed
-            barrier = threading.Barrier(2, timeout=15)
-            retriever = _BarrierRetriever(run_id, barrier)
-            resolver = provider_resolver(retriever=retriever)
-
-            async def _handle() -> str | None:
-                async with pool.connection() as conn:
-                    return await vmcore_plane.capture_handler(
-                        conn, job, resolver=resolver, artifact_store=retriever
-                    )
-
-            results = await asyncio.gather(_handle(), _handle())
-            count = await _raw_core_count(pool, run_id)
-
-        assert retriever.calls == 2, "both handlers must pass precheck and capture (the race)"
-        assert count == 1, "the per-Run lock + finalize re-check must keep it to one core"
-        assert results[0] == results[1], (
-            "both return the same redacted artifact id — the loser of the finalize re-check "
-            "resolves the winner's published reference, not its own raw key (ADR-0466)"
-        )
-
-    asyncio.run(_run())
 
 
 def test_two_runs_on_one_system_retain_distinct_cores(migrated_url: str) -> None:
@@ -192,8 +130,12 @@ def test_two_runs_on_one_system_retain_distinct_cores(migrated_url: str) -> None
                 retriever = _PlainRetriever(run_id)
                 resolver = provider_resolver(retriever=retriever)
                 async with pool.connection() as conn:
-                    await vmcore_plane.capture_handler(
-                        conn, job, resolver=resolver, artifact_store=retriever
+                    await run_claimed(
+                        vmcore_plane.capture_handler,
+                        conn,
+                        job,
+                        resolver=resolver,
+                        artifact_store=retriever,
                     )
             count_a = await _raw_core_count(pool, run_a)
             count_b = await _raw_core_count(pool, run_b)
@@ -297,8 +239,13 @@ def test_capture_handler_threads_args_records_audit_and_telemetry(migrated_url: 
             meter = MeterProvider(metric_readers=[reader]).get_meter("t")
             telemetry = CaptureTelemetry(meter=meter)
             async with pool.connection() as conn:
-                result = await vmcore_plane.capture_handler(
-                    conn, job, resolver=resolver, artifact_store=retriever, telemetry=telemetry
+                result = await run_claimed(
+                    vmcore_plane.capture_handler,
+                    conn,
+                    job,
+                    resolver=resolver,
+                    artifact_store=retriever,
+                    telemetry=telemetry,
                 )
                 # Same task as the handler: the provider-kind tag it set is still readable.
                 provider_kind = take_provider_kind()
@@ -369,8 +316,12 @@ def test_capture_handler_missing_run_fails_closed(migrated_url: str) -> None:
             resolver = provider_resolver(retriever=retriever)
             async with pool.connection() as conn:
                 with pytest.raises(CategorizedError) as excinfo:
-                    await vmcore_plane.capture_handler(
-                        conn, job, resolver=resolver, artifact_store=retriever
+                    await run_claimed(
+                        vmcore_plane.capture_handler,
+                        conn,
+                        job,
+                        resolver=resolver,
+                        artifact_store=retriever,
                     )
             assert excinfo.value.details["run_id"] == missing_run_id
 
@@ -385,29 +336,31 @@ def test_capture_handler_idempotent_recapture_returns_existing_core(migrated_url
             sys_id = await seed_crashed_system(pool)
             run_id = await seed_run_on_system(pool, sys_id, debuginfo_ref=None, build_id=None)
 
-            async def _capture() -> tuple[str | None, int]:
+            async def _capture(key: str) -> tuple[str | None, int]:
                 async with pool.connection() as conn:
                     job = await queue.enqueue(
                         conn,
                         JobKind.CAPTURE_VMCORE,
                         CaptureVmcorePayload(run_id=run_id, method=CaptureMethod.HOST_DUMP),
                         _AUTH,
-                        f"{run_id}:capture_vmcore:host_dump",
+                        key,
                     )
-                    if job.state.value == "queued":
-                        claimed = await dequeue_as_current_worker(conn, "vmcore-test-worker")
-                        assert claimed is not None and claimed.id == job.id
-                        job = claimed
+                    claimed = await dequeue_as_current_worker(conn, "vmcore-test-worker")
+                    assert claimed is not None and claimed.id == job.id
                 retriever = _RecordingRetriever(run_id)
                 resolver = provider_resolver(retriever=retriever)
                 async with pool.connection() as conn:
-                    res = await vmcore_plane.capture_handler(
-                        conn, job, resolver=resolver, artifact_store=retriever
+                    res = await run_claimed(
+                        vmcore_plane.capture_handler,
+                        conn,
+                        claimed,
+                        resolver=resolver,
+                        artifact_store=retriever,
                     )
                 return res, len(retriever.calls)
 
-            first, first_calls = await _capture()
-            second, second_calls = await _capture()
+            first, first_calls = await _capture("first")
+            second, second_calls = await _capture("second")
             count = await _raw_core_count(pool, run_id)
             return first, second, first_calls, second_calls, count
 
@@ -421,86 +374,39 @@ def test_capture_handler_idempotent_recapture_returns_existing_core(migrated_url
     assert count == 1, "no duplicate core row"
 
 
-@pytest.mark.parametrize("lost_authority", ["lease", "attempt", "retired"])
-def test_late_capture_cannot_publish_after_authority_loss(
-    migrated_url: str, lost_authority: str
-) -> None:
-    import psycopg
-
+def test_a_capture_that_returns_after_the_retirement_is_not_published(migrated_url: str) -> None:
     async def check() -> None:
         async with _pool(migrated_url) as pool:
             system_id = await seed_crashed_system(pool)
             run_id = await seed_run_on_system(pool, system_id, debuginfo_ref=None, build_id=None)
             async with pool.connection() as conn:
-                await queue.enqueue(
+                job = await enqueue_and_claim(
                     conn,
                     JobKind.CAPTURE_VMCORE,
                     CaptureVmcorePayload(run_id=run_id, method=CaptureMethod.HOST_DUMP),
                     _AUTH,
                     f"{run_id}:capture_vmcore:host_dump",
                 )
-                job = await dequeue_as_current_worker(conn, "late-capture-worker")
-                assert job is not None
 
-            class LoseAuthority(_PlainRetriever):
-                def capture(
-                    self,
-                    system_id: UUID,
-                    run_id: UUID,
-                    method: CaptureMethod,
-                    *,
-                    execution_id: UUID,
-                ) -> CaptureOutput:
-                    output = super().capture(system_id, run_id, method, execution_id=execution_id)
+            class Retired(_PlainRetriever):
+                def capture(self, *args: Any, **kwargs: Any) -> CaptureOutput:
                     with psycopg.connect(migrated_url) as outside:
-                        if lost_authority == "retired":
-                            outside.execute(
-                                "UPDATE runs SET vmcore_retired_at=now() WHERE id=%s", (run_id,)
-                            )
-                        elif lost_authority == "attempt":
-                            outside.execute(
-                                "UPDATE jobs SET attempt=attempt+1 WHERE id=%s", (job.id,)
-                            )
-                        else:
-                            outside.execute(
-                                "UPDATE jobs SET lease_expires_at=now()-interval '1 second' "
-                                "WHERE id=%s",
-                                (job.id,),
-                            )
-                    return output
+                        outside.execute(
+                            "UPDATE runs SET vmcore_retired_at=now() WHERE id=%s", (run_id,)
+                        )
+                    return super().capture(*args, **kwargs)
 
-            retriever = LoseAuthority(run_id)
+            retriever = Retired(run_id)
             async with pool.connection() as conn:
                 with pytest.raises(CategorizedError) as caught:
-                    await vmcore_plane.capture_handler(
+                    await run_claimed(
+                        vmcore_plane.capture_handler,
                         conn,
                         job,
                         resolver=provider_resolver(retriever=retriever),
                         artifact_store=retriever,
                     )
-                assert caught.value.details["reason"] == (
-                    "vmcore_retired" if lost_authority == "retired" else "vmcore_attempt_expired"
-                )
+            assert caught.value.details["reason"] == "vmcore_retired"
             assert await _raw_core_count(pool, run_id) == 0
-            if lost_authority == "lease":
-                async with pool.connection() as conn:
-                    retry = await dequeue_as_current_worker(conn, "late-capture-worker")
-                    assert retry is not None and retry.attempt == job.attempt + 1
-                fresh = _PlainRetriever(run_id)
-                async with pool.connection() as conn:
-                    await vmcore_plane.capture_handler(
-                        conn,
-                        retry,
-                        resolver=provider_resolver(retriever=fresh),
-                        artifact_store=fresh,
-                    )
-                    rows = await (
-                        await conn.execute(
-                            "SELECT raw_key,state FROM vmcore_capture_executions WHERE run_id=%s",
-                            (run_id,),
-                        )
-                    ).fetchall()
-                assert len(rows) == 2 and len({row[0] for row in rows}) == 2
-                assert {row[1] for row in rows} == {"capturing", "published"}
 
     asyncio.run(check())
