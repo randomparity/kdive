@@ -648,8 +648,8 @@ def _register_runs_install(
         `data.installed_crashkernel`.
 
         If the guest was replaced or another Run installed its kernel since, a repeat installs this
-        Run again. After an install whose result is unknown, this call is refused with
-        `reason: "change_result_unknown"` until `systems.reprovision` has replaced the guest.
+        Run again. After an install, boot or power action whose result is unknown, it is refused
+        with `reason: "change_result_unknown"` until `systems.reprovision` has replaced the guest.
         While the System has no guest, it is refused with `reason: "guest_not_ready"`; call it again
         when `systems.get` shows the System `ready`.
 

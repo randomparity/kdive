@@ -25,9 +25,10 @@ from kdive.db.remote_module_attempt_obligations import (
 from kdive.db.repositories import JOBS
 from kdive.domain.capacity.state import RunState
 from kdive.domain.catalog.resources import ResourceKind
-from kdive.domain.operations.jobs import Job, JobKind
+from kdive.domain.operations.jobs import Job, JobKind, PowerAction
 from kdive.jobs import queue
 from kdive.jobs.handlers import systems
+from kdive.jobs.handlers.control import control
 from kdive.jobs.handlers.external_boot.operations import ExternalBootOperations
 from kdive.jobs.handlers.runs import registrar as runs
 from kdive.jobs.models import HandlerRegistry
@@ -40,6 +41,7 @@ from kdive.jobs.payloads import (
 from kdive.jobs.worker import DEFAULT_WORKER_CONFIG, Worker, WorkerConfig
 from kdive.mcp.responses import ToolResponse
 from kdive.mcp.tools import jobs as jobs_tools
+from kdive.mcp.tools.lifecycle.control.registrar import power_system
 from kdive.mcp.tools.lifecycle.runs.steps import install_run
 from kdive.mcp.tools.lifecycle.systems import admin, ssh_access
 from kdive.mcp.tools.ops.security import breakglass
@@ -136,6 +138,9 @@ async def run_worker(
             artifact_store=store,
         ),
         external_boot=ExternalBootOperations(),
+    )
+    control.register_handlers(
+        registry, resolver=resolver, secret_registry=secrets, incarnation_credential=credential
     )
     async with AsyncConnectionPool(
         dsn, min_size=0, max_size=8, open=False, check=AsyncConnectionPool.check_connection
@@ -373,6 +378,7 @@ class Scene:
             JobKind.AUTHORIZE_SSH_KEY: "ready",
             JobKind.INSTALL: "ready",
             JobKind.BOOT: "ready",
+            JobKind.POWER: "ready",
         }[self.operation]
         effects = await self.rows("SELECT result, closed_at FROM effects ORDER BY begun_at")
         assert [effect["closed_at"] is None for effect in effects].count(True) == 1
@@ -475,6 +481,21 @@ async def request_install(
     return job
 
 
+async def request_power(
+    pool: AsyncConnectionPool, system: UUID, action: PowerAction, **options: Any
+) -> ToolResponse:
+    """Ask for a power action as a contributor does."""
+    ctx = request_context(Role.CONTRIBUTOR)
+    return await power_system(pool, ctx, system_id=str(system), action=action.value, **options)
+
+
+async def add_device(owner: psycopg.AsyncConnection, system: UUID) -> None:
+    await owner.execute(
+        "INSERT INTO system_devices (system_id, kind, state) VALUES (%s, 'nic', 'attached')",
+        (system,),
+    )
+
+
 async def _obligation(owner: psycopg.AsyncConnection, system: UUID) -> ModuleAttempt:
     run = await seed_run(owner, system, run_state=RunState.CREATED)
     duty = ModuleAttempt(system, run, uuid4().hex)
@@ -484,10 +505,7 @@ async def _obligation(owner: psycopg.AsyncConnection, system: UUID) -> ModuleAtt
 
 async def request_replacement(owner: psycopg.AsyncConnection, system: UUID) -> ReprovisionPayload:
     """Leave the System as ``systems.reprovision`` does, with a device in the old guest."""
-    await owner.execute(
-        "INSERT INTO system_devices (system_id, kind, state) VALUES (%s, 'nic', 'attached')",
-        (system,),
-    )
+    await add_device(owner, system)
     cursor = await owner.execute(
         "UPDATE systems SET state = 'reprovisioning', target_fingerprint = NULL WHERE id = %s "
         "RETURNING provisioning_profile",
@@ -507,6 +525,7 @@ async def scene(
     *,
     max_attempts: int = queue.DEFAULT_MAX_ATTEMPTS,
     ssh_port: int | None = None,
+    power: PowerAction = PowerAction.OFF,
 ) -> AsyncGenerator[Scene]:
     """Seed one System and enqueue its job."""
     manager = await asyncio.to_thread(SPAWN.Manager)
@@ -540,6 +559,17 @@ async def scene(
                 await owner.execute(
                     "UPDATE jobs SET max_attempts = %s WHERE id = %s", (max_attempts, job.id)
                 )
+            elif operation is JobKind.POWER:
+                domains[domain_name(system)] = system
+                await owner.execute("UPDATE systems SET state = 'ready' WHERE id = %s", (system,))
+                await add_device(owner, system)
+                response = await request_power(pool, system, power)
+                assert response.error_category is None, response
+                await owner.execute(
+                    "UPDATE jobs SET max_attempts = %s WHERE id = %s",
+                    (max_attempts, response.object_id),
+                )
+                job = await JOBS.get(owner, UUID(response.object_id))
             else:
                 await owner.execute(
                     "UPDATE systems SET state = 'provisioning', domain_name = NULL WHERE id = %s",
@@ -584,11 +614,14 @@ def run_scene(
     *,
     max_attempts: int = 3,
     ssh_port: int | None = None,
+    power: PowerAction = PowerAction.OFF,
 ) -> None:
     async def run() -> None:
         async with (
             asyncio.timeout(120),
-            scene(url, dsns, operation, max_attempts=max_attempts, ssh_port=ssh_port) as world,
+            scene(
+                url, dsns, operation, max_attempts=max_attempts, ssh_port=ssh_port, power=power
+            ) as world,
         ):
             await drive(world)
 

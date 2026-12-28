@@ -62,7 +62,7 @@ _OTHER_RECEIVERS = _names(
 _CHECKED = {
     "jobs/capture_operations/recovery.py": "_recover_identified",
     "jobs/handlers/artifacts/vmcore.py": "capture_handler",
-    "jobs/handlers/control/control.py": "_power_non_resume _resume_handler force_crash_handler",
+    "jobs/handlers/control/control.py": "_resume_handler power_handler force_crash_handler",
     "jobs/handlers/control/diagnostic_sysrq.py": "diagnostic_sysrq_handler",
     "jobs/handlers/devices.py": "_drive_plug _drive_unplug",
     "jobs/handlers/runs/boot.py": "_run_boot_and_capture_outcome",

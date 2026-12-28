@@ -131,8 +131,15 @@ _CASES = (
         fields={"name": "s"},
         row="snapshot_id",
     ),
-    _Case(_K.POWER, control.power_handler, _P.PowerPayload, fields={"action": "off"}),
-    _Case(_K.POWER, control.power_handler, _P.PowerPayload, _S.PAUSED, fields={"action": "resume"}),
+    _Case(_K.POWER, control.power_handler, _P.PowerPayload, args=_DEVICE, fields={"action": "off"}),
+    _Case(
+        _K.POWER,
+        control.power_handler,
+        _P.PowerPayload,
+        _S.PAUSED,
+        args=_DEVICE,
+        fields={"action": "resume"},
+    ),
     _Case(_K.FORCE_CRASH, control.force_crash_handler, _P.SystemPayload, bind=True),
     _Case(
         _K.DIAGNOSTIC_SYSRQ,

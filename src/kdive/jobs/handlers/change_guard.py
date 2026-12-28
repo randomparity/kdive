@@ -34,6 +34,7 @@ PROVED_ON_FAKE: Mapping[JobKind, frozenset[FakeCase]] = {
     JobKind.AUTHORIZE_SSH_KEY: frozenset(FakeCase),
     JobKind.INSTALL: frozenset(FakeCase),
     JobKind.BOOT: frozenset(FakeCase),
+    JobKind.POWER: frozenset(FakeCase),  # each case for each action except resume
 }
 
 

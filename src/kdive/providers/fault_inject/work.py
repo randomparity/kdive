@@ -24,6 +24,8 @@ from kdive.providers.ports.work_status import (
 # changes nothing here yet, because the fake's debugger has no state. "shut_down" is "power_off"
 # for a guest that must be on. "write" adds to the console log, which is all that a crash or a
 # SysRq does here; a test that wants the reboot after a crash calls the inventory's ``restart``.
+# A cycle has two steps, because a real guest can shut down and not come back. The power-off and the
+# power-on of a boot are one step, "start": a boot that is cut off between them is not modelled.
 type Step = Literal[
     "create",
     "destroy",
