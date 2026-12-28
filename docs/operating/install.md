@@ -50,7 +50,7 @@ These procedures own stopping old workers, migration, credentials, and restart o
 substitute raw lifecycle commands or an old image for their evidence checks. The historical
 versioning and schema decisions remain in ADRs; they do not authorize a current upgrade.
 
-### Migrations 0210 and 0220 to 0223 need the old roles stopped first
+### Migrations 0210 and 0220 to 0224 need the old roles stopped first
 
 The release carrying migration 0210 (#3940) adds a column to the job table. Stop the server,
 reconciler and workers before migrating. An older worker would claim jobs and then drop them,
@@ -72,6 +72,20 @@ its current boot is saved once more, as a new generation of `console-part` artif
 The release carrying migration 0223 (#3942) needs the same stop. Let running boots finish first. The
 migration removes the mark of boots that were running, and KDIVE cannot tell later whether a boot
 that an older worker started is still working on the guest.
+
+The release carrying migration 0224 (#3942) needs the same stop. From then on KDIVE keeps an object
+while a download link that a tool gave out is valid. An older worker or reconciler would remove it.
+
+- Links that the older version gave out are not protected. Their object can go before they expire.
+- `artifacts.get` returns `refs.download_uri` only for an artifact that is too large to return, or
+  with `download_link=true`. Change scripts that read the link of a small artifact.
+- After `images.delete`, the kernel config of the image stays while a link to it is valid. The disk
+  image goes as before. An expired image waits as a whole, and so does each artifact of a System that
+  was torn down. A link is valid for 15 minutes by default and 7 days at most, and the object stays
+  15 minutes longer, for clocks that differ. A project member can ask for another link to an expired
+  image or to such an artifact while it is still there, which starts the time again. The log names
+  each object that waits, and until when. The audit log names who asked.
+- The clocks of the server, the database and the object store may differ by up to 15 minutes.
 
 ### Hosts that share a database need different host names
 

@@ -179,6 +179,9 @@ class _FenceCursor:
     async def execute(self, *_: object) -> None:
         return None
 
+    async def fetchall(self) -> list[object]:
+        return []  # no download link
+
     async def fetchone(self) -> tuple[bool]:
         self._store.events.append("row")
         self._store.current_versions[self._key] = "peer-version-2"
@@ -192,6 +195,9 @@ class _FenceConnection:
 
     def cursor(self) -> _FenceCursor:
         return _FenceCursor(self._store, self._key)
+
+    async def execute(self, *_: object) -> _FenceCursor:
+        return self.cursor()
 
 
 async def _set_catalog_rootfs(

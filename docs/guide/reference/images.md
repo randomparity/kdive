@@ -64,7 +64,9 @@ Re-arm a private image entry's expiry lease (platform-admin break-glass).
 Gated on ``platform_admin``: records an audited break-glass row, then re-arms the
 entry's ``expires_at`` to ``now + seconds``, clamped to the per-image lifetime
 ceiling. Extending the lease keeps the backing object alive past its original
-lifetime and defers the retention sweep; ``reason`` is audited.
+lifetime and defers the retention sweep; ``reason`` is audited. Once the removal of an
+expired image has begun, the call is refused with ``data.reason=being_removed``;
+publish the image again with ``images.upload``.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
@@ -81,8 +83,9 @@ Return a short-lived download URL for the image's kernel ``.config`` starting po
 The URL under ``refs.download_uri`` fetches the image's ``/boot/config-<ver>`` — a
 known-good config to build a kernel from, never validated by kdive.
 ``data.default_kernel_version`` names the version, ``data.size_bytes`` the config size, and
-``data.ttl`` the URL lifetime. An image with no offered config (a staged or pre-feature
-image, or one whose ``/boot`` lacked a single kernel/config) returns a
+``data.ttl`` the URL lifetime. The config stays until ``data.download_expires_at``, also if
+the image is deleted. Each link is audited. An image with no offered config (a staged or
+pre-feature image, or one whose ``/boot`` lacked a single kernel/config) returns a
 ``configuration_error`` with ``data.reason`` = ``kernel_config_unavailable``.
 
 | Parameter | Type | Required | Description |

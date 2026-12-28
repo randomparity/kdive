@@ -108,10 +108,10 @@ class _FakeStore:
         self.presigned: list[tuple[str, int, str | None]] = []
 
     def head(self, key: str, *, version_id: str | None = None) -> HeadResult | None:
-        assert key == "build/vmlinux"
+        assert key in {"build/vmlinux", "remote-libvirt/runs/r1/kernel"}
         return HeadResult(123, None, "etag", datetime.now(UTC), version_id or "current-version")
 
-    def presign_get(self, key: str, *, expires_in: int, version_id: str | None = None) -> str:
+    def presign_get(self, key: str, *, expires_in: int, version_id: str) -> str:
         self.presigned.append((key, expires_in, version_id))
         return _DEBUG_URL if key == "build/vmlinux" else _URL
 
@@ -206,7 +206,7 @@ def test_install_composes_helper_argv_with_url_cmdline_and_method() -> None:
         "--method",
         "host_dump",
     ]
-    assert store.presigned == [("remote-libvirt/runs/r1/kernel", 3600, None)]
+    assert store.presigned == [("remote-libvirt/runs/r1/kernel", 3600, "current-version")]
 
 
 @pytest.mark.parametrize("version", ["recorded-version", None])
@@ -241,13 +241,28 @@ def test_install_stages_version_pinned_debug_object_and_masks_both_urls(
     assert all(url.encode() not in store.writes[0].data for url in (_URL, _DEBUG_URL))
 
 
+def test_missing_kernel_bundle_fails_before_guest_exec(monkeypatch) -> None:
+    store = _FakeStore()
+    monkeypatch.setattr(store, "head", lambda *a, **kw: None)
+
+    def unexpected(argv: list[str]) -> AgentExecResult:
+        pytest.fail("a missing bundle must fail before guest exec")
+
+    with pytest.raises(CategorizedError, match="kernel bundle of this Run is missing") as caught:
+        _install(unexpected, store, SecretRegistry()).install(
+            _request(CaptureMethod.HOST_DUMP, "console=hvc0")
+        )
+    assert caught.value.category is ErrorCategory.STALE_HANDLE
+    assert store.presigned == []
+
+
 def test_missing_vmlinux_version_fails_before_guest_exec(monkeypatch) -> None:
     store = _FakeStore()
     monkeypatch.setattr(store, "head", lambda *a, **kw: None)
     request = replace(
         _request(CaptureMethod.HOST_DUMP, "console=hvc0"),
         debuginfo_ref="build/vmlinux",
-        artifact_versions={"vmlinux": "missing-version"},
+        artifact_versions={"kernel": "kernel-v1", "vmlinux": "missing-version"},
     )
 
     def unexpected(argv: list[str]) -> AgentExecResult:

@@ -19,6 +19,7 @@ from psycopg_pool import AsyncConnectionPool
 from pydantic import Field
 
 import kdive.config as config
+from kdive.artifacts.downloads import BEING_REMOVED, DownloadLink, DownloadStore, grant_download
 from kdive.artifacts.storage import FetchedArtifact, HeadResult
 from kdive.artifacts.vmcore_retention import (
     await_vmcore_io,
@@ -46,6 +47,7 @@ from kdive.mcp.tools._common import decode_ts_uuid_cursor as _decode_ts_uuid_cur
 from kdive.mcp.tools._common import encode_ts_uuid_cursor as _encode_ts_uuid_cursor
 from kdive.mcp.tools._common import invalid_cursor_error as _invalid_cursor_error
 from kdive.mcp.tools._common import not_found as _not_found
+from kdive.security import audit
 from kdive.security.artifacts.artifact_jump import JumpDirection, jump_find, resolve_anchor
 from kdive.security.artifacts.artifact_search import (
     ArtifactSearchInputError,
@@ -66,7 +68,7 @@ _log = logging.getLogger(__name__)
 
 # The largest object pulled whole into memory for an `artifacts.get` window or `find` search
 # (ADR-0247, ADR-0283). Larger objects omit inline content from a plain read and reject a `find`
-# (`artifact_too_large`); the always-present `refs.download_uri` serves them.
+# (`artifact_too_large`); `refs.download_uri` serves them.
 _MAX_WINDOWED_FETCH_BYTES = 1024 * 1024
 # The default inline window `artifacts.get` returns when the caller names no `max_bytes`
 # (ADR-0247): 16 KiB ≈ 4k–5k tokens, sized to the tool-result token budget rather than the
@@ -123,13 +125,19 @@ _MAX_BYTES_DESCRIPTION = (
     "KDIVE_ARTIFACT_INLINE_MAX_BYTES, so a larger value still returns at most "
     f"{ARTIFACT_GET_WINDOW_MAX_BYTES} bytes with data.next_offset to page the rest; an "
     "artifact above the fetch ceiling omits inline content — use refs.download_uri for the "
-    "whole object when present. Store or redaction failures set data.content_unavailable and "
+    "whole object. Store or redaction failures set data.content_unavailable and "
     "omit download_uri."
 )
 _GET_DIRECTION_DESCRIPTION = (
     "Cursor direction for paging and for find. forward starts at byte_offset (the artifact "
     "start when omitted). backward starts at end-of-artifact when byte_offset is omitted (read "
     "the tail and page up); a positive byte_offset bounds it."
+)
+
+
+_DOWNLOAD_LINK_DESCRIPTION = (
+    "Set true to also get refs.download_uri, a signed link to the whole object. Each link is "
+    "audited. Without it a link is returned only when the artifact is too large to return inline."
 )
 
 
@@ -144,16 +152,17 @@ class ArtifactsGetRequest(ToolPayload):
         description=_MAX_BYTES_DESCRIPTION,
     )
     direction: JumpDirection = Field(default="forward", description=_GET_DIRECTION_DESCRIPTION)
+    download_link: bool = Field(default=False, description=_DOWNLOAD_LINK_DESCRIPTION)
 
 
-class _SearchStore(Protocol):
+class _SearchStore(DownloadStore, Protocol):
     def head(self, key: str) -> HeadResult | None: ...
     def get_artifact(self, key: str, etag: str | None) -> FetchedArtifact: ...
-    def presign_get(self, key: str, *, expires_in: int) -> str: ...
 
 
 class _AuthorizedArtifact(NamedTuple):
     key: str
+    project: str
     vmcore_run_id: UUID | None = None
 
 
@@ -164,27 +173,53 @@ async def _authorized_redacted_artifact(
     if uid is None:
         return _config_error(artifact_id)
     with bind_context(principal=ctx.principal):
-        async with pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
-            await cur.execute(_GET_SQL, (uid, Sensitivity.REDACTED.value))
-            row = await cur.fetchone()
-            if row is None:
-                return _not_found(artifact_id)
-            project_sql = _PROJECT_SQL_BY_OWNER_KIND.get(str(row["owner_kind"]))
-            if project_sql is None:
-                return _not_found(artifact_id)
-            await cur.execute(project_sql, (row["owner_id"],))
-            owner = await cur.fetchone()
-        if owner is None or owner["project"] not in ctx.projects:
-            return _not_found(artifact_id)
-        require_role(ctx, owner["project"], Role.VIEWER)
-        return _AuthorizedArtifact(
-            key=str(row["object_key"]),
-            vmcore_run_id=(
-                row["owner_id"]
-                if row["owner_kind"] == "runs" and row["retention_class"] == "vmcore"
-                else None
-            ),
-        )
+        async with pool.connection() as conn:
+            return await _authorize(conn, ctx, uid) or _not_found(artifact_id)
+
+
+async def _authorize(
+    conn: AsyncConnection, ctx: RequestContext, uid: UUID, *, lock: LiteralString = ""
+) -> _AuthorizedArtifact | None:
+    """Return the redacted artifact if the caller may read it. ``lock`` keeps its row."""
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(_GET_SQL + lock, (uid, Sensitivity.REDACTED.value))
+        row = await cur.fetchone()
+        if row is None:
+            return None
+        project_sql = _PROJECT_SQL_BY_OWNER_KIND.get(str(row["owner_kind"]))
+        if project_sql is None:
+            return None
+        await cur.execute(project_sql, (row["owner_id"],))
+        owner = await cur.fetchone()
+    if owner is None or owner["project"] not in ctx.projects:
+        return None
+    require_role(ctx, owner["project"], Role.VIEWER)
+    return _AuthorizedArtifact(
+        key=str(row["object_key"]),
+        project=str(owner["project"]),
+        vmcore_run_id=(
+            row["owner_id"]
+            if row["owner_kind"] == "runs" and row["retention_class"] == "vmcore"
+            else None
+        ),
+    )
+
+
+async def _audit_link(
+    conn: AsyncConnection, ctx: RequestContext, artifact_id: str, project: str
+) -> None:
+    await audit.record(
+        conn,
+        ctx,
+        audit.AuditEvent(
+            tool="artifacts.get",
+            object_kind="artifacts",
+            object_id=UUID(artifact_id),
+            transition="download_link",
+            args={"artifact_id": artifact_id},
+            project=project,
+        ),
+    )
 
 
 _ARTIFACTS_LIST_TAG = "artifacts.list"
@@ -286,8 +321,9 @@ async def artifacts_get(
     A negative ``byte_offset`` reads from the direction's natural edge and ``max_bytes <= 0``
     floors to a 1-byte window (clamped, never rejected). Objects larger than
     ``_MAX_WINDOWED_FETCH_BYTES`` omit inline content (``content_omitted``) and are retrieved via
-    ``refs["download_uri"]``; a ``find`` over one cannot search bytes that were never fetched, so
-    it rejects with ``configuration_error`` ``reason=artifact_too_large`` rather than a misleading
+    ``refs["download_uri"]``, which smaller ones carry only with ``download_link`` (#3942). A
+    ``find`` over one cannot search bytes that were never fetched, so it rejects with
+    ``configuration_error`` ``reason=artifact_too_large`` rather than a misleading
     ``match_found=false``. A store outage degrades to a ``data["content_unavailable"]`` reason;
     the metadata envelope still returns (ADR-0140, ADR-0247). Missing or unauthorized rows return
     ``not_found``. A visible redacted row whose object metadata or fetched object is no longer
@@ -297,7 +333,10 @@ async def artifacts_get(
     if isinstance(authorized, ToolResponse):
         return authorized
     if authorized.vmcore_run_id is None:
-        return await _render_artifact_get(authorized, request, store_factory, conn=None)
+        try:
+            return await _render_artifact_get(pool, ctx, authorized, request, store_factory)
+        except CategorizedError as exc:
+            return ToolResponse.failure_from_error(request.artifact_id, exc)
     try:
         async with (
             pool.connection() as conn,
@@ -318,7 +357,9 @@ async def artifacts_get(
                 row = await cur.fetchone()
             if row is None or row[0] != authorized.key:
                 return _not_found(request.artifact_id)
-            response = await _render_artifact_get(authorized, request, store_factory, conn=conn)
+            response = await _render_artifact_get(
+                pool, ctx, authorized, request, store_factory, conn=conn
+            )
         return response
     except CategorizedError as exc:
         return ToolResponse.failure_from_error(
@@ -339,11 +380,13 @@ async def artifacts_get(
 
 
 async def _render_artifact_get(
+    pool: AsyncConnectionPool,
+    ctx: RequestContext,
     authorized: _AuthorizedArtifact,
     request: ArtifactsGetRequest,
     store_factory: Callable[[], _SearchStore],
     *,
-    conn: AsyncConnection | None,
+    conn: AsyncConnection | None = None,
 ) -> ToolResponse:
     terms: tuple[str, ...] | None = None
     if request.find is not None:
@@ -352,7 +395,7 @@ async def _render_artifact_get(
         except ArtifactSearchInputError:
             return _config_error(request.artifact_id, data={"reason": "bad_search_input"})
     refs: dict[str, str] = {"object": authorized.key}
-    loaded = await _load_redacted_plaintext(authorized.key, store_factory, refs, conn=conn)
+    loaded = await _load_redacted_plaintext(authorized.key, store_factory, conn=conn)
     if loaded.drift:
         return _config_error(request.artifact_id)
     data = (
@@ -374,15 +417,19 @@ async def _render_artifact_get(
     )
     if isinstance(data, ToolResponse):
         return data
-    if conn is not None and authorized.vmcore_run_id is not None:
-        if "download_uri" in refs:
-            server_time, expires_at = await protect_vmcore_url(
-                conn,
-                authorized.vmcore_run_id,
-                refs["download_uri"],
+    if loaded.version_id is not None and (request.download_link or loaded.too_large):
+        try:
+            link = await _grant_link(
+                pool, ctx, authorized, request, store_factory(), loaded.version_id, conn=conn
             )
-            data["server_time"] = server_time.isoformat()
-            data["download_expires_at"] = expires_at.isoformat()
+        except CategorizedError as exc:
+            if exc.details.get("reason") != BEING_REMOVED:
+                raise
+            data["download_unavailable"] = BEING_REMOVED
+        else:
+            refs["download_uri"] = link.url
+            data.update(link.times())
+    if conn is not None and authorized.vmcore_run_id is not None:
         data["vmcore_retention"] = await vmcore_retention_view(conn, authorized.vmcore_run_id)
     return ToolResponse.success(
         request.artifact_id,
@@ -393,6 +440,36 @@ async def _render_artifact_get(
     )
 
 
+async def _grant_link(
+    pool: AsyncConnectionPool,
+    ctx: RequestContext,
+    authorized: _AuthorizedArtifact,
+    request: ArtifactsGetRequest,
+    store: _SearchStore,
+    version_id: str,
+    *,
+    conn: AsyncConnection | None,
+) -> DownloadLink:
+    """Give out one audited link. A vmcore keeps its own protection, under the lock of its Run."""
+    if conn is not None and authorized.vmcore_run_id is not None:
+        ttl = config.require(ARTIFACT_DOWNLOAD_TTL_SECONDS)
+        url = await await_vmcore_io(
+            conn,
+            partial(store.presign_get, authorized.key, expires_in=ttl, version_id=version_id),
+        )
+        times = await protect_vmcore_url(conn, authorized.vmcore_run_id, url)
+        await _audit_link(conn, ctx, request.artifact_id, authorized.project)
+        return DownloadLink(url, *times)
+
+    async def confirm(granting: AsyncConnection) -> None:
+        uid = UUID(request.artifact_id)
+        if await _authorize(granting, ctx, uid, lock=" FOR KEY SHARE") != authorized:
+            raise CategorizedError("this artifact is gone", category=ErrorCategory.NOT_FOUND)
+        await _audit_link(granting, ctx, request.artifact_id, authorized.project)
+
+    return await grant_download(pool, store, authorized.key, version_id, confirm=confirm)
+
+
 @dataclass(frozen=True, slots=True)
 class _LoadedBody:
     """The redacted plaintext body, or a degraded/redaction-drift state, from one fetch."""
@@ -401,6 +478,11 @@ class _LoadedBody:
     size_bytes: int | None
     degraded: dict[str, JsonValue] | None
     drift: bool
+    version_id: str | None = None
+
+    @property
+    def too_large(self) -> bool:
+        return self.degraded is not None and "content_omitted" in self.degraded
 
 
 def _effective_max(max_bytes: int) -> int:
@@ -412,15 +494,14 @@ def _effective_max(max_bytes: int) -> int:
 async def _load_redacted_plaintext(
     key: str,
     store_factory: Callable[[], _SearchStore],
-    refs: dict[str, str],
     *,
     conn: AsyncConnection | None = None,
 ) -> _LoadedBody:
-    """Fetch the redacted object, enrich ``refs`` with a download URI, return its plaintext.
+    """Fetch the redacted object and return its plaintext and version.
 
     Shared by the plain-window and ``find`` paths so the redaction gate lives in one place.
-    Best-effort: a store failure yields a ``content_unavailable`` degrade and leaves ``refs``
-    without a ``download_uri``. ``drift=True`` marks a non-REDACTED head/fetched object (the
+    Best-effort: a store failure yields a ``content_unavailable`` degrade without a version, so no
+    link is given. ``drift=True`` marks a non-REDACTED head/fetched object (the
     caller maps it to ``configuration_error``). A ``gzip`` object is inflated so the body and
     all offsets describe the plaintext; a corrupt body degrades to ``decode_error``. Detection
     is strictly metadata-driven; the object key is never inspected. Inflation is bounded by
@@ -437,25 +518,23 @@ async def _load_redacted_plaintext(
         store = store_factory()
     except CategorizedError:
         return _LoadedBody(None, None, {"content_unavailable": "store_error"}, False)
-    ttl = config.require(ARTIFACT_DOWNLOAD_TTL_SECONDS)
     try:
         head = await read_io(partial(store.head, key))
         if head is None:
             return _LoadedBody(None, None, {"content_unavailable": "store_error"}, False)
-        # The redaction gate, enforced before the URI is minted so it covers every size.
+        # The redaction gate, enforced before a link is signed so it covers every size.
         if head.sensitivity is not Sensitivity.REDACTED:
             return _LoadedBody(None, None, None, True)
-        refs["download_uri"] = await read_io(partial(store.presign_get, key, expires_in=ttl))
         if head.size_bytes > _MAX_WINDOWED_FETCH_BYTES:
             return _LoadedBody(
                 None,
                 head.size_bytes,
                 {"size_bytes": head.size_bytes, "content_omitted": "artifact_too_large"},
                 False,
+                head.version_id,
             )
         fetched = await read_io(partial(store.get_artifact, key, head.etag))
     except CategorizedError:
-        refs.pop("download_uri", None)
         return _LoadedBody(None, None, {"content_unavailable": "store_error"}, False)
     if fetched.sensitivity is not Sensitivity.REDACTED:
         return _LoadedBody(None, None, None, True)
@@ -463,10 +542,12 @@ async def _load_redacted_plaintext(
         try:
             body = gzip.decompress(fetched.data)
         except gzip.BadGzipFile, EOFError, zlib.error:
-            return _LoadedBody(None, None, {"content_unavailable": "decode_error"}, False)
+            return _LoadedBody(
+                None, None, {"content_unavailable": "decode_error"}, False, head.version_id
+            )
     else:
         body = fetched.data
-    return _LoadedBody(body, len(body), None, False)
+    return _LoadedBody(body, len(body), None, False, head.version_id)
 
 
 def _window_response_data(
@@ -516,9 +597,7 @@ def _find_response_data(
 ) -> dict[str, JsonValue] | ToolResponse:
     """Build the ``find`` ``data``, or reject an oversized artifact that cannot be searched."""
     if loaded.body is None:
-        if loaded.degraded is not None and (
-            loaded.degraded.get("content_omitted") == "artifact_too_large"
-        ):
+        if loaded.too_large:
             return _config_error(
                 artifact_id,
                 data={"reason": "artifact_too_large", "size_bytes": loaded.size_bytes},

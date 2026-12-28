@@ -71,6 +71,13 @@ Two new server-scoped config settings: `KDIVE_ARTIFACT_INLINE_MAX_BYTES`
 (default 65536) bounding the inline body, and `KDIVE_ARTIFACT_DOWNLOAD_TTL_SECONDS`
 (default 900) bounding the presigned-GET expiry.
 
+### Amendment (2026-12-27): download links keep their object (#3942)
+
+This is an amendment because a later decision qualifies one part of this record:
+`artifacts.get` no longer returns `refs.download_uri` with every read. It does so for an artifact that
+is too large to return, or with `download_link`.
+See the amendment on download links in [ADR 0902](0902-claim-begin-settle-and-recover-job-work.md).
+
 ## Consequences
 
 - A caller retrieves a redacted artifact end-to-end: inline for objects ≤1 MiB,

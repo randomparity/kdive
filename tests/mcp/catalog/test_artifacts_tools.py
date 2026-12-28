@@ -5,14 +5,17 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
+import psycopg
 import pytest
 from fastmcp.server.auth.providers.jwt import JWTVerifier
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
+from kdive.artifacts.downloads import begin_removal
 from kdive.artifacts.storage import FetchedArtifact, HeadResult
 from kdive.domain.catalog.artifacts import Sensitivity
 from kdive.domain.errors import CategorizedError, ErrorCategory
@@ -30,7 +33,8 @@ from kdive.mcp.tools.catalog.artifacts.reads import (
 )
 from kdive.security.authz.rbac import AuthorizationError, Role
 from kdive.security.secrets.secret_registry import SecretRegistry
-from tests.clock import STORE_MTIME
+from tests.clock import STORE_MTIME, signed_url
+from tests.db_waits import commit_soon
 from tests.integration._seed import seed_unbound_running_run
 from tests.mcp._seed import seed_crashed_system
 from tests.mcp.conftest import AUDIENCE, ISSUER, make_keypair
@@ -155,12 +159,12 @@ class _SearchStore:
         assert etag == "e"
         return FetchedArtifact(self.data, self.sensitivity, "console")
 
-    def presign_get(self, key: str, *, expires_in: int) -> str:
+    def presign_get(self, key: str, *, expires_in: int, version_id: str) -> str:
         self.presigned_key = key
         self.presigned_expires_in = expires_in
         if self.presign_error is not None:
             raise self.presign_error
-        return f"https://store.example/{key}?token=stub"
+        return signed_url(key, expires_in=expires_in, version_id=version_id)
 
 
 def test_artifacts_list_returns_redacted_only(migrated_url: str) -> None:
@@ -321,9 +325,7 @@ def test_artifacts_get_inlines_small_redacted_content(migrated_url: str) -> None
         assert data_bool(resp, "content_truncated") is False
         assert "next_offset" not in resp.data  # whole object fits the window
         assert data_int(resp, "size_bytes") == len(b"panic: redacted log\n")
-        assert resp.refs["download_uri"].endswith("?token=stub")
-        # default TTL reaches presign_get with no env set
-        assert store.presigned_expires_in == 900
+        assert "download_uri" not in resp.refs and store.presigned_key is None
 
     asyncio.run(_run())
 
@@ -342,7 +344,7 @@ def test_artifacts_get_default_window_caps_large_console(migrated_url: str) -> N
         assert data_bool(resp, "content_truncated") is True
         assert data_int(resp, "next_offset") == ARTIFACT_GET_WINDOW_DEFAULT_BYTES
         assert data_int(resp, "size_bytes") == 20000
-        assert resp.refs["download_uri"].endswith("?token=stub")
+        assert "download_uri" not in resp.refs
 
     asyncio.run(_run())
 
@@ -591,7 +593,7 @@ def test_artifacts_get_over_ceiling_omits_even_with_window(migrated_url: str) ->
         assert resp.status == "available"
         assert "content" not in resp.data
         assert data_str(resp, "content_omitted") == "artifact_too_large"
-        assert resp.refs["download_uri"].endswith("?token=stub")
+        assert "versionId=test-version" in resp.refs["download_uri"]
         assert store.got is False
 
     asyncio.run(_run())
@@ -621,7 +623,7 @@ def test_artifacts_get_omits_oversized_content_keeps_uri(migrated_url: str) -> N
         assert resp.status == "available"
         assert "content" not in resp.data
         assert data_str(resp, "content_omitted") == "artifact_too_large"
-        assert resp.refs["download_uri"].endswith("?token=stub")
+        assert "versionId=test-version" in resp.refs["download_uri"]
         assert store.got is False  # never fetched the oversized body
 
     asyncio.run(_run())
@@ -714,7 +716,7 @@ def test_artifacts_get_degrades_on_store_error(migrated_url: str) -> None:
     asyncio.run(_run())
 
 
-def test_artifacts_get_degrades_on_presign_error(migrated_url: str) -> None:
+def test_a_link_that_cannot_be_signed_is_an_error(migrated_url: str) -> None:
     async def _run() -> None:
         async with _pool(migrated_url) as pool:
             _, _, red_id = await _seed_system_with_artifacts(pool)
@@ -724,11 +726,11 @@ def test_artifacts_get_degrades_on_presign_error(migrated_url: str) -> None:
                     "presign down", category=ErrorCategory.INFRASTRUCTURE_FAILURE
                 ),
             )
-            resp = await _get(pool, _ctx(), artifact_id=red_id, store_factory=lambda: store)
-        assert resp.status == "available"
-        assert "download_uri" not in resp.refs
-        assert "content" not in resp.data
-        assert data_str(resp, "content_unavailable") == "store_error"
+            resp = await _get(
+                pool, _ctx(), artifact_id=red_id, store_factory=lambda: store, download_link=True
+            )
+        assert resp.error_category == "infrastructure_failure"
+        assert resp.refs == {}
 
     asyncio.run(_run())
 
@@ -1077,17 +1079,14 @@ def test_get_find_store_outage_omits_match_found(migrated_url: str) -> None:
 def test_run_vmcore_reads_protect_urls_and_reject_retired_ids(
     migrated_url: str, large: bool
 ) -> None:
-    from datetime import UTC, datetime
 
     from kdive.domain.capture import CaptureMethod
     from tests.capture_store import journal_existing_test_pair
     from tests.mcp._seed import seed_run_on_system
 
     class Store(_SearchStore):
-        def presign_get(self, key: str, *, expires_in: int) -> str:
-            super().presign_get(key, expires_in=expires_in)
-            date = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-            return f"https://signed.example/read?X-Amz-Date={date}&X-Amz-Expires=900"
+        def presign_get(self, key: str, *, expires_in: int, version_id: str) -> str:
+            return super().presign_get(key, expires_in=expires_in, version_id=version_id)
 
     async def check() -> None:
         async with _pool(migrated_url) as pool:
@@ -1110,11 +1109,21 @@ def test_run_vmcore_reads_protect_urls_and_reject_retired_ids(
                 assert row is not None
                 artifact_id = str(row[0])
             store = Store(b"evidence", size=_MAX_WINDOWED_FETCH_BYTES + 1 if large else None)
+            if not large:
+                plain = await _get(
+                    pool, _ctx(), artifact_id=artifact_id, store_factory=lambda: store
+                )
+                assert "download_uri" not in plain.refs and store.presigned_key is None
             response = await _get(
-                pool, _ctx(), artifact_id=artifact_id, store_factory=lambda: store
+                pool,
+                _ctx(),
+                artifact_id=artifact_id,
+                store_factory=lambda: store,
+                download_link=not large,
             )
             assert response.status == "available"
             assert isinstance(response.data["vmcore_retention"], dict)
+            assert await _link_audits(pool) == [("proj", UUID(artifact_id))]
             async with pool.connection() as conn:
                 row = await (
                     await conn.execute(
@@ -1139,3 +1148,102 @@ def test_run_vmcore_reads_protect_urls_and_reject_retired_ids(
             assert historical.error_category == "not_found" and historical.refs == {}
 
     asyncio.run(check())
+
+
+async def _link_audits(pool: AsyncConnectionPool) -> list[tuple[str, UUID]]:
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT project, object_id FROM audit_log "
+            "WHERE tool = 'artifacts.get' AND transition = 'download_link'"
+        )
+        return await cur.fetchall()
+
+
+def test_a_link_is_given_and_audited_only_on_request(migrated_url: str) -> None:
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            _, _, red_id = await _seed_system_with_artifacts(pool)
+            store = _SearchStore(b"panic")
+            plain = await _get(pool, _ctx(), artifact_id=red_id, store_factory=lambda: store)
+            assert "download_uri" not in plain.refs and store.presigned_key is None
+            assert await _link_audits(pool) == []
+            linked = await _get(
+                pool, _ctx(), artifact_id=red_id, store_factory=lambda: store, download_link=True
+            )
+            assert data_str(linked, "content") == "panic"
+            assert "versionId=test-version" in linked.refs["download_uri"]
+            assert store.presigned_expires_in == 900  # the default lifetime
+            left = datetime.fromisoformat(
+                data_str(linked, "download_expires_at")
+            ) - datetime.fromisoformat(data_str(linked, "server_time"))
+            assert timedelta(0) < left <= timedelta(seconds=900)
+            assert await _link_audits(pool) == [("proj", UUID(red_id))]
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("large", [False, True])
+def test_the_content_comes_without_a_link_while_the_object_is_being_removed(
+    migrated_url: str, large: bool
+) -> None:
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            _, _, red_id = await _seed_system_with_artifacts(pool)
+            async with pool.connection() as conn:
+                cur = await conn.execute(
+                    "SELECT object_key FROM artifacts WHERE id = %s", (red_id,)
+                )
+                (key,) = await cur.fetchone() or ("",)
+                assert await begin_removal(conn, [key])
+            store = _SearchStore(b"panic", size=_MAX_WINDOWED_FETCH_BYTES + 1 if large else None)
+            resp = await _get(
+                pool, _ctx(), artifact_id=red_id, store_factory=lambda: store, download_link=True
+            )
+            assert resp.status == "available"
+            assert resp.data["download_unavailable"] == "being_removed"
+            assert "download_uri" not in resp.refs
+            assert ("content" in resp.data) is not large
+            assert await _link_audits(pool) == []
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "DELETE FROM artifacts WHERE id = %s",
+        "UPDATE systems SET project = 'other' FROM artifacts a WHERE a.id = %s",
+        "UPDATE artifacts SET sensitivity = 'sensitive' WHERE id = %s",
+    ],
+    ids=["removed", "moved to another project", "no longer redacted"],
+)
+def test_what_changed_while_the_link_was_signed_is_noticed(migrated_url: str, change: str) -> None:
+    removed_meanwhile = change.startswith("DELETE")
+
+    class Store(_SearchStore):
+        def presign_get(self, key: str, *, expires_in: int, version_id: str) -> str:
+            if removed_meanwhile:
+                commit_soon(migrated_url, change, (red_id,))
+            else:
+                with psycopg.connect(migrated_url) as conn:
+                    conn.execute(change.encode(), (red_id,))
+            return super().presign_get(key, expires_in=expires_in, version_id=version_id)
+
+    red_id = ""
+
+    async def _run() -> None:
+        nonlocal red_id
+        async with _pool(migrated_url) as pool:
+            _, _, red_id = await _seed_system_with_artifacts(pool)
+            resp = await _get(
+                pool,
+                _ctx(),
+                artifact_id=red_id,
+                store_factory=lambda: Store(b"panic"),
+                download_link=True,
+            )
+            assert resp.error_category == "not_found"
+            assert resp.refs == {}
+            assert await _link_audits(pool) == []
+
+    asyncio.run(_run())

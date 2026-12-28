@@ -10,6 +10,7 @@ from uuid import UUID
 
 from psycopg import AsyncConnection
 
+from kdive.artifacts.downloads import begin_removal, finish_removal
 from kdive.db.locks import LockScope, advisory_xact_lock, require_top_level_transaction
 from kdive.reconciler.repairs.systems import gone_system_state_values
 
@@ -74,9 +75,13 @@ async def _retire_artifact_candidates(
     operation: str,
 ) -> tuple[int, bool]:
     """Retire each object key and delete rows whose bounded retirement completes."""
+    require_top_level_transaction(conn, f"retire {operation} artifacts")
     deleted = 0
     drained = True
     for artifact_id, object_key in candidates:
+        if not await begin_removal(conn, [object_key]):
+            drained = False
+            continue
         try:
             complete = await asyncio.to_thread(store.delete_retired_key_batch, object_key, 20)
         except Exception:  # noqa: BLE001 - one object failure must not starve sibling rows
@@ -98,6 +103,7 @@ async def _retire_artifact_candidates(
             continue
         async with conn.transaction():
             await conn.execute("DELETE FROM artifacts WHERE id = %s", (artifact_id,))
+            await finish_removal(conn, [object_key])
         deleted += 1
     return deleted, drained
 
@@ -105,7 +111,7 @@ async def _retire_artifact_candidates(
 async def _mark_generation_reclaiming(
     conn: AsyncConnection, investigation_id: UUID, generation: UUID
 ) -> dict[str, dict[str, str]] | None:
-    """Fence one generation after rechecking its Run, install-job, and use pins."""
+    """Fence one generation after rechecking its Run, install-job, use and download pins."""
     require_top_level_transaction(conn, "mark Investigation build generation reclaiming")
     async with (
         conn.transaction(),
@@ -150,6 +156,9 @@ async def _mark_generation_reclaiming(
             ).fetchone()
             if pin is None or pin[0]:
                 return None
+        if not await begin_removal(conn, [artifact["key"] for artifact in artifacts.values()]):
+            return None
+        if state == "active":
             await conn.execute(
                 "UPDATE investigation_builds SET state = 'reclaiming' "
                 "WHERE investigation_id = %s AND generation = %s AND state = 'active'",
@@ -214,6 +223,7 @@ async def _reclaim_generation(
             "AND object_key = ANY(%s)",
             (investigation_id, keys),
         )
+        await finish_removal(conn, keys)
     return len(keys)
 
 
@@ -356,6 +366,23 @@ async def _generation_candidates(
     return [(row[0], row[1]) for row in rows]
 
 
+async def gc_object_downloads(conn: AsyncConnection) -> int:
+    """Delete protections that have ended, so that the table holds no more rows than valid links.
+
+    The row of a removal goes with the row of its object. What is left here is the removal of an
+    expired image whose row was deleted in another way.
+    """
+    async with conn.transaction():
+        cur = await conn.execute(
+            "DELETE FROM object_downloads d WHERE d.protected_until <= clock_timestamp() "
+            "OR (d.removal_started_at IS NOT NULL "
+            "AND NOT EXISTS (SELECT 1 FROM artifacts a WHERE a.object_key = d.object_key) "
+            "AND NOT EXISTS (SELECT 1 FROM image_catalog i "
+            "WHERE d.object_key IN (i.object_key, i.kernel_config_key)))"
+        )
+    return cur.rowcount
+
+
 async def gc_report_artifacts(
     conn: AsyncConnection, store: ArtifactObjectDeleter, retention: timedelta
 ) -> int:
@@ -366,7 +393,7 @@ async def gc_report_artifacts(
     objects and rows would accumulate without bound. A per-object store failure is logged and
     retried next pass rather than aborting the sweep.
     """
-    async with conn.cursor() as cur:
+    async with conn.transaction(), conn.cursor() as cur:
         await cur.execute(
             "SELECT id, object_key FROM artifacts "
             "WHERE owner_kind = 'reports' AND created_at < now() - %s",
@@ -388,7 +415,7 @@ async def gc_system_artifacts(conn: AsyncConnection, store: ArtifactObjectDelete
     """
     async with conn.transaction():
         observed = await _read_system_artifact_cursor(conn)
-    async with conn.cursor() as cur:
+    async with conn.transaction(), conn.cursor() as cur:
         await cur.execute(
             "SELECT a.id, a.object_key FROM artifacts a JOIN systems s ON s.id = a.owner_id "
             "WHERE a.owner_kind = 'systems' AND s.state = ANY(%s) "

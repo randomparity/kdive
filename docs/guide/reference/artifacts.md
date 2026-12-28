@@ -172,7 +172,9 @@ Returns the URL under `refs.download_uri` with `data.asset`/`data.size_bytes`; n
 inline bytes (these are large binaries). The asset stays sensitive — egress is gated by
 project membership + contributor on the asset's owning project, not by redaction. A Run may
 own several pcaps (one per capture job); pass `artifact_id` to pick one, or omit it for the
-newest.
+newest. The link names one version of the object. A vmlinux or pcap link is audited and
+keeps its object until `data.download_expires_at`; if the object is already being removed,
+the call returns not_found with reason `being_removed`.
 
 Vmcore reads return data.vmcore_retention with server_time, policy_enabled, eligible_at,
 protected_until, retired_at and protection_reason. Timestamps are absolute UTC on the
@@ -216,12 +218,15 @@ continues beyond the matched line in `direction`. Stop when `data.match_found` i
 or `data.next_offset` is absent, including on a successful hit. Use it to locate a crash
 signature in a large console log without paging the whole file.
 
-An artifact above the fetch ceiling sets `content_omitted` and is retrieved via presigned
-`refs.download_uri` when the store is reachable and redaction checks pass; a `find` over
-one cannot be searched at all and returns configuration_error with
-`data.reason=artifact_too_large`, not an empty match. When the response sets
-`data.content_unavailable`, callers must handle the degraded result without a
-`download_uri`. Requires viewer; sensitive ids are not-found.
+An artifact above the fetch ceiling sets `content_omitted` and carries a signed
+`refs.download_uri` instead. For any other artifact, set `download_link=true` to get that
+link next to the content. It is valid until `data.download_expires_at`, names one version of
+the object, keeps the object until then, and is audited. When the artifact is already
+being removed, `data.download_unavailable=being_removed` stands in place of the link. A
+`find` over an artifact above the ceiling returns configuration_error with
+`data.reason=artifact_too_large`, not an empty match. `data.content_unavailable` means that
+the content could not be read; after a store error there is no link either. Requires viewer;
+sensitive ids are not-found.
 
 Vmcore reads return data.vmcore_retention with server_time, policy_enabled, eligible_at,
 protected_until, retired_at and protection_reason. Timestamps are absolute UTC on the
@@ -247,8 +252,9 @@ remains available; after retirement use runs.get.
 - `artifact_id` (`string`, required) — The redacted artifact to fetch (sensitive ids are not-found).
 - `find` (`string (nullable)`, optional) — Optional literal search terms; omit for a plain windowed read. '|' separates alternatives (e.g. 'BUG: KASAN|Call Trace'); the nearest term in direction is returned with data.match_offset, data.match_line and the surrounding data.content. When present, data.next_offset continues beyond the matched line in direction. Stop when data.match_found is false or data.next_offset is absent, including on a successful hit. Per-line literal substring, case-sensitive, no regex and no Unicode normalization — match the artifact's exact bytes (kernel signatures are ASCII). An artifact above the fetch ceiling cannot be searched and is rejected with configuration_error data.reason=artifact_too_large, never a silent match_found=false.
 - `byte_offset` (`integer`, optional) — Start byte of the window, or of the search cursor when find is set (0-based). With direction=forward (default) a negative value starts from the beginning; with direction=backward the window (or search) runs up from this byte and an omitted (0) or negative value means end-of-artifact. Page with the returned data.next_offset until data.content_truncated is false. With find, stop when data.match_found is false or data.next_offset is absent; continuation skips the matched line.
-- `max_bytes` (`integer`, optional) — Maximum inline window bytes, or surrounding content bytes on a find match; default 16384, sized to the tool-result token budget. The server caps the window at the smaller of a hard 24576-byte token-safe ceiling and KDIVE_ARTIFACT_INLINE_MAX_BYTES, so a larger value still returns at most 24576 bytes with data.next_offset to page the rest; an artifact above the fetch ceiling omits inline content — use refs.download_uri for the whole object when present. Store or redaction failures set data.content_unavailable and omit download_uri.
+- `max_bytes` (`integer`, optional) — Maximum inline window bytes, or surrounding content bytes on a find match; default 16384, sized to the tool-result token budget. The server caps the window at the smaller of a hard 24576-byte token-safe ceiling and KDIVE_ARTIFACT_INLINE_MAX_BYTES, so a larger value still returns at most 24576 bytes with data.next_offset to page the rest; an artifact above the fetch ceiling omits inline content — use refs.download_uri for the whole object. Store or redaction failures set data.content_unavailable and omit download_uri.
 - `direction` (``forward`, `backward``, optional) — Cursor direction for paging and for find. forward starts at byte_offset (the artifact start when omitted). backward starts at end-of-artifact when byte_offset is omitted (read the tail and page up); a positive byte_offset bounds it.
+- `download_link` (`boolean`, optional) — Set true to also get refs.download_uri, a signed link to the whole object. Each link is audited. Without it a link is returned only when the artifact is too large to return inline.
 
 ## `artifacts.list`
 

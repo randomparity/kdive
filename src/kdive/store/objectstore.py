@@ -820,10 +820,10 @@ class ObjectStore:
             headers["if-none-match"] = "*"
         return artifact_types.PresignedUpload(url=url, required_headers=headers)
 
-    def presign_get(self, key: str, *, expires_in: int, version_id: str | None = None) -> str:
-        """Mint a time-boxed presigned GET URL for one object (ADR-0076, ADR-0078).
+    def presign_get(self, key: str, *, expires_in: int, version_id: str) -> str:
+        """Mint a time-boxed presigned GET URL for one object version (ADR-0076, ADR-0078).
 
-        The URL is a bearer capability scoped to ``key`` alone, expiring after
+        The URL is a bearer capability scoped to this version of ``key``, expiring after
         ``expires_in`` seconds. Callers that hand it across a trust boundary must
         register it in the redaction registry before it leaves the worker
         (ADR-0078 §2 — the in-target seam).
@@ -840,12 +840,9 @@ class ObjectStore:
                 details={"key": key},
             )
         try:
-            params = {"Bucket": self._bucket, "Key": key}
-            if version_id is not None:
-                params["VersionId"] = version_id
             return self._client.generate_presigned_url(
                 "get_object",
-                Params=params,
+                Params={"Bucket": self._bucket, "Key": key, "VersionId": version_id},
                 ExpiresIn=expires_in,
                 HttpMethod="GET",
             )

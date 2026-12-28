@@ -16,7 +16,8 @@ report, it never grants access to one.
 
 Either way the tool captures one ``as_of`` snapshot, returns the sections inline
 (within a byte budget) and writes CSV/XLSX spreadsheets to the object store; the
-presigned download URLs land in ``refs``. A store outage degrades to inline-only.
+presigned download URLs land in ``refs``, and a report with links is audited. A
+store outage degrades to inline-only.
 For a quick inline KCU spend rollup with no spreadsheets, use
 ``accounting.report``.
 

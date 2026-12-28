@@ -345,7 +345,7 @@ async def generate_granted_set(
                 return ToolResponse.failure_from_error(
                     _REPORT_OBJECT_ID, exc, suggested_next_actions=[_TOOL]
                 )
-            if len(targets) > 1:
+            if len(targets) > 1 or response.refs:
                 await _audit_granted(conn, ctx, targets, parsed_window, parsed_formats)
         return response
 
@@ -484,7 +484,8 @@ def register(
 
         Either way the tool captures one ``as_of`` snapshot, returns the sections inline
         (within a byte budget) and writes CSV/XLSX spreadsheets to the object store; the
-        presigned download URLs land in ``refs``. A store outage degrades to inline-only.
+        presigned download URLs land in ``refs``, and a report with links is audited. A
+        store outage degrades to inline-only.
         For a quick inline KCU spend rollup with no spreadsheets, use
         ``accounting.report``.
         """

@@ -1748,7 +1748,7 @@ def test_object_store_from_env_presigns_sigv4_with_path_style_urls(
     monkeypatch.setattr(ObjectStore, "validate_versioning", lambda _self: None)
     store = object_store_from_env()
 
-    get_url = urlsplit(store.presign_get("t/runs/r1/vmcore", expires_in=900))
+    get_url = urlsplit(store.presign_get("t/runs/r1/vmcore", expires_in=900, version_id="v1"))
     put_url = urlsplit(
         store.presign_put(
             PresignPutRequest(
@@ -2036,22 +2036,13 @@ class _FakePresignClient:
         return self.minted_url
 
 
-def test_presign_get_mints_time_boxed_url_for_one_key() -> None:
-    client = _FakePresignClient()
-    store = ObjectStore(client, "bucket")
-    url = store.presign_get("t/vmcore/abc/core", expires_in=600)
-    assert url == client.minted_url
-    assert client.calls == [
-        ("get_object", {"Bucket": "bucket", "Key": "t/vmcore/abc/core"}, 600, "GET")
-    ]
-
-
 def test_presign_get_pins_an_immutable_object_version() -> None:
     client = _FakePresignClient()
     store = ObjectStore(client, "bucket")
 
-    store.presign_get("t/build/kernel", expires_in=600, version_id="kernel-v1")
+    url = store.presign_get("t/build/kernel", expires_in=600, version_id="kernel-v1")
 
+    assert url == client.minted_url
     assert client.calls == [
         (
             "get_object",
@@ -2066,7 +2057,7 @@ def test_presign_get_pins_an_immutable_object_version() -> None:
 def test_presign_get_rejects_non_positive_expiry(expires_in: int) -> None:
     store = ObjectStore(_FakePresignClient(), "bucket")
     with pytest.raises(CategorizedError) as excinfo:
-        store.presign_get("k", expires_in=expires_in)
+        store.presign_get("k", expires_in=expires_in, version_id="v1")
     assert excinfo.value.category is ErrorCategory.CONFIGURATION_ERROR
     assert excinfo.value.details == {"key": "k"}
     assert str(excinfo.value) == (f"presign_get for 'k' needs a positive expiry, got {expires_in}")
@@ -2076,7 +2067,7 @@ def test_presign_get_accepts_smallest_positive_expiry() -> None:
     # The boundary is strictly > 0: a 1-second expiry is the smallest accepted value.
     client = _FakePresignClient()
     store = ObjectStore(client, "bucket")
-    assert store.presign_get("k", expires_in=1) == client.minted_url
+    assert store.presign_get("k", expires_in=1, version_id="v1") == client.minted_url
 
 
 def test_presign_put_signs_checksum_and_metadata_into_url() -> None:
@@ -2137,7 +2128,7 @@ def test_presign_get_maps_client_error_to_infrastructure_failure() -> None:
     err = ClientError({"Error": {"Code": "boom"}}, "presign")
     store = ObjectStore(_FakePresignClient(raises=err), "bucket")
     with pytest.raises(CategorizedError) as excinfo:
-        store.presign_get("k", expires_in=60)
+        store.presign_get("k", expires_in=60, version_id="v1")
     assert excinfo.value.category is ErrorCategory.INFRASTRUCTURE_FAILURE
     assert str(excinfo.value) == "object-store presign_get for 'k' failed: boom"
 

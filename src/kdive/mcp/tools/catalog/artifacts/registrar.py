@@ -134,12 +134,15 @@ def _register_artifacts_get(app: FastMCP, pool: AsyncConnectionPool) -> None:
         or `data.next_offset` is absent, including on a successful hit. Use it to locate a crash
         signature in a large console log without paging the whole file.
 
-        An artifact above the fetch ceiling sets `content_omitted` and is retrieved via presigned
-        `refs.download_uri` when the store is reachable and redaction checks pass; a `find` over
-        one cannot be searched at all and returns configuration_error with
-        `data.reason=artifact_too_large`, not an empty match. When the response sets
-        `data.content_unavailable`, callers must handle the degraded result without a
-        `download_uri`. Requires viewer; sensitive ids are not-found.
+        An artifact above the fetch ceiling sets `content_omitted` and carries a signed
+        `refs.download_uri` instead. For any other artifact, set `download_link=true` to get that
+        link next to the content. It is valid until `data.download_expires_at`, names one version of
+        the object, keeps the object until then, and is audited. When the artifact is already
+        being removed, `data.download_unavailable=being_removed` stands in place of the link. A
+        `find` over an artifact above the ceiling returns configuration_error with
+        `data.reason=artifact_too_large`, not an empty match. `data.content_unavailable` means that
+        the content could not be read; after a store error there is no link either. Requires viewer;
+        sensitive ids are not-found.
 
         Vmcore reads return data.vmcore_retention with server_time, policy_enabled, eligible_at,
         protected_until, retired_at and protection_reason. Timestamps are absolute UTC on the
@@ -192,7 +195,9 @@ def _register_artifacts_fetch_raw(app: FastMCP, pool: AsyncConnectionPool) -> No
         inline bytes (these are large binaries). The asset stays sensitive — egress is gated by
         project membership + contributor on the asset's owning project, not by redaction. A Run may
         own several pcaps (one per capture job); pass `artifact_id` to pick one, or omit it for the
-        newest.
+        newest. The link names one version of the object. A vmlinux or pcap link is audited and
+        keeps its object until `data.download_expires_at`; if the object is already being removed,
+        the call returns not_found with reason `being_removed`.
 
         Vmcore reads return data.vmcore_retention with server_time, policy_enabled, eligible_at,
         protected_until, retired_at and protection_reason. Timestamps are absolute UTC on the

@@ -69,6 +69,13 @@ of `fetch_raw`, not its SENSITIVE-asset audit contract.
 (kernel `CONFIG_*` symbols carry no secrets); the gate is image visibility, not
 sensitivity.
 
+### Amendment (2026-12-27): download links keep their object (#3942)
+
+This is an amendment because a later decision qualifies one part of this record:
+a link to the config names one version and is audited, and the image is
+not removed while the link is valid.
+See the amendment on download links in [ADR 0902](0902-claim-begin-settle-and-recover-job-work.md).
+
 ## Consequences
 
 - The agent selects an image on merit (distro, version, **default kernel version**) in

@@ -14,8 +14,11 @@ limits, and returned fields belong to each tool's schema.
   `data.content`. Follow `data.next_offset` when `data.content_truncated` is true. Use `find`
   for literal search; inspect `data.match_found` instead of treating an empty window as a hit.
   An artifact over the fetch ceiling cannot be searched and returns `artifact_too_large`.
-  A plain read may offer `refs.download_uri`; `data.content_unavailable` can mean neither
-  inline content nor a download is available. These two tools require viewer access.
+  Set `download_link` to true to also get `refs.download_uri`, a link to the whole object. An
+  artifact over the fetch ceiling returns the link without being asked. The object stays until
+  `data.download_expires_at`. `data.download_unavailable` says that the object is already being
+  removed; copy the content you still get. After a store error there is neither content nor a
+  link. These two tools require viewer access.
 - `artifacts.fetch_raw` takes a **Run ID** and `asset` (`vmcore`, `vmlinux`, or `pcap`). It
   requires contributor access and returns a sensitive download URL in `refs.download_uri`,
   with no inline bytes. For multiple pcaps, select `artifact_id` from the capture job's

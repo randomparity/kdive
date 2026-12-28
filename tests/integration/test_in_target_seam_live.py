@@ -66,7 +66,7 @@ def test_guest_agent_pull_returns_output_and_masks_the_capability_url() -> None:
             retention_class="build",
         )
     )
-    capability_url = store.presign_get(stored.key, expires_in=300)
+    capability_url = store.presign_get(stored.key, expires_in=300, version_id=stored.version_id)
 
     conn = libvirt.open(uri)
     try:

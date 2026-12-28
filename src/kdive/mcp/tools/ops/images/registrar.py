@@ -182,7 +182,9 @@ def _register_images_extend(app: FastMCP, pool: AsyncConnectionPool) -> None:
         Gated on ``platform_admin``: records an audited break-glass row, then re-arms the
         entry's ``expires_at`` to ``now + seconds``, clamped to the per-image lifetime
         ceiling. Extending the lease keeps the backing object alive past its original
-        lifetime and defers the retention sweep; ``reason`` is audited.
+        lifetime and defers the retention sweep; ``reason`` is audited. Once the removal of an
+        expired image has begun, the call is refused with ``data.reason=being_removed``;
+        publish the image again with ``images.upload``.
         """
         return await extend(
             pool, current_context(), image_id=image_id, seconds=seconds, reason=reason
