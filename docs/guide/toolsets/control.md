@@ -125,9 +125,10 @@ line with which the kernel names the command, for example `sysrq: Show Memory`.
 | `change_result_unknown` | Nobody can tell whether the guest got the command | `systems.reprovision` or `systems.teardown` |
 | `provider_change_not_recoverable` | The provider is remote-libvirt | Not possible for now |
 
-After a command that was canceled or that failed with `no_console_output`, the output of the next
-identical command may belong to the earlier one, because the guest can answer late. Read the console
-before you send the command again. The same holds for `show_locks` and `show_backtrace_all_cpus`: a
+After a command that was canceled, that failed with `no_console_output`, or whose call failed on
+ppc64le with `sysrq_not_repeated`, the output of the next identical command may belong to the earlier
+one, because the guest can answer late. Read the console before you send the command again. If it does
+not show the earlier answer, that answer can still arrive. The same holds for `show_locks` and `show_backtrace_all_cpus`: a
 kernel without them prints the same help for both.
 
 The output can contain other console text that the guest printed at the same time. A root user in the
