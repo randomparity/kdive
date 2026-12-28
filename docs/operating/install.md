@@ -74,14 +74,15 @@ migration removes the mark of boots that were running, and KDIVE cannot tell lat
 that an older worker started is still working on the guest.
 
 The release carrying migration 0224 (#3942) needs the same stop. From then on KDIVE keeps an object
-while a download link to it is valid, and an older worker or reconciler would remove it.
+while a download link that a tool gave out is valid. An older worker or reconciler would remove it.
 
 - Links that the older version gave out are not protected. Their object can go before they expire.
 - `artifacts.get` returns `refs.download_uri` only for an artifact that is too large to return, or
   with `download_link=true`. Change scripts that read the link of a small artifact.
 - After `images.delete`, an image whose kernel config was downloaded stays until the last link has
-  expired: 15 minutes by default, 7 days at most. The same holds for the artifacts of a System that
-  was torn down. The log names each object that waits, and until when.
+  expired: 15 minutes by default, 7 days at most. The artifacts of a System that was torn down wait
+  too. As long as their rows exist, a project member can ask for another link, which starts the time
+  again. The log names each object that waits, and until when. The audit log names who asked.
 - The clocks of the server, the database and the object store may differ by up to 15 minutes.
 
 ### Hosts that share a database need different host names

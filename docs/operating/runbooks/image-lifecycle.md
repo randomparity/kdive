@@ -283,7 +283,8 @@ capture kernel is armed or that a capture succeeded.
 
 An image is not removed while a link from `images.kernel_config` is valid. That is 15 minutes by
 default and at most 7 days (`KDIVE_ARTIFACT_DOWNLOAD_TTL_SECONDS`), plus 15 minutes for clocks that
-differ. The process that waits logs `removal of object … waits for a download link until …` at each
+differ. While an expired image is still listed, a new link starts that time again; the audit log names
+who asked. The process that waits logs `removal of object … waits for a download link until …` at each
 attempt, and the next pass of the reconciler tries again.
 
 `prune-expired` requires the explicit `--expired` flag and an audited reason. Project-scoped

@@ -415,20 +415,25 @@ to a promise that KDIVE makes to a user: a signed link. It changes nothing in th
 `artifacts.fetch_raw`, `images.kernel_config` and `reports.generate`. The server signs the link
 first. Then one transaction locks the row that owns the object, checks the caller's rights again,
 saves until when the object is protected, and writes the audit entry. The link is returned only after
-the commit. If anything fails, no link is given out. A new link extends the protection and never
+the commit. If anything fails, no link is given out. `reports.generate` writes its objects itself, so
+it saves the protection of each file, and then one audit entry for the report in the platform log; it
+does not read the rights again. A new link extends the protection and never
 shortens it. The store must keep versions, as it had to before: the server is not ready with a bucket
 without versioning, and nothing is signed for an object without a version.
 
 **The time is taken from the signed link itself.** Three clocks take part: the server signs, the
 store checks the expiry, and the database ends the protection. So the protection lasts 15 minutes
-longer than the link, and the clocks may differ by that much.
+longer than the link, and the clocks may differ by that much. Whether a link expired while it was
+being saved is decided by the clock that signed it.
 
 **A removal is recorded before it starts.** It marks the object, which is possible only if no link is
 valid. From then on no link is given. If the removal is cut off, the mark stays, the next pass
 finishes it, and `artifacts.get` says `being_removed` in place of the link. A removal that finds a
 valid link does nothing, logs the object and the time, and is tried again. This holds for artifact
-retention, teardown, reusable kernel builds and images. Both sides lock the owning row first and then
-the row of the protection.
+retention, teardown, reusable kernel builds and images. The two sides meet at the row of the
+protection, and only one of them can change it. A grant locks the owning row before that, so it does
+not protect an object whose removal has just finished. `images.extend` refuses an expired image whose
+removal has begun, because one of its objects may be gone.
 
 The protections are in a table of their own, because a link can outlive the row of its image. The
 reconciler deletes a protection that has ended and a mark whose object has no row any more, in every
@@ -442,6 +447,11 @@ return. Before, every read signed one, and now each would keep an object and wri
 - An expired private image is removed in one transaction that holds its row, and the mark is part of
   it. If the database connection is lost while an object is being deleted, the mark is lost too. A
   link that is given before the next pass can then lead to an object that is gone.
+- Whoever may read an object can ask for a new link before the old one expires, and so keep the object
+  past its retention without a limit. Each link is audited. This is not possible for a deleted image,
+  because its row is gone, nor needed for a public image, which does not expire.
+- The links that a remote-libvirt install hands to its guest name a version, but they are neither
+  protected here nor audited. Only links that a tool returns are.
 - Vmcore links keep the protection of [ADR 0786](0786-vmcore-retention-write-fence.md), which ends with
   the link and has no allowance for clocks. Links to the redacted copy are now audited as well.
 - Who may read a packet capture is not changed here (#3951).

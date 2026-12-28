@@ -10,6 +10,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
 import kdive.config as config
+from kdive.artifacts.downloads import BEING_REMOVED, is_being_removed
 from kdive.config.core_settings import IMAGE_PRIVATE_LIFETIME_MAX
 from kdive.domain.catalog.images import ImageVisibility
 from kdive.log import bind_context
@@ -114,12 +115,19 @@ async def _rearm_expiry(pool: AsyncConnectionPool, uid: UUID, *, seconds: int) -
         conn.cursor(row_factory=dict_row) as cur,
     ):
         await cur.execute(
-            "SELECT id FROM image_catalog "
+            "SELECT object_key, kernel_config_key FROM image_catalog "
             "WHERE id = %s AND visibility = %s AND expires_at IS NOT NULL FOR UPDATE",
             (uid, ImageVisibility.PRIVATE.value),
         )
-        if await cur.fetchone() is None:
+        row = await cur.fetchone()
+        if row is None:
             return _config_error(str(uid))
+        if await is_being_removed(conn, [key for key in row.values() if key is not None]):
+            return _config_error(
+                str(uid),
+                detail="the removal of this image has begun, so it cannot be kept",
+                data={"reason": BEING_REMOVED},
+            )
         now = datetime.now(UTC)
         requested = now + timedelta(seconds=seconds)
         deadline = min(requested, _ceiling(now))

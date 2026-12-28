@@ -861,6 +861,29 @@ def test_prune_expired_operator_denied_and_audited(migrated_url: str) -> None:
     asyncio.run(_run())
 
 
+def test_extend_refuses_an_image_whose_removal_has_begun(migrated_url: str) -> None:
+    class _Outage(_FakeImageStore):
+        def delete_retired_key_batch(self, key: str, limit: int) -> bool:
+            raise CategorizedError("store down", category=ErrorCategory.INFRASTRUCTURE_FAILURE)
+
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            image_id = await _insert_private_image(pool, expires_in=timedelta(seconds=-3600))
+            before = await _image_expires_at(migrated_url, image_id)
+            pruned = await image_retention.prune_expired(
+                pool, _admin_ctx(), reason="cleanup", image_store=_Outage()
+            )
+            assert pruned.data["pruned"] == 0
+            resp = await image_retention.extend(
+                pool, _admin_ctx(), image_id=str(image_id), seconds=86400, reason="keep"
+            )
+        assert resp.error_category == ErrorCategory.CONFIGURATION_ERROR.value
+        assert resp.data["reason"] == "being_removed"
+        assert await _image_expires_at(migrated_url, image_id) == before
+
+    asyncio.run(_run())
+
+
 def test_extend_admin_rearms_expiry_and_audits(migrated_url: str) -> None:
     async def _run() -> None:
         async with _pool(migrated_url) as pool:

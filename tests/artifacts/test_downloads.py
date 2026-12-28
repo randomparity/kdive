@@ -32,7 +32,7 @@ from kdive.reconciler.cleanup.artifacts import artifact_retention as retention
 from kdive.reconciler.cleanup.images import repair_leaked_images
 from kdive.services.images.retention import repair_expired_private_images
 from kdive.services.systems.reclaim import reclaim_system_core_after_provider_teardown
-from tests.clock import signed_url
+from tests.clock import FrozenClock, signed_url
 from tests.reconciler.conftest import connect, seed_run, seed_system
 from tests.reconciler.image_catalog_support import insert_image_row
 
@@ -166,6 +166,26 @@ def test_a_link_that_expired_while_it_was_signed_is_not_given_out(migrated_url: 
             with pytest.raises(CategorizedError, match="expired before it could be saved"):
                 await _grant(pool, store, also=wait)
         assert await _state(migrated_url) is None
+
+    asyncio.run(run())
+
+
+def test_a_short_link_is_given_although_the_database_clock_is_ahead(
+    migrated_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = FrozenClock(datetime.now(UTC) - timedelta(minutes=2))
+    monkeypatch.setattr(downloads, "datetime", server)
+    monkeypatch.setattr("tests.clock.datetime", server)
+
+    async def run() -> None:
+        await _artifact(migrated_url)
+        store = _Store()
+        store.signing_took = timedelta(seconds=840)
+        async with _pool(migrated_url) as pool:
+            link = await _grant(pool, store)
+        assert link.server_time < link.expires_at < datetime.now(UTC)
+        async with await connect(migrated_url) as conn:
+            assert not await downloads.begin_removal(conn, [_KEY])
 
     asyncio.run(run())
 

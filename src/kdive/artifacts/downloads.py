@@ -10,7 +10,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
 import psycopg
@@ -101,22 +101,22 @@ async def protect_download(conn: AsyncConnection, key: str, url: str) -> Downloa
         "INSERT INTO object_downloads AS d (object_key, protected_until) VALUES (%s, %s) "
         "ON CONFLICT (object_key) DO UPDATE "
         "SET protected_until = GREATEST(d.protected_until, EXCLUDED.protected_until) "
-        "WHERE d.removal_started_at IS NULL RETURNING clock_timestamp()",
+        "WHERE d.removal_started_at IS NULL",
         (key, expires_at + CLOCK_ALLOWANCE),
     )
-    row = await cur.fetchone()
-    if row is None:
+    if cur.rowcount == 0:
         raise CategorizedError(
             "this object is being removed, so no download link is given",
             category=ErrorCategory.NOT_FOUND,
             details={"reason": BEING_REMOVED},
         )
-    if row[0] >= expires_at:
+    server_time = datetime.now(UTC)  # the clock that signed the link
+    if server_time >= expires_at:
         raise CategorizedError(
             "the download link expired before it could be saved; call again",
             category=ErrorCategory.INFRASTRUCTURE_FAILURE,
         )
-    return DownloadLink(url, row[0], expires_at)
+    return DownloadLink(url, server_time, expires_at)
 
 
 async def begin_removal(conn: AsyncConnection, keys: Iterable[str]) -> bool:
@@ -140,6 +140,16 @@ async def begin_removal(conn: AsyncConnection, keys: Iterable[str]) -> bool:
         await waits_for_download(conn, wanted)
         raise psycopg.Rollback
     return False
+
+
+async def is_being_removed(conn: AsyncConnection, keys: Iterable[str]) -> bool:
+    """Whether the removal of one of ``keys`` has begun, so that it may be gone already."""
+    cur = await conn.execute(
+        "SELECT 1 FROM object_downloads "
+        "WHERE object_key = ANY(%s) AND removal_started_at IS NOT NULL",
+        (list(keys),),
+    )
+    return await cur.fetchone() is not None
 
 
 async def waits_for_download(conn: AsyncConnection, keys: Iterable[str]) -> bool:
