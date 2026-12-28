@@ -29,7 +29,7 @@ from pydantic import Field
 from kdive.db.locks import LockScope, advisory_xact_lock
 from kdive.db.repositories import RUNS, SYSTEMS
 from kdive.domain.capacity.state import SystemState
-from kdive.domain.errors import CategorizedError
+from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import JobKind, PowerAction
 from kdive.domain.operations.sysrq import SysRqCommand, parse_command
 from kdive.jobs import queue
@@ -80,6 +80,7 @@ from kdive.providers.local_libvirt.settings import (
     CLEAN_SHUTDOWN_BASE_S,
     LIBVIRT_TCG_DEADLINE_MULTIPLIER,
 )
+from kdive.security import audit
 from kdive.security.artifacts.bpf_filter import hygiene_reason
 from kdive.security.authz.context import RequestContext
 from kdive.security.authz.rbac import Role, require_role
@@ -88,6 +89,7 @@ from kdive.services.external_boot import (
     ExternalBootOperation,
     check_external_boot_admission,
 )
+from kdive.services.runs.guest_kernel import guest_unknown
 
 _FORCE_CRASH = JobKind.FORCE_CRASH
 # Idempotency-store kinds (the registered tool names); ADR-0193.
@@ -166,6 +168,16 @@ async def power_system(
                     return _external_boot_denial(system_id, exc, ctx)
                 if await device_job_active(conn, uid):
                     return device_op_in_flight(system_id)
+                if power_action is not PowerAction.RESUME:
+                    refusal = await guest_unknown(conn, uid)
+                    if refusal is not None:
+                        return ToolResponse.failure(
+                            system_id,
+                            ErrorCategory.CONFIGURATION_ERROR,
+                            detail=refusal.detail,
+                            suggested_next_actions=refusal.next_actions,
+                            data={"reason": refusal.value},
+                        )
                 job = await queue.enqueue(
                     conn,
                     JobKind.POWER,
@@ -173,6 +185,19 @@ async def power_system(
                     job_authorizing(ctx, system.project),
                     f"{system_id}:power:{power_action.value}:{dedup_suffix}",
                 )
+                if power_action is not PowerAction.RESUME:  # a resume is not recorded yet (#3951)
+                    await audit.record(
+                        conn,
+                        ctx,
+                        audit.AuditEvent(
+                            tool=_POWER_KIND,
+                            object_kind="systems",
+                            object_id=uid,
+                            transition=f"power:{power_action.value}",
+                            args={"system_id": system_id, "action": power_action.value},
+                            project=system.project,
+                        ),
+                    )
                 return job_envelope(job, "system_id", uid)
 
             # SAVEPOINT, not a top-level transaction: `conn` already read the System above, so
@@ -659,8 +684,9 @@ def _register_control_power(app: FastMCP, pool: AsyncConnectionPool) -> None:
             Field(
                 description=(
                     "Power action: `on`/`off`/`cycle`/`reset`/`resume`. All require `contributor` "
-                    "(leaseholder control over your transient VM). Use `reset`/`cycle` to recover "
-                    "a wedged but READY guest. `on`/`off`/`cycle`/`reset` are admitted only on a "
+                    "(leaseholder control over your transient VM). Use `reset` to recover a wedged "
+                    "but READY guest; on libvirt `cycle` only asks the guest to reboot. "
+                    "`on`/`off`/`cycle`/`reset` are admitted only on a "
                     "READY System (refused on a CRASHED/CRASHING/PAUSED System). `resume` is the "
                     "exception: it resumes a PAUSED System (left suspended by a `systems.restore` "
                     "with `start_paused=true`) back to READY, and is admitted only from PAUSED. "
@@ -681,13 +707,19 @@ def _register_control_power(app: FastMCP, pool: AsyncConnectionPool) -> None:
         """Power action on a System: on/off/cycle/reset (READY only) or resume (PAUSED only).
 
         Requires contributor. A restricting external boot activation refuses every power action.
-        When admitted, reset/cycle can recover a hung READY guest, and resume returns a System
+        When admitted, reset can recover a hung READY guest, and resume returns a System
         paused by systems.restore to READY. Preserve needed evidence before changing power.
         On local libvirt, off requests clean shutdown. The per-job wait starts on the worker's
         monotonic clock; KVM uses the shared clean-stop bound and TCG scales that bound by its
         configured multiplier. If the guest remains active, the worker falls back to destroy.
         Returns a job handle; poll jobs.wait. Job success confirms the provider operation,
         not guest boot or SSH readiness.
+
+        A failed cycle or reset is not repeated by itself: its job fails with
+        `power_not_repeated`, because the guest may have restarted already. Every action except
+        resume is refused with `reason: "change_result_unknown"` while nobody can tell what the
+        last install, boot or power action did; call `systems.reprovision` or `systems.teardown`.
+        Remote libvirt fails every action except resume with `provider_change_not_recoverable`.
         """
         return await power_system(
             pool,

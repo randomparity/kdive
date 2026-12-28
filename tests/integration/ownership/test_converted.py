@@ -152,6 +152,7 @@ def test_every_operation_claims_every_case() -> None:
         JobKind.AUTHORIZE_SSH_KEY,
         JobKind.INSTALL,
         JobKind.BOOT,
+        JobKind.POWER,
     )
     assert dict(PROVED_ON_FAKE) == {kind: frozenset(FakeCase) for kind in recorded}
 

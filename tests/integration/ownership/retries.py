@@ -341,7 +341,9 @@ async def dispatch(
             conn, job, resolver=resolver, secret_registry=secrets, credential=credential
         ),
     )
-    control.register_handlers(registry, resolver=resolver)
+    control.register_handlers(
+        registry, resolver=resolver, secret_registry=secrets, incarnation_credential=credential
+    )
     diagnostic_sysrq.register_handlers(
         registry, resolver=resolver, secret_registry=secrets, artifact_store=store
     )

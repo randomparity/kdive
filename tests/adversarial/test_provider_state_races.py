@@ -26,7 +26,6 @@ from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
-from kdive.db.locks import LockScope, try_advisory_xact_lock
 from kdive.db.repositories import JOBS, SYSTEMS
 from kdive.domain.capacity.state import AllocationState, JobState, SystemState
 from kdive.domain.errors import CategorizedError, ErrorCategory, retryable_category
@@ -38,7 +37,7 @@ from kdive.jobs.handlers.control import control as control_plane
 from kdive.jobs.payloads import PowerPayload, SystemPayload, TeardownPayload
 from kdive.jobs.provider_context import take_provider_kind
 from kdive.security.secrets.secret_registry import SecretRegistry
-from kdive.services.effects import ClaimLost, SystemHeld
+from kdive.services.effects import ClaimLost, SystemHeld, require_free
 from tests.adversarial.conftest import seed_allocation, seed_resource
 from tests.mcp.systems_support import provider_resolver
 from tests.support.object_store import INERT_OBJECT_STORE
@@ -220,21 +219,22 @@ async def _set_state(pool: AsyncConnectionPool, system_id: str, state: str) -> N
         await cur.execute("UPDATE systems SET state = %s WHERE id = %s", (state, system_id))
 
 
-async def _enqueue_power(
+async def _claimed_power(
     pool: AsyncConnectionPool,
     system_id: str,
     dedup: str,
     action: PowerAction = PowerAction.RESET,
 ) -> Job:
-    """Enqueue a POWER job with a valid PowerPayload (power_handler loads PowerPayload)."""
+    """Enqueue and claim a power job, whose handler loads a PowerPayload."""
     async with pool.connection() as conn:
-        return await queue.enqueue(
+        job = await queue.enqueue(
             conn,
             JobKind.POWER,
             PowerPayload(system_id=system_id, action=action),
             {"principal": "alice", "agent_session": "s", "project": "proj"},
             dedup,
         )
+    return await _claim(pool, job)
 
 
 async def _run_when_free(
@@ -719,10 +719,10 @@ def test_power_refused_on_crashing_no_physical_reset(
             await _set_state(pool, system_id, SystemState.CRASHING.value)
             ctrl = _RecordingController()
             resolver = provider_resolver(provisioner=_TrackingProvisioner(), controller=ctrl)
-            pjob = await _enqueue_power(pool, system_id, f"{system_id}:power", action)
+            pjob = await _claimed_power(pool, system_id, f"{system_id}:power", action)
             async with pool.connection() as conn:
                 with pytest.raises(CategorizedError) as excinfo:
-                    await control_plane.power_handler(conn, pjob, resolver=resolver)
+                    await run_claimed(control_plane.power_handler, conn, pjob, resolver=resolver)
             assert excinfo.value.category is ErrorCategory.CONFIGURATION_ERROR
             assert excinfo.value.terminal is True
             assert ctrl.powered == []  # the load-bearing property: no physical reset
@@ -738,10 +738,10 @@ def test_force_crash_marker_refuses_racing_power(migrated_url: str) -> None:
                 system_id = await _seed_system(pool, SystemState.READY, domain_name=f"kdive-{i}")
                 ctrl = _RecordingController()
                 resolver = provider_resolver(provisioner=_TrackingProvisioner(), controller=ctrl)
-                cjob = await _enqueue(
+                cjob = await _enqueue_and_claim(
                     pool, JobKind.FORCE_CRASH, system_id, f"{system_id}:force_crash"
                 )
-                pjob = await _enqueue_power(pool, system_id, f"{system_id}:power")
+                pjob = await _claimed_power(pool, system_id, f"{system_id}:power")
 
                 async def run_crash(job: Job = cjob, resolver=resolver) -> None:
                     async with pool.connection() as conn:
@@ -751,7 +751,9 @@ def test_force_crash_marker_refuses_racing_power(migrated_url: str) -> None:
                     async with pool.connection() as conn:
                         # refused (CategorizedError) when it saw CRASHING/CRASHED — the safe outcome
                         with contextlib.suppress(CategorizedError):
-                            await control_plane.power_handler(conn, job, resolver=resolver)
+                            await run_claimed(
+                                control_plane.power_handler, conn, job, resolver=resolver
+                            )
 
                 await asyncio.gather(run_crash(), run_power())
                 assert await _system_state(pool, system_id) in {
@@ -763,169 +765,106 @@ def test_force_crash_marker_refuses_racing_power(migrated_url: str) -> None:
     asyncio.run(_run())
 
 
-@pytest.mark.parametrize(
-    "expected_action", [PowerAction.OFF, PowerAction.ON, PowerAction.CYCLE, PowerAction.RESET]
+class _BlockedPower(_RecordingController):
+    def __init__(self) -> None:
+        super().__init__()
+        self.started = threading.Event()
+        self.release = threading.Event()
+        self.events: list[str] = []
+
+    def power(self, domain_name: str, action: PowerAction) -> None:
+        self.events.append(f"{action.value}-start")
+        self.started.set()
+        assert self.release.wait(timeout=5)
+        self.events.append(f"{action.value}-done")
+
+    def force_crash(self, domain_name: str) -> None:
+        self.events.append("crash")
+
+
+async def _crash_is_refused(pool: AsyncConnectionPool, job: Job, resolver: Any) -> None:
+    async with pool.connection() as conn:
+        with pytest.raises(SystemHeld):
+            await control_plane.force_crash_handler(conn, job, resolver=resolver)
+    system_id = job.payload["system_id"]
+    assert await _system_state(pool, system_id) == SystemState.READY.value
+
+
+_ACTIONS = pytest.mark.parametrize(
+    "action", [PowerAction.OFF, PowerAction.ON, PowerAction.CYCLE, PowerAction.RESET]
 )
-def test_power_holds_force_crash_marker_until_provider_finishes(
-    migrated_url: str, monkeypatch: pytest.MonkeyPatch, expected_action: PowerAction
+
+
+@_ACTIONS
+def test_a_crash_waits_until_the_power_call_has_ended(
+    migrated_url: str, action: PowerAction
 ) -> None:
-    class BlockedPower(_RecordingController):
-        def __init__(self) -> None:
-            super().__init__()
-            self.started = threading.Event()
-            self.release = threading.Event()
-            self.events: list[str] = []
-
-        def power(self, domain_name: str, action: PowerAction) -> None:
-            assert action is expected_action
-            self.events.append("power-start")
-            self.started.set()
-            assert self.release.wait(timeout=5)
-            self.events.append("power-done")
-
-        def force_crash(self, domain_name: str) -> None:
-            self.events.append("crash")
-
     async def _run() -> None:
         async with _pool(migrated_url) as pool:
             system_id = await _seed_system(pool, SystemState.READY, domain_name="kdive-x")
-            ctrl = BlockedPower()
+            ctrl = _BlockedPower()
             resolver = provider_resolver(provisioner=_TrackingProvisioner(), controller=ctrl)
-            power_job = await _enqueue_power(pool, system_id, f"{system_id}:power", expected_action)
+            power_job = await _claimed_power(pool, system_id, f"{system_id}:power", action)
             crash_job = await _enqueue(pool, JobKind.FORCE_CRASH, system_id, f"{system_id}:crash")
 
             async def run_power() -> None:
                 async with pool.connection() as conn:
-                    await control_plane.power_handler(conn, power_job, resolver=resolver)
-
-            async def run_crash() -> None:
-                async with pool.connection() as conn:
-                    await control_plane.force_crash_handler(conn, crash_job, resolver=resolver)
+                    await run_claimed(
+                        control_plane.power_handler, conn, power_job, resolver=resolver
+                    )
 
             power_task = asyncio.create_task(run_power())
             assert await asyncio.to_thread(ctrl.started.wait, 2)
-            # Probe before crash can acquire the same lock, so a refusal proves power owns it.
             try:
-                async with pool.connection() as probe, probe.transaction():
-                    assert not await try_advisory_xact_lock(
-                        probe, LockScope.SYSTEM, UUID(system_id)
-                    )
-            except BaseException:
-                ctrl.release.set()
-                await power_task
-                raise
-            crash_waiting = asyncio.Event()
-            real_lock = control_plane.advisory_xact_lock
-
-            @asynccontextmanager
-            async def observed_lock(
-                conn: AsyncConnection, scope: LockScope, key: UUID | str
-            ) -> AsyncGenerator[None]:
-                if asyncio.current_task() is crash_task:
-                    crash_waiting.set()
-                async with real_lock(conn, scope, key):
-                    yield
-
-            monkeypatch.setattr(control_plane, "advisory_xact_lock", observed_lock)
-            crash_task = asyncio.create_task(run_crash())
-            await asyncio.wait_for(crash_waiting.wait(), 2)
-            try:
-                async with pool.connection() as probe, probe.transaction():
-                    assert not await try_advisory_xact_lock(
-                        probe, LockScope.SYSTEM, UUID(system_id)
-                    )
-                assert await _system_state(pool, system_id) == SystemState.READY.value
+                await _crash_is_refused(pool, crash_job, resolver)
             finally:
                 ctrl.release.set()
-            await asyncio.gather(power_task, crash_task)
-            assert ctrl.events == ["power-start", "power-done", "crash"]
+            await power_task
+            async with pool.connection() as conn:
+                await control_plane.force_crash_handler(conn, crash_job, resolver=resolver)
+            assert ctrl.events == [f"{action.value}-start", f"{action.value}-done", "crash"]
             assert await _system_state(pool, system_id) == SystemState.CRASHED.value
 
     asyncio.run(_run())
 
 
-@pytest.mark.parametrize("expected_action", [PowerAction.OFF, PowerAction.RESET])
-def test_cancelled_power_keeps_fence_until_provider_thread_finishes(
-    migrated_url: str, monkeypatch: pytest.MonkeyPatch, expected_action: PowerAction
+@_ACTIONS
+def test_a_canceled_power_handler_leaves_the_system_held(
+    migrated_url: str, action: PowerAction
 ) -> None:
-    class BlockedPower(_RecordingController):
-        def __init__(self) -> None:
-            super().__init__()
-            self.started = threading.Event()
-            self.release = threading.Event()
-
-        def power(self, domain_name: str, action: PowerAction) -> None:
-            assert action is expected_action
-            self.started.set()
-            assert self.release.wait(timeout=5)
+    """The provider's thread goes on, so nothing else may change the System."""
 
     async def _run() -> None:
         async with _pool(migrated_url) as pool:
             system_id = await _seed_system(pool, SystemState.READY, domain_name="kdive-x")
-            ctrl = BlockedPower()
+            ctrl = _BlockedPower()
             resolver = provider_resolver(provisioner=_TrackingProvisioner(), controller=ctrl)
-            power_job = await _enqueue_power(pool, system_id, f"{system_id}:power", expected_action)
+            power_job = await _claimed_power(pool, system_id, f"{system_id}:power", action)
             crash_job = await _enqueue(pool, JobKind.FORCE_CRASH, system_id, f"{system_id}:crash")
-            connection_modes: list[tuple[bool, bool]] = []
-            provider_kinds: list[str | None] = []
 
             async def run_power() -> None:
                 async with pool.connection() as conn:
-                    previous = conn.autocommit
-                    try:
-                        await control_plane.power_handler(conn, power_job, resolver=resolver)
-                    finally:
-                        connection_modes.append((previous, conn.autocommit))
-                        provider_kinds.append(take_provider_kind())
-
-            async def run_crash() -> None:
-                async with pool.connection() as conn:
-                    await control_plane.force_crash_handler(conn, crash_job, resolver=resolver)
+                    await run_claimed(
+                        control_plane.power_handler, conn, power_job, resolver=resolver
+                    )
 
             power_task = asyncio.create_task(run_power())
             assert await asyncio.to_thread(ctrl.started.wait, 2)
-            async with pool.connection() as probe, probe.transaction():
-                assert not await try_advisory_xact_lock(probe, LockScope.SYSTEM, UUID(system_id))
             power_task.cancel()
-            crash_waiting = asyncio.Event()
-            real_lock = control_plane.advisory_xact_lock
-
-            @asynccontextmanager
-            async def observed_lock(
-                conn: AsyncConnection, scope: LockScope, key: UUID | str
-            ) -> AsyncGenerator[None]:
-                if asyncio.current_task() is crash_task:
-                    crash_waiting.set()
-                async with real_lock(conn, scope, key):
-                    yield
-
-            monkeypatch.setattr(control_plane, "advisory_xact_lock", observed_lock)
-            crash_task = asyncio.create_task(run_crash())
-            await asyncio.wait_for(crash_waiting.wait(), 2)
-            power_task.cancel()  # repeated cancellation must not interrupt fenced cleanup
             try:
-                assert not power_task.done()
-                async with pool.connection() as probe, probe.transaction():
-                    assert not await try_advisory_xact_lock(
-                        probe, LockScope.SYSTEM, UUID(system_id)
-                    )
-                assert await _system_state(pool, system_id) == SystemState.READY.value
+                with pytest.raises(asyncio.CancelledError):
+                    await power_task
+                await _crash_is_refused(pool, crash_job, resolver)
             finally:
                 ctrl.release.set()
-            with pytest.raises(asyncio.CancelledError):
-                await power_task
-            await crash_task
-            assert connection_modes == [(False, False)]
-            assert provider_kinds == ["local-libvirt"]
-            assert await _system_state(pool, system_id) == SystemState.CRASHED.value
+            await _crash_is_refused(pool, crash_job, resolver)
+            assert "crash" not in ctrl.events
 
     asyncio.run(_run())
 
 
 @pytest.mark.parametrize("action", [PowerAction.OFF, PowerAction.RESET])
-def test_failed_power_releases_system_fence_and_restores_autocommit(
-    migrated_url: str, action: PowerAction
-) -> None:
+def test_a_failed_power_call_releases_the_system(migrated_url: str, action: PowerAction) -> None:
     class FailingPower(_RecordingController):
         def power(self, domain_name: str, action: PowerAction) -> None:
             raise CategorizedError("provider failed", category=ErrorCategory.CONTROL_FAILURE)
@@ -934,14 +873,13 @@ def test_failed_power_releases_system_fence_and_restores_autocommit(
         async with _pool(migrated_url) as pool:
             system_id = await _seed_system(pool, SystemState.READY, domain_name="kdive-x")
             resolver = provider_resolver(controller=FailingPower())
-            power_job = await _enqueue_power(pool, system_id, f"{system_id}:power", action)
+            power_job = await _claimed_power(pool, system_id, f"{system_id}:power", action)
             async with pool.connection() as conn:
-                assert conn.autocommit is False
                 with pytest.raises(CategorizedError):
-                    await control_plane.power_handler(conn, power_job, resolver=resolver)
-                assert conn.autocommit is False
+                    await run_claimed(
+                        control_plane.power_handler, conn, power_job, resolver=resolver
+                    )
                 assert take_provider_kind() == "local-libvirt"
-                async with pool.connection() as probe, probe.transaction():
-                    assert await try_advisory_xact_lock(probe, LockScope.SYSTEM, UUID(system_id))
+                await require_free(conn, UUID(system_id))
 
     asyncio.run(_run())

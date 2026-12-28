@@ -50,7 +50,7 @@ These procedures own stopping old workers, migration, credentials, and restart o
 substitute raw lifecycle commands or an old image for their evidence checks. The historical
 versioning and schema decisions remain in ADRs; they do not authorize a current upgrade.
 
-### Migrations 0210 and 0220 to 0224 need the old roles stopped first
+### Migrations 0210 and 0220 to 0225 need the old roles stopped first
 
 The release carrying migration 0210 (#3940) adds a column to the job table. Stop the server,
 reconciler and workers before migrating. An older worker would claim jobs and then drop them,
@@ -86,6 +86,11 @@ while a download link that a tool gave out is valid. An older worker or reconcil
   image or to such an artifact while it is still there, which starts the time again. The log names
   each object that waits, and until when. The audit log names who asked.
 - The clocks of the server, the database and the object store may differ by up to 15 minutes.
+
+The release carrying migration 0225 (#3989) needs the same stop. Let running power actions finish
+first. The migration fails a `cycle` or `reset` job that was running or waited for another attempt,
+with `power_not_repeated`, because KDIVE cannot tell later whether the guest has restarted. An `on`
+or `off` is tried again.
 
 ### Hosts that share a database need different host names
 
@@ -359,13 +364,14 @@ See [remote-libvirt](providers/remote-libvirt.md) for remote-provider requiremen
 
 ### Provider limits while 0.6.0 is in development
 
-A provision, reprovision, teardown, kernel install or boot now starts only if KDIVE could later
-prove that an interrupted one has ended (#3940, #3941, #3942).
+A provision, reprovision, teardown, kernel install, boot or power action now starts only if KDIVE
+could later prove that an interrupted one has ended (#3940, #3941, #3942, #3989).
 
 - **Remote-libvirt cannot prove that yet.** Provision and teardown there fail with
   `provider_change_not_recoverable`, except for Systems that the provider-host authority owns.
   Reprovision there is refused for every System. `runs.install` and `runs.boot` there fail in the
-  same way, unless the provider-host authority applies the kernel.
+  same way, unless the provider-host authority applies the kernel. So does `control.power` for every
+  System, except for `resume`.
   **Before you upgrade, tear down every remote System**: after the upgrade KDIVE cannot do it.
 - **Let running provisions, reprovisions, installs and boots finish before you upgrade.** KDIVE has no
   record of a call that the old version made. An interrupted job runs again if it has attempts left.
@@ -409,6 +415,12 @@ prove that an interrupted one has ended (#3940, #3941, #3942).
   time limit. With local libvirt that limit is `KDIVE_LIBVIRT_BOOT_WINDOW_S`, 900 seconds by default,
   after the old guest was stopped. For a guest without KVM it is multiplied by
   `KDIVE_LIBVIRT_TCG_DEADLINE_MULTIPLIER`, 10 by default. A libvirt call that hangs has no limit.
+- **`control.power` holds its System too**, except for `resume`. If the worker or its connection to
+  libvirt is lost during the action, the way out is the one for a boot. A `cycle` or `reset` that
+  failed is not repeated by itself; its job fails with `power_not_repeated`.
+- **`control.power` is refused after an unknown result.** If nobody can tell what the last install,
+  boot or power action did, it returns `change_result_unknown`. Older versions let you reset such a
+  guest. Call `systems.reprovision` or `systems.teardown`.
 
 ### Local-libvirt host preparation
 

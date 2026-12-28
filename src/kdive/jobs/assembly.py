@@ -246,7 +246,12 @@ def register_all_handlers(registry: HandlerRegistry, assembly: WorkerHandlerAsse
         secret_registry=assembly.secret_registry,
         artifact_store=assembly.object_stores.store,
     )
-    control.register_handlers(registry, resolver=assembly.resolver)
+    control.register_handlers(
+        registry,
+        resolver=assembly.resolver,
+        secret_registry=assembly.secret_registry,
+        incarnation_credential=assembly.incarnation_credential,
+    )
 
     diagnostic_sysrq.register_handlers(
         registry,
