@@ -616,7 +616,7 @@ seconds.
 
 **The way out of `crashing`** without a seen crash is `systems.reprovision` or `systems.teardown`. Both
 lose the evidence in the guest. Reprovision is refused with `crash_in_progress` while a crash job waits
-or runs. So the state change `crashing` to `reprovisioning` is new. This replaces the recovery to
+or runs, also for a System that is still `ready`: the job would crash the new guest. So the state change `crashing` to `reprovisioning` is new. This replaces the recovery to
 `crashed` of [ADR-0325](0325-force-crash-crashing-state.md).
 
 **Installs and boots** are refused with `system_crashed` while the System is `crashing` or `crashed`. An

@@ -258,8 +258,6 @@ async def force_crash_system(
             )
             if isinstance(gated, ToolResponse):
                 return gated
-            if system.state is not SystemState.READY:
-                return _config_error(system_id, data={"current_status": system.state.value})
 
             async def _enqueue() -> ToolResponse:
                 # Inside the closure, so that a repeated key returns its envelope first. A job that
@@ -267,6 +265,11 @@ async def force_crash_system(
                 active = await active_crash_job(conn, uid)
                 if active is not None:
                     return job_envelope(active, "system_id", uid)
+                # Read under the System lock, so that no reprovision can begin before the job.
+                now = await SYSTEMS.get(conn, uid)
+                if now is None or now.state is not SystemState.READY:
+                    status = "gone" if now is None else now.state.value
+                    return _config_error(system_id, data={"current_status": status})
                 try:
                     await check_external_boot_admission(
                         conn,

@@ -283,18 +283,17 @@ async def _reprovision_in_lock(
         )
     except ExternalBootDenied as exc:
         return _external_boot_denial(str(system_id), exc, ctx)
-    if system.state is SystemState.CRASHING:
-        # Nobody saw the crash that was asked for, so replacing the guest is the way on.
-        if await active_crash_job(conn, system_id) is not None:
-            return ToolResponse.failure(
-                str(system_id),
-                ErrorCategory.CONFLICT,
-                detail="the forced crash of this System has not finished; wait for its job",
-                suggested_next_actions=["systems.get", "jobs.list"],
-                data={"reason": "crash_in_progress"},
-            )
-    elif system.state is not SystemState.READY:
+    # A `crashing` System is accepted: if nobody saw the crash, replacing the guest is the way on.
+    if system.state not in (SystemState.READY, SystemState.CRASHING):
         return _config_error(str(system_id), data={"current_status": system.state.value})
+    if await active_crash_job(conn, system_id) is not None:  # it would crash the new guest
+        return ToolResponse.failure(
+            str(system_id),
+            ErrorCategory.CONFLICT,
+            detail="the forced crash of this System has not finished; wait for its job",
+            suggested_next_actions=["systems.get", "jobs.list"],
+            data={"reason": "crash_in_progress"},
+        )
     if change_recovery is None:
         # The worker would refuse too, but only after the System had left `ready` (#3941).
         exc = provider_cannot_recover(profile.provider.kind, JobKind.REPROVISION)

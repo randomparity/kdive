@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Generator
+from typing import Any
 from unittest.mock import patch
 
+import psycopg
 import pytest
 
 from kdive.domain.capacity.state import SystemState
@@ -13,6 +15,7 @@ from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import JobKind, PowerAction, dispatch_lane_for_kind
 from kdive.jobs.handlers.change_guard import PROVED_ON_FAKE, FakeCase
 from kdive.jobs.handlers.control import force_crash
+from kdive.mcp.tools.lifecycle.control import registrar
 from kdive.providers.fault_inject import work
 from kdive.providers.fault_inject.guest import BootScript, FakeGuest
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
@@ -27,7 +30,14 @@ from tests.integration.ownership.converted import (
     run_scene,
     seed_built_run,
 )
-from tests.integration.ownership.current_install import request_install, request_reprovision
+from tests.integration.ownership.current_install import (
+    first,
+    job_row,
+    request_boot,
+    request_install,
+    request_reprovision,
+    run_installed,
+)
 
 type _Dsns = Callable[[str], str]
 type _Drive = Callable[[Scene], Awaitable[None]]
@@ -369,6 +379,75 @@ def test_a_guest_whose_crash_was_not_seen_can_be_replaced_and_crashed(
     _run(migrated_url, authority_role_dsns, drive)
 
 
+def test_a_waiting_crash_cannot_reach_the_next_guest(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        refused = await request_reprovision(world)
+        assert refused.data["reason"] == "crash_in_progress"
+        await cancel(world)
+        assert (await request_reprovision(world)).status == "queued"
+        crash = await request_crash(world.pool, world.system, world.resolver())
+        assert crash.data["current_status"] == "reprovisioning"
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_no_crash_is_accepted_if_a_reprovision_begins_during_the_request(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        await cancel(world)
+        gate = registrar.authorize_destructive
+
+        async def slow(*args: Any, **kwargs: Any) -> Any:
+            allowed = await gate(*args, **kwargs)
+            assert (await request_reprovision(world)).status == "queued"
+            return allowed
+
+        with patch.object(registrar, "authorize_destructive", slow):
+            crash = await request_crash(world.pool, world.system, world.resolver())
+        assert crash.data["current_status"] == "reprovisioning"
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_system_that_changes_while_the_mark_is_taken_is_not_crashed(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        def mark(_self: object, _domain: str) -> str:
+            with psycopg.connect(migrated_url) as other:
+                other.execute("UPDATE systems SET state = 'reprovisioning'")
+            return "0:0"
+
+        with patch.object(FaultInjectInventory, "mark", mark):
+            assert await world.work() is not None
+        await world.expect(job="failed", system="reprovisioning", results=[], calls=0, domain=True)
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_teardown_that_begins_after_the_crash_was_seen_keeps_the_system(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        end = force_crash.save_end
+
+        async def slow(*args: Any, **kwargs: Any) -> Any:
+            await world.owner.execute("UPDATE systems SET state = 'tearing_down'")
+            return await end(*args, **kwargs)
+
+        with patch.object(force_crash, "save_end", slow):
+            assert await world.work() is not None
+        (system,) = await world.rows("SELECT state FROM systems WHERE id = %s", world.system)
+        assert system["state"] == "tearing_down"
+        (job,) = await world.rows("SELECT state FROM jobs WHERE id = %s", world.job.id)
+        assert job["state"] == "succeeded"
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
 @pytest.mark.parametrize("state", [SystemState.CRASHING, SystemState.CRASHED])
 def test_a_guest_that_was_asked_to_crash_takes_no_other_change(
     migrated_url: str, authority_role_dsns: _Dsns, state: SystemState
@@ -384,6 +463,29 @@ def test_a_guest_that_was_asked_to_crash_takes_no_other_change(
         assert power.data["current_status"] == state.value
 
     _run(migrated_url, authority_role_dsns, drive)
+
+
+@pytest.mark.parametrize("step", ["install", "boot"])
+def test_a_job_accepted_before_the_crash_leaves_the_guest_alone(
+    migrated_url: str, authority_role_dsns: _Dsns, step: str
+) -> None:
+    async def drive(world: Scene) -> None:
+        waiting = world.job.id
+        if step == "boot":
+            assert await world.work() is not None
+            waiting = (await job_row(world, await request_boot(world, first(world))))["id"]
+        calls = len(world.accepted)
+        await world.owner.execute("UPDATE systems SET state = 'crashing'")
+        if step == "boot":
+            refused = await request_boot(world, first(world))
+            assert refused.data["reason"] == "system_crashed"
+        assert await world.work() is not None
+        (job,) = await world.rows("SELECT * FROM jobs WHERE id = %s", waiting)
+        assert job["state"] == "failed"
+        assert job["failure_context"]["failure_detail_reason"] == "system_crashed"
+        assert len(world.accepted) == calls
+
+    run_installed(migrated_url, authority_role_dsns, drive)
 
 
 def test_no_crash_is_asked_for_while_the_guest_is_unknown(

@@ -81,8 +81,6 @@ async def _find_crash(conn: AsyncConnection, resolver: ProviderResolver, system_
         # The guest that was asked may have been replaced, and the new one asked to crash.
         if await last_request(conn, system_id) != crash:
             return False
-        if await active_crash_job(conn, system_id) is not None:
-            return False
         record = functools.partial(_record, conn)
         await save_seen(conn, system, crash, record)
     _log.info("reconciler: the guest of system %s crashed", system_id)

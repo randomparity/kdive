@@ -96,7 +96,8 @@ _ADVICE: dict[KernelRefusal, tuple[str, tuple[str, ...]]] = {
     ),
     KernelRefusal.CRASHED: (
         "this System was asked to crash, so its guest takes no new kernel and no boot; see "
-        "systems.get, save what you need, and then call systems.teardown",
+        "systems.get, save what you need, and then call systems.teardown, or systems.reprovision "
+        "while the System is still crashing",
         ("systems.get", "systems.teardown"),
     ),
     KernelRefusal.NOT_RECORDED: (
