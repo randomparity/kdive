@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import gzip
 import hashlib
-from collections.abc import Callable, Iterator, Sequence
+import threading
+from collections.abc import Awaitable, Callable, Iterator, Sequence
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -21,6 +24,8 @@ from kdive.artifacts.storage import (
     HeadResult,
     MultipartCompletion,
     ObjectVersion,
+    PresignedUpload,
+    PresignPutRequest,
     VersionBatch,
     VersionPage,
     chunk_key,
@@ -31,6 +36,7 @@ from kdive.domain.capacity.state import RunState
 from kdive.domain.catalog.artifacts import Sensitivity
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.mcp.responses import ToolResponse
+from kdive.mcp.tools.catalog.artifacts import uploads as upload_tools
 from kdive.mcp.tools.lifecycle.runs.cancel import cancel_run
 from kdive.mcp.tools.lifecycle.runs.complete_build import CompleteBuildHandlers
 from kdive.reconciler.cleanup.uploads.uploads import repair_abandoned_uploads
@@ -42,11 +48,14 @@ from tests.mcp.complete_build_support import (
     seed_external_run_with_manifest,
     valid_combined_kernel_tar,
 )
+from tests.mcp.systems_support import provider_resolver
 from tests.providers.local_libvirt.test_validate_external_artifacts import _elf_with_build_id
 
 _KERNEL = valid_combined_kernel_tar()
 _SPLIT = len(_KERNEL) // 2
 _CHUNKS = (_KERNEL[:_SPLIT], _KERNEL[_SPLIT:])
+# A gzip stream may carry a second, empty member: other bytes with the same valid content.
+_OTHER_KERNEL = _KERNEL + gzip.compress(b"")
 _BUILD_ID = "0123456789abcdef"
 
 
@@ -173,6 +182,9 @@ class _VersionedStore:
                 category=ErrorCategory.INFRASTRUCTURE_FAILURE,
             )
 
+    def presign_put(self, request: PresignPutRequest) -> PresignedUpload:
+        return PresignedUpload(f"https://store.test/{request.key}", {})
+
     def _listed(self, key: str) -> tuple[ObjectVersion, ...]:
         history = self.versions.get(key, [])
         return tuple(
@@ -222,9 +234,21 @@ async def _complete(
     store: _VersionedStore,
     *,
     build_id: str | None = None,
+    before_lock: Callable[[], object] = lambda: None,
 ) -> ToolResponse:
-    """Call the tool on a server that knows nothing of earlier calls."""
-    handlers = CompleteBuildHandlers(object_store_factory=lambda: store)
+    """Call the tool on a server that knows nothing of earlier calls.
+
+    A chunked finalize runs ``before_lock`` between its read of the manifest and its locks.
+    """
+
+    hooks = [before_lock]
+
+    def _open_store() -> _VersionedStore:
+        if hooks:
+            hooks.pop()()
+        return store
+
+    handlers = CompleteBuildHandlers(object_store_factory=_open_store)
     return await handlers.complete_build(
         conn_pool, ctx(), str(run_id), build_id=build_id, cmdline="quiet"
     )
@@ -544,5 +568,162 @@ def test_a_retry_checks_symbols_and_modules_again(
             assert refused.detail is not None and detail in refused.detail
             assert (await run_by_id(conn_pool, run_id)).state is RunState.CREATED
             assert await _rows(conn_pool, run_id) == _NOTHING
+
+    asyncio.run(_run())
+
+
+type _OnPool = Callable[[AsyncConnectionPool], Awaitable[object]]
+
+
+def _elsewhere(url: str, call: _OnPool) -> None:
+    """Run ``call`` to its commit as another server would, while the finalize stands still."""
+    failures: list[BaseException] = []
+
+    async def _run() -> None:
+        async with pool(url) as other:
+            await call(other)
+
+    def _target() -> None:
+        try:
+            asyncio.run(_run())
+        except BaseException as exc:  # noqa: BLE001 - reported on the test's own thread
+            failures.append(exc)
+
+    thread = threading.Thread(target=_target)
+    thread.start()
+    thread.join(timeout=30)
+    assert not thread.is_alive()
+    assert failures == []
+
+
+async def _remint(
+    conn_pool: AsyncConnectionPool, store: _VersionedStore, run_id: UUID, entry: ManifestEntry
+) -> None:
+    assert entry.chunks is not None
+    declaration = {
+        "name": entry.name,
+        "sha256": entry.sha256,
+        "size_bytes": entry.size_bytes,
+        "chunks": [{"sha256": c.sha256, "size_bytes": c.size_bytes} for c in entry.chunks],
+    }
+    minted = await upload_tools.create_run_upload(
+        conn_pool,
+        ctx(),
+        run_id=str(run_id),
+        artifacts=[declaration],
+        resolver=provider_resolver(),
+        store=store,
+    )
+    assert minted.status == "upload_ready", minted
+
+
+async def _window(conn_pool: AsyncConnectionPool, run_id: UUID) -> tuple[datetime, datetime]:
+    async with conn_pool.connection() as conn:
+        manifest = await upload_manifest.get_manifest(conn, "runs", run_id)
+    assert manifest is not None
+    return manifest.window_started_at, manifest.deadline
+
+
+@pytest.mark.parametrize("same_declaration", [True, False])
+def test_a_chunked_finalize_refuses_a_window_replaced_before_its_locks(
+    migrated_url: str, monkeypatch: pytest.MonkeyPatch, same_declaration: bool
+) -> None:
+    """The refusal leaves the new window and every object alone, so the new upload completes."""
+    # The mint accepts chunks only for objects above the 5 GiB limit of a single PUT.
+    monkeypatch.setattr(upload_tools, "SINGLE_PUT_MAX_BYTES", 1)
+    monkeypatch.setattr(upload_tools, "MIN_PART_BYTES", 1)
+    kernel = _KERNEL if same_declaration else _OTHER_KERNEL
+    chunks = _CHUNKS if same_declaration else (kernel[:_SPLIT], kernel[_SPLIT:])
+
+    async def _run() -> None:
+        async with pool(migrated_url) as conn_pool:
+            store = _VersionedStore()
+            run_id, kernel_key = await _seed(conn_pool, store, chunked=True)
+            uploaded = {key: list(history) for key, history in store.versions.items()}
+            started, _ = await _window(conn_pool, run_id)
+            minted: list[tuple[datetime, datetime]] = []
+
+            async def _replace(other: AsyncConnectionPool) -> None:
+                await _remint(other, store, run_id, _chunked(chunks))
+                minted.append(await _window(other, run_id))
+
+            refused = await _complete(
+                conn_pool, run_id, store, before_lock=lambda: _elsewhere(migrated_url, _replace)
+            )
+            assert refused.error_category == ErrorCategory.CONFIGURATION_ERROR.value
+            assert refused.data["reason"] == "upload_window_replaced"
+            assert refused.suggested_next_actions == ["artifacts.create_run_upload"]
+            assert minted[0][0] > started
+            assert await _window(conn_pool, run_id) == minted[0]
+            assert store.versions == uploaded
+            assert await _rows(conn_pool, run_id) == _NOTHING
+
+            if not same_declaration:
+                for number, chunk in enumerate(chunks, start=1):
+                    store.put(chunk_key(_prefix(run_id), "kernel", number), chunk)
+            retry = await _complete(conn_pool, run_id, store)
+            assert retry.status == "succeeded", retry
+            published = await _published_version(conn_pool, run_id)
+            assert store.content(kernel_key, published) == kernel
+
+    asyncio.run(_run())
+
+
+def test_an_extension_by_another_server_is_not_a_new_window(migrated_url: str) -> None:
+    async def _run() -> None:
+        async with pool(migrated_url) as conn_pool:
+            store = _VersionedStore()
+            run_id, _ = await _seed(conn_pool, store, chunked=True)
+            before = await _window(conn_pool, run_id)
+
+            async def _extend(other: AsyncConnectionPool) -> None:
+                async with other.connection() as conn:
+                    await upload_manifest.refresh_deadline(
+                        conn, "runs", run_id, timedelta(hours=2), max_window=timedelta(hours=9)
+                    )
+                started, deadline = await _window(other, run_id)
+                assert started == before[0]
+                assert deadline > before[1]
+
+            response = await _complete(
+                conn_pool, run_id, store, before_lock=lambda: _elsewhere(migrated_url, _extend)
+            )
+            assert response.status == "succeeded", response
+
+    asyncio.run(_run())
+
+
+def test_a_recorded_result_answers_before_the_replaced_window(migrated_url: str) -> None:
+    """Another server publishes, and only then is the window replaced."""
+
+    async def _run() -> None:
+        async with pool(migrated_url) as conn_pool:
+            store = _VersionedStore()
+            run_id, kernel_key = await _seed(conn_pool, store, chunked=True)
+
+            async def _publish_and_replace(other: AsyncConnectionPool) -> None:
+                assert (await _complete(other, run_id, store)).status == "succeeded"
+                async with other.connection() as conn:
+                    await upload_manifest.replace_manifest(
+                        conn,
+                        upload_manifest.UploadManifestReplaceRequest(
+                            owner_kind="runs",
+                            owner_id=run_id,
+                            prefix=_prefix(run_id),
+                            entries=[_chunked(_CHUNKS)],
+                            ttl=timedelta(hours=1),
+                        ),
+                    )
+
+            response = await _complete(
+                conn_pool,
+                run_id,
+                store,
+                before_lock=lambda: _elsewhere(migrated_url, _publish_and_replace),
+            )
+            assert response.status == "succeeded", response
+            assert response.refs["kernel"] == kernel_key
+            assert await _rows(conn_pool, run_id) == _ONE_PUBLICATION
+            assert len(store.versions[kernel_key]) == 1
 
     asyncio.run(_run())

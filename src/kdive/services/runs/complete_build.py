@@ -561,20 +561,33 @@ async def _reassemble_chunked_artifacts(
         advisory_xact_lock(conn, LockScope.INVESTIGATION, investigation_id),
         advisory_xact_lock(conn, LockScope.RUN, run_id),
     ):
-        refreshed = await upload_manifest.refresh_deadline(
-            conn, "runs", run_id, ttl, max_window=max_window
+        # `manifest_row` was read before these locks, so a re-mint may have committed since. Compare
+        # the start and not the deadline: a failed finalize elsewhere extends the same window.
+        current = await upload_manifest.get_manifest(conn, "runs", run_id)
+        replaced = (
+            current is not None and current.window_started_at != manifest_row.window_started_at
+        )
+        refreshed = (
+            None
+            if replaced
+            else await upload_manifest.refresh_deadline(
+                conn, "runs", run_id, ttl, max_window=max_window
+            )
         )
     if refreshed is None:
         # `_require_open_window` passed on this transaction's clock, and `now()` is
         # `transaction_timestamp()`, so the refresh predicate cannot have flipped on time since:
-        # a declined refresh here means the row is gone. That has two causes — an ordinary reap,
-        # or a concurrent finalize for this Run that committed and deleted the manifest between
-        # `_prepare`'s read and this locked refresh (#2696) — so check for a recorded result
-        # before reporting the manifest missing, matching the reassembly-error branch below.
+        # unless a re-mint replaced the window, a declined refresh here means the row is gone.
+        # That has two causes — an ordinary reap, or a concurrent finalize for this Run that
+        # committed and deleted the manifest between `_prepare`'s read and this locked refresh
+        # (#2696) — so check for a recorded result before reporting the window gone, matching the
+        # reassembly-error branch below.
         recorded = await _existing_build_result(conn, run_id)
         if recorded is not None:
             raise _CompleteBuildAlreadyRecorded(recorded)
-        raise CompleteBuildConfigurationError({"reason": NO_UPLOAD_MANIFEST})
+        reason = UPLOAD_WINDOW_REPLACED if replaced else NO_UPLOAD_MANIFEST
+        _log.info("runs.complete_build rejected before reassembly: %s (run %s)", reason, run_id)
+        raise CompleteBuildConfigurationError({"reason": reason})
     if refreshed.capped:
         # The one place a spent extension budget is visible. The reassembly still runs — it holds
         # the `RUN` lock the reaper needs — but this window will not outlive its deadline again,
