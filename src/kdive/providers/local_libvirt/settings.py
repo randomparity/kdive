@@ -100,8 +100,11 @@ LIBVIRT_CONSOLE_ROOT = Setting(
     parse=_absolute_runtime_root,
     default="/var/lib/kdive/console",
     group="local-libvirt",
-    processes=frozenset({"worker"}),
-    help="Fixed local root containing per-System console logs for this worker process.",
+    processes=_RT | {"server"},
+    help=(
+        "Local root of the console logs, one for each System. The server and the reconciler read "
+        "the logs of the worker, to see whether a guest crashed, so all need the same value."
+    ),
 )
 
 

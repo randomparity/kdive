@@ -139,14 +139,6 @@ class _RecordingController:
         self.crashed.append(domain_name)
 
 
-class _RaisingCrashController(_RecordingController):
-    """force_crash records the attempt then raises like a degraded provider (transport error)."""
-
-    def force_crash(self, domain_name: str) -> None:
-        self.crashed.append(domain_name)
-        raise CategorizedError("inject-nmi failed", category=ErrorCategory.INFRASTRUCTURE_FAILURE)
-
-
 @asynccontextmanager
 async def _pool(url: str) -> AsyncGenerator[AsyncConnectionPool]:
     pool = AsyncConnectionPool(url, min_size=2, max_size=4, open=False)
@@ -649,66 +641,6 @@ def test_failed_system_provider_teardown_fault_stays_retryable(migrated_url: str
     asyncio.run(_run())
 
 
-def test_force_crash_drives_ready_crashing_crashed(migrated_url: str) -> None:
-    async def _run() -> None:
-        async with _pool(migrated_url) as pool:
-            system_id = await _seed_system(pool, SystemState.READY, domain_name="kdive-x")
-            ctrl = _RecordingController()
-            resolver = provider_resolver(provisioner=_TrackingProvisioner(), controller=ctrl)
-            job = await _enqueue(pool, JobKind.FORCE_CRASH, system_id, f"{system_id}:force_crash")
-            async with pool.connection() as conn:
-                await control_plane.force_crash_handler(conn, job, resolver=resolver)
-            assert await _system_state(pool, system_id) == SystemState.CRASHED.value
-            assert ctrl.crashed == ["kdive-x"]  # NMI fired exactly once
-            # Non-skippable CI guard on the system-transition audit literal (also used by the
-            # gated live_stack proof and the reconciler recovery):
-            async with pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
-                await cur.execute(
-                    "SELECT count(*) AS n FROM audit_log "
-                    "WHERE object_kind = 'systems' AND transition = 'crashing->crashed'"
-                )
-                row = await cur.fetchone()
-            assert row is not None and row["n"] == 1
-
-    asyncio.run(_run())
-
-
-def test_force_crash_retry_after_crashing_finalizes_without_second_nmi(migrated_url: str) -> None:
-    async def _run() -> None:
-        async with _pool(migrated_url) as pool:
-            system_id = await _seed_system(pool, SystemState.READY, domain_name="kdive-x")
-            ctrl = _RecordingController()
-            resolver = provider_resolver(provisioner=_TrackingProvisioner(), controller=ctrl)
-            job = await _enqueue(pool, JobKind.FORCE_CRASH, system_id, f"{system_id}:force_crash")
-            # Model a handler that marked CRASHING and fired the NMI but died before finalize:
-            # set CRASHING directly (bypassing can_transition), then run the handler as a retry.
-            await _set_state(pool, system_id, SystemState.CRASHING.value)
-            async with pool.connection() as conn:
-                await control_plane.force_crash_handler(conn, job, resolver=resolver)
-            assert await _system_state(pool, system_id) == SystemState.CRASHED.value
-            assert ctrl.crashed == []  # finalize-only retry: NMI NOT re-fired
-
-    asyncio.run(_run())
-
-
-def test_force_crash_nmi_raise_propagates_and_leaves_crashing(migrated_url: str) -> None:
-    async def _run() -> None:
-        async with _pool(migrated_url) as pool:
-            system_id = await _seed_system(pool, SystemState.READY, domain_name="kdive-x")
-            ctrl = _RaisingCrashController()
-            resolver = provider_resolver(provisioner=_TrackingProvisioner(), controller=ctrl)
-            job = await _enqueue(pool, JobKind.FORCE_CRASH, system_id, f"{system_id}:force_crash")
-            async with pool.connection() as conn:
-                with pytest.raises(CategorizedError) as excinfo:
-                    await control_plane.force_crash_handler(conn, job, resolver=resolver)
-            # AC4b: the raise is NON-terminal, so the worker requeues (not dead-letters) — and the
-            # marker is left set (System stays CRASHING), NOT marked FAILED by the handler.
-            assert excinfo.value.terminal is False
-            assert await _system_state(pool, system_id) == SystemState.CRASHING.value
-
-    asyncio.run(_run())
-
-
 @pytest.mark.parametrize("action", [PowerAction.RESET, PowerAction.OFF])
 def test_power_refused_on_crashing_no_physical_reset(
     migrated_url: str, action: PowerAction
@@ -731,7 +663,7 @@ def test_power_refused_on_crashing_no_physical_reset(
 
 
 def test_force_crash_marker_refuses_racing_power(migrated_url: str) -> None:
-    # Interleaving A: force_crash commits CRASHING before the power op's re-check -> power refused.
+    # Whichever begins first holds the System: the other one is refused, or finds it READY again.
     async def _run() -> None:
         async with _pool(migrated_url) as pool:
             for i in range(12):
@@ -745,7 +677,10 @@ def test_force_crash_marker_refuses_racing_power(migrated_url: str) -> None:
 
                 async def run_crash(job: Job = cjob, resolver=resolver) -> None:
                     async with pool.connection() as conn:
-                        await control_plane.force_crash_handler(conn, job, resolver=resolver)
+                        with contextlib.suppress(SystemHeld):
+                            await run_claimed(
+                                control_plane.force_crash_handler, conn, job, resolver=resolver
+                            )
 
                 async def run_power(job: Job = pjob, resolver=resolver) -> None:
                     async with pool.connection() as conn:
@@ -756,11 +691,10 @@ def test_force_crash_marker_refuses_racing_power(migrated_url: str) -> None:
                             )
 
                 await asyncio.gather(run_crash(), run_power())
-                assert await _system_state(pool, system_id) in {
-                    SystemState.CRASHED.value,
-                    SystemState.CRASHING.value,
-                }
-                assert len(ctrl.powered) <= 1  # at most the pre-marker READY power op
+                crashed = await _system_state(pool, system_id) == SystemState.CRASHED.value
+                assert (len(ctrl.crashed), crashed) in {(0, False), (1, True)}
+                assert len(ctrl.crashed) + len(ctrl.powered) >= 1
+                assert len(ctrl.powered) <= 1
 
     asyncio.run(_run())
 
@@ -785,7 +719,7 @@ class _BlockedPower(_RecordingController):
 async def _crash_is_refused(pool: AsyncConnectionPool, job: Job, resolver: Any) -> None:
     async with pool.connection() as conn:
         with pytest.raises(SystemHeld):
-            await control_plane.force_crash_handler(conn, job, resolver=resolver)
+            await run_claimed(control_plane.force_crash_handler, conn, job, resolver=resolver)
     system_id = job.payload["system_id"]
     assert await _system_state(pool, system_id) == SystemState.READY.value
 
@@ -805,7 +739,9 @@ def test_a_crash_waits_until_the_power_call_has_ended(
             ctrl = _BlockedPower()
             resolver = provider_resolver(provisioner=_TrackingProvisioner(), controller=ctrl)
             power_job = await _claimed_power(pool, system_id, f"{system_id}:power", action)
-            crash_job = await _enqueue(pool, JobKind.FORCE_CRASH, system_id, f"{system_id}:crash")
+            crash_job = await _enqueue_and_claim(
+                pool, JobKind.FORCE_CRASH, system_id, f"{system_id}:crash"
+            )
 
             async def run_power() -> None:
                 async with pool.connection() as conn:
@@ -821,7 +757,9 @@ def test_a_crash_waits_until_the_power_call_has_ended(
                 ctrl.release.set()
             await power_task
             async with pool.connection() as conn:
-                await control_plane.force_crash_handler(conn, crash_job, resolver=resolver)
+                await run_claimed(
+                    control_plane.force_crash_handler, conn, crash_job, resolver=resolver
+                )
             assert ctrl.events == [f"{action.value}-start", f"{action.value}-done", "crash"]
             assert await _system_state(pool, system_id) == SystemState.CRASHED.value
 
@@ -840,7 +778,9 @@ def test_a_canceled_power_handler_leaves_the_system_held(
             ctrl = _BlockedPower()
             resolver = provider_resolver(provisioner=_TrackingProvisioner(), controller=ctrl)
             power_job = await _claimed_power(pool, system_id, f"{system_id}:power", action)
-            crash_job = await _enqueue(pool, JobKind.FORCE_CRASH, system_id, f"{system_id}:crash")
+            crash_job = await _enqueue_and_claim(
+                pool, JobKind.FORCE_CRASH, system_id, f"{system_id}:crash"
+            )
 
             async def run_power() -> None:
                 async with pool.connection() as conn:

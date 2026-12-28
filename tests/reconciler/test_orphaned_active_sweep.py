@@ -323,7 +323,7 @@ def test_active_with_provisioning_system_preserved(migrated_url: str) -> None:
 
 def test_active_with_crashing_system_preserved(migrated_url: str) -> None:
     # `crashing` is mid-force_crash and unconditionally live: no idle window applies, however
-    # long the row has sat. `repair_stalled_crashing_systems` is what resolves a stuck one.
+    # long the row has sat. Reprovision or teardown ends one whose crash is never seen.
     async def _run() -> None:
         async with await connect(migrated_url) as seed:
             alloc_id = await _seed_active_alloc(
