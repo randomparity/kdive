@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import cast
 
 from kdive.artifacts.storage import (
+    ArtifactWriteRequest,
     ConditionalArtifactWriteRequest,
     ConditionalCreateConflict,
     ConditionalCreateResult,
@@ -52,6 +53,12 @@ class CreateOnlyStore:
         return StoredArtifact(
             request.key, "etag", request.sensitivity, request.retention_class, "v1"
         )
+
+    def put_artifact(self, request: ArtifactWriteRequest) -> StoredArtifact:
+        key = request.key()
+        assert key not in self.objects
+        self.objects[key] = request.data
+        return StoredArtifact(key, "etag", request.sensitivity, request.retention_class, "v1")
 
     def head(self, key: str) -> HeadResult | None:
         if key not in self.objects:

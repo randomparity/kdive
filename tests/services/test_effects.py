@@ -667,6 +667,7 @@ def test_a_job_starts_only_its_own_changes_on_its_own_system(
             (JobKind.INSTALL, EffectOperation.INSTALL, True),
             (JobKind.BOOT, EffectOperation.BOOT, True),
             (JobKind.FORCE_CRASH, EffectOperation.FORCE_CRASH, True),
+            (JobKind.DIAGNOSTIC_SYSRQ, EffectOperation.DIAGNOSTIC_SYSRQ, True),
         }
 
     _run(migrated_url, authority_role_dsns, check)

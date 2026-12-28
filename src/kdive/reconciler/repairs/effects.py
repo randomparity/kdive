@@ -66,6 +66,7 @@ _AUDIT_TOOLS = {
     "power_cycle": "control.power",
     "power_reset": "control.power",
     "force_crash": "control.force_crash",
+    "diagnostic_sysrq": "control.diagnostic_sysrq",
 }
 _BUILDS = {
     SystemState.PROVISIONING: JobKind.PROVISION,
@@ -90,6 +91,8 @@ _UNKNOWN_ADVICE = {
     EffectOperation.POWER_RESET: _UNKNOWN_POWER_ADVICE,
     EffectOperation.FORCE_CRASH: "the System becomes crashed if a crash is seen; otherwise "
     "systems.reprovision or systems.teardown removes the guest and all evidence on it",
+    EffectOperation.DIAGNOSTIC_SYSRQ: "the guest may have run the command; call "
+    "systems.reprovision to replace it, or systems.teardown to remove it",
 }
 _UNKNOWN_REPLACEMENT_ADVICE = (
     "recovery fails the System and queues no teardown; call systems.teardown to remove it"
