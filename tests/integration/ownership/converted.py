@@ -27,10 +27,11 @@ from kdive.domain.capacity.state import RunState
 from kdive.domain.capture import CaptureMethod
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.operations.jobs import Job, JobKind, PowerAction
+from kdive.domain.operations.sysrq import SysRqCommand
 from kdive.jobs import queue
 from kdive.jobs.handlers import systems
 from kdive.jobs.handlers.artifacts import vmcore
-from kdive.jobs.handlers.control import control
+from kdive.jobs.handlers.control import control, diagnostic_sysrq
 from kdive.jobs.handlers.external_boot.operations import ExternalBootOperations
 from kdive.jobs.handlers.runs import registrar as runs
 from kdive.jobs.models import HandlerRegistry
@@ -43,7 +44,11 @@ from kdive.jobs.payloads import (
 from kdive.jobs.worker import DEFAULT_WORKER_CONFIG, Worker, WorkerConfig
 from kdive.mcp.responses import ToolResponse
 from kdive.mcp.tools import jobs as jobs_tools
-from kdive.mcp.tools.lifecycle.control.registrar import force_crash_system, power_system
+from kdive.mcp.tools.lifecycle.control.registrar import (
+    diagnostic_sysrq_system,
+    force_crash_system,
+    power_system,
+)
 from kdive.mcp.tools.lifecycle.runs.steps import install_run
 from kdive.mcp.tools.lifecycle.systems import admin, ssh_access
 from kdive.mcp.tools.lifecycle.vmcore.handlers import VmcoreHandlers
@@ -151,6 +156,13 @@ async def run_worker(
     )
     control.register_handlers(
         registry, resolver=resolver, secret_registry=secrets, incarnation_credential=credential
+    )
+    diagnostic_sysrq.register_handlers(
+        registry,
+        resolver=resolver,
+        secret_registry=secrets,
+        artifact_store=store,
+        incarnation_credential=credential,
     )
     vmcore.register_handlers(
         registry,
@@ -403,6 +415,7 @@ class Scene:
             JobKind.BOOT: "ready",
             JobKind.POWER: "ready",
             JobKind.FORCE_CRASH: "crashing",
+            JobKind.DIAGNOSTIC_SYSRQ: "ready",
             JobKind.CAPTURE_VMCORE: "crashed",
         }[self.operation]
         effects = await self.rows("SELECT result, closed_at FROM effects ORDER BY begun_at")
@@ -522,6 +535,19 @@ async def request_crash(
     return await force_crash_system(pool, ctx, system_id=str(system), resolver=resolver, **options)
 
 
+async def request_sysrq(
+    pool: AsyncConnectionPool,
+    system: UUID,
+    resolver: ProviderResolver,
+    command: SysRqCommand = SysRqCommand.SHOW_MEMORY,
+) -> ToolResponse:
+    """Ask for the output of a diagnostic SysRq command as a contributor does."""
+    ctx = request_context(Role.CONTRIBUTOR)
+    return await diagnostic_sysrq_system(
+        pool, ctx, system_id=str(system), command=command.value, resolver=resolver
+    )
+
+
 async def request_capture(
     pool: AsyncConnectionPool,
     run: UUID,
@@ -627,6 +653,13 @@ async def scene(
                     "UPDATE jobs SET max_attempts = %s WHERE id = %s",
                     (max_attempts, response.object_id),
                 )
+                job = await JOBS.get(owner, UUID(response.object_id))
+            elif operation is JobKind.DIAGNOSTIC_SYSRQ:
+                domains[domain_name(system)] = system
+                await owner.execute("UPDATE systems SET state = 'ready' WHERE id = %s", (system,))
+                resolver = _resolver(domains, guests, {}, delayed=False)
+                response = await request_sysrq(pool, system, resolver)
+                assert response.error_category is None, response
                 job = await JOBS.get(owner, UUID(response.object_id))
             elif operation is JobKind.FORCE_CRASH:
                 domains[domain_name(system)] = system

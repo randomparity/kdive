@@ -347,7 +347,11 @@ async def dispatch(
         registry, resolver=resolver, secret_registry=secrets, incarnation_credential=credential
     )
     diagnostic_sysrq.register_handlers(
-        registry, resolver=resolver, secret_registry=secrets, artifact_store=store
+        registry,
+        resolver=resolver,
+        secret_registry=secrets,
+        artifact_store=store,
+        incarnation_credential=credential,
     )
     vmcore.register_handlers(
         registry,
@@ -516,8 +520,9 @@ def _verify_effects(
         assert len(probe.store.list_prefix("")) == (0 if fault else 2)
 
 
-def exercise_ordinary_boundary(url: str, bucket: Bucket, method: str) -> None:
-    """Refusal and absent probing are controls, never execution proof."""
+def exercise_ordinary_boundary(url: str, bucket: Bucket) -> None:
+    """Absent probing is a control, never execution proof."""
+    method = "gdbstub"
     store = bucket.open()
     inventory = MutationLog()
     resolver = ProviderResolver(
@@ -543,15 +548,11 @@ def exercise_ordinary_boundary(url: str, bucket: Bucket, method: str) -> None:
                         "SELECT state,error_category FROM jobs WHERE id=%s", (case.job.id,)
                     )
                 ).fetchone()
-        if method == "diagnostic_sysrq":
-            assert row == ("failed", "configuration_error"), row
-            assert probe.draws == [] and probe.delegates.calls == []
-        else:
-            assert row == ("succeeded", None)
-            assert [draw[1] for draw in probe.draws] == [FaultPlane.BOOT]
-            assert [name for name, _ in probe.delegates.calls] == ["boot"]
+        assert row == ("succeeded", None)
+        assert [draw[1] for draw in probe.draws] == [FaultPlane.BOOT]
+        assert [name for name, _ in probe.delegates.calls] == ["boot"]
         consoles = store.list_prefix(f"local/systems/{case.system}/console-{case.run}-")
-        assert len(consoles) == (method == "gdbstub"), "an ordinary boot saves one console log"
+        assert len(consoles) == 1, "an ordinary boot saves one console log"
         assert inventory.changes == [] and store.list_prefix("") == consoles
 
     with ExitStack() as stack:

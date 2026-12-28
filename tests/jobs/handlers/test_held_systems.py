@@ -131,7 +131,7 @@ _CASES = (
         _K.DIAGNOSTIC_SYSRQ,
         diagnostic_sysrq.diagnostic_sysrq_handler,
         _P.SysRqPayload,
-        args={**_REDACT, **_STORE},
+        args={**_DEVICE, **_STORE},
         fields={"command": next(iter(SysRqCommand))},
     ),
     _Case(

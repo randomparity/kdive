@@ -32,9 +32,10 @@ class WorkFound(StrEnum):
 class RecordedChange:
     """One provider call, named by the job claim that made it, or by itself if no job made it.
 
-    ``operation`` is the port method that was called, such as ``provision``. A job's claim number
-    never repeats, even when the job is recycled, so a later claim's calls have other names. It is
-    never 0, so no call :meth:`without_job` has the name of a job's call.
+    ``operation`` is the recorded operation, such as ``provision`` or ``capture_vmcore``. It is
+    named after the provider port method or the job that runs it. A job's claim number never
+    repeats, even when the job is recycled, so a later claim's calls have other names. It is never
+    0, so no call :meth:`without_job` has the name of a job's call.
     """
 
     call_id: UUID

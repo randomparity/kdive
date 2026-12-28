@@ -33,13 +33,14 @@ def test_the_install_of_an_authority_system_always_counts(migrated_url: str) -> 
 
 
 @pytest.mark.parametrize(
-    "operation", ["boot", "power_on", "power_off", "power_cycle", "power_reset"]
+    "operation",
+    ["boot", "power_on", "power_off", "power_cycle", "power_reset", "diagnostic_sysrq"],
 )
 @pytest.mark.parametrize("result", ["unknown", "completed", "partial", "nothing"])
-def test_only_an_unknown_boot_or_power_action_puts_the_install_in_doubt(
+def test_only_an_unknown_result_puts_the_install_in_doubt(
     migrated_url: str, operation: str, result: str
 ) -> None:
-    """An install or boot of the Run and a power action of the System get the same answer."""
+    """Each operation of the Run and of the System gets the same answer."""
 
     async def drive() -> None:
         async with await psycopg.AsyncConnection.connect(migrated_url, autocommit=True) as conn:

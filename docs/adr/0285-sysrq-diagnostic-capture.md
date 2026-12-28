@@ -116,3 +116,11 @@ System-owned artifact.
   CONTRIBUTOR already scopes the debug/post-mortem loop. `force_crash` keeps ADMIN + gate.
 - **A new `debug.*` or `systems.*` tool.** Rejected: placing it beside `control.force_crash`
   makes the destructive/diagnostic pairing discoverable.
+
+### Amendment (2026-12-28): a recorded command and its own output (#3989)
+
+- **Changed:** The command is recorded before the provider call and is not sent again if the guest may
+  have received it. The output is read after the hold on the System has ended. It counts only from the
+  line with which the kernel names the command; before, any new console text counted. Two commands of
+  one System do not run at once. See [ADR-0902](0902-claim-begin-settle-and-recover-job-work.md), amendment "diagnostic SysRq commands".
+- **Unchanged:** The allowed commands, the role, the injection path, and the artifact and who owns it.
