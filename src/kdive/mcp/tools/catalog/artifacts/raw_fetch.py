@@ -29,11 +29,13 @@ from kdive.artifacts.catalog.read_model import (
 from kdive.artifacts.downloads import DownloadStore, grant_download, lock_artifact_row
 from kdive.artifacts.storage import HeadResult
 from kdive.artifacts.vmcore_retention import (
+    VMCORE_VERSION_GONE,
     await_vmcore_io,
     protect_vmcore_url,
     published_vmcore,
     require_vmcore_available,
     vmcore_retention_view,
+    vmcore_version_gone,
 )
 from kdive.config.core_settings import ARTIFACT_DOWNLOAD_TTL_SECONDS
 from kdive.db.locks import LockScope, advisory_xact_lock
@@ -221,10 +223,7 @@ async def _fetch_vmcore_raw(
                     ),
                 )
                 if head is None:
-                    raise CategorizedError(
-                        "published vmcore version is missing",
-                        category=ErrorCategory.INFRASTRUCTURE_FAILURE,
-                    )
+                    raise vmcore_version_gone()
                 ttl = config.require(ARTIFACT_DOWNLOAD_TTL_SECONDS)
                 url = await await_vmcore_io(
                     conn,
@@ -269,7 +268,7 @@ async def _fetch_vmcore_raw(
             run_id,
             exc,
             suggested_next_actions=["runs.get"]
-            if exc.details.get("reason") == "vmcore_retired"
+            if exc.details.get("reason") in {"vmcore_retired", VMCORE_VERSION_GONE}
             else None,
         )
     except psycopg.Error:

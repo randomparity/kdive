@@ -98,16 +98,6 @@ async def system_project(conn: AsyncConnection, system_id: UUID) -> str | None:
     return None if row is None else str(row["project"])
 
 
-async def raw_vmcore_key(conn: AsyncConnection, run_id: UUID) -> str | None:
-    async with conn.cursor() as cur:
-        await cur.execute(
-            "SELECT raw_key FROM vmcore_capture_executions WHERE run_id=%s AND state='published'",
-            (run_id,),
-        )
-        row = await cur.fetchone()
-    return None if row is None else row[0]
-
-
 async def redacted_vmcore_artifact_id(conn: AsyncConnection, run_id: UUID) -> str | None:
     async with conn.cursor() as cur:
         await cur.execute(

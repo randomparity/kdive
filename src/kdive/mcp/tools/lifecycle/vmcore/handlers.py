@@ -402,6 +402,7 @@ async def _postmortem_crash(
                         partial(
                             crash.run_crash_postmortem,
                             vmcore_ref=resolved.vmcore_ref,
+                            vmcore_version_id=resolved.vmcore_version_id,
                             debuginfo_ref=resolved.debuginfo_ref,
                             debuginfo_version_id=resolved.debuginfo_version_id,
                             expected_build_id=resolved.build_id,
