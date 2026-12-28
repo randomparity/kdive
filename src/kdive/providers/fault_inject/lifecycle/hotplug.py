@@ -14,10 +14,10 @@ capability ``hotplug_behaviour`` picks how the table answers:
 ``force_unplug`` (ADR-0828) ignores ``busy``, ``slow``, ``hang`` and a device already removing.
 
 With no behaviour every call settles at once. Devices are live-only, as on a real provider: they
-last as long as the guest's power (``FakeGuest.power``), so an OFF or CYCLE clears them, and a
-plug into a stopped domain raises ``domain_not_running``. Injected faults (the ``hotplug``
-fault plane) wrap this class in :class:`~kdive.providers.fault_inject.lifecycle.faulted.
-FaultedHotplug`.
+last as long as the guest's power (``FakeGuest.power``), so an OFF, a CYCLE or a boot clears
+them, and a plug into a stopped domain raises ``domain_not_running``. Injected faults (the
+``hotplug`` fault plane) wrap this class in
+:class:`~kdive.providers.fault_inject.lifecycle.faulted.FaultedHotplug`.
 """
 
 from __future__ import annotations
@@ -219,7 +219,9 @@ class FaultInjectHotplug:
     ) -> bool:
         del kind
         with self._lock:
-            device = self._domain(domain_name).devices.get(device_id)
+            # Read the table once: the guest can lose its power meanwhile.
+            devices = self._domain(domain_name).devices
+            device = devices.get(device_id)
             if device is None:
                 return False
             # A device being removed stays present until the removal settles.
@@ -231,7 +233,7 @@ class FaultInjectHotplug:
                 return present
             device.settling = False
             if device.removing:
-                del self._domain(domain_name).devices[device_id]
+                del devices[device_id]
                 return False
             device.attached = True
             return True

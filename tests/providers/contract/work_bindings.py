@@ -13,6 +13,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Protocol
 from uuid import UUID, uuid4
 
+from kdive.domain.operations.jobs import PowerAction
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.runtime import ProviderRuntime
 from kdive.providers.fault_inject.composition import build_runtime
@@ -88,6 +89,8 @@ def _fake_worker(shared: _Shared, change: RecordedChange, target: ChangeTarget) 
             runtime.installer.install(_kernel(target))
         case "boot":
             runtime.booter.boot(target.system_id)
+        case "power_cycle":
+            runtime.controller.power(target.domain_name, PowerAction.CYCLE)
         case _:
             # Two steps, because the fake's own provision has one and cannot end part way.
             work.run(change, target.system_id, target.domain_name, ("destroy", "create"))
@@ -133,7 +136,7 @@ class _FakeCase:
 
     def left(self, found: WorkFound) -> object:
         owned, guest = [OwnedDomain(self.target.domain_name, self.target.system_id)], self._before
-        kernel = _kernel(self.target)
+        kernel, new = _kernel(self.target), guest.generation + 1
         match self.change.operation, found:
             case _, WorkFound.NOTHING:
                 pass
@@ -141,13 +144,20 @@ class _FakeCase:
                 guest = replace(guest, staged=kernel)
             case "install", _:
                 guest = replace(guest, staged=kernel, installed=kernel)
-            case "boot", _:
-                log = (guest.generation + 1, guest.script.console)
-                guest = replace(guest, running=kernel, generation=guest.generation + 1, logs=(log,))
+            case "power_cycle", WorkFound.PARTIAL:
+                guest = replace(guest, power=None)
+            case ("boot" | "power_cycle") as operation, _:
+                guest = replace(
+                    guest,
+                    running=kernel if operation == "boot" else None,
+                    generation=new,
+                    power=new,
+                    logs=((new, guest.script.console),),
+                )
             case _, WorkFound.PARTIAL:
-                owned, guest = [], replace(guest, gone=True)
+                owned, guest = [], replace(guest, power=None, gone=True)
             case _:
-                guest = replace(guest, generation=guest.generation + 1)
+                guest = replace(guest, generation=new, power=new)
         return owned, guest
 
 
@@ -160,4 +170,4 @@ def _fake(operation: str) -> WorkBinding:
     return WorkBinding(f"fault-inject-{operation}", opened)
 
 
-BINDINGS = tuple(_fake(operation) for operation in ("provision", "install", "boot"))
+BINDINGS = tuple(_fake(operation) for operation in ("provision", "install", "boot", "power_cycle"))

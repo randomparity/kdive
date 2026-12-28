@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from uuid import UUID
 
 import pytest
@@ -12,10 +13,15 @@ from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.fault_inject.capabilities import HOTPLUG_BEHAVIOUR_KEY
 from kdive.providers.fault_inject.composition import build_runtime
 from kdive.providers.fault_inject.faulting.engine import FaultEngine
+from kdive.providers.fault_inject.guest import FakeGuest
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.providers.fault_inject.lifecycle.control import FaultInjectControl
 from kdive.providers.fault_inject.lifecycle.faulted import FaultedHotplug
-from kdive.providers.fault_inject.lifecycle.hotplug import FaultInjectHotplug, HotplugBehaviour
+from kdive.providers.fault_inject.lifecycle.hotplug import (
+    SLOW_POLLS,
+    FaultInjectHotplug,
+    HotplugBehaviour,
+)
 from kdive.providers.fault_inject.work import FaultInjectWork
 from kdive.providers.ports.lifecycle import DeviceHotplugger, DeviceSpec, HotplugDeviceKind
 
@@ -227,6 +233,26 @@ def test_reset_and_resume_keep_devices(action: PowerAction) -> None:
     _power(port, action)
 
     assert port.is_attached(_DOMAIN, _NIC.device_id, handle, kind=HotplugDeviceKind.NIC) is True
+
+
+def test_power_off_while_a_slow_unplug_settles(monkeypatch: pytest.MonkeyPatch) -> None:
+    port = _port(HotplugBehaviour.SLOW)
+    handle = port.plug(_DOMAIN, _DISK).provider_handle
+    kind = HotplugDeviceKind.DISK
+    while not port.is_attached(_DOMAIN, _DISK.device_id, handle, kind=kind):
+        pass
+    port.unplug(_DOMAIN, _DISK.device_id, handle, kind=kind)
+    read = port._inventory.guest
+
+    def read_then_lose_power(name: str) -> FakeGuest:
+        guest = read(name)
+        port._inventory.change_guest(name, lambda guest: replace(guest, power=None))
+        return guest
+
+    for _ in range(SLOW_POLLS):
+        assert port.is_attached(_DOMAIN, _DISK.device_id, handle, kind=kind) is True
+    monkeypatch.setattr(port._inventory, "guest", read_then_lose_power)
+    assert port.is_attached(_DOMAIN, _DISK.device_id, handle, kind=kind) is False
 
 
 def test_release_all_clears_the_domain_and_is_idempotent() -> None:

@@ -153,7 +153,7 @@ def test_work_that_ends_after_the_teardown_changes_nothing(fake: _Fake) -> None:
         runtime.booter.boot(_SYSTEM)
 
     assert fake.cut_short("boot", 2, boot_after_teardown) == ErrorCategory.INFRASTRUCTURE_FAILURE
-    assert fake.inventory.guest(_NAME) == FakeGuest(generation=1, gone=True)
+    assert fake.inventory.guest(_NAME) == FakeGuest(generation=1, power=None, gone=True)
     with pytest.raises(CategorizedError):
         fake.install()
     for operation in ("install", "boot"):
@@ -213,7 +213,9 @@ def test_a_restart_outside_a_boot_job_is_a_boot_too(fake: _Fake) -> None:
 
     fake.runtime.provisioner.teardown(_NAME)
     fake.inventory.restart(_NAME)
-    assert fake.inventory.guest(_NAME) == FakeGuest(generation=guest.generation, gone=True)
+    assert fake.inventory.guest(_NAME) == FakeGuest(
+        generation=guest.generation, power=None, gone=True
+    )
 
 
 @pytest.mark.parametrize("teardown_first", [True, False])
@@ -400,7 +402,7 @@ def test_a_control_call_that_was_cut_off_at_once_changed_nothing(
     fake: _Fake, operation: str, call: Callable[[ProviderRuntime], None]
 ) -> None:
     before = fake.inventory.guest(_NAME)
-    assert fake.cut_short(operation, 0, call) == ErrorCategory.INFRASTRUCTURE_FAILURE
+    assert fake.cut_short(operation, 0, call) == ErrorCategory.CONTROL_FAILURE
     assert fake.found(operation) == _NOTHING
     assert fake.inventory.guest(_NAME) == before
 
@@ -443,6 +445,23 @@ def test_a_guest_that_is_off_has_no_debugger_and_no_running_kernel(fake: _Fake) 
     fake.power(PowerAction.ON)
     fake.runtime.connector.open_transport(handle, "gdbstub")
     assert fake.inventory.running_kernel(_SYSTEM, _FIRST.run_id) is RunningKernel.EXPECTED
+
+
+def test_a_boot_takes_the_devices_as_the_local_provider_does(fake: _Fake) -> None:
+    _plug(fake)
+    fake.boot()
+    assert not _has_disk(fake)
+
+
+def test_a_guest_that_was_torn_down_is_off_and_takes_no_control_call(fake: _Fake) -> None:
+    fake.runtime.provisioner.teardown(_NAME)
+    gone = fake.inventory.guest(_NAME)
+    assert gone.power is None
+    with pytest.raises(CategorizedError) as refused:
+        fake.power(PowerAction.ON)
+    assert refused.value.category is ErrorCategory.CONTROL_FAILURE
+    assert fake.found("power_on") == _NOTHING
+    assert fake.inventory.guest(_NAME) == gone
 
 
 def test_a_boot_turns_a_guest_on(fake: _Fake) -> None:

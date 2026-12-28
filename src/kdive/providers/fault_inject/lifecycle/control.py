@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from kdive.domain.errors import ErrorCategory
 from kdive.domain.operations.jobs import PowerAction
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.providers.fault_inject.work import FaultInjectWork, Step
 from kdive.providers.ports.work_status import RecordedChange
+
+# What the real providers raise for every control call that fails, also for a missing domain.
+_FAILURE = ErrorCategory.CONTROL_FAILURE
 
 _POWER_STEPS: dict[PowerAction, tuple[Step, ...]] = {
     PowerAction.ON: ("power_on",),
@@ -47,4 +51,4 @@ class FaultInjectControl:
     ) -> None:
         change = RecordedChange(self._invocation.identity, self._invocation.claim_number, operation)
         system_id = self._inventory.system_id_of(domain_name)
-        self._work.run(change, system_id, domain_name, steps, text=text)
+        self._work.run(change, system_id, domain_name, steps, text=text, failure=_FAILURE)

@@ -98,12 +98,14 @@ class FaultInjectWork:
         steps: tuple[Step, ...],
         host: str | None = None,
         kernel: InstallRequest | None = None,
+        *,
         text: bytes = b"",
+        failure: ErrorCategory = ErrorCategory.INFRASTRUCTURE_FAILURE,
     ) -> None:
         """Accept a call and return once it has finished; raise if it did not complete."""
         key = uuid4()
         self._accepted[key] = AcceptedWork(
-            change, system_id, domain_name, steps, host, kernel, text
+            change, system_id, domain_name, steps, host, kernel, text, failure=failure
         )
         if not self._delayed:
             self._end(key, len(steps))
@@ -144,7 +146,6 @@ class FaultInjectWork:
                 failure = ErrorCategory.READINESS_FAILURE
                 break
             if step in _NEEDS_POWER and guest.power is None:
-                failure = ErrorCategory.CONTROL_FAILURE
                 break
             self._apply(work, step)
             done += 1
@@ -169,7 +170,11 @@ class FaultInjectWork:
                 self._inventory.change_guest(
                     name, lambda guest: replace(guest, installed=guest.staged)
                 )
-            case "start" | "reset":
+            case "start":  # as the local provider does it: power off, then on
+                self._inventory.change_guest(
+                    name, lambda guest: replace(guest, power=None).started()
+                )
+            case "reset":
                 self._inventory.restart(name)
             case "power_on":
                 self._inventory.change_guest(name, FakeGuest.powered_on)
