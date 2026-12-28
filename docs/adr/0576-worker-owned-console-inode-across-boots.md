@@ -74,25 +74,26 @@ degrades to the reset-forcing empty identity. The marker follows the log's lifec
 ### Amendment (2026-12-28): any worker slot of the host may start the System (#4056)
 
 This is an amendment rather than a rewrite. Later evidence qualifies decision 2's "owned by this
-worker" and decision 4's "foreign-owned", and the record stays append-only. A host can run several
-worker slots, each as its own user. The log keeps its inode, so its owner stays the slot that
-provisioned the System. When another slot took the boot job, the seam refused the log and the start
-failed.
+worker" and decision 4's "foreign-owned", and the amendment of 2026-10-20's rule that a reader
+trusts the boot marker only if the owner of the log owns it. The record stays append-only. A host
+can run several worker slots, each as its own user. The log keeps its inode, so its owner stays the
+slot that provisioned the System. When another slot took the boot job, the seam refused the log and
+the start failed.
 
 The owner may now be the calling worker, or another worker slot of the same host. Two users are
-slots of one host only if both are fixed slot accounts (`kdive-worker-1` to `kdive-worker-8`) in the
-host's account database. The file itself never decides this. A worker that is not a slot has no
-peers, so for it the rule of decision 2 is unchanged. A log that belongs to root, to the operator of
-the daemon or to any other user is still refused, and so are a symlink, a hard link and a file that
-is not regular.
+slots of one host only if both are fixed slot accounts (`kdive-worker-1` to `kdive-worker-8`) in
+the host's account database. The file itself never decides this. A worker that is not a slot has no
+peers, so for it the rule of decision 2 is unchanged. A log that belongs to root, to the operator
+of the daemon or to any other user is still refused, and so are a symlink, a hard link and a file
+that is not regular.
 
 Only the owner of a file can change its mode. A slot therefore restores `0664` on its own log, and
 refuses the log of another slot if it does not have that mode. It truncates only after all checks.
 
 The boot marker is replaced at each start, so it belongs to the slot that started the System last,
 while the log belongs to the slot that created it. A reader accepts the marker if its owner is the
-owner of the log or another slot. Without this, the nonce would be empty after a change of the
-worker, and a log of an earlier boot could be taken for the new one.
+owner of the log, or if both owners are slots. Without this, the nonce would be empty after a
+change of the worker, and a log of an earlier boot could be taken for the new one.
 
 Rejected: replacing the log with a new file of the calling worker. Starts of one System are not
 serialized. A second start could replace the path after the daemon opened the file for the first,

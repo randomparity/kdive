@@ -353,8 +353,12 @@ def _open_failure_reason(exc: OSError) -> str:
         return "path is a directory"
     if isinstance(exc, PermissionError):
         # The shared session daemon recreates the log as root:0600 when a start happens
-        # out-of-band (ADR-0576); the worker cannot open it back.
-        return "open failed with PermissionError; the daemon may have recreated it foreign-owned"
+        # out-of-band (ADR-0576); the worker cannot open it back. A slot that died while it created
+        # the log leaves it without group write, and then only that slot can open it.
+        return (
+            "open failed with PermissionError; the daemon may have recreated it foreign-owned, "
+            "or another worker slot left it without group write"
+        )
     return type(exc).__name__
 
 
