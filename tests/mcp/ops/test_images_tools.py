@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import logging
+import threading
 from collections.abc import AsyncGenerator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -879,7 +880,46 @@ def test_extend_refuses_an_image_whose_removal_has_begun(migrated_url: str) -> N
             )
         assert resp.error_category == ErrorCategory.CONFIGURATION_ERROR.value
         assert resp.data["reason"] == "being_removed"
+        assert "images.upload" in str(resp.detail)
         assert await _image_expires_at(migrated_url, image_id) == before
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("finished", [True, False], ids=["finished", "cut off"])
+def test_extend_waits_for_a_removal_that_is_just_starting(
+    migrated_url: str, finished: bool
+) -> None:
+    started, go_on = threading.Event(), threading.Event()
+
+    class _Slow(_FakeImageStore):
+        def delete_retired_key_batch(self, key: str, limit: int) -> bool:
+            started.set()
+            assert go_on.wait(30)
+            return finished
+
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            image_id = await _insert_private_image(pool, expires_in=timedelta(seconds=-3600))
+            sweep = asyncio.create_task(
+                image_retention.prune_expired(
+                    pool, _admin_ctx(), reason="cleanup", image_store=_Slow()
+                )
+            )
+            assert await asyncio.to_thread(started.wait, 30)
+            extend = asyncio.create_task(
+                image_retention.extend(
+                    pool, _admin_ctx(), image_id=str(image_id), seconds=86400, reason="keep"
+                )
+            )
+            await asyncio.sleep(0.5)
+            assert not extend.done()
+            go_on.set()
+            assert (await sweep).data["pruned"] == int(finished)
+            resp = await extend
+        assert resp.error_category == ErrorCategory.CONFIGURATION_ERROR.value
+        assert resp.data.get("reason") == (None if finished else "being_removed")
+        assert await _image_exists(migrated_url, image_id) is not finished
 
     asyncio.run(_run())
 

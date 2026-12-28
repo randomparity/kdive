@@ -125,7 +125,10 @@ async def _rearm_expiry(pool: AsyncConnectionPool, uid: UUID, *, seconds: int) -
         if await is_being_removed(conn, [key for key in row.values() if key is not None]):
             return _config_error(
                 str(uid),
-                detail="the removal of this image has begun, so it cannot be kept",
+                detail=(
+                    "the removal of this image has begun, so it cannot be extended; "
+                    "publish the image again with images.upload"
+                ),
                 data={"reason": BEING_REMOVED},
             )
         now = datetime.now(UTC)

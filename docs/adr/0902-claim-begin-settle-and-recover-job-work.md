@@ -447,9 +447,10 @@ return. Before, every read signed one, and now each would keep an object and wri
 - An expired private image is removed in one transaction that holds its row, and the mark is part of
   it. If the database connection is lost while an object is being deleted, the mark is lost too. A
   link that is given before the next pass can then lead to an object that is gone.
-- Whoever may read an object can ask for a new link before the old one expires, and so keep the object
-  past its retention without a limit. Each link is audited. This is not possible for a deleted image,
-  because its row is gone, nor needed for a public image, which does not expire.
+- A project member who may read an object of the project can ask for a new link before the old one
+  expires, and so keep the object past its retention without a limit. Each link is audited, and the
+  cleanup logs each object that waits. This is not possible for a deleted image, because its row is
+  gone, nor needed for a public image, which does not expire.
 - The links that a remote-libvirt install hands to its guest name a version, but they are neither
   protected here nor audited. Only links that a tool returns are.
 - Vmcore links keep the protection of [ADR 0786](0786-vmcore-retention-write-fence.md), which ends with

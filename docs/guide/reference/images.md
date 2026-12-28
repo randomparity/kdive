@@ -65,7 +65,8 @@ Gated on ``platform_admin``: records an audited break-glass row, then re-arms th
 entry's ``expires_at`` to ``now + seconds``, clamped to the per-image lifetime
 ceiling. Extending the lease keeps the backing object alive past its original
 lifetime and defers the retention sweep; ``reason`` is audited. Once the removal of an
-expired image has begun, the call is refused with ``data.reason=being_removed``.
+expired image has begun, the call is refused with ``data.reason=being_removed``;
+publish the image again with ``images.upload``.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|

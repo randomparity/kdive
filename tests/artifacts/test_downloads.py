@@ -170,10 +170,11 @@ def test_a_link_that_expired_while_it_was_signed_is_not_given_out(migrated_url: 
     asyncio.run(run())
 
 
-def test_a_short_link_is_given_although_the_database_clock_is_ahead(
-    migrated_url: str, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("ahead", [timedelta(minutes=-2), timedelta(minutes=2)])
+def test_the_clock_that_signed_a_link_decides_whether_it_has_expired(
+    migrated_url: str, monkeypatch: pytest.MonkeyPatch, ahead: timedelta
 ) -> None:
-    server = FrozenClock(datetime.now(UTC) - timedelta(minutes=2))
+    server = FrozenClock(datetime.now(UTC) + ahead)
     monkeypatch.setattr(downloads, "datetime", server)
     monkeypatch.setattr("tests.clock.datetime", server)
 
@@ -182,8 +183,18 @@ def test_a_short_link_is_given_although_the_database_clock_is_ahead(
         store = _Store()
         store.signing_took = timedelta(seconds=840)
         async with _pool(migrated_url) as pool:
+            with monkeypatch.context() as slow:
+                slow.setattr(
+                    downloads, "datetime", FrozenClock(server.now() + timedelta(minutes=1))
+                )
+                with pytest.raises(CategorizedError, match="expired before it could be saved"):
+                    await _grant(pool, store)
+            assert await _state(migrated_url) is None
             link = await _grant(pool, store)
-        assert link.server_time < link.expires_at < datetime.now(UTC)
+        assert (link.server_time, link.expires_at) == (
+            server.now(),
+            server.now().replace(microsecond=0) + timedelta(minutes=1),
+        )
         async with await connect(migrated_url) as conn:
             assert not await downloads.begin_removal(conn, [_KEY])
 
