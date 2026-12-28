@@ -702,8 +702,9 @@ def _register_runs_boot(
                     "this to reboot a wedged guest. A force call that reuses a prior "
                     "idempotency_key replays the stored envelope instead of re-booting; pass a "
                     "distinct (or no) idempotency_key to force a boot. Rejected with "
-                    "configuration_error (step_in_progress) while a boot is already running; "
-                    "data.job_id names the job to wait for."
+                    "configuration_error (step_in_progress) while a boot job is queued or running; "
+                    "data.job_id names the job to wait for. If the job has ended but its call has "
+                    "not, the reason is system_held, and systems.get shows what is missing."
                 )
             ),
         ] = False,

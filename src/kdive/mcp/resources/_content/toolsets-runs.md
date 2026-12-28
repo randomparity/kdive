@@ -69,8 +69,9 @@ fails. `runs.get` still shows the old `data.steps`, and adds `data.steps_outdate
 Boot the Run again after the new install. `debug.start_session` is refused with the same reasons,
 also while the guest still runs the older kernel. So finish debugging a Run before you install
 another one in the same System. It is also refused, with `booted_again`, if the Run was booted again
-while the session was being opened. Then call it once more. While that boot still runs, the reason is
-`boot_first`: wait for its job.
+while the session was being opened. Then call it once more. While that boot still runs, a new call is
+refused with `boot_first`, and a call that was already opening its session with `system_held`: wait
+for the boot job.
 
 Change boot arguments through `runs.install` (`cmdline`/`crashkernel`), then boot again;
 `runs.boot` does not take a command line. Inspect `data.replayed` to distinguish an existing

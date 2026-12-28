@@ -11,6 +11,7 @@ import psycopg
 import pytest
 
 from kdive.db.repositories import JOBS
+from kdive.domain.capacity.state import AllocationState
 from kdive.domain.operations.jobs import JobKind
 from kdive.jobs.handlers.change_guard import PROVED_ON_FAKE, FakeCase
 from kdive.mcp.tools import jobs as jobs_tools
@@ -259,6 +260,25 @@ def test_a_failing_boot_delays_a_teardown_by_one_call(
         assert done is not None and str(done.id) == teardown
         (system,) = await world.rows("SELECT state FROM systems WHERE id = %s", world.system)
         assert system["state"] == "torn_down"
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_guest_whose_allocation_has_ended_is_not_booted(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        async with await psycopg.AsyncConnection.connect(migrated_url) as conn:
+            ended = await conn.execute(
+                "UPDATE allocations SET state = %s FROM systems s "
+                "WHERE s.id = %s AND allocations.id = s.allocation_id",
+                (AllocationState.EXPIRED.value, world.system),
+            )
+        assert ended.rowcount == 1
+        assert await world.work() is not None
+        await _expect(world, job="failed", step="pending", results=[], calls=0)
+        (row,) = await world.rows("SELECT * FROM jobs WHERE id = %s", world.job.id)
+        assert row["failure_context"]["failure_detail_reason"] == "system_not_ready"
 
     _run(migrated_url, authority_role_dsns, drive)
 

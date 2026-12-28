@@ -3874,7 +3874,7 @@ GENERATED_VERBS: tuple[GeneratedVerb, ...] = (
                 name="--force",
                 dest="force",
                 required=False,
-                help="Re-boot an already-booted Run. By default runs.boot is idempotent: a repeat call on a Run whose boot already succeeded returns the prior job unchanged (data.replayed=true) and does NOT re-boot. Set force=true to recycle the boot and run a fresh boot of the same installed variant without a re-stage — use this to reboot a wedged guest. A force call that reuses a prior idempotency_key replays the stored envelope instead of re-booting; pass a distinct (or no) idempotency_key to force a boot. Rejected with configuration_error (step_in_progress) while a boot is already running; data.job_id names the job to wait for.",
+                help="Re-boot an already-booted Run. By default runs.boot is idempotent: a repeat call on a Run whose boot already succeeded returns the prior job unchanged (data.replayed=true) and does NOT re-boot. Set force=true to recycle the boot and run a fresh boot of the same installed variant without a re-stage — use this to reboot a wedged guest. A force call that reuses a prior idempotency_key replays the stored envelope instead of re-booting; pass a distinct (or no) idempotency_key to force a boot. Rejected with configuration_error (step_in_progress) while a boot job is queued or running; data.job_id names the job to wait for. If the job has ended but its call has not, the reason is system_held, and systems.get shows what is missing.",
                 arg_type=None,
                 action="store_true",
                 choices=(),
