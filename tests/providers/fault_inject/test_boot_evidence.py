@@ -110,7 +110,10 @@ class _Scene:
 def _drive(url: str, body: Callable[[_Scene], Awaitable[None]]) -> None:
     async def run() -> None:
         async with open_pool(url) as pool:
-            await body(_Scene(pool, await seed_system(pool)))
+            system = await seed_system(pool)
+            async with pool.connection() as conn:
+                await conn.execute("UPDATE systems SET state = 'ready' WHERE id = %s", (system,))
+            await body(_Scene(pool, system))
 
     asyncio.run(run())
 

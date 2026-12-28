@@ -58,10 +58,11 @@ _JOBS: dict[JobKind, tuple[SystemState, Callable[..., ActivePayloadModel], dict[
     JobKind.INSTALL: (SystemState.READY, InstallPayload, {}),
     JobKind.BOOT: (SystemState.READY, BootPayload, {}),
     JobKind.POWER: (SystemState.READY, PowerPayload, {"action": "off"}),
+    JobKind.FORCE_CRASH: (SystemState.READY, SystemPayload, {}),
 }
 
 _OF_A_RUN = {JobKind.INSTALL: install, JobKind.BOOT: boot}
-_MODULES = {**_OF_A_RUN, JobKind.POWER: control}
+_MODULES = {**_OF_A_RUN, JobKind.POWER: control, JobKind.FORCE_CRASH: control}
 
 
 class _NoProvider(FaultInjectInventory):

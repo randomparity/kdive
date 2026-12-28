@@ -175,6 +175,7 @@ def build_runtime(
             ),
             work_status=work,
             running_kernel=inventory,
+            guest_crash=inventory,
             change_recovery=ChangeRecovery(
                 "fault-inject", reply_lost=lambda exc: isinstance(exc, TimeoutError)
             ),

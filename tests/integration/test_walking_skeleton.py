@@ -190,8 +190,9 @@ def test_force_crash_allowed_when_all_gate_checks_present(migrated_url: str) -> 
             assert resp.status == "queued"
             async with pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute(
-                    "SELECT count(*) AS n FROM jobs WHERE dedup_key = %s",
-                    (f"{sys_id}:force_crash",),
+                    "SELECT count(*) AS n FROM jobs WHERE kind = 'force_crash' "
+                    "AND payload->>'system_id' = %s",
+                    (sys_id,),
                 )
                 row = await cur.fetchone()
             assert row is not None and row["n"] == 1

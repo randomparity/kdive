@@ -72,6 +72,7 @@ from kdive.services.systems.authority_owned import (
     authority_system_binding,
     enqueue_preactivation_teardown,
 )
+from kdive.services.systems.guest_crash import crash_job_active
 from kdive.services.systems.teardown import (
     TeardownRoutingDenied,
     route_external_boot_teardown,
@@ -282,7 +283,17 @@ async def _reprovision_in_lock(
         )
     except ExternalBootDenied as exc:
         return _external_boot_denial(str(system_id), exc, ctx)
-    if system.state is not SystemState.READY:
+    if system.state is SystemState.CRASHING:
+        # Nobody saw the crash that was asked for, so replacing the guest is the way on.
+        if await crash_job_active(conn, system_id):
+            return ToolResponse.failure(
+                str(system_id),
+                ErrorCategory.CONFLICT,
+                detail="the forced crash of this System has not finished; wait for its job",
+                suggested_next_actions=["systems.get", "jobs.list"],
+                data={"reason": "crash_in_progress"},
+            )
+    elif system.state is not SystemState.READY:
         return _config_error(str(system_id), data={"current_status": system.state.value})
     if change_recovery is None:
         # The worker would refuse too, but only after the System had left `ready` (#3941).
@@ -397,7 +408,7 @@ async def _admit_reprovision(
     digest: str,
     dedup_key: str,
 ) -> ToolResponse:
-    """Transition ready->reprovisioning, write the new profile, enqueue the keyed job."""
+    """Transition to reprovisioning, write the new profile, enqueue the keyed job."""
     await SYSTEMS.update_state(conn, system.id, SystemState.REPROVISIONING)
     await conn.execute(
         "UPDATE systems SET provisioning_profile = %s WHERE id = %s",
@@ -416,7 +427,7 @@ async def _admit_reprovision(
             tool="systems.reprovision",
             object_kind="systems",
             object_id=system.id,
-            transition="ready->reprovisioning",
+            transition=f"{system.state.value}->reprovisioning",
             args={"system_id": str(system.id), "profile_digest": digest},
             project=system.project,
         ),

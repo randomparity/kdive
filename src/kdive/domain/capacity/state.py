@@ -288,7 +288,12 @@ _TRANSITIONS: dict[type[StrEnum], dict[StrEnum, frozenset[StrEnum]]] = {
             {SystemState.READY, SystemState.TEARING_DOWN, SystemState.FAILED}
         ),
         SystemState.CRASHING: frozenset(
-            {SystemState.CRASHED, SystemState.FAILED, SystemState.TEARING_DOWN}
+            {
+                SystemState.CRASHED,
+                SystemState.REPROVISIONING,
+                SystemState.FAILED,
+                SystemState.TEARING_DOWN,
+            }
         ),
         SystemState.CRASHED: frozenset({SystemState.TEARING_DOWN, SystemState.FAILED}),
         SystemState.TEARING_DOWN: frozenset({SystemState.TORN_DOWN}),

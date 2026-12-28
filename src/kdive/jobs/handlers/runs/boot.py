@@ -50,7 +50,7 @@ from kdive.services.effects import (
     begin,
     require_free,
 )
-from kdive.services.runs.guest_kernel import kernel_refusal
+from kdive.services.runs.guest_kernel import crash_refusal, kernel_refusal
 from kdive.services.runs.steps import step_progress
 from kdive.services.systems.reclaim import guest_is_leaving
 from kdive.store.objectstore import ObjectStore
@@ -241,7 +241,9 @@ async def _begin(
     """
     async with before_call(conn, job, system.id):
         await require_free(conn, system.id)
-        refusal = await kernel_refusal(conn, run.id)
+        current = await SYSTEMS.get(conn, system.id)
+        crashed = None if current is None else crash_refusal(current.state)
+        refusal = crashed or await kernel_refusal(conn, run.id)
         if refusal is not None:
             raise refusal.error()
         progress = await step_progress(conn, run.id)

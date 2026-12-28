@@ -17,8 +17,10 @@ from dataclasses import replace
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from kdive.domain.catalog.resources import ResourceKind
+from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.providers.fault_inject.guest import BootScript, FakeGuest
 from kdive.providers.infra.reaping import HostDomains, HostIdProblem, OwnedDomain
+from kdive.providers.ports.guest_crash import CrashAnswer, guest_not_running
 from kdive.providers.ports.running_kernel import RunningKernel
 
 
@@ -51,7 +53,9 @@ class FaultInjectInventory:
             self._draws.pop(domain_name, None)
             old = self._guests.get(domain_name, FakeGuest())
             generation = old.generation + 1
-            self._guests[domain_name] = FakeGuest(generation=generation, power=generation)
+            self._guests[domain_name] = FakeGuest(
+                generation=generation, power=generation, crashes=old.crashes
+            )
 
     def forget(self, domain_name: str) -> None:
         with self._lock:
@@ -60,7 +64,7 @@ class FaultInjectInventory:
             self._orphaned.discard(domain_name)
             if (old := self._guests.get(domain_name)) is not None:
                 self._guests[domain_name] = FakeGuest(
-                    generation=old.generation, power=None, gone=True
+                    generation=old.generation, power=None, gone=True, crashes=old.crashes
                 )
 
     def guest(self, domain_name: str) -> FakeGuest:
@@ -89,6 +93,26 @@ class FaultInjectInventory:
         running = guests[0].running
         own = running is not None and running.run_id == run_id
         return RunningKernel.EXPECTED if own else RunningKernel.OTHER
+
+    def mark(self, domain_name: str) -> str:
+        """Answer ``GuestCrashPort``. A mark is the generation of the guest and its crashes."""
+        guest = self.guest(domain_name)
+        if guest.gone:
+            raise CategorizedError(
+                f"fault-inject domain {domain_name!r} is gone",
+                category=ErrorCategory.CONTROL_FAILURE,
+            )
+        if guest.power is None or guest.stopped:
+            raise guest_not_running(domain_name)
+        return f"{guest.generation}:{guest.crashes}"
+
+    def crashed_since(self, domain_name: str, mark: str) -> CrashAnswer:
+        """Answer ``GuestCrashPort``, unknown if the guest is gone or its script says so."""
+        guest = self.guest(domain_name)
+        generation, crashes = map(int, mark.split(":"))
+        if guest.gone or guest.generation < generation or not guest.booted.crash_visible:
+            return CrashAnswer.UNKNOWN
+        return CrashAnswer.CRASHED if guest.crashes > crashes else CrashAnswer.NOT_SEEN
 
     def script_boot(self, domain_name: str, script: BootScript) -> None:
         """Say what the domain's later boots do."""

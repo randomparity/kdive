@@ -4,15 +4,14 @@
 ADR-0320) admits only a ``READY`` System — a ``CRASHING`` (mid-force_crash) or ``CRASHED``
 System holds crash evidence and is refused. `control.force_crash` (two-check gated, admin)
 admits synchronously and enqueues a durable job. Worker-owned execution lives in
-``kdive.jobs.handlers.control.control``; `power` moves no System state (a domain restart is not a
-reprovision), while `force_crash` drives System ``ready -> crashing -> crashed`` (the
-``crashing`` marker is set before the physical NMI so power cannot race it, ADR-0325) and every
-non-terminal DebugSession of the System ``-> detached`` (joined through ``runs``).
+``kdive.jobs.handlers.control``; `power` moves no System state (a domain restart is not a
+reprovision), while `force_crash` drives System ``ready -> crashing`` before its call and
+``-> crashed`` when the provider has seen the crash (ADR 0902), and every non-terminal DebugSession
+of the System ``-> detached`` (joined through ``runs``).
 
 `power` uses a per-call-unique ``dedup_key`` (``{system_id}:power:{action}:{uuid4}``) so a
-repeated power op is always a fresh job; `force_crash` uses a stable
-``{system_id}:force_crash`` key (once-per-System: one System per Allocation, no reprovision,
-``ready -> crashing -> crashed`` is one-way).
+repeated power op is always a fresh job; `force_crash` uses one key for each guest,
+``{system_id}:force_crash:{guest}``, and a request for a ``ready`` System runs an ended job again.
 """
 
 from __future__ import annotations
@@ -33,6 +32,7 @@ from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import JobKind, PowerAction
 from kdive.domain.operations.sysrq import SysRqCommand, parse_command
 from kdive.jobs import queue
+from kdive.jobs.handlers.change_guard import crash_not_observable
 from kdive.jobs.payloads import (
     WATCH_DEFAULT_DEADLINE_S,
     WATCH_MAX_DEADLINE_S,
@@ -84,12 +84,13 @@ from kdive.security import audit
 from kdive.security.artifacts.bpf_filter import hygiene_reason
 from kdive.security.authz.context import RequestContext
 from kdive.security.authz.rbac import Role, require_role
+from kdive.services.effects import current_guest
 from kdive.services.external_boot import (
     ExternalBootDenied,
     ExternalBootOperation,
     check_external_boot_admission,
 )
-from kdive.services.runs.guest_kernel import guest_unknown
+from kdive.services.runs.guest_kernel import KernelRefusal, guest_unknown
 
 _FORCE_CRASH = JobKind.FORCE_CRASH
 # Idempotency-store kinds (the registered tool names); ADR-0193.
@@ -100,6 +101,7 @@ _WATCH_FOR_CRASH_KIND = "control.watch_for_crash"
 _CAPTURE_TRAFFIC_KIND = "control.capture_traffic"
 # `watch_for_crash` recycles a terminal-or-canceled watch into a fresh one, so only a live
 # row is a replay. Named once: the probe and the enqueue must pass the same policy.
+_CRASH_RECYCLE = queue.JobRecyclePolicy.TERMINAL_OR_CANCELED
 _WATCH_RECYCLE = queue.JobRecyclePolicy.TERMINAL_OR_CANCELED
 
 # capture_traffic bounds (ADR-0385, #1258). Single source of truth for the tool's `Field`
@@ -171,13 +173,7 @@ async def power_system(
                 if power_action is not PowerAction.RESUME:
                     refusal = await guest_unknown(conn, uid)
                     if refusal is not None:
-                        return ToolResponse.failure(
-                            system_id,
-                            ErrorCategory.CONFIGURATION_ERROR,
-                            detail=refusal.detail,
-                            suggested_next_actions=refusal.next_actions,
-                            data={"reason": refusal.value},
-                        )
+                        return _unknown_guest(system_id, refusal)
                 job = await queue.enqueue(
                     conn,
                     JobKind.POWER,
@@ -266,26 +262,12 @@ async def force_crash_system(
             if system.state is not SystemState.READY:
                 return _config_error(system_id, data={"current_status": system.state.value})
 
-            # Canonical uid (not the raw agent string, which UUID() accepts in non-canonical
-            # forms): the reconciler's leak-recovery predicate matches this dedup_key against
-            # `s.id::text` (canonical), so a non-canonical key would hide a live force_crash job
-            # and trigger premature recovery (#1078). One expression, shared by the replay probe
-            # and the enqueue, so the two cannot ask about different keys.
-            dedup_key = f"{uid}:force_crash"
-
             async def _enqueue() -> ToolResponse:
-                # Inside the closure, so `keyed_mutation`'s replay lookup runs first and only a
-                # fresh enqueue is guarded: an activation must not un-idempotent a retry.
-                # `f"{uid}:force_crash"` is stable across calls and recycles nothing, so an
-                # unkeyed repeat returns the prior job unchanged. That must stay a replay: the
-                # crash job is queued and will fire, and telling the agent it was refused
-                # diverges what it believes from what the System is about to do.
-                # Probed against the exact key the enqueue below uses, unconditionally. The
-                # question is not whether a key was supplied but whether the key *varies* with
-                # it: this one does not, so a fresh idempotency key cannot mint fresh work here
-                # -- `queue.enqueue` returns the prior row either way -- and denying it would be
-                # the same divergence as denying an unkeyed repeat (#2117 review).
-                replay = await dedup_replay(conn, dedup_key)
+                # Inside the closure, so that a repeated key returns its envelope first. A job for
+                # this guest that has not ended is returned too. One that has ended did not crash
+                # it, as the System is still ready, so it is run again.
+                dedup_key = f"{uid}:force_crash:{await current_guest(conn, uid)}"
+                replay = await dedup_replay(conn, dedup_key, recycle=_CRASH_RECYCLE)
                 if replay is not None:
                     return job_envelope(replay, "system_id", uid)
                 try:
@@ -298,12 +280,16 @@ async def force_crash_system(
                     )
                 except ExternalBootDenied as exc:
                     return _external_boot_denial(system_id, exc, ctx)
+                refusal = await _crash_refused(conn, uid, resolver)
+                if refusal is not None:
+                    return refusal
                 job = await queue.enqueue(
                     conn,
                     JobKind.FORCE_CRASH,
-                    SystemPayload(system_id=system_id),
+                    SystemPayload(system_id=str(uid)),
                     job_authorizing(ctx, system.project),
                     dedup_key,
+                    recycle=_CRASH_RECYCLE,
                 )
                 return job_envelope(job, "system_id", uid)
 
@@ -321,6 +307,29 @@ async def force_crash_system(
                     ),
                     do_work=_enqueue,
                 )
+
+
+async def _crash_refused(
+    conn: AsyncConnection, system_id: UUID, resolver: ProviderResolver
+) -> ToolResponse | None:
+    """Refuse what the worker would refuse, as far as that is known without asking the guest."""
+    binding = await resolver.binding_for_system(
+        conn, system_id, invocation=ProviderInvocation.synchronous()
+    )
+    if binding.runtime.guest_crash is None:
+        return ToolResponse.failure_from_error(str(system_id), crash_not_observable(binding.kind))
+    unknown = await guest_unknown(conn, system_id)
+    return None if unknown is None else _unknown_guest(str(system_id), unknown)
+
+
+def _unknown_guest(system_id: str, refusal: KernelRefusal) -> ToolResponse:
+    return ToolResponse.failure(
+        system_id,
+        ErrorCategory.CONFIGURATION_ERROR,
+        detail=refusal.detail,
+        suggested_next_actions=refusal.next_actions,
+        data={"reason": refusal.value},
+    )
 
 
 async def diagnostic_sysrq_system(
@@ -754,14 +763,22 @@ def _register_control_force_crash(
             ),
         ] = None,
     ) -> ToolResponse:
-        """Request a deliberate panic through the provider; advance ready->crashing->crashed.
+        """Crash the guest once through its provider; advance ready->crashing->crashed.
 
         Requires the project's admin role and profile destructive-operation opt-in. While an
         active external boot restricts the System, provide its owning run_id; another Run or
         no Run is refused. Other restricting activation states can refuse the operation.
-        Returns a job handle; poll jobs.wait. This operation does not capture a vmcore, and its
-        success alone does not prove the guest produced one. Check systems.get and console
-        evidence before vmcore.fetch, then wait for capture success before analysis.
+        Returns a job handle; poll jobs.wait. The job succeeds only when the provider saw the guest
+        crash after the request. It waits 60 seconds for that. If no crash was seen, the job fails
+        (`reason`: crash_not_observed, crash_unknown or crash_check_failed), and the System stays
+        crashing. KDIVE does not ask the guest again, but goes on looking, and the System can still
+        become crashed. The ways out are systems.reprovision and systems.teardown; both destroy the
+        evidence in the guest.
+        Refused if the provider cannot report a crash, as remote-libvirt (`crash_not_observable`),
+        or if the state of the guest is unknown (`change_result_unknown`).
+        This operation does not capture a vmcore, and its success alone does not prove the guest
+        produced one. Check console evidence before vmcore.fetch, then wait for capture success
+        before analysis.
         """
         return await force_crash_system(
             pool,
