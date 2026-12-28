@@ -41,6 +41,7 @@ class CrashPostmortemAdapter:
         self,
         *,
         vmcore_ref: str,
+        vmcore_version_id: str,
         debuginfo_ref: str,
         debuginfo_version_id: str | None = None,
         expected_build_id: str,
@@ -48,6 +49,7 @@ class CrashPostmortemAdapter:
     ) -> CrashOutput:
         return _run_crash_postmortem(
             vmcore_ref=vmcore_ref,
+            vmcore_version_id=vmcore_version_id,
             debuginfo_ref=debuginfo_ref,
             debuginfo_version_id=debuginfo_version_id,
             expected_build_id=expected_build_id,

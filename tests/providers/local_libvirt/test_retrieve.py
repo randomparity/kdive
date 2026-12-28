@@ -342,6 +342,7 @@ def _crash_retriever(*, observed_build_id: str, crash: CrashResult) -> LocalLibv
         host_dump_capture=lambda s: None,
         secret_registry=SecretRegistry(),
         fetch_object=lambda ref: b"BYTES",
+        fetch_versioned_object=lambda ref, version: b"BYTES",
         run_crash=lambda vmlinux, vmcore, script: crash,
     )
 
@@ -350,6 +351,7 @@ def test_run_returns_redacted_crash_output() -> None:
     crash = CrashResult(exit_status=0, stdout=b"$ log\npassword=hunter2\nok", stderr=b"")
     out = _crash_retriever(observed_build_id="deadbeef", crash=crash).run_crash_postmortem(
         vmcore_ref="k/systems/s/vmcore",
+        vmcore_version_id="core-v1",
         debuginfo_ref="k/runs/r/vmlinux",
         expected_build_id="deadbeef",
         commands=["log"],
@@ -363,6 +365,7 @@ def test_run_build_id_mismatch_is_configuration_error() -> None:
     with pytest.raises(CategorizedError) as exc:
         _crash_retriever(observed_build_id="aaaa", crash=crash).run_crash_postmortem(
             vmcore_ref="v",
+            vmcore_version_id="core-v1",
             debuginfo_ref="d",
             expected_build_id="bbbb",
             commands=["log"],
@@ -383,12 +386,14 @@ def test_run_rejects_bad_command_before_fetching_or_running_crash() -> None:
         host_dump_capture=lambda s: None,
         secret_registry=SecretRegistry(),
         fetch_object=lambda ref: fetched.append(ref) or b"BYTES",
+        fetch_versioned_object=lambda ref, version: fetched.append(ref) or b"BYTES",
         run_crash=lambda vmlinux, vmcore, script: pytest.fail("crash seam should not run"),
     )
 
     with pytest.raises(CategorizedError) as exc:
         retriever.run_crash_postmortem(
             vmcore_ref="v",
+            vmcore_version_id="core-v1",
             debuginfo_ref="d",
             expected_build_id="deadbeef",
             commands=["bt | sh"],

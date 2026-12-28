@@ -104,7 +104,7 @@ def build_runtime(
     inventory = inventory if inventory is not None else FaultInjectInventory()
     work = work if work is not None else FaultInjectWork(inventory)
     retrieve = FaultInjectRetrieve(store_factory=lambda: store)
-    introspect = FaultInjectIntrospect()
+    introspect = FaultInjectIntrospect(store_factory=lambda: store)
     external_boot = FaultInjectExternalBoot()
     hotplug = FaultInjectHotplug(inventory, hotplug_behaviour)
     connector = FaultInjectConnect(inventory)
