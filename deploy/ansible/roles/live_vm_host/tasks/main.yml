@@ -977,25 +977,6 @@
     name: kdive-service-run
     system: true
 
-- name: Create the drop-in directories of the server and reconciler units
-  ansible.builtin.file:
-    path: "/etc/systemd/system/{{ item }}.d"
-    state: directory
-    owner: root
-    group: root
-    mode: "0755"
-  loop: [kdive-server.service, kdive-reconciler.service]
-
-- name: Let the server and reconciler units record their starts and ends
-  ansible.builtin.copy:
-    src: "{{ live_vm_venv }}/deploy/systemd/system/kdive-service-run.conf"
-    dest: "/etc/systemd/system/{{ item }}.d/50-service-run.conf"
-    remote_src: true
-    owner: root
-    group: root
-    mode: "0644"
-  loop: [kdive-server.service, kdive-reconciler.service]
-
 - name: Install the dedicated session-libvirt configuration
   ansible.builtin.copy:
     src: "{{ live_vm_venv }}/deploy/systemd/libvirtd-live.conf"
@@ -1888,6 +1869,35 @@
     name: kdive-libvirtd-live.service
     state: started
   when: live_vm_host_worker_libvirtd_should_start
+
+# With the drop-in, the two services need the witness to start. So it comes after the witness venv.
+- name: Verify that the service witness can run
+  ansible.builtin.command:
+    argv:
+      - /opt/kdive-live-worker-lifecycle/.venv/bin/python
+      - -I
+      - -c
+      - import kdive.processes.lifecycle.systemd.service_witness
+  changed_when: false
+
+- name: Create the drop-in directories of the server and reconciler units
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ item }}.d"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: [kdive-server.service, kdive-reconciler.service]
+
+- name: Let the server and reconciler units record their starts and ends
+  ansible.builtin.copy:
+    src: "{{ live_vm_venv }}/deploy/systemd/system/kdive-service-run.conf"
+    dest: "/etc/systemd/system/{{ item }}.d/50-service-run.conf"
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [kdive-server.service, kdive-reconciler.service]
 
 - name: Enable the live-worker lifecycle control socket
   ansible.builtin.systemd_service:

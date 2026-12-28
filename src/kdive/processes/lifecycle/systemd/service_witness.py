@@ -260,9 +260,10 @@ def serve(connection: socket.socket, host: Host, state: Path, read_dsn: Callable
             os.close(pidfd)
     except Refused as exc:
         reply = {"error": str(exc)}
-    except psycopg.Error as exc:
+    except (psycopg.Error, UnicodeError) as exc:
+        # The text of the error can hold a part of the password that was taken for the host name.
         reply = {"error": "the database did not record the service run"}
-        print(f"{reply['error']}: {exc}", file=sys.stderr)
+        print(f"{reply['error']}: {type(exc).__name__}", file=sys.stderr)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         reply = {"error": "the service witness failed; see its journal"}
         print(f"service witness failed: {exc!r}", file=sys.stderr)

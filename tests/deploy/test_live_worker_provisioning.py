@@ -2046,6 +2046,69 @@ def test_installer_and_ansible_install_the_same_fixed_files() -> None:
         assert destination in tasks
 
 
+@pytest.mark.parametrize("failing", ["uv", "witness", None])
+def test_a_failed_installation_does_not_bind_the_services_to_the_witness(
+    tmp_path: Path, failing: str | None
+) -> None:
+    """With the drop-in the server and reconciler need the witness, so it is written last."""
+    runtime = tmp_path / "runtime"
+    python = runtime / ".venv/bin/python"
+    python.parent.mkdir(parents=True)
+    refuses = "exit 1" if failing == "witness" else ""
+    python.write_text(f'#!/bin/bash\ncase "$*" in *service_witness*) {refuses};; esac\n')
+    python.chmod(0o755)
+    uv = tmp_path / "uv"
+    uv.write_text(f"#!/bin/bash\nexit {int(failing == 'uv')}\n")
+    uv.chmod(0o755)
+    # Run what the installer does from its first unit file on, without touching this host.
+    steps = "for helper in kdive-service-witness" + _text(INSTALLER).partition(
+        "for helper in kdive-service-witness"
+    )[2].replace("/opt/kdive-live-worker-lifecycle", str(runtime))
+    prelude = f"""
+set -euo pipefail
+source_root=/opt/kdive operator=o operator_uid=1 libvirt_group_gid=1 state_root=/s witness_dsn=d
+_libvirt_config=c _libvirt_uri=u _libvirt_socket=s _libvirt_pid=p _libvirt_daemon=d
+_libvirt_tuple_action=keep uv_bin={shlex.quote(str(uv))}
+note() {{ echo "$*" >>{shlex.quote(str(tmp_path / "log"))}; }}
+install() {{ note "install $*"; }}
+systemctl() {{ note "systemctl $*"; }}
+mktemp() {{ command mktemp {shlex.quote(str(tmp_path / "t.XXXXXX"))}; }}
+for name in chown git _harden_runtime_tree _link_system_guestfs_binding _lock_libvirt_runtime \\
+  _reconcile_libvirt_tuple _restore_libvirt_runtime; do eval "$name() {{ :; }}"; done
+"""
+    result = subprocess.run(
+        ["/bin/bash", "-c", prelude + steps], capture_output=True, text=True, check=False
+    )
+    log = (tmp_path / "log").read_text(encoding="utf-8")
+    assert "kdive-service-witness@.service" in log
+    assert (result.returncode == 0) is (failing is None), result.stderr
+    assert ("50-service-run.conf" in log) is (failing is None)
+    if failing is None:
+        assert log.index("50-service-run.conf") < log.index("systemctl daemon-reload")
+
+
+def test_the_runner_role_binds_the_services_to_the_witness_last() -> None:
+    tasks = {task["name"]: task for task in yaml.safe_load(_text(MAIN_TASKS))}
+    order = [
+        "Install the root-only lifecycle witness credential",
+        "Install KDIVE into the lifecycle witness venv",
+        "Verify that the service witness can run",
+        "Create the drop-in directories of the server and reconciler units",
+        "Let the server and reconciler units record their starts and ends",
+        "Enable the live-worker lifecycle control socket",  # this reloads systemd
+        "Enable the service witness socket",
+    ]
+    assert [name for name in tasks if name in order] == order
+    check = tasks["Verify that the service witness can run"]
+    assert set(check) == {"name", "ansible.builtin.command", "changed_when"}, "a failure must stop"
+    assert check["ansible.builtin.command"]["argv"] == [
+        "/opt/kdive-live-worker-lifecycle/.venv/bin/python",
+        "-I",
+        "-c",
+        "import kdive.processes.lifecycle.systemd.service_witness",
+    ]
+
+
 def test_installer_and_ansible_pin_equivalent_authority_modes() -> None:
     installer = _text(INSTALLER)
     tasks = _text(MAIN_TASKS)

@@ -35,10 +35,13 @@ the environment file:
 
 ```bash
 sudo useradd --system --home-dir /opt/kdive --shell /usr/sbin/nologin kdive
-sudo install -d -o kdive -g kdive /etc/kdive
+sudo install -d -o root -g root -m 0755 /etc/kdive
 sudo install -m 0640 -o kdive -g kdive \
   deploy/systemd/kdive.env.example /etc/kdive/kdive.env
 ```
+
+The directory must belong to `root`, because the [service witness](#recorded-starts-and-ends)
+requires it.
 
 Edit `/etc/kdive/kdive.env` and fill in the `KDIVE_*` values and credentials from your
 secret store; the file ships credential-less by design. Every name in it is a registered
@@ -103,8 +106,8 @@ The [live-worker lifecycle installer](../../deploy/systemd/README.md#fixed-live-
 installs the witness and a drop-in for `kdive-server.service` and `kdive-reconciler.service`. If
 `/opt/kdive` is the checkout itself, pass `--source /opt/kdive`. Restart both units after the
 installation. The witness uses the installer's lifecycle DSN, so that DSN must name the same
-database as `kdive.env`. It needs systemd 257 and Linux 6.5 or later; every
-[supported worker host](install.md) has them. On an older kernel the start fails with `the service
+database as `kdive.env`. It needs systemd 254 and Linux 6.5 or later, and was tested with
+systemd 257 and 259. On an older kernel the start fails with `the service
 witness needs Linux 6.5 or later`.
 
 A start is recorded whatever database login the service uses. The changes that a service will record
@@ -115,7 +118,19 @@ reads that file after `kdive.env`. systemd reads it as root, so mode 0600 and ow
 - **The database is down at start.** The process logs `the service witness did not record this
   start` and exits. systemd starts it again, at first after 5 seconds and later every 30, with no limit on
   the number of tries.
-  The cause is in `journalctl -u 'kdive-service-witness@*'`.
+  The type of the error is in `journalctl -u 'kdive-service-witness@*'`.
+  The journal leaves out the text of the error, because it can hold parts of the connection string.
+  To see an error of the connection, connect once as the witness does:
+
+  ```bash
+  sudo /opt/kdive-live-worker-lifecycle/.venv/bin/python -I -c \
+    'import psycopg; psycopg.connect(open("/etc/kdive/credentials/live-worker-witness.dsn").read().strip()).close()'
+  ```
+
+  No output means that the connection works, but the database did not accept the record. Look at the
+  log of PostgreSQL. Check that the migrations are applied, and that the login of the DSN has the role
+  `kdive_lifecycle_witness`.
+
 - **The end cannot be recorded.** The stop takes at most about 20 seconds longer and does not fail.
   The next start of the unit on this host records the missed end. The same holds after a power loss
   and after a host reboot, when systemd no longer starts the witness for the last stop.

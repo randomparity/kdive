@@ -895,11 +895,6 @@ for unit in kdive-live-worker@.service kdive-live-worker-lifecycle.socket \
   install -o root -g root -m 0644 "$source_root/deploy/systemd/system/$unit" \
     "/etc/systemd/system/$unit"
 done
-for unit in kdive-server.service kdive-reconciler.service; do
-  install -d -o root -g root -m 0755 "/etc/systemd/system/$unit.d"
-  install -o root -g root -m 0644 "$source_root/deploy/systemd/system/kdive-service-run.conf" \
-    "/etc/systemd/system/$unit.d/50-service-run.conf"
-done
 
 install -o root -g root -m 0644 "$source_root/deploy/systemd/$_libvirt_config" \
   "/etc/kdive/$_libvirt_config"
@@ -1007,6 +1002,14 @@ if [[ $libvirt_tuple_action == start ]]; then
   _start_libvirt_daemon /run/kdive /run/kdive/live-libvirt \
     "$operator" "$operator_uid" "$libvirt_group_gid" 0
 fi
+
+# Last, and only with a witness that can run: with the drop-in, the two services need it to start.
+"$manifest_python" -I -c 'import kdive.processes.lifecycle.systemd.service_witness'
+for unit in kdive-server.service kdive-reconciler.service; do
+  install -d -o root -g root -m 0755 "/etc/systemd/system/$unit.d"
+  install -o root -g root -m 0644 "$source_root/deploy/systemd/system/kdive-service-run.conf" \
+    "/etc/systemd/system/$unit.d/50-service-run.conf"
+done
 
 systemctl daemon-reload
 if ! systemctl enable --now kdive-live-worker-lifecycle.socket; then

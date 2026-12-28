@@ -402,6 +402,19 @@ def test_a_broken_connection_string_is_not_shown(tmp_path: Path, content: bytes)
     assert "secret" not in str(raised.value)
 
 
+@pytest.mark.parametrize("wrong_host", ["secret@db.invalid", "secret..db"])
+def test_a_connection_error_shows_only_its_type(
+    systemd: FakeSystemd, capsys: pytest.CaptureFixture[str], wrong_host: str
+) -> None:
+    """In ``u:a@b@host`` the password ends at the first ``@``, and the rest becomes the host."""
+    systemd.dsn = "postgresql://" + f"u:a@{wrong_host}/db"
+    reply = systemd.ask("start")
+    assert reply == {"error": "the database did not record the service run"}
+    shown = capsys.readouterr().err
+    assert "Error" in shown
+    assert "secret" not in shown
+
+
 class _OldKernel(socket.socket):
     def getsockopt(self, *_args: Any) -> Any:
         raise OSError(errno.ENOPROTOOPT, "Protocol not available")
