@@ -392,7 +392,7 @@ def test_concurrent_force_crash_and_teardown_end_torn_down_no_stale_nmi(migrated
     # force_crash (ready->crashing->crashed) and teardown (->torn_down) both hold the SYSTEM lock
     # their whole transition. Whatever the order: the System ends torn_down (teardown is the
     # terminal sink), the domain is reaped, and the NMI fires at most once and never against a
-    # System the lock already shows terminal (force_crash's terminal-state early return).
+    # System the lock already shows terminal (force_crash then fails for good).
     async def _run() -> None:
         async with _pool(migrated_url) as pool:
             for i in range(12):
@@ -413,11 +413,14 @@ def test_concurrent_force_crash_and_teardown_end_torn_down_no_stale_nmi(migrated
                     ctrl: _RecordingController = ctrl,
                     resolver=resolver,
                 ) -> None:
-                    del ctrl
                     async with pool.connection() as conn:
-                        await _run_when_free(
-                            control_plane.force_crash_handler, conn, job, resolver=resolver
-                        )
+                        try:
+                            await _run_when_free(
+                                control_plane.force_crash_handler, conn, job, resolver=resolver
+                            )
+                        except CategorizedError as exc:
+                            assert exc.terminal and exc.details["reason"] == "system_not_ready"
+                            assert ctrl.crashed == [], "refused, but the guest was crashed"
 
                 async def run_teardown(
                     job: Job = tjob,

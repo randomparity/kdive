@@ -412,6 +412,19 @@ def test_no_crash_is_accepted_if_a_reprovision_begins_during_the_request(
     _run(migrated_url, authority_role_dsns, drive)
 
 
+def test_a_waiting_teardown_goes_before_the_crash(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        await world.request_teardown()
+        assert await world.work() is not None
+        await world.expect(job="failed", system="ready", results=[], calls=0, domain=True)
+        (row,) = await world.rows("SELECT failure_context FROM jobs WHERE id = %s", world.job.id)
+        assert row["failure_context"]["failure_detail_reason"] == "system_not_ready"
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
 def test_a_system_that_changes_while_the_mark_is_taken_is_not_crashed(
     migrated_url: str, authority_role_dsns: _Dsns
 ) -> None:
