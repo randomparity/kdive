@@ -566,23 +566,26 @@ def test_remote_unpumped_console_raises_configuration_error(
     reader = _SeqReader([ConsoleWindowRead(b"", 0, False)])
     store = _FakeStore()
 
-    async def _go() -> None:
+    async def _go() -> pytest.ExceptionInfo[CategorizedError]:
         async with _pool(migrated_url) as pool:
             await pool.open()
             system_id = await _seed_ready_system(pool, SystemState.READY)
             resolver = provider_resolver(controller=control, console_reader=reader)
             async with pool.connection() as conn:
-                await run_claimed(
-                    diagnostic_sysrq.diagnostic_sysrq_handler,
-                    conn,
-                    await _job(pool, system_id, "show_memory"),
-                    resolver=resolver,
-                    secret_registry=SecretRegistry(),
-                    artifact_store=cast(ObjectStore, store),
-                )
+                with pytest.raises(CategorizedError) as raised:
+                    await run_claimed(
+                        diagnostic_sysrq.diagnostic_sysrq_handler,
+                        conn,
+                        await _job(pool, system_id, "show_memory"),
+                        resolver=resolver,
+                        secret_registry=SecretRegistry(),
+                        artifact_store=cast(ObjectStore, store),
+                    )
+                cursor = await conn.execute("SELECT count(*) FROM effects")
+                assert await cursor.fetchone() == (0,), "the System was held for nothing"
+            return raised
 
-    with pytest.raises(CategorizedError) as excinfo:
-        asyncio.run(_go())
+    excinfo = asyncio.run(_go())
     assert excinfo.value.category is ErrorCategory.CONFIGURATION_ERROR
     assert excinfo.value.details["reason"] == "console_not_pumped"
     assert control.calls == []  # never injected — fail fast before touching the guest

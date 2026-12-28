@@ -384,10 +384,13 @@ def test_a_change_that_leaves_the_guest_alone_keeps_the_output(
     _run(migrated_url, authority_role_dsns, drive)
 
 
-def test_a_command_is_sent_later_if_the_console_could_not_be_read(
+def test_commands_whose_console_could_not_be_read_are_sent_later(
     migrated_url: str, authority_role_dsns: _Dsns
 ) -> None:
+    """Their first attempts changed nothing, so the two do not wait for each other."""
+
     async def drive(world: Scene) -> None:
+        second = await request_sysrq(world.pool, world.system, world.resolver())
         real = diagnostic_sysrq._console_reader
 
         def failing(*args: Any) -> Callable[[], Awaitable[bytes]]:
@@ -401,10 +404,15 @@ def test_a_command_is_sent_later_if_the_console_could_not_be_read(
             return once
 
         with patch.object(diagnostic_sysrq, "_console_reader", failing):
-            assert await world.work() is not None
-        await _expect(world, job="queued", results=["nothing"], calls=0)
-        assert await world.work() is not None
-        await _settled(world, results=["nothing", "completed"], calls=1)
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(world.work())
+                tasks.create_task(world.work())
+        await _expect(world, job="queued", results=["nothing"] * 2, calls=0)
+        with patch.object(diagnostic_sysrq, "WAIT_FOR_OTHER_S", 5):
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(world.work())
+                tasks.create_task(world.work())
+        assert set(await _outputs(world)) == {world.job.id, UUID(second.object_id)}
 
     _run(migrated_url, authority_role_dsns, drive)
 
