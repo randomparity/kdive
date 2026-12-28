@@ -30,7 +30,13 @@ from kdive.services.debug.changes import DebugChanges
 from kdive.services.effects import EffectOperation
 from tests.integration.conftest import request_context
 from tests.integration.ownership.converted import Scene, _resolver, request_power, run_scene
-from tests.integration.ownership.current_install import first, request_boot, run_installed
+from tests.integration.ownership.current_install import (
+    first,
+    job_row,
+    request_boot,
+    request_install,
+    run_installed,
+)
 from tests.integration.ownership.service_runs import ServiceProcess, service_process
 from tests.reconciler.conftest import seed_debug_session
 from tests.support.effects import add_service_run
@@ -208,8 +214,14 @@ def test_after_an_unknown_result_the_guest_can_be_booted_again(
         assert (await request_boot(world, run)).status == "queued"
         await world.work()
         assert await _operations(world) == [("install", "completed"), ("boot", "completed")]
+        waiting = await request_power(world.pool, world.system, PowerAction.CYCLE)
         await _lose(world, EffectOperation.DEBUG_CONTINUE, job="succeeded")
+        assert await world.work() is not None
+        job = await job_row(world, waiting)
+        assert job["state"] == "failed"
+        assert job["failure_context"]["failure_detail_reason"] == "debugger_result_unknown"
 
+        assert (await request_install(world, run)).data["reason"] == "debugger_result_unknown"
         # Without force the answer would be the job of the boot before the debugger call.
         refused = await request_boot(world, run)
         assert refused.data["reason"] == "debugger_result_unknown"
