@@ -314,7 +314,7 @@ write_live_unit_launch() (
   } >"${LIVE_UNIT_LAUNCH_DIR}/${service}"
 )
 
-# Restart ordinary host daemons and route every worker through the fixed lifecycle witness.
+# Restart the server and reconciler units and route every worker through the fixed lifecycle witness.
 # Assumes env.sh is sourced and compose backends are up. KDIVE_WORKER_COUNT stays within 1..8.
 restart_host_processes() {
   local worker_count
