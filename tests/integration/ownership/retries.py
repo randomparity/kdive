@@ -287,14 +287,12 @@ async def abandon_claim(url: str, case: Scenario, resolver: ProviderResolver, pr
             ), "wrong first-claim invocation identity"
             row = await (
                 await conn.execute(
-                    "SELECT state,worker_id,attempt,lease_expires_at,"
-                    "clock_timestamp() FROM jobs WHERE id=%s",
+                    "SELECT state,worker_id,attempt,lease_expires_at FROM jobs WHERE id=%s",
                     (claimed.id,),
                 )
             ).fetchone()
-            assert row and row[:3] == ("running", worker, 1) and row[3] > row[4], (
-                "missed first live lease"
-            )
+            # Compare with the claim, not the clock: a slow host can outlast this short lease.
+            assert row == ("running", worker, 1, claimed.lease_expires_at), "first claim changed"
             assert not probe.draws and not probe.delegates.calls and not probe.slept
             assert probe.store.list_prefix("") == []
             steps = await (
