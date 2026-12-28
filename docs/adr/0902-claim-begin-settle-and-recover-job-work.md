@@ -402,6 +402,9 @@ Under systemd, each start of the server and the reconciler now has a service run
 - **A running call is not shown as stalled** in its first five minutes. A service has no lease that
   would tell a slow call from a stuck one.
 
+The records show what the services did. They are not evidence against code that already runs as the
+service account.
+
 Services in Compose and Helm, user units, and hosts without the witness work as before and have no
 service run. They may not change a guest without a job once such changes must be recorded.
 
