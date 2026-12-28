@@ -536,8 +536,8 @@ begins while a teardown of the System waits or after its allocation has ended.
 of the last install, boot or power action of the guest is unknown. Before, a user could reset a guest
 whose boot was lost. That is refused now, because a power action does not make the kernel known. The
 refusal is `change_result_unknown` and names both ways out, `systems.reprovision` and
-`systems.teardown`. `runs.install` and `runs.boot` are refused after an unknown power action as well,
-except for a Run whose kernel a provider-host authority applies.
+`systems.teardown`. `runs.install`, `runs.boot` and `debug.start_session` are refused after an unknown
+power action as well, except for a Run whose kernel a provider-host authority applies.
 
 **What a finished action says.** It says that the provider reported success, no more. With libvirt,
 `cycle` asks the guest to reboot, and success means that libvirt accepted the request. A guest that

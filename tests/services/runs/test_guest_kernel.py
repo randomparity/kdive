@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 
 import psycopg
+import pytest
 
-from kdive.services.runs.guest_kernel import KernelRefusal, kernel_refusal
+from kdive.services.runs.guest_kernel import KernelRefusal, guest_unknown, kernel_refusal
 from tests.reconciler.conftest import seed_run, seed_system
-from tests.support.effects import save_install
+from tests.support.effects import hold_system, release_hold, save_install
 
 
 def test_the_install_of_an_authority_system_always_counts(migrated_url: str) -> None:
@@ -27,5 +28,27 @@ def test_the_install_of_an_authority_system_always_counts(migrated_url: str) -> 
             await save_install(conn, second := await seed_run(conn, system))
             assert await kernel_refusal(conn, second) is None
             assert await kernel_refusal(conn, recorded) is KernelRefusal.OTHER_INSTALLED
+
+    asyncio.run(drive())
+
+
+@pytest.mark.parametrize(
+    "operation", ["boot", "power_on", "power_off", "power_cycle", "power_reset"]
+)
+@pytest.mark.parametrize("result", ["unknown", "completed", "partial", "nothing"])
+def test_only_an_unknown_boot_or_power_action_puts_the_install_in_doubt(
+    migrated_url: str, operation: str, result: str
+) -> None:
+    """An install or boot of the Run and a power action of the System get the same answer."""
+
+    async def drive() -> None:
+        async with await psycopg.AsyncConnection.connect(migrated_url, autocommit=True) as conn:
+            system = await seed_system(conn)
+            await save_install(conn, run := await seed_run(conn, system))
+            change, _ = await hold_system(conn, system, operation=operation)
+            await release_hold(conn, change, result=result)
+            expected = KernelRefusal.UNKNOWN if result == "unknown" else None
+            assert await kernel_refusal(conn, run) is expected
+            assert await guest_unknown(conn, system) is expected
 
     asyncio.run(drive())

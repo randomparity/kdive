@@ -210,7 +210,7 @@ async def _begin_power(
         # Each attempt holds the System, so a power action that keeps failing would delay it.
         if await guest_is_leaving(conn, current):
             raise CategorizedError(
-                "this System is about to be torn down, so its power was not changed",
+                "this System is about to be torn down, so no further power change was made",
                 category=ErrorCategory.CONFIGURATION_ERROR,
                 details={"reason": "system_not_ready"},
                 terminal=True,
