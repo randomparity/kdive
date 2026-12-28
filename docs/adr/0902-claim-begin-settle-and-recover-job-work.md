@@ -779,8 +779,15 @@ made. The server closes the change by its ID, which it chose itself. If the end 
 saved, the server keeps it in memory and tries again every 30 seconds and when it shuts down. Until
 then the System stays held.
 
-**After an unknown result** the state of the guest counts as unknown, as after a power action, and
-`systems.reprovision` or `systems.teardown` is the way out.
+**After an unknown result** the guest may be halted, or may run on with breakpoints that nobody knows.
+Whatever the call left there is part of the process that runs the guest, and ends with it. So the way
+out is wider than after a power action: besides `systems.reprovision` and `systems.teardown`,
+`control.power` with `off` and `runs.boot` are allowed. Everything else that changes the guest is
+refused with `debugger_result_unknown`. That includes `cycle`, `reset` and `on`: on libvirt the first
+two keep the process, and the third does nothing to a guest that is on. Once a power-off or a boot has
+completed, the call no longer counts. A failed one changes nothing about it. If another change of the
+guest has an unknown result too, only the stricter rule of that change applies. For a Run that is
+already booted, `runs.boot` needs `force=true`, because it would otherwise only return the old job.
 
 **Refusals.** A provider that records its debugger calls refuses them with `service_run_missing` if
 nobody recorded the start of the server, because nobody could then prove its end.

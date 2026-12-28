@@ -17,7 +17,7 @@ import pytest
 from psycopg_pool import AsyncConnectionPool
 from pydantic import SecretStr
 
-from kdive.domain.operations.jobs import JobKind
+from kdive.domain.operations.jobs import JobKind, PowerAction
 from kdive.mcp.responses import ToolResponse
 from kdive.mcp.tools.debug.operations.runtime import (
     _RECORDED_OPS,
@@ -29,7 +29,8 @@ from kdive.providers.ports.lifecycle import TransportHandleData
 from kdive.services.debug.changes import DebugChanges
 from kdive.services.effects import EffectOperation
 from tests.integration.conftest import request_context
-from tests.integration.ownership.converted import Scene, _resolver, run_scene
+from tests.integration.ownership.converted import Scene, _resolver, request_power, run_scene
+from tests.integration.ownership.current_install import first, request_boot, run_installed
 from tests.integration.ownership.service_runs import ServiceProcess, service_process
 from tests.reconciler.conftest import seed_debug_session
 from tests.support.effects import add_service_run
@@ -154,34 +155,67 @@ def test_a_killed_servers_call_holds_the_system_until_it_has_ended(
     _drive(migrated_url, authority_role_dsns, drive)
 
 
+async def _lose(world: Scene, call: EffectOperation, *, job: str = "queued") -> None:
+    """End a call of a lost server so that nobody can tell what it did."""
+    async with _server_in(world, call) as server:
+        server.kill()
+        world.end_call(steps=0)
+        world.accepted.clear()  # the provider kept no record
+        await server.witness_end()
+        await world.reconcile()
+        await world.held(job=job)
+        await world.reboot()
+        await world.reconcile()
+    assert (await _operations(world))[-1] == (call.value, "unknown")
+    refused = await _call_again(world)
+    assert refused.data["reason"] == "debugger_result_unknown"
+    assert refused.suggested_next_actions[:2] == ["runs.boot", "control.power"]
+
+
 @CALLS
-def test_after_an_unknown_result_the_guest_must_be_replaced(
+def test_after_an_unknown_result_only_ending_the_process_helps(
     migrated_url: str, authority_role_dsns: _Dsns, call: EffectOperation
 ) -> None:
     async def drive(world: Scene) -> None:
-        async with _server_in(world, call) as server:
-            server.kill()
-            world.end_call(steps=0)
-            world.accepted.clear()  # the provider kept no record
-            await server.witness_end()
-            await world.reconcile()
-            await world.held(job="queued")
+        await _lose(world, call)
+        assert await world.work() is not None  # the queued install
+        (job,) = await world.rows(
+            "SELECT state, failure_context FROM jobs WHERE id = %s", world.job.id
+        )
+        assert job["state"] == "failed"
+        assert job["failure_context"]["failure_detail_reason"] == "debugger_result_unknown"
+        for action in (PowerAction.ON, PowerAction.CYCLE, PowerAction.RESET):
+            refused = await request_power(world.pool, world.system, action)
+            assert refused.data["reason"] == "debugger_result_unknown", action
+        assert not world.accepted, "the provider was called"
 
-            await world.reboot()
-            await world.reconcile()
-            expected = [*_before(call), (call.value, "unknown")]
-            assert await _operations(world) == expected
-
-            refused = await _call_again(world)
-            assert refused.data["reason"] == "change_result_unknown"
-            assert refused.suggested_next_actions == ["systems.reprovision", "systems.teardown"]
-            assert (await world.work()) is not None  # the queued install
-            (job,) = await world.rows(
-                "SELECT state, failure_context FROM jobs WHERE id = %s", world.job.id
-            )
-            assert job["state"] == "failed"
-            assert job["failure_context"]["failure_detail_reason"] == "change_result_unknown"
-            assert not world.accepted, "the provider was called"
-            assert await _operations(world) == expected
+        off = await request_power(world.pool, world.system, PowerAction.OFF)
+        done = await world.work()
+        assert done is not None and str(done.id) == off.object_id
+        assert (await _operations(world))[-1] == ("power_off", "completed")
+        assert (await request_power(world.pool, world.system, PowerAction.ON)).status == "queued"
+        assert (await _call_again(world)).data["code"] == "session_outdated"
 
     _drive(migrated_url, authority_role_dsns, drive)
+
+
+def test_after_an_unknown_result_the_guest_can_be_booted_again(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        run = first(world)
+        await world.work()  # the install
+        assert (await request_boot(world, run)).status == "queued"
+        await world.work()
+        assert await _operations(world) == [("install", "completed"), ("boot", "completed")]
+        await _lose(world, EffectOperation.DEBUG_CONTINUE, job="succeeded")
+
+        # Without force the answer would be the job of the boot before the debugger call.
+        refused = await request_boot(world, run)
+        assert refused.data["reason"] == "debugger_result_unknown"
+        assert (await request_boot(world, run, force=True)).status == "queued"
+        assert await world.work() is not None
+        assert (await _operations(world))[-1] == ("boot", "completed")
+        assert (await _call_again(world)).data["code"] == "session_outdated"
+
+    run_installed(migrated_url, authority_role_dsns, drive)

@@ -73,8 +73,8 @@ from kdive.security import audit
 from kdive.security.authz.context import RequestContext
 from kdive.serialization import JsonValue
 from kdive.services.debug.changes import DebugChanges
-from kdive.services.effects import UNKNOWN_RESULT_REASON, EffectOperation, SystemHeld
-from kdive.services.runs.guest_kernel import KernelRefusal
+from kdive.services.effects import EffectOperation, SystemHeld
+from kdive.services.runs.guest_kernel import GUEST_UNKNOWN, KernelRefusal
 
 _EngineOp = Callable[[GdbMiEngine, GdbMiAttachment], ToolResponse]
 
@@ -573,8 +573,8 @@ def _op_failure(session_id: str, exc: CategorizedError) -> ToolResponse:
     actions = _RECOVERY_ACTIONS.get(code) if isinstance(code, str) else None
     if exc.details.get("reason") == "debug_cleanup_pending":
         actions = ("debug.end_session", "debug.get_session")
-    if exc.details.get("reason") == UNKNOWN_RESULT_REASON:
-        actions = tuple(KernelRefusal.UNKNOWN.next_actions)
+    if (reason := exc.details.get("reason")) in GUEST_UNKNOWN:
+        actions = tuple(KernelRefusal(reason).next_actions)
     return ToolResponse.failure_from_error(
         session_id,
         exc,

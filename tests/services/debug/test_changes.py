@@ -157,7 +157,7 @@ async def _no_recovery(case: _Case) -> None:
         (_detached, "not_live"),
         (_crashing, "system_not_ready"),
         (_leaving, "system_not_ready"),
-        (_unknown, "change_result_unknown"),
+        (_unknown, "debugger_result_unknown"),
         (_no_run, "service_run_missing"),
         (_no_recovery, "provider_change_not_recoverable"),
     ],
@@ -294,19 +294,3 @@ def test_a_provider_that_does_not_record_makes_the_call_as_before(
         assert await case.results() == []
 
     _run(migrated_url, authority_role_dsns, drive)
-
-
-def test_every_debugger_operation_counts_after_an_unknown_result(migrated_url: str) -> None:
-    """The SQL of ``guest_kernel`` names the operations one by one."""
-    from kdive.services.runs.guest_kernel import guest_unknown
-
-    async def run() -> None:
-        async with await connect(migrated_url) as owner:
-            for operation in EffectOperation:
-                if operation.startswith("debug_"):
-                    system = await seed_system(owner)
-                    change, _run = await hold_system(owner, system, operation=operation.value)
-                    await release_hold(owner, change, result="unknown")
-                    assert await guest_unknown(owner, system) is not None, operation
-
-    asyncio.run(run())

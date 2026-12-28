@@ -8,6 +8,7 @@ earlier one left. All callers ask here, so that they give the same answer.
 from __future__ import annotations
 
 from enum import StrEnum
+from itertools import takewhile
 from typing import Any, LiteralString
 from uuid import UUID
 
@@ -31,12 +32,15 @@ WITHOUT_GUEST = frozenset(
     }
 )
 # The changes that say what is in the guest. A known boot, power action, SysRq command or debugger
-# call leaves its kernel there.
+# call leaves its kernel there. An unknown debugger call counts until the process that ran the guest
+# has ended. Only a power-off and a boot end it: a cycle, a reset and a power-on may keep it.
 _COUNTS: LiteralString = (
     "(e.operation IN ('install', 'provision', 'teardown') OR (e.result = 'unknown' AND e.operation "
-    "IN ('boot', 'power_on', 'power_off', 'power_cycle', 'power_reset', 'diagnostic_sysrq', "
-    "'debug_attach', 'debug_continue', 'debug_interrupt', 'debug_step', 'debug_breakpoint', "
-    "'debug_watchpoint', 'debug_detach'))) "
+    "IN ('boot', 'power_on', 'power_off', 'power_cycle', 'power_reset', 'diagnostic_sysrq')) "
+    "OR (e.result = 'unknown' AND starts_with(e.operation, 'debug_') AND NOT EXISTS ("
+    "SELECT 1 FROM effects later WHERE later.system_id = e.system_id "
+    "AND later.begun_at > e.begun_at AND later.operation IN ('power_off', 'boot') "
+    "AND later.result = 'completed'))) "
     "AND e.result IS DISTINCT FROM 'nothing'"
 )
 _GONE = frozenset({SystemState.TEARING_DOWN, *TERMINAL_SYSTEM_STATES})
@@ -55,6 +59,7 @@ class KernelRefusal(StrEnum):
     FAILED = "install_failed"
     UNFINISHED = "install_unfinished"
     UNKNOWN = UNKNOWN_RESULT_REASON
+    UNKNOWN_DEBUGGER = "debugger_result_unknown"
 
     @property
     def detail(self) -> str:
@@ -123,12 +128,20 @@ _ADVICE: dict[KernelRefusal, tuple[str, tuple[str, ...]]] = {
         ("systems.get", "runs.install"),
     ),
     KernelRefusal.UNKNOWN: (
-        "the result of the last install, boot, power action, SysRq command or debugger call in "
-        "this System is unknown, and so is the state of the guest; call systems.reprovision to "
-        "replace the guest, or systems.teardown to remove it",
+        "the result of the last install, boot, power action or SysRq command in this System is "
+        "unknown, and so is the state of the guest; call systems.reprovision to replace the "
+        "guest, or systems.teardown to remove it",
         ("systems.reprovision", "systems.teardown"),
     ),
+    KernelRefusal.UNKNOWN_DEBUGGER: (
+        "the result of a debugger call in this System is unknown, and so is the state of the "
+        "guest; call runs.boot with force=true or control.power with action off, which both end "
+        "the process that runs the guest, or call systems.reprovision or systems.teardown",
+        ("runs.boot", "control.power", "systems.reprovision", "systems.teardown"),
+    ),
 }
+# The state of the guest is unknown, so nothing may be installed in it.
+GUEST_UNKNOWN = frozenset({KernelRefusal.UNKNOWN, KernelRefusal.UNKNOWN_DEBUGGER})
 
 
 def guest_refusal(system: SystemState | str) -> KernelRefusal | None:
@@ -147,12 +160,15 @@ def crash_refusal(system: SystemState | str) -> KernelRefusal | None:
     return KernelRefusal.CRASHED if asked else None
 
 
-async def kernel_refusal(conn: AsyncConnection, run_id: UUID) -> KernelRefusal | None:
+async def kernel_refusal(
+    conn: AsyncConnection, run_id: UUID, *, ends_process: bool = False
+) -> KernelRefusal | None:
     """Return why the guest does not hold the kernel of the Run, or ``None`` if it does.
 
     A caller that acts on the answer holds the System lock. Changes that are known to have done
     nothing are left out. An install that a provider-host authority applies later records no change,
-    and its System cannot be reprovisioned, so its saved step always counts.
+    and its System cannot be reprovisioned, so its saved step always counts. ``ends_process`` is as
+    in :func:`guest_unknown`.
     """
     async with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
@@ -172,26 +188,47 @@ async def kernel_refusal(conn: AsyncConnection, run_id: UUID) -> KernelRefusal |
             f"AND {_COUNTS} ORDER BY e.begun_at, e.id",
             (str(run_id), run_id),
         )
-        changes = await cur.fetchall()
+        changes = _seen_by(await cur.fetchall(), ends_process)
     no_guest = guest_refusal(run["system"])
-    last = changes[-1] if changes else None
-    if no_guest is None and last and _is_unknown(last):
-        return KernelRefusal.UNKNOWN
+    if no_guest is None and (unknown := _unknown(changes)) is not None:
+        return unknown
     if run["install"] != RUN_STEP_SUCCEEDED:
         return no_guest or KernelRefusal.INSTALL_FIRST
     return no_guest or _later_change_refusal(changes)
 
 
-async def guest_unknown(conn: AsyncConnection, system_id: UUID) -> KernelRefusal | None:
-    """Return the refusal for a System whose guest an unknown change left in an unknown state."""
+async def guest_unknown(
+    conn: AsyncConnection, system_id: UUID, *, ends_process: bool = False
+) -> KernelRefusal | None:
+    """Return the refusal for a System whose guest an unknown change left in an unknown state.
+
+    ``ends_process`` says that the caller ends the process that runs the guest, and with it whatever
+    an unknown debugger call left there. After other unknown changes it is refused like the rest.
+    """
     async with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
             f"SELECT e.operation, e.result FROM effects e WHERE e.system_id = %s AND {_COUNTS} "
-            "ORDER BY e.begun_at DESC, e.id DESC LIMIT 1",
+            "ORDER BY e.begun_at, e.id",
             (system_id,),
         )
-        last = await cur.fetchone()
-    return KernelRefusal.UNKNOWN if last is not None and _is_unknown(last) else None
+        return _unknown(_seen_by(await cur.fetchall(), ends_process))
+
+
+def _seen_by(changes: list[dict[str, Any]], ends_process: bool) -> list[dict[str, Any]]:
+    return [change for change in changes if not (ends_process and _is_debugger(change))]
+
+
+def _unknown(changes: list[dict[str, Any]]) -> KernelRefusal | None:
+    """Judge by the unknown changes at the end; the stricter refusal wins over the debugger's."""
+    last = list(takewhile(_is_unknown, reversed(changes)))
+    if not last:
+        return None
+    only_debugger = all(map(_is_debugger, last))
+    return KernelRefusal.UNKNOWN_DEBUGGER if only_debugger else KernelRefusal.UNKNOWN
+
+
+def _is_debugger(change: dict[str, Any]) -> bool:
+    return change["operation"].startswith("debug_")
 
 
 def _is_unknown(change: dict[str, Any]) -> bool:

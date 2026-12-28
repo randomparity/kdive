@@ -170,7 +170,9 @@ async def power_system(
                 if await device_job_active(conn, uid):
                     return device_op_in_flight(system_id)
                 if power_action is not PowerAction.RESUME:
-                    refusal = await guest_unknown(conn, uid)
+                    refusal = await guest_unknown(
+                        conn, uid, ends_process=power_action is PowerAction.OFF
+                    )
                     if refusal is not None:
                         return _unknown_guest(system_id, refusal)
                 job = await queue.enqueue(
