@@ -118,7 +118,7 @@ class FaultInjectWork:
         store: StorePort = UNCONFIGURED_OBJECT_STORE,
     ) -> None:
         self._inventory = inventory
-        # Never dropped: up to about 850 bytes a call, so 1,000 calls a day add under 1 MB.
+        # Never dropped: up to about 1.5 KB a call, so 1,000 calls a day add under 2 MB.
         self._accepted = accepted if accepted is not None else {}
         self._delayed = delayed
         self._store = store
@@ -159,7 +159,7 @@ class FaultInjectWork:
         return work
 
     def finish(self, change: RecordedChange, *, steps: int | None = None) -> None:
-        """End running work after its first ``steps`` steps, or after all of them."""
+        """End running work after its first ``steps`` steps, or after all; only one caller may."""
         running = [
             (key, work)
             for key, work in list(self._accepted.items())

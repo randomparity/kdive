@@ -218,7 +218,7 @@ async def published_pair(pool: AsyncConnectionPool, probe: Probe, run: UUID, job
         (output.raw, output.redacted), (Sensitivity.SENSITIVE, Sensitivity.REDACTED), strict=True
     ):
         assert stored.sensitivity == sensitivity
-        require_object(probe.store, stored, fake_core(system, None))
+        require_object(probe.store, stored, fake_core(system, 0))
         head = probe.store.head(stored.key)
         assert head and head.metadata["vmcore-execution"] == str(execution[0])
         assert head.metadata["vmcore-kind"] == "capture"

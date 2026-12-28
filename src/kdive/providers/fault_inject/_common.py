@@ -39,6 +39,6 @@ def read_fake_core(store: StorePort, key: str, version_id: str) -> bytes:
     )
 
 
-def fake_core(system_id: UUID, crash: int | None) -> bytes:
-    """Return the core of a crash of the System, or of a guest that is not known to have crashed."""
-    return f"fault-inject-vmcore {system_id} crash {crash}".encode()
+def fake_core(system_id: UUID, boot: int, crash: int | None = None) -> bytes:
+    """Return the core of a boot of the System's guest, and of its crash if that is known."""
+    return f"fault-inject-vmcore {system_id} boot {boot} crash {crash}".encode()

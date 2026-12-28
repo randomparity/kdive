@@ -147,7 +147,7 @@ def verify_pair(store: ObjectStore, run: UUID, effect: Effect, row: tuple[Any, .
         else:
             assert head.metadata["vmcore-kind"] == "capture"
             assert effect.system
-            require_object(store, stored, fake_core(effect.system, None))
+            require_object(store, stored, fake_core(effect.system, 0))
             if row[6] == "published":
                 assert row[7 + index] == stored.version_id, "published wrong version"
 

@@ -16,7 +16,6 @@ from kdive.providers.fault_inject._common import (
     fake_core,
     read_fake_core,
 )
-from kdive.providers.fault_inject.guest import PANIC
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from kdive.providers.fault_inject.work import CoreUpload, FaultInjectWork
@@ -50,17 +49,23 @@ class FaultInjectRetrieve:
         name = domain_name(system_id)
         guest = self._inventory.guest(name)
         # Kdump keeps the core of the guest's last crash; a host dump reads the guest as it is now.
-        # The count goes on in a new guest of the System, but the log does not.
-        kept = method is CaptureMethod.KDUMP and any(PANIC in text for _, text in guest.logs)
-        data = fake_core(system_id, guest.crashes if kept or guest.stopped else None)
+        # Two differences from a real provider: kdump gives a core even if this inventory saw no
+        # crash, because another worker may have made it, and it leaves the guest on.
+        if guest.dumped and (method is CaptureMethod.KDUMP or guest.stopped):
+            data = fake_core(system_id, *guest.dumped)
+        else:
+            data = fake_core(system_id, guest.generation)
+        no_core = guest.gone or (method is CaptureMethod.HOST_DUMP and guest.power is None)
         keys = vmcore_keys(TENANT, run_id, method, execution_id)
         done = self._work.run(
             RecordedChange(self._invocation.identity, self._invocation.claim_number, "capture"),
             system_id,
             name,
             ("write_raw", "write_redacted"),
-            core=None if guest.gone else CoreUpload(execution_id, *keys, data),
-            failure=ErrorCategory.READINESS_FAILURE,
+            core=None if no_core else CoreUpload(execution_id, *keys, data),
+            failure=ErrorCategory.READINESS_FAILURE
+            if no_core
+            else ErrorCategory.INFRASTRUCTURE_FAILURE,
         )
         raw, redacted = done.stored
         return CaptureOutput(

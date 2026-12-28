@@ -157,7 +157,7 @@ class Machine:
             sensitivity = Sensitivity.SENSITIVE if index == 0 else Sensitivity.REDACTED
             request = ConditionalArtifactWriteRequest(
                 key=keys[index],
-                data=fake_core(op.target.system, None),
+                data=fake_core(op.target.system, 0),
                 metadata=capture_metadata(op.execution),
                 sensitivity=sensitivity,
                 retention_class="vmcore",
@@ -332,7 +332,7 @@ def _require_capture(operation: Operation, stored: tuple[StoredArtifact, ...], s
             "executor capture execution metadata mismatch"
         )
         assert head.metadata.get("vmcore-kind") == "capture", "executor capture kind mismatch"
-        require_object(store, artifact, fake_core(operation.target.system, None))
+        require_object(store, artifact, fake_core(operation.target.system, 0))
 
 
 def require_completed(

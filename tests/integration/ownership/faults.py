@@ -137,7 +137,7 @@ class Call:
             assert head.sensitivity == sensitivity
             assert head.metadata["vmcore-execution"] == str(self.execution)
             assert store.get_artifact(key, head.etag, version_id=head.version_id).data == fake_core(
-                self.system, None
+                self.system, 1
             )
 
 

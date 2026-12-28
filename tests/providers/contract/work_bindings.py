@@ -178,7 +178,7 @@ class _FakeCase:
             case "capture", _:
                 keys = vmcore_keys(TENANT, _RUN, CaptureMethod.KDUMP, _EXECUTION)
                 count = 1 if found is WorkFound.PARTIAL else 2
-                core = fake_core(self.target.system_id, None)
+                core = fake_core(self.target.system_id, guest.generation)
                 cores = dict.fromkeys(keys[:count], core)
             case "power_cycle", WorkFound.PARTIAL:
                 guest = replace(guest, power=None)

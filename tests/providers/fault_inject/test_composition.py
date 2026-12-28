@@ -370,7 +370,7 @@ def test_capture_writes_sensitive_and_redacted_vmcore_artifacts() -> None:
     assert redacted_req.sensitivity is Sensitivity.REDACTED
 
     for req in store.requests:
-        assert req.data == fake_core(system_id, None)
+        assert req.data == fake_core(system_id, 0)
         assert req.retention_class == "vmcore"
 
     assert output.raw.key == raw_req.key
@@ -378,7 +378,7 @@ def test_capture_writes_sensitive_and_redacted_vmcore_artifacts() -> None:
     assert output.redacted.key == redacted_req.key
     assert output.redacted.sensitivity is Sensitivity.REDACTED
     assert output.vmcore_build_id == SYNTHETIC_BUILD_ID
-    assert output.raw_size_bytes == len(fake_core(system_id, None))
+    assert output.raw_size_bytes == len(fake_core(system_id, 0))
 
 
 def test_crash_postmortem_maps_each_command_to_a_synthetic_result() -> None:

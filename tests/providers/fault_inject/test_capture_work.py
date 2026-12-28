@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import MutableMapping
+from collections.abc import Callable, MutableMapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
@@ -27,7 +27,7 @@ from kdive.providers.core.runtime import ProviderRuntime
 from kdive.providers.fault_inject import work as work_module
 from kdive.providers.fault_inject._common import TENANT, fake_core
 from kdive.providers.fault_inject.composition import build_runtime
-from kdive.providers.fault_inject.guest import FakeGuest
+from kdive.providers.fault_inject.guest import BootScript, FakeGuest
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from kdive.providers.fault_inject.work import AcceptedWork, FaultInjectWork
@@ -97,9 +97,15 @@ class _Lab:
             _SYSTEM, _RUN, method, execution_id=execution or uuid4()
         )
 
-    def crash(self) -> int:
+    def crash(self) -> bytes:
+        """Crash the guest and return the core of that crash."""
+        boot = self.inventory.guest(_NAME).generation
         self.runtime.controller.force_crash(_NAME)
-        return self.inventory.guest(_NAME).crashes
+        return fake_core(_SYSTEM, boot, self.inventory.guest(_NAME).crashes)
+
+    def running(self) -> bytes:
+        """Return the core of the guest as it runs now."""
+        return fake_core(_SYSTEM, self.inventory.guest(_NAME).generation)
 
     def answer(self) -> WorkAnswer:
         return self.runtime.check_work(self.change, _TARGET)
@@ -114,11 +120,18 @@ def test_a_capture_is_reported_as_finished_work() -> None:
 def test_kdump_leaves_the_core_of_the_crash_and_host_dump_reads_the_guest_as_it_is() -> None:
     lab = _Lab()
     crashed = lab.crash()
-    assert lab.capture(_HOST_DUMP) == fake_core(_SYSTEM, crashed)
+    assert lab.capture(_HOST_DUMP) == crashed
     lab.inventory.restart(_NAME)
 
-    assert lab.capture(_KDUMP) == fake_core(_SYSTEM, crashed)
-    assert lab.capture(_HOST_DUMP) == fake_core(_SYSTEM, None)
+    assert lab.capture(_KDUMP) == crashed
+    assert lab.capture(_HOST_DUMP) == lab.running()
+
+
+def test_a_guest_that_a_crash_turned_off_keeps_its_kdump_core() -> None:
+    lab = _Lab()
+    _crash_and_turn_off(lab)
+    guest = lab.inventory.guest(_NAME)
+    assert lab.capture(_KDUMP) == fake_core(_SYSTEM, guest.generation, 1)
 
 
 def test_a_second_crash_and_another_guest_have_other_cores() -> None:
@@ -131,33 +144,65 @@ def test_a_second_crash_and_another_guest_have_other_cores() -> None:
     # A new guest of the same System starts without the crash of the old one.
     lab.inventory.forget(_NAME)
     lab.inventory.record(_SYSTEM, _NAME)
+    new = lab.running()
     cores.append(lab.capture())
     third = lab.crash()
     cores.append(lab.capture())
 
-    assert first < second < third
-    assert cores == [fake_core(_SYSTEM, crash) for crash in (first, second, None, third)]
-    assert len({*cores, fake_core(uuid4(), first)}) == 5
+    assert cores == [first, second, new, third]
+    assert len(set(cores)) == 4
+    assert fake_core(_SYSTEM, 1, 1) != fake_core(uuid4(), 1, 1)
 
 
-def test_a_guest_that_is_gone_leaves_no_core() -> None:
-    lab = _Lab()
+def _turn_off(lab: _Lab) -> None:
+    lab.runtime.controller.power(_NAME, PowerAction.OFF)
+
+
+def _crash_and_turn_off(lab: _Lab) -> None:
+    lab.inventory.script_boot(_NAME, BootScript(crash="turns_off"))
+    lab.inventory.restart(_NAME)
+    lab.crash()
+
+
+def _tear_down(lab: _Lab) -> None:
     lab.inventory.forget(_NAME)
 
+
+@pytest.mark.parametrize(
+    ("method", "before"),
+    [
+        (_KDUMP, _tear_down),
+        (_HOST_DUMP, _tear_down),
+        (_HOST_DUMP, _turn_off),
+        (_HOST_DUMP, _crash_and_turn_off),
+    ],
+)
+def test_a_guest_that_is_gone_or_off_leaves_no_core(
+    method: CaptureMethod, before: Callable[[_Lab], None]
+) -> None:
+    lab = _Lab()
+    before(lab)
+
     with pytest.raises(CategorizedError) as refused:
-        lab.call()
+        lab.call(method)
 
     assert refused.value.category is ErrorCategory.READINESS_FAILURE
     assert lab.store.objects == {}
     assert lab.answer() == WorkAnswer(WorkState.FINISHED, WorkFound.NOTHING)
 
 
+@pytest.mark.parametrize("crashed", [False, True])
 @pytest.mark.parametrize("replaced", [False, True])
 @pytest.mark.parametrize("steps", [0, 1, 2])
-def test_an_upload_goes_on_after_its_guest_is_gone(steps: int, replaced: bool) -> None:
+def test_an_upload_goes_on_after_its_guest_is_gone(
+    steps: int, replaced: bool, crashed: bool
+) -> None:
     """The core was read when the call began; what lands later is still that core."""
     lab = _Lab(delayed=True)
-    lab.inventory.change_guest(_NAME, FakeGuest.crashed)
+    core = lab.running()
+    if crashed:
+        lab.inventory.change_guest(_NAME, FakeGuest.crashed)
+        core = fake_core(_SYSTEM, lab.inventory.guest(_NAME).generation, 1)
     execution = uuid4()
     keys = vmcore_keys(TENANT, _RUN, _KDUMP, execution)
     with ThreadPoolExecutor(1) as pool:
@@ -169,11 +214,16 @@ def test_an_upload_goes_on_after_its_guest_is_gone(steps: int, replaced: bool) -
         lab.inventory.forget(_NAME)
         if replaced:
             lab.inventory.record(_SYSTEM, _NAME)
+            assert lab.running() != core
 
         lab.work.finish(lab.change, steps=steps)
 
-        assert (call.exception(timeout=10) is None) is (steps == 2)
-    assert lab.store.objects == dict.fromkeys(keys[:steps], fake_core(_SYSTEM, 1))
+        failure = call.exception(timeout=10)
+    assert (failure is None) is (steps == 2)
+    if failure is not None:
+        assert isinstance(failure, CategorizedError)
+        assert failure.category is ErrorCategory.INFRASTRUCTURE_FAILURE
+    assert lab.store.objects == dict.fromkeys(keys[:steps], core)
     found = (WorkFound.NOTHING, WorkFound.PARTIAL, WorkFound.COMPLETED)[steps]
     assert lab.answer() == WorkAnswer(WorkState.FINISHED, found)
 

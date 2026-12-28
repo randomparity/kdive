@@ -378,9 +378,9 @@ Agents working here use these declarations (adept reads them as `CONTRACT_SEAMS`
   `tests/providers/contract/`; `scripts/check_fake_moves_with_contract.py` runs in `just ci`.
   The fake reports on provision, teardown, install, boot, power (not resume), forced crash,
   diagnostic SysRq and vmcore capture, including work that outlives its worker (`FaultInjectWork`).
-  It answers unknown for operations that it does not record. Its cores name their guest and its
-  crash. A test reads the kernels, the power and the boot
-  generation of a fake guest, and scripts its boots, through `FaultInjectInventory`.
+  It answers unknown for operations that it does not record. Its cores name their System,
+  boot and crash. A test reads the kernels, the power and the boot generation of a fake guest, and
+  scripts its boots, through `FaultInjectInventory`.
 
 Rules, in priority order. They outrank finishing the current issue's surface.
 
