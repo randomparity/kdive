@@ -27,10 +27,12 @@ REMOTE_SYSTEM_ROOT = "remote-libvirt/systems/"
 MAX_TARGETS_PER_LANE = 200
 MAX_TARGETS_PER_KEY = 20
 _UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
-# Console text of one boot attempt or one rotated part, left by a worker that died before it saved
-# the row (#3942, #3989), or the position of rotation that versions before migration 0222 stored.
+# Console text of one boot attempt or one rotated part, or the output of a SysRq command, left by a
+# worker that died before it saved the row (#3942, #3989), or the position of rotation that versions
+# before migration 0222 stored.
 _LOCAL_NAME = re.compile(
     rf"console-{_UUID}-{_UUID}|console-part-[0-9]+-[0-9]+-{_UUID}|console-rotation-state\.json"
+    rf"|sysrq-diagnostic-{_UUID}"
 )
 _REMOTE_NAME_PREFIX = "console-parts-"
 _CANONICAL_INDEX = re.compile(r"(?:0|[1-9][0-9]*)\Z")
@@ -105,7 +107,7 @@ def _canonical_uuid(raw: str) -> UUID | None:
 
 
 def parse_local_system_object_key(key: str) -> UUID | None:
-    """Return the System id for local console text, or for an old rotation position."""
+    """Return the System id for local console text or SysRq output, or an old rotation position."""
     parts = key.split("/")
     if len(parts) != 4 or parts[:2] != ["local", "systems"]:
         return None

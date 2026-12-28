@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from kdive.domain.errors import ErrorCategory
 from kdive.domain.operations.jobs import PowerAction
+from kdive.domain.operations.sysrq import SYSRQ_HEADERS
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.providers.fault_inject.work import FaultInjectWork, Step
@@ -44,7 +45,7 @@ class FaultInjectControl:
         self._run("force_crash", domain_name, ("crash",))
 
     def diagnostic_sysrq(self, domain_name: str, trigger: str) -> None:
-        text = f"sysrq: trigger {trigger}\n".encode()
+        text = b"sysrq: " + SYSRQ_HEADERS[trigger] + b"\n"
         self._run("diagnostic_sysrq", domain_name, ("write",), text)
 
     def _run(

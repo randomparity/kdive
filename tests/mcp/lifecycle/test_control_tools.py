@@ -920,6 +920,37 @@ def test_diagnostic_sysrq_enqueues_job_for_contributor(migrated_url: str) -> Non
     asyncio.run(_run())
 
 
+def test_diagnostic_sysrq_request_is_audited_once_and_refused_after_an_unknown_change(
+    migrated_url: str,
+) -> None:
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            alloc_id = await _granted_allocation(pool)
+            sys_id = await _seed_system(pool, alloc_id, SystemState.READY)
+            first = await _keyed_sysrq(pool, sys_id, "k1")
+            again = await _keyed_sysrq(pool, sys_id, "k1")
+            assert first.object_id == again.object_id
+            async with pool.connection() as conn:
+                change, _ = await hold_system(conn, UUID(sys_id), operation="diagnostic_sysrq")
+                await release_hold(conn, change, result="unknown")
+            refused = await _keyed_sysrq(pool, sys_id, "k2")
+            assert refused.error_category == "configuration_error"
+            assert refused.data["reason"] == "change_result_unknown"
+            async with pool.connection() as conn, conn.cursor() as cur:
+                await cur.execute(
+                    "SELECT tool, transition FROM audit_log WHERE object_id = %s", (sys_id,)
+                )
+                audited = await cur.fetchall()
+                await cur.execute(
+                    "SELECT count(*) FROM jobs WHERE dedup_key LIKE %s",
+                    (f"{sys_id}:diagnostic_sysrq:%",),
+                )
+                assert await cur.fetchone() == (1,)
+        assert audited == [("control.diagnostic_sysrq", "sysrq:show_blocked_tasks")]
+
+    asyncio.run(_run())
+
+
 def test_diagnostic_sysrq_unknown_command_is_config_error(migrated_url: str) -> None:
     async def _run() -> None:
         async with _pool(migrated_url) as pool:

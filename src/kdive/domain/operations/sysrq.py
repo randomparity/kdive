@@ -41,6 +41,24 @@ _SYSRQ_TRIGGERS: dict[SysRqCommand, str] = {
     SysRqCommand.SHOW_TIMERS: "q",
 }
 
+SYSRQ_HEADERS: dict[str, bytes] = {
+    "t": b"Show State",
+    "w": b"Show Blocked State",
+    "m": b"Show Memory",
+    "d": b"Show Locks Held",
+    "p": b"Show Regs",
+    "l": b"Show backtrace of all active CPUs",
+    "q": b"Show clockevent devices & pending hrtimers (no others)",
+}
+"""What the kernel prints for each trigger, after ``sysrq: `` (drivers/tty/sysrq.c action_msg).
+
+Compare without regard to case, which differs between kernel versions."""
+
+SYSRQ_HELP = b"sysrq: HELP : loglevel(0-9)"
+"""The start of the line that the kernel prints for a key without a handler."""
+MAY_LACK_HANDLER = frozenset({"d", "l"})
+"""Linux omits these handlers without CONFIG_LOCKDEP and CONFIG_SMP respectively."""
+
 # Destructive / non-diagnostic SysRq triggers and their common names. A caller who reaches for
 # one gets a redirect to the destructive tool rather than a bare "unknown command" (ADR-0285).
 _DESTRUCTIVE_HINTS: frozenset[str] = frozenset(

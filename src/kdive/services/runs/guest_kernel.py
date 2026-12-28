@@ -30,10 +30,11 @@ WITHOUT_GUEST = frozenset(
         *TERMINAL_SYSTEM_STATES,
     }
 )
-# The changes that say what is in the guest. A known boot or power action leaves its kernel there.
+# The changes that say what is in the guest. A known boot, power action or
+# SysRq command leaves its kernel there.
 _COUNTS: LiteralString = (
     "(e.operation IN ('install', 'provision', 'teardown') OR (e.result = 'unknown' AND e.operation "
-    "IN ('boot', 'power_on', 'power_off', 'power_cycle', 'power_reset'))) "
+    "IN ('boot', 'power_on', 'power_off', 'power_cycle', 'power_reset', 'diagnostic_sysrq'))) "
     "AND e.result IS DISTINCT FROM 'nothing'"
 )
 _GONE = frozenset({SystemState.TEARING_DOWN, *TERMINAL_SYSTEM_STATES})
@@ -120,9 +121,9 @@ _ADVICE: dict[KernelRefusal, tuple[str, tuple[str, ...]]] = {
         ("systems.get", "runs.install"),
     ),
     KernelRefusal.UNKNOWN: (
-        "the result of the last install, boot or power action in this System is unknown, and so "
-        "is the state of the guest; call systems.reprovision to replace the guest, or "
-        "systems.teardown to remove it",
+        "the result of the last install, boot, power action or SysRq command in this System is "
+        "unknown, and so is the state of the guest; call systems.reprovision to replace the "
+        "guest, or systems.teardown to remove it",
         ("systems.reprovision", "systems.teardown"),
     ),
 }
