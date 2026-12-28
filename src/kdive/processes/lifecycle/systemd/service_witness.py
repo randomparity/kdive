@@ -7,6 +7,7 @@ names a run: the kernel says who the caller is, and systemd says which start of 
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import json
 import os
@@ -166,6 +167,12 @@ def _start(conn: psycopg.Connection, host: Host, unit: Unit, listed: OpenRuns) -
     # A process that outlived an earlier run can still act for it, so that run is not ended.
     if host.is_alone(unit, unit.main_pid):
         _end_all(conn, listed, 0)
+    elif listed.runs:
+        print(
+            f"{unit.name} still has a process of an earlier start; {len(listed.runs)} earlier "
+            "service runs stay open until it is gone and the unit stops or starts again",
+            file=sys.stderr,
+        )
     credential = secrets.token_urlsafe(32)
     listed.add(unit.run)
     conn.execute(
@@ -208,6 +215,16 @@ def answer(request: bytes, pidfd: int, host: Host, state: Path, dsn: str) -> dic
             return {"credential": _start(conn, host, unit, listed)}
 
 
+def _pidfd_of_peer(connection: socket.socket) -> int:
+    try:
+        raw = connection.getsockopt(socket.SOL_SOCKET, _SO_PEERPIDFD, struct.calcsize("i"))
+    except OSError as exc:
+        if exc.errno == errno.ENOPROTOOPT:
+            raise Refused("the service witness needs Linux 6.5 or later") from exc
+        raise
+    return struct.unpack("i", raw)[0]
+
+
 def _pid_of(pidfd: int) -> int:
     info = Path(f"/proc/self/fdinfo/{pidfd}").read_text(encoding="utf-8")
     found = re.search(r"^Pid:\s*(\d+)$", info, re.MULTILINE)
@@ -225,8 +242,7 @@ def _has_exited(pidfd: int) -> bool:
 def serve(connection: socket.socket, host: Host, state: Path, read_dsn: Callable[[], str]) -> None:
     """Handle one connection. A failure is logged here, and the caller gets a short reason."""
     try:
-        raw = connection.getsockopt(socket.SOL_SOCKET, _SO_PEERPIDFD, struct.calcsize("i"))
-        pidfd: int = struct.unpack("i", raw)[0]
+        pidfd = _pidfd_of_peer(connection)
         try:
             connection.settimeout(_REQUEST_SECONDS)
             with connection.makefile("rb") as lines:
@@ -250,16 +266,18 @@ def read_private(path: Path, *, root: Path = Path("/"), owner: int = 0) -> str:
     flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
     descriptor = os.open(root, flags | os.O_DIRECTORY)
     try:
+        reached = root
         for part in (*path.parts, None):
             found = os.fstat(descriptor)
             unsafe = 0o022 if part is not None else 0o077
             if found.st_uid != owner or stat.S_IMODE(found.st_mode) & unsafe:
-                raise PermissionError(f"{root / path} or a directory above it is not private")
+                rule = "be writable only for root" if part is not None else "have mode 0600"
+                raise PermissionError(f"{reached} must belong to root and {rule}")
             if part is None:
                 break
             child = os.open(part, flags, dir_fd=descriptor)
             os.close(descriptor)
-            descriptor = child
+            descriptor, reached = child, reached / part
         if not stat.S_ISREG(found.st_mode) or found.st_nlink != 1:
             raise PermissionError(f"{root / path} is not a plain file")
         text = os.read(descriptor, 4096).decode().strip()

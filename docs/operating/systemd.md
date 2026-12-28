@@ -104,14 +104,24 @@ installs the witness and a drop-in for `kdive-server.service` and `kdive-reconci
 `/opt/kdive` is the checkout itself, pass `--source /opt/kdive`. Restart both units after the
 installation. The witness uses the installer's lifecycle DSN, so that DSN must name the same
 database as `kdive.env`. It needs systemd 257 and Linux 6.5 or later; every
-[supported worker host](install.md) has them.
+[supported worker host](install.md) has them. On an older kernel the start fails with `the service
+witness needs Linux 6.5 or later`.
+
+The server and the reconciler need different database logins, because a service run counts only for
+the database role of its own service. `kdive.env` is shared, so put each `KDIVE_DATABASE_URL` in the
+service's own file, `/etc/kdive/kdive-server.env` and `/etc/kdive/kdive-reconciler.env`. The drop-in
+reads that file after `kdive.env`. systemd reads it as root, so mode 0600 and owner `root` are enough.
 
 - **The database is down at start.** The process logs `the service witness did not record this
-  start` and exits. systemd starts it again every few seconds, with no limit on the number of tries.
+  start` and exits. systemd starts it again, at first after 5 seconds and later every 30, with no limit on
+  the number of tries.
   The cause is in `journalctl -u 'kdive-service-witness@*'`.
 - **The end cannot be recorded.** The stop takes at most about 20 seconds longer and does not fail.
   The next start of the unit on this host records the missed end. The same holds after a power loss
   and after a host reboot, when systemd no longer starts the witness for the last stop.
+- **A process of an earlier start is still there.** The new start is recorded, and the witness logs
+  that earlier runs stay open. They end when the process is gone and the unit stops or starts again.
+  A System that such a run was changing stays held until then.
 - **Several hosts share a database.** Give each its own host name. A start on a host with the same
   name but another boot counts as a reboot of the first one.
 

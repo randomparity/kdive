@@ -7,6 +7,7 @@ about the unit, and the cgroup of the caller, are files and values of the test.
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import os
 import socket
@@ -225,12 +226,15 @@ def test_a_start_makes_up_for_an_end_that_was_missed(systemd: FakeSystemd) -> No
     assert systemd.ended() == {first: True, second: False}
 
 
-def test_a_run_stays_open_while_one_of_its_processes_is_left(systemd: FakeSystemd) -> None:
+def test_a_run_stays_open_while_one_of_its_processes_is_left(
+    systemd: FakeSystemd, capsys: pytest.CaptureFixture[str]
+) -> None:
     systemd.ask("start")
     first, second = systemd.run, systemd.starts()
     systemd.contains(os.getpid(), OTHER)
     assert "credential" in systemd.ask("start")
     assert systemd.ended() == {first: False, second: False}
+    assert "still has a process of an earlier start" in capsys.readouterr().err
     third = systemd.starts()
     systemd.ask("start")
     assert systemd.ended() == {first: True, second: True, third: False}
@@ -317,5 +321,20 @@ def test_the_witness_refuses_a_file_that_others_could_read_or_replace(
         target = file if fault == "link" else file.parent
         moved = target.rename(tmp_path / "moved")
         target.symlink_to(moved)
-    with pytest.raises(OSError):
+    with pytest.raises(OSError) as raised:
         _read(tmp_path)
+    if fault == "directory":
+        assert str(raised.value).startswith(f"{tmp_path / 'a'} must belong to root")
+
+
+class _OldKernel(socket.socket):
+    def getsockopt(self, *_args: Any) -> Any:
+        raise OSError(errno.ENOPROTOOPT, "Protocol not available")
+
+
+def test_an_old_kernel_is_named_as_the_reason(systemd: FakeSystemd) -> None:
+    ours, theirs = socket.socketpair()
+    with ours, _OldKernel(fileno=theirs.detach()) as old:
+        systemd.serve(old)
+        reply = json.loads(ours.recv(4096))
+    assert reply == {"error": "the service witness needs Linux 6.5 or later"}

@@ -168,7 +168,8 @@ def test_service_runs_are_recorded_by_the_witness_and_the_unit_itself() -> None:
     # Only the two units hold the group, so no local account can take up the connections.
     assert {"SocketGroup=kdive-service-run", "SocketMode=0660"} <= set(witness_socket)
     assert "SupplementaryGroups=kdive-service-run" in drop_in
-    assert "StartLimitIntervalSec=0" in drop_in
+    assert {"StartLimitIntervalSec=0", "RestartSteps=4", "RestartMaxDelaySec=30"} <= set(drop_in)
+    assert "EnvironmentFile=-/etc/kdive/%N.env" in drop_in  # each service has its own login
     # Without "+": this command needs no root.
     assert "ExecStopPost=-/usr/local/libexec/kdive-service-run-end" in drop_in
 
