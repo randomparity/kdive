@@ -50,7 +50,7 @@ These procedures own stopping old workers, migration, credentials, and restart o
 substitute raw lifecycle commands or an old image for their evidence checks. The historical
 versioning and schema decisions remain in ADRs; they do not authorize a current upgrade.
 
-### Migrations 0210 and 0220 to 0226 need the old roles stopped first
+### Migrations 0210, 0220 to 0226 and 0228 need the old roles stopped first
 
 The release carrying migration 0210 (#3940) adds a column to the job table. Stop the server,
 reconciler and workers before migrating. An older worker would claim jobs and then drop them,
@@ -97,6 +97,11 @@ first. The migration fails a `force_crash` job that was running or waited for an
 `crash_not_repeated`, because a second request could damage a dump that is being written. A System that
 is `crashing` during the upgrade is never called `crashed` afterwards: call `systems.reprovision` or
 `systems.teardown`. A System that was `crashed` stays as it is.
+
+The release carrying migration 0228 (#3943) needs the same stop. Let running captures finish first.
+The migration fails a `capture_vmcore` job that was running or waited for another attempt, with
+`capture_not_repeated`, because KDIVE cannot tell later whether its call has ended. `vmcore.fetch` with
+the same method then returns that failed job. Cores that were published stay as they are.
 
 ### Hosts that share a database need different host names
 
@@ -432,6 +437,10 @@ if KDIVE could later prove that an interrupted one has ended (#3940, #3941, #394
   System stays `crashing`. KDIVE goes on looking, but does not ask the guest again. `vmcore.fetch` needs
   a `crashed` System, so without a seen crash there is no dump. The ways out, `systems.reprovision` and
   `systems.teardown`, destroy the evidence in the guest.
+- **`vmcore.fetch` holds its System while the core is captured.** If the worker or its connection to
+  libvirt is lost during the capture, the way out is the one for a boot. The capture is then tried again,
+  if the System is still `crashed` and the job has attempts left. A new capture is refused for every
+  remote-libvirt System, and for a local worker that does not run as a host service.
 - **`control.force_crash` refuses a guest that does not run** (`guest_not_running`), for example one that
   has crashed or shut down by itself. It refuses every remote-libvirt System with
   `crash_not_observable`, and a local guest whose console has no kernel messages with a time.
