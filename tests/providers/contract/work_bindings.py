@@ -116,7 +116,7 @@ def _fake_worker(shared: _Shared, change: RecordedChange, target: ChangeTarget) 
             runtime.booter.boot(target.system_id)
         case "power_cycle":
             runtime.controller.power(target.domain_name, PowerAction.CYCLE)
-        case "capture":
+        case "capture_vmcore":
             runtime.retriever.capture(
                 target.system_id, _RUN, CaptureMethod.KDUMP, execution_id=_EXECUTION
             )
@@ -175,7 +175,7 @@ class _FakeCase:
                 guest = replace(guest, staged=kernel)
             case "install", _:
                 guest = replace(guest, staged=kernel, installed=kernel)
-            case "capture", _:
+            case "capture_vmcore", _:
                 keys = vmcore_keys(TENANT, _RUN, CaptureMethod.KDUMP, _EXECUTION)
                 count = 1 if found is WorkFound.PARTIAL else 2
                 core = fake_core(self.target.system_id, guest.generation)
@@ -207,5 +207,6 @@ def _fake(operation: str) -> WorkBinding:
 
 
 BINDINGS = tuple(
-    _fake(operation) for operation in ("provision", "install", "boot", "power_cycle", "capture")
+    _fake(operation)
+    for operation in ("provision", "install", "boot", "power_cycle", "capture_vmcore")
 )

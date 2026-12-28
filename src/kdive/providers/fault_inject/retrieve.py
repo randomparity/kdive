@@ -58,7 +58,9 @@ class FaultInjectRetrieve:
         no_core = guest.gone or (method is CaptureMethod.HOST_DUMP and guest.power is None)
         keys = vmcore_keys(TENANT, run_id, method, execution_id)
         done = self._work.run(
-            RecordedChange(self._invocation.identity, self._invocation.claim_number, "capture"),
+            RecordedChange(
+                self._invocation.identity, self._invocation.claim_number, "capture_vmcore"
+            ),
             system_id,
             name,
             ("write_raw", "write_redacted"),

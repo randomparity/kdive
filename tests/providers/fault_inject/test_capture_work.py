@@ -80,7 +80,7 @@ class _Lab:
             self.inventory, accepted=self.accepted, delayed=delayed, store=self.store
         )
         claim = ProviderInvocation(uuid4(), attempt=1, claim_number=2, origin="queued")
-        self.change = RecordedChange(claim.identity, claim.claim_number, "capture")
+        self.change = RecordedChange(claim.identity, claim.claim_number, "capture_vmcore")
         self.runtime: ProviderRuntime = build_runtime(
             inventory=self.inventory, work=self.work, store=self.store, invocation=claim
         )
