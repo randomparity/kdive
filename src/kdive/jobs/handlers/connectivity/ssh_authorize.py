@@ -54,6 +54,7 @@ from kdive.services.effects import (
     last_change_of_request,
     require_free,
 )
+from kdive.services.runs.guest_kernel import guest_unknown
 from kdive.services.systems.reclaim import guest_is_leaving
 
 type SshExec = Callable[[list[str], str], None]
@@ -293,7 +294,8 @@ async def authorize_ssh_key_handler(
         CategorizedError: Nothing was changed. ``CONFLICT`` ``reason="guest_replaced"`` when the
             System got another guest after the request; ``CONFIGURATION_ERROR``
             ``reason="system_not_ready"`` when it left ``ready`` or is
-            about to be torn down; ``reason="ssh_not_provisioned"``
+            about to be torn down; ``reason="change_result_unknown"`` after another change with an
+            unknown result; ``reason="ssh_not_provisioned"``
             when it has no recorded SSH forward, or no bootstrap key; the provider's own
             ``reason="system_domain_not_found"`` propagates unchanged when the System has no
             libvirt domain on the worker's connection, which is a different fault with a different
@@ -341,6 +343,9 @@ async def authorize_ssh_key_handler(
     async with before_call(conn, job, system_id):
         # The guest may have been replaced since the first look, perhaps at the same address.
         await _system_for_authorization(conn, system_id, payload)
+        unknown = await guest_unknown(conn, system_id)
+        if unknown is not None:
+            raise unknown.error()
         change = await begin(
             conn,
             job,
