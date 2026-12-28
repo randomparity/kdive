@@ -51,20 +51,22 @@ SELECT state, count(*) FROM vmcore_capture_executions WHERE published_at IS NULL
 `capturing` is a capture that runs or waits for this cleanup, `retiring` is a cleanup that has begun,
 and `retired` is done.
 
-After the database was restored to an earlier time, do not start the reconciler and do not call
-`ops.reconcile_now` until the object store has been checked. A core that was published after that
-time can look like a leftover in the restored database and would be deleted. This lists the keys that
-the database still knows about:
+Restoring the database to an earlier time can make published cores look like leftovers, and they
+would be deleted. So, for every restore:
 
-```sql
-SELECT run_id, state, raw_key, redacted_key FROM vmcore_capture_executions
-WHERE published_at IS NULL AND state <> 'retired';
-```
+1. Stop the server, the workers and the reconciler before the restore begins. The server counts too,
+   because `ops.reconcile_now` runs the same cleanup in it.
+2. Restore the database, and keep all three stopped.
+3. Copy every `vmcore-` object that is not empty, and whose latest version was written after the
+   backup was taken, to a place outside this store. Go by the time of the backup, not of the restore,
+   and start one hour earlier: clocks differ, and a core is published some time after it was stored.
+   Look under `local/runs/`, `remote-libvirt/runs/` and `fault-inject/runs/`. Keep the full key with
+   each copy, because it names the Run and the method. Empty objects are tombstones.
+4. Start the server, the workers and the reconciler again.
 
-A core whose capture started after that time is not in this list. Under `local/runs/`, the upload
-orphan cleanup deletes it too. So also look in the store for `vmcore-` objects that no artifact row
-names. Copy every core that must be kept out of the store before the reconciler runs; starting it
-does not publish them again.
+KDIVE cannot take the copies back: it does not know these cores any more, and it may delete their
+objects from the store. Analyze a copy outside KDIVE with `crash` or drgn and the debug symbols of its
+kernel. A raw core holds the memory of the guest, so protect the copies as you protect the store.
 
 Import the baseline before the upgraded version captures for the first time. The import refuses a
 catalog or a store that already holds cores with the new names. A deployment that captured first has
