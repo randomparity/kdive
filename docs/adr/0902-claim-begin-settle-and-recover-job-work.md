@@ -604,3 +604,12 @@ service run. They may not change a guest without a job once such changes must be
   root for something the socket already does.
 - **The worker lifecycle socket.** judgment: it serves one operator and changes workers, while this
   one serves the two services and only records.
+
+### Amendment (2026-12-28): the live stack has the witness too (#3989)
+
+The server and reconciler of the live stack now run in two system units of their own
+([ADR-0574](0574-systemd-supervises-host-worker-incarnations.md)), and the witness knows these as well.
+
+The installer binds the generic units to the witness only after the witness has proved that it can
+record: that the kernel can name a caller, that the login works, and that it may record a start. On a
+host without that proof the services stay as they are.
