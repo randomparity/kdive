@@ -278,9 +278,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [mcp-db, other]
+        shard: [mcp-db, stack-scripts, other]
     runs-on: ubuntu-latest
-    # Includes the bounded apt retry budget (ADR-0566) plus work and setup margin.
+    # Includes the bounded apt retry budget (ADR-0566) plus work and setup margin. Observed on
+    # 2026-12-28 before stack-scripts left other (#4053): mcp-db about 6 min, other 16 to 28 min
+    # and once over 30. By per-test times each of the two halves is about 15 min.
     timeout-minutes: 30
     steps:
       - name: Checkout

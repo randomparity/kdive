@@ -13,8 +13,11 @@ name: Test ordering
 # and stays in CPython's PYTHONHASHSEED range [0, 4294967295] (github.run_id already exceeds
 # that range, and an out-of-range seed fatals every interpreter at startup). The seed is
 # recorded in the step log and summary before the suite runs, so a red run names the
-# concrete seed: `PYTHONHASHSEED=<seed> just test` locally reproduces its collection and
-# assertion order (ADR-0577, #2065, #2072).
+# concrete seed: `PYTHONHASHSEED=<seed> just test-shard <shard>` locally reproduces the
+# collection and assertion order of that part (ADR-0577, #2065, #2072).
+#
+# The suite runs in the PR gate's shards (#4053). Every part has the same seed, because the
+# run number is the same for all jobs of a run.
 
 on:
   schedule:
@@ -31,14 +34,21 @@ concurrency:
 
 jobs:
   test-run-seed:
-    name: test (PYTHONHASHSEED=<run-number>)
+    name: test (${{ matrix.shard }}, PYTHONHASHSEED=<run-number>)
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [mcp-db, stack-scripts, other]
     runs-on: ubuntu-latest
     # The GitHub default is 360 minutes, and a wedged apt step burns all of it (#1978).
-    # Observed ~7 min plus the apt script's ~11 min worst case, plus margin (ADR-0566).
-    timeout-minutes: 25
+    # Observed on 2026-12-28 with the suite in one job: four of the last six runs were cancelled
+    # at 25 min (#4053). By per-test times of the PR gate, mcp-db is about 6 min and each other
+    # part about 15 min; the apt script's worst case adds ~11 min (ADR-0566).
+    timeout-minutes: 30
     env:
       # A concrete per-run seed (the run's number) rather than CPython's unrecoverable draw:
-      # a red run is reproducible with `PYTHONHASHSEED=<seed> just test` (ADR-0577, #2065).
+      # a red run is reproducible with `PYTHONHASHSEED=<seed> just test-shard <shard>`
+      # (ADR-0577, #2065).
       # The run's number, not its id: run ids already exceed CPython's seed range [0, 4294967295].
       PYTHONHASHSEED: ${{ github.run_number }}
     steps:
@@ -88,7 +98,9 @@ jobs:
         run: just pull-test-images
 
       - name: Collection order is hash-seed-independent
-        # Fixed seeds make both the verdict and any ordered node-id diff reproducible.
+        # Fixed seeds make both the verdict and any ordered node-id diff reproducible. It collects
+        # the whole suite, so one part runs it: the shortest one.
+        if: matrix.shard == 'mcp-db'
         run: just test-collect-order
 
       - name: Test (per-run hash seed)
@@ -97,4 +109,5 @@ jobs:
         # ordering surface. PYTHONHASHSEED is inherited from the job env.
         env:
           KDIVE_REQUIRE_DOCKER: "1"
-        run: just test
+          PYTEST_SHARD: ${{ matrix.shard }}
+        run: just test-shard "$PYTEST_SHARD"
