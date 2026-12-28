@@ -39,12 +39,18 @@ when the worker validates it before starting capture.
 
 Send an allowed diagnostic SysRq to a READY guest and collect its console output.
 
-Requires contributor and provider diagnostic-SysRq support (local-libvirt and
-remote-libvirt). A restricting external boot activation refuses the operation.
-Returns a job handle; poll jobs.wait. On success refs.result is the redacted console
-artifact ID; read it with artifacts.get. Guest rejection or absent output fails the
-job with configuration_error. An unknown/destructive command, non-READY System, or
-unsupported provider is refused before enqueue.
+Requires contributor and provider diagnostic-SysRq support. A restricting external boot
+activation refuses the operation. Returns a job handle; poll jobs.wait. On success
+refs.result is the redacted console artifact ID; read it with artifacts.get. Guest
+rejection or absent output fails the job with configuration_error. An
+unknown/destructive command, non-READY System, or unsupported provider is refused before
+enqueue.
+
+A command that the guest may have received is not repeated by itself: its job fails with
+`sysrq_not_repeated`. The request is refused with `reason: "change_result_unknown"` while
+nobody can tell what the last install, boot, power action or SysRq command did; call
+`systems.reprovision` or `systems.teardown`. Remote libvirt fails every command with
+`provider_change_not_recoverable` for now.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
@@ -97,7 +103,8 @@ not guest boot or SSH readiness.
 A failed cycle or reset is not repeated by itself: its job fails with
 `power_not_repeated`, because the guest may have restarted already. Every action except
 resume is refused with `reason: "change_result_unknown"` while nobody can tell what the
-last install, boot or power action did; call `systems.reprovision` or `systems.teardown`.
+last install, boot, power action or SysRq command did; call `systems.reprovision` or
+`systems.teardown`.
 Remote libvirt fails every action except resume with `provider_change_not_recoverable`.
 
 | Parameter | Type | Required | Description |

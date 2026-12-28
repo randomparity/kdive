@@ -19,7 +19,7 @@ from kdive.domain.operations.jobs import JobKind
 from kdive.jobs.handlers import change_guard, systems
 from kdive.jobs.handlers.artifacts import vmcore
 from kdive.jobs.handlers.change_guard import PROVED_ON_FAKE, FakeCase
-from kdive.jobs.handlers.control import control
+from kdive.jobs.handlers.control import control, diagnostic_sysrq
 from kdive.jobs.handlers.runs import boot, install
 from kdive.jobs.payloads import (
     ActivePayloadModel,
@@ -30,6 +30,7 @@ from kdive.jobs.payloads import (
     InstallPayload,
     PowerPayload,
     ReprovisionPayload,
+    SysRqPayload,
     SystemPayload,
     TeardownPayload,
 )
@@ -62,6 +63,7 @@ _JOBS: dict[JobKind, tuple[SystemState, Callable[..., ActivePayloadModel], dict[
     JobKind.BOOT: (SystemState.READY, BootPayload, {}),
     JobKind.POWER: (SystemState.READY, PowerPayload, {"action": "off"}),
     JobKind.FORCE_CRASH: (SystemState.READY, SystemPayload, {}),
+    JobKind.DIAGNOSTIC_SYSRQ: (SystemState.READY, SysRqPayload, {"command": "show_memory"}),
     JobKind.CAPTURE_VMCORE: (
         SystemState.CRASHED,
         CaptureVmcorePayload,
@@ -70,7 +72,12 @@ _JOBS: dict[JobKind, tuple[SystemState, Callable[..., ActivePayloadModel], dict[
 }
 
 _OF_A_RUN = {JobKind.INSTALL: install, JobKind.BOOT: boot, JobKind.CAPTURE_VMCORE: vmcore}
-_MODULES = {**_OF_A_RUN, JobKind.POWER: control, JobKind.FORCE_CRASH: control}
+_MODULES = {
+    **_OF_A_RUN,
+    JobKind.POWER: control,
+    JobKind.FORCE_CRASH: control,
+    JobKind.DIAGNOSTIC_SYSRQ: diagnostic_sysrq,
+}
 
 
 class _NoProvider(FaultInjectInventory):
@@ -130,7 +137,12 @@ def _refusal(
             module = _MODULES.get(operation, systems)
             name = operation.value.removesuffix("_vmcore")
             handler: Callable[..., Any] = getattr(module, f"{name}_handler")
-            stores = operation in (JobKind.TEARDOWN, JobKind.BOOT, JobKind.CAPTURE_VMCORE)
+            stores = operation in (
+                JobKind.TEARDOWN,
+                JobKind.BOOT,
+                JobKind.DIAGNOSTIC_SYSRQ,
+                JobKind.CAPTURE_VMCORE,
+            )
             ports = {"artifact_store": object()} if stores else {}
             resolver = ProviderResolver({kind: _runtime(recovery)})
             with pytest.raises(CategorizedError) as refused:
