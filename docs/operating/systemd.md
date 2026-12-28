@@ -116,6 +116,14 @@ reads that file after `kdive.env`. systemd reads it as root, so mode 0600 and ow
   start` and exits. systemd starts it again, at first after 5 seconds and later every 30, with no limit on
   the number of tries.
   The type of the error is in `journalctl -u 'kdive-service-witness@*'`.
+  The journal leaves out the text of the error, because it can hold parts of the connection string.
+  To see it, connect once as the witness does. No output means that the connection works:
+
+  ```bash
+  sudo /opt/kdive-live-worker-lifecycle/.venv/bin/python -I -c \
+    'import psycopg; psycopg.connect(open("/etc/kdive/credentials/live-worker-witness.dsn").read().strip()).close()'
+  ```
+
 - **The end cannot be recorded.** The stop takes at most about 20 seconds longer and does not fail.
   The next start of the unit on this host records the missed end. The same holds after a power loss
   and after a host reboot, when systemd no longer starts the witness for the last stop.
