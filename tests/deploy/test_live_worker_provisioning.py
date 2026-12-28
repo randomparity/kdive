@@ -2088,7 +2088,7 @@ for name in chown git _harden_runtime_tree _link_system_guestfs_binding _lock_li
 
 
 def test_the_runner_role_binds_the_services_to_the_witness_last() -> None:
-    names = [task["name"] for task in yaml.safe_load(_text(MAIN_TASKS))]
+    tasks = {task["name"]: task for task in yaml.safe_load(_text(MAIN_TASKS))}
     order = [
         "Install the root-only lifecycle witness credential",
         "Install KDIVE into the lifecycle witness venv",
@@ -2098,7 +2098,15 @@ def test_the_runner_role_binds_the_services_to_the_witness_last() -> None:
         "Enable the live-worker lifecycle control socket",  # this reloads systemd
         "Enable the service witness socket",
     ]
-    assert [name for name in names if name in order] == order
+    assert [name for name in tasks if name in order] == order
+    check = tasks["Verify that the service witness can run"]
+    assert set(check) == {"name", "ansible.builtin.command", "changed_when"}, "a failure must stop"
+    assert check["ansible.builtin.command"]["argv"] == [
+        "/opt/kdive-live-worker-lifecycle/.venv/bin/python",
+        "-I",
+        "-c",
+        "import kdive.processes.lifecycle.systemd.service_witness",
+    ]
 
 
 def test_installer_and_ansible_pin_equivalent_authority_modes() -> None:
