@@ -85,7 +85,10 @@ the guest**, including a dump that is still being written.
 
 `control.force_crash` is refused with `guest_not_running` if the guest is off or has stopped, for example
 after it crashed by itself. It is refused with `crash_not_observable` if the provider cannot see a crash,
-as remote-libvirt for now.
+as remote-libvirt for now, or if a local-libvirt guest has written nothing to its serial console.
+
+Local-libvirt needs the panic, or the start of the kernel that saves the dump, on the serial console. A
+guest that ignores the NMI, for example without `kernel.unknown_nmi_panic=1`, does not crash.
 
 ### Other states
 

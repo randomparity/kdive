@@ -619,6 +619,22 @@ install by a provider-host authority has its own rules and is not refused here.
 **After an unknown result** the call may still reach the guest, so a crash is asked for as above. No
 forced crash is accepted while the result of the last install, boot or power action is unknown.
 
+**Local libvirt** counts a guest as crashed only if two signs agree. The first is in the console text
+after the mark: the panic of the kernel, or the start of the kernel that saves the dump. This text alone
+never counts, because a program in the guest can write it. The second sign comes from the host:
+
+| Second sign | When it is used |
+|---|---|
+| libvirt says that the guest shut down, or stopped or ended by a panic | Always |
+| The SSH server of the guest does not answer any more | If it answered at the mark |
+| One virtual CPU spins and all others stand still for 3 seconds, as after a panic without a dump | If SSH did not answer at the mark, and only with the panic text |
+
+A guest whose SSH server does not answer and that saves a dump is seen when it has shut down. That can
+take longer than the job waits. A guest that restarts after its dump is seen only if KDIVE asks while the
+dump is saved. A guest without console text of its current boot is refused with
+`crash_not_observable`. The `pvpanic` device of `debug.preserve_on_crash` is not enough: the Fedora
+44 image did not report its panic through it, because libvirt kept the state "running".
+
 **Remote libvirt** has no port yet, so it refuses a forced crash (#3934). A new vmcore capture there needs
 a `crashed` System, so it is not possible for now either.
 
