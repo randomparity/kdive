@@ -53,7 +53,7 @@ async def detach(
     """Record the change, make the call and finish; return whether the run settled it."""
     async with await psycopg.AsyncConnection.connect(dsn, autocommit=True) as conn:
         change = await begin(conn, system, credential)
-        await asyncio.to_thread(work.run, change.call, system, change.domain_name, ("detach",))
+        await asyncio.to_thread(work.run, change.call, system, change.domain_name, ("debug",))
         return await effects.finish(
             conn, change, EffectResult.COMPLETED, settle, credential=credential
         )

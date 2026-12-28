@@ -33,6 +33,7 @@ from tests.support.effects import (
 )
 
 DETACH = EffectOperation.DEBUG_DETACH
+OF_SERVICES = {operation for operation in EffectOperation if operation.startswith("debug_")}
 SERVICES = pytest.mark.parametrize("service", ["server", "reconciler"])
 _START = "SELECT record_service_start(%s, %s, %s, %s, %s)"
 _END = "SELECT record_service_end(%s)"
@@ -247,10 +248,12 @@ def test_a_service_makes_only_its_own_kind_of_change(
     async def drive(owner: AsyncConnection, system: UUID) -> None:
         _run_id, credential = await add_service_run(owner, "server")
         async with await connect(authority_role_dsns("kdive_server")) as conn:
-            for operation in set(EffectOperation) - {DETACH}:
+            for operation in set(EffectOperation) - OF_SERVICES:
                 with pytest.raises(psycopg.errors.CheckViolation, match="effects_one_owner"):
                     await _begin(conn, system, credential, operation)
-            assert await _begin(conn, system, credential)
+            for operation in OF_SERVICES:
+                change = await _begin(conn, system, credential, operation)
+                await release_hold(owner, change.id)
 
     _run(migrated_url, drive)
 
@@ -272,7 +275,7 @@ def test_a_change_has_exactly_the_owner_that_its_operation_needs(
             "FROM effects"
         )
         args = (operation.value, with_job, with_job, owners in ("job", "both"), with_run, run)
-        if owners == ("service" if operation is DETACH else "job"):
+        if owners == ("service" if operation in OF_SERVICES else "job"):
             await owner.execute(statement, args)
         else:
             with pytest.raises(psycopg.errors.CheckViolation, match="effects_one_owner"):
