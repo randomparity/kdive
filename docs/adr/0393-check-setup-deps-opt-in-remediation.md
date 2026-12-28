@@ -54,6 +54,13 @@ unchanged; the host/native line is additive.
 `check-local-libvirt.sh` and the Ansible roles remain the authoritative live-host
 gate; this stays a setup-time convenience.
 
+### Amendment (2026-12-28): interactive credential pre-flight (#4054)
+
+This is an amendment, not a new decision: escalation stays as decided above. It qualifies the
+pre-flight named there as "`sudo -v` interactive". By default `sudo -v` asks for a password
+unless every sudoers entry of the user has `NOPASSWD`, even when the command needs none. The
+interactive path now runs `sudo -n true` first, and `sudo -v` only if that fails.
+
 ## Consequences
 
 - A single command can bootstrap a host; `-y` makes it usable from provisioning
