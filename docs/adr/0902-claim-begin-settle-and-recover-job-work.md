@@ -745,7 +745,8 @@ again. A job that succeeded, waits or runs is returned as it is.
   two new objects, and those of a lost attempt remain leftovers for the retention sweep.
 - **Two callers** who ask at the same time restart the job once and get the same job.
 - **A repeated idempotency key** returns its old answer and restarts nothing.
-- **Each request that queues the job is audited** with the user who made it. A restarted job keeps its
+- **Each request that queues the job is audited** with its user, the Run and the method, in the
+  transaction that queues the job. A restarted job, as every job that is queued again, keeps its
   first requester, and the audit entry of the published core names that one.
 
 A different method is a different job, as before.

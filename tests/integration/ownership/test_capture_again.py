@@ -11,11 +11,13 @@ from uuid import UUID
 
 import pytest
 
+from kdive.db import migrate
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import JobKind, dispatch_lane_for_kind
 from kdive.jobs.handlers.artifacts import vmcore
 from kdive.mcp.responses import ToolResponse
 from kdive.providers.fault_inject.retrieve import FaultInjectRetrieve
+from kdive.security import audit
 from kdive.services.effects import EffectResult, ReturnUnsaved
 from tests.integration.ownership.converted import Scene, cancel, request_capture, run_scene
 
@@ -101,14 +103,54 @@ def test_a_restart_is_audited_with_the_user_who_asked(
     async def drive(world: Scene) -> None:
         await _fail(world)
         await _ask(world, principal="second")
-        rows = await world.rows(
-            "SELECT principal, object_id FROM audit_log WHERE transition = 'capture_vmcore:queued' "
-            "ORDER BY ts DESC LIMIT 1"
+        (entry,) = await world.rows(
+            "SELECT object_kind, object_id, transition FROM audit_log WHERE principal = 'second'"
         )
         (run,) = await world.rows("SELECT id FROM runs")
-        assert [(row["principal"], row["object_id"]) for row in rows] == [("second", run["id"])]
+        assert entry == {
+            "object_kind": "runs",
+            "object_id": run["id"],
+            "transition": "capture_vmcore:queued:kdump",
+        }
         (job,) = await world.rows("SELECT authorizing FROM jobs")
-        assert job["authorizing"]["principal"] != "second"
+        assert job["authorizing"]["principal"] == "user-1", "the job keeps its first requester"
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_restart_and_its_audit_entry_are_saved_together(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        await _fail(world)
+        with (
+            patch.object(audit, "record", side_effect=OSError("connection lost")),
+            pytest.raises(OSError, match="connection lost"),
+        ):
+            await _ask(world, principal="second")
+        await _jobs(world, "failed")
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_capture_that_migration_0228_failed_is_made_again(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    script = (migrate.SCHEMA_DIR / "0228_vmcore_captures.sql").read_text()
+    end_captures = script[script.index("    UPDATE public.jobs\n") :].split(";\n    GET ")[0]
+
+    async def drive(world: Scene) -> None:
+        await world.owner.execute("UPDATE jobs SET attempt = 1")  # waits for another attempt
+        await world.owner.execute(end_captures.encode())
+        (job,) = await world.rows(
+            "SELECT state, failure_context->>'failure_detail_reason' AS reason FROM jobs"
+        )
+        assert job == {"state": "failed", "reason": "capture_not_repeated"}
+        asked = await _ask(world)
+        assert (asked.status, asked.object_id) == ("queued", str(world.job.id)), asked
+        assert await world.work() is not None
+        await _jobs(world, "succeeded")
+        assert [pair["state"] for pair in await _pairs(world)] == ["published"]
 
     _run(migrated_url, authority_role_dsns, drive)
 
@@ -225,7 +267,7 @@ def test_two_callers_restart_a_job_once(
         assert {UUID(answer.object_id) for answer in answers} == {world.job.id}
         restarts = [record for record in caplog.records if "recycled job" in record.getMessage()]
         assert len(restarts) == 1
-        assert await _requests(world) == [*before, "capture_vmcore:queued"]
+        assert await _requests(world) == [*before, "capture_vmcore:queued:kdump"]
         await _captured_again(world, answers[0])
         assert await world.work() is None
 

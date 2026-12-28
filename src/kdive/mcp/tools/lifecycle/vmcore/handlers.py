@@ -358,7 +358,7 @@ async def _fetch_vmcore(
                         tool=_VMCORE_FETCH_KIND,
                         object_kind="runs",
                         object_id=uid,
-                        transition="capture_vmcore:queued",
+                        transition=f"capture_vmcore:queued:{capture_method.value}",
                         args={"run_id": str(uid), "job_id": str(job.id)},
                         project=run.project,
                     ),
