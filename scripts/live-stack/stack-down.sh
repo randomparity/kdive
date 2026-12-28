@@ -243,6 +243,11 @@ if ! "${here}/worker-lifecycle.sh" stop; then
   fi
   echo "WARNING: --force cannot publish worker termination evidence and may strand fences." >&2
 fi
+if live_units_installed; then
+  manage_live_units stop || [[ "$force" == "1" ]] || exit 1
+  rm -f "${LIVE_UNIT_LAUNCH_DIR}/server" "${LIVE_UNIT_LAUNCH_DIR}/reconciler"
+fi
+# Then those that no unit runs, such as the daemons of an older checkout.
 stop_daemons
 if [[ "$force" == "1" ]]; then
   echo "=== force-stopping host processes still running ==="

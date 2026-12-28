@@ -100,7 +100,8 @@ def _copied_lifecycle(tmp_path: Path, installed_python: Path) -> Path:
         .replace("/opt/kdive-live-worker-lifecycle/.venv/bin/python", str(installed_python))
         .replace(
             'source "${here}/env.sh"',
-            f'source "${{here}}/env.sh"\nrepo_root="{ROOT}"\npy="{sys.executable}"',
+            f'source "${{here}}/env.sh"\nrepo_root="{ROOT}"\npy="{sys.executable}"\n'
+            f'LIVE_UNIT_LAUNCH_DIR="{tmp_path}"\nsystemctl() {{ ${{NO_LIVE_UNITS:-true}}; }}',
         ),
         encoding="utf-8",
     )
@@ -171,6 +172,24 @@ def test_lifecycle_compatibility_command_succeeds_without_a_lifecycle_request(
 
     assert result.returncode == 0, result.stderr
     assert result.stdout == ""
+
+
+def test_lifecycle_compatibility_command_exits_3_without_the_live_units(tmp_path: Path) -> None:
+    """The native job never installs them, so it must report that and not start a stack."""
+    from kdive.processes.lifecycle.systemd.systemd_worker_contract import (
+        lifecycle_protocol_identity,
+    )
+
+    installed_python = _installed_protocol_python(tmp_path, lifecycle_protocol_identity())
+    result = subprocess.run(
+        ["bash", str(_copied_lifecycle(tmp_path, installed_python)), "compatibility"],
+        env=_lifecycle_env(tmp_path, KDIVE_PYTHON=sys.executable, NO_LIVE_UNITS="false"),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 3
+    assert "units of the live server and reconciler are missing" in result.stderr
 
 
 def test_lifecycle_compatibility_command_exits_3_on_mismatch(tmp_path: Path) -> None:
@@ -417,9 +436,8 @@ def test_configured_worker_count_rejects_an_int64_wrapping_value() -> None:
     The regex bounds sign and format but not magnitude, and bash arithmetic is 64-bit signed, so
     `((count <= MAX_WORKER_COUNT))` was true for anything that wrapped below zero. 2^63 is the
     minimal such value, landing exactly on INT64_MIN. It did not merely bypass the bound: the
-    unwrapped string reached the launch loop, whose `index <= count` ran ZERO times, while
-    `DAEMON_COUNT` went negative and disabled the settle gate — so a stack with no workers at all
-    reported a *surplus*. The ceiling must therefore bound the value's MAGNITUDE before any
+    unwrapped string reached the launch loop, whose `index <= count` ran ZERO times — so a stack
+    with no workers at all came up. The ceiling must therefore bound its MAGNITUDE before any
     arithmetic touches it: a numeric bound at either end is evaluated after the wrap and cannot
     see it, which is why 2^64+1 below slips a two-sided numeric check as readily as a one-sided one.
     """
@@ -441,16 +459,72 @@ def test_configured_worker_count_rejects_an_int64_wrapping_value() -> None:
         assert not result.stdout, f"a refused count must print nothing, got {result.stdout!r}"
 
 
-def test_ordinary_daemon_settle_shortage_returns_without_removed_worker_state() -> None:
+@pytest.mark.parametrize(
+    ("active", "restarts", "settles"), [("true", 0, True), ("false", 0, False), ("true", 1, False)]
+)
+def test_bring_up_fails_when_a_daemon_exits_or_was_started_again(
+    active: str, restarts: int, settles: bool
+) -> None:
     result = _lib(
-        "set -u\n"
-        "sleep() { :; }\n"
-        "daemon_pids() { :; }\n"
-        "DAEMON_COUNT=1\n"
+        "set -u\nsleep() { :; }\n"
+        f'systemctl() {{ if [[ "$1" == show ]]; then echo {restarts}; else {active}; fi; }}\n'
         "wait_for_daemons_to_settle\n",
     )
+    assert (result.returncode == 0) is settles, result.stderr
+    assert ("kdive-live-server.service exited during startup" in result.stderr) is not settles
+
+
+def test_bring_up_stops_before_the_workers_when_the_units_are_missing(tmp_path: Path) -> None:
+    result = _lib(
+        f'repo_root="{tmp_path}"\npy=/bin/true\nlog_dir="{tmp_path}"\n'
+        "systemctl() { return 1; }\nrestart_host_processes\n"
+    )
+    assert result.returncode != 0
+    assert "deploy/systemd/install-live-worker-lifecycle.sh" in result.stderr
+    assert "worker" not in result.stderr.replace("live-worker-lifecycle", "")
+
+
+def test_a_refused_unit_request_names_the_group_and_the_package() -> None:
+    result = _lib("systemctl() { return 1; }\nmanage_live_units stop\n")
     assert result.returncode == 1
-    assert "unbound variable" not in result.stderr
+    assert "kdive-live-control" in result.stderr
+    assert "polkitd on Debian" in result.stderr
+
+
+def test_the_launch_file_is_private_and_carries_the_environment_literally(tmp_path: Path) -> None:
+    """It holds passwords, and its values can hold anything that a shell would expand."""
+    python = tmp_path / "python"
+    python.write_text('#!/bin/sh\nprintf "%s|" "$*" "$KDIVE_ODD" "$PWD" "$(umask)"\n')
+    python.chmod(0o755)
+    odd = "a 'b' \"c\" $(touch x) `d`\n\\e"
+    result = _lib(
+        f'repo_root="{tmp_path}"\npy="{python}"\nlog_dir="{tmp_path}"\n'
+        f'LIVE_UNIT_LAUNCH_DIR="{tmp_path}"\numask 027\n'
+        "write_live_unit_launch server postgresql://u:p@h/d\n",
+        KDIVE_ODD=odd,
+        KDIVE_SERVICE_RUN_SOCKET="/elsewhere",
+    )
+    assert result.returncode == 0, result.stderr
+    launch = tmp_path / "server"
+    assert launch.stat().st_mode & 0o777 == 0o600
+    assert "KDIVE_SERVICE_RUN_SOCKET" not in launch.read_text(encoding="utf-8")
+    subprocess.run(["/bin/bash", str(launch)], check=True, env={}, cwd="/")
+    log = (tmp_path / "server.log").read_text(encoding="utf-8")
+    assert log == f"-m kdive server|{odd}|{tmp_path}|0027|"
+
+
+def _fake_live_units(tmp_path: Path) -> str:
+    """Return shell code that stands in for systemd: a start runs what the units would run."""
+    return (
+        f'LIVE_UNIT_LAUNCH_DIR="{tmp_path}"\n'
+        "systemctl() {\n"
+        f'  echo "$*" >>"{tmp_path}/systemctl"\n'
+        '  [[ "$*" != *" start "* ]] || {\n'
+        '    env -i /bin/bash "$LIVE_UNIT_LAUNCH_DIR/server"\n'
+        '    env -i /bin/bash "$LIVE_UNIT_LAUNCH_DIR/reconciler"\n'
+        "  }\n"
+        "}\n"
+    )
 
 
 def _stop_daemons_signals(pid_expr: str) -> str:
@@ -642,7 +716,8 @@ def test_witness_stop_precedes_the_ordinary_host_daemon_stop(tmp_path: Path) -> 
     period without asking the operator to reproduce pid discovery and privilege handling.
     """
     text = (ROOT / "scripts/live-stack/stack-down.sh").read_text()
-    assert text.index('worker-lifecycle.sh" stop') < text.index("stop_daemons")
+    assert text.index('worker-lifecycle.sh" stop') < text.index("manage_live_units stop")
+    assert text.index("manage_live_units stop") < text.index("stop_daemons")
     # Not a bare `"wait" in stderr` — the pre-fix message already said "the ten-second wait only
     # warns", so that substring passes against the very message this test exists to reject.
     # Killing abandons a running job, so the message must not stop at the command: it has to say
@@ -791,6 +866,7 @@ def test_down_force_stops_backends_only_after_forced_daemon_stop(tmp_path: Path)
     lifecycle.chmod(0o755)
     (script_dir / "lib.sh").write_text(
         f'repo_root="{tmp_path}"\n'
+        "live_units_installed() { false; }\n"
         f'stop_daemons() {{ echo graceful >>"{events}"; }}\n'
         f'force_stop_daemons() {{ echo force >>"{events}"; }}\n'
         f'docker() {{ echo docker >>"{events}"; }}\n',
@@ -804,6 +880,47 @@ def test_down_force_stops_backends_only_after_forced_daemon_stop(tmp_path: Path)
     )
     assert result.returncode == 0, result.stderr
     assert events.read_text().splitlines() == ["lifecycle", "graceful", "force", "docker"]
+
+
+@pytest.mark.parametrize(
+    ("installed", "stopped", "force", "ran"),
+    [
+        (True, True, False, ["units", "graceful", "docker"]),
+        (False, True, False, ["graceful", "docker"]),
+        (True, False, False, ["units"]),
+        (True, False, True, ["units", "graceful", "force", "docker"]),
+    ],
+)
+def test_down_stops_the_units_first_and_forgets_their_environment(
+    tmp_path: Path, installed: bool, stopped: bool, force: bool, ran: list[str]
+) -> None:
+    script_dir = tmp_path / "scripts/live-stack"
+    script_dir.mkdir(parents=True)
+    shutil.copy(ROOT / "scripts/live-stack/stack-down.sh", script_dir / "stack-down.sh")
+    (script_dir / "worker-lifecycle.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+    (script_dir / "worker-lifecycle.sh").chmod(0o755)
+    launches = [tmp_path / "server", tmp_path / "reconciler"]
+    for launch in launches:
+        launch.touch()
+    note = f'>>"{tmp_path}/events"'
+    (script_dir / "lib.sh").write_text(
+        f'repo_root="{tmp_path}"\nLIVE_UNIT_LAUNCH_DIR="{tmp_path}"\n'
+        f"live_units_installed() {{ {str(installed).lower()}; }}\n"
+        f"manage_live_units() {{ echo units {note}; {str(stopped).lower()}; }}\n"
+        f"stop_daemons() {{ echo graceful {note}; }}\n"
+        f"force_stop_daemons() {{ echo force {note}; }}\n"
+        f"docker() {{ echo docker {note}; }}\n",
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        ["bash", str(script_dir / "stack-down.sh"), *["--force"] * force],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (result.returncode == 0) is ("docker" in ran), result.stderr
+    assert (tmp_path / "events").read_text().splitlines() == ran
+    assert any(launch.exists() for launch in launches) is not (installed and "docker" in ran)
 
 
 def test_down_force_keeps_backends_up_when_forced_daemon_stop_fails(tmp_path: Path) -> None:
@@ -820,6 +937,7 @@ def test_down_force_keeps_backends_up_when_forced_daemon_stop_fails(tmp_path: Pa
     lifecycle.chmod(0o755)
     (script_dir / "lib.sh").write_text(
         f'repo_root="{tmp_path}"\n'
+        "live_units_installed() { false; }\n"
         f'stop_daemons() {{ echo graceful >>"{events}"; }}\n'
         f'force_stop_daemons() {{ echo force >>"{events}"; return 1; }}\n'
         f'docker() {{ echo docker >>"{events}"; }}\n',
@@ -1391,6 +1509,7 @@ def _isolated_stack_down(tmp_path: Path, events: Path, lib_extra: str = "") -> P
         "resolve_libvirt_uri\n"
         f'repo_root="{tmp_path}"\n'
         f'KDIVE_ROOTFS_DIR="{tmp_path}/rootfs"\n'
+        "live_units_installed() { false; }\n"
         f'stop_daemons() {{ echo graceful >>"{events}"; }}\n'
         f'force_stop_daemons() {{ echo force >>"{events}"; }}\n'
         f'docker() {{ echo docker >>"{events}"; }}\n'
@@ -2140,8 +2259,7 @@ def test_server_and_worker_receive_the_same_libvirt_endpoint(tmp_path: Path) -> 
         ROOT / "scripts/live-stack/lib.sh",
         f'repo_root="{tmp_path}"\n'
         f'py="{python}"\n'
-        f'log_dir="{tmp_path / "logs"}"\n'
-        "stop_daemons() { :; }\n"
+        f'log_dir="{tmp_path / "logs"}"\n' + _fake_live_units(tmp_path) + "stop_daemons() { :; }\n"
         "require_free_http_port() { :; }\n"
         "wait_for_daemons_to_settle() { :; }\n"
         "restart_host_processes\n"
@@ -2382,7 +2500,8 @@ def test_restart_host_processes_names_recover_when_diagnostics_fail(tmp_path: Pa
     result = _sourced(
         ROOT / "scripts/live-stack/lib.sh",
         f'repo_root="{tmp_path}"\npy=/bin/true\nlog_dir="{tmp_path / "logs"}"\n'
-        "restart_host_processes\n",
+        + _fake_live_units(tmp_path)
+        + "restart_host_processes\n",
         {**os.environ, "KDIVE_LIBVIRT_URI": "qemu:///system"},
     )
 
@@ -3256,8 +3375,8 @@ def test_worker_evidence_filters_silence_deeply_nested_json_failure(
 def test_restart_host_processes_starts_ordinary_daemons_and_lifecycle_workers() -> None:
     text = (ROOT / "scripts/live-stack/lib.sh").read_text()
     assert "restart_host_processes" in text
-    assert "-m kdive server" in text
-    assert "-m kdive reconciler" in text
+    assert "write_live_unit_launch server" in text
+    assert "write_live_unit_launch reconciler" in text
     assert 'worker-lifecycle.sh" start' in text
 
 
@@ -3306,7 +3425,7 @@ def test_restart_host_processes_guards_the_port_after_stopping_daemons() -> None
     text = (ROOT / "scripts/live-stack/lib.sh").read_text()
     stop = text.index("\n  stop_daemons\n")
     guard = text.index("require_free_http_port || return 1")
-    launch = text.index('setsid nohup "$py" -m kdive server')
+    launch = text.index("manage_live_units start")
     assert stop < guard < launch, "guard must sit between stop_daemons and the server launch"
 
 
@@ -4340,8 +4459,7 @@ def test_host_daemon_children_receive_only_their_role_database_authority(tmp_pat
     result = _lib(
         f'repo_root="{tmp_path}"\n'
         f'py="{python}"\n'
-        f'log_dir="{tmp_path / "logs"}"\n'
-        "stop_daemons() { :; }\n"
+        f'log_dir="{tmp_path / "logs"}"\n' + _fake_live_units(tmp_path) + "stop_daemons() { :; }\n"
         "require_free_http_port() { :; }\n"
         "wait_for_daemons_to_settle() { :; }\n"
         "restart_host_processes\n",
@@ -4361,9 +4479,8 @@ def test_host_daemon_children_receive_only_their_role_database_authority(tmp_pat
         time.sleep(0.05)
     rows = probe.read_text(encoding="utf-8").splitlines()
     assert set(rows) == {
-        "-m kdive server|server-canary|<missing>|server-canary|<missing>|<missing>|<missing>",
-        "-m kdive reconciler|reconciler-canary|<missing>|<missing>|<missing>|reconciler-canary|"
-        "<missing>",
+        "-m kdive server|server-canary|<missing>|<missing>|<missing>|<missing>|<missing>",
+        "-m kdive reconciler|reconciler-canary|<missing>|<missing>|<missing>|<missing>|<missing>",
     }
 
 
@@ -4394,21 +4511,21 @@ def test_restart_host_processes_routes_the_fleet_through_the_lifecycle_boundary(
     result = _lib(
         f'repo_root="{tmp_path}"\n'
         f'py="{python}"\n'
-        f'log_dir="{tmp_path / "logs"}"\n'
-        "stop_daemons() { :; }\n"
+        f'log_dir="{tmp_path / "logs"}"\n' + _fake_live_units(tmp_path) + "stop_daemons() { :; }\n"
         "require_free_http_port() { :; }\n"
         "wait_for_daemons_to_settle() { :; }\n"
-        "restart_host_processes || echo 'BRING_UP_FAILED'\n"
-        'echo "DAEMON_COUNT=${DAEMON_COUNT}"\n',
+        "restart_host_processes || echo 'BRING_UP_FAILED'\n",
         KDIVE_WORKER_COUNT="3",
     )
     assert result.returncode == 0, result.stderr
     assert "BRING_UP_FAILED" not in result.stdout, (
         f"bring-up must succeed against the stubs: {result.stdout}\n{result.stderr}"
     )
-    assert "DAEMON_COUNT=2" in result.stdout, (
-        f"the settle gate must expect only server + reconciler: {result.stdout}"
-    )
+    units = "kdive-live-server.service kdive-live-reconciler.service"
+    assert (tmp_path / "systemctl").read_text().splitlines()[-2:] == [
+        f"--no-ask-password stop {units}",
+        f"--no-ask-password start {units}",
+    ]
     assert events.read_text().splitlines() == [
         "diagnostics expected=<unset>",
         "stop expected=<unset>",
@@ -4839,6 +4956,7 @@ def test_services_stage_reconciles_the_app_tier(tmp_path: Path) -> None:
     # The reconcile is the contract; this is the guard on the harness itself. --skip-libvirt is
     # legal under --stage services (only --stage backends rejects it), so the stage gate is still
     # exercised while the privileged block stays unreached.
+    recorded = recorded.replace("REFUSED systemctl cat kdive-live-server.service", "")
     assert "REFUSED" not in recorded, f"bring-up attempted a privileged call: {recorded}"
 
 

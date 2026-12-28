@@ -361,6 +361,9 @@ for required_payload in (
     "kdive-service-witness.socket",
     "kdive-service-witness@.service",
     "kdive-service-run.conf",
+    "kdive-live-server.service",
+    "kdive-live-reconciler.service",
+    "50-kdive-live-stack.rules",
     "libvirtd-live.conf",
     "virtqemud-live.conf",
 ):

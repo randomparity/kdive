@@ -6,10 +6,11 @@ The suite drives the full kdive spine over the real MCP HTTP transport against a
 [ADR-0042](../../adr/0042-live-stack-e2e-mcp-http.md) for the original decision and
 [the live-testing map](live-testing.md) for the test tiers and prerequisites.
 
-The `server` and `reconciler` run as ordinary operator-owned host processes. Workers run in the
+The `server` and `reconciler` run as the operator, in the units `kdive-live-server.service` and
+`kdive-live-reconciler.service`. Workers run in the
 fixed `kdive-live-worker@1..8.service` units through the installed lifecycle socket. All use the
 `docker-compose.yml` backends, so qemu disk-image and kernel-tree paths resolve on the libvirt
-host. The supported worker path has no direct-process fallback (ADR-0574).
+host. Nothing runs without its unit (ADR-0574).
 
 For the **remote** `qemu+tls://` variant — driving the spine against a host the worker tier does
 not share a filesystem with — see [remote-live-stack.md](remote-live-stack.md); it reuses this
@@ -300,9 +301,22 @@ From a source checkout, run the convenience wrapper:
 scripts/live-stack/stack-services.sh
 ```
 
-Systemd retains each exact worker invocation, while server and reconciler remain ordinary host
-processes. Each process waits up to ten seconds at start for its first database connection and
-exits if it cannot get one, so `stack-services.sh` waits past that budget and fails if either ordinary daemon
+Systemd retains each exact worker invocation. The server and reconciler run as you, from this
+checkout and with the environment of the shell that ran `stack-services.sh`. That environment lies in
+`/run/kdive/live-stack` until `stack-down.sh` or a reboot; only you can read it. After a reboot, run
+`stack-services.sh` again.
+
+You may start, stop and restart these two units without a password, for example
+`systemctl restart kdive-live-server`. A restart uses the same environment again. This needs
+membership in `kdive-live-control` and polkit (package `polkitd` on Debian and Ubuntu, `polkit`
+elsewhere). systemd also starts a daemon again when it exits with an error, and
+[records each start](../systemd.md#recorded-starts-and-ends).
+
+If `stack-services.sh` says that the units are missing, the host was prepared for an older checkout:
+run the installer or the playbook from [Prerequisites](#prerequisites) again.
+
+Each process waits up to ten seconds at start for its first database connection and
+exits if it cannot get one, so `stack-services.sh` waits past that budget and fails if either daemon
 exits or the requested worker slots do not report `started`. If it fails, read
 `.live-stack-logs/*.log` for server/reconciler and run
 `scripts/live-stack/worker-lifecycle.sh diagnostics` for the retained worker invocations:
