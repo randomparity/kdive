@@ -17,11 +17,12 @@ from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import JobKind
 from kdive.jobs.handlers import change_guard, systems
 from kdive.jobs.handlers.change_guard import PROVED_ON_FAKE, FakeCase
-from kdive.jobs.handlers.runs import install
+from kdive.jobs.handlers.runs import boot, install
 from kdive.jobs.payloads import (
     ActivePayloadModel,
     AuthorizeSshKeyPayload,
     Authorizing,
+    BootPayload,
     InstallPayload,
     ReprovisionPayload,
     SystemPayload,
@@ -53,7 +54,10 @@ _JOBS: dict[JobKind, tuple[SystemState, Callable[..., ActivePayloadModel], dict[
     ),
     JobKind.AUTHORIZE_SSH_KEY: (SystemState.READY, AuthorizeSshKeyPayload, {"public_key": "k"}),
     JobKind.INSTALL: (SystemState.READY, InstallPayload, {}),
+    JobKind.BOOT: (SystemState.READY, BootPayload, {}),
 }
+
+_OF_A_RUN = {JobKind.INSTALL: install, JobKind.BOOT: boot}
 
 
 class _NoProvider(FaultInjectInventory):
@@ -91,7 +95,7 @@ def _refusal(
             system = await seed_system(owner, system_state=state)
             await owner.execute("UPDATE resources SET kind = %s", (kind.value,))
             target = {"system_id": str(system)}
-            if operation is JobKind.INSTALL:
+            if operation in _OF_A_RUN:
                 run = await seed_run(owner, system, run_state=RunState.SUCCEEDED)
                 await owner.execute("UPDATE runs SET kernel_ref = 'kernel'")
                 await owner.execute(
@@ -110,9 +114,10 @@ def _refusal(
                     "UPDATE worker_incarnations SET authority_kind = 'docker', "
                     "authority_binding = authority_binding - 'boot_id'"
                 )
-            module = install if operation is JobKind.INSTALL else systems
+            module = _OF_A_RUN.get(operation, systems)
             handler: Callable[..., Any] = getattr(module, f"{operation.value}_handler")
-            ports = {"artifact_store": object()} if operation is JobKind.TEARDOWN else {}
+            stores = operation in (JobKind.TEARDOWN, JobKind.BOOT)
+            ports = {"artifact_store": object()} if stores else {}
             resolver = ProviderResolver({kind: _runtime(recovery)})
             with pytest.raises(CategorizedError) as refused:
                 await run_claimed(handler, worker, job, resolver=resolver, **ports)

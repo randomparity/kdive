@@ -19,6 +19,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.providers.fault_inject.guest import BootScript, FakeGuest
 from kdive.providers.infra.reaping import HostDomains, HostIdProblem, OwnedDomain
+from kdive.providers.ports.running_kernel import RunningKernel
 
 
 def synthetic_host_id(host: str) -> UUID:
@@ -71,6 +72,20 @@ class FaultInjectInventory:
     def change_guest(self, domain_name: str, change: Callable[[FakeGuest], FakeGuest]) -> None:
         with self._lock:
             self._guests[domain_name] = change(self._guests.get(domain_name, FakeGuest()))
+
+    def running_kernel(self, system_id: UUID, run_id: UUID) -> RunningKernel:
+        """Answer ``RunningKernelPort``; without an install seen here, the kernel is unknown."""
+        with self._lock:
+            guests = [
+                self._guests[name]
+                for name, owner in self._domains.items()
+                if owner == system_id and name in self._guests
+            ]
+        if len(guests) != 1 or guests[0].installed is None:
+            return RunningKernel.UNKNOWN
+        running = guests[0].running
+        own = running is not None and running.run_id == run_id
+        return RunningKernel.EXPECTED if own else RunningKernel.OTHER
 
     def script_boot(self, domain_name: str, script: BootScript) -> None:
         """Say what the domain's later boots do."""

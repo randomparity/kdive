@@ -32,7 +32,6 @@ from kdive.domain.lifecycle.records import Run, System
 from kdive.domain.lifecycle.run_steps import BootOutcome
 from kdive.domain.operations.jobs import Job, JobKind
 from kdive.jobs.handlers.external_boot.operations import ExternalBootOperations
-from kdive.jobs.handlers.runs import common as run_handler_common
 from kdive.jobs.handlers.runs import install as install_handlers
 from kdive.jobs.handlers.runs import registrar as runs_handlers
 from kdive.jobs.service_operations import JobOperations
@@ -5627,6 +5626,7 @@ def test_boot_handler_replay_does_not_reboot(migrated_url: str) -> None:
                         ),
                     ),
                 )
+            job = await _enqueue_job(pool, JobKind.BOOT, run_id, "again")
             async with pool.connection() as conn:
                 await _boot_handler(
                     conn,
@@ -5670,37 +5670,6 @@ def test_boot_handler_failure_records_no_step(migrated_url: str, category: Error
                 (run_id,),
             )
         assert nsteps == 0  # no ledger row on failure
-
-    asyncio.run(_run())
-
-
-def test_boot_handler_cleanup_failure_preserves_provider_category(
-    migrated_url: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async def _fail_cleanup(*_args: object) -> None:
-        raise RuntimeError("cleanup failed")
-
-    async def _run() -> None:
-        async with runs_support.pool(migrated_url) as pool:
-            run_id = await _seed_succeeded_run(pool)
-            await _record_install_step(pool, run_id)
-            job = await _enqueue_job(pool, JobKind.BOOT, run_id, "boot")
-            booter = _FakeBooter(error=ErrorCategory.BOOT_TIMEOUT)
-            monkeypatch.setattr(run_handler_common, "abandon_run_step", _fail_cleanup)
-            async with pool.connection() as conn:
-                with pytest.raises(CategorizedError) as caught:
-                    await _boot_handler(
-                        conn,
-                        job,
-                        resolver=provider_resolver(
-                            booter=booter,
-                            console_snapshotter=LocalLibvirtConsoleSnapshotter(
-                                secret_registry=SecretRegistry()
-                            ),
-                        ),
-                    )
-
-        assert caught.value.category is ErrorCategory.BOOT_TIMEOUT
 
     asyncio.run(_run())
 

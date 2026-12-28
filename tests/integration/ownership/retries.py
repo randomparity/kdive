@@ -361,7 +361,12 @@ async def dispatch(
     registry.register(
         JobKind.BOOT,
         lambda conn, job: boot.boot_handler(
-            conn, job, resolver=resolver, artifact_store=store, incarnation_credential=credential
+            conn,
+            job,
+            resolver=resolver,
+            artifact_store=store,
+            secret_registry=secrets,
+            incarnation_credential=credential,
         ),
     )
     actual = registry.get(case.job.kind)

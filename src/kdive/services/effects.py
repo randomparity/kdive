@@ -45,6 +45,7 @@ class EffectOperation(StrEnum):
     TEARDOWN = "teardown"
     AUTHORIZE_SSH_KEY = "authorize_ssh_key"
     INSTALL = "install"
+    BOOT = "boot"
     DEBUG_DETACH = "debug_detach"
 
 

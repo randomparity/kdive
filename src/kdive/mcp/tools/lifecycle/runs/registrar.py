@@ -721,6 +721,10 @@ def _register_runs_boot(
         Otherwise the call is refused, also with `force`, and `data.reason` and the suggested next
         action say what to do. See `data.steps_outdated` in `runs.get`.
 
+        A boot holds its System until its result is saved. If the result cannot be found out, the
+        job fails with `change_result_unknown` and is not repeated: call `systems.reprovision` or
+        `systems.teardown`.
+
         Remote-libvirt external boot requires an initrd with the build. Without one, this call
         returns `configuration_error` before activation. Create a new Run without `build_ref`,
         upload a build with an initrd, then complete the build, install, and boot the new Run.

@@ -372,6 +372,7 @@ class Scene:
             JobKind.REPROVISION: "reprovisioning",
             JobKind.AUTHORIZE_SSH_KEY: "ready",
             JobKind.INSTALL: "ready",
+            JobKind.BOOT: "ready",
         }[self.operation]
         effects = await self.rows("SELECT result, closed_at FROM effects ORDER BY begun_at")
         assert [effect["closed_at"] is None for effect in effects].count(True) == 1

@@ -125,7 +125,7 @@ def test_each_attempt_keeps_its_own_console(migrated_url: str, authority_role_ds
     run_installed(migrated_url, authority_role_dsns, drive)
 
 
-def test_a_late_worker_cannot_touch_the_evidence_of_the_next_attempt(
+def test_a_late_worker_saves_no_evidence_and_the_next_attempt_waits_for_it(
     migrated_url: str, authority_role_dsns: _Dsns
 ) -> None:
     async def drive(world: Scene) -> None:
@@ -138,11 +138,11 @@ def test_a_late_worker_cannot_touch_the_evidence_of_the_next_attempt(
                 "clock_timestamp()) + 0.01)) FROM jobs WHERE id = %s",
                 (UUID(requested.object_id),),
             )
-            assert await world.work() is not None, "no other worker took the job over"
-            step = await _step(world)
-            assert step is not None and step["boot_outcome"] == "ready"
-            assert sorted(world.store.objects.values()) == [b"late\n", b"next\n"]
-
+            assert await world.work() is None, "another boot began before the late one had ended"
+        assert await _saved(world) == {}
+        assert await world.work() is not None
+        step = await _step(world)
+        assert step is not None and step["boot_outcome"] == "ready"
         assert (await job_row(world, requested))["state"] == "succeeded"
         assert await _saved(world) == {step["evidence_artifact_id"]: b"next\n"}
 
