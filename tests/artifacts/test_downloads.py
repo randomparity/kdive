@@ -135,7 +135,7 @@ def test_a_link_names_its_version_and_keeps_the_object_past_its_expiry(
         assert query["versionId"] == ["v7"]
         signed = datetime.strptime(query["X-Amz-Date"][0], "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
         assert link.expires_at == signed + timedelta(seconds=900)
-        assert await _state(migrated_url) == (link.expires_at + CLOCK_ALLOWANCE, None)
+        assert await _state(migrated_url) == (link.expires_at + timedelta(minutes=15), None)
 
     asyncio.run(run())
 

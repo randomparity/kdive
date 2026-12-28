@@ -91,13 +91,17 @@ def test_write_report_artifacts_xlsx_puts_named_data_and_presigns(migrated_url: 
     store = _RecordingStore()
     expected_xlsx = render_xlsx(report)
 
-    async def _run() -> dict[str, str]:
+    async def _run() -> tuple[dict[str, str], list[tuple[object, ...]]]:
         async with _pool(migrated_url) as pool, pool.connection() as conn:
-            return await write_report_artifacts(
+            links = await write_report_artifacts(
                 conn, report, ("xlsx",), store=store, report_id=report_id, ttl=900
             )
+            cur = await conn.execute(
+                "SELECT object_key FROM object_downloads WHERE protected_until > now()"
+            )
+            return links, await cur.fetchall()
 
-    refs = asyncio.run(_run())
+    refs, kept = asyncio.run(_run())
 
     # One xlsx put carrying the rendered workbook, the fixed object name, and the report
     # owner_id.
@@ -113,4 +117,5 @@ def test_write_report_artifacts_xlsx_puts_named_data_and_presigns(migrated_url: 
     # The presign uses the stored key and the requested ttl, and surfaces under the xlsx ref.
     stored_key = put.key()
     assert store.presigns == [(stored_key, 900)]
+    assert kept == [(stored_key,)]
     assert f"/{stored_key}?versionId=test-version&" in refs["xlsx"]
