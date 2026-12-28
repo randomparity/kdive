@@ -25,6 +25,11 @@ _AUDIT_COLUMNS = (
     "transition",
     "args_digest",
 )
+# Where the worker may write only some columns, the grant covers just these.
+_WRITTEN_COLUMNS = {
+    ("public.audit_log", "INSERT"): _AUDIT_COLUMNS,
+    ("public.guest_crashes", "UPDATE"): ("seen_at",),
+}
 _DEFINER_SIGNATURE = "public.discharge_system_mutation_obligations(uuid)"
 
 
@@ -38,11 +43,12 @@ def _violations(conn: psycopg.Connection[Any], coverage: list[dict[str, str]]) -
     for entry in coverage:
         write_id = entry["id"]
         if entry["route"] == "direct":
-            if entry["table"] == "public.audit_log" and entry["privilege"] == "INSERT":
+            columns = _WRITTEN_COLUMNS.get((entry["table"], entry["privilege"]))
+            if columns is not None:
                 row = conn.execute(
                     "SELECT bool_and(has_column_privilege(%s, %s, column_name, %s)) "
                     "FROM unnest(%s::text[]) AS column_name",
-                    (_WORKER, entry["table"], entry["privilege"], list(_AUDIT_COLUMNS)),
+                    (_WORKER, entry["table"], entry["privilege"], list(columns)),
                 ).fetchone()
             else:
                 row = conn.execute(

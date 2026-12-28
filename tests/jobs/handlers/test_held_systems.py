@@ -10,7 +10,6 @@ import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from functools import partial
-from types import SimpleNamespace
 from typing import Any, cast
 from uuid import UUID, uuid4
 
@@ -21,7 +20,6 @@ from pydantic import BaseModel
 
 from kdive.db.repositories import JOBS
 from kdive.domain.capacity.state import JobState, SystemDeviceState, SystemState
-from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.operations.jobs import Job, JobKind
 from kdive.domain.operations.sysrq import SysRqCommand
 from kdive.jobs import payloads, queue
@@ -52,23 +50,12 @@ class _Reached(BaseException):
 
 
 class _Provider:
-    """Stops a handler when it asks for the provider, or at the first call to one of its ports."""
-
-    def __init__(self, *, bind: bool) -> None:
-        self._bind = bind
+    """Stops a handler when it asks for the provider."""
 
     async def binding_for_system(self, *_args: object, **_kwargs: object) -> object:
-        if not self._bind:
-            raise _Reached
-        return SimpleNamespace(
-            kind=ResourceKind.LOCAL_LIBVIRT,
-            runtime=SimpleNamespace(controller=self, system_handle=lambda *_: "domain"),
-        )
+        raise _Reached
 
     binding_for_run = binding_for_system
-
-    def force_crash(self, _domain: str) -> None:
-        raise _Reached
 
 
 @dataclass(frozen=True)
@@ -82,7 +69,6 @@ class _Case:
     args: Mapping[str, Any] = field(default_factory=dict)
     fields: Mapping[str, Any] = field(default_factory=dict)
     row: str | None = None  # the payload field that names the seeded snapshot or device
-    bind: bool = False
 
 
 _SECRETS = SecretRegistry()
@@ -140,7 +126,7 @@ _CASES = (
         args=_DEVICE,
         fields={"action": "resume"},
     ),
-    _Case(_K.FORCE_CRASH, control.force_crash_handler, _P.SystemPayload, bind=True),
+    _Case(_K.FORCE_CRASH, control.force_crash_handler, _P.SystemPayload, args=_DEVICE),
     _Case(
         _K.DIAGNOSTIC_SYSRQ,
         diagnostic_sysrq.diagnostic_sysrq_handler,
@@ -251,9 +237,7 @@ def test_a_claimed_job_does_not_touch_a_held_system(
             await connect(authority_role_dsns("kdive_worker")) as worker,
         ):
             system, job = await _seed(conn, case)
-            call = partial(
-                case.handler, worker, job, resolver=_Provider(bind=case.bind), **case.args
-            )
+            call = partial(case.handler, worker, job, resolver=_Provider(), **case.args)
             if not held:
                 with pytest.raises(_Reached):
                     await call()
@@ -286,7 +270,7 @@ def test_the_worker_returns_a_job_it_could_not_start(
                 return await systems.teardown_handler(
                     handler_conn,
                     job,
-                    resolver=cast(Any, _Provider(bind=False)),
+                    resolver=cast(Any, _Provider()),
                     artifact_store=_ANY,
                     secret_registry=_SECRETS,
                     credential=_CREDENTIAL,

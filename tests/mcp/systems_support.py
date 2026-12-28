@@ -48,6 +48,7 @@ from kdive.providers.local_libvirt.lifecycle.rootfs.overlay_customize import (
     authorized_key_customizer,
 )
 from kdive.providers.local_libvirt.profile_policy import LocalLibvirtProfilePolicy
+from kdive.providers.ports.guest_crash import CrashAnswer, GuestCrashPort
 from kdive.providers.ports.lifecycle import (
     DEBUG_TRANSPORT_KINDS,
     INTROSPECTION_MODES,
@@ -160,6 +161,16 @@ def upload_profile() -> dict[str, Any]:
     return profile
 
 
+class AlwaysCrashed:
+    """A ``GuestCrashPort`` for a guest that crashes whenever it is asked to."""
+
+    def mark(self, domain_name: str) -> str:
+        return "mark"
+
+    def crashed_since(self, domain_name: str, mark: str) -> CrashAnswer:
+        return CrashAnswer.CRASHED
+
+
 def provider_resolver(
     *,
     provisioner: object | None = None,
@@ -193,6 +204,7 @@ def provider_resolver(
     authority_sender: object | None = None,
     hotplugger: object | None = None,
     forced_unplug_devices: frozenset[HotplugDeviceKind] = frozenset(),
+    guest_crash: GuestCrashPort | None = AlwaysCrashed(),  # noqa: B008 - it has no state
 ) -> ProviderResolver:
     """Return a local-libvirt resolver with optional fake runtime ports.
 
@@ -263,6 +275,7 @@ def provider_resolver(
             supports_crash_watch=supports_crash_watch,
         ),
         change_recovery=TEST_CHANGE_RECOVERY,
+        guest_crash=guest_crash,
         rootfs=RootfsCapabilities(validator=lambda _: None),
         platform_root_cmdline=platform_root_cmdline,
         bootstrap_key=(

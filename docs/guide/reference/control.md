@@ -56,14 +56,22 @@ unsupported provider is refused before enqueue.
 
 `implemented` · `destructive`
 
-Request a deliberate panic through the provider; advance ready->crashing->crashed.
+Crash the guest once through its provider; advance ready->crashing->crashed.
 
 Requires the project's admin role and profile destructive-operation opt-in. While an
 active external boot restricts the System, provide its owning run_id; another Run or
 no Run is refused. Other restricting activation states can refuse the operation.
-Returns a job handle; poll jobs.wait. This operation does not capture a vmcore, and its
-success alone does not prove the guest produced one. Check systems.get and console
-evidence before vmcore.fetch, then wait for capture success before analysis.
+Returns a job handle; poll jobs.wait. The job succeeds only when the provider saw the guest
+crash after the request. It waits a minute for that. If no crash was seen, the job fails
+(`reason`: crash_not_observed, crash_unknown or crash_check_failed), and the System stays
+crashing. KDIVE does not ask the guest again, but goes on looking, and the System can still
+become crashed. The ways out are systems.reprovision and systems.teardown; both destroy the
+evidence in the guest.
+Refused if the provider cannot report a crash, as remote-libvirt (`crash_not_observable`),
+or if the state of the guest is unknown (`change_result_unknown`).
+This operation does not capture a vmcore, and its success alone does not prove the guest
+produced one. Check console evidence before vmcore.fetch, then wait for capture success
+before analysis.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|

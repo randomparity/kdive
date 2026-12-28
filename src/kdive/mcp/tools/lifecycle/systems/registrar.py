@@ -632,6 +632,11 @@ def _register_systems_reprovision(
         longer on an emulated arch. A guest that crashes or never writes it ends `failed` with
         `provisioning_failure`.
 
+        A `crashing` System is accepted too, once its `control.force_crash` job has ended. **This
+        destroys all evidence in the old guest**, including a dump that is still being written, so
+        read the console first. Until the job has ended the call is refused with `conflict`
+        (`reason: crash_in_progress`). A `crashed` System cannot be reprovisioned.
+
         A `ready` System whose teardown job is queued or running is refused with `conflict`
         (`reason: teardown_in_progress`) and left unchanged. The teardown normally ends the
         System; reprovision only if `systems.get` shows it still `ready` after the teardown job

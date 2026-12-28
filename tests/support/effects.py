@@ -136,6 +136,19 @@ async def release_hold(
     )
 
 
+async def save_crash_request(
+    conn: psycopg.AsyncConnection[Any], system_id: UUID, mark: str
+) -> UUID:
+    """Save a finished crash call as its job does, without an answer whether the guest crashed."""
+    change, _worker = await hold_system(conn, system_id, operation="force_crash")
+    await release_hold(conn, change, result="completed")
+    await conn.execute(
+        "INSERT INTO guest_crashes (id, system_id, mark) VALUES (%s, %s, %s)",
+        (change, system_id, mark),
+    )
+    return change
+
+
 async def save_install(
     conn: psycopg.AsyncConnection[Any],
     run_id: UUID | str,

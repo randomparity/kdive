@@ -23,7 +23,7 @@ from kdive.jobs import queue
 from kdive.jobs.context import invocation_from_job
 from kdive.jobs.handlers import systems
 from kdive.jobs.handlers.artifacts import vmcore
-from kdive.jobs.handlers.control import control, diagnostic_sysrq
+from kdive.jobs.handlers.control import control, diagnostic_sysrq, force_crash
 from kdive.jobs.handlers.runs import boot, install
 from kdive.jobs.models import HandlerRegistry
 from kdive.jobs.payloads import (
@@ -169,6 +169,8 @@ class Probe:
         stack.enter_context(patch.object(FaultEngine, "decide", decide))
         stack.enter_context(patch.object(faulted, "_apply", apply))
         self.delegates.watch_all(stack)
+        # A call that failed may still have crashed the guest, so its job looks for the crash.
+        stack.enter_context(patch.object(force_crash, "OBSERVE_S", 0.0))
         if self.controlled and self.method == "gdbstub":
             original_boot = FaultInjectInstall.boot
 

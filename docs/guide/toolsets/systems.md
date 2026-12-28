@@ -106,6 +106,8 @@ when package mirrors are unavailable.
 
 `systems.reprovision` rebuilds a READY System with a replacement profile and requires contributor.
 Preserve evidence first; this resets the guest and is not admitted on a CRASHED or FAILED System.
+A CRASHING System is accepted once its `control.force_crash` job has ended. All evidence in the old
+guest is lost then, including a dump that is still being written.
 The job removes the old guest and then provisions the new one. If it cannot finish, the System
 becomes FAILED; see resource://kdive/docs/guide/errors.md for what is left and what to do. To give
 up on a rebuild, call `systems.teardown`. Its job waits for a provider call that has already

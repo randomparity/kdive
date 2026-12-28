@@ -21,8 +21,9 @@ or omitting the Run does not bypass the restriction.
 
 ## Crash and diagnostic evidence
 
-- **`control.force_crash`** requests a deliberate panic through the provider and advances
-  KDIVE's crash state. It does not capture a vmcore or prove that the guest produced one.
+- **`control.force_crash`** crashes the guest through the provider. Its job succeeds, and the System
+  becomes CRASHED, only when the provider saw the crash. It does not capture a vmcore or prove that
+  the guest produced one. If no crash was seen, see [below](#when-no-crash-was-seen).
   Wait for its job, check System state and console evidence, then use `vmcore.fetch` when
   the System is CRASHED. Wait for capture success before analysis. See
   resource://kdive/docs/guide/toolsets/postmortem.md.
@@ -66,6 +67,48 @@ job fails with `power_not_repeated`. Look at the console, then call `control.pow
 If nobody can tell what the last install, boot or power action did, every action except `resume` is
 refused with `change_result_unknown`. Call `systems.reprovision` or `systems.teardown` then.
 Remote-libvirt refuses every action except `resume` for now (`provider_change_not_recoverable`).
+
+### When no crash was seen
+
+KDIVE does not send a second request that could damage a dump. After the request it
+looks for the crash for 60 seconds. If it sees none, the job fails and the System stays CRASHING:
+
+| `reason` of the job | Meaning |
+|---|---|
+| `crash_not_observed` | No crash was seen. The guest may have ignored the request, or the crash takes longer |
+| `crash_unknown` | The provider cannot tell |
+| `crash_check_failed` | The provider could not be asked |
+| `crash_not_repeated` | The request did not reach the guest, and KDIVE did not ask again, because the guest may have crashed by itself |
+
+The job also fails, with `system_not_ready`, if the System is torn down while it waits.
+
+KDIVE goes on looking, so check `systems.get` again after a few minutes. Read the console before you give
+up. `systems.reprovision` and `systems.teardown` are the ways out, and **both destroy all evidence in
+the guest**, including a dump that is still being written.
+
+`control.force_crash` is refused with `guest_not_running` if the guest is off or has stopped. A guest
+that crashed by itself can still count as running. It is not refused, but a crash from before the request
+does not count, so the System stays CRASHING. If the guest no longer answers, read its console first.
+
+It is refused with `crash_not_observable` if the provider cannot see a crash, as remote-libvirt for now. On
+local-libvirt the serial console must have kernel messages with a time, so the kernel needs
+`CONFIG_PRINTK_TIME=y` or the boot argument `printk.time=1`.
+
+Local-libvirt needs the panic, or the start of the kernel that saves the dump, on the serial console. A
+guest that ignores the NMI, for example without `kernel.unknown_nmi_panic=1`, does not crash. A root user
+in the guest can make a running guest look crashed, so CRASHED is no proof against a hostile guest.
+
+A guest with one virtual CPU whose SSH server did not answer before the request, and that saves no dump,
+is not seen to crash. Give it a second CPU if you need the crash.
+
+A guest with several virtual CPUs can be called CRASHED although it still runs, if all of this is true:
+its SSH server did not answer before the request, a root user in the guest wrote a panic line to the
+kernel log after the request, and one program keeps one CPU busy while the others are idle.
+
+If the host rotates the console log between the request and the crash, KDIVE may not see the crash. The
+System then stays CRASHING, and `systems.reprovision` or `systems.teardown` is the way out.
+
+### Other states
 
 For a CRASHED System, capture evidence before teardown. For other states,
 inspect `systems.get` and the failed job's recovery guidance. Reinstalling and booting is not

@@ -64,6 +64,10 @@ _WAIVERS: dict[str, str] = {
         "the stranded observation serves local-libvirt, where #3138 and ADR-0752's inventory "
         "declaration live; a remote stranded System stays stranded (ADR-0816 amendment, #3574)."
     ),
+    "port:guest_crash": (
+        "a forced crash is refused on remote-libvirt until #3934 gives it a read-only check that "
+        "says whether the guest crashed."
+    ),
     "port:fault_injection": (
         "the read-only fault-injection inspector reads guest debugfs over the loopback SSH forward "
         "local-libvirt renders on every domain; remote-libvirt guest-agent allowed_programs is "

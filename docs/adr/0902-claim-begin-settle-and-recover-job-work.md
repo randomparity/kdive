@@ -604,3 +604,94 @@ service run. They may not change a guest without a job once such changes must be
   root for something the socket already does.
 - **The worker lifecycle socket.** judgment: it serves one operator and changes workers, while this
   one serves the two services and only records.
+
+### Amendment (2026-12-28): forced crash (#3989)
+
+A forced crash is a recorded change of its System and follows the rules above. This replaces the limit
+of the amendment "power actions" that it is not recorded.
+
+**A call that returned does not prove a crash.** The guest can ignore the request. Before, KDIVE called
+the System `crashed` when the provider call returned, and also when the job failed, was canceled or ran
+out of attempts. Now a System becomes `crashed` only when its provider has seen the crash.
+
+**How the crash is seen.** The optional port `guest_crash` reads and never changes the guest. Before
+the call it returns a mark, which names where the guest is. Afterwards it answers whether the guest
+crashed after that mark: `crashed`, `not_seen` or `unknown`. A provider without the port cannot crash a
+guest: the tool and the worker refuse with `crash_not_observable`. A guest that is off or has already
+stopped is refused with `guest_not_running`, because it could not crash again. A local guest that has
+crashed by itself and that libvirt still calls running is not refused. Its job then finds no crash after
+the mark, and the System stays `crashing`.
+
+**Two parts.** The recorded change covers only the provider call. One transaction saves the change, the
+mark in `guest_crashes`, and the step from `ready` to `crashing`. When the call has returned, the change
+is closed, also after a failure. Then the job asks once a second, for 60 seconds, without holding the
+System. When the crash is seen, one transaction saves `seen_at`, moves the System to `crashed`, detaches
+the debug sessions, writes the audit entries and ends the job.
+
+| What the job saw | How it ends |
+|---|---|
+| The crash | It succeeds, also if the call itself failed |
+| No crash in time | It fails with `crash_not_observed` |
+| The provider cannot tell | It fails with `crash_unknown` |
+| The question itself failed | It fails with `crash_check_failed` |
+| The System was torn down or failed meanwhile | It fails with `system_not_ready` |
+
+**Not repeated.** A second request could damage a dump that is being written. The call is made again only
+if the earlier one is proved to have changed nothing, and only if the provider then answers `not_seen`
+for the first mark, which stays. Otherwise the guest may have crashed by itself, so the job does not call
+again. It looks for the crash and, if it sees none, fails with `crash_not_repeated`. A new request after an
+ended job is a new job, so the audit entries name its own requester.
+
+**After the job** the reconciler goes on asking for each System that is `crashing`, has no open change
+and no waiting or running crash job. So a crash that comes late, or after the job was canceled, still
+counts. A crash between the mark and the call counts too: the guest is crashed, whoever caused it. One
+before the mark does not. One pass asks for five Systems at most, because an answer can take some
+seconds.
+
+**The way out of `crashing`** without a seen crash is `systems.reprovision` or `systems.teardown`. Both
+lose the evidence in the guest. Reprovision is refused with `crash_in_progress` while a crash job waits
+or runs, also for a System that is still `ready`: the job would crash the new guest. So the state change `crashing` to `reprovisioning` is new. This replaces the recovery to
+`crashed` of [ADR-0325](0325-force-crash-crashing-state.md).
+
+**Installs and boots** are refused with `system_crashed` while the System is `crashing` or `crashed`. An
+install by a provider-host authority has its own rules and is not refused here.
+
+**After an unknown result** the call may still reach the guest, so a crash is asked for as above. No
+forced crash is accepted while the result of the last install, boot or power action is unknown.
+
+**Local libvirt** counts a guest as crashed only if two signs agree. The first is in the console text
+after the mark: the panic of the kernel, or the start of the kernel that saves the dump. This text alone
+never counts, because a program in the guest can write it. A second sign, read from outside, must agree.
+This protects against mistakes, not against a hostile root user in the guest, who can forge both signs:
+
+| Second sign | When it is used |
+|---|---|
+| libvirt says that the guest shut down, or stopped or ended by a panic | Always |
+| The SSH server of the guest does not answer any more, twice in a row | If it answered at the mark |
+| One virtual CPU spins and all others stand still for 3 seconds, as after a panic without a dump | If SSH did not answer at the mark, and only with the panic text. Never for a guest with one virtual CPU |
+
+The last sign is the weakest: one busy program in an otherwise idle guest looks the same. So a guest
+that still runs is called `crashed` if SSH did not answer at the mark, a root user in the guest wrote a
+panic line to the kernel log after the mark, and one program keeps one CPU busy. The sign stays, because
+without it a guest without SSH and without a dump would never be seen to crash. In a guest with
+one CPU it would mean only that the guest is busy. If such a guest shows crash text, runs on and had no SSH
+at the mark, the answer is `unknown`. It stays `crashing` until libvirt says that it stopped.
+
+A guest whose SSH server does not answer and that saves a dump is seen when it has shut down. That can
+take longer than the job waits. A guest that restarts after its dump is seen only if KDIVE asks while the
+dump is saved. The console must have a kernel message with a time from the current boot, because only
+such messages count. Otherwise the guest is refused with `crash_not_observable`. The server and the
+reconciler read the console log too, so they need the console directory of the worker. If the host
+rotates the log between the mark and the crash, the crash may not be seen. The `pvpanic` device of `debug.preserve_on_crash` is not enough: the Fedora
+44 image did not report its panic through it, because libvirt kept the state "running".
+
+**Remote libvirt** has no port yet, so it refuses a forced crash (#3934). A new vmcore capture there needs
+a `crashed` System, so it is not possible for now either.
+
+**Limits.** A diagnostic SysRq command and debug sessions are not recorded yet (#3989), nor is the
+capture of a dump (#3943). A System that was `crashed` before the upgrade has no row in `guest_crashes`.
+
+The server, the workers and the reconciler are stopped before the upgrade to this version. Migration
+0226 fails the crash jobs that were running or waited for another attempt, with `crash_not_repeated`. A
+System that is `crashing` at that time has no mark. It is never called `crashed` and needs one of the
+ways out.

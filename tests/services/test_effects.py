@@ -666,6 +666,7 @@ def test_a_job_starts_only_its_own_changes_on_its_own_system(
             (JobKind.AUTHORIZE_SSH_KEY, EffectOperation.AUTHORIZE_SSH_KEY, True),
             (JobKind.INSTALL, EffectOperation.INSTALL, True),
             (JobKind.BOOT, EffectOperation.BOOT, True),
+            (JobKind.FORCE_CRASH, EffectOperation.FORCE_CRASH, True),
         }
 
     _run(migrated_url, authority_role_dsns, check)

@@ -797,7 +797,7 @@ GENERATED_VERBS: tuple[GeneratedVerb, ...] = (
         tool="control.force_crash",
         read_only=False,
         destructive=True,
-        help="Request a deliberate panic through the provider; advance ready->crashing->crashed.",
+        help="Crash the guest once through its provider; advance ready->crashing->crashed.",
         unwrap_request=False,
         flags=(
             GeneratedFlag(

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from typing import cast
+from typing import Any, cast
 from uuid import uuid4
 
 import pytest
@@ -16,10 +16,11 @@ from kdive.profiles.provisioning import ProvisioningProfile
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.runtime import ProviderRuntime
 from kdive.providers.fault_inject.composition import build_runtime
-from kdive.providers.fault_inject.guest import BootScript, FakeGuest
+from kdive.providers.fault_inject.guest import PANIC, BootScript, FakeGuest
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from kdive.providers.fault_inject.work import FaultInjectWork
+from kdive.providers.ports.guest_crash import CrashAnswer
 from kdive.providers.ports.lifecycle import DeviceSpec, HotplugDeviceKind, InstallRequest
 from kdive.providers.ports.running_kernel import RunningKernel
 from kdive.providers.ports.work_status import (
@@ -56,6 +57,10 @@ class _Fake:
 
     def boot(self) -> None:
         self.runtime.booter.boot(_SYSTEM)
+
+    def boot_with(self, script: BootScript) -> None:
+        self.inventory.script_boot(_NAME, script)
+        self.inventory.restart(_NAME)
 
     def power(self, action: PowerAction) -> None:
         self.runtime.controller.power(_NAME, action)
@@ -355,27 +360,33 @@ def _sysrq(runtime: ProviderRuntime) -> None:
 
 
 _SIGNALS = pytest.mark.parametrize(
-    ("operation", "call", "text"),
+    ("operation", "call", "change"),
     [
-        ("force_crash", _force_crash, b"Kernel panic - not syncing: NMI\n"),
-        ("diagnostic_sysrq", _sysrq, b"sysrq: trigger w\n"),
+        ("force_crash", _force_crash, FakeGuest.crashed),
+        ("diagnostic_sysrq", _sysrq, lambda guest: guest.wrote(b"sysrq: trigger w\n")),
     ],
 )
 
 
 @_SIGNALS
-def test_a_crash_or_sysrq_writes_to_the_log_of_the_current_boot(
-    fake: _Fake, operation: str, call: Callable[[ProviderRuntime], None], text: bytes
+def test_a_crash_or_sysrq_reaches_the_current_boot(
+    fake: _Fake,
+    operation: str,
+    call: Callable[[ProviderRuntime], None],
+    change: Callable[[FakeGuest], FakeGuest],
 ) -> None:
     before = fake.inventory.guest(_NAME)
     call(fake.runtime)
     assert fake.found(operation) == _COMPLETED
-    assert fake.inventory.guest(_NAME) == before.wrote(text)
+    assert fake.inventory.guest(_NAME) == change(before) != before
 
 
 @_SIGNALS
 def test_a_guest_that_is_off_takes_no_crash_or_sysrq(
-    fake: _Fake, operation: str, call: Callable[[ProviderRuntime], None], text: bytes
+    fake: _Fake,
+    operation: str,
+    call: Callable[[ProviderRuntime], None],
+    change: Callable[[FakeGuest], FakeGuest],
 ) -> None:
     fake.power(PowerAction.OFF)
     before = fake.inventory.guest(_NAME)
@@ -477,3 +488,61 @@ def test_a_new_guest_has_power_and_none_of_the_old_devices(fake: _Fake) -> None:
     fake.runtime.provisioner.provision(_SYSTEM, cast(ProvisioningProfile, object()))
     assert not _has_disk(fake)
     _plug(fake)
+
+
+@pytest.mark.parametrize(
+    ("crash", "on", "stopped", "boots"),
+    [("stops", True, True, 0), ("turns_off", False, True, 0), ("restarts", True, False, 1)],
+)
+def test_a_crash_is_seen_however_the_guest_ends(
+    fake: _Fake, crash: Any, on: bool, stopped: bool, boots: int
+) -> None:
+    fake.boot_with(BootScript(crash=crash))
+    port = fake.runtime.guest_crash
+    assert port is not None
+    before = fake.inventory.guest(_NAME)
+    mark = port.mark(_NAME)
+    assert port.crashed_since(_NAME, mark) is CrashAnswer.NOT_SEEN
+
+    _force_crash(fake.runtime)
+
+    guest = fake.inventory.guest(_NAME)
+    assert port.crashed_since(_NAME, mark) is CrashAnswer.CRASHED
+    assert (guest.power is not None, guest.stopped) == (on, stopped)
+    assert guest.generation == before.generation + boots
+    assert (before.generation, PANIC) in guest.logs
+    if stopped:
+        assert guest.crashed() == guest, "a guest that stopped cannot crash again"
+        with pytest.raises(CategorizedError) as refused:
+            port.mark(_NAME)
+        assert refused.value.details["reason"] == "guest_not_running"
+    else:
+        assert port.crashed_since(_NAME, port.mark(_NAME)) is CrashAnswer.NOT_SEEN
+
+
+@pytest.mark.parametrize(
+    ("script", "answer"),
+    [
+        (BootScript(crash="ignored"), CrashAnswer.NOT_SEEN),
+        (BootScript(crash_visible=False), CrashAnswer.UNKNOWN),
+    ],
+)
+def test_a_crash_that_was_ignored_or_cannot_be_seen(
+    fake: _Fake, script: BootScript, answer: CrashAnswer
+) -> None:
+    fake.boot_with(script)
+    port = fake.runtime.guest_crash
+    assert port is not None
+    mark = port.mark(_NAME)
+    _force_crash(fake.runtime)
+    assert port.crashed_since(_NAME, mark) is answer
+
+
+def test_nothing_is_known_about_a_guest_that_is_gone(fake: _Fake) -> None:
+    port = fake.runtime.guest_crash
+    assert port is not None
+    mark = port.mark(_NAME)
+    fake.inventory.forget(_NAME)
+    assert port.crashed_since(_NAME, mark) is CrashAnswer.UNKNOWN
+    with pytest.raises(CategorizedError, match="is gone"):
+        port.mark(_NAME)

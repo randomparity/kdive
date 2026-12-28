@@ -41,7 +41,7 @@ class FaultInjectControl:
         self._run(f"power_{action.value}", domain_name, _POWER_STEPS[action])
 
     def force_crash(self, domain_name: str) -> None:
-        self._run("force_crash", domain_name, ("write",), b"Kernel panic - not syncing: NMI\n")
+        self._run("force_crash", domain_name, ("crash",))
 
     def diagnostic_sysrq(self, domain_name: str, trigger: str) -> None:
         text = f"sysrq: trigger {trigger}\n".encode()
