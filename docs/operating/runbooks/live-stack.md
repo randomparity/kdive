@@ -388,8 +388,8 @@ running; wait for the job to finish and run the same command again. That request
 its stop signal, and `TimeoutStopSec` does not apply to it.
 
 Kill a worker only if it never exits. Killing it during a provision, teardown, install, boot,
-power action, forced crash or SysRq command leaves that System held: libvirt may still be running the request, so no other job
-may change the System.
+power action, forced crash, SysRq command or vmcore capture leaves that System held: libvirt may
+still be running the request, so no other job may change the System.
 After `sudo systemctl kill --signal=SIGKILL kdive-live-worker@N.service`:
 
 1. Run `scripts/live-stack/worker-lifecycle.sh recover`. It records that the worker ended. Other

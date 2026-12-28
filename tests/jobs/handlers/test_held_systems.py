@@ -176,7 +176,7 @@ _CASES = (
         vmcore.capture_handler,
         _P.CaptureVmcorePayload,
         _S.CRASHED,
-        args=_STORE,
+        args={**_STORE, "incarnation_credential": _CREDENTIAL, "secret_registry": _SECRETS},
         fields={"method": "host_dump"},
     ),
     _Case(

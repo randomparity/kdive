@@ -353,7 +353,13 @@ async def dispatch(
         artifact_store=store,
         incarnation_credential=credential,
     )
-    vmcore.register_handlers(registry, resolver=resolver, artifact_store=store)
+    vmcore.register_handlers(
+        registry,
+        resolver=resolver,
+        artifact_store=store,
+        secret_registry=secrets,
+        incarnation_credential=credential,
+    )
     registry.register(
         JobKind.INSTALL,
         lambda conn, job: install.install_handler(

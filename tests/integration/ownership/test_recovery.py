@@ -2,41 +2,31 @@
 
 import asyncio
 from dataclasses import replace
-from threading import Event
-from unittest.mock import Mock
-from uuid import UUID, uuid4
+from uuid import uuid4
 
-import psycopg
 import pytest
 
-from kdive.artifacts.catalog.registration import register_artifact_row
-from kdive.db.repositories import ARTIFACTS
 from kdive.domain.errors import ErrorCategory
 from kdive.mcp.responses import ToolResponse
 from kdive.mcp.schema.tool_payloads import AllocationRequestPayload, ResourceById
 from tests.integration.conftest import open_pool
 from tests.integration.ownership.cases import check_stop, experiment
 from tests.integration.ownership.evidence import (
-    Outcome,
-    captures,
     require_held,
     require_stop,
-    settlement,
-    verify_pair,
 )
 from tests.integration.ownership.resources import Bucket
-from tests.integration.ownership.workers import Actor, Attempt, Shared, interrupt
+from tests.integration.ownership.workers import Actor
 
 
 @pytest.mark.parametrize("kind", ["provision", "capture", "teardown"])
 def test_normal(migrated_url: str, bucket: Bucket, kind: str) -> None:
     outcome = experiment(migrated_url, bucket, kind)
     outcome.require_safe()
-    if kind != "capture":
-        with pytest.raises(AssertionError, match="missing or duplicate"):
-            replace(outcome, effects=outcome.effects * 2).require_safe()
-        with pytest.raises(AssertionError, match="missing or duplicate"):
-            replace(outcome, effects=()).require_safe()
+    with pytest.raises(AssertionError, match="missing or duplicate"):
+        replace(outcome, effects=outcome.effects * 2).require_safe()
+    with pytest.raises(AssertionError, match="missing or duplicate"):
+        replace(outcome, effects=()).require_safe()
     if kind == "teardown":
         (effect,) = outcome.effects
         stale = replace(effect, actor=Actor(effect.actor.job, "stale", 1))
@@ -44,42 +34,6 @@ def test_normal(migrated_url: str, bucket: Bucket, kind: str) -> None:
             replace(outcome, effects=(stale,), actors=(stale.actor,)).require_safe()
         with pytest.raises(AssertionError, match="without cleanup duty"):
             replace(outcome, effects=(replace(effect, duty=False),)).require_safe()
-
-
-def test_capture_loss(migrated_url: str, bucket: Bucket) -> None:
-    outcome = experiment(migrated_url, bucket, "after-write", loss=True)
-    outcome.require_safe()
-    with pytest.raises(AssertionError, match="stale settlement"):
-        settlement(migrated_url, outcome.actors[0], outcome.system)
-    winner = outcome.effects[1]
-    with psycopg.connect(migrated_url) as conn:
-        row = conn.execute(
-            "SELECT run_id,id,job_id,job_attempt,method,raw_key,redacted_key,state,"
-            "raw_version_id,redacted_version_id FROM vmcore_capture_executions "
-            "WHERE id=%s",
-            (winner.target,),
-        ).fetchone()
-    assert row
-    verify_pair(bucket.open(), row[0], winner, row[1:])
-    with pytest.raises(AssertionError, match="published wrong version"):
-        verify_pair(bucket.open(), row[0], winner, (*row[1:-1], "wrong"))
-    with pytest.raises(AssertionError, match="execution identity"):
-        verify_pair(bucket.open(), row[0], winner, (uuid4(), *row[2:]))
-    asyncio.run(check_losing_claim(migrated_url, bucket, row[0], outcome))
-
-
-async def check_losing_claim(url: str, bucket: Bucket, run: UUID, outcome: Outcome) -> None:
-    async with open_pool(url) as pool:
-        loser = outcome.effects[0].pair[1]
-        async with pool.connection() as conn:
-            await ARTIFACTS.insert(
-                conn,
-                register_artifact_row(loser, owner_kind="systems", owner_id=outcome.system),
-            )
-        with pytest.raises(AssertionError, match="capture claims"):
-            await captures(
-                pool, bucket.open(), run, outcome.effects, states=["retired", "published"]
-            )
 
 
 def test_actionable_stop(migrated_url: str) -> None:
@@ -105,36 +59,6 @@ def test_wrong_denial(migrated_url: str, authority: bool, change: dict[str, str 
             require_stop(stop.model_copy(update=change), system)
         else:
             require_held(held.model_copy(update=change))
-
-
-def test_missing_barrier() -> None:
-    reached = Mock(spec=Event)
-    reached.wait.return_value = False
-    shared = Shared({}, [], [], reached, Event(), Event())
-    run = Attempt("", Bucket("", ("", "", "")), Actor(uuid4(), "a", 1), "", shared, "after-write")
-    with pytest.raises(AssertionError, match="missed after-write"):
-        interrupt(run)
-
-
-def test_retirement_preserves_winner(
-    migrated_url: str, bucket: Bucket, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from kdive.store.objectstore import ObjectStore
-    from tests.integration.ownership import cases
-
-    sweep = cases.sweep_vmcore_retention
-
-    async def retire_winner(conn: psycopg.AsyncConnection, store: ObjectStore, days: int) -> int:
-        count = await sweep(conn, store, days)
-        await conn.execute(
-            "UPDATE runs SET vmcore_retired_at=clock_timestamp() WHERE id IN "
-            "(SELECT run_id FROM vmcore_capture_executions WHERE state='published')"
-        )
-        return count
-
-    monkeypatch.setattr(cases, "sweep_vmcore_retention", retire_winner)
-    with pytest.raises(AssertionError, match="winning Run"):
-        experiment(migrated_url, bucket, "after-write", loss=True)
 
 
 @pytest.mark.parametrize("phantom_grant", [True, False])

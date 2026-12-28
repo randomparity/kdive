@@ -94,7 +94,7 @@ async def release_write_lease(
     """Drop ``job_id``'s lease on this owner's prefix — its writes are registered or abandoned.
 
     Takes no lock and opens no transaction: the caller supplies both. The intended caller is
-    ``finalize_capture``, which runs this inside the transaction that commits the ``artifacts`` rows
+    the capture handler, which runs this inside the transaction that commits the ``artifacts`` rows
     and already holds ``LockScope.RUN``, so the lease disappears in the same commit that makes the
     objects row-protected and there is no instant at which neither fence applies.
 

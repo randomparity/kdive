@@ -37,6 +37,7 @@ PROVED_ON_FAKE: Mapping[JobKind, frozenset[FakeCase]] = {
     JobKind.POWER: frozenset(FakeCase),  # each case for each action except resume
     JobKind.FORCE_CRASH: frozenset(FakeCase),
     JobKind.DIAGNOSTIC_SYSRQ: frozenset(FakeCase),
+    JobKind.CAPTURE_VMCORE: frozenset(FakeCase),
 }
 
 
