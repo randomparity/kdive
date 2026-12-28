@@ -731,7 +731,7 @@ def test_power_refused_on_crashing_no_physical_reset(
 
 
 def test_force_crash_marker_refuses_racing_power(migrated_url: str) -> None:
-    # Interleaving A: force_crash commits CRASHING before the power op's re-check -> power refused.
+    # Whichever begins first holds the System: the other one is refused, or finds it READY again.
     async def _run() -> None:
         async with _pool(migrated_url) as pool:
             for i in range(12):
@@ -743,9 +743,14 @@ def test_force_crash_marker_refuses_racing_power(migrated_url: str) -> None:
                 )
                 pjob = await _claimed_power(pool, system_id, f"{system_id}:power")
 
-                async def run_crash(job: Job = cjob, resolver=resolver) -> None:
+                async def run_crash(job: Job = cjob, resolver=resolver) -> bool:
                     async with pool.connection() as conn:
-                        await control_plane.force_crash_handler(conn, job, resolver=resolver)
+                        await conn.set_autocommit(True)  # as the worker runs handlers
+                        try:
+                            await control_plane.force_crash_handler(conn, job, resolver=resolver)
+                        except SystemHeld:
+                            return False
+                    return True
 
                 async def run_power(job: Job = pjob, resolver=resolver) -> None:
                     async with pool.connection() as conn:
@@ -755,12 +760,18 @@ def test_force_crash_marker_refuses_racing_power(migrated_url: str) -> None:
                                 control_plane.power_handler, conn, job, resolver=resolver
                             )
 
-                await asyncio.gather(run_crash(), run_power())
-                assert await _system_state(pool, system_id) in {
-                    SystemState.CRASHED.value,
-                    SystemState.CRASHING.value,
-                }
-                assert len(ctrl.powered) <= 1  # at most the pre-marker READY power op
+                crashed, _ = await asyncio.gather(run_crash(), run_power())
+                state = await _system_state(pool, system_id)
+                if crashed:
+                    assert state == SystemState.CRASHED.value
+                    assert len(ctrl.crashed) == 1
+                    assert len(ctrl.powered) <= 1  # one that ended before the crash began
+                else:
+                    assert state == SystemState.READY.value
+                    assert ctrl.crashed == []
+                    assert len(ctrl.powered) == 1
+                async with pool.connection() as conn:
+                    await require_free(conn, UUID(system_id))  # neither order leaves a hold
 
     asyncio.run(_run())
 

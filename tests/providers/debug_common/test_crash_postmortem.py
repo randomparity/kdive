@@ -36,10 +36,12 @@ def test_runs_commands_and_redacts() -> None:
 
     out = run_crash_postmortem(
         vmcore_ref="core-ref",
+        vmcore_version_id="core-v1",
         debuginfo_ref="debug-ref",
         expected_build_id="deadbeef",
         commands=["bt", "ps"],
         fetch_object=lambda ref: fetched[ref],
+        fetch_versioned_object=lambda ref, version: fetched[ref],
         read_build_id=_read_build_id,
         run_crash=_run_crash,
         secret_registry=SecretRegistry(),
@@ -63,6 +65,7 @@ def test_reusable_debuginfo_fetches_exact_version() -> None:
 
     run_crash_postmortem(
         vmcore_ref="core-ref",
+        vmcore_version_id="core-v1",
         debuginfo_ref="debug-ref",
         debuginfo_version_id="version-7",
         expected_build_id="deadbeef",
@@ -74,7 +77,7 @@ def test_reusable_debuginfo_fetches_exact_version() -> None:
         secret_registry=SecretRegistry(),
     )
 
-    assert versioned == [("debug-ref", "version-7")]
+    assert versioned == [("core-ref", "core-v1"), ("debug-ref", "version-7")]
 
 
 def test_transcript_redacts_against_supplied_registry() -> None:
@@ -84,10 +87,12 @@ def test_transcript_redacts_against_supplied_registry() -> None:
     registry.register("hunter2-unique-token", scope=None)
     out = run_crash_postmortem(
         vmcore_ref="core-ref",
+        vmcore_version_id="core-v1",
         debuginfo_ref="debug-ref",
         expected_build_id="deadbeef",
         commands=["bt"],
         fetch_object=lambda ref: b"CORE",
+        fetch_versioned_object=lambda ref, version: b"CORE",
         read_build_id=lambda data: "deadbeef",
         run_crash=lambda vmlinux, core, script: _run(b"value=hunter2-unique-token done"),
         secret_registry=registry,
@@ -101,10 +106,12 @@ def test_transcript_decodes_invalid_utf8_with_replacement() -> None:
     # replacement character rather than raising (a strict decode would crash the worker).
     out = run_crash_postmortem(
         vmcore_ref="core-ref",
+        vmcore_version_id="core-v1",
         debuginfo_ref="debug-ref",
         expected_build_id="deadbeef",
         commands=["bt"],
         fetch_object=lambda ref: b"CORE",
+        fetch_versioned_object=lambda ref, version: b"CORE",
         read_build_id=lambda data: "deadbeef",
         run_crash=lambda vmlinux, core, script: _run(b"head\xfftail"),
         secret_registry=SecretRegistry(),
@@ -116,10 +123,12 @@ def test_build_id_mismatch_is_configuration_error() -> None:
     with pytest.raises(CategorizedError) as exc:
         run_crash_postmortem(
             vmcore_ref="core-ref",
+            vmcore_version_id="core-v1",
             debuginfo_ref="debug-ref",
             expected_build_id="aaaa",
             commands=["bt"],
             fetch_object=lambda ref: b"CORE",
+            fetch_versioned_object=lambda ref, version: b"CORE",
             read_build_id=lambda data: "bbbb",
             run_crash=lambda vmlinux, core, script: _run(b"OK"),
             secret_registry=SecretRegistry(),
@@ -137,10 +146,12 @@ def test_nonzero_exit_with_empty_stdout_is_infrastructure_failure() -> None:
     with pytest.raises(CategorizedError) as exc:
         run_crash_postmortem(
             vmcore_ref="core-ref",
+            vmcore_version_id="core-v1",
             debuginfo_ref="debug-ref",
             expected_build_id="deadbeef",
             commands=["sys"],
             fetch_object=lambda ref: b"CORE",
+            fetch_versioned_object=lambda ref, version: b"CORE",
             read_build_id=lambda data: "deadbeef",
             run_crash=lambda v, c, s: CrashResult(
                 exit_status=1, stdout=b"  \n", stderr=b"cannot open core"
@@ -157,10 +168,12 @@ def test_nonzero_exit_with_transcript_is_returned_not_discarded() -> None:
     # already-produced transcript must be returned, not thrown away.
     out = run_crash_postmortem(
         vmcore_ref="core-ref",
+        vmcore_version_id="core-v1",
         debuginfo_ref="debug-ref",
         expected_build_id="deadbeef",
         commands=["sys", "struct nope"],
         fetch_object=lambda ref: b"CORE",
+        fetch_versioned_object=lambda ref, version: b"CORE",
         read_build_id=lambda data: "deadbeef",
         run_crash=lambda v, c, s: CrashResult(
             exit_status=1, stdout=b"SYSTEM MAP: ...\n", stderr=b"struct: invalid"
@@ -178,10 +191,12 @@ def test_nonzero_exit_stderr_is_redacted_and_capped() -> None:
     with pytest.raises(CategorizedError) as exc:
         run_crash_postmortem(
             vmcore_ref="core-ref",
+            vmcore_version_id="core-v1",
             debuginfo_ref="debug-ref",
             expected_build_id="deadbeef",
             commands=["sys"],
             fetch_object=lambda ref: b"CORE",
+            fetch_versioned_object=lambda ref, version: b"CORE",
             read_build_id=lambda data: "deadbeef",
             run_crash=lambda v, c, s: CrashResult(
                 exit_status=2, stdout=b"", stderr=b"key=hunter2-secret " + b"x" * 4000
@@ -198,10 +213,12 @@ def test_rejected_command_batch_is_configuration_error() -> None:
     with pytest.raises(CategorizedError) as exc:
         run_crash_postmortem(
             vmcore_ref="core-ref",
+            vmcore_version_id="core-v1",
             debuginfo_ref="debug-ref",
             expected_build_id="deadbeef",
             commands=["rm -rf /"],
             fetch_object=lambda ref: b"CORE",
+            fetch_versioned_object=lambda ref, version: b"CORE",
             read_build_id=lambda data: "deadbeef",
             run_crash=lambda vmlinux, core, script: _run(b"OK"),
             secret_registry=SecretRegistry(),
@@ -219,10 +236,12 @@ def test_large_transcript_is_byte_capped_and_marked_truncated() -> None:
     big = b"A" * (2 * 1024 * 1024)  # 2 MiB > the 1 MiB cap
     out = run_crash_postmortem(
         vmcore_ref="core-ref",
+        vmcore_version_id="core-v1",
         debuginfo_ref="debug-ref",
         expected_build_id="deadbeef",
         commands=["log"],
         fetch_object=lambda ref: b"CORE",
+        fetch_versioned_object=lambda ref, version: b"CORE",
         read_build_id=lambda data: "deadbeef",
         run_crash=lambda v, c, s: CrashResult(exit_status=0, stdout=big, stderr=b""),
         secret_registry=SecretRegistry(),
@@ -234,10 +253,12 @@ def test_large_transcript_is_byte_capped_and_marked_truncated() -> None:
 def test_small_transcript_is_not_truncated() -> None:
     out = run_crash_postmortem(
         vmcore_ref="core-ref",
+        vmcore_version_id="core-v1",
         debuginfo_ref="debug-ref",
         expected_build_id="deadbeef",
         commands=["sys"],
         fetch_object=lambda ref: b"CORE",
+        fetch_versioned_object=lambda ref, version: b"CORE",
         read_build_id=lambda data: "deadbeef",
         run_crash=lambda v, c, s: CrashResult(exit_status=0, stdout=b"short", stderr=b""),
         secret_registry=SecretRegistry(),
