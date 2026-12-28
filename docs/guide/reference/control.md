@@ -62,7 +62,7 @@ Requires the project's admin role and profile destructive-operation opt-in. Whil
 active external boot restricts the System, provide its owning run_id; another Run or
 no Run is refused. Other restricting activation states can refuse the operation.
 Returns a job handle; poll jobs.wait. The job succeeds only when the provider saw the guest
-crash after the request. It waits 60 seconds for that. If no crash was seen, the job fails
+crash after the request. It waits a minute for that. If no crash was seen, the job fails
 (`reason`: crash_not_observed, crash_unknown or crash_check_failed), and the System stays
 crashing. KDIVE does not ask the guest again, but goes on looking, and the System can still
 become crashed. The ways out are systems.reprovision and systems.teardown; both destroy the
