@@ -100,9 +100,10 @@ process a secret for that start. No operation needs this yet; debugger calls tha
 will.
 
 The [live-worker lifecycle installer](../../deploy/systemd/README.md#fixed-live-worker-lifecycle-contract)
-installs the witness and a drop-in for `kdive-server.service` and `kdive-reconciler.service`. Restart
-both units after the installation. The witness uses the installer's lifecycle DSN, so that DSN must
-name the same database as `kdive.env`. It needs systemd 257 and Linux 6.5 or later; every
+installs the witness and a drop-in for `kdive-server.service` and `kdive-reconciler.service`. If
+`/opt/kdive` is the checkout itself, pass `--source /opt/kdive`. Restart both units after the
+installation. The witness uses the installer's lifecycle DSN, so that DSN must name the same
+database as `kdive.env`. It needs systemd 257 and Linux 6.5 or later; every
 [supported worker host](install.md) has them.
 
 - **The database is down at start.** The process logs `the service witness did not record this
@@ -110,7 +111,7 @@ name the same database as `kdive.env`. It needs systemd 257 and Linux 6.5 or lat
   The cause is in `journalctl -u 'kdive-service-witness@*'`.
 - **The end cannot be recorded.** The stop takes at most about 20 seconds longer and does not fail.
   The next start of the unit on this host records the missed end. The same holds after a power loss
-  or a host reboot.
+  and after a host reboot, when systemd no longer starts the witness for the last stop.
 - **Several hosts share a database.** Give each its own host name. A start on a host with the same
   name but another boot counts as a reboot of the first one.
 
