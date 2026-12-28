@@ -1,8 +1,9 @@
 -- Protect recorded cores against wrong writes by a worker (#3943).
 
 -- A worker may add the pair that an open capture of a running job is about to write, and may publish it
--- once, in the transaction that ends that capture and its job. The handler checks there that the attempt
--- still owns the job. The other roles retire and import cores.
+-- once, after that capture has completed and while its job still runs. The handler does so in the
+-- transaction that ends both, and checks there that the attempt still owns the job. The other roles
+-- retire and import cores.
 CREATE FUNCTION public.protect_recorded_vmcores() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, pg_temp
