@@ -11,11 +11,12 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from psycopg import AsyncConnection
-from psycopg.rows import class_row
+from psycopg.rows import class_row, dict_row
 
 from kdive.db.repositories import SYSTEMS
 from kdive.domain.capacity.state import SystemState
 from kdive.domain.lifecycle.records import System
+from kdive.domain.operations.jobs import Job
 from kdive.security import audit
 from kdive.services.debug.detach import detach_audit_event, detach_system_debug_sessions
 
@@ -47,15 +48,16 @@ async def last_request(conn: AsyncConnection, system_id: UUID) -> GuestCrash | N
         return await cur.fetchone()
 
 
-async def crash_job_active(conn: AsyncConnection, system_id: UUID) -> bool:
-    """Whether a job that crashes the guest is waiting or running."""
-    async with conn.transaction():
-        cursor = await conn.execute(
-            "SELECT 1 FROM jobs WHERE kind = 'force_crash' AND payload->>'system_id' = %s "
-            "AND state IN ('queued', 'running')",
+async def active_crash_job(conn: AsyncConnection, system_id: UUID) -> Job | None:
+    """Return the job that crashes the guest and is waiting or running, if there is one."""
+    async with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            "SELECT * FROM jobs WHERE kind = 'force_crash' AND payload->>'system_id' = %s "
+            "AND state IN ('queued', 'running') ORDER BY created_at LIMIT 1",
             (str(system_id),),
         )
-        return await cursor.fetchone() is not None
+        row = await cur.fetchone()
+    return None if row is None else Job.model_validate(row)
 
 
 async def save_seen(

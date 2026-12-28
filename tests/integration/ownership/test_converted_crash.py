@@ -211,6 +211,21 @@ def test_a_crash_that_never_reached_the_guest_is_repeated(
     _run(migrated_url, authority_role_dsns, drive)
 
 
+def test_a_guest_that_crashed_between_two_attempts_is_not_asked_again(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        await world.witness_end(await world.kill_worker_during_the_call())
+        world.end_call(steps=0)
+        await world.reconcile()
+        _set_guest(world, _guest(world).crashed())
+        await world.lease_expired()
+        assert await world.work() is not None
+        await _crashed(world, job="succeeded", results=["nothing"], calls=1)
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
 @pytest.mark.parametrize("canceled", [False, True])
 def test_a_crash_by_itself_after_the_mark_counts(
     migrated_url: str, authority_role_dsns: _Dsns, canceled: bool
@@ -256,12 +271,13 @@ def test_a_guest_that_does_not_run_is_not_asked(
         await world.expect(job="failed", system="ready", results=[], calls=0, domain=True)
         (row,) = await world.rows("SELECT failure_context FROM jobs WHERE id = %s", world.job.id)
         assert row["failure_context"]["failure_detail_reason"] == "guest_not_running"
-        # The System is still ready, so another request runs the job again.
+        # The System is still ready, so another request starts another job.
         _set_guest(world, FakeGuest())
         again = await request_crash(world.pool, world.system, world.resolver())
-        assert (again.object_id, again.status) == (str(world.job.id), "queued")
+        assert again.status == "queued" and again.object_id != str(world.job.id)
         assert await world.work() is not None
-        await _crashed(world, job="succeeded", results=["completed"], calls=1)
+        (system,) = await world.rows("SELECT state FROM systems WHERE id = %s", world.system)
+        assert system["state"] == "crashed"
 
     _run(migrated_url, authority_role_dsns, drive)
 
@@ -295,7 +311,7 @@ def test_a_teardown_takes_over_while_the_job_looks_for_the_crash(
                     await asyncio.sleep(0.01)
                 assert str(done.id) == teardown
         states = await world.rows("SELECT state FROM jobs ORDER BY created_at")
-        assert [row["state"] for row in states] == ["succeeded", "succeeded"]
+        assert [row["state"] for row in states] == ["failed", "succeeded"]
         (system,) = await world.rows("SELECT state FROM systems WHERE id = %s", world.system)
         assert system["state"] == "torn_down"
 

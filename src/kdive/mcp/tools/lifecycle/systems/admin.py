@@ -72,7 +72,7 @@ from kdive.services.systems.authority_owned import (
     authority_system_binding,
     enqueue_preactivation_teardown,
 )
-from kdive.services.systems.guest_crash import crash_job_active
+from kdive.services.systems.guest_crash import active_crash_job
 from kdive.services.systems.teardown import (
     TeardownRoutingDenied,
     route_external_boot_teardown,
@@ -285,7 +285,7 @@ async def _reprovision_in_lock(
         return _external_boot_denial(str(system_id), exc, ctx)
     if system.state is SystemState.CRASHING:
         # Nobody saw the crash that was asked for, so replacing the guest is the way on.
-        if await crash_job_active(conn, system_id):
+        if await active_crash_job(conn, system_id) is not None:
             return ToolResponse.failure(
                 str(system_id),
                 ErrorCategory.CONFLICT,

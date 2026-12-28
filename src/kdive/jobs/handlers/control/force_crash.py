@@ -108,8 +108,10 @@ async def force_crash_handler(
     await require_free(conn, system_id)
     end = functools.partial(save_end, conn, job, credential=credential)
     done = functools.partial(complete_job, conn, job, str(system_id), credential=credential)
-    if system.state in _ENDED:
+    if system.state is SystemState.CRASHED:
         return await end(system_id, EffectResult.COMPLETED, done)
+    if system.state in _ENDED:
+        raise _not_ready(system)
     binding = await resolver.binding_for_system(
         conn, system_id, invocation=invocation_from_job(job)
     )
@@ -120,22 +122,48 @@ async def force_crash_handler(
         raise crash_not_observable(binding.kind)
     problem = None
     if await last_change_of_request(conn, job.id, skip_nothing=True) is None:
-        change = await _begin(conn, job, system, binding, port, recovery, credential=credential)
-        problem = await _call(
-            conn, change, binding.runtime.controller, recovery, credential=credential
-        )
+        earlier = await _request_without_effect(conn, job, system)
+        # The guest may have crashed by itself since then. Do not disturb it while it saves a dump.
+        if earlier is None or await _ask(job, port, earlier) is not CrashAnswer.CRASHED:
+            change = await _begin(
+                conn, job, system, binding, port, recovery, earlier, credential=credential
+            )
+            problem = await _call(
+                conn, change, binding.runtime.controller, recovery, credential=credential
+            )
     crash = await last_request(conn, system_id)
     answer = await _observe(conn, job, port, crash)
     now = await SYSTEMS.get(conn, system_id)
-    if now is None or now.state in _ENDED:  # a teardown took over
+    if now is not None and now.state is SystemState.CRASHED:
         return await end(system_id, EffectResult.COMPLETED, done)
-    if crash is not None and answer is CrashAnswer.CRASHED:
+    if now is None or now.state in _ENDED:  # a teardown took over
+        failure = _not_ready(now)
+    elif crash is not None and answer is CrashAnswer.CRASHED:
         seen = functools.partial(_seen, conn, job, system_id, crash, done)
         return await end(system_id, EffectResult.COMPLETED, seen)
-    failure = _not_crashed(answer, problem)
+    else:
+        failure = _not_crashed(answer, problem)
     described = describe_failure(job, failure, secret_registry)
     fail = functools.partial(fail_job, conn, job, described, credential=credential)
     return await end(system_id, EffectResult.PARTIAL, fail, failure=failure)
+
+
+async def _request_without_effect(
+    conn: AsyncConnection, job: Job, system: System
+) -> GuestCrash | None:
+    """Return what an earlier attempt of this job asked for, if it is proved to have done nothing.
+
+    Raises:
+        CategorizedError: The System is not ``ready``, and not because of this job.
+    """
+    if system.state is SystemState.READY:
+        return None
+    earlier = None
+    if await last_change_of_request(conn, job.id) is not None:
+        earlier = await last_request(conn, system.id)
+    if earlier is None:
+        raise _not_ready(system)
+    return earlier
 
 
 async def _begin(
@@ -145,6 +173,7 @@ async def _begin(
     binding: ProviderBinding,
     port: GuestCrashPort,
     recovery: ChangeRecovery,
+    earlier: GuestCrash | None,
     *,
     credential: SecretStr,
 ) -> Effect:
@@ -155,13 +184,6 @@ async def _begin(
         CategorizedError: The guest may not be crashed now, or nobody could see that it crashed.
             Nothing was changed.
     """
-    earlier = None
-    if system.state is not SystemState.READY:
-        # Only an attempt of this job that is proved to have done nothing may be repeated.
-        if await last_change_of_request(conn, job.id) is not None:
-            earlier = await last_request(conn, system.id)
-        if earlier is None:
-            raise _not_ready(system)
     domain_name = binding.runtime.system_handle(system.id, system.domain_name)
     # The first mark stays, so that a crash between two attempts counts.
     mark = earlier.mark if earlier else await asyncio.to_thread(port.mark, domain_name)
@@ -234,17 +256,21 @@ async def _observe(
     answer = None
     deadline = time.monotonic() + OBSERVE_S
     while crash is not None:
-        try:
-            answer = await asyncio.to_thread(port.crashed_since, crash.domain_name, crash.mark)
-        except Exception:  # noqa: BLE001 - a read that fails now may succeed the next time
-            answer = None
-            _log.warning("job %s could not ask whether the guest crashed", job.id, exc_info=True)
+        answer = await _ask(job, port, crash)
         if answer is CrashAnswer.CRASHED or time.monotonic() >= deadline:
             break
         await asyncio.sleep(OBSERVE_EVERY_S)
         if not await _is_waiting(conn, job):
             break
     return answer
+
+
+async def _ask(job: Job, port: GuestCrashPort, crash: GuestCrash) -> CrashAnswer | None:
+    try:
+        return await asyncio.to_thread(port.crashed_since, crash.domain_name, crash.mark)
+    except Exception:  # noqa: BLE001 - a read that fails now may succeed the next time
+        _log.warning("job %s could not ask whether the guest crashed", job.id, exc_info=True)
+        return None
 
 
 async def _is_waiting(conn: AsyncConnection, job: Job) -> bool:

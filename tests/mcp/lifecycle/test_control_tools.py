@@ -629,12 +629,31 @@ def test_force_crash_allowed_enqueues_job(migrated_url: str) -> None:
             resp = await _crash(pool, _admin_ctx(), sys_id)
             assert resp.status == "queued"
             async with pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
-                await cur.execute(
-                    "SELECT count(*) AS n FROM jobs WHERE dedup_key = %s",
-                    (f"{sys_id}:force_crash:first",),
-                )
+                await cur.execute("SELECT count(*) AS n FROM jobs WHERE kind = 'force_crash'")
                 row = await cur.fetchone()
         assert row is not None and row["n"] == 1
+
+    asyncio.run(_run())
+
+
+def test_force_crash_after_an_ended_job_is_a_job_of_its_own_requester(migrated_url: str) -> None:
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            alloc_id = await _granted_allocation(pool)
+            sys_id = await _seed_system(
+                pool, alloc_id, SystemState.READY, destructive_ops=["force_crash"]
+            )
+            other = replace(_admin_ctx(), principal="other-admin")
+            first = await _crash(pool, _admin_ctx(), sys_id)
+            repeated = await _crash(pool, other, sys_id)
+            assert repeated.object_id == first.object_id, "it has not ended"
+            async with pool.connection() as conn:
+                await conn.execute("UPDATE jobs SET state = 'canceled'")
+            second = await _crash(pool, other, sys_id)
+            async with pool.connection() as conn, conn.cursor() as cur:
+                await cur.execute("SELECT id::text, authorizing->>'principal' FROM jobs")
+                requesters = dict(await cur.fetchall())
+        assert requesters == {first.object_id: "user-1", second.object_id: "other-admin"}
 
     asyncio.run(_run())
 
@@ -793,18 +812,20 @@ def test_force_crash_handler_terminal_system_does_not_crash(migrated_url: str) -
             job = await _enqueue_crash(pool, sys_id)
             ctrl = _FakeControl()
             async with pool.connection() as conn:
-                await run_claimed(
-                    control_plane.force_crash_handler,
-                    conn,
-                    job,
-                    resolver=provider_resolver(controller=ctrl),
-                )
+                with pytest.raises(CategorizedError) as refused:
+                    await run_claimed(
+                        control_plane.force_crash_handler,
+                        conn,
+                        job,
+                        resolver=provider_resolver(controller=ctrl),
+                    )
+            assert refused.value.details["reason"] == "system_not_ready"
             assert ctrl.crashed == []  # teardown won the race; no NMI
 
     asyncio.run(_run())
 
 
-def test_force_crash_dedup_key_is_canonical_for_non_canonical_uuid(migrated_url: str) -> None:
+def test_force_crash_job_is_canonical_for_non_canonical_uuid(migrated_url: str) -> None:
     # The reconciler and systems.reprovision look for a live crash job by its canonical System ID,
     # so admission must not save the ID as the agent wrote it (#1078).
     async def _run() -> None:
@@ -817,13 +838,10 @@ def test_force_crash_dedup_key_is_canonical_for_non_canonical_uuid(migrated_url:
             assert resp.status != "error", resp
             async with pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute(
-                    "SELECT dedup_key FROM jobs WHERE kind = 'force_crash' "
-                    "AND payload->>'system_id' = %s",
-                    (sys_id,),
+                    "SELECT payload->>'system_id' AS system_id FROM jobs WHERE kind = 'force_crash'"
                 )
                 row = await cur.fetchone()
-        assert row is not None
-        assert row["dedup_key"] == f"{sys_id}:force_crash:first"  # canonical lowercase
+        assert row is not None and row["system_id"] == sys_id  # canonical lowercase
 
     asyncio.run(_run())
 

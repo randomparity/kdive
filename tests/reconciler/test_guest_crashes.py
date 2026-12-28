@@ -31,8 +31,14 @@ type _Dsns = Callable[[str], str]
 
 class _Inventory(FaultInjectInventory):
     broken: str | None = None
+    unknown = False
+    meanwhile: Callable[[], None] | None = None
 
     def crashed_since(self, domain_name: str, mark: str) -> CrashAnswer:
+        if self.meanwhile is not None:
+            self.meanwhile()
+        if self.unknown:
+            return CrashAnswer.UNKNOWN
         if domain_name == self.broken:
             raise CategorizedError("no answer", category=ErrorCategory.CONTROL_FAILURE)
         return super().crashed_since(domain_name, mark)
@@ -134,5 +140,62 @@ def test_only_a_seen_crash_counts(migrated_url: str, authority_role_dsns: _Dsns)
             broken: "crashing",
             crashed: "crashed",
         }
+
+    _drive(migrated_url, authority_role_dsns, drive)
+
+
+def test_an_answer_about_a_replaced_guest_is_not_used(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(owner: _Conn, inventory: _Inventory, look: Any) -> None:
+        system = await _crashing(owner, inventory)
+
+        async def ask_the_next_guest_to_crash() -> None:
+            async with await connect(migrated_url) as other:
+                await save_crash_request(other, system, "1:0")
+
+        inventory.meanwhile = lambda: asyncio.run(ask_the_next_guest_to_crash())
+        assert await look() == 0
+        assert await _states(owner) == {system: "crashing"}
+
+    _drive(migrated_url, authority_role_dsns, drive)
+
+
+def test_an_answer_is_not_used_if_the_guest_was_torn_down_meanwhile(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(owner: _Conn, inventory: _Inventory, look: Any) -> None:
+        system = await _crashing(owner, inventory)
+
+        def tear_down() -> None:
+            with psycopg.connect(migrated_url) as other:
+                other.execute("UPDATE systems SET state = 'torn_down' WHERE id = %s", (system,))
+
+        inventory.meanwhile = tear_down
+        assert await look() == 0
+        assert await _states(owner) == {system: "torn_down"}
+
+    _drive(migrated_url, authority_role_dsns, drive)
+
+
+def test_an_unknown_answer_is_reported(
+    migrated_url: str, authority_role_dsns: _Dsns, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def drive(owner: _Conn, inventory: _Inventory, look: Any) -> None:
+        system = await _crashing(owner, inventory)
+        inventory.unknown = True
+        assert await look() == 0
+        assert f"cannot tell whether the guest of system {system} crashed" in caplog.text
+
+    _drive(migrated_url, authority_role_dsns, drive)
+
+
+def test_one_pass_asks_for_a_few_systems_only(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(owner: _Conn, inventory: _Inventory, look: Any) -> None:
+        for _ in range(6):
+            await _crashing(owner, inventory)
+        assert [await look(), await look(), await look()] == [5, 1, 0]
 
     _drive(migrated_url, authority_role_dsns, drive)

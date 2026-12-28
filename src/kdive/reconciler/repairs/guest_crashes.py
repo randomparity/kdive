@@ -18,9 +18,11 @@ from kdive.providers.ports.guest_crash import CrashAnswer
 from kdive.reconciler.repairs.allocations import SYSTEM_RECONCILER_PRINCIPAL
 from kdive.security import audit
 from kdive.services.effects import is_held
-from kdive.services.systems.guest_crash import crash_job_active, last_request, save_seen
+from kdive.services.systems.guest_crash import active_crash_job, last_request, save_seen
 
 _log = logging.getLogger(__name__)
+
+_SYSTEMS_PER_PASS = 5  # one question can take some seconds, and other repairs wait for it
 
 
 async def find_guest_crashes(conn: AsyncConnection, resolver: ProviderResolver) -> int:
@@ -28,11 +30,13 @@ async def find_guest_crashes(conn: AsyncConnection, resolver: ProviderResolver) 
 
     A System stays ``crashing`` while its crash call is unfinished or its job still looks for the
     crash, and as long as the provider sees none. One without a saved request, from before
-    migration 0226, is never called crashed.
+    migration 0226, is never called crashed. If there are too many for one pass, chance selects
+    them, so each gets its turn.
     """
     async with conn.transaction():
         cursor = await conn.execute(
-            "SELECT id FROM systems WHERE state = %s ORDER BY id", (SystemState.CRASHING.value,)
+            "SELECT id FROM systems WHERE state = %s ORDER BY random() LIMIT %s",
+            (SystemState.CRASHING.value, _SYSTEMS_PER_PASS),
         )
         systems = [row[0] for row in await cursor.fetchall()]
     found = 0
@@ -49,7 +53,7 @@ async def find_guest_crashes(conn: AsyncConnection, resolver: ProviderResolver) 
 
 
 async def _find_crash(conn: AsyncConnection, resolver: ProviderResolver, system_id: UUID) -> bool:
-    if await is_held(conn, system_id) or await crash_job_active(conn, system_id):
+    if await is_held(conn, system_id) or await active_crash_job(conn, system_id) is not None:
         return False
     crash = await last_request(conn, system_id)
     if crash is None:
@@ -62,12 +66,22 @@ async def _find_crash(conn: AsyncConnection, resolver: ProviderResolver, system_
     if port is None:
         return False
     answer = await asyncio.to_thread(port.crashed_since, crash.domain_name, crash.mark)
+    if answer is CrashAnswer.UNKNOWN:
+        _log.warning(
+            "reconciler: the provider cannot tell whether the guest of system %s crashed; for a "
+            "local guest, check that this process can read its console log",
+            system_id,
+        )
     if answer is not CrashAnswer.CRASHED:
         return False
     async with conn.transaction(), advisory_xact_lock(conn, LockScope.SYSTEM, system_id):
         system = await SYSTEMS.get(conn, system_id)
-        # While it is crashing, no other guest can have taken the place of the one that was asked.
         if system is None or system.state is not SystemState.CRASHING:
+            return False
+        # The guest that was asked may have been replaced, and the new one asked to crash.
+        if await last_request(conn, system_id) != crash:
+            return False
+        if await active_crash_job(conn, system_id) is not None:
             return False
         record = functools.partial(_record, conn)
         await save_seen(conn, system, crash, record)

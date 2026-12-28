@@ -10,8 +10,8 @@ reprovision), while `force_crash` drives System ``ready -> crashing`` before its
 of the System ``-> detached`` (joined through ``runs``).
 
 `power` uses a per-call-unique ``dedup_key`` (``{system_id}:power:{action}:{uuid4}``) so a
-repeated power op is always a fresh job; `force_crash` uses one key for each guest,
-``{system_id}:force_crash:{guest}``, and a request for a ``ready`` System runs an ended job again.
+repeated power op is always a fresh job. So does `force_crash`, but a request returns the job of the
+System that has not ended, if there is one.
 """
 
 from __future__ import annotations
@@ -84,13 +84,13 @@ from kdive.security import audit
 from kdive.security.artifacts.bpf_filter import hygiene_reason
 from kdive.security.authz.context import RequestContext
 from kdive.security.authz.rbac import Role, require_role
-from kdive.services.effects import current_guest
 from kdive.services.external_boot import (
     ExternalBootDenied,
     ExternalBootOperation,
     check_external_boot_admission,
 )
 from kdive.services.runs.guest_kernel import KernelRefusal, guest_unknown
+from kdive.services.systems.guest_crash import active_crash_job
 
 _FORCE_CRASH = JobKind.FORCE_CRASH
 # Idempotency-store kinds (the registered tool names); ADR-0193.
@@ -101,7 +101,6 @@ _WATCH_FOR_CRASH_KIND = "control.watch_for_crash"
 _CAPTURE_TRAFFIC_KIND = "control.capture_traffic"
 # `watch_for_crash` recycles a terminal-or-canceled watch into a fresh one, so only a live
 # row is a replay. Named once: the probe and the enqueue must pass the same policy.
-_CRASH_RECYCLE = queue.JobRecyclePolicy.TERMINAL_OR_CANCELED
 _WATCH_RECYCLE = queue.JobRecyclePolicy.TERMINAL_OR_CANCELED
 
 # capture_traffic bounds (ADR-0385, #1258). Single source of truth for the tool's `Field`
@@ -263,13 +262,11 @@ async def force_crash_system(
                 return _config_error(system_id, data={"current_status": system.state.value})
 
             async def _enqueue() -> ToolResponse:
-                # Inside the closure, so that a repeated key returns its envelope first. A job for
-                # this guest that has not ended is returned too. One that has ended did not crash
-                # it, as the System is still ready, so it is run again.
-                dedup_key = f"{uid}:force_crash:{await current_guest(conn, uid)}"
-                replay = await dedup_replay(conn, dedup_key, recycle=_CRASH_RECYCLE)
-                if replay is not None:
-                    return job_envelope(replay, "system_id", uid)
+                # Inside the closure, so that a repeated key returns its envelope first. A job that
+                # has ended is not run again: it would crash the guest in the name of its requester.
+                active = await active_crash_job(conn, uid)
+                if active is not None:
+                    return job_envelope(active, "system_id", uid)
                 try:
                     await check_external_boot_admission(
                         conn,
@@ -288,8 +285,7 @@ async def force_crash_system(
                     JobKind.FORCE_CRASH,
                     SystemPayload(system_id=str(uid)),
                     job_authorizing(ctx, system.project),
-                    dedup_key,
-                    recycle=_CRASH_RECYCLE,
+                    f"{uid}:force_crash:{uuid4()}",
                 )
                 return job_envelope(job, "system_id", uid)
 
