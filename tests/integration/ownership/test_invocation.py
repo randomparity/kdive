@@ -1,7 +1,10 @@
 """Claims, Resource binding and actual handlers agree on a durable retry invocation."""
 
+import asyncio
+
 import pytest
 
+from tests.integration.ownership import retries
 from tests.integration.ownership.resources import Bucket
 from tests.integration.ownership.retries import QUEUED, exercise_ordinary_boundary, exercise_retry
 
@@ -17,6 +20,24 @@ def test_ordinary_fake_keeps_unsupported_and_no_probe_boundaries(
     migrated_url: str, bucket: Bucket, method: str
 ) -> None:
     exercise_ordinary_boundary(migrated_url, bucket, method)
+
+
+def test_a_parent_slower_than_the_first_lease_keeps_the_claim_proof(
+    migrated_url: str, bucket: Bucket, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dequeue = retries.queue.dequeue
+    slowed: list[int] = []
+
+    async def slow_dequeue(*args, **kwargs):
+        claimed = await dequeue(*args, **kwargs)
+        if claimed and kwargs["lease"] == retries._LEASE:
+            await asyncio.sleep(retries._LEASE.total_seconds() + 0.1)
+            slowed.append(claimed.attempt)
+        return claimed
+
+    monkeypatch.setattr(retries.queue, "dequeue", slow_dequeue)
+    exercise_ordinary_boundary(migrated_url, bucket, "gdbstub")
+    assert slowed == [1]
 
 
 @pytest.mark.parametrize("method", ["diagnostic_sysrq", "gdbstub"])

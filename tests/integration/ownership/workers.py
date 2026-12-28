@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from multiprocessing.managers import SyncManager
+from queue import Empty
 from typing import Any
 from unittest.mock import patch
 from uuid import UUID
@@ -64,7 +65,7 @@ class Shared:
     history: Any
     receipts: Any
     reached: Any
-    stopped: Any
+    stopped: Any  # one item: the lease deadline that the last renewal set
     resume: Any
 
     @classmethod
@@ -74,7 +75,7 @@ class Shared:
             manager.list(),
             manager.list(),
             manager.Event(),
-            manager.Event(),
+            manager.Queue(),
             manager.Event(),
         )
 
@@ -201,8 +202,14 @@ def run_worker(run: Attempt) -> None:
 
     async def renew(conn: Any, job: UUID, **kwargs: Any) -> bool:
         if run.point and run.shared.reached.is_set():
+            # Renew once more: the claim is live at this deadline however slow the host is.
+            async with conn.transaction():
+                assert await heartbeat(conn, job, **kwargs), "claim lost before renewals stopped"
+                cursor = await conn.execute("SELECT lease_expires_at FROM jobs WHERE id=%s", (job,))
+                row = await cursor.fetchone()
+            assert row
             run.shared.receipts.append(("stopped", job, kwargs["claim_number"]))
-            run.shared.stopped.set()
+            run.shared.stopped.put(row[0])
             return False
         return await heartbeat(conn, job, **kwargs)
 
@@ -240,14 +247,13 @@ def finish(child: Any, *, kill: bool = False) -> None:
     assert child.exitcode == (-signal.SIGKILL if kill else 0), "worker missing or failed"
 
 
-def lease(run: Attempt, *, expire: datetime | None = None) -> datetime:
-    """Read exactly the running attempt and its deadline on both sides of expiry."""
+def lease(run: Attempt, *, expire: datetime) -> None:
+    """Wait out the published deadline of exactly the running attempt."""
     with psycopg.connect(run.url) as conn:
-        if expire is not None:
-            conn.execute(
-                "SELECT pg_sleep(GREATEST(0, EXTRACT(EPOCH FROM (%s-clock_timestamp()))))",
-                (expire,),
-            )
+        conn.execute(
+            "SELECT pg_sleep(GREATEST(0, EXTRACT(EPOCH FROM (%s-clock_timestamp()))))",
+            (expire,),
+        )
         row = conn.execute(
             "SELECT state,worker_id,attempt,lease_expires_at,clock_timestamp() "
             "FROM jobs WHERE id=%s",
@@ -255,15 +261,19 @@ def lease(run: Attempt, *, expire: datetime | None = None) -> datetime:
         ).fetchone()
     assert row and row[:3] == ("running", run.actor.worker, run.actor.attempt)
     deadline, now = row[3:]
-    if expire is None:
-        assert deadline > now, "missed live claim"
-    else:
-        assert expire == deadline and deadline <= now, "same claim did not expire"
-    return deadline
+    assert expire == deadline and deadline <= now, "same claim did not expire"
+
+
+def stopped_lease(run: Attempt, *, timeout: float) -> datetime:
+    """Take the deadline that the worker published when its renewals stopped."""
+    try:
+        return run.shared.stopped.get(timeout=timeout)
+    except Empty:
+        raise AssertionError("renewal did not stop") from None
 
 
 def interrupt(run: Attempt) -> datetime:
     assert run.shared.reached.wait(35), f"missed {run.point} barrier"
-    assert run.shared.stopped.wait(10), "renewal did not stop"
+    deadline = stopped_lease(run, timeout=10)
     assert list(run.shared.receipts) == [("held", run.point), ("stopped", run.actor.job, 1)]
-    return lease(run)
+    return deadline
