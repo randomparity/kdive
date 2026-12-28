@@ -34,6 +34,7 @@ from kdive.mcp.tools.catalog.artifacts.reads import (
 from kdive.security.authz.rbac import AuthorizationError, Role
 from kdive.security.secrets.secret_registry import SecretRegistry
 from tests.clock import STORE_MTIME, signed_url
+from tests.db_waits import commit_soon
 from tests.integration._seed import seed_unbound_running_run
 from tests.mcp._seed import seed_crashed_system
 from tests.mcp.conftest import AUDIENCE, ISSUER, make_keypair
@@ -1217,10 +1218,15 @@ def test_the_content_comes_without_a_link_while_the_object_is_being_removed(
     ids=["removed", "moved to another project", "no longer redacted"],
 )
 def test_what_changed_while_the_link_was_signed_is_noticed(migrated_url: str, change: str) -> None:
+    removed_meanwhile = change.startswith("DELETE")
+
     class Store(_SearchStore):
         def presign_get(self, key: str, *, expires_in: int, version_id: str) -> str:
-            with psycopg.connect(migrated_url) as conn:
-                conn.execute(change.encode(), (red_id,))
+            if removed_meanwhile:
+                commit_soon(migrated_url, change, (red_id,))
+            else:
+                with psycopg.connect(migrated_url) as conn:
+                    conn.execute(change.encode(), (red_id,))
             return super().presign_get(key, expires_in=expires_in, version_id=version_id)
 
     red_id = ""

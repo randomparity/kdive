@@ -21,6 +21,7 @@ from kdive.mcp.tools.catalog import kernel_config as kernel_config_tools
 from kdive.security.authz.context import RequestContext
 from kdive.security.authz.rbac import Role
 from tests.clock import STORE_MTIME, signed_url
+from tests.db_waits import commit_soon
 
 
 def _ctx(*projects: str) -> RequestContext:
@@ -234,8 +235,11 @@ def test_an_image_that_changed_while_the_link_was_signed_gives_none(
 ) -> None:
     class Store(_FakeStore):
         def presign_get(self, key: str, *, expires_in: int, version_id: str) -> str:
-            with psycopg.connect(migrated_url) as conn:
-                conn.execute(change.encode())
+            if change.startswith("DELETE"):
+                commit_soon(migrated_url, change)
+            else:
+                with psycopg.connect(migrated_url) as conn:
+                    conn.execute(change.encode())
             return super().presign_get(key, expires_in=expires_in, version_id=version_id)
 
     async def _run() -> None:

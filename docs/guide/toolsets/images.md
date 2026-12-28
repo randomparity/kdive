@@ -44,8 +44,8 @@ resource://kdive/docs/guide/toolsets/introspect.md.
 Catalog mutations have different roles:
 
 - `images.upload` registers a quarantined project-private image; `images.delete` removes one.
-  Both require the owning project's operator role. An image waits for removal while a link from
-  `images.kernel_config` is valid.
+  Both require the owning project's operator role. The kernel config of a deleted image stays
+  while a link from `images.kernel_config` is valid; the disk image does not.
 - `images.publish` builds and publishes a public local-libvirt base image through a job; it
   requires `platform_operator`. It answers remote-libvirt with `not_implemented` and enqueues
   nothing: an operator stages remote base images with the Ansible image playbook.

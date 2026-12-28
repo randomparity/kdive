@@ -79,10 +79,12 @@ while a download link that a tool gave out is valid. An older worker or reconcil
 - Links that the older version gave out are not protected. Their object can go before they expire.
 - `artifacts.get` returns `refs.download_uri` only for an artifact that is too large to return, or
   with `download_link=true`. Change scripts that read the link of a small artifact.
-- After `images.delete`, an image whose kernel config was downloaded stays until the last link has
-  expired: 15 minutes by default, 7 days at most. The artifacts of a System that was torn down wait
-  too. As long as their rows exist, a project member can ask for another link, which starts the time
-  again. The log names each object that waits, and until when. The audit log names who asked.
+- After `images.delete`, the kernel config of the image stays while a link to it is valid. The disk
+  image goes as before. An expired image waits as a whole, and so does each artifact of a System that
+  was torn down. A link is valid for 15 minutes by default and 7 days at most, and the object stays
+  15 minutes longer, for clocks that differ. A project member can ask for another link to an expired
+  image or to such an artifact while it is still there, which starts the time again. The log names
+  each object that waits, and until when. The audit log names who asked.
 - The clocks of the server, the database and the object store may differ by up to 15 minutes.
 
 ### Hosts that share a database need different host names
