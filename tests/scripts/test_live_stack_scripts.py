@@ -2574,6 +2574,8 @@ def test_provision_queue_diagnostics_rejects_oversized_target_without_reading_it
     result = subprocess.run(
         [str(ROOT / "scripts/live-stack/provision-queue-diagnostics.sh"), str(target)],
         cwd=ROOT,
+        # A host locale maps its whole locale archive, which counts against the limit.
+        env={**os.environ, "LC_ALL": "C"},
         text=True,
         capture_output=True,
         check=False,
