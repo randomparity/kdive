@@ -105,6 +105,16 @@ def test_slot_refuses_a_log_of_a_user_that_is_not_a_slot(
     _assert_refused(log, f"owned by uid {owner}, not ")
 
 
+def test_log_that_is_a_fifo_is_refused(tmp_path: Path) -> None:
+    log = tmp_path / "guest.log"
+    os.mkfifo(log)
+
+    with pytest.raises(CategorizedError) as caught:
+        storage_module._open_validated_console_log(log, os.O_RDWR)
+
+    assert caught.value.details["reason"] == "not a regular file"
+
+
 @pytest.mark.parametrize("name", ["root", "operator"])
 def test_slot_name_with_the_uid_of_another_account_names_no_slot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
@@ -152,8 +162,11 @@ def test_slot_accounts_match_those_of_the_worker_lifecycle() -> None:
 
 
 def test_real_users_share_a_console_log(tmp_path: Path) -> None:
+    become_another_user = ["setpriv", "--reuid=1", "--regid=1", "--clear-groups", "true"]
     try:
-        probe = subprocess.run([*_NAMESPACE, "true"], capture_output=True, text=True, check=False)
+        probe = subprocess.run(
+            [*_NAMESPACE, *become_another_user], capture_output=True, text=True, check=False
+        )
     except FileNotFoundError:
         pytest.skip("unshare is not installed")
     if probe.returncode != 0:

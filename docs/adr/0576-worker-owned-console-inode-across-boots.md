@@ -88,8 +88,10 @@ slot has no peers, so for it the rule of decision 2 is unchanged. A log that bel
 the operator of the daemon or to any other user is still refused, and so are a symlink, a hard link
 and a file that is not regular.
 
-Only the owner of a file can change its mode. A slot therefore restores `0664` on its own log, and
-refuses the log of another slot if it does not have that mode. It truncates only after all checks.
+The log has mode `0664`, not the `0644` of decision 2: the daemon appends through the shared group.
+A slot is not privileged, so it can change the mode of its own files only. It therefore restores
+`0664` on its own log, and refuses the log of another slot if it does not have that mode. It
+truncates only after all checks.
 
 The boot marker is replaced at each start, so it belongs to the slot that started the System last,
 while the log belongs to the slot that created it. A reader accepts the marker if its owner is the
