@@ -414,6 +414,7 @@ def test_commands_whose_console_could_not_be_read_are_sent_later(
             async with asyncio.TaskGroup() as tasks:
                 tasks.create_task(world.work())
                 tasks.create_task(world.work())
+        await world.work()  # the one that met the open call of the other
         assert set(await _outputs(world)) == {world.job.id, UUID(second.object_id)}
 
     _run(migrated_url, authority_role_dsns, drive)
