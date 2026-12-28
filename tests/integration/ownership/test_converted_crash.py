@@ -371,7 +371,9 @@ def test_a_teardown_takes_over_while_the_job_looks_for_the_crash(
         _set_guest(world, FakeGuest(booted=BootScript(crash="ignored")))
         async with asyncio.timeout(60):
             crash = asyncio.create_task(world.work())
-            await asked.wait()
+            looking = asyncio.create_task(asked.wait())
+            await asyncio.wait({crash, looking}, return_when=asyncio.FIRST_COMPLETED)
+            assert asked.is_set(), "the crash job ended before it looked"
             teardown = await world.request_teardown()
             tearing_down = asyncio.create_task(world.work(delayed=True))
             await world.called()
@@ -380,6 +382,8 @@ def test_a_teardown_takes_over_while_the_job_looks_for_the_crash(
                 await crash
                 # The System is held, so the job cannot end yet, and no worker may claim it.
                 assert await job_states(world) == ["queued", "running"]
+                (row,) = await world.rows("SELECT attempt FROM jobs WHERE id = %s", world.job.id)
+                assert row["attempt"] == 0, "it failed instead of waiting for the System"
                 assert await world.work() is None
             world.end_call()
             done = await tearing_down
