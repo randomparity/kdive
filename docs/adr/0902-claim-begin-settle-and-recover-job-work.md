@@ -636,7 +636,10 @@ This protects against mistakes, not against a hostile root user in the guest, wh
 | The SSH server of the guest does not answer any more, twice in a row | If it answered at the mark |
 | One virtual CPU spins and all others stand still for 3 seconds, as after a panic without a dump | If SSH did not answer at the mark, and only with the panic text. Never for a guest with one virtual CPU |
 
-The last sign is the weakest: one busy program in an otherwise idle guest looks the same. In a guest with
+The last sign is the weakest: one busy program in an otherwise idle guest looks the same. So a guest
+that still runs is called `crashed` if SSH did not answer at the mark, a root user in the guest wrote a
+panic line to the kernel log after the mark, and one program keeps one CPU busy. The sign stays, because
+without it a guest without SSH and without a dump would never be seen to crash. In a guest with
 one CPU it would mean only that the guest is busy. Such a guest, without SSH and without a dump, stays
 `crashing` after a panic.
 
