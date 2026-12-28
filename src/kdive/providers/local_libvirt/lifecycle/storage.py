@@ -30,6 +30,7 @@ from kdive.providers.shared.runtime_paths import UPLOADS_DIR as UPLOADS_DIR
 from kdive.providers.shared.runtime_paths import (
     console_boot_marker_path,
     console_log_path,
+    is_same_or_peer_worker,
     system_id_from_domain_name,
 )
 from kdive.providers.shared.runtime_paths import overlay_name as overlay_name
@@ -358,7 +359,11 @@ def _open_failure_reason(exc: OSError) -> str:
 
 
 def _open_validated_console_log(path: Path, flags: int) -> int:
-    """Open the worker-owned console inode after applying the ADR-0576 identity guards."""
+    """Open the worker-owned console inode after applying the ADR-0576 identity guards.
+
+    The owner may be another worker slot of this host (#4056). Only the owner can change the mode,
+    so the log of another slot must already have the shared mode.
+    """
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(path, flags | os.O_CREAT | os.O_NOFOLLOW, _SHARED_LIBVIRT_FILE_MODE)
@@ -369,11 +374,20 @@ def _open_validated_console_log(path: Path, flags: int) -> int:
         if not stat.S_ISREG(st.st_mode):
             raise _console_identity_failure(path, "not a regular file")
         euid = os.geteuid()
-        if st.st_uid != euid:
-            raise _console_identity_failure(path, f"owned by uid {st.st_uid}, not {euid}")
+        if not is_same_or_peer_worker(st.st_uid, euid):
+            raise _console_identity_failure(
+                path, f"owned by uid {st.st_uid}, not {euid} or another worker slot of this host"
+            )
         if st.st_nlink != 1:
             raise _console_identity_failure(path, f"carries {st.st_nlink} links")
-        os.fchmod(fd, _SHARED_LIBVIRT_FILE_MODE)
+        if st.st_uid == euid:
+            os.fchmod(fd, _SHARED_LIBVIRT_FILE_MODE)
+        elif (mode := stat.S_IMODE(st.st_mode)) != _SHARED_LIBVIRT_FILE_MODE:
+            raise _console_identity_failure(
+                path,
+                f"has mode {mode:04o}, not {_SHARED_LIBVIRT_FILE_MODE:04o}, "
+                f"and only its owner, uid {st.st_uid}, can change it",
+            )
     except BaseException:
         os.close(fd)
         raise
@@ -383,18 +397,18 @@ def _open_validated_console_log(path: Path, flags: int) -> int:
 def _prepare_console_log(path: Path) -> None:
     """Ensure ``path`` is a worker-owned regular file holding only the next boot's bytes.
 
-    Creates it mode ``0664`` when absent, opens with ``O_NOFOLLOW``, verifies the opened
-    inode's identity — a regular file owned by this worker with exactly one link — restores
-    ``0664``, then truncates to zero. The group write bit lets the operator-owned session
-    daemon append through the shared ``kdive-live-libvirt`` group inherited from the setgid
-    console directory. This worker-side per-start truncate replaces virtlogd's ``append="off"``
-    truncation (superseded by ADR-0576, #1940): rendered ``append="on"`` (``xml.py``), the
-    daemon appends to this surviving worker-owned inode instead of unlinking and recreating
-    the log as ``root:0600``, so fixed non-root workers keep reading their own boot and
+    Creates it mode ``0664`` when absent, opens with ``O_NOFOLLOW``, verifies the opened inode's
+    identity — a regular file with exactly one link, owned by this worker or by another worker slot
+    of this host — ensures ``0664``, then truncates to zero. The group write bit lets the
+    operator-owned session daemon append through the shared ``kdive-live-libvirt`` group inherited
+    from the setgid console directory. This worker-side per-start truncate replaces virtlogd's
+    ``append="off"`` truncation (superseded by ADR-0576, #1940): rendered ``append="on"``
+    (``xml.py``), the daemon appends to this surviving worker-owned inode instead of unlinking and
+    recreating the log as ``root:0600``, so fixed non-root workers keep reading their own boot and
     readiness evidence under the shared session endpoint.
 
     An unsafe identity fails the start instead of booting against evidence the worker cannot
-    read or trust: a symlinked path, a foreign-owned replacement (the daemon-recreated log
+    read or trust: a symlinked path, a replacement owned by no worker (the daemon-recreated log
     left by an out-of-band ``virsh start``), or a hard-linked file.
 
     Raises:

@@ -2245,7 +2245,10 @@ def test_prepare_console_log_rejects_foreign_owned_file(
     with pytest.raises(CategorizedError) as caught:
         storage_module._prepare_console_log(path)
 
-    assert caught.value.details["reason"] == f"owned by uid {owner_uid}, not {owner_uid + 1}"
+    assert caught.value.details["reason"] == (
+        f"owned by uid {owner_uid}, not {owner_uid + 1} or another worker slot of this host"
+    )
+    assert path.read_bytes() == b"x"
 
 
 def test_prepare_console_log_rejects_hard_linked_file(tmp_path: Path) -> None:

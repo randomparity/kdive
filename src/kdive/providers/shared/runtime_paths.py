@@ -150,6 +150,25 @@ def console_boot_marker_path(log_path: Path) -> Path:
     return log_path.with_suffix(".boot")
 
 
+# The fixed worker slots of a host, one account each (install-live-worker-lifecycle.sh).
+WORKER_SLOT_ACCOUNTS = tuple(f"kdive-worker-{slot}" for slot in range(1, 9))
+
+
+def is_same_or_peer_worker(uid: int, other: int) -> bool:
+    """Whether two UIDs are one user, or both are fixed worker slots of this host (#4056).
+
+    The host's account database names the slots, never the file under inspection. A worker that
+    is not a slot (the operator, or the only worker of a host) therefore has no peers.
+    """
+    if uid == other:
+        return True
+    slots = set()
+    for name in WORKER_SLOT_ACCOUNTS:
+        with contextlib.suppress(KeyError):
+            slots.add(pwd.getpwnam(name).pw_uid)
+    return {uid, other} <= slots
+
+
 # The worker's per-start nonce (storage.record_console_boot): 128 bits, lowercase hex.
 _BOOT_NONCE = re.compile(r"[0-9a-f]{32}")
 _BOOT_MARKER_READ_LIMIT = 64
@@ -158,7 +177,9 @@ _BOOT_MARKER_READ_LIMIT = 64
 def _read_boot_nonce(log_path: Path) -> str:
     """Read the nonce of the log's current boot, or ``""`` without a well-formed owned marker.
 
-    Only a regular file owned by the log's owner holding exactly one nonce is trusted.
+    Only a regular file holding exactly one nonce is trusted, and only if its owner is the log's
+    owner or another worker slot: the slot that starts a System need not be the one that created
+    its log (#4056).
     ``O_NONBLOCK`` keeps a planted FIFO from stalling the caller. A missing marker (a System
     started before #3254) yields a stable empty nonce.
     """
@@ -171,7 +192,7 @@ def _read_boot_nonce(log_path: Path) -> str:
         return ""
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_uid != owner_uid:
+        if not stat.S_ISREG(st.st_mode) or not is_same_or_peer_worker(st.st_uid, owner_uid):
             return ""
         raw = os.read(fd, _BOOT_MARKER_READ_LIMIT)
     except OSError:
