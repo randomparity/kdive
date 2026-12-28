@@ -25,6 +25,9 @@ from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.serialization import JsonValue
 
 VMCORE_VERSION_GONE = "vmcore_version_gone"
+#: The server signs, the store checks the expiry and the database ends the protection, each with its
+#: own clock. This is how far the clocks may differ; S3 has the same limit for signed requests.
+CLOCK_ALLOWANCE = timedelta(minutes=15)
 
 
 def vmcore_keys(
@@ -229,6 +232,7 @@ def signed_get_deadline(url: str) -> datetime:
 async def protect_vmcore_url(
     conn: AsyncConnection, run_id: UUID, url: str
 ) -> tuple[datetime, datetime]:
+    """Keep the pair until ``url`` has expired by every clock; return the time and the expiry."""
     expires_at = signed_get_deadline(url)
     async with conn.cursor() as cur:
         await cur.execute(
@@ -236,7 +240,7 @@ async def protect_vmcore_url(
             "GREATEST(vmcore_download_protected_until, %s) "
             "WHERE id=%s AND vmcore_retired_at IS NULL AND %s>clock_timestamp() "
             "RETURNING clock_timestamp()",
-            (expires_at, run_id, expires_at),
+            (expires_at + CLOCK_ALLOWANCE, run_id, expires_at),
         )
         row = await cur.fetchone()
     if row is None:

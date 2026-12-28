@@ -10,7 +10,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Protocol
 
 import psycopg
@@ -18,16 +18,13 @@ from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
 
 import kdive.config as config
-from kdive.artifacts.vmcore_retention import signed_get_deadline
+from kdive.artifacts.vmcore_retention import CLOCK_ALLOWANCE, signed_get_deadline
 from kdive.config.core_settings import ARTIFACT_DOWNLOAD_TTL_SECONDS
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.serialization import JsonValue
 
 _log = logging.getLogger(__name__)
 
-#: The server signs, the store checks the expiry and the database ends the protection, each with its
-#: own clock. This is how far the clocks may differ; S3 has the same limit for signed requests.
-CLOCK_ALLOWANCE = timedelta(minutes=15)
 BEING_REMOVED = "being_removed"
 
 
