@@ -604,8 +604,8 @@ the debug sessions, writes the audit entries and ends the job.
 | The System was torn down or failed meanwhile | It fails with `system_not_ready` |
 
 **Not repeated.** A second request could damage a dump that is being written. The call is made again only
-if the earlier one is proved to have changed nothing. The first mark stays then, and if the guest has
-crashed since that mark, it is not asked again. A new request after an ended job is a new job, so the
+if the earlier one is proved to have changed nothing, and only if the provider then answers `not_seen`
+for the first mark, which stays. If it cannot tell, the job looks for the crash and then fails. A new request after an ended job is a new job, so the
 audit entries name its own requester.
 
 **After the job** the reconciler goes on asking for each System that is `crashing`, has no open change
@@ -634,7 +634,14 @@ This protects against mistakes, not against a hostile root user in the guest, wh
 |---|---|
 | libvirt says that the guest shut down, or stopped or ended by a panic | Always |
 | The SSH server of the guest does not answer any more, twice in a row | If it answered at the mark |
-| One virtual CPU spins and all others stand still for 3 seconds, as after a panic without a dump | If SSH did not answer at the mark, and only with the panic text |
+| One virtual CPU spins and all others stand still for 3 seconds, as after a panic without a dump | If SSH did not answer at the mark, and only with the panic text. Never for a guest with one virtual CPU |
+
+The last sign is the weakest: one busy program in an otherwise idle guest looks the same. So a guest
+that still runs is called `crashed` if SSH did not answer at the mark, a root user in the guest wrote a
+panic line to the kernel log after the mark, and one program keeps one CPU busy. The sign stays, because
+without it a guest without SSH and without a dump would never be seen to crash. In a guest with
+one CPU it would mean only that the guest is busy. Such a guest, without SSH and without a dump, stays
+`crashing` after a panic.
 
 A guest whose SSH server does not answer and that saves a dump is seen when it has shut down. That can
 take longer than the job waits. A guest that restarts after its dump is seen only if KDIVE asks while the

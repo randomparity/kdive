@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Generator
+from itertools import repeat
 from typing import Any
 from unittest.mock import patch
 
@@ -256,6 +257,29 @@ def test_a_crash_between_two_attempts_counts_also_if_it_is_seen_later(
     _run(migrated_url, authority_role_dsns, drive)
 
 
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        (CrashAnswer.UNKNOWN, "crash_unknown"),
+        (CategorizedError("no", category=ErrorCategory.CONTROL_FAILURE), "crash_check_failed"),
+    ],
+)
+def test_a_call_that_did_nothing_is_not_repeated_without_a_clear_answer(
+    migrated_url: str, authority_role_dsns: _Dsns, answer: Any, reason: str
+) -> None:
+    async def drive(world: Scene) -> None:
+        await world.witness_end(await world.kill_worker_during_the_call())
+        world.end_call(steps=0)
+        await world.reconcile()
+        await world.lease_expired()
+        with patch.object(FaultInjectInventory, "crashed_since", side_effect=repeat(answer)):
+            assert await world.work() is not None
+        message = await _not_seen(world, reason, results=["nothing"])
+        assert "it was not repeated" in message
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
 @pytest.mark.parametrize("canceled", [False, True])
 def test_a_crash_by_itself_after_the_mark_counts(
     migrated_url: str, authority_role_dsns: _Dsns, canceled: bool
@@ -408,6 +432,19 @@ def test_no_crash_is_accepted_if_a_reprovision_begins_during_the_request(
         with patch.object(registrar, "authorize_destructive", slow):
             crash = await request_crash(world.pool, world.system, world.resolver())
         assert crash.data["current_status"] == "reprovisioning"
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_waiting_teardown_goes_before_the_crash(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        await world.request_teardown()
+        assert await world.work() is not None
+        await world.expect(job="failed", system="ready", results=[], calls=0, domain=True)
+        (row,) = await world.rows("SELECT failure_context FROM jobs WHERE id = %s", world.job.id)
+        assert row["failure_context"]["failure_detail_reason"] == "system_not_ready"
 
     _run(migrated_url, authority_role_dsns, drive)
 

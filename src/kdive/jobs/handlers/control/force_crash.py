@@ -124,13 +124,15 @@ async def force_crash_handler(
     if await last_change_of_request(conn, job.id, skip_nothing=True) is None:
         earlier = await _request_without_effect(conn, job, system)
         # The guest may have crashed by itself since then. Do not disturb it while it saves a dump.
-        if earlier is None or await _ask(job, port, earlier) is not CrashAnswer.CRASHED:
+        if earlier is None or await _ask(job, port, earlier) is CrashAnswer.NOT_SEEN:
             change = await _begin(
                 conn, job, system, binding, port, recovery, earlier, credential=credential
             )
             problem = await _call(
                 conn, change, binding.runtime.controller, recovery, credential=credential
             )
+        else:
+            problem = _not_repeated()  # the reason only if the job then sees no crash
     crash = await last_request(conn, system_id)
     answer = await _observe(conn, job, port, crash)
     now = await SYSTEMS.get(conn, system_id)
@@ -309,6 +311,13 @@ def _not_ready(system: System | None) -> CategorizedError:
             "current_status": "gone" if system is None else system.state.value,
         },
         terminal=True,
+    )
+
+
+def _not_repeated() -> CategorizedError:
+    return CategorizedError(
+        "it did nothing, and it was not repeated, because the guest was not clearly seen running",
+        category=ErrorCategory.CONTROL_FAILURE,
     )
 
 
