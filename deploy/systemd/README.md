@@ -15,7 +15,9 @@ user-scope procedures. This directory also ships the separate live-worker contra
 The live-VM workflows use the separate fixed-slot contract from ADR-0555 and ADR-0575. It
 installs eight retained worker templates, a root socket-activated lifecycle witness, isolated
 slot accounts, and a dedicated group-accessible session-libvirt endpoint. It does not convert
-the server or reconciler into system units.
+the server or reconciler into system units. It also installs the service witness, which
+[records the starts and ends](../../docs/operating/systemd.md#recorded-starts-and-ends) of those
+units where they are used.
 
 On a disposable hosted runner, install the contract after the checkout's `uv sync`. Supply the
 lifecycle-witness member DSN on standard input so it is absent from the installer command line:

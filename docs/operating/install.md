@@ -94,10 +94,18 @@ or `off` is tried again.
 
 ### Hosts that share a database need different host names
 
-KDIVE recognizes a reboot by the host name and the boot ID of the workers that start later. The same
-rule will cover servers and reconcilers once KDIVE records their starts. If two hosts had the same
-name, a start on one would look like a reboot of the other. A System could then be released while
-the other host may still change its guest.
+KDIVE recognizes a reboot by the host name and the boot ID of the workers that start later, and of
+servers and reconcilers whose [starts are recorded](systemd.md#recorded-starts-and-ends). If two
+hosts had the same name, a start on one would look like a reboot of the other. A System could then be
+released while the other host may still change its guest.
+
+### Recorded starts need Linux 6.5
+
+This applies to a server and a reconciler that run as system units on a host with the live-worker
+lifecycle. The start fails with `the service witness needs Linux 6.5 or later` on an older kernel.
+If the witness's journal says that a directory `must belong to root`, the directory named there must
+belong to root; run the installer again.
+See [recorded starts and ends](systemd.md#recorded-starts-and-ends).
 
 ### Every host needs a KDIVE host ID
 
