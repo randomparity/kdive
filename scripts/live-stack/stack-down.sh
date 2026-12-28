@@ -234,6 +234,13 @@ if [[ "$wipe" == "1" && "$assume_yes" != "1" ]]; then
   }
 fi
 
+# systemd would start their processes again if another account killed them.
+if [[ -d "$LIVE_UNIT_LAUNCH_DIR" && ! -O "$LIVE_UNIT_LAUNCH_DIR" ]]; then
+  echo "the live server and reconciler belong to $(stat -c %U "$LIVE_UNIT_LAUNCH_DIR"); run this as" \
+    "that account" >&2
+  exit 1
+fi
+
 echo "=== stopping host processes ==="
 if ! "${here}/worker-lifecycle.sh" stop; then
   if [[ "$force" != "1" ]]; then

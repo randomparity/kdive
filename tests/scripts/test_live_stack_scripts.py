@@ -877,7 +877,7 @@ def test_down_force_stops_backends_only_after_forced_daemon_stop(tmp_path: Path)
     lifecycle.chmod(0o755)
     (script_dir / "lib.sh").write_text(
         f'repo_root="{tmp_path}"\n'
-        "live_units_installed() { false; }\n"
+        "LIVE_UNIT_LAUNCH_DIR=/nonexistent\nlive_units_installed() { false; }\n"
         f'stop_daemons() {{ echo graceful >>"{events}"; }}\n'
         f'force_stop_daemons() {{ echo force >>"{events}"; }}\n'
         f'docker() {{ echo docker >>"{events}"; }}\n',
@@ -934,6 +934,29 @@ def test_down_stops_the_units_first_and_forgets_their_environment(
     assert any(launch.exists() for launch in launches) is not (installed and "docker" in ran)
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="needs a directory of another account")
+def test_down_refuses_the_units_of_another_operator_before_it_stops_anything(
+    tmp_path: Path,
+) -> None:
+    script_dir = tmp_path / "scripts/live-stack"
+    script_dir.mkdir(parents=True)
+    shutil.copy(ROOT / "scripts/live-stack/stack-down.sh", script_dir / "stack-down.sh")
+    # Everything that the script would call after its check is missing here.
+    (script_dir / "lib.sh").write_text(
+        f'repo_root="{tmp_path}"\nLIVE_UNIT_LAUNCH_DIR=/proc/1\n', encoding="utf-8"
+    )
+    result = subprocess.run(
+        ["bash", str(script_dir / "stack-down.sh"), "--force"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert result.stderr == (
+        "the live server and reconciler belong to root; run this as that account\n"
+    )
+
+
 def test_down_force_keeps_backends_up_when_forced_daemon_stop_fails(tmp_path: Path) -> None:
     """A failed SIGKILL path must not dismantle dependencies under a live worker."""
     script_dir = tmp_path / "scripts" / "live-stack"
@@ -948,7 +971,7 @@ def test_down_force_keeps_backends_up_when_forced_daemon_stop_fails(tmp_path: Pa
     lifecycle.chmod(0o755)
     (script_dir / "lib.sh").write_text(
         f'repo_root="{tmp_path}"\n'
-        "live_units_installed() { false; }\n"
+        "LIVE_UNIT_LAUNCH_DIR=/nonexistent\nlive_units_installed() { false; }\n"
         f'stop_daemons() {{ echo graceful >>"{events}"; }}\n'
         f'force_stop_daemons() {{ echo force >>"{events}"; return 1; }}\n'
         f'docker() {{ echo docker >>"{events}"; }}\n',
@@ -1520,7 +1543,7 @@ def _isolated_stack_down(tmp_path: Path, events: Path, lib_extra: str = "") -> P
         "resolve_libvirt_uri\n"
         f'repo_root="{tmp_path}"\n'
         f'KDIVE_ROOTFS_DIR="{tmp_path}/rootfs"\n'
-        "live_units_installed() { false; }\n"
+        "LIVE_UNIT_LAUNCH_DIR=/nonexistent\nlive_units_installed() { false; }\n"
         f'stop_daemons() {{ echo graceful >>"{events}"; }}\n'
         f'force_stop_daemons() {{ echo force >>"{events}"; }}\n'
         f'docker() {{ echo docker >>"{events}"; }}\n'

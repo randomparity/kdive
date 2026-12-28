@@ -514,10 +514,11 @@ the Prerequisites above before retrying. A third string,
 environment rather than at the installed runner, so run `uv sync` here first.
 
 Run on its own, `scripts/live-stack/worker-lifecycle.sh compatibility` tells the messages apart
-by exit status: the two `reprovision the runner` messages exit 3, the status
+by exit status: the `reprovision the runner` messages exit 3, the status
 `.github/workflows/live.yml` uses to file its scheduled drift issue, and
 `checkout lifecycle compatibility probe failed` exits 1. `recover` and the other operations that
-run the same check report all three as exit 1.
+run the same check report these three as exit 1. `compatibility` also exits 3, with a message of its
+own, if the units of the live server and reconciler are missing or belong to another account.
 
 Recovery also reads the database through functions this checkout's migrations create, and
 in this procedure `stack-services.sh`, which also applies them, runs only after `recover`. After an
