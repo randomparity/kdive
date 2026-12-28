@@ -9,7 +9,8 @@ from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.providers.fault_inject.work import FaultInjectWork, Step
 from kdive.providers.ports.work_status import RecordedChange
 
-# What the real providers raise for every control call that fails, also for a missing domain.
+# What the real providers raise when libvirt reports an error, also for a missing domain. The fake
+# misses only a domain that was torn down in its own inventory.
 _FAILURE = ErrorCategory.CONTROL_FAILURE
 
 _POWER_STEPS: dict[PowerAction, tuple[Step, ...]] = {

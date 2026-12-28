@@ -8,7 +8,7 @@ earlier one left. All callers ask here, so that they give the same answer.
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Any
+from typing import Any, LiteralString
 from uuid import UUID
 
 from psycopg import AsyncConnection
@@ -29,6 +29,12 @@ WITHOUT_GUEST = frozenset(
         SystemState.TEARING_DOWN,
         *TERMINAL_SYSTEM_STATES,
     }
+)
+# The changes that say what is in the guest. A known boot or power action leaves its kernel there.
+_COUNTS: LiteralString = (
+    "(e.operation IN ('install', 'provision', 'teardown') OR (e.result = 'unknown' AND e.operation "
+    "IN ('boot', 'power_on', 'power_off', 'power_cycle', 'power_reset'))) "
+    "AND e.result IS DISTINCT FROM 'nothing'"
 )
 _GONE = frozenset({SystemState.TEARING_DOWN, *TERMINAL_SYSTEM_STATES})
 
@@ -107,8 +113,8 @@ _ADVICE: dict[KernelRefusal, tuple[str, tuple[str, ...]]] = {
         ("systems.get", "runs.install"),
     ),
     KernelRefusal.UNKNOWN: (
-        "the result of the last install or boot in this System is unknown, so nothing is known "
-        "about the state of the guest; call systems.reprovision to replace the guest, or "
+        "the result of the last install, boot or power action in this System is unknown, and so "
+        "is the state of the guest; call systems.reprovision to replace the guest, or "
         "systems.teardown to remove it",
         ("systems.reprovision", "systems.teardown"),
     ),
@@ -144,9 +150,7 @@ async def kernel_refusal(conn: AsyncConnection, run_id: UUID) -> KernelRefusal |
             "SELECT e.operation, e.result, j.payload->>'run_id' = %s AS own "
             "FROM effects e LEFT JOIN jobs j ON j.id = e.job_id "
             "WHERE e.system_id = (SELECT system_id FROM runs WHERE id = %s) "
-            "AND (e.operation IN ('install', 'provision', 'teardown') "
-            "OR (e.operation = 'boot' AND e.result = 'unknown')) "
-            "AND e.result IS DISTINCT FROM 'nothing' ORDER BY e.begun_at, e.id",
+            f"AND {_COUNTS} ORDER BY e.begun_at, e.id",
             (str(run_id), run_id),
         )
         changes = await cur.fetchall()
@@ -159,9 +163,22 @@ async def kernel_refusal(conn: AsyncConnection, run_id: UUID) -> KernelRefusal |
     return no_guest or _later_change_refusal(changes)
 
 
+async def guest_unknown(conn: AsyncConnection, system_id: UUID) -> KernelRefusal | None:
+    """Return the refusal for a System whose guest an unknown change left in an unknown state."""
+    async with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            f"SELECT e.operation, e.result FROM effects e WHERE e.system_id = %s AND {_COUNTS} "
+            "ORDER BY e.begun_at DESC, e.id DESC LIMIT 1",
+            (system_id,),
+        )
+        last = await cur.fetchone()
+    return KernelRefusal.UNKNOWN if last is not None and _is_unknown(last) else None
+
+
 def _is_unknown(change: dict[str, Any]) -> bool:
-    kinds = (EffectOperation.INSTALL, EffectOperation.BOOT)
-    return change["operation"] in kinds and change["result"] == EffectResult.UNKNOWN
+    # An unknown change that made or removed the guest fails or keeps the System by itself.
+    made_or_removed = (EffectOperation.PROVISION, EffectOperation.TEARDOWN)
+    return change["operation"] not in made_or_removed and change["result"] == EffectResult.UNKNOWN
 
 
 def _is_install(change: dict[str, Any]) -> bool:

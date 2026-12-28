@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 from collections.abc import Awaitable, Callable
 from typing import Literal, NamedTuple
 from uuid import UUID
 
 from psycopg import AsyncConnection
+from pydantic import SecretStr
 
 from kdive.db.locks import (
     LockScope,
@@ -15,7 +17,7 @@ from kdive.db.locks import (
     require_top_level_transaction,
     scoped_session_advisory_lock,
 )
-from kdive.db.repositories import SYSTEMS, mark_attached_devices_lost
+from kdive.db.repositories import SYSTEMS
 from kdive.domain.capacity.state import SystemState
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.lifecycle.records import System
@@ -23,53 +25,40 @@ from kdive.domain.lifecycle.rules import TERMINAL_SYSTEM_STATES
 from kdive.domain.operations.jobs import Job, JobKind, PowerAction
 from kdive.jobs.context import context_from_job as job_context_from_job
 from kdive.jobs.context import invocation_from_job
-from kdive.jobs.models import HandlerRegistry
+from kdive.jobs.failures import describe_failure, failure_category
+from kdive.jobs.handlers.change_guard import require_recoverable
+from kdive.jobs.handlers.recorded import complete_job, fail_job, save_end
+from kdive.jobs.models import Finalized, HandlerRegistry
 from kdive.jobs.payloads import PowerPayload, SystemPayload, load_payload
 from kdive.jobs.provider_context import set_provider_kind, take_provider_kind
 from kdive.providers.core.invocation import ProviderInvocation
-from kdive.providers.core.resolver import ProviderResolver
-from kdive.providers.core.runtime import SystemHandleResolver
+from kdive.providers.core.resolver import ProviderBinding, ProviderResolver
+from kdive.providers.core.runtime import ChangeRecovery, SystemHandleResolver
 from kdive.providers.ports.lifecycle import Controller
 from kdive.security import audit
+from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.services.debug.detach import detach_audit_event, detach_system_debug_sessions
-from kdive.services.effects import require_free
+from kdive.services.effects import (
+    Effect,
+    EffectOperation,
+    EffectResult,
+    ReturnUnsaved,
+    before_call,
+    begin,
+    last_change_of_request,
+    require_free,
+)
+from kdive.services.runs.guest_kernel import guest_unknown
+from kdive.services.systems.reclaim import guest_is_leaving
 
-# A power OFF or CYCLE replaces the running device set, so hot-plugged devices are gone (ADR-0823).
-_DEVICE_REPLACING_ACTIONS = frozenset({PowerAction.OFF, PowerAction.CYCLE})
+# Repeating these after a known failure is harmless: a guest that is already on or off stays so. A
+# second CYCLE or RESET would restart the guest again and lose what it did meanwhile.
+_REPEATABLE = frozenset({PowerAction.ON, PowerAction.OFF})
 
 
 class _ControlTarget(NamedTuple):
     domain_name: str
     project: str
-
-
-async def _power_target(conn: AsyncConnection, system_id: UUID) -> System:
-    """Resolve a non-resume power job's domain/project, re-checking ``READY`` under the SYSTEM lock.
-
-    Every non-resume action requires ``READY`` (ADR-0320): a power job admitted while READY may
-    dequeue after a ready->crashing/crashed transition, and a CRASHING (mid-force_crash) or CRASHED
-    System holds crash evidence that must not be destroyed through the power path (ADR-0325).
-    ``terminal=True`` because the state will not improve on retry. (`resume` has its own retry-safe
-    handler; `force_crash` has its own precheck path — this is non-resume-power-only.)
-    """
-    async with conn.transaction(), advisory_xact_lock(conn, LockScope.SYSTEM, system_id):
-        system = await SYSTEMS.get(conn, system_id)
-        if system is None:
-            raise CategorizedError(
-                "power target system is gone",
-                category=ErrorCategory.INFRASTRUCTURE_FAILURE,
-                details={"system_id": str(system_id)},
-            )
-        await require_free(conn, system_id)
-        if system.state is not SystemState.READY:
-            raise CategorizedError(
-                "power requires a READY system; crash evidence on a non-READY system is "
-                "protected from the power path",
-                category=ErrorCategory.CONFIGURATION_ERROR,
-                details={"system_id": str(system_id), "current_status": system.state.value},
-                terminal=True,
-            )
-        return system
 
 
 async def _control_ports(
@@ -83,21 +72,6 @@ async def _control_ports(
     binding = await resolver.binding_for_system(conn, system_id, invocation=invocation)
     set_provider_kind(binding.kind.value)
     return binding.runtime.controller, binding.runtime.system_handle
-
-
-async def _power_non_resume(
-    conn: AsyncConnection,
-    system_id: UUID,
-    resolver: ProviderResolver,
-    action: PowerAction,
-    *,
-    invocation: ProviderInvocation,
-) -> _ControlTarget:
-    system = await _power_target(conn, system_id)
-    control, system_handle = await _control_ports(conn, system_id, resolver, invocation=invocation)
-    target = _ControlTarget(system_handle(system.id, system.domain_name), system.project)
-    await asyncio.to_thread(control.power, target.domain_name, action)
-    return target
 
 
 async def _run_fenced_power[T](
@@ -148,8 +122,14 @@ async def power_handler(
     job: Job,
     *,
     resolver: ProviderResolver,
-) -> str | None:
-    """Drive the domain's power and audit it; RESUME moves paused->ready, other actions no state."""
+    secret_registry: SecretRegistry,
+    incarnation_credential: SecretStr,
+) -> str | Finalized | None:
+    """Drive the domain's power and audit it; RESUME moves paused->ready, other actions no state.
+
+    Every action but RESUME is one recorded change (#3989). It is finished with the lost devices,
+    the job and the audit in one transaction.
+    """
     payload = load_payload(job, PowerPayload)
     system_id = UUID(payload.system_id)
     action = payload.action
@@ -157,36 +137,135 @@ async def power_handler(
         return await _run_fenced_power(
             conn, system_id, lambda: _resume_handler(conn, job, system_id, resolver)
         )
-    target = await _run_fenced_power(
+    system = await SYSTEMS.get(conn, system_id)
+    if system is None:
+        raise CategorizedError(
+            "power target system is gone",
+            category=ErrorCategory.INFRASTRUCTURE_FAILURE,
+            details={"system_id": str(system_id)},
+        )
+    await require_free(conn, system_id)
+    binding = await resolver.binding_for_system(
+        conn, system_id, invocation=invocation_from_job(job)
+    )
+    set_provider_kind(binding.kind.value)
+    recovery = await require_recoverable(conn, binding, job.kind, credential=incarnation_credential)
+    end = functools.partial(save_end, conn, job, credential=incarnation_credential)
+    changed = functools.partial(
+        _power_changed, conn, job, system, action, credential=incarnation_credential
+    )
+    change = await _begin_power(
+        conn, job, system, action, binding, recovery, credential=incarnation_credential
+    )
+    if change is None:
+        return await end(system_id, EffectResult.COMPLETED, changed)
+    try:
+        await asyncio.to_thread(binding.runtime.controller.power, change.domain_name, action)
+    except Exception as exc:
+        if recovery.reply_lost(exc):
+            raise ReturnUnsaved(change, None) from exc
+        reported = exc if action in _REPEATABLE else _not_repeated(exc, action)
+        failure = describe_failure(job, reported, secret_registry)
+        fail = functools.partial(fail_job, conn, job, failure, credential=incarnation_credential)
+        return await end(change, EffectResult.PARTIAL, fail, failure=reported)
+    return await end(change, EffectResult.COMPLETED, changed)
+
+
+async def _begin_power(
+    conn: AsyncConnection,
+    job: Job,
+    system: System,
+    action: PowerAction,
+    binding: ProviderBinding,
+    recovery: ChangeRecovery,
+    *,
+    credential: SecretStr,
+) -> Effect | None:
+    """Record the change, or return ``None`` if an earlier attempt of this request completed it.
+
+    Raises:
+        SystemHeld: Another change is open. The job runs again later.
+        CategorizedError: The System is not READY, a teardown waits, the state of the guest is
+            unknown, or an earlier attempt must not be repeated.
+    """
+    async with before_call(conn, job, system.id):
+        await require_free(conn, system.id)
+        last = await last_change_of_request(conn, job.id, skip_nothing=True)
+        if last is not None and last.result == EffectResult.COMPLETED:
+            return None
+        current = await SYSTEMS.get(conn, system.id)
+        if current is None or current.state is not SystemState.READY:
+            # A power job admitted while READY may start after a ready->crashing/crashed
+            # transition. Such a System holds crash evidence that power must not destroy (ADR-0325).
+            raise CategorizedError(
+                "power requires a READY system; crash evidence on a non-READY system is "
+                "protected from the power path",
+                category=ErrorCategory.CONFIGURATION_ERROR,
+                details={
+                    "system_id": str(system.id),
+                    "current_status": "gone" if current is None else current.state.value,
+                },
+                terminal=True,
+            )
+        # Each attempt holds the System, so a power action that keeps failing would delay it.
+        if await guest_is_leaving(conn, current):
+            raise CategorizedError(
+                "this System is about to be torn down, so its power was not changed",
+                category=ErrorCategory.CONFIGURATION_ERROR,
+                details={"reason": "system_not_ready"},
+                terminal=True,
+            )
+        refusal = await guest_unknown(conn, system.id)
+        if refusal is not None:
+            raise refusal.error()
+        if last is not None and action not in _REPEATABLE:
+            raise _not_repeated(
+                CategorizedError(
+                    "an earlier attempt was interrupted after it had changed the guest",
+                    category=ErrorCategory.INFRASTRUCTURE_FAILURE,
+                ),
+                action,
+            )
+        return await begin(
+            conn,
+            job,
+            system.id,
+            binding.runtime.system_handle(system.id, current.domain_name),
+            EffectOperation(f"power_{action.value}"),
+            local_endpoint=recovery.local_endpoint,
+            credential=credential,
+        )
+
+
+def _not_repeated(exc: Exception, action: PowerAction) -> CategorizedError:
+    """Return ``exc`` as a failure that ends the job, because the guest may have restarted."""
+    details = exc.details if isinstance(exc, CategorizedError) else {}
+    return CategorizedError(
+        f"{exc}; {action.value} is not repeated automatically, because the guest may have "
+        "restarted already; look at the console, then call control.power again if it is needed",
+        category=failure_category(exc),
+        details={"reason": "power_not_repeated", **details},
+        terminal=True,
+    )
+
+
+async def _power_changed(
+    conn: AsyncConnection, job: Job, system: System, action: PowerAction, *, credential: SecretStr
+) -> Job | None:
+    """Save the audit and the job. The caller holds the transaction."""
+    await audit.record(
         conn,
-        system_id,
-        lambda: _power_non_resume(
-            conn, system_id, resolver, action, invocation=invocation_from_job(job)
+        job_context_from_job(job, system.project),
+        audit.AuditEvent(
+            tool="control.power",
+            object_kind="systems",
+            object_id=system.id,
+            transition=f"power:{action.value}",
+            args={"system_id": str(system.id), "action": action.value},
+            project=system.project,
         ),
     )
-    async with conn.transaction(), advisory_xact_lock(conn, LockScope.SYSTEM, system_id):
-        system = await SYSTEMS.get(conn, system_id)
-        if system is None:
-            raise CategorizedError(
-                "power target system is gone",
-                category=ErrorCategory.INFRASTRUCTURE_FAILURE,
-                details={"system_id": str(system_id)},
-            )
-        if action in _DEVICE_REPLACING_ACTIONS:
-            await mark_attached_devices_lost(conn, system_id)
-        await audit.record(
-            conn,
-            job_context_from_job(job, target.project),
-            audit.AuditEvent(
-                tool="control.power",
-                object_kind="systems",
-                object_id=system_id,
-                transition=f"power:{action.value}",
-                args={"system_id": str(system_id), "action": action.value},
-                project=target.project,
-            ),
-        )
-    return str(system_id)
+    return await complete_job(conn, job, str(system.id), credential=credential)
 
 
 async def _resume_handler(
@@ -374,9 +453,20 @@ def register_handlers(
     registry: HandlerRegistry,
     *,
     resolver: ProviderResolver,
+    secret_registry: SecretRegistry,
+    incarnation_credential: SecretStr,
 ) -> None:
     """Bind the `power`/`force_crash` job handlers."""
-    registry.register(JobKind.POWER, lambda conn, job: power_handler(conn, job, resolver=resolver))
+    registry.register(
+        JobKind.POWER,
+        lambda conn, job: power_handler(
+            conn,
+            job,
+            resolver=resolver,
+            secret_registry=secret_registry,
+            incarnation_credential=incarnation_credential,
+        ),
+    )
     registry.register(
         JobKind.FORCE_CRASH,
         lambda conn, job: force_crash_handler(conn, job, resolver=resolver),

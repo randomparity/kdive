@@ -43,6 +43,7 @@ from kdive.services.effects import (
     last_change_of_request,
     locked_target,
     made_in_boot,
+    save_lost_devices,
     with_proofs,
 )
 from kdive.services.systems.reclaim import (
@@ -60,12 +61,20 @@ _AUDIT_TOOLS = {
     "install": "runs.install",
     "boot": "runs.boot",
     "debug_detach": "debug.end_session",
+    "power_on": "control.power",
+    "power_off": "control.power",
+    "power_cycle": "control.power",
+    "power_reset": "control.power",
 }
 _BUILDS = {
     SystemState.PROVISIONING: JobKind.PROVISION,
     SystemState.REPROVISIONING: JobKind.REPROVISION,
 }
 # The advice is read long after it was saved, so it must stay true whatever has run since.
+_UNKNOWN_POWER_ADVICE = (
+    "the guest may be on, off or restarted; call systems.reprovision to replace it, or "
+    "systems.teardown to remove it"
+)
 _UNKNOWN_ADVICE = {
     EffectOperation.PROVISION: "recovery fails the System and queues a teardown of what is left, "
     "unless one was already requested; call systems.teardown only if that job fails or is canceled",
@@ -74,6 +83,10 @@ _UNKNOWN_ADVICE = {
     "replace the guest, or systems.teardown to remove it",
     EffectOperation.BOOT: "the guest may be off or only partly started; call "
     "systems.reprovision to replace it, or systems.teardown to remove it",
+    EffectOperation.POWER_ON: _UNKNOWN_POWER_ADVICE,
+    EffectOperation.POWER_OFF: _UNKNOWN_POWER_ADVICE,
+    EffectOperation.POWER_CYCLE: _UNKNOWN_POWER_ADVICE,
+    EffectOperation.POWER_RESET: _UNKNOWN_POWER_ADVICE,
 }
 _UNKNOWN_REPLACEMENT_ADVICE = (
     "recovery fails the System and queues no teardown; call systems.teardown to remove it"
@@ -173,6 +186,8 @@ async def _close(conn: AsyncConnection, effect: Effect, result: EffectResult) ->
         )
         if cursor.rowcount != 1:
             return False
+        if result in (EffectResult.COMPLETED, EffectResult.PARTIAL):  # the provider said so
+            await save_lost_devices(conn, effect)
         if result is EffectResult.UNKNOWN and effect.job_id is not None:
             await _fail_job(conn, effect, effect.job_id, run_id)
         system = await SYSTEMS.get(conn, effect.system_id)

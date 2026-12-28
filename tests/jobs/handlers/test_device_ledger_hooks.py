@@ -26,7 +26,7 @@ from kdive.domain.lifecycle.records import SystemDevice
 from kdive.domain.operations.jobs import Job, JobKind, PowerAction
 from kdive.jobs.handlers.control.control import power_handler
 from kdive.jobs.handlers.systems import reprovision_handler, restore_handler, teardown_handler
-from kdive.jobs.payloads import Authorizing, ReprovisionPayload, TeardownPayload
+from kdive.jobs.payloads import Authorizing, PowerPayload, ReprovisionPayload, TeardownPayload
 from kdive.profiles.provisioning import ProvisioningProfile, profile_digest
 from kdive.providers.shared.runtime_paths import domain_name_for
 from kdive.services.effects import last_change
@@ -95,6 +95,20 @@ def _job(kind: JobKind, system_id: UUID, **payload: object) -> Job:
         max_attempts=3,
         authorizing={"principal": "alice", "agent_session": None, "project": "proj"},
         dedup_key=f"{kind.value}:{system_id}",
+    )
+
+
+async def _claimed_power(
+    owner: psycopg.AsyncConnection, system_id: UUID, action: PowerAction
+) -> Job:
+    # Power is refused once the allocation has ended.
+    await owner.execute("UPDATE allocations SET state = 'active'")
+    return await enqueue_and_claim(
+        owner,
+        JobKind.POWER,
+        PowerPayload(system_id=str(system_id), action=action),
+        Authorizing(principal="alice", agent_session=None, project="proj"),
+        f"{system_id}:power",
     )
 
 
@@ -198,9 +212,10 @@ def test_power_off_and_cycle_move_attached_rows_to_lost_and_nothing_else(
         rows = await _seed_rows(owner, sid)
         control = _Control()
         async with pool.connection() as conn:
-            await power_handler(
+            await run_claimed(
+                power_handler,
                 conn,
-                _job(JobKind.POWER, sid, action=action.value),
+                await _claimed_power(owner, sid, action),
                 resolver=provider_resolver(controller=control),
             )
 
@@ -226,9 +241,10 @@ def test_a_failed_power_call_leaves_the_rows_attached(
         rows = await _seed_rows(owner, sid)
         async with pool.connection() as conn:
             with pytest.raises(CategorizedError):
-                await power_handler(
+                await run_claimed(
+                    power_handler,
                     conn,
-                    _job(JobKind.POWER, sid, action="off"),
+                    await _claimed_power(owner, sid, PowerAction.OFF),
                     resolver=provider_resolver(controller=_Broken()),
                 )
 

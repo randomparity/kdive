@@ -17,6 +17,7 @@ from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import JobKind
 from kdive.jobs.handlers import change_guard, systems
 from kdive.jobs.handlers.change_guard import PROVED_ON_FAKE, FakeCase
+from kdive.jobs.handlers.control import control
 from kdive.jobs.handlers.runs import boot, install
 from kdive.jobs.payloads import (
     ActivePayloadModel,
@@ -24,6 +25,7 @@ from kdive.jobs.payloads import (
     Authorizing,
     BootPayload,
     InstallPayload,
+    PowerPayload,
     ReprovisionPayload,
     SystemPayload,
     TeardownPayload,
@@ -55,9 +57,11 @@ _JOBS: dict[JobKind, tuple[SystemState, Callable[..., ActivePayloadModel], dict[
     JobKind.AUTHORIZE_SSH_KEY: (SystemState.READY, AuthorizeSshKeyPayload, {"public_key": "k"}),
     JobKind.INSTALL: (SystemState.READY, InstallPayload, {}),
     JobKind.BOOT: (SystemState.READY, BootPayload, {}),
+    JobKind.POWER: (SystemState.READY, PowerPayload, {"action": "off"}),
 }
 
 _OF_A_RUN = {JobKind.INSTALL: install, JobKind.BOOT: boot}
+_MODULES = {**_OF_A_RUN, JobKind.POWER: control}
 
 
 class _NoProvider(FaultInjectInventory):
@@ -114,7 +118,7 @@ def _refusal(
                     "UPDATE worker_incarnations SET authority_kind = 'docker', "
                     "authority_binding = authority_binding - 'boot_id'"
                 )
-            module = _OF_A_RUN.get(operation, systems)
+            module = _MODULES.get(operation, systems)
             handler: Callable[..., Any] = getattr(module, f"{operation.value}_handler")
             stores = operation in (JobKind.TEARDOWN, JobKind.BOOT)
             ports = {"artifact_store": object()} if stores else {}
