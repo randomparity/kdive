@@ -97,7 +97,7 @@ def test_a_worker_records_and_publishes_its_capture_once(
         {"state": "retiring"},
         {"legacy": True},
         {"retry_at": "now"},
-        {"raw_key": "local/runs/other/vmcore"},
+        {"raw_key": "local/runs/other/raw", "redacted_key": "local/runs/other/raw-redacted"},
         {"redacted_key": "local/runs/other/vmcore-redacted"},
         "another run",
         "another job",
