@@ -35,10 +35,13 @@ the environment file:
 
 ```bash
 sudo useradd --system --home-dir /opt/kdive --shell /usr/sbin/nologin kdive
-sudo install -d -o kdive -g kdive /etc/kdive
+sudo install -d -o root -g root -m 0755 /etc/kdive
 sudo install -m 0640 -o kdive -g kdive \
   deploy/systemd/kdive.env.example /etc/kdive/kdive.env
 ```
+
+The directory must belong to `root`, because the [service witness](#recorded-starts-and-ends)
+requires it.
 
 Edit `/etc/kdive/kdive.env` and fill in the `KDIVE_*` values and credentials from your
 secret store; the file ships credential-less by design. Every name in it is a registered
