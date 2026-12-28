@@ -221,8 +221,8 @@ async def sweep_vmcore_retention(
             "SELECT e.id,e.run_id FROM vmcore_capture_executions e "
             "JOIN runs r ON r.id=e.run_id JOIN investigations i ON i.id=r.investigation_id "
             "WHERE (e.retry_at IS NULL OR e.retry_at<=now()) AND (e.state='retiring' OR "
-            "(e.state='capturing' AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id=e.job_id "
-            "AND j.attempt=e.job_attempt AND j.state='running' AND j.lease_expires_at>now())) OR "
+            "(e.state='capturing' AND NOT EXISTS (SELECT 1 FROM effects c WHERE c.id=e.change_id "
+            "AND c.closed_at IS NULL)) OR "
             "(e.state='published' AND r.state IN ('succeeded','failed','canceled') "
             "AND i.state IN ('closed','abandoned') "
             "AND e.captured_at + %s * interval '1 day'<=now() "
@@ -244,8 +244,7 @@ async def sweep_vmcore_retention(
                 await cur.execute(
                     "UPDATE vmcore_capture_executions e SET state='retiring' "
                     "WHERE e.id=%s AND e.state='capturing' AND NOT EXISTS ("
-                    "SELECT 1 FROM jobs j WHERE j.id=e.job_id AND j.attempt=e.job_attempt "
-                    "AND j.state='running' AND j.lease_expires_at>now())",
+                    "SELECT 1 FROM effects c WHERE c.id=e.change_id AND c.closed_at IS NULL)",
                     (execution_id,),
                 )
             await retire_run_pair(conn, run_id, days)

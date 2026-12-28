@@ -350,26 +350,63 @@ def test_a_lost_reply_does_not_end_the_call(migrated_url: str, authority_role_ds
     _run(migrated_url, authority_role_dsns, drive)
 
 
+@pytest.mark.parametrize("during_the_call", [True, False])
 def test_a_teardown_takes_over_while_the_job_looks_for_the_crash(
-    migrated_url: str, authority_role_dsns: _Dsns
+    migrated_url: str, authority_role_dsns: _Dsns, during_the_call: bool
 ) -> None:
+    """The job sees the teardown while its call still holds the System, or after its end."""
+    asked, look = asyncio.Event(), asyncio.Event()
+    is_waiting = force_crash._is_waiting
+
+    async def looks_again(*args: Any) -> bool:
+        asked.set()
+        await look.wait()
+        return await is_waiting(*args)
+
+    async def job_states(world: Scene) -> list[str]:
+        rows = await world.rows("SELECT state FROM jobs ORDER BY created_at")
+        return [row["state"] for row in rows]
+
     async def drive(world: Scene) -> None:
         _set_guest(world, FakeGuest(booted=BootScript(crash="ignored")))
-        with patch.object(force_crash, "OBSERVE_S", 60.0):
-            async with asyncio.timeout(30), asyncio.TaskGroup() as tasks:
-                tasks.create_task(world.work())
-                while not world.accepted:
-                    await asyncio.sleep(0.01)
-                teardown = await world.request_teardown()
-                while (done := await world.work()) is None:
-                    await asyncio.sleep(0.01)
-                assert str(done.id) == teardown
-        states = await world.rows("SELECT state FROM jobs ORDER BY created_at")
-        assert [row["state"] for row in states] == ["failed", "succeeded"]
-        (system,) = await world.rows("SELECT state FROM systems WHERE id = %s", world.system)
-        assert system["state"] == "torn_down"
+        async with asyncio.timeout(30):
+            crash = asyncio.create_task(world.work())
+            looking = asyncio.create_task(asked.wait())
+            await asyncio.wait({crash, looking}, return_when=asyncio.FIRST_COMPLETED)
+            assert asked.is_set(), "the crash job ended before it looked"
+            teardown = await world.request_teardown()
+            tearing_down = asyncio.create_task(world.work(delayed=True))
+            await world.called()
+            if during_the_call:
+                look.set()
+                await crash
+                # The System is held, so the job cannot end yet, and no worker may claim it.
+                assert await job_states(world) == ["queued", "running"]
+                (row,) = await world.rows("SELECT attempt FROM jobs WHERE id = %s", world.job.id)
+                assert row["attempt"] == 0, "it failed instead of waiting for the System"
+                assert await world.work() is None
+            world.end_call()
+            done = await tearing_down
+            assert done is not None and str(done.id) == teardown
+            if during_the_call:
+                claimed = await world.work()
+                assert claimed is not None and claimed.id == world.job.id
+            else:
+                look.set()
+                await crash
+        await world.expect(
+            job="failed", system="torn_down", results=["completed"] * 2, calls=2, domain=False
+        )
+        assert await job_states(world) == ["failed", "succeeded"]
+        (row,) = await world.rows("SELECT failure_context FROM jobs WHERE id = %s", world.job.id)
+        assert row["failure_context"]["failure_detail_reason"] == "system_not_ready"
+        assert await world.work() is None
 
-    _run(migrated_url, authority_role_dsns, drive)
+    with (
+        patch.object(force_crash, "OBSERVE_S", 60.0),
+        patch.object(force_crash, "_is_waiting", looks_again),
+    ):
+        _run(migrated_url, authority_role_dsns, drive)
 
 
 def test_a_guest_whose_crash_was_not_seen_can_be_replaced_and_crashed(

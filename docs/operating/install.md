@@ -50,7 +50,7 @@ These procedures own stopping old workers, migration, credentials, and restart o
 substitute raw lifecycle commands or an old image for their evidence checks. The historical
 versioning and schema decisions remain in ADRs; they do not authorize a current upgrade.
 
-### Migrations 0210, 0220 to 0227 and 0230 need the old roles stopped first
+### Migrations 0210, 0220 to 0228 and 0230 need the old roles stopped first
 
 The release carrying migration 0210 (#3940) adds a column to the job table. Stop the server,
 reconciler and workers before migrating. An older worker would claim jobs and then drop them,
@@ -101,6 +101,11 @@ is `crashing` during the upgrade is never called `crashed` afterwards: call `sys
 The release carrying migration 0227 (#3989) needs the same stop. Let running SysRq commands finish
 first. The migration fails a `diagnostic_sysrq` job that was running or waited for another attempt,
 with `sysrq_not_repeated`, because the guest may have run the command already.
+
+The release carrying migration 0228 (#3943) needs the same stop. Let running captures finish first.
+The migration fails a `capture_vmcore` job that was running or waited for another attempt, with
+`capture_not_repeated`, because KDIVE cannot tell later whether its call has ended. `vmcore.fetch` with
+the same method then returns that failed job. Cores that were published stay as they are.
 
 The release carrying migration 0230 (#3989) needs the same stop. It allows new kinds of recorded
 changes, and an older server, reconciler or worker does not count them when it decides whether the
@@ -386,8 +391,9 @@ See [remote-libvirt](providers/remote-libvirt.md) for remote-provider requiremen
 
 ### Provider limits while 0.6.0 is in development
 
-A provision, reprovision, teardown, kernel install, boot, power action, forced crash or SysRq command
-now starts only if KDIVE could later prove that an interrupted one has ended (#3940, #3941, #3942, #3989).
+A provision, reprovision, teardown, kernel install, boot, power action, forced crash, SysRq command or
+vmcore capture now starts only if KDIVE could later prove that an interrupted one has ended (#3940,
+#3941, #3942, #3943, #3989).
 
 - **Remote-libvirt cannot prove that yet.** Provision and teardown there fail with
   `provider_change_not_recoverable`, except for Systems that the provider-host authority owns.
@@ -448,6 +454,10 @@ now starts only if KDIVE could later prove that an interrupted one has ended (#3
   System stays `crashing`. KDIVE goes on looking, but does not ask the guest again. `vmcore.fetch` needs
   a `crashed` System, so without a seen crash there is no dump. The ways out, `systems.reprovision` and
   `systems.teardown`, destroy the evidence in the guest.
+- **`vmcore.fetch` holds its System while the core is captured.** If the worker or its connection to
+  libvirt is lost during the capture, the way out is the one for a boot. The capture is then tried again,
+  if the System is still `crashed` and the job has attempts left. A new capture is refused for every
+  remote-libvirt System, and for a local worker that does not run as a host service.
 - **`control.force_crash` refuses a guest that does not run** (`guest_not_running`), for example one that
   has crashed or shut down by itself. It refuses every remote-libvirt System with
   `crash_not_observable`, and a local guest whose console has no kernel messages with a time.

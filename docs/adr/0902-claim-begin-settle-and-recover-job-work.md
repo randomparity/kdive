@@ -748,6 +748,65 @@ that names a command. If the host rotates the console log while the output is re
 The server, the workers and the reconciler are stopped before the upgrade to this version. Migration
 0227 fails the SysRq jobs that were running or waited for another attempt, with `sysrq_not_repeated`.
 
+### Amendment (2026-12-28): capturing a vmcore (#3943)
+
+`capture_vmcore` records its change before the provider call, by the rules above. This replaces "nor is
+the capture of a dump (#3943)" in the limits of the forced crash. While the change is open, no other
+recorded change of the System begins, so none starts or removes the guest while its dump is read.
+`systems.teardown` is still accepted and waits. Work by a provider-host authority has its own rules.
+
+A capture can now wait long for that proof. So a waiting capture job keeps the allocation of its
+`crashed` System, which is otherwise released after 30 minutes without activity. The lease of the
+allocation still ends as usual, and the capture is then not tried again.
+
+**Before the call** the job takes the locks of the System and the Run and looks again. If a core of the
+Run was published meanwhile, the job returns that one. If the System is no longer `crashed`, or a
+teardown waits, the job fails and nothing was captured. Otherwise one transaction saves the change and
+the row in `vmcore_capture_executions` that names the two objects. The row names its change.
+
+**After the call** the job checks both objects in the store without holding a lock. Then one transaction
+closes the change, publishes the pair, writes the audit entry and ends the job. So a core is published
+only by the attempt that wrote it, and only while that attempt still owns its job.
+
+**Which crash.** The core always belongs to the crash that the user asked about, because a System
+crashes at most once: no state leads from `crashed` back to a running guest, and only a seen crash makes a
+System `crashed`. A unique index allows one seen crash for each System. A System that was `crashed`
+before migration 0226 has no row in `guest_crashes` and can be captured too.
+
+**Repeated, up to three attempts in all.** An attempt that failed is tried again, as before. After a lost
+call the next attempt waits until the earlier call is proved to have ended. That is safe, although a
+capture is more than a read:
+
+| Method on local libvirt | What the call does to the guest | A second call |
+|---|---|---|
+| `kdump`, `fadump` | Waits up to 120 seconds for the guest to shut down after its dump, then powers it off. Reads the dump from the disk of the stopped guest | Finds the guest off and reads the same disk |
+| `host_dump` | libvirt writes the memory of the guest to a file on the host | Writes the memory again. If the host was restarted, the memory is gone and the job fails |
+
+Each attempt writes two new objects and never over those of an earlier one. The power-off can cut a dump
+that needs more than 120 seconds. That was so before, and a second call does not make it worse, because
+the guest is already off.
+
+**After an unknown result** the job is therefore not failed, unlike an install or a power action. The
+System is free again, stays `crashed`, and the job runs again if it has attempts left.
+
+**Cancel** does not stop a call that has begun. The System stays held until the call has ended, and the
+core is not published.
+
+**What an unfinished attempt leaves.** Its row stays `capturing`. The retention sweep takes such a pair
+for a leftover as soon as its change is closed. Before, the lease of the job decided, and a call can
+outlast that. The sweep still needs a verified baseline and a retention time.
+
+**Providers.** Local libvirt needs workers that run as host services, as for the other recorded changes.
+Remote libvirt has no recovery port yet, so a new capture there is refused until #3934.
+
+**Limits.** The content of a core is not compared with a digest when it is published (#3943). A capture
+whose job has ended without a core is not started again by a new `vmcore.fetch` (#3943).
+
+The server, the workers and the reconciler are stopped before the upgrade to this version. Migration
+0228 fails the capture jobs that were running or waited for another attempt, with
+`capture_not_repeated`, because nothing recorded whether their call has ended. A job that had not begun
+runs as usual.
+
 ### Amendment (2026-12-28): debugger calls (#3989)
 
 A debugger call that changes a guest is a recorded change of its System, owned by the service run of
