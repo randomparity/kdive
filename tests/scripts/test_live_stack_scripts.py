@@ -4986,6 +4986,14 @@ def test_services_stage_refuses_a_host_without_the_units_before_it_changes_anyth
     assert [line for line in log.read_text().splitlines() if "systemctl cat" not in line] == []
 
 
+def test_backends_stage_runs_on_a_host_without_the_units(tmp_path: Path) -> None:
+    """It starts no server or reconciler, so it must not ask for their units."""
+    result, _ = _run_stack_services(
+        tmp_path, "--stage", "backends", env_extra={"FAKE_LAUNCH_DIR": "/absent"}
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_services_stage_reconciles_the_app_tier(tmp_path: Path) -> None:
     """The default stage still removes any compose app-tier container before starting hosts.
 
