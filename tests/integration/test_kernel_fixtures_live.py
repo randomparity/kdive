@@ -19,7 +19,7 @@ from uuid import UUID, uuid4
 import psycopg
 import pytest
 
-from kdive.artifacts.catalog.read_model import effective_config_key
+from kdive.artifacts.catalog.read_model import effective_config_ref
 from kdive.mcp.dev_harness import LiveStackClient, oidc_issuer_from_env
 from kdive.store.objectstore import object_store_from_env
 from scripts.kernel_fixtures import verify
@@ -69,10 +69,10 @@ async def persisted_bytes(run_id: str, build_ref: str, evidence: Path) -> dict[s
         row = await cursor.fetchone()
         assert row is not None, "completed build was not persisted"
         assert row[0]["build_id"] == upload["build_id"]
-        config_key = await effective_config_key(conn, UUID(run_id))
-        assert config_key, "completed build lost effective config"
+        config = await effective_config_ref(conn, UUID(run_id))
+        assert config and config.version_id, "completed build lost effective config"
         artifacts = dict(row[1])
-        artifacts["effective_config"] = {"key": config_key, "version_id": None}
+        artifacts["effective_config"] = {"key": config.key, "version_id": config.version_id}
         cursor = await conn.execute(
             "SELECT state FROM run_steps WHERE run_id = %s AND step = 'build'", (run_id,)
         )

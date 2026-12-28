@@ -5371,6 +5371,53 @@ def test_install_handler_arms_crashkernel_when_config_supports_it(migrated_url: 
     asyncio.run(_run())
 
 
+@pytest.mark.parametrize(
+    ("recorded", "stored", "reason"),
+    [
+        pytest.param("checked", ["checked", "late"], None, id="late-config-is-not-read"),
+        pytest.param("checked", ["late"], "effective_config_version_gone", id="version-gone"),
+        pytest.param(None, ["checked", "late"], "kernel_missing_crash_config", id="not-recorded"),
+    ],
+)
+def test_install_handler_reads_the_config_version_recorded_with_the_build(
+    migrated_url: str, recorded: str | None, stored: list[str], reason: str | None
+) -> None:
+    from unittest.mock import patch
+
+    from tests.kernel_config.config_fixtures import ConfigVersions, record_config
+
+    symbols = {"checked": _CRASH_GATE_SUPPORTED, "late": _CRASH_GATE_SUPPORTED - {"PROC_VMCORE"}}
+    store = ConfigVersions({version: symbols[version] for version in stored})
+    installer = _FakeInstaller()
+
+    async def _install(pool: AsyncConnectionPool) -> None:
+        run_id = await _seed_succeeded_run(
+            pool,
+            build_profile={**_VALID_BUILD, "cmdline": "dhash_entries=1"},
+            provisioning_profile=profile_dump(crashkernel="256M"),
+        )
+        job = await _enqueue_job(pool, JobKind.INSTALL, run_id, "install", crashkernel="512M")
+        resolver = provider_resolver(installer=installer, profile_policy=LOCAL_PROFILE_POLICY)
+        async with pool.connection() as conn:
+            await record_config(conn, UUID(run_id), recorded)
+        with patch("kdive.kernel_config.gate.load_effective_config", store.load):
+            async with pool.connection() as conn:
+                await _install_handler(conn, job, resolver=resolver)
+
+    async def _run() -> None:
+        async with runs_support.pool(migrated_url) as pool:
+            if reason is None:
+                await _install(pool)
+            else:
+                with pytest.raises(CategorizedError) as refused:
+                    await _install(pool)
+                assert refused.value.category is ErrorCategory.CONFIGURATION_ERROR
+                assert refused.value.details["reason"] == reason
+        assert len(installer.calls) == (1 if reason is None else 0)
+
+    asyncio.run(_run())
+
+
 def test_install_handler_arms_a_ppc64le_crashkernel_over_the_x86_only_symbol(
     migrated_url: str,
 ) -> None:

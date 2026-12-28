@@ -160,8 +160,9 @@ def _register_images_prune_expired(
         """Permanently prune every expired image entry (platform-admin break-glass). Irreversible.
 
         A break-glass sweep gated on ``platform_admin``: it deletes all past-lifetime image
-        entries and their backing objects in one pass, with no per-image confirmation and no
-        undo. ``reason`` is audited. Use ``images.extend`` to save an entry before it expires.
+        entries and their backing objects in one pass, except an image that a System still uses
+        or that has a valid download link. There is no per-image confirmation and no undo.
+        ``reason`` is audited. Use ``images.extend`` to save an entry before it expires.
         """
         return await prune_expired(pool, current_context(), reason=reason, image_store=image_store)
 
@@ -184,7 +185,8 @@ def _register_images_extend(app: FastMCP, pool: AsyncConnectionPool) -> None:
         ceiling. Extending the lease keeps the backing object alive past its original
         lifetime and defers the retention sweep; ``reason`` is audited. Once the removal of an
         expired image has begun, the call is refused with ``data.reason=being_removed``;
-        publish the image again with ``images.upload``.
+        when ``images.list`` no longer shows the image to its project, an operator of the project
+        can upload it again with ``images.upload``.
         """
         return await extend(
             pool, current_context(), image_id=image_id, seconds=seconds, reason=reason

@@ -456,3 +456,61 @@ return. Before, every read signed one, and now each would keep an object and wri
 - Vmcore links keep the protection of [ADR 0786](0786-vmcore-retention-write-fence.md), which ends with
   the link and has no allowance for clocks. Links to the redacted copy are now audited as well.
 - Who may read a packet capture is not changed here (#3951).
+
+### Amendment (2026-12-27): interrupted uploads (#3942)
+
+`runs.complete_build` publishes files that a client uploaded through links. Links of an earlier
+upload window stay valid until they expire, replies get lost and servers stop. None of this may
+change what a Run publishes. The upload rules of
+[ADR-0104](0104-chunked-external-upload-reassembly.md) and
+[ADR-0448](0448-enforce-upload-deadline-at-run-finalize.md) stay as they are, except for the first point.
+
+**The start time of a window is its identity.** Only `artifacts.create_run_upload` sets it, also when
+the same files are declared again. An extension moves the deadline but not the start. A chunked
+`runs.complete_build` read the manifest before it took the locks of the investigation and the Run.
+If the window was replaced in between, it extended the new window and published the old manifest. It
+now compares the start under those locks, before it extends or assembles anything, and refuses with
+`upload_window_replaced`, as an upload in one piece already did. The new window and its chunks stay
+as they are. If the Run already has a recorded result, that result is returned.
+
+**The kernel config is read in the version that was checked.** The finalize records the version of
+the uploaded `effective_config` in the build step of the Run, also if the Run reuses a build that
+already exists. Every check of the config reads that version: crash capture at install, `vmcore.fetch`,
+and the warnings of `runs.complete_build` and of the debug tools. If that version is gone from the
+store, a newer one never takes its place. The two crash checks then refuse with
+`effective_config_version_gone` and the advice to upload the build to a new Run, and the warnings are
+left out. A Run that was finalized before this has no recorded version, so its newest config is read,
+as before. Every other failure to read the config still fails open, as in
+[ADR-0318](0318-debug-feature-config-gate.md).
+
+**What holds when an upload is interrupted:**
+
+- *A late object* becomes another version under the same key. The published version is the one that
+  was checked.
+- *A lost reply* of the store while the file is assembled publishes nothing. The retry assembles the
+  file again and checks digests, symbols and modules again. After a lost reply of the database
+  commit, the retry returns the recorded result.
+- *A lost server* before the commit leaves the Run `created`, and another server can finish it once
+  the database has ended the session of the lost one. After the commit, only files that nobody needs
+  are left: the chunks, or the copy of a build that already existed. The reconciler deletes them.
+- *A cancel* during a chunked finalize waits, because the finalize holds the lock of the Run from the
+  assembly to its commit. If the checks pass, the Run succeeds and the cancel is refused with a
+  conflict. If they fail, the Run is canceled. An upload in one piece holds no lock while it is
+  checked, so there the cancel wins.
+
+**Limits.**
+
+- The role and the project of the caller are checked at the start of the call. The publication checks
+  the Run, the investigation and the window again, but not the role.
+- A chunked finalize also holds the lock of the investigation until its commit, and a server checks
+  one build at a time. Other requests for the investigation wait that long. A waiting cancel holds
+  the lock of the System of its Run.
+- If a server stops while it assembles a file, the store keeps an unfinished multipart upload that
+  KDIVE does not see. The lifecycle rule that the
+  [runbook](../operating/runbooks/live-stack.md#required-abort-incomplete-multipart-upload-lifecycle-rule)
+  requires removes it.
+- Other versions of a published file, from a late object or a lost reply, stay in the store until the
+  published file is removed.
+- The config of a Run is removed by its age, as before, even if the build is kept longer. After that
+  the Run counts as one without an uploaded config. A check that runs while the config is being
+  removed can answer `effective_config_version_gone`.

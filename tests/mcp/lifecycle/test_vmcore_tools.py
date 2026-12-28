@@ -802,6 +802,40 @@ def test_fetch_vmcore_kdump_refused_when_config_lacks_crash_symbols(migrated_url
     asyncio.run(_run())
 
 
+@pytest.mark.parametrize(
+    ("recorded", "stored", "reason"),
+    [
+        pytest.param("checked", ["checked", "late"], None, id="late-config-is-not-read"),
+        pytest.param("checked", ["late"], "effective_config_version_gone", id="version-gone"),
+        pytest.param(None, ["checked", "late"], "kernel_missing_crash_config", id="not-recorded"),
+    ],
+)
+def test_fetch_vmcore_kdump_reads_the_config_version_recorded_with_the_build(
+    migrated_url: str, recorded: str | None, stored: list[str], reason: str | None
+) -> None:
+    from unittest.mock import patch
+
+    from tests.kernel_config.config_fixtures import ConfigVersions, record_config
+
+    symbols = {"checked": _CRASH_GATE_FULL, "late": _CRASH_GATE_FULL - {"RELOCATABLE"}}
+    store = ConfigVersions({version: symbols[version] for version in stored})
+
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            _, run_id = await _crashed_run(pool)
+            async with pool.connection() as conn:
+                await record_config(conn, UUID(run_id), recorded)
+            with patch("kdive.kernel_config.gate.load_effective_config", store.load):
+                resp = await _real_local_handlers().fetch_vmcore(
+                    pool, _ctx(), run_id=run_id, method="kdump"
+                )
+            assert await _job_count(pool) == (1 if reason is None else 0)
+        assert resp.error_category == (None if reason is None else "configuration_error")
+        assert resp.data.get("reason") == reason
+
+    asyncio.run(_run())
+
+
 def test_fetch_vmcore_kdump_admits_a_ppc64le_kernel_lacking_the_x86_only_symbol(
     migrated_url: str,
 ) -> None:

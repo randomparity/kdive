@@ -22,6 +22,7 @@ from uuid import uuid4
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
+from kdive.artifacts.downloads import begin_removal
 from kdive.domain.catalog.images import ImageCatalogEntry, ImageVisibility
 from kdive.mcp.tools.catalog import images as catalog_images
 from kdive.mcp.tools.catalog.images import ImageListScope
@@ -206,6 +207,32 @@ def test_list_returns_public_and_own_private_only(migrated_url: str) -> None:
             )
         assert resp.status == "ok"
         assert _names(resp) == {"fedora", "mine"}
+
+    asyncio.run(_run())
+
+
+def test_list_shows_an_expired_image_until_its_removal_is_finished(migrated_url: str) -> None:
+    """``images.extend`` tells its caller to wait until ``images.list`` no longer shows it."""
+
+    async def _shown(pool: AsyncConnectionPool) -> set[str]:
+        return _names(
+            await catalog_images.list_images(
+                pool, _ctx("proj-a"), catalog_images.ImagesListRequest()
+            )
+        )
+
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            await _insert(pool, name="mine", visibility="private", owner="proj-a")
+            async with pool.connection() as conn:
+                await conn.execute(
+                    "UPDATE image_catalog SET expires_at = now() - interval '1 second'"
+                )
+                assert await begin_removal(conn, ["images/local-libvirt/mine/x86_64.qcow2"])
+            assert await _shown(pool) == {"mine"}
+            async with pool.connection() as conn:
+                await conn.execute("DELETE FROM image_catalog WHERE name = 'mine'")
+            assert await _shown(pool) == set()
 
     asyncio.run(_run())
 
