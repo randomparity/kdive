@@ -1083,6 +1083,22 @@ def test_fetch_records_method_in_dedup_key(migrated_url: str) -> None:
     asyncio.run(_run())
 
 
+def test_another_spelling_of_the_run_id_gives_the_same_job(migrated_url: str) -> None:
+    """The worker may only capture for the Run that its job names, which SQL compares as text."""
+
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            _system, run_id = await _crashed_run(pool)
+            for spelling in (run_id.upper(), run_id):
+                resp = await _fetch_vmcore(pool, _ctx(), run_id=spelling, method="host_dump")
+                assert resp.status == "queued"
+            async with pool.connection() as conn:
+                rows = await (await conn.execute("SELECT payload->>'run_id' FROM jobs")).fetchall()
+        assert rows == [(run_id,)]
+
+    asyncio.run(_run())
+
+
 def test_fetch_vmcore_unbound_run_is_config_error(migrated_url: str) -> None:
     # A Run not bound to a System (run.system_id is None) has no capture target, so vmcore.fetch
     # fails closed with a configuration_error (run_unbound) and enqueues no job (ADR-0244).
