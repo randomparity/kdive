@@ -389,10 +389,9 @@ def test_teardown_terminal_admission_fences_concurrent_provision(
 
 
 def test_concurrent_force_crash_and_teardown_end_torn_down_no_stale_nmi(migrated_url: str) -> None:
-    # force_crash (ready->crashing->crashed) and teardown (->torn_down) both hold the SYSTEM lock
-    # their whole transition. Whatever the order: the System ends torn_down (teardown is the
-    # terminal sink), the domain is reaped, and the NMI fires at most once and never against a
-    # System the lock already shows terminal (force_crash then fails for good).
+    # Both jobs are claimed, so a teardown waits when the crash begins, and it goes first in every
+    # order: the crash fails for good without an NMI, the System ends torn_down and the domain is
+    # reaped.
     async def _run() -> None:
         async with _pool(migrated_url) as pool:
             for i in range(12):
@@ -414,13 +413,13 @@ def test_concurrent_force_crash_and_teardown_end_torn_down_no_stale_nmi(migrated
                     resolver=resolver,
                 ) -> None:
                     async with pool.connection() as conn:
-                        try:
+                        with pytest.raises(CategorizedError) as refused:
                             await _run_when_free(
                                 control_plane.force_crash_handler, conn, job, resolver=resolver
                             )
-                        except CategorizedError as exc:
-                            assert exc.terminal and exc.details["reason"] == "system_not_ready"
-                            assert ctrl.crashed == [], "refused, but the guest was crashed"
+                    assert refused.value.terminal
+                    assert refused.value.details["reason"] == "system_not_ready"
+                    assert ctrl.crashed == []
 
                 async def run_teardown(
                     job: Job = tjob,
@@ -442,7 +441,7 @@ def test_concurrent_force_crash_and_teardown_end_torn_down_no_stale_nmi(migrated
 
                 assert await _system_state(pool, system_id) == "torn_down"
                 assert prov.live == set(), f"iteration {i}: leaked domain {prov.live}"
-                assert len(ctrl.crashed) <= 1
+                assert ctrl.crashed == []
 
     asyncio.run(_run())
 
@@ -698,6 +697,8 @@ def test_force_crash_marker_refuses_racing_power(migrated_url: str) -> None:
                 assert (len(ctrl.crashed), crashed) in {(0, False), (1, True)}
                 assert len(ctrl.crashed) + len(ctrl.powered) >= 1
                 assert len(ctrl.powered) <= 1
+                async with pool.connection() as conn:
+                    await require_free(conn, UUID(system_id))  # neither order leaves a hold
 
     asyncio.run(_run())
 

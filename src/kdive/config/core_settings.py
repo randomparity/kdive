@@ -667,6 +667,20 @@ SYSTEMS_TOML = Setting(
     ),
 )
 
+SERVICE_RUN_SOCKET = Setting(
+    name="KDIVE_SERVICE_RUN_SOCKET",
+    parse=_str,
+    group="core",
+    processes=frozenset({"server", "reconciler"}),
+    help=(
+        "Unix socket of the service witness, which records each start of the server and "
+        "reconciler (ADR-0902). The systemd drop-in sets it; do not set it by hand. If it is "
+        "set and the start cannot be recorded, the process exits and systemd starts it again. "
+        "If it is unset, as in containers and user units, starts are not recorded."
+    ),
+    suggest="leave unset unless the systemd drop-in kdive-service-run.conf is installed",
+)
+
 INVENTORY_WRITEBACK = Setting(
     name="KDIVE_INVENTORY_WRITEBACK",
     parse=_str,
@@ -1110,6 +1124,7 @@ SETTINGS = [
     IMAGE_PRIVATE_MAX_COUNT,
     IMAGE_PRIVATE_MAX_BYTES,
     SYSTEMS_TOML,
+    SERVICE_RUN_SOCKET,
     INVENTORY_WRITEBACK,
     INVENTORY_WRITEBACK_CONFIGMAP,
     RESOURCE_LEASE_TTL_SECONDS,

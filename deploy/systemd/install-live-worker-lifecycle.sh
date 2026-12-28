@@ -837,6 +837,7 @@ trap cleanup EXIT
 
 getent group "$control_group" >/dev/null || groupadd --system "$control_group"
 getent group "$libvirt_group" >/dev/null || groupadd --system "$libvirt_group"
+getent group kdive-service-run >/dev/null || groupadd --system kdive-service-run
 getent group kvm >/dev/null || {
   echo "the required host KVM group is missing" >&2
   exit 1
@@ -884,8 +885,13 @@ install -o root -g root -m 0755 \
 install -o root -g root -m 0755 \
   "$source_root/deploy/systemd/bin/kdive-live-worker-lifecycle" \
   /usr/local/libexec/kdive-live-worker-lifecycle
+for helper in kdive-service-witness kdive-service-run-end; do
+  install -o root -g root -m 0755 "$source_root/deploy/systemd/bin/$helper" \
+    "/usr/local/libexec/$helper"
+done
 for unit in kdive-live-worker@.service kdive-live-worker-lifecycle.socket \
-  kdive-live-worker-lifecycle@.service; do
+  kdive-live-worker-lifecycle@.service kdive-service-witness.socket \
+  kdive-service-witness@.service; do
   install -o root -g root -m 0644 "$source_root/deploy/systemd/system/$unit" \
     "/etc/systemd/system/$unit"
 done
@@ -997,9 +1003,22 @@ if [[ $libvirt_tuple_action == start ]]; then
     "$operator" "$operator_uid" "$libvirt_group_gid" 0
 fi
 
+# Last, and only with a witness that can run: with the drop-in, the two services need it to start.
+"$manifest_python" -I -c 'import kdive.processes.lifecycle.systemd.service_witness'
+for unit in kdive-server.service kdive-reconciler.service; do
+  install -d -o root -g root -m 0755 "/etc/systemd/system/$unit.d"
+  install -o root -g root -m 0644 "$source_root/deploy/systemd/system/kdive-service-run.conf" \
+    "/etc/systemd/system/$unit.d/50-service-run.conf"
+done
+
 systemctl daemon-reload
 if ! systemctl enable --now kdive-live-worker-lifecycle.socket; then
   echo "could not enable the live-worker lifecycle socket" >&2
   systemctl status --no-pager --full kdive-live-worker-lifecycle.socket >&2 || :
+  exit 1
+fi
+if ! systemctl enable --now kdive-service-witness.socket; then
+  echo "could not enable the service witness socket" >&2
+  systemctl status --no-pager --full kdive-service-witness.socket >&2 || :
   exit 1
 fi

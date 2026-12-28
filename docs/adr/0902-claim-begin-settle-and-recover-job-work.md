@@ -572,6 +572,39 @@ The server, the workers and the reconciler are stopped before the upgrade to thi
 0225 fails the `cycle` and `reset` jobs that were running or waited for another attempt, with
 `power_not_repeated`. An `on` or `off` is tried again.
 
+### Amendment (2026-12-27): the systemd witness of the server and reconciler (#3989)
+
+Under systemd, each start of the server and the reconciler now has a service run:
+
+- **A root witness gives the secret.** The service asks for it over a Unix socket when it starts. The
+  kernel names the caller, and systemd must name it as the main process of one of the two system
+  units. The start is recorded before the answer, and each start gets one answer. The secret is in no
+  file, environment or log. The ID of the run is systemd's ID of that start. The process turns
+  off core dumps before it asks.
+- **The unit reports its own end**, in `ExecStopPost`. The witness records it only if no other
+  process of the unit is left.
+- **A missed end is made up for.** The witness keeps a list of open runs that only root can read. The
+  next start of the unit ends the runs on it, for example after a power loss or when the database
+  was down. A run stays open while one of its processes is left.
+- **A start that cannot be recorded fails**, and systemd tries again without a limit.
+- **A lost client cannot block the end for good.** A service limits its own transactions that lock its
+  run: the database drops them after ten idle seconds.
+- **A running call is not shown as stalled** in its first five minutes. A service has no lease that
+  would tell a slow call from a stuck one.
+
+The records show what the services did. They are not evidence against code that already runs as the
+service account.
+
+Services in Compose and Helm, user units, and hosts without the witness work as before and have no
+service run. They may not change a guest without a job once such changes must be recorded.
+
+**Considered and rejected**
+
+- **A root command in `ExecStartPre` that writes the secret to a file.** judgment: it would need
+  root for something the socket already does.
+- **The worker lifecycle socket.** judgment: it serves one operator and changes workers, while this
+  one serves the two services and only records.
+
 ### Amendment (2026-12-28): forced crash (#3989)
 
 A forced crash is a recorded change of its System and follows the rules above. This replaces the limit
@@ -605,8 +638,9 @@ the debug sessions, writes the audit entries and ends the job.
 
 **Not repeated.** A second request could damage a dump that is being written. The call is made again only
 if the earlier one is proved to have changed nothing, and only if the provider then answers `not_seen`
-for the first mark, which stays. If it cannot tell, the job looks for the crash and then fails. A new request after an ended job is a new job, so the
-audit entries name its own requester.
+for the first mark, which stays. Otherwise the guest may have crashed by itself, so the job does not call
+again. It looks for the crash and, if it sees none, fails with `crash_not_repeated`. A new request after an
+ended job is a new job, so the audit entries name its own requester.
 
 **After the job** the reconciler goes on asking for each System that is `crashing`, has no open change
 and no waiting or running crash job. So a crash that comes late, or after the job was canceled, still
@@ -640,8 +674,8 @@ The last sign is the weakest: one busy program in an otherwise idle guest looks 
 that still runs is called `crashed` if SSH did not answer at the mark, a root user in the guest wrote a
 panic line to the kernel log after the mark, and one program keeps one CPU busy. The sign stays, because
 without it a guest without SSH and without a dump would never be seen to crash. In a guest with
-one CPU it would mean only that the guest is busy. Such a guest, without SSH and without a dump, stays
-`crashing` after a panic.
+one CPU it would mean only that the guest is busy. If such a guest shows crash text, runs on and had no SSH
+at the mark, the answer is `unknown`. It stays `crashing` until libvirt says that it stopped.
 
 A guest whose SSH server does not answer and that saves a dump is seen when it has shut down. That can
 take longer than the job waits. A guest that restarts after its dump is seen only if KDIVE asks while the
