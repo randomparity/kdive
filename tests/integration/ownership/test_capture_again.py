@@ -82,6 +82,7 @@ def test_an_unfinished_capture_is_returned_and_not_restarted(
 ) -> None:
     async def drive(world: Scene) -> None:
         before = await _requests(world)
+        assert before == ["capture_vmcore:queued:kdump"], "the first request is audited"
         waiting = await _ask(world)
         assert (waiting.status, waiting.object_id) == ("queued", str(world.job.id))
         async with asyncio.TaskGroup() as tasks:
