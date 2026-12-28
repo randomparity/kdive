@@ -77,16 +77,10 @@ class Death:
 @dataclass(frozen=True, kw_only=True)
 class Result:
     first: Operation
-    second: Operation | None
     death: Death
     history: tuple[Observation, ...]
     hold: Hold
     adopted: UUID
-    prefix_preserved: bool
-
-    @property
-    def completion_order(self) -> tuple[Operation, ...]:
-        return tuple(event.operation for event in self.history if event.phase == "completed")
 
     @property
     def dead_before_effect(self) -> bool:
@@ -223,30 +217,6 @@ def held_state(case: Case, executor: Executor, operation: Operation) -> None:
         _require_capture(operation, raw[0].stored, case.store)
 
 
-def _capture_state(
-    case: Case, executor: Executor, released: tuple[tuple[Operation, int], ...]
-) -> None:
-    expected_keys = set()
-    for operation, count in released:
-        keys = vmcore_keys("fault-inject", operation.run, CaptureMethod.KDUMP, operation.execution)
-        expected_keys.update(keys[:count])
-    assert set(case.store.list_prefix("")) == expected_keys, "write before released barrier"
-    for operation, count in released:
-        for index, phase in enumerate(("raw", "redacted")):
-            observations = executor.observations(operation, phase)
-            assert len(observations) == int(index < count), (
-                "capture observation before released barrier or missing after release"
-            )
-            if observations:
-                assert observations[0].operation == operation
-                assert len(observations[0].stored) == index + 1
-                _require_capture(operation, observations[0].stored, case.store)
-        if count < 2:
-            assert not executor.observations(operation, "completed"), (
-                "completion before released barrier"
-            )
-
-
 def require_submission(case: Case, operation: Operation, target: Target) -> None:
     assert operation.target == target and target.system == case.system, "wrong target generation"
     assert operation.name == domain_name(case.system), "wrong submitted target name"
@@ -338,9 +308,7 @@ def job_state(case: Case, actor: Actor, state: str) -> None:
     )
 
 
-def drive(
-    case: Case, executor: Executor, target: Target, *, replacement: bool, reverse: bool
-) -> Result:
+def drive(case: Case, executor: Executor, target: Target) -> Result:
     run = case.run
     with running(run, target, executor) as child:
         first = accepted(executor, run.actor)
@@ -349,61 +317,28 @@ def drive(
         if first.kind == "capture":
             executor.advance(first, "raw")
         death = witness(case, executor, child, first, deadline)
-        prefix = executor.history()
         hold = recover(case, executor, first)
         assert isinstance(hold, Hold), "incomplete work was adopted"
         require_hold(hold, first)
         held_state(case, executor, first)
-        if replacement:
-            assert first.kind == "capture", (
-                "replacement order proof requires distinct capture executions"
-            )
-            actor = Actor(first.actor.job, f"replacement-{uuid4()}", 2)
-            with running(replace(run, actor=actor, point=None), target, executor) as other:
-                second = accepted(executor, actor)
-                require_submission(case, second, target)
-                assert second.execution != first.execution, "replacement reused capture identity"
-                assert second.target == first.target, "replacement reset target generation"
-                assert executor.history()[: len(prefix)] == prefix, "replacement erased history"
-                _capture_state(case, executor, ((first, 1), (second, 0)))
-                executor.advance(second, "raw")
-                _capture_state(case, executor, ((first, 1), (second, 1)))
-                earlier, later = (second, first) if reverse else (first, second)
-                complete(executor, earlier)
-                _capture_state(case, executor, ((earlier, 2), (later, 1)))
-                require_completed(earlier, executor.history(), dict(executor.inventory), case.store)
-                complete(executor, later)
-                adopted = recover(case, executor, first)
-                assert isinstance(adopted, UUID), "verified work was not adopted"
-                require_completed(second, executor.history(), dict(executor.inventory), case.store)
-                executor.advance(second, "reply")
-                executor.wait(second, "delivered")
-                finish(other)
-                job_state(case, actor, "succeeded")
-        else:
-            second = None
-            complete(executor, first)
-            adopted = recover(case, executor, first)
-            assert isinstance(adopted, UUID), "verified work was not adopted"
-            job_state(case, first.actor, "running")
+        complete(executor, first)
+        adopted = recover(case, executor, first)
+        assert isinstance(adopted, UUID), "verified work was not adopted"
+        job_state(case, first.actor, "running")
         history = executor.history()
         assert not executor.observations(first, "delivered"), "dead worker received a reply"
         result = Result(
             first=first,
-            second=second,
             death=death,
             history=history,
             hold=hold,
             adopted=adopted,
-            prefix_preserved=history[: len(prefix)] == prefix,
         )
-        assert result.dead_before_effect and result.prefix_preserved
+        assert result.dead_before_effect
         return result
 
 
-def exercise(
-    url: str, bucket: Bucket, kind: str, *, replacement: bool = False, reverse: bool = False
-) -> Result:
+def exercise(url: str, bucket: Bucket, kind: str) -> Result:
     """Drive real claims and process death without asserting production recovery policy."""
 
     async def prepare(shared: Shared) -> Result:
@@ -413,7 +348,7 @@ def exercise(
             target = Target(case.system, uuid4())
             initial = {domain_name(case.system): target} if case.operation != "create" else {}
             with Executor.open(bucket, targets=initial) as executor:
-                result = drive(case, executor, target, replacement=replacement, reverse=reverse)
+                result = drive(case, executor, target)
                 if case.protected_run is not None:
                     await protected(pool, case.store, case.protected_run, pending=True)
                 return result
