@@ -1251,7 +1251,7 @@ def test_native_spine_captures_the_summary_it_greps_under_pipefail() -> None:
     Without `pipefail` the pipeline would report `tee`'s exit code, so a genuinely failing proof
     run would satisfy the `<N> passed` gate on its partial summary and then exit 0 — trading one
     silent green for another. `pipefail` itself is pinned by
-    `test_native_spine_is_executed_from_a_materialized_file`, which asserts the
+    `test_spine_is_executed_from_a_checked_in_file`, which asserts the
     `bin/bash -e -u -o pipefail` exec line; what this pins is the capture-and-propagate shape
     that depends on it, including the `|| rc=$?` that keeps pytest's status alive under `-e`.
     """
