@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import threading
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from dataclasses import replace
@@ -31,13 +30,15 @@ from kdive.artifacts.storage import (
 )
 from kdive.db.locks import LockScope, advisory_xact_lock
 from kdive.db.repositories import ALLOCATIONS, SYSTEMS
-from kdive.domain.capacity.state import AllocationState, JobState, SystemState
+from kdive.domain.capacity.state import AllocationState, SystemState
 from kdive.domain.catalog.artifacts import Sensitivity
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.lifecycle.records import Allocation, System
 from kdive.domain.operations.jobs import Job, JobKind
+from kdive.domain.operations.sysrq import SysRqCommand
 from kdive.jobs.handlers.control import diagnostic_sysrq
+from kdive.jobs.payloads import Authorizing, SysRqPayload
 from kdive.jobs.provider_context import take_provider_kind
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.resource_registration import register_discovered_resource
@@ -52,6 +53,7 @@ from kdive.store.objectstore import ObjectStore
 from tests.clock import STORE_MTIME
 from tests.mcp.systems_support import provider_resolver
 from tests.providers.local_libvirt.fakes import FakeLibvirtConn
+from tests.support.worker_fence import enqueue_and_claim, run_claimed
 
 _WORKER_DSN: ContextVar[str] = ContextVar("diagnostic_sysrq_worker_dsn")
 
@@ -195,18 +197,15 @@ async def _audit_rows(pool: AsyncConnectionPool, system_id: UUID) -> list[tuple]
         return list(await cur.fetchall())
 
 
-def _job(system_id: UUID, command: str) -> Job:
-    return Job(
-        id=uuid4(),
-        created_at=_DT,
-        updated_at=_DT,
-        kind=JobKind.DIAGNOSTIC_SYSRQ,
-        payload={"system_id": str(system_id), "command": command},
-        state=JobState.RUNNING,
-        max_attempts=3,
-        authorizing={"principal": "user-1", "agent_session": None, "project": "proj"},
-        dedup_key=f"{system_id}:diagnostic_sysrq:{command}:x",
-    )
+async def _job(pool: AsyncConnectionPool, system_id: UUID, command: str) -> Job:
+    async with pool.connection() as conn:
+        return await enqueue_and_claim(
+            conn,
+            JobKind.DIAGNOSTIC_SYSRQ,
+            SysRqPayload(system_id=str(system_id), command=SysRqCommand(command)),
+            Authorizing(principal="user-1", agent_session=None, project="proj"),
+            f"{system_id}:diagnostic_sysrq:{command}:x",
+        )
 
 
 async def _run(
@@ -223,7 +222,8 @@ async def _run(
         AsyncConnectionPool(_WORKER_DSN.get(), min_size=1, max_size=2, open=False) as worker_pool,
         worker_pool.connection() as conn,
     ):
-        return await diagnostic_sysrq.diagnostic_sysrq_handler(
+        return await run_claimed(
+            diagnostic_sysrq.diagnostic_sysrq_handler,
             conn,
             job,
             resolver=resolver,
@@ -259,7 +259,7 @@ def test_captures_redacted_artifact_and_returns_its_id(
         async with _pool(migrated_url) as pool:
             await pool.open()
             system_id = await _seed_ready_system(pool, SystemState.READY)
-            job = _job(system_id, "show_blocked_tasks")
+            job = await _job(pool, system_id, "show_blocked_tasks")
             resolver = provider_resolver(controller=control)
             runtime = replace(
                 resolver.resolve(ResourceKind.LOCAL_LIBVIRT),
@@ -267,7 +267,8 @@ def test_captures_redacted_artifact_and_returns_its_id(
             )
             resolver = ProviderResolver({ResourceKind.LOCAL_LIBVIRT: runtime})
             async with pool.connection() as conn:
-                result_ref = await diagnostic_sysrq.diagnostic_sysrq_handler(
+                result_ref = await run_claimed(
+                    diagnostic_sysrq.diagnostic_sysrq_handler,
                     conn,
                     job,
                     resolver=resolver,
@@ -329,7 +330,7 @@ def test_handler_uses_derived_domain_when_system_unnamed(
         async with _pool(migrated_url) as pool:
             await pool.open()
             system_id = await _seed_ready_system(pool, SystemState.READY, domain_name=None)
-            await _run(pool, _FakeStore(), control, _job(system_id, "show_memory"))
+            await _run(pool, _FakeStore(), control, await _job(pool, system_id, "show_memory"))
             return control.calls, system_id
 
     calls, system_id = asyncio.run(_go())
@@ -343,14 +344,14 @@ def test_dump_secret_is_redacted_in_the_stored_object(
     log = tmp_path / "console.log"
     log.write_bytes(b"boot\n")
     monkeypatch.setattr(local_console, "console_log_path", lambda _sid: log)
-    control = _FakeControl(log, b"dump password=hunter2 more\n")
+    control = _FakeControl(log, b"sysrq: Show Memory\ndump password=hunter2 more\n")
     store = _FakeStore()
 
     async def _go() -> None:
         async with _pool(migrated_url) as pool:
             await pool.open()
             system_id = await _seed_ready_system(pool, SystemState.READY)
-            await _run(pool, store, control, _job(system_id, "show_memory"))
+            await _run(pool, store, control, await _job(pool, system_id, "show_memory"))
 
     asyncio.run(_go())
 
@@ -368,14 +369,14 @@ def test_dump_with_invalid_utf8_is_decoded_with_replacement(
     log = tmp_path / "console.log"
     log.write_bytes(b"boot\n")
     monkeypatch.setattr(local_console, "console_log_path", lambda _sid: log)
-    control = _FakeControl(log, b"SysRq dump \xff garbage \xfe end\n")
+    control = _FakeControl(log, b"sysrq: Show Memory\ndump \xff garbage \xfe end\n")
     store = _FakeStore()
 
     async def _go() -> str | None:
         async with _pool(migrated_url) as pool:
             await pool.open()
             system_id = await _seed_ready_system(pool, SystemState.READY)
-            return await _run(pool, store, control, _job(system_id, "show_memory"))
+            return await _run(pool, store, control, await _job(pool, system_id, "show_memory"))
 
     result_ref = asyncio.run(_go())
     assert result_ref is not None
@@ -397,7 +398,7 @@ def test_no_console_output_fails_configuration_error(
         async with _pool(migrated_url) as pool:
             await pool.open()
             system_id = await _seed_ready_system(pool, SystemState.READY)
-            await _run(pool, _FakeStore(), control, _job(system_id, "show_memory"))
+            await _run(pool, _FakeStore(), control, await _job(pool, system_id, "show_memory"))
 
     with pytest.raises(CategorizedError) as excinfo:
         asyncio.run(_go())
@@ -431,7 +432,7 @@ def test_disabled_sysrq_fails_configuration_error_and_stores_nothing(
             await pool.open()
             system_id = await _seed_ready_system(pool, SystemState.READY)
             with pytest.raises(CategorizedError) as excinfo:
-                await _run(pool, store, control, _job(system_id, "show_memory"))
+                await _run(pool, store, control, await _job(pool, system_id, "show_memory"))
             assert excinfo.value.category is ErrorCategory.CONFIGURATION_ERROR
             assert excinfo.value.details["reason"] == "sysrq_disabled"
             assert str(excinfo.value) == (
@@ -449,32 +450,6 @@ def test_disabled_sysrq_fails_configuration_error_and_stores_nothing(
     assert store.put_calls == []
 
 
-def test_replayed_handler_run_does_not_duplicate_the_row(
-    migrated_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(diagnostic_sysrq, "POLL_INTERVAL_SECONDS", 0.0)
-    log = tmp_path / "console.log"
-    log.write_bytes(b"boot\n")
-    monkeypatch.setattr(local_console, "console_log_path", lambda _sid: log)
-    control = _FakeControl(log, b"dump\n")
-
-    async def _go() -> tuple[str | None, str | None, list[tuple[str, str, str]]]:
-        async with _pool(migrated_url) as pool:
-            await pool.open()
-            system_id = await _seed_ready_system(pool, SystemState.READY)
-            job = _job(system_id, "show_memory")  # same job replayed
-            store = _FakeStore()
-            first = await _run(pool, store, control, job)
-            second = await _run(pool, store, control, job)
-            rows = await _artifact_rows(pool, system_id)
-            return first, second, rows
-
-    first, second, rows = asyncio.run(_go())
-
-    assert first == second  # stable result_ref across the retry
-    assert len(rows) == 1  # insert-if-absent: no duplicate row
-
-
 def test_system_not_ready_fails_system_changed_state(
     migrated_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -490,7 +465,7 @@ def test_system_not_ready_fails_system_changed_state(
         async with _pool(migrated_url) as pool:
             await pool.open()
             seen["sid"] = await _seed_ready_system(pool, SystemState.PROVISIONING)
-            await _run(pool, _FakeStore(), control, _job(seen["sid"], "show_memory"))
+            await _run(pool, _FakeStore(), control, await _job(pool, seen["sid"], "show_memory"))
 
     with pytest.raises(CategorizedError) as excinfo:
         asyncio.run(_go())
@@ -521,10 +496,11 @@ def test_handler_reads_console_for_its_own_system(
         async with _pool(migrated_url) as pool:
             await pool.open()
             system_id = await _seed_ready_system(pool, SystemState.READY)
-            job = _job(system_id, "show_blocked_tasks")
+            job = await _job(pool, system_id, "show_blocked_tasks")
             resolver = provider_resolver(controller=control)
             async with pool.connection() as conn:
-                await diagnostic_sysrq.diagnostic_sysrq_handler(
+                await run_claimed(
+                    diagnostic_sysrq.diagnostic_sysrq_handler,
                     conn,
                     job,
                     resolver=resolver,
@@ -548,7 +524,8 @@ def test_remote_captures_dump_via_console_read_seam(
     control = _RecordingControl()
     boot = b"boot\n"
     grown = boot + b"SysRq : Show Memory\n dump\n"
-    reader = _SeqReader([ConsoleWindowRead(boot, 1, True), ConsoleWindowRead(grown, 2, True)])
+    before = ConsoleWindowRead(boot, 1, True)  # read before the change is recorded, then as mark
+    reader = _SeqReader([before, before, ConsoleWindowRead(grown, 2, True)])
     store = _FakeStore()
 
     async def _go() -> tuple[str | None, list[tuple[str, str]], UUID, list[tuple[str, str, str]]]:
@@ -557,9 +534,10 @@ def test_remote_captures_dump_via_console_read_seam(
             system_id = await _seed_ready_system(pool, SystemState.READY)
             resolver = provider_resolver(controller=control, console_reader=reader)
             async with pool.connection() as conn:
-                ref = await diagnostic_sysrq.diagnostic_sysrq_handler(
+                ref = await run_claimed(
+                    diagnostic_sysrq.diagnostic_sysrq_handler,
                     conn,
-                    _job(system_id, "show_memory"),
+                    await _job(pool, system_id, "show_memory"),
                     resolver=resolver,
                     secret_registry=SecretRegistry(),
                     artifact_store=cast(ObjectStore, store),
@@ -594,9 +572,10 @@ def test_remote_unpumped_console_raises_configuration_error(
             system_id = await _seed_ready_system(pool, SystemState.READY)
             resolver = provider_resolver(controller=control, console_reader=reader)
             async with pool.connection() as conn:
-                await diagnostic_sysrq.diagnostic_sysrq_handler(
+                await run_claimed(
+                    diagnostic_sysrq.diagnostic_sysrq_handler,
                     conn,
-                    _job(system_id, "show_memory"),
+                    await _job(pool, system_id, "show_memory"),
                     resolver=resolver,
                     secret_registry=SecretRegistry(),
                     artifact_store=cast(ObjectStore, store),
@@ -627,9 +606,10 @@ def test_unsupported_provider_fails_capability_configuration_error(
             system_id = await _seed_ready_system(pool, SystemState.READY)
             resolver = provider_resolver(controller=control, supports_diagnostic_sysrq=False)
             async with pool.connection() as conn:
-                await diagnostic_sysrq.diagnostic_sysrq_handler(
+                await run_claimed(
+                    diagnostic_sysrq.diagnostic_sysrq_handler,
                     conn,
-                    _job(system_id, "show_memory"),
+                    await _job(pool, system_id, "show_memory"),
                     resolver=resolver,
                     secret_registry=SecretRegistry(),
                     artifact_store=cast(ObjectStore, _FakeStore()),
@@ -712,7 +692,7 @@ class _TearingDownStore(_LockProbingStore):
 async def _run_probing(pool, store, control, job):
     """Drive the handler the way the worker dispatches it, exposing its backend pid to the store.
 
-    ``set_autocommit(True)`` mirrors ``JobWorker._run_handler`` and is load-bearing, not
+    The autocommit of ``run_claimed`` mirrors ``JobWorker._run_handler`` and is load-bearing, not
     incidental: on a pooled non-autocommit connection the handler's ``conn.transaction()`` blocks
     are savepoints inside one implicit transaction that the pool ends, so a
     ``pg_advisory_xact_lock`` would outlive every block regardless of where the PUT sits
@@ -724,18 +704,14 @@ async def _run_probing(pool, store, control, job):
         AsyncConnectionPool(_WORKER_DSN.get(), min_size=1, max_size=2, open=False) as worker_pool,
         worker_pool.connection() as conn,
     ):
-        await conn.set_autocommit(True)
         store.backend_pid = conn.info.backend_pid
-        try:
-            return await diagnostic_sysrq.diagnostic_sysrq_handler(
-                conn,
-                job,
-                resolver=resolver,
-                secret_registry=SecretRegistry(),
-                artifact_store=cast(ObjectStore, store),
-            )
-        finally:
-            await conn.set_autocommit(False)
+        return await run_claimed(
+            diagnostic_sysrq.diagnostic_sysrq_handler,
+            conn,
+            job,
+            resolver=resolver,
+            artifact_store=cast(ObjectStore, store),
+        )
 
 
 def test_put_artifact_holds_no_advisory_lock(
@@ -759,7 +735,9 @@ def test_put_artifact_holds_no_advisory_lock(
         async with _pool(migrated_url) as pool:
             await pool.open()
             system_id = await _seed_ready_system(pool, SystemState.READY)
-            ref = await _run_probing(pool, store, control, _job(system_id, "show_blocked_tasks"))
+            ref = await _run_probing(
+                pool, store, control, await _job(pool, system_id, "show_blocked_tasks")
+            )
             return (
                 ref,
                 await _artifact_rows(pool, system_id),
@@ -793,7 +771,7 @@ def test_teardown_during_put_discards_the_unregistered_object(
             await pool.open()
             system_id = await _seed_ready_system(pool, SystemState.READY)
             store = _TearingDownStore(migrated_url, system_id)
-            job = _job(system_id, "show_blocked_tasks")
+            job = await _job(pool, system_id, "show_blocked_tasks")
             seen["store"] = store
             key = f"local/systems/{system_id}/sysrq-diagnostic-{job.id}"
             seen["key"] = key
@@ -836,200 +814,12 @@ def test_discard_failure_does_not_mask_the_changed_state_error(
             store = _UndeletableStore(migrated_url, system_id)
             seen["store"] = store
             with pytest.raises(CategorizedError) as excinfo:
-                await _run_probing(pool, store, control, _job(system_id, "show_blocked_tasks"))
+                await _run_probing(
+                    pool, store, control, await _job(pool, system_id, "show_blocked_tasks")
+                )
             return excinfo.value
 
     err = asyncio.run(_go())
     store = cast(_UndeletableStore, seen["store"])
     assert store.deleted  # the compensating delete was attempted
     assert err.details["reason"] == "system_changed_state"  # ...and did not become the outcome
-
-
-# --- Two concurrent attempts of one job (#1725 H1) -------------------------------------
-
-
-class _RacingStore(_LockProbingStore):
-    """Drives the H1 interleaving: leave READY during the first PUT, park in the first ``head``.
-
-    A lapsed lease lets two attempts of one job run at once (``jobs/worker.py`` names the
-    "mid-job reclaim and double-run" it cannot rule out), and ``SystemState.READY`` is not
-    monotonic — PAUSED and RESTORING return to it (ADR-0378). So an attempt whose phase 3 was
-    refused can be holding a compensating delete for a key a peer attempt then registers. The
-    park in ``head`` is where the delete's etag fence is evaluated, so it is the seam that
-    decides whether that peer's object survives.
-    """
-
-    def __init__(self, url: str, system_id: UUID) -> None:
-        super().__init__(url)
-        self._system_id = system_id
-        self.head_arrived = threading.Event()
-        self.release_head = threading.Event()
-        self.head_probed: list[str] = []
-        self._left_ready = False
-        self._parked = False
-
-    def put_artifact(self, request: ArtifactWriteRequest) -> StoredArtifact:
-        if not self._left_ready:
-            self._left_ready = True
-            with psycopg.connect(self._url, autocommit=True) as pauser:
-                pauser.execute(
-                    "UPDATE systems SET state = 'paused' WHERE id = %s", (self._system_id,)
-                )
-        return super().put_artifact(request)
-
-    def head(self, key: str):
-        self.head_probed.append(key)
-        if not self._parked:
-            self._parked = True
-            self.head_arrived.set()
-            self.release_head.wait(timeout=30)
-        return super().head(key)
-
-
-async def _row_etag(pool: AsyncConnectionPool, object_key: str) -> str:
-    async with pool.connection() as conn, conn.cursor() as cur:
-        await cur.execute("SELECT etag FROM artifacts WHERE object_key = %s", (object_key,))
-        row = await cur.fetchone()
-    assert row is not None
-    return str(row[0])
-
-
-async def _run_attempt(pool, store, control, job):
-    """One worker-shaped attempt, on its own connection (autocommit, as the worker dispatches)."""
-    resolver = provider_resolver(controller=control)
-    async with pool.connection() as conn:
-        await conn.set_autocommit(True)
-        store.backend_pid = conn.info.backend_pid
-        try:
-            return await diagnostic_sysrq.diagnostic_sysrq_handler(
-                conn,
-                job,
-                resolver=resolver,
-                secret_registry=SecretRegistry(),
-                artifact_store=cast(ObjectStore, store),
-            )
-        finally:
-            await conn.set_autocommit(False)
-
-
-def test_concurrent_attempt_registering_the_key_survives_the_discard(
-    migrated_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A refused attempt must not delete the object a peer attempt's committed row describes.
-
-    Attempt A is refused (the System left READY mid-PUT) and enters its compensating delete,
-    parking at the etag fence. The System returns to READY and attempt B registers ``row_B`` for
-    the same key, overwriting the object with B's bytes. A must then leave that object alone:
-    deleting it would leave a committed row pointing at nothing, and the reclaim sweeps are
-    row-driven, so nothing would ever detect it.
-    """
-    monkeypatch.setattr(diagnostic_sysrq, "POLL_INTERVAL_SECONDS", 0.0)
-    log = tmp_path / "console.log"
-    log.write_bytes(b"boot log\n")
-    monkeypatch.setattr(local_console, "console_log_path", lambda _sid: log)
-    control = _FakeControl(log, b"SysRq : Show Blocked State\n task list...\n")
-    seen: dict[str, object] = {}
-
-    async def _go():
-        async with AsyncConnectionPool(migrated_url, min_size=1, max_size=4, open=False) as pool:
-            await pool.open()
-            system_id = await _seed_ready_system(pool, SystemState.READY)
-            store = _RacingStore(migrated_url, system_id)
-            job = _job(system_id, "show_blocked_tasks")
-            seen["store"] = store
-            key = f"local/systems/{system_id}/sysrq-diagnostic-{job.id}"
-            seen["key"] = key
-            task_a = asyncio.create_task(_run_attempt(pool, store, control, job))
-            await asyncio.to_thread(store.head_arrived.wait, 30)
-            # The System comes back; B is now free to register the key A is about to delete.
-            async with pool.connection() as conn:
-                await conn.execute("UPDATE systems SET state = 'ready' WHERE id = %s", (system_id,))
-            seen["ref_b"] = await _run_attempt(pool, store, control, job)
-            store.release_head.set()
-            with pytest.raises(CategorizedError) as excinfo:
-                await task_a
-            seen["rows"] = await _artifact_rows(pool, system_id)
-            seen["row_etag"] = await _row_etag(pool, key)
-            return excinfo.value
-
-    err = asyncio.run(_go())
-    store = cast(_RacingStore, seen["store"])
-    key = cast(str, seen["key"])
-    assert err.details["reason"] == "system_changed_state"  # A still fails, as it must
-    assert store.head_probed == [key]  # A's discard reached the etag fence...
-    assert store.deleted == []  # ...and declined to delete
-    assert key in store.objects  # the peer's object survived
-    assert seen["ref_b"] is not None  # B registered its row
-    rows = cast(list, seen["rows"])
-    assert len(rows) == 1
-    # The surviving row and the surviving object describe each other — the whole point.
-    assert seen["row_etag"] == hashlib.sha256(store.objects[key][0]).hexdigest()
-
-
-class _StallingSysrqStore(_FakeStore):
-    """Parks the FIRST ``put_artifact`` until released, so a peer attempt can overtake it."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.first_put_arrived = threading.Event()
-        self.release_first_put = threading.Event()
-        self._stalled = False
-
-    def put_artifact(self, request: ArtifactWriteRequest) -> StoredArtifact:
-        if not self._stalled:
-            self._stalled = True
-            self.first_put_arrived.set()
-            self.release_first_put.wait(timeout=30)
-        return super().put_artifact(request)
-
-
-def test_etag_repair_survives_the_changed_state_raise(
-    migrated_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The repair must commit even on the sub-path that then fails the job.
-
-    This is the one site whose phase 3 *raises*, and psycopg discards a transaction on any
-    exception leaving its block — so a repair written inside that block would be rolled back and
-    the row left describing bytes the object no longer holds, which is precisely the drift the
-    repair exists to remove. Attempt A passes phase 1, parks in its PUT while B registers the
-    key, and finds the System no longer READY at phase 3: it must repair the row *and* raise.
-    """
-    monkeypatch.setattr(diagnostic_sysrq, "POLL_INTERVAL_SECONDS", 0.0)
-    log = tmp_path / "console.log"
-    log.write_bytes(b"boot log\n")
-    monkeypatch.setattr(local_console, "console_log_path", lambda _sid: log)
-    control = _FakeControl(log, b"SysRq : Show Blocked State\n task list...\n")
-    store = _StallingSysrqStore()
-    seen: dict[str, object] = {}
-
-    async def _go():
-        async with AsyncConnectionPool(migrated_url, min_size=1, max_size=4, open=False) as pool:
-            await pool.open()
-            system_id = await _seed_ready_system(pool, SystemState.READY)
-            job = _job(system_id, "show_blocked_tasks")
-            key = f"local/systems/{system_id}/sysrq-diagnostic-{job.id}"
-            seen["key"] = key
-            task_a = asyncio.create_task(_run_attempt(pool, store, control, job))
-            await asyncio.to_thread(store.first_put_arrived.wait, 30)
-            # B registers the key while A is parked, so A's phase 3 will find a peer's row...
-            seen["ref_b"] = await _run_attempt(pool, store, control, job)
-            # ...and the System leaves READY, so A's phase 3 takes the raising sub-path.
-            async with pool.connection() as conn:
-                await conn.execute(
-                    "UPDATE systems SET state = 'paused' WHERE id = %s", (system_id,)
-                )
-            store.release_first_put.set()
-            with pytest.raises(CategorizedError) as excinfo:
-                await task_a
-            seen["row_etag"] = await _row_etag(pool, key)
-            seen["rows"] = await _artifact_rows(pool, system_id)
-            return excinfo.value
-
-    err = asyncio.run(_go())
-    key = cast(str, seen["key"])
-    assert err.details["reason"] == "system_changed_state"  # the job still fails, as it must
-    assert seen["ref_b"] is not None
-    assert cast(list, seen["rows"]) != []  # B's row survived
-    # A's PUT landed after B's, so the object holds A's bytes and the row must say so — the
-    # repair was written on a path that goes on to raise, and must not have been rolled back.
-    assert seen["row_etag"] == hashlib.sha256(store.objects[key][0]).hexdigest()

@@ -384,12 +384,27 @@ async def diagnostic_sysrq_system(
                     )
                 except ExternalBootDenied as exc:
                     return _external_boot_denial(system_id, exc, ctx)
+                refusal = await guest_unknown(conn, uid)
+                if refusal is not None:
+                    return _unknown_guest(system_id, refusal)
                 job = await queue.enqueue(
                     conn,
                     JobKind.DIAGNOSTIC_SYSRQ,
                     SysRqPayload(system_id=system_id, command=sysrq_command),
                     job_authorizing(ctx, system.project),
                     f"{system_id}:diagnostic_sysrq:{sysrq_command.value}:{dedup_suffix}",
+                )
+                await audit.record(
+                    conn,
+                    ctx,
+                    audit.AuditEvent(
+                        tool=_DIAGNOSTIC_SYSRQ_KIND,
+                        object_kind="systems",
+                        object_id=uid,
+                        transition=f"sysrq:{sysrq_command.value}",
+                        args={"system_id": system_id, "command": sysrq_command.value},
+                        project=system.project,
+                    ),
                 )
                 return job_envelope(job, "system_id", uid)
 

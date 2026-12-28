@@ -363,7 +363,7 @@ _SIGNALS = pytest.mark.parametrize(
     ("operation", "call", "change"),
     [
         ("force_crash", _force_crash, FakeGuest.crashed),
-        ("diagnostic_sysrq", _sysrq, lambda guest: guest.wrote(b"sysrq: trigger w\n")),
+        ("diagnostic_sysrq", _sysrq, lambda guest: guest.wrote(b"sysrq: Show Blocked State\n")),
     ],
 )
 
