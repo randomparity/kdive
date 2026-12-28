@@ -69,7 +69,7 @@ async def _find_crash(conn: AsyncConnection, resolver: ProviderResolver, system_
     if answer is CrashAnswer.UNKNOWN:
         _log.warning(
             "reconciler: the provider cannot tell whether the guest of system %s crashed; for a "
-            "local guest, check that this process can read its console log",
+            "local guest, look at its console, and check that this process can read the log",
             system_id,
         )
     if answer is not CrashAnswer.CRASHED:

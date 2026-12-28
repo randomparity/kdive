@@ -32,7 +32,7 @@ fi
 #    in an argument list does not fire errexit, so that shape discards onboard.sh's exit status and
 #    a preflight stop would surface as the "did not mint a token" die below — a cause that never
 #    happened. A bare assignment's status IS the substitution's, so this one propagates. Same shape
-#    .github/workflows/live.yml:549 already uses on this script, for the same reason.
+#    scripts/live-vm/spine-tcg.sh already uses on this script, for the same reason.
 #
 #    The die names no cause: `||` fires on ANY non-zero, and onboard.sh's own hard gates (migrate,
 #    verify-project) need the database and no libvirt, so asserting "the preflight" here would
