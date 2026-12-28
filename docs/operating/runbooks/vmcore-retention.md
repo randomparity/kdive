@@ -35,9 +35,10 @@ baseline rows. This policy does not reclaim kernel builds or host dump volumes.
 
 A capture that was interrupted, or that lost to another capture of the same Run, can leave a raw
 and a redacted object that no artifact row names. No read can return them. The reconciler replaces
-both with tombstones once the provider call of the capture is proved to have ended. This
-needs the baseline below, but no retention time: without the baseline nothing is deleted, because a
-write from before the baseline could still arrive. An execution whose objects an artifact row does
+both with tombstones once the provider call of the capture is proved to have ended. For a capture from
+before migration 0228 nothing recorded that, so its objects go at the next pass; the tombstone refuses a
+late write. This needs the baseline below, but no retention time: without the baseline nothing is
+deleted, because a write from before the baseline could still arrive. An execution whose objects an artifact row does
 name, or that was imported, is not treated as a leftover. The published pair of the Run is not
 touched, and the Run stays readable. The repair `vmcore_executions_retired_count` counts these
 executions too.

@@ -59,8 +59,10 @@ stops a deletion of one that has begun. It no longer keeps the objects of a capt
 nothing. No artifact row names these objects and no read returns them, so nobody loses evidence, and
 without a retention time they stayed in the store forever. They are deleted by the same fence, as
 soon as the recorded change of their capture is closed, so not while its call may still write
-([ADR-0902](0902-claim-begin-settle-and-recover-job-work.md)). The baseline is still required: without
-it nothing is deleted, and an unset policy reports no error for it.
+([ADR-0902](0902-claim-begin-settle-and-recover-job-work.md)). A capture from before migration 0228 has
+no recorded change, so its objects are deleted at once: that upgrade needs stopped workers, and the
+fence refuses a late write. The baseline is still required: without it nothing is deleted, and an unset
+policy reports no error for it.
 
 It also qualifies "Protect validity through expiration". The protection now ends 15 minutes after the
 signed expiration. The server signs the link, the store checks it and PostgreSQL ends the protection,

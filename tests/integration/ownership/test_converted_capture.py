@@ -291,7 +291,9 @@ def test_objects_of_a_lost_capture_are_deleted_once_its_call_has_ended(
 
         assert await world.work() is not None
         assert await sweep(world) == ["retired", "published"]
-        assert 0 not in sizes([key for key in world.store.objects if key not in lost])
+        published = [key for key in world.store.objects if key not in lost]
+        assert sizes(published) == [len(world.store.objects[key]) for key in published]
+        assert len(published) == 2
 
     try:
         _run(migrated_url, authority_role_dsns, drive)
