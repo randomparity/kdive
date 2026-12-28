@@ -829,9 +829,11 @@ makes the session outdated, unless it is known to have done nothing. The call th
 `session_outdated`, and the user starts a new session. The time of a session now comes from the
 database, as the time of a change does, so that the two can be compared.
 
-**Errors.** No call is repeated. If gdb reports an error or stops answering, nobody knows how far the
-call got, but the server that made it still runs and still owns gdb. The change is closed as `partial`,
-which does not count as an unknown result.
+**Errors.** No call is repeated. If gdb reports an error, the call may have done a part of its work, but
+it has ended. The change is closed as `partial`, which does not count as an unknown result. The fake has
+no gdb that stops answering. A provider with a real one must not record its calls until this is solved,
+because such a gdb could still deliver the command after the change was closed. The server must first
+end gdb and its connection, and close the change only when both are gone (#3989).
 
 **Lost database replies.** If the database does not confirm that a change was saved, the call is not
 made. The server closes the change by its ID, which it chose itself. If the end of a change cannot be

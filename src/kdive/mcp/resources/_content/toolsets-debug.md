@@ -44,6 +44,20 @@ return `not_implemented` with `data.code` `single_step_unsupported` and leave th
 halted. Use `out`, or a breakpoint and `debug.continue`, there. End the session with
 `debug.end_session` when inspection is complete.
 
+## Recorded calls
+
+On fault-inject Systems each call that changes the guest is recorded: the attach, run control,
+breakpoints and watchpoints. Other providers do not record them yet. A recorded call can be refused:
+
+| `code` or `reason` | What happened | What to do |
+|---|---|---|
+| `session_outdated` | The guest was restarted, crashed or replaced after the session had started | `debug.end_session`, then `debug.start_session` |
+| `system_not_ready` | The System is not ready or paused, or is about to be torn down | `systems.get` |
+| `debugger_result_unknown` | The server was lost during an earlier call, and nobody can tell what that call did | `runs.boot` with `force=true`, `control.power` with `off`, `systems.reprovision` or `systems.teardown` |
+| `change_result_unknown` | Nobody can tell what an install, boot, power action or SysRq command did | `systems.reprovision` or `systems.teardown` |
+| `service_run_missing` | Nobody recorded the start of this server | The host operator must run it as a systemd service |
+| `change_not_saved` | The database did not confirm the record, so gdb was not called | Call again |
+
 ## Breakpoints and watchpoints
 
 - `debug.set_breakpoint` — set a breakpoint at a symbol (a bare C function or variable name; not an address).
