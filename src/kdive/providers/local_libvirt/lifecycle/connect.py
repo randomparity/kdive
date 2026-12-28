@@ -102,7 +102,7 @@ class LocalLibvirtConnect:
         self._resolve_ssh_endpoint = (
             resolve_ssh_endpoint if resolve_ssh_endpoint is not None else _real_resolve_ssh_endpoint
         )
-        self._ssh_connect = ssh_connect if ssh_connect is not None else _real_ssh_connect
+        self._ssh_connect = ssh_connect if ssh_connect is not None else real_ssh_connect
 
     @classmethod
     def from_env(cls) -> LocalLibvirtConnect:
@@ -110,7 +110,7 @@ class LocalLibvirtConnect:
         return cls(
             resolve_endpoint=_resolve_endpoint_via(_default_connect),
             resolve_ssh_endpoint=_real_resolve_ssh_endpoint,
-            ssh_connect=_real_ssh_connect,
+            ssh_connect=real_ssh_connect,
         )
 
     def open_transport(
@@ -399,7 +399,7 @@ def _ssh_banner_verdict(buffer: bytes) -> bool | None:
     return None
 
 
-def _real_ssh_connect(host: str, port: int) -> bool:  # pragma: no cover - live_vm
+def real_ssh_connect(host: str, port: int) -> bool:  # pragma: no cover - live_vm
     """Connect and read the sshd identification banner; True iff the peer speaks SSH.
 
     sshd announces itself with an ``SSH-<protoversion>-...`` string immediately on connect

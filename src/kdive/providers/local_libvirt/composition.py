@@ -98,6 +98,7 @@ from kdive.providers.local_libvirt.lifecycle.connect import (
     LocalLibvirtConnect,
 )
 from kdive.providers.local_libvirt.lifecycle.control import LocalLibvirtControl
+from kdive.providers.local_libvirt.lifecycle.guest_crash import LocalLibvirtGuestCrash
 from kdive.providers.local_libvirt.lifecycle.hotplug import ADVERTISED_KINDS, build_local_hotplug
 from kdive.providers.local_libvirt.lifecycle.install import LocalLibvirtInstall
 from kdive.providers.local_libvirt.lifecycle.provisioning import LocalLibvirtProvisioning
@@ -499,6 +500,7 @@ def build_runtime(
         booter=install,
         connector=connector,
         controller=controller,
+        guest_crash=LocalLibvirtGuestCrash.from_env(),
         retriever=retrieve,
         crash_postmortem=retrieve,
         vmcore_introspector=vmcore_introspector,

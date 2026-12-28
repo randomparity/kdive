@@ -12,7 +12,7 @@ def guest_not_running(domain_name: str) -> CategorizedError:
     """Refuse to crash a guest that is off or has stopped, because it could not crash again."""
     return CategorizedError(
         "the guest is not running, so it cannot be crashed; it may have crashed or shut down by "
-        "itself, so look at the console",
+        "itself, or a debugger may have stopped it, so look at the console",
         category=ErrorCategory.CONFIGURATION_ERROR,
         details={"reason": "guest_not_running", "domain": domain_name},
         terminal=True,
