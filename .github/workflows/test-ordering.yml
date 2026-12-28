@@ -41,9 +41,9 @@ jobs:
         shard: [mcp-db, stack-scripts, other]
     runs-on: ubuntu-latest
     # The GitHub default is 360 minutes, and a wedged apt step burns all of it (#1978).
-    # Observed on 2026-12-28 with the suite in one job: four of the last six runs were cancelled
-    # at 25 min (#4053). By per-test times of the PR gate, mcp-db is about 6 min and each other
-    # part about 15 min; the apt script's worst case adds ~11 min (ADR-0566).
+    # Observed on 2026-12-28: with the suite in one job, four of the last six runs were cancelled
+    # at 25 min (#4053). Split into shards: mcp-db 11 min (with the collection check), other
+    # 12 min, stack-scripts 9 min. The apt script's worst case adds ~11 min (ADR-0566).
     timeout-minutes: 30
     env:
       # A concrete per-run seed (the run's number) rather than CPython's unrecoverable draw:
@@ -99,7 +99,7 @@ jobs:
 
       - name: Collection order is hash-seed-independent
         # Fixed seeds make both the verdict and any ordered node-id diff reproducible. It collects
-        # the whole suite, so one part runs it: the shortest one.
+        # the whole suite, so only one part runs it.
         if: matrix.shard == 'mcp-db'
         run: just test-collect-order
 
