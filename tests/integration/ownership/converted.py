@@ -379,6 +379,7 @@ class Scene:
             JobKind.INSTALL: "ready",
             JobKind.BOOT: "ready",
             JobKind.POWER: "ready",
+            JobKind.FORCE_CRASH: "crashing",
         }[self.operation]
         effects = await self.rows("SELECT result, closed_at FROM effects ORDER BY begun_at")
         assert [effect["closed_at"] is None for effect in effects].count(True) == 1
@@ -570,6 +571,9 @@ async def scene(
                     (max_attempts, response.object_id),
                 )
                 job = await JOBS.get(owner, UUID(response.object_id))
+            elif operation is JobKind.FORCE_CRASH:
+                domains[domain_name(system)] = system
+                await owner.execute("UPDATE systems SET state = 'ready' WHERE id = %s", (system,))
             else:
                 await owner.execute(
                     "UPDATE systems SET state = 'provisioning', domain_name = NULL WHERE id = %s",
