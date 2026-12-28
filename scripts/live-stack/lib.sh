@@ -287,7 +287,7 @@ LIVE_UNIT_LAUNCH_DIR=/run/kdive/live-stack
 
 # Succeeds only for the operator that they were installed for: the units run as that account.
 live_units_installed() {
-  systemctl cat "${LIVE_UNITS[@]}" >/dev/null 2>&1 && [[ -O "$LIVE_UNIT_LAUNCH_DIR" ]]
+  systemctl cat --no-pager "${LIVE_UNITS[@]}" >/dev/null 2>&1 && [[ -O "$LIVE_UNIT_LAUNCH_DIR" ]]
 }
 
 manage_live_units() {

@@ -1028,7 +1028,7 @@ fi
 
 # Last: with the drop-in, a service needs the witness to start. The live stack starts its database
 # itself, but the generic services run already, so for them the witness must first prove that it can
-# record.
+# record. Without --no-pager, `systemctl cat` fails under sudo on some hosts.
 _install_service_run_drop_ins() {
   local unit
   for unit in "$@"; do
@@ -1043,8 +1043,8 @@ _install_service_run_drop_ins kdive-live-server.service kdive-live-reconciler.se
 if KDIVE_SERVICE_RUN_SOCKET=/run/kdive/service-witness.sock \
   /usr/local/libexec/kdive-service-run-end --check; then
   _install_service_run_drop_ins kdive-server.service kdive-reconciler.service
-elif systemctl cat kdive-server.service >/dev/null 2>&1 ||
-  systemctl cat kdive-reconciler.service >/dev/null 2>&1; then
+elif systemctl cat --no-pager kdive-server.service >/dev/null 2>&1 ||
+  systemctl cat --no-pager kdive-reconciler.service >/dev/null 2>&1; then
   echo "kdive-server and kdive-reconciler were not changed. Correct the cause above, which" \
     "docs/operating/systemd.md explains, and run this installer again." >&2
   exit 1

@@ -2100,7 +2100,8 @@ install() {{ note "install $*"; [[ "$*" != */dev/stdin* ]] || cat >>{log}; }}
 systemctl() {{
   note "systemctl $*"
   case "$*" in
-  "cat "*) {str(generic_units).lower()} ;;
+  "cat --no-pager "*) {str(generic_units).lower()} ;;
+  "cat "*) return 141 ;;  # what a pager does to it under sudo
   *witness.socket) {str(failing != "socket").lower()} ;;
   esac
 }}

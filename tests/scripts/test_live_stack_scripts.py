@@ -4990,7 +4990,7 @@ def test_services_stage_reconciles_the_app_tier(tmp_path: Path) -> None:
     # The reconcile is the contract; this is the guard on the harness itself. --skip-libvirt is
     # legal under --stage services (only --stage backends rejects it), so the stage gate is still
     # exercised while the privileged block stays unreached.
-    recorded = recorded.replace("REFUSED systemctl cat kdive-live-server.service", "")
+    recorded = recorded.replace("REFUSED systemctl cat --no-pager kdive-live-server.service", "")
     assert "REFUSED" not in recorded, f"bring-up attempted a privileged call: {recorded}"
 
 
