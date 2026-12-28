@@ -28,9 +28,10 @@ or omitting the Run does not bypass the restriction.
   the System is CRASHED. Wait for capture success before analysis. See
   resource://kdive/docs/guide/toolsets/postmortem.md.
 - **`control.diagnostic_sysrq`** sends an allowed diagnostic command and collects console
-  output. Local-libvirt and remote-libvirt support it. On job success, `refs.result` is
-  the redacted console artifact ID; read it with `artifacts.get`. Guest configuration can
-  reject the command or prevent output, so inspect failures rather than assuming a dump.
+  output. Local-libvirt supports it; remote-libvirt refuses it for now. On job success,
+  `refs.result` is the redacted console artifact ID; read it with `artifacts.get`. Guest
+  configuration can reject the command or prevent output, so inspect failures rather than assuming
+  a dump. See [below](#when-a-sysrq-command-fails).
 - **`control.watch_for_crash`** observes console signatures while your workload runs.
   After its job succeeds, parse the `refs.result` JSON for `fired`, `not_fired` or
   `boot_ended`; a match can be a non-fatal diagnostic. The watch does not mark the System
@@ -64,8 +65,8 @@ On libvirt, `cycle` only asks the guest to reboot, and a hung guest can ignore i
 
 A failed `cycle` or `reset` is not repeated by itself, because the guest may have restarted. Its
 job fails with `power_not_repeated`. Look at the console, then call `control.power` again if needed.
-If nobody can tell what the last install, boot or power action did, every action except `resume` is
-refused with `change_result_unknown`. Call `systems.reprovision` or `systems.teardown` then.
+If nobody can tell what the last install, boot, power action or SysRq command did, every action except
+`resume` is refused with `change_result_unknown`. Call `systems.reprovision` or `systems.teardown` then.
 Remote-libvirt refuses every action except `resume` for now (`provider_change_not_recoverable`).
 
 ### When no crash was seen
@@ -106,6 +107,24 @@ kernel log after the request, and one program keeps one CPU busy while the other
 
 If the host rotates the console log between the request and the crash, KDIVE may not see the crash. The
 System then stays CRASHING, and `systems.reprovision` or `systems.teardown` is the way out.
+
+### When a SysRq command fails
+
+KDIVE sends each command only once, because the guest may have run it. The output counts only from the
+line with which the kernel names the command, for example `sysrq: Show Memory`.
+
+| `reason` of the job | Meaning | What to do |
+|---|---|---|
+| `sysrq_not_repeated` | The call failed, or an earlier attempt did not save the output | Read the console, then call again if needed |
+| `no_console_output` | The kernel did not name the command on the console within about ten seconds | Check the kernel configuration that the error names |
+| `sysrq_disabled` | `kernel.sysrq` in the guest forbids the command | Allow it in the guest |
+| `system_changed_state` | Something else changed the System while the output was read | Check `systems.get`, then call again |
+| `sysrq_in_progress` | Another SysRq command was still being read for a minute | Wait for its job, then call again |
+| `change_result_unknown` | Nobody can tell whether the guest got the command | `systems.reprovision` or `systems.teardown` |
+| `provider_change_not_recoverable` | The provider is remote-libvirt | Not possible for now |
+
+The output can contain other console text that the guest printed at the same time. A root user in the
+guest can print the same line, so the output is no proof against a hostile guest.
 
 ### Other states
 
