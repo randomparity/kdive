@@ -731,7 +731,8 @@ def test_power_refused_on_crashing_no_physical_reset(
 
 
 def test_force_crash_marker_refuses_racing_power(migrated_url: str) -> None:
-    # Interleaving A: force_crash commits CRASHING before the power op's re-check -> power refused.
+    # If force_crash commits CRASHING first, power is refused. If power begins first, it holds the
+    # System, so the crash is refused and can run later.
     async def _run() -> None:
         async with _pool(migrated_url) as pool:
             for i in range(12):
@@ -743,9 +744,13 @@ def test_force_crash_marker_refuses_racing_power(migrated_url: str) -> None:
                 )
                 pjob = await _claimed_power(pool, system_id, f"{system_id}:power")
 
-                async def run_crash(job: Job = cjob, resolver=resolver) -> None:
+                async def run_crash(job: Job = cjob, resolver=resolver) -> bool:
                     async with pool.connection() as conn:
-                        await control_plane.force_crash_handler(conn, job, resolver=resolver)
+                        try:
+                            await control_plane.force_crash_handler(conn, job, resolver=resolver)
+                        except SystemHeld:
+                            return False
+                    return True
 
                 async def run_power(job: Job = pjob, resolver=resolver) -> None:
                     async with pool.connection() as conn:
@@ -755,12 +760,15 @@ def test_force_crash_marker_refuses_racing_power(migrated_url: str) -> None:
                                 control_plane.power_handler, conn, job, resolver=resolver
                             )
 
-                await asyncio.gather(run_crash(), run_power())
-                assert await _system_state(pool, system_id) in {
-                    SystemState.CRASHED.value,
-                    SystemState.CRASHING.value,
-                }
-                assert len(ctrl.powered) <= 1  # at most the pre-marker READY power op
+                order = [run_crash(), run_power()] if i % 2 else [run_power(), run_crash()]
+                results = await asyncio.gather(*order)
+                state = await _system_state(pool, system_id)
+                if True in results:
+                    assert state in {SystemState.CRASHED.value, SystemState.CRASHING.value}
+                    assert len(ctrl.powered) <= 1  # at most the pre-marker READY power op
+                else:
+                    assert state == SystemState.READY.value
+                    assert (len(ctrl.powered), ctrl.crashed) == (1, [])
 
     asyncio.run(_run())
 
