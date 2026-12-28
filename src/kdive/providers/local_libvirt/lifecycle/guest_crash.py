@@ -7,7 +7,7 @@ protects against mistakes, not against a hostile root user in the guest, who can
 - libvirt says that the guest has ended, or that it stopped after a panic;
 - the guest's SSH server answered at the mark and no longer does; or
 - where it did not answer at the mark, one virtual CPU spins and all others stand still, as after a
-  panic without a dump.
+  panic without a dump. A guest with one CPU cannot give this sign.
 """
 
 from __future__ import annotations
@@ -166,4 +166,7 @@ class LocalLibvirtGuestCrash:
             (cpu[2] - old) / (_CPU_WINDOW_S * 1e9)
             for cpu, old in zip(domain.vcpus()[0], before, strict=True)
         )
-        return used[-1] >= _SPINS and all(share <= _STANDS_STILL for share in used[:-1])
+        others = used[:-1]
+        if not others:  # its CPU also spins when the guest is only busy
+            return False
+        return used[-1] >= _SPINS and all(share <= _STANDS_STILL for share in others)

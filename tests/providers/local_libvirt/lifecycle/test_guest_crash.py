@@ -169,6 +169,19 @@ def test_without_ssh_the_virtual_cpus_are_the_second_sign(
     assert host.port.crashed_since(_NAME, mark) is answer
 
 
+@pytest.mark.parametrize(
+    ("state", "answer"), [(_RUNS, CrashAnswer.NOT_SEEN), (_SHUT_DOWN, CrashAnswer.CRASHED)]
+)
+def test_a_guest_with_one_busy_cpu_needs_another_sign(
+    host: _Host, state: tuple[int, int], answer: CrashAnswer
+) -> None:
+    host.ssh, host.shares, host.times = False, [1.0], [5_000_000_000]
+    mark = host.port.mark(_NAME)
+    host.prints(_PANIC)
+    host.status = state
+    assert host.port.crashed_since(_NAME, mark) is answer
+
+
 def test_spinning_cpus_do_not_replace_an_ssh_server_that_still_answers(host: _Host) -> None:
     mark = host.port.mark(_NAME)
     host.prints(_PANIC)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Generator
+from itertools import repeat
 from typing import Any
 from unittest.mock import patch
 
@@ -252,6 +253,29 @@ def test_a_crash_between_two_attempts_counts_also_if_it_is_seen_later(
         assert len({call.args for call in ask.call_args_list}) == 1, "the first mark stays"
         (system,) = await world.rows("SELECT state FROM systems WHERE id = %s", world.system)
         assert system["state"] == "crashed"
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        (CrashAnswer.UNKNOWN, "crash_unknown"),
+        (CategorizedError("no", category=ErrorCategory.CONTROL_FAILURE), "crash_check_failed"),
+    ],
+)
+def test_a_call_that_did_nothing_is_not_repeated_without_a_clear_answer(
+    migrated_url: str, authority_role_dsns: _Dsns, answer: Any, reason: str
+) -> None:
+    async def drive(world: Scene) -> None:
+        await world.witness_end(await world.kill_worker_during_the_call())
+        world.end_call(steps=0)
+        await world.reconcile()
+        await world.lease_expired()
+        with patch.object(FaultInjectInventory, "crashed_since", side_effect=repeat(answer)):
+            assert await world.work() is not None
+        message = await _not_seen(world, reason, results=["nothing"])
+        assert "it was not repeated" in message
 
     _run(migrated_url, authority_role_dsns, drive)
 

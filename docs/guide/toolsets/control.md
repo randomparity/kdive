@@ -97,6 +97,9 @@ Local-libvirt needs the panic, or the start of the kernel that saves the dump, o
 guest that ignores the NMI, for example without `kernel.unknown_nmi_panic=1`, does not crash. A root user
 in the guest can make a running guest look crashed, so CRASHED is no proof against a hostile guest.
 
+A guest with one virtual CPU whose SSH server did not answer before the request, and that saves no dump,
+is not seen to crash. Give it a second CPU if you need the crash.
+
 If the host rotates the console log between the request and the crash, KDIVE may not see the crash. The
 System then stays CRASHING, and `systems.reprovision` or `systems.teardown` is the way out.
 
