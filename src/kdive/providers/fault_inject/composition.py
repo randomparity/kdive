@@ -220,6 +220,7 @@ def _support() -> ProviderSupport:
     return ProviderSupport(
         supports_build=True,
         supports_boot=True,
+        supports_diagnostic_sysrq=True,
         supports_crash_watch=True,
         component_sources=_component_sources(),
         capture_methods=frozenset(

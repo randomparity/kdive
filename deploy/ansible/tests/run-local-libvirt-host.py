@@ -356,6 +356,11 @@ for required_payload in (
     "kdive-live-worker@.service",
     "kdive-live-worker-lifecycle.socket",
     "kdive-live-worker-lifecycle@.service",
+    "kdive-service-witness",
+    "kdive-service-run-end",
+    "kdive-service-witness.socket",
+    "kdive-service-witness@.service",
+    "kdive-service-run.conf",
     "libvirtd-live.conf",
     "virtqemud-live.conf",
 ):

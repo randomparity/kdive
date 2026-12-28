@@ -65,3 +65,10 @@ remediation.
 - **Match the full `sysrq: This sysrq operation is disabled.` line.** The `sysrq: ` prefix is
   build-synthesized (`KBUILD_MODNAME`), so anchoring on the distinctive substring is more
   robust while still matching the exact line.
+
+### Amendment (2026-12-28): the output starts at the own command (#3989)
+
+- **Changed:** The stored artifact no longer contains the console text from before the command. That text
+  is still redacted together with the output, so a secret across the mark is still found, and is dropped
+  afterwards. See [ADR-0902](0902-claim-begin-settle-and-recover-job-work.md), amendment "diagnostic SysRq commands".
+- **Unchanged:** The refusal by `kernel.sysrq` is found in the text after the mark and fails the job.

@@ -4,7 +4,8 @@ ALTER TABLE public.effects
     DROP CONSTRAINT effects_operation_check,
     ADD CONSTRAINT effects_operation_check CHECK (operation IN (
         'provision', 'teardown', 'authorize_ssh_key', 'install', 'boot', 'debug_detach',
-        'power_on', 'power_off', 'power_cycle', 'power_reset', 'force_crash', 'capture_vmcore'
+        'power_on', 'power_off', 'power_cycle', 'power_reset', 'force_crash', 'diagnostic_sysrq',
+        'capture_vmcore'
     ));
 
 -- As in 0225, but a capture names its System through its Run, as an install and a boot do.

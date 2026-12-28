@@ -104,7 +104,7 @@ class LocalLibvirtGuestCrash:
         if not panicked and _CRASH_KERNEL.search(text) is None:
             return CrashAnswer.NOT_SEEN
 
-        def is_down(domain: Any) -> bool:
+        def is_down(domain: Any) -> bool | None:
             state, reason = domain.state()
             if state == libvirt.VIR_DOMAIN_CRASHED:
                 return True
@@ -114,9 +114,13 @@ class LocalLibvirtGuestCrash:
                 return False
             if before["ssh"]:
                 return self._ssh_is_silent(domain)
+            if len(domain.vcpus()[0]) == 1:
+                return None  # its CPU also spins when the guest is only busy
             return panicked and self._one_cpu_spins(domain)
 
         down = self._ask(domain_name, is_down)
+        if down is None:
+            return CrashAnswer.UNKNOWN
         return CrashAnswer.CRASHED if down else CrashAnswer.NOT_SEEN
 
     def _console(self, domain_name: str) -> tuple[str, bytes]:
@@ -129,7 +133,7 @@ class LocalLibvirtGuestCrash:
             )
         return read_boot_log(self._console_log(system_id))
 
-    def _ask(self, domain_name: str, question: Callable[[Any], bool]) -> bool:
+    def _ask[T](self, domain_name: str, question: Callable[[Any], T]) -> T:
         try:
             conn = self._connect()
             try:
@@ -166,7 +170,4 @@ class LocalLibvirtGuestCrash:
             (cpu[2] - old) / (_CPU_WINDOW_S * 1e9)
             for cpu, old in zip(domain.vcpus()[0], before, strict=True)
         )
-        others = used[:-1]
-        if not others:  # its CPU also spins when the guest is only busy
-            return False
-        return used[-1] >= _SPINS and all(share <= _STANDS_STILL for share in others)
+        return used[-1] >= _SPINS and all(share <= _STANDS_STILL for share in used[:-1])
