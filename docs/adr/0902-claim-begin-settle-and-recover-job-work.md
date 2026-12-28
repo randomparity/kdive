@@ -726,3 +726,24 @@ The server, the workers and the reconciler are stopped before the upgrade to thi
 0228 fails the capture jobs that were running or waited for another attempt, with
 `capture_not_repeated`, because nothing recorded whether their call has ended. A job that had not begun
 runs as usual.
+
+### Amendment (2026-12-28): asking for a vmcore again (#3943)
+
+This replaces the limit above that a capture whose job has ended without a core is not started again.
+
+A new `vmcore.fetch` for the same Run and method restarts a job that failed or was canceled. This also
+covers the jobs that migration 0228 failed. The job keeps its ID and gets its full number of attempts
+again. A job that succeeded, waits or runs is returned as it is.
+
+- **Not while the earlier call may still run.** The System is held until that call is proved to have
+  ended, and the request is refused with `system_held`.
+- **Only the same crash.** The System must still be `crashed`. The worker checks this again under the
+  System lock before it calls the provider. No state leads from `crashed` back to a running guest.
+- **Never a second core.** The core is published in the transaction that completes its job. A failed or
+  canceled job therefore has none. The new attempt writes two new objects, and those of a lost attempt
+  remain leftovers for the retention sweep.
+- **Two callers** who ask at the same time restart the job once and get the same job.
+- **A repeated idempotency key** returns its old answer and restarts nothing.
+
+A different method is a different job, as before. A restarted job keeps the user who asked first as its
+requester.

@@ -67,6 +67,7 @@ DEFAULT_CRASH_COMMANDS: tuple[str, ...] = ("log", "bt")
 
 # Idempotency-store kind for vmcore.fetch (the registered tool name); ADR-0193.
 _VMCORE_FETCH_KIND = "vmcore.fetch"
+_RESTART = queue.JobRecyclePolicy.FAILED_OR_CANCELED
 
 # The core-producing methods valid for vmcore.fetch (excludes console/gdbstub). fadump produces a
 # core through the shared kdump retrieve path (ADR-0349).
@@ -313,9 +314,9 @@ async def _fetch_vmcore(
                 # `keyed_mutation` calls `do_work()` straight through when it is `None`, so the
                 # unkeyed — default — path has no envelope replay at all. Its replay is the fixed
                 # dedup key below, which `queue.enqueue` returns unchanged, so the same rule needs
-                # its own probe here. The enqueue passes no `recycle`, so `NEVER` applies and a
-                # *terminal* row replays too — `dedup_replay` derives that from the policy rather
-                # than leaving it to a hand-listed state set.
+                # its own probe here. A succeeded or unfinished job replays. A failed or canceled
+                # one is restarted (#3943): it published no core, the System is still crashed, and
+                # the admission below refuses while its call may still be running.
                 #
                 # Which control tools need this varies, and the difference is load-bearing:
                 # `control.power`, `control.diagnostic_sysrq` and `control.capture_traffic` mix a
@@ -327,7 +328,7 @@ async def _fetch_vmcore(
                 # does not vary with `idempotency_key`, so a fresh key cannot mint fresh work --
                 # `queue.enqueue` returns the prior row either way -- and denying it would be the
                 # same divergence as denying an unkeyed repeat (#2117 review).
-                replay = await dedup_replay(conn, dedup_key)
+                replay = await dedup_replay(conn, dedup_key, recycle=_RESTART)
                 if replay is not None:
                     return job_envelope(replay, "run_id", uid)
                 try:
@@ -346,6 +347,7 @@ async def _fetch_vmcore(
                     CaptureVmcorePayload(run_id=str(uid), method=capture_method),
                     job_authorizing(ctx, run.project),
                     dedup_key,
+                    recycle=_RESTART,
                 )
                 return job_envelope(job, "run_id", uid)
 

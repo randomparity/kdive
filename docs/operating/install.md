@@ -100,8 +100,9 @@ is `crashing` during the upgrade is never called `crashed` afterwards: call `sys
 
 The release carrying migration 0228 (#3943) needs the same stop. Let running captures finish first.
 The migration fails a `capture_vmcore` job that was running or waited for another attempt, with
-`capture_not_repeated`, because KDIVE cannot tell later whether its call has ended. `vmcore.fetch` with
-the same method then returns that failed job. Cores that were published stay as they are.
+`capture_not_repeated`, because KDIVE cannot tell later whether its call has ended. If the System is
+still `crashed` after the upgrade, ask for the core again with `vmcore.fetch`. Cores that were published
+stay as they are.
 
 ### Hosts that share a database need different host names
 

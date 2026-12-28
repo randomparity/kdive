@@ -523,12 +523,18 @@ async def request_crash(
 
 
 async def request_capture(
-    pool: AsyncConnectionPool, run: UUID, method: CaptureMethod = CaptureMethod.KDUMP
+    pool: AsyncConnectionPool,
+    run: UUID,
+    method: CaptureMethod = CaptureMethod.KDUMP,
+    *,
+    key: str | None = None,
 ) -> ToolResponse:
     """Ask for the vmcore of the Run's System as a contributor does."""
     handlers = VmcoreHandlers(_resolver({}, {}, {}, delayed=False), SecretRegistry())
     ctx = request_context(Role.CONTRIBUTOR)
-    return await handlers.fetch_vmcore(pool, ctx, run_id=str(run), method=method)
+    return await handlers.fetch_vmcore(
+        pool, ctx, run_id=str(run), method=method, idempotency_key=key
+    )
 
 
 async def allow_crash(owner: psycopg.AsyncConnection, system: UUID) -> None:

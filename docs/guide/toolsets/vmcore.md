@@ -15,6 +15,12 @@ has attempts left and the System is still **CRASHED**. Until then `systems.get` 
 job.
 Remote-libvirt Systems refuse a new capture for now.
 
+A job that **failed or was canceled** without a core can be started again: call `vmcore.fetch` with the
+same method and without its old idempotency key, while the System is still **CRASHED**. The new attempt
+reads the same crash. If the earlier call may still be running, the answer is `system_held`; wait until
+`systems.get` shows no `data.recovery`. A different method starts a separate job. Once one method has
+published a core, the job of any other method fails for that Run.
+
 Before capture, confirm the target is crashed with `systems.get` and retain the console evidence
 needed to explain the crash. For crash(8) analysis follow the `postmortem` guide; for typed drgn
 analysis of the captured core follow the `introspect` guide. This guide supplies purpose and order;
