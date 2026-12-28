@@ -272,7 +272,7 @@ old capture is not evidence of enforced authentication. Unknown or empty effecti
 blocks the legacy transition; do not turn that absence into a quiescence receipt.
 
 `KDIVE_VMCORE_RETENTION_DAYS` is optional and has no numeric default. Compose forwards an
-exported value to server, worker and reconciler together. Leave it unset to disable retention;
+exported value to server, worker and reconciler together. Leave it unset to keep every published core;
 an empty string, zero or negative value is invalid. Before enabling a positive number of days,
 complete the [vmcore retention rollout](../../docs/operating/runbooks/vmcore-retention.md),
 including its offline baseline and conditional-publication proof. Migration 0176 alone does not
