@@ -13,7 +13,8 @@ from kdive.db import migrate
 _OPERATIONS: LiteralString = (
     "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'effects_operation_check'"
 )
-# Every object of the schema with its definition and rights, by kind and name.
+# Functions, constraints, triggers, tables, views, sequences, columns, indexes
+# and policies of the schema with their definitions and rights, by kind and name.
 _SCHEMA: LiteralString = """
 SELECT 'function ' || p.oid::regprocedure, concat_ws(' ', pg_get_functiondef(p.oid), p.proacl)
 FROM pg_proc AS p WHERE p.pronamespace = 'public'::regnamespace AND p.prokind = 'f'
