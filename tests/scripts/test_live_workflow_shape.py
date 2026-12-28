@@ -25,19 +25,33 @@ def _load(path: pathlib.Path) -> dict:
     return yaml.safe_load(path.read_text(encoding="utf-8"))
 
 
+# The two spines are checked-in files that a step executes, so that actionlint never pipes them
+# (#4046). Read them back into that step's text: the guarantees below are about what the step runs.
+_SPINE_SCRIPT = re.compile(r"scripts/live-vm/spine-[\w-]+\.sh")
+
+
+def _load_live() -> dict:
+    doc = _load(_LIVE)
+    for job in doc["jobs"].values():
+        for step in job.get("steps", []):
+            for path in sorted(set(_SPINE_SCRIPT.findall(step.get("run", "")))):
+                step["run"] += "\n" + (_ROOT / path).read_text(encoding="utf-8")
+    return doc
+
+
 def _triggers(doc: dict) -> dict:
     # PyYAML parses the bare `on:` key as the boolean True; fall back to the "on" string key.
     return doc[True] if True in doc else doc["on"]
 
 
 def test_live_yml_has_no_pull_request_trigger() -> None:
-    triggers = _triggers(_load(_LIVE))
+    triggers = _triggers(_load_live())
     assert "pull_request" not in triggers
     assert "pull_request_target" not in triggers
 
 
 def test_native_job_uses_positive_event_allowlist() -> None:
-    native = _load(_LIVE)["jobs"]["native"]
+    native = _load_live()["jobs"]["native"]
     cond = native["if"]
     assert "schedule" in cond and "workflow_dispatch" in cond
     assert "!=" not in cond  # a `!= 'pull_request'` guard would admit push — forbidden
@@ -46,12 +60,12 @@ def test_native_job_uses_positive_event_allowlist() -> None:
 def test_tcg_job_never_positively_runs_on_pull_request() -> None:
     # The workflow has no pull_request trigger, so no job runs on PRs; additionally pin that the tcg
     # guard never POSITIVELY admits a PR (it may exclude one via `!= 'pull_request'`).
-    tcg = _load(_LIVE)["jobs"]["tcg"]
+    tcg = _load_live()["jobs"]["tcg"]
     assert "== 'pull_request'" not in tcg.get("if", "")
 
 
 def test_both_jobs_disable_cancel_in_progress() -> None:
-    jobs = _load(_LIVE)["jobs"]
+    jobs = _load_live()["jobs"]
     for name in ("tcg", "native"):
         assert jobs[name]["concurrency"]["cancel-in-progress"] is False
 
@@ -71,7 +85,7 @@ def test_native_block_exports_warm_store_wiring() -> None:
 
 def _native_spine() -> str:
     """The native job's one big shell, selected by name — not just its first run block."""
-    steps = _load(_LIVE)["jobs"]["native"]["steps"]
+    steps = _load_live()["jobs"]["native"]["steps"]
     return next(s["run"] for s in steps if s.get("name", "").startswith("Run both native families"))
 
 
@@ -92,10 +106,10 @@ def test_native_spine_checks_lifecycle_compatibility_before_destructive_setup() 
     assert spine.index(compatibility) < spine.index("docker compose down -v")
     assert spine.index(compatibility) < spine.index("live-stack/stack-services.sh --skip-obs")
 
-    native_steps = _load(_LIVE)["jobs"]["native"]["steps"]
+    native_steps = _load_live()["jobs"]["native"]["steps"]
     cleanup = next(step for step in native_steps if step.get("name") == "Clean up live stack")
     assert cleanup["if"] == "always() && steps.native-spine.outputs.cleanup_required == 'true'"
-    cleanup_marker = 'echo "cleanup_required=true" >> "$GITHUB_OUTPUT"'
+    cleanup_marker = 'echo "cleanup_required=true" >>"$GITHUB_OUTPUT"'
     assert cleanup_marker in spine
     assert spine.index(compatibility) < spine.index(cleanup_marker)
     assert spine.index(cleanup_marker) < spine.index(
@@ -106,18 +120,18 @@ def test_native_spine_checks_lifecycle_compatibility_before_destructive_setup() 
 def test_native_spine_reports_lifecycle_drift_and_still_fails() -> None:
     """Exit 3 from the probe becomes a job output; the step keeps the probe's failing status."""
     spine = _native_spine()
-    marker = 'echo "lifecycle_drift=true" >> "$GITHUB_OUTPUT"'
+    marker = 'echo "lifecycle_drift=true" >>"$GITHUB_OUTPUT"'
     assert marker in spine
     assert '[[ "$lifecycle_rc" == 0 ]] || exit "$lifecycle_rc"' in spine
     assert spine.index(marker) < spine.index('echo "cleanup_required=true"')
     guard = 'if [[ "$lifecycle_rc" == 3 ]]; then'
     assert spine.index(guard) < spine.index(marker)
-    outputs = _load(_LIVE)["jobs"]["native"]["outputs"]
+    outputs = _load_live()["jobs"]["native"]["outputs"]
     assert outputs == {"lifecycle_drift": "${{ steps.native-spine.outputs.lifecycle_drift }}"}
 
 
 def test_lifecycle_drift_job_is_scheduled_only_and_least_privilege() -> None:
-    doc = _load(_LIVE)
+    doc = _load_live()
     job = doc["jobs"]["lifecycle-drift"]
     assert job["needs"] == "native"
     assert "github.event_name == 'schedule'" in job["if"]
@@ -246,7 +260,7 @@ def test_native_spine_raises_the_allocation_cap_above_the_long_lived_mint() -> N
 
 
 def _tcg_stage_dir() -> str:
-    steps = _load(_LIVE)["jobs"]["tcg"]["steps"]
+    steps = _load_live()["jobs"]["tcg"]["steps"]
     run = next(s["run"] for s in steps if "run" in s and "spine" in s.get("name", "").lower())
     prefix = "export KDIVE_TCG_STAGE_DIR="
     line = next(ln.strip() for ln in run.splitlines() if ln.strip().startswith(prefix))
@@ -292,7 +306,7 @@ def test_tcg_allowed_root_is_backed_by_the_large_scratch_disk() -> None:
     from kdive.providers.local_libvirt.settings import LIBVIRT_ROOTFS_ROOT
 
     rootfs_dir = LIBVIRT_ROOTFS_ROOT.default
-    steps = _load(_LIVE)["jobs"]["tcg"]["steps"]
+    steps = _load_live()["jobs"]["tcg"]["steps"]
     joined = "\n".join(s["run"] for s in steps if "run" in s)
     link = next(
         (ln.strip() for ln in joined.splitlines() if "ln -" in ln and rootfs_dir in ln),
@@ -313,14 +327,14 @@ def _catalog_names() -> set[str]:
 
 
 def _tcg_image_input_default() -> str:
-    return _triggers(_load(_LIVE))["workflow_dispatch"]["inputs"]["tcg_image"]["default"]
+    return _triggers(_load_live())["workflow_dispatch"]["inputs"]["tcg_image"]["default"]
 
 
 def _tcg_image_run_fallback() -> str:
     # The tcg run block resolves the image on schedule/push as
     #   export KDIVE_TCG_IMAGE="${TCG_IMAGE_INPUT:-<fallback>}"
     # because TCG_IMAGE_INPUT is empty off workflow_dispatch. Pull that bash default out.
-    steps = _load(_LIVE)["jobs"]["tcg"]["steps"]
+    steps = _load_live()["jobs"]["tcg"]["steps"]
     run = next(s["run"] for s in steps if "run" in s and "spine" in s.get("name", "").lower())
     match = re.search(r'KDIVE_TCG_IMAGE="\$\{TCG_IMAGE_INPUT:-([^}"]+)\}"', run)
     assert match, "could not find the KDIVE_TCG_IMAGE fallback assignment in the tcg run block"
@@ -367,7 +381,7 @@ def test_live_job_loads_the_provisioned_libvirt_uri_without_hardcoding(job: str)
 
 @pytest.mark.parametrize("job", ("tcg", "native"))
 def test_live_job_propagates_the_published_uri_through_spine_and_cleanup(job: str) -> None:
-    steps = _load(_LIVE)["jobs"][job]["steps"]
+    steps = _load_live()["jobs"][job]["steps"]
     test_run = next(
         step["run"]
         for step in steps
@@ -389,7 +403,7 @@ def test_tcg_job_makes_the_host_kernel_readable_for_supermin() -> None:
     rootfs. The self-hosted runner gets this from deploy/ansible/roles/live_vm_host; the hosted
     runner has no provisioning step, so the workflow must do it before staging.
     """
-    steps = _load(_LIVE)["jobs"]["tcg"]["steps"]
+    steps = _load_live()["jobs"]["tcg"]["steps"]
     joined = "\n".join(s["run"] for s in steps if "run" in s)
     assert "chmod" in joined and "/boot/vmlinuz-" in joined, (
         "the tcg job must make /boot/vmlinuz-* readable before build-fs runs"
@@ -407,12 +421,12 @@ def test_tcg_job_runs_on_the_image_that_ships_a_matching_guestfs_binding() -> No
     binding is built for 3.12 and cannot be imported by the 3.14 venv at all. `ubuntu-latest`
     tracks the GA image, so it must not be used here — it silently regresses to 24.04.
     """
-    assert _load(_LIVE)["jobs"]["tcg"]["runs-on"] == "ubuntu-26.04"
+    assert _load_live()["jobs"]["tcg"]["runs-on"] == "ubuntu-26.04"
 
 
 def test_tcg_job_builds_its_venv_against_the_system_interpreter() -> None:
     """uv's managed CPython would not ABI-match the distro's binding; pin the system one."""
-    steps = _load(_LIVE)["jobs"]["tcg"]["steps"]
+    steps = _load_live()["jobs"]["tcg"]["steps"]
     joined = "\n".join(s["run"] for s in steps if "run" in s)
     assert "python3-guestfs" in joined, "the system libguestfs binding must be installed"
     assert "--python /usr/bin/python3" in joined, (
@@ -426,14 +440,14 @@ def test_tcg_job_links_the_guestfs_binding_into_the_venv_and_proves_it_imports()
     build-fs only reaches `import guestfs` several minutes into the image build, so a setup-time
     proof is what keeps a broken link from costing a whole run to diagnose.
     """
-    steps = _load(_LIVE)["jobs"]["tcg"]["steps"]
+    steps = _load_live()["jobs"]["tcg"]["steps"]
     joined = "\n".join(s["run"] for s in steps if "run" in s)
     assert "libguestfsmod" in joined, "the native module must be linked, not just guestfs.py"
     assert "import guestfs" in joined, "the tcg job must prove the binding imports before staging"
 
 
 def _tcg_spine() -> str:
-    steps = _load(_LIVE)["jobs"]["tcg"]["steps"]
+    steps = _load_live()["jobs"]["tcg"]["steps"]
     return next(s["run"] for s in steps if "run" in s and "spine" in s.get("name", "").lower())
 
 
@@ -444,7 +458,7 @@ def test_tcg_job_installs_the_libvirt_daemon_not_just_the_headers() -> None:
     a daemon it dies on "Failed to connect socket to /var/run/libvirt/libvirt-sock" — minutes into
     the build. Mirrors libvirt_stack's Debian package set.
     """
-    steps = _load(_LIVE)["jobs"]["tcg"]["steps"]
+    steps = _load_live()["jobs"]["tcg"]["steps"]
     joined = "\n".join(s["run"] for s in steps if "run" in s)
     for pkg in ("libvirt-daemon-system", "libvirt-clients", "qemu-utils"):
         assert pkg in joined, f"the tcg job must install {pkg}"
@@ -457,7 +471,7 @@ def test_tcg_job_uses_the_published_session_libvirt_uri() -> None:
 
 
 def test_hosted_job_installs_fixed_lifecycle_contract_after_uv_sync() -> None:
-    steps = _load(_LIVE)["jobs"]["tcg"]["steps"]
+    steps = _load_live()["jobs"]["tcg"]["steps"]
     sync = next(i for i, step in enumerate(steps) if "uv sync --locked" in step.get("run", ""))
     install = next(
         i
@@ -476,7 +490,7 @@ def test_hosted_job_installs_fixed_lifecycle_contract_after_uv_sync() -> None:
 
 def test_native_job_never_installs_privileged_lifecycle_contract() -> None:
     """ADR-0582: a workflow-selected checkout must never gain root installation authority."""
-    steps = _load(_LIVE)["jobs"]["native"]["steps"]
+    steps = _load_live()["jobs"]["native"]["steps"]
     joined = "\n".join(step.get("run", "") for step in steps)
 
     assert "install-live-worker-lifecycle.sh" not in joined
@@ -544,7 +558,7 @@ def test_tcg_job_provisions_the_hardcoded_runtime_directories() -> None:
     The console dir is the one that actually broke a run; pcap and rootfs are the rest of the same
     class, provisioned together so the next System-provisioning proof does not rediscover them.
     """
-    steps = _load(_LIVE)["jobs"]["tcg"]["steps"]
+    steps = _load_live()["jobs"]["tcg"]["steps"]
     joined = "\n".join(s["run"] for s in steps if "run" in s)
     for path in ("/var/lib/kdive/console", "/var/lib/kdive/pcap", "/var/lib/kdive/rootfs"):
         assert path in joined, f"the tcg job must provision {path}"
@@ -579,11 +593,11 @@ _APP_TIER_SERVICES = ("server", "worker", "reconciler")
 
 
 def _job_run_blocks(job: str) -> str:
-    return "\n".join(s["run"] for s in _load(_LIVE)["jobs"][job]["steps"] if "run" in s)
+    return "\n".join(s["run"] for s in _load_live()["jobs"][job]["steps"] if "run" in s)
 
 
 def _named_step(job: str, name: str) -> tuple[int, dict]:
-    steps = _load(_LIVE)["jobs"][job]["steps"]
+    steps = _load_live()["jobs"][job]["steps"]
     index = next(index for index, step in enumerate(steps) if step.get("name") == name)
     return index, steps[index]
 
@@ -680,7 +694,7 @@ def test_native_mint_timeout_does_not_log_system_identifier() -> None:
 
 
 def test_tcg_job_captures_exact_provision_boundary_on_every_outcome() -> None:
-    steps = _load(_LIVE)["jobs"]["tcg"]["steps"]
+    steps = _load_live()["jobs"]["tcg"]["steps"]
     spine_index, spine_step = _named_step(
         "tcg", "Run the live_vm_tcg spine (stage -> up -> preflight -> test, one shell)"
     )
@@ -911,7 +925,7 @@ def test_tcg_journal_capture_bounds_a_hanging_pipeline(tmp_path: pathlib.Path) -
 @pytest.mark.parametrize("job", ("tcg", "native"))
 def test_live_job_keeps_test_step_authoritative_before_diagnostics(job: str) -> None:
     """The tier's own proof decides the verdict; diagnostics only observe its wreckage."""
-    steps = _load(_LIVE)["jobs"][job]["steps"]
+    steps = _load_live()["jobs"][job]["steps"]
     diagnostic_index, _ = _named_step(job, "Capture worker lifecycle diagnostics")
     cleanup_index, _ = _named_step(job, "Clean up live stack")
     proof = "-m live_vm_tcg" if job == "tcg" else 'pytest -m "live_vm and not live_vm_tcg"'
@@ -1084,7 +1098,7 @@ def test_tcg_job_precleans_stale_runtime_before_install() -> None:
 
 def test_preclean_is_hosted_tcg_only() -> None:
     """The native job's box is persistent and operator-managed; it must not gain this step."""
-    assert _PRECLEAN_STEP not in [s.get("name") for s in _load(_LIVE)["jobs"]["native"]["steps"]]
+    assert _PRECLEAN_STEP not in [s.get("name") for s in _load_live()["jobs"]["native"]["steps"]]
 
 
 def test_preclean_stops_the_recorded_session_daemon_as_its_owner() -> None:
@@ -1256,41 +1270,64 @@ def test_native_spine_captures_the_summary_it_greps_under_pipefail() -> None:
 # libvirt-provisioning child had drained the heredoc feeding `bash -s`, so onboard,
 # preflight-tcg and pytest NEVER ran while the job read green.
 
-_TCG_SPINE_FILE = "$RUNNER_TEMP/spine-tcg.sh"
-_NATIVE_SPINE_FILE = "$RUNNER_TEMP/spine-native.sh"
-
-
-def test_tcg_spine_is_executed_from_a_materialized_file() -> None:
-    """The tcg spine must write its body to a file and execute that file — no `bash -s`."""
-    spine = _tcg_spine()
-    assert f"cat >\"{_TCG_SPINE_FILE}\" <<'KDIVE_LIVE_SPINE'" in spine
-    assert f'/bin/bash -e -u -o pipefail "{_TCG_SPINE_FILE}"' in spine
-    assert "bash -s" not in spine
-
-
-def test_native_spine_is_executed_from_a_materialized_file() -> None:
-    """Same hardening for the native family shell: no stdin-sharing with its children."""
-    spine = _native_spine()
-    assert f"cat >\"{_NATIVE_SPINE_FILE}\" <<'KDIVE_NATIVE_SPINE'" in spine
-    assert f'/bin/bash -e -u -o pipefail "{_NATIVE_SPINE_FILE}"' in spine
-    assert "bash -s" not in spine
+_MAX_PIPED_RUN_BYTES = 8192 - len("set -eo pipefail\n\n")
 
 
 @pytest.mark.parametrize(
-    ("spine_of", "file", "delimiter"),
+    ("job", "step_prefix", "script"),
     (
-        (_tcg_spine, "$RUNNER_TEMP/spine-tcg.sh", "KDIVE_LIVE_SPINE"),
-        (_native_spine, "$RUNNER_TEMP/spine-native.sh", "KDIVE_NATIVE_SPINE"),
+        ("tcg", "Run the live_vm_tcg spine", "scripts/live-vm/spine-tcg.sh"),
+        ("native", "Run both native families", "scripts/live-vm/spine-native.sh"),
     ),
     ids=("tcg", "native"),
 )
-def test_spine_body_is_delimited_before_execution(spine_of, file: str, delimiter: str) -> None:
-    """The heredoc must be closed before anything executes the materialized file."""
-    spine = spine_of()
-    closing = re.search(rf"^{delimiter}$", spine, flags=re.MULTILINE)
-    assert closing is not None
-    execute = f'/bin/bash -e -u -o pipefail "{file}"'
-    assert closing.end() < spine.index(execute)
+def test_spine_is_executed_from_a_checked_in_file(job: str, step_prefix: str, script: str) -> None:
+    """Bash reads the spine from a regular file, never from a stdin a child can drain (#2054)."""
+    steps = _load(_LIVE)["jobs"][job]["steps"]
+    run = next(s["run"] for s in steps if s.get("name", "").startswith(step_prefix))
+
+    assert run.rstrip().endswith(f"/bin/bash -e -u -o pipefail {script}")
+    assert "bash -s" not in run
+    assert "<<" not in run
+    body = (_ROOT / script).read_text(encoding="utf-8")
+    assert "\nset -euo pipefail\n" in body
+    assert "bash -s" not in body
+
+
+def _overlong_runs(workflow: str, doc: dict) -> list[str]:
+    """Name every `run:` script too long for actionlint to pipe to its checker (#4046).
+
+    actionlint writes the whole script, behind a `set` preamble, to the checker's stdin before it
+    starts the checker. A user whose pipe pages are used up (`fs.pipe-user-pages-soft`) gets 8 KiB
+    pipes, so a longer write blocks for ever.
+    """
+    return [
+        f"{workflow}: job {job_name!r}, step {step.get('name', index)!r}: "
+        f"{len(step['run'].encode())} bytes"
+        for job_name, job in doc["jobs"].items()
+        for index, step in enumerate(job.get("steps", []))
+        if len(step.get("run", "").encode()) > _MAX_PIPED_RUN_BYTES
+    ]
+
+
+def test_no_workflow_script_is_too_long_for_actionlint() -> None:
+    workflows = sorted((_ROOT / ".github" / "workflows").glob("*.y*ml"))
+    assert workflows
+    overlong = [line for path in workflows for line in _overlong_runs(path.name, _load(path))]
+    assert not overlong, (
+        f"a workflow `run:` script over {_MAX_PIPED_RUN_BYTES} bytes can stall actionlint; "
+        "move it to a file under scripts/ and call that:\n" + "\n".join(overlong)
+    )
+
+
+def test_the_script_length_check_names_a_longer_script() -> None:
+    def doc(length: int) -> dict:
+        return {"jobs": {"build": {"steps": [{"name": "Long step", "run": "x" * length}]}}}
+
+    assert _overlong_runs("w.yml", doc(_MAX_PIPED_RUN_BYTES)) == []
+    assert _overlong_runs("w.yml", doc(_MAX_PIPED_RUN_BYTES + 1)) == [
+        f"w.yml: job 'build', step 'Long step': {_MAX_PIPED_RUN_BYTES + 1} bytes"
+    ]
 
 
 # The regex that generated the rename's file map, so the guard's reach equals the problem's:
