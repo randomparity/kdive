@@ -70,7 +70,7 @@ Remote-libvirt refuses every action except `resume` for now (`provider_change_no
 
 ### When no crash was seen
 
-KDIVE asks the guest to crash only once, because a second request could damage a dump. It then
+KDIVE does not send a second request that could damage a dump. After the request it
 looks for the crash for 60 seconds. If it sees none, the job fails and the System stays CRASHING:
 
 | `reason` of the job | Meaning |
@@ -78,6 +78,7 @@ looks for the crash for 60 seconds. If it sees none, the job fails and the Syste
 | `crash_not_observed` | No crash was seen. The guest may have ignored the request, or the crash takes longer |
 | `crash_unknown` | The provider cannot tell |
 | `crash_check_failed` | The provider could not be asked |
+| `crash_not_repeated` | The request did not reach the guest, and KDIVE did not ask again, because the guest may have crashed by itself |
 
 The job also fails, with `system_not_ready`, if the System is torn down while it waits.
 

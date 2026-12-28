@@ -605,8 +605,9 @@ the debug sessions, writes the audit entries and ends the job.
 
 **Not repeated.** A second request could damage a dump that is being written. The call is made again only
 if the earlier one is proved to have changed nothing, and only if the provider then answers `not_seen`
-for the first mark, which stays. If it cannot tell, the job looks for the crash and then fails. A new request after an ended job is a new job, so the
-audit entries name its own requester.
+for the first mark, which stays. Otherwise the guest may have crashed by itself, so the job does not call
+again. It looks for the crash and, if it sees none, fails with `crash_not_repeated`. A new request after an
+ended job is a new job, so the audit entries name its own requester.
 
 **After the job** the reconciler goes on asking for each System that is `crashing`, has no open change
 and no waiting or running crash job. So a crash that comes late, or after the job was canceled, still
@@ -637,8 +638,8 @@ This protects against mistakes, not against a hostile root user in the guest, wh
 | One virtual CPU spins and all others stand still for 3 seconds, as after a panic without a dump | If SSH did not answer at the mark, and only with the panic text. Never for a guest with one virtual CPU |
 
 The last sign is the weakest: one busy program in an otherwise idle guest looks the same. In a guest with
-one CPU it would mean only that the guest is busy. Such a guest, without SSH and without a dump, stays
-`crashing` after a panic.
+one CPU it would mean only that the guest is busy. If such a guest shows crash text, runs on and had no SSH
+at the mark, the answer is `unknown`. It stays `crashing` until libvirt says that it stopped.
 
 A guest whose SSH server does not answer and that saves a dump is seen when it has shut down. That can
 take longer than the job waits. A guest that restarts after its dump is seen only if KDIVE asks while the

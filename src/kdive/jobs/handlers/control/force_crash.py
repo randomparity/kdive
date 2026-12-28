@@ -121,6 +121,7 @@ async def force_crash_handler(
     if port is None:
         raise crash_not_observable(binding.kind)
     problem = None
+    repeated = True
     if await last_change_of_request(conn, job.id, skip_nothing=True) is None:
         earlier = await _request_without_effect(conn, job, system)
         # The guest may have crashed by itself since then. Do not disturb it while it saves a dump.
@@ -132,7 +133,7 @@ async def force_crash_handler(
                 conn, change, binding.runtime.controller, recovery, credential=credential
             )
         else:
-            problem = _not_repeated()  # the reason only if the job then sees no crash
+            repeated = False
     crash = await last_request(conn, system_id)
     answer = await _observe(conn, job, port, crash)
     now = await SYSTEMS.get(conn, system_id)
@@ -144,7 +145,7 @@ async def force_crash_handler(
         seen = functools.partial(_seen, conn, job, system_id, crash, done)
         return await end(system_id, EffectResult.COMPLETED, seen)
     else:
-        failure = _not_crashed(answer, problem)
+        failure = _not_crashed(answer, problem) if repeated else _not_repeated()
     described = describe_failure(job, failure, secret_registry)
     fail = functools.partial(fail_job, conn, job, described, credential=credential)
     return await end(system_id, EffectResult.PARTIAL, fail, failure=failure)
@@ -316,8 +317,11 @@ def _not_ready(system: System | None) -> CategorizedError:
 
 def _not_repeated() -> CategorizedError:
     return CategorizedError(
-        "it did nothing, and it was not repeated, because the guest was not clearly seen running",
+        "the request to crash did not reach the guest, and it was not repeated, because the guest "
+        f"may have crashed by itself since; {_WAYS_OUT}",
         category=ErrorCategory.CONTROL_FAILURE,
+        details={"reason": "crash_not_repeated"},
+        terminal=True,
     )
 
 
