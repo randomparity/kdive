@@ -477,7 +477,7 @@ class _ExternalBuildFinalization:
     chunk_heads: dict[str, HeadResult]
     window_deadline: datetime
     external_boot_evidence: dict[str, JsonValue] | None
-    """The deadline of the manifest these artifacts were validated against — the window's identity.
+    """The deadline of the validated window, after an extension by this finalize.
 
     A manifest row carrying a different deadline at commit time is one a concurrent re-mint
     replaced, not the one this finalize read (ADR-0448 §2).

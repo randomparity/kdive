@@ -29,6 +29,7 @@ from kdive.providers.remote_libvirt.module_preparation.remote_module_volumes imp
     _source_tree_digest_and_counts,  # noqa: PLC2701
 )
 from kdive.serialization import JsonValue
+from tests.mcp.complete_build_support import elf_with_build_id as _elf_with_build_id
 
 _EM_PPC64 = 21
 _EM_X86_64 = 62
@@ -214,53 +215,6 @@ def _legacy_external_boot_evidence(
         "module_member_count": archive["module_member_count"],
         "module_uncompressed_bytes": archive["module_uncompressed_bytes"],
     }
-
-
-def _elf_with_build_id(
-    build_id: bytes, *, note_section_name: bytes = b".note.gnu.build-id"
-) -> bytes:
-    """Minimal ELF64-LE blob carrying a GNU build-id SHT_NOTE section.
-
-    Layout (offsets chosen so extract_build_id_ranged round-trips):
-      [0:64]   ELF64 header
-      then     note section bytes, shstrtab bytes, section header table
-    """
-    note = struct.pack("<III", 4, len(build_id), 3) + b"GNU\x00" + build_id
-    # section-name string table: index 0 = "", then the two section names.
-    shstrtab = b"\x00.shstrtab\x00" + note_section_name + b"\x00"
-    name_shstrtab = shstrtab.index(b".shstrtab")
-    name_note = shstrtab.index(note_section_name)
-
-    header = bytearray(64)
-    header[0:4] = b"\x7fELF"
-    header[4] = 2  # ELFCLASS64
-    header[5] = 1  # ELFDATA2LSB
-    # We'll lay out: header(64) | note | shstrtab | SHT
-    note_off = 64
-    shstr_off = note_off + len(note)
-    sht_off = shstr_off + len(shstrtab)
-    e_shentsize = 64
-    e_shnum = 3  # null, .note.gnu.build-id, .shstrtab
-    e_shstrndx = 2  # .shstrtab is section index 2
-    struct.pack_into("<Q", header, 0x28, sht_off)  # e_shoff
-    struct.pack_into("<H", header, 0x3A, e_shentsize)  # e_shentsize
-    struct.pack_into("<H", header, 0x3C, e_shnum)  # e_shnum
-    struct.pack_into("<H", header, 0x3E, e_shstrndx)  # e_shstrndx
-
-    def section(sh_name: int, sh_type: int, sh_offset: int, sh_size: int) -> bytes:
-        sh = bytearray(64)
-        struct.pack_into("<I", sh, 0x00, sh_name)
-        struct.pack_into("<I", sh, 0x04, sh_type)
-        struct.pack_into("<Q", sh, 0x18, sh_offset)
-        struct.pack_into("<Q", sh, 0x20, sh_size)
-        return bytes(sh)
-
-    sht = (
-        section(0, 0, 0, 0)  # SHN_UNDEF
-        + section(name_note, 7, note_off, len(note))  # SHT_NOTE
-        + section(name_shstrtab, 3, shstr_off, len(shstrtab))  # SHT_STRTAB
-    )
-    return bytes(header) + note + shstrtab + sht
 
 
 def test_missing_kernel_is_configuration_error() -> None:

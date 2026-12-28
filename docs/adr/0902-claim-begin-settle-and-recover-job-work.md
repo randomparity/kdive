@@ -480,16 +480,21 @@ as they are. If the Run already has a recorded result, that result is returned.
 - *A lost reply* of the store while the file is assembled publishes nothing. The retry assembles the
   file again and checks digests, symbols and modules again. After a lost reply of the database
   commit, the retry returns the recorded result.
-- *A lost server* before the commit leaves the Run `created`, and another server can finish it. After
-  the commit, only chunks are left, and the reconciler deletes them when the window has expired.
+- *A lost server* before the commit leaves the Run `created`, and another server can finish it once
+  the database has ended the session of the lost one. After the commit, only files that nobody needs
+  are left: the chunks, or the copy of a build that already existed. The reconciler deletes them.
 - *A cancel* during a chunked finalize waits, because the finalize holds the lock of the Run from the
-  assembly to its commit. The Run then succeeds and the cancel is refused with a conflict. An upload
-  in one piece holds no lock while it is checked, so there the cancel wins.
+  assembly to its commit. If the checks pass, the Run succeeds and the cancel is refused with a
+  conflict. If they fail, the Run is canceled. An upload in one piece holds no lock while it is
+  checked, so there the cancel wins.
 
 **Limits.**
 
 - The role and the project of the caller are checked at the start of the call. The publication checks
   the Run, the investigation and the window again, but not the role.
+- A chunked finalize also holds the lock of the investigation until its commit, and a server checks
+  one build at a time. Other requests for the investigation wait that long. A waiting cancel holds
+  the lock of the System of its Run.
 - If a server stops while it assembles a file, the store keeps an unfinished multipart upload that
   KDIVE does not see. The lifecycle rule that the
   [runbook](../operating/runbooks/live-stack.md#required-abort-incomplete-multipart-upload-lifecycle-rule)

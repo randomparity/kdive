@@ -66,8 +66,8 @@ entry's ``expires_at`` to ``now + seconds``, clamped to the per-image lifetime
 ceiling. Extending the lease keeps the backing object alive past its original
 lifetime and defers the retention sweep; ``reason`` is audited. Once the removal of an
 expired image has begun, the call is refused with ``data.reason=being_removed``;
-when ``images.list`` no longer shows the image, a project operator can upload it again with
-``images.upload``.
+when ``images.list`` no longer shows the image to its project, an operator of the project
+can upload it again with ``images.upload``.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|

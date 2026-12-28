@@ -43,13 +43,13 @@ from kdive.reconciler.cleanup.uploads.uploads import repair_abandoned_uploads
 from tests.clock import STORE_MTIME
 from tests.mcp.complete_build_support import (
     ctx,
+    elf_with_build_id,
     pool,
     run_by_id,
     seed_external_run_with_manifest,
     valid_combined_kernel_tar,
 )
 from tests.mcp.systems_support import provider_resolver
-from tests.providers.local_libvirt.test_validate_external_artifacts import _elf_with_build_id
 
 _KERNEL = valid_combined_kernel_tar()
 _SPLIT = len(_KERNEL) // 2
@@ -488,18 +488,22 @@ def test_a_cancel_during_the_validation_waits_for_a_chunked_finalize(migrated_ur
     asyncio.run(_run())
 
 
-def test_a_wrong_chunk_is_refused_before_the_assembly_and_can_be_sent_again(
+def test_a_retry_checks_each_chunk_again_before_it_assembles(
     migrated_url: str,
 ) -> None:
     async def _run() -> None:
         async with pool(migrated_url) as conn_pool:
             store = _VersionedStore()
             run_id, kernel_key = await _seed(conn_pool, store, chunked=True)
+            store.before["get_range"] = _lose_server
+            with pytest.raises(_ServerLost):
+                await _complete(conn_pool, run_id, store)
+            assembled = list(store.versions[kernel_key])
             second = chunk_key(_prefix(run_id), "kernel", 2)
             store.put(second, bytes(len(_CHUNKS[1])))
             refused = await _complete(conn_pool, run_id, store)
             assert refused.error_category == ErrorCategory.BUILD_FAILURE.value
-            assert kernel_key not in store.versions
+            assert store.versions[kernel_key] == assembled
             assert await _rows(conn_pool, run_id) == _NOTHING
 
             store.put(second, _CHUNKS[1])
@@ -522,14 +526,14 @@ _OTHER_BUILD_ID = "fedcba9876543210"
         ),
         pytest.param(
             _KERNEL,
-            _elf_with_build_id(bytes.fromhex(_OTHER_BUILD_ID)),
+            elf_with_build_id(bytes.fromhex(_OTHER_BUILD_ID)),
             _BUILD_ID,
             "declared build_id does not match",
             id="symbols-not-as-declared",
         ),
         pytest.param(
             _KERNEL,
-            _elf_with_build_id(bytes.fromhex(_OTHER_BUILD_ID)),
+            elf_with_build_id(bytes.fromhex(_OTHER_BUILD_ID)),
             _OTHER_BUILD_ID,
             "does not match boot/vmlinuz",
             id="symbols-of-another-kernel",
@@ -675,6 +679,7 @@ def test_an_extension_by_another_server_is_not_a_new_window(migrated_url: str) -
             store = _VersionedStore()
             run_id, _ = await _seed(conn_pool, store, chunked=True)
             before = await _window(conn_pool, run_id)
+            extended: list[datetime] = []
 
             async def _extend(other: AsyncConnectionPool) -> None:
                 async with other.connection() as conn:
@@ -684,46 +689,46 @@ def test_an_extension_by_another_server_is_not_a_new_window(migrated_url: str) -
                 started, deadline = await _window(other, run_id)
                 assert started == before[0]
                 assert deadline > before[1]
+                extended.append(deadline)
 
             response = await _complete(
                 conn_pool, run_id, store, before_lock=lambda: _elsewhere(migrated_url, _extend)
             )
+            assert len(extended) == 1
             assert response.status == "succeeded", response
 
     asyncio.run(_run())
 
 
-def test_a_recorded_result_answers_before_the_replaced_window(migrated_url: str) -> None:
-    """Another server publishes, and only then is the window replaced."""
+def test_a_recorded_result_answers_before_the_replaced_window(
+    migrated_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another server publishes the new window and is lost before it removes the manifest."""
+    monkeypatch.setattr(upload_tools, "SINGLE_PUT_MAX_BYTES", 1)
+    monkeypatch.setattr(upload_tools, "MIN_PART_BYTES", 1)
 
     async def _run() -> None:
         async with pool(migrated_url) as conn_pool:
             store = _VersionedStore()
             run_id, kernel_key = await _seed(conn_pool, store, chunked=True)
+            started, _ = await _window(conn_pool, run_id)
 
-            async def _publish_and_replace(other: AsyncConnectionPool) -> None:
-                assert (await _complete(other, run_id, store)).status == "succeeded"
-                async with other.connection() as conn:
-                    await upload_manifest.replace_manifest(
-                        conn,
-                        upload_manifest.UploadManifestReplaceRequest(
-                            owner_kind="runs",
-                            owner_id=run_id,
-                            prefix=_prefix(run_id),
-                            entries=[_chunked(_CHUNKS)],
-                            ttl=timedelta(hours=1),
-                        ),
-                    )
+            async def _replace_and_publish(other: AsyncConnectionPool) -> None:
+                await _remint(other, store, run_id, _chunked(_CHUNKS))
+                store.before["delete_version"] = _lose_server
+                with pytest.raises(_ServerLost):
+                    await _complete(other, run_id, store)
 
             response = await _complete(
                 conn_pool,
                 run_id,
                 store,
-                before_lock=lambda: _elsewhere(migrated_url, _publish_and_replace),
+                before_lock=lambda: _elsewhere(migrated_url, _replace_and_publish),
             )
             assert response.status == "succeeded", response
             assert response.refs["kernel"] == kernel_key
             assert await _rows(conn_pool, run_id) == _ONE_PUBLICATION
             assert len(store.versions[kernel_key]) == 1
+            assert (await _window(conn_pool, run_id))[0] > started
 
     asyncio.run(_run())
