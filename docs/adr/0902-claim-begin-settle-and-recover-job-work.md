@@ -711,8 +711,12 @@ for a leftover as soon as its change is closed. Before, the lease of the job dec
 outlast that. The sweep still needs a verified baseline and a retention time.
 
 **Recorded cores are protected against wrong writes by a worker.** A trigger lets a worker add only the
-pair of its own open capture, and lets it publish a pair once. It cannot change another row or column.
-The server and the reconciler retire cores as before, and the owner of the database imports old ones.
+pair of an open capture whose job runs, under the names that belong to it. The worker can publish that
+pair once, when the capture has completed and before its job ends. It can change nothing else. All
+workers share one database role, so the trigger cannot tell which worker writes. That the attempt still
+owns its job is checked by the handler in the same transaction. The server and the reconciler retire
+cores as before, and the owner of the database imports old ones. A login that has the roles of both the
+worker and the reconciler is not checked.
 
 **Providers.** Local libvirt needs workers that run as host services, as for the other recorded changes.
 Remote libvirt has no recovery port yet, so a new capture there is refused until #3934.
