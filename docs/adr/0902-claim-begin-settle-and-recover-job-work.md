@@ -405,3 +405,43 @@ This amendment adds to the two before it. The rules about holds and unknown resu
 - **An expected crash without evidence is an error in both cases.** If the guest crashed as expected
   before it was ready and the text cannot be saved, the boot fails with `crash_evidence_not_saved`, as
   it already did for a crash after readiness.
+
+### Amendment (2026-12-27): download links (#3942)
+
+This is an amendment because it applies the rule of this decision, record first and act afterwards,
+to a promise that KDIVE makes to a user: a signed link. It changes nothing in the parts above.
+
+**A link names one version, is audited and keeps its object.** This holds for `artifacts.get`,
+`artifacts.fetch_raw`, `images.kernel_config` and `reports.generate`. The server signs the link
+first. Then one transaction locks the row that owns the object, checks the caller's rights again,
+saves until when the object is protected, and writes the audit entry. The link is returned only after
+the commit. If anything fails, no link is given out. A new link extends the protection and never
+shortens it. The store must keep versions, as it had to before: the server is not ready with a bucket
+without versioning, and nothing is signed for an object without a version.
+
+**The time is taken from the signed link itself.** Three clocks take part: the server signs, the
+store checks the expiry, and the database ends the protection. So the protection lasts 15 minutes
+longer than the link, and the clocks may differ by that much.
+
+**A removal is recorded before it starts.** It marks the object, which is possible only if no link is
+valid. From then on no link is given. If the removal is cut off, the mark stays, the next pass
+finishes it, and `artifacts.get` says `being_removed` in place of the link. A removal that finds a
+valid link does nothing, logs the object and the time, and is tried again. This holds for artifact
+retention, teardown, reusable kernel builds and images. Both sides lock the owning row first and then
+the row of the protection.
+
+The protections are in a table of their own, because a link can outlive the row of its image. The
+reconciler deletes a protection that has ended and a mark whose object has no row any more, in every
+pass. So the table is no larger than the number of objects with a valid link or a running removal.
+
+**`artifacts.get` gives a link only when it is asked to**, or when the artifact is too large to
+return. Before, every read signed one, and now each would keep an object and write an audit entry.
+
+**Limits.**
+
+- An expired private image is removed in one transaction that holds its row, and the mark is part of
+  it. If the database connection is lost while an object is being deleted, the mark is lost too. A
+  link that is given before the next pass can then lead to an object that is gone.
+- Vmcore links keep the protection of [ADR 0786](0786-vmcore-retention-write-fence.md), which ends with
+  the link and has no allowance for clocks. Links to the redacted copy are now audited as well.
+- Who may read a packet capture is not changed here (#3951).

@@ -12,13 +12,15 @@ import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
+import psycopg
+import pytest
 from psycopg_pool import AsyncConnectionPool
 
 from kdive.artifacts.storage import HeadResult
 from kdive.mcp.tools.catalog import kernel_config as kernel_config_tools
 from kdive.security.authz.context import RequestContext
 from kdive.security.authz.rbac import Role
-from tests.clock import STORE_MTIME
+from tests.clock import STORE_MTIME, signed_url
 
 
 def _ctx(*projects: str) -> RequestContext:
@@ -60,9 +62,9 @@ class _FakeStore:
             version_id="test-version",
         )
 
-    def presign_get(self, key: str, *, expires_in: int) -> str:
+    def presign_get(self, key: str, *, expires_in: int, version_id: str) -> str:
         self.presigned.append(key)
-        return f"https://signed/{key}?ttl={expires_in}"
+        return signed_url(key, expires_in=expires_in, version_id=version_id)
 
 
 async def _insert(
@@ -114,7 +116,7 @@ def test_present_config_returns_download_uri(migrated_url: str) -> None:
                 pool, _ctx(), image_id, store_factory=lambda: store
             )
         assert resp.refs is not None
-        assert resp.refs["download_uri"].startswith(f"https://signed/{config_key}")
+        assert resp.refs["download_uri"].startswith(f"https://store.example/{config_key}")
         assert store.presigned == [config_key]
         assert resp.data["default_kernel_version"] == "6.19.10-300.fc44.x86_64"
         assert resp.data["size_bytes"] == 1234
@@ -183,5 +185,67 @@ def test_malformed_id_is_config_error(migrated_url: str) -> None:
                 pool, _ctx(), "not-a-uuid", store_factory=lambda: _FakeStore()
             )
         assert resp.error_category is not None
+
+    asyncio.run(_run())
+
+
+async def _audits(pool: AsyncConnectionPool) -> tuple[list[str], list[str]]:
+    async with pool.connection() as conn:
+        project = await conn.execute(
+            "SELECT project FROM audit_log WHERE tool = 'images.kernel_config'"
+        )
+        platform = await conn.execute(
+            "SELECT principal FROM platform_audit_log WHERE tool = 'images.kernel_config'"
+        )
+        return [r[0] for r in await project.fetchall()], [r[0] for r in await platform.fetchall()]
+
+
+@pytest.mark.parametrize(
+    ("owner", "audits"), [(None, ([], ["dev-1"])), ("proj", (["proj"], []))], ids=["public", "own"]
+)
+def test_the_link_names_the_version_and_is_audited(
+    migrated_url: str, owner: str | None, audits: tuple[list[str], list[str]]
+) -> None:
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            image_id = await _insert(
+                pool,
+                name="fedora",
+                visibility="private" if owner else "public",
+                owner=owner,
+                kernel_config_key="images/c",
+            )
+            store = _FakeStore(present={"images/c"})
+            resp = await kernel_config_tools.kernel_config(
+                pool, _ctx("proj"), image_id, store_factory=lambda: store
+            )
+            assert "versionId=test-version" in resp.refs["download_uri"]
+            assert "download_expires_at" in resp.data
+            assert await _audits(pool) == audits
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize(
+    "change", ["DELETE FROM image_catalog", "UPDATE image_catalog SET kernel_config_key = 'new'"]
+)
+def test_an_image_that_changed_while_the_link_was_signed_gives_none(
+    migrated_url: str, change: str
+) -> None:
+    class Store(_FakeStore):
+        def presign_get(self, key: str, *, expires_in: int, version_id: str) -> str:
+            with psycopg.connect(migrated_url) as conn:
+                conn.execute(change.encode())
+            return super().presign_get(key, expires_in=expires_in, version_id=version_id)
+
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            image_id = await _insert(pool, name="fedora", kernel_config_key="images/c")
+            resp = await kernel_config_tools.kernel_config(
+                pool, _ctx(), image_id, store_factory=lambda: Store(present={"images/c"})
+            )
+            assert resp.error_category == "conflict"
+            assert resp.refs == {}
+            assert await _audits(pool) == ([], [])
 
     asyncio.run(_run())

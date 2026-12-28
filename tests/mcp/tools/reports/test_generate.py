@@ -43,6 +43,7 @@ from kdive.security.secrets.redaction import REDACTION
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.services.reports.artifacts import ReportArtifactStore
 from kdive.services.reports.core import Report, ReportScope, Section
+from tests.clock import signed_url
 
 _AS_OF = datetime(2026, 6, 22, 12, 0, tzinfo=UTC)
 _SECTIONS = {"inventory", "leases", "images", "activity", "costs"}
@@ -65,8 +66,8 @@ class _FakeStore:
             version_id="test-version",
         )
 
-    def presign_get(self, key: str, *, expires_in: int) -> str:
-        return f"https://signed.test/{key}"
+    def presign_get(self, key: str, *, expires_in: int, version_id: str) -> str:
+        return signed_url(key, expires_in=expires_in, version_id=version_id)
 
 
 class _StoreOutage(_FakeStore):
@@ -614,16 +615,20 @@ def test_audit_rows_stay_distinguishable_under_one_tool_name(migrated_url: str) 
     asyncio.run(_run())
 
 
-def test_single_project_granted_set_is_not_audited(migrated_url: str) -> None:
-    # The granted-set audit stays conditional (>1 target); a caller reading only its own
-    # single project writes no platform_audit_log row.
+def test_a_single_project_report_is_audited_only_for_its_links(migrated_url: str) -> None:
+    # A caller reading only its own single project writes no platform_audit_log row, unless the
+    # response holds download links (#3942).
     async def _run() -> None:
         async with _pool(migrated_url) as pool:
             await _seed_system(pool)
-            assert (
-                await _generate(pool, _ctx(), formats=["csv"], store_factory=_store_factory)
-            ).status == "ok"
-        assert await _platform_audit_rows(migrated_url) == []
+            inline = await _generate(
+                pool, _ctx(), formats=["csv"], store_factory=lambda: _StoreOutage()
+            )
+            assert inline.status == "ok" and not inline.refs
+            assert await _platform_audit_rows(migrated_url) == []
+            linked = await _generate(pool, _ctx(), formats=["csv"], store_factory=_store_factory)
+            assert linked.refs
+        assert len(await _platform_audit_rows(migrated_url)) == 1
 
     asyncio.run(_run())
 

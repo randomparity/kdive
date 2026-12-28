@@ -139,6 +139,7 @@ DEFAULT_INVESTIGATION_ROOTFS_RETENTION = investigation_rootfs.DEFAULT_INVESTIGAT
 
 _expire_one = allocation_repairs._expire_one
 _gc_idempotency_keys = idempotency.gc_idempotency_keys
+_gc_object_downloads = artifact_retention.gc_object_downloads
 _gc_report_artifacts = artifact_retention.gc_report_artifacts
 _gc_system_artifacts = artifact_retention.gc_system_artifacts
 _gc_investigation_artifacts = artifact_retention.gc_investigation_artifacts
@@ -865,6 +866,9 @@ _REPAIR_CATALOG: tuple[_RepairCatalogEntry, ...] = (
     # threshold (orphan grace *plus* the upload TTL), not the ordering, that keeps a
     # just-reaped window's bytes out of this same pass (ADR-0455 §2).
     _RepairCatalogEntry("leaked_upload_objects", _leaked_upload_objects_repair),
+    _RepairCatalogEntry(
+        "object_downloads_gc_count", lambda _r, _c, _g, _state: _gc_object_downloads
+    ),
     _RepairCatalogEntry("report_artifacts_gc_count", _report_artifacts_gc_repair),
     _RepairCatalogEntry(
         "investigation_artifacts_gc_count",

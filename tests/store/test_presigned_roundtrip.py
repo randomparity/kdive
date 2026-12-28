@@ -88,7 +88,7 @@ def test_presigned_get_fetches_the_published_object(minio_store, key_ns: str) ->
             retention_class="build",
         )
     )
-    url = minio_store.presign_get(stored.key, expires_in=300)
+    url = minio_store.presign_get(stored.key, expires_in=300, version_id=stored.version_id)
     resp = httpx.get(url)
     assert resp.status_code == 200
     assert resp.content == payload

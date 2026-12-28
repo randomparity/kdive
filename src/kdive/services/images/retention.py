@@ -10,6 +10,7 @@ from uuid import UUID
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 
+from kdive.artifacts.downloads import begin_removal, finish_removal
 from kdive.artifacts.storage import ArtifactWriteRequest, HeadResult, ObjectListing, StoredArtifact
 from kdive.domain.catalog.images import ImageState, ImageVisibility
 from kdive.domain.errors import CategorizedError
@@ -80,7 +81,8 @@ async def expire_one_private_image(
     kernel ``.config`` sibling (``config_key``, ADR-0317) is deleted alongside the qcow2 for prompt
     reclamation (the leaked-sweep is the backstop for the other row-deletion paths). Each retired
     key gets one 20-version batch per invocation. The row remains until both sibling keys report a
-    complete history, which makes it the durable retry marker.
+    complete history, which makes it the durable retry marker. The image also waits
+    while a download link to its config is valid (#3942).
     """
     async with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
@@ -99,9 +101,10 @@ async def expire_one_private_image(
             )
             return False
         complete = True
-        for key in (object_key, config_key):
-            if key is None:
-                continue
+        keys = [key for key in (object_key, config_key) if key is not None]
+        if not await begin_removal(conn, keys):
+            return False
+        for key in keys:
             try:
                 if not await asyncio.to_thread(store.delete_retired_key_batch, key, 20):
                     complete = False
@@ -115,5 +118,6 @@ async def expire_one_private_image(
         if not complete:
             return False
         await cur.execute("DELETE FROM image_catalog WHERE id = %s", (row_id,))
+        await finish_removal(conn, keys)
     _log.info("images: expired private image %s pruned (object + row deleted)", row_id)
     return True

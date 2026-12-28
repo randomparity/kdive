@@ -16,6 +16,7 @@ from kdive.artifacts.storage import ArtifactWriteRequest, StoredArtifact
 from kdive.services.reports.artifacts import write_report_artifacts
 from kdive.services.reports.core import Report, Section
 from kdive.services.reports.render import render_xlsx
+from tests.clock import signed_url
 
 _AS_OF = datetime(2026, 6, 22, 12, 0, tzinfo=UTC)
 
@@ -37,9 +38,9 @@ class _RecordingStore:
             version_id="test-version",
         )
 
-    def presign_get(self, key: str, *, expires_in: int) -> str:
+    def presign_get(self, key: str, *, expires_in: int, version_id: str) -> str:
         self.presigns.append((key, expires_in))
-        return f"https://signed.test/{key}?exp={expires_in}"
+        return signed_url(key, expires_in=expires_in, version_id=version_id)
 
 
 @asynccontextmanager
@@ -112,4 +113,4 @@ def test_write_report_artifacts_xlsx_puts_named_data_and_presigns(migrated_url: 
     # The presign uses the stored key and the requested ttl, and surfaces under the xlsx ref.
     stored_key = put.key()
     assert store.presigns == [(stored_key, 900)]
-    assert refs["xlsx"] == f"https://signed.test/{stored_key}?exp=900"
+    assert f"/{stored_key}?versionId=test-version&" in refs["xlsx"]

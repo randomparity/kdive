@@ -21,7 +21,7 @@ from kdive.domain.catalog.artifacts import Sensitivity
 from kdive.mcp.auth import RequestContext
 from kdive.mcp.tools.catalog.artifacts.reads import ArtifactsGetRequest, artifacts_get
 from kdive.security.authz.rbac import Role
-from tests.clock import STORE_MTIME
+from tests.clock import STORE_MTIME, signed_url
 from tests.mcp._seed import seed_crashed_system
 from tests.mcp.json_data import data_bool, data_int, data_str
 
@@ -69,8 +69,8 @@ class _GzipStore:
     def get_artifact(self, key: str, etag: str | None) -> FetchedArtifact:
         return FetchedArtifact(self.body, self.sensitivity, "console")
 
-    def presign_get(self, key: str, *, expires_in: int) -> str:
-        return f"https://store.example/{key}?token=stub"
+    def presign_get(self, key: str, *, expires_in: int, version_id: str) -> str:
+        return signed_url(key, expires_in=expires_in, version_id=version_id)
 
 
 class _PlainStore:
@@ -93,8 +93,8 @@ class _PlainStore:
     def get_artifact(self, key: str, etag: str | None) -> FetchedArtifact:
         return FetchedArtifact(self.body, self.sensitivity, "console")
 
-    def presign_get(self, key: str, *, expires_in: int) -> str:
-        return f"https://store.example/{key}?token=stub"
+    def presign_get(self, key: str, *, expires_in: int, version_id: str) -> str:
+        return signed_url(key, expires_in=expires_in, version_id=version_id)
 
 
 async def _seed_redacted_artifact(pool: AsyncConnectionPool) -> str:
@@ -181,15 +181,15 @@ def test_artifacts_get_corrupt_gzip_degrades(migrated_url: str) -> None:
                     artifact_id=artifact_id,
                     byte_offset=0,
                     max_bytes=64,
+                    download_link=True,
                 ),
                 store_factory=lambda: store,
             )
         assert resp.status == "available"
         assert "content" not in resp.data
         assert data_str(resp, "content_unavailable") == "decode_error"
-        # Best-effort contract: the presign happens before the inflate attempt, so the
-        # download URI is still present alongside the decode failure.
-        assert resp.refs["download_uri"].endswith("?token=stub")
+        # The stored bytes can still be fetched with a link.
+        assert "versionId=" in resp.refs["download_uri"]
 
     asyncio.run(_run())
 

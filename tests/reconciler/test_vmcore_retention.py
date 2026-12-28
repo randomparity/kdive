@@ -243,7 +243,7 @@ def test_actual_signed_expiration_is_persisted(migrated_url: str, minio_store: O
         async with AsyncConnectionPool(migrated_url, min_size=1, max_size=4, open=False) as pool:
             run_id, _, keys = await seed_pair(pool, minio_store)
             try:
-                url = minio_store.presign_get(keys[0], expires_in=900)
+                url = minio_store.presign_get(keys[0], expires_in=900, version_id="v1")
                 async with (
                     pool.connection() as conn,
                     conn.transaction(),
