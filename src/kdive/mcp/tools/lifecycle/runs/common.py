@@ -188,7 +188,7 @@ def _succeeded_next_step(
 def _boot_readiness_data(run: Run, boot_readiness: BootAttempt) -> dict[str, JsonValue]:
     """The failed-boot disclosure surfaced as ``data.boot_readiness`` (#750/#1384, ADR-0230/0413).
 
-    The boot ``run_steps`` row is recycled on a terminal boot failure (ADR-0185), so ``steps.boot``
+    A failed boot saves no ``run_steps`` row (ADR-0185, #3942), so ``steps.boot``
     reads ``pending``; this carries the surviving failed boot job (``status="failed"`` with its
     ``error_category``) as the failure signal an agent polls instead. When the Run declared an
     ``expected_boot_failure``, a *failed* boot means the declared crash was not reproduced — a match

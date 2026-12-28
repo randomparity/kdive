@@ -33,6 +33,7 @@ PROVED_ON_FAKE: Mapping[JobKind, frozenset[FakeCase]] = {
     JobKind.REPROVISION: frozenset(FakeCase),
     JobKind.AUTHORIZE_SSH_KEY: frozenset(FakeCase),
     JobKind.INSTALL: frozenset(FakeCase),
+    JobKind.BOOT: frozenset(FakeCase),
 }
 
 

@@ -217,8 +217,8 @@ async def step_progress(conn: AsyncConnection, run_id: UUID) -> StepProgress:
     """Read the `install`/`boot` ledger rows for a built Run (ADR-0179).
 
     A missing row is reported as ``pending`` (the step has not started); a present row
-    carries its persisted ``running``/``succeeded`` state verbatim. Install is ``running`` while its
-    recorded change is open, which no row says. ``boot_outcome`` is the
+    carries its persisted state verbatim. A step is ``running`` while its recorded change is open,
+    which no row says. ``boot_outcome`` is the
     ``boot`` step result's recorded outcome (``None`` when boot is unrecorded or carries no
     outcome), used to route the booted-run next-action. ``console_evidence_artifact_id`` is the
     console artifact id the boot handler recorded in the same ``boot`` result (ADR-0226), used to
@@ -243,8 +243,8 @@ async def step_progress(conn: AsyncConnection, run_id: UUID) -> StepProgress:
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
             "SELECT step, state, result FROM run_steps WHERE run_id = %s AND step = ANY(%s) "
-            "UNION ALL SELECT 'install', %s, NULL FROM effects e JOIN jobs j ON j.id = e.job_id "
-            "WHERE e.operation = 'install' AND e.closed_at IS NULL "
+            "UNION ALL SELECT e.operation, %s, NULL FROM effects e JOIN jobs j ON j.id = e.job_id "
+            "WHERE e.operation IN ('install', 'boot') AND e.closed_at IS NULL "
             "AND j.payload->>'run_id' = %s",
             (run_id, list(_PROGRESS_STEPS), RUN_STEP_RUNNING, str(run_id)),
         )
@@ -278,10 +278,10 @@ async def step_progress(conn: AsyncConnection, run_id: UUID) -> StepProgress:
 
 @dataclass(frozen=True, slots=True)
 class BootAttempt:
-    """A terminally-failed boot job behind a deleted boot step (#750, ADR-0230).
+    """A terminally-failed boot job of a Run without a boot step (#750, ADR-0230).
 
-    The boot ``run_steps`` row is deleted on failure so a retry can recycle it (ADR-0185), but
-    the boot job survives under its deterministic ``dedup_key`` carrying the terminal failure.
+    A failed boot saves no ``run_steps`` row, so a retry can start again (ADR-0185), but the
+    boot job survives under its deterministic ``dedup_key`` carrying the terminal failure.
     This is the evidence ``runs.get`` surfaces so a caller can tell a failed boot from a
     never-attempted one.
     """
@@ -333,10 +333,14 @@ def observed_crash_signature(failure_context: Mapping[str, JsonValue]) -> str | 
 
 
 _LATEST_BOOTED_RUN_SQL: LiteralString = (
-    "SELECT r.id FROM runs r "
+    "SELECT COALESCE("
+    "(SELECT r.id FROM effects e JOIN jobs j ON j.id = e.job_id "
+    "JOIN runs r ON r.id::text = j.payload->>'run_id' AND r.system_id = e.system_id "
+    "WHERE e.system_id = %(system)s AND e.operation = 'boot' "
+    "AND e.result IS DISTINCT FROM 'nothing' ORDER BY e.begun_at DESC LIMIT 1), "
+    "(SELECT r.id FROM runs r "
     "JOIN run_steps st ON st.run_id = r.id AND st.step = 'boot' "
-    "WHERE r.system_id = %s "
-    "ORDER BY r.created_at DESC LIMIT 1"
+    "WHERE r.system_id = %(system)s ORDER BY r.created_at DESC LIMIT 1))"
 )
 
 
@@ -344,15 +348,17 @@ async def latest_booted_run_id(conn: AsyncConnection, system_id: UUID) -> UUID |
     """Return the System's most-recently-booted Run id, or ``None`` (ADR-0279, #935).
 
     The console-rotation worker calls this once per job (under the per-System advisory lock)
-    to attribute the parts it seals to the Run that produced the current boot. "Most-recently-
-    booted" is the most-recently *created* Run bound to ``system_id`` that has a ``boot``
-    ``run_steps`` row: a System hosts Runs sequentially and a Run is created before it boots, so
-    among Runs that reached boot the newest-created one owns the live boot. Ordering is on the
-    immutable ``runs.created_at`` rather than the trigger-bumped ``run_steps.updated_at``. A Run
-    still in the build phase has no ``boot`` step and is excluded by the join.
+    to attribute the parts it seals to the Run that produced the current boot. That is the Run of
+    the latest recorded boot, also while it runs and if it failed, was canceled or was lost: the
+    guest was started again with the kernel of that Run (#3942).
+
+    Boots of older versions and of a provider-host authority have no such record. Without one, it
+    is the most-recently *created* Run bound to ``system_id`` that has a ``boot`` ``run_steps``
+    row: a System hosts Runs sequentially and a Run is created before it boots. A Run still in the
+    build phase has neither and is excluded.
     """
     async with conn.cursor() as cur:
-        await cur.execute(_LATEST_BOOTED_RUN_SQL, (system_id,))
+        await cur.execute(_LATEST_BOOTED_RUN_SQL, {"system": system_id})
         row = await cur.fetchone()
     return None if row is None else row[0]
 

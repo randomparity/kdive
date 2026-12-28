@@ -8,16 +8,14 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from typing import Any, Literal
-from unittest.mock import Mock, patch
+from typing import Literal
+from unittest.mock import Mock
 from uuid import UUID, uuid4
 
 import pytest
-from psycopg.types.json import Jsonb
 
 from kdive.db.repositories import RUNS
 from kdive.domain.lifecycle.records import System
-from kdive.jobs.handlers.runs import boot
 from kdive.mcp.responses import ToolResponse
 from kdive.mcp.tools.debug.sessions.lifecycle import _attach_preconditions
 from kdive.mcp.tools.lifecycle.runs.steps import install_run
@@ -41,16 +39,18 @@ from tests.integration.ownership.current_install import (
     request_reprovision,
     run_installed,
 )
-from tests.support.effects import hold_system
 
 type _Dsns = Callable[[str], str]
-type _Change = Literal["reprovision", "install", "failed_install", "unknown_install"]
+type _Change = Literal[
+    "reprovision", "install", "failed_install", "unknown_install", "unknown_boot"
+]
 
 _REASONS: dict[_Change, str] = {
     "reprovision": "guest_replaced",
     "install": "other_run_installed",
     "failed_install": "install_failed",
     "unknown_install": "change_result_unknown",
+    "unknown_boot": "change_result_unknown",
 }
 
 
@@ -86,6 +86,10 @@ async def _change(world: Scene, change: _Change) -> None:
     other = await seed_built_run(world.pool, world.owner, world.system)
     if change == "install":
         return await _install(world, other)
+    if change == "unknown_boot":
+        await _install(world, other)
+        await request_boot(world, other)
+        return await world.lose_call()
     job = await job_row(world, await request_install(world, other))
     if change == "unknown_install":
         return await world.lose_call()
@@ -117,7 +121,7 @@ def test_a_boot_is_refused_after_the_guest_changed(
         for force in (False, True):
             refused = await request_boot(world, run, force=force)
             assert refused.data.get("reason") == _REASONS[change], refused
-        unknown = change == "unknown_install"
+        unknown = change in ("unknown_install", "unknown_boot")
         next_calls = ["systems.reprovision", "systems.teardown"] if unknown else ["runs.install"]
         assert refused.suggested_next_actions == next_calls
         assert refused.detail and next_calls[0] in refused.detail
@@ -199,7 +203,7 @@ def test_a_queued_boot_is_refused_after_the_guest_changed(
         assert (row["state"], row["attempt"]) == ("failed", 1), "the refusal was retried"
         assert row["error_category"] == "configuration_error"
         assert row["failure_context"]["failure_detail_reason"] == _REASONS[change]
-        unknown = change == "unknown_install"
+        unknown = change in ("unknown_install", "unknown_boot")
         call = "systems.reprovision" if unknown else "runs.install"
         assert call in row["failure_context"]["failure_message"]
         assert guest(world).generation == started, "a refused boot started the guest"
@@ -213,25 +217,33 @@ def test_a_queued_boot_is_refused_after_the_guest_changed(
     run_installed(migrated_url, authority_role_dsns, drive)
 
 
-def test_an_install_that_waited_for_an_unknown_one_is_refused(
-    migrated_url: str, authority_role_dsns: _Dsns
+@pytest.mark.parametrize("lost", ["install", "boot"])
+def test_an_install_that_waited_for_an_unknown_change_fails_only_its_job(
+    migrated_url: str, authority_role_dsns: _Dsns, lost: str
 ) -> None:
     async def drive(world: Scene) -> None:
+        if lost == "boot":
+            assert await world.work() is not None
+            await request_boot(world, first(world))
         waiting = await seed_built_run(world.pool, world.owner, world.system)
         response = await request_install(world, waiting)
-        killed = await world.kill_worker_during_the_call()
-        assert (await job_row(world, response))["state"] == "queued"
-        world.end_call(steps=1)
-        world.accepted.clear()
-        await world.witness_end(killed)
-        await world.reboot()
-        await world.reconcile()
-        assert await world.work() is not None
+        await world.owner.execute(
+            "UPDATE jobs SET dispatch_lane = 'later' WHERE id = %s", (UUID(response.object_id),)
+        )
+        await world.lose_call()
+        begun = await world.rows("SELECT id FROM effects")
+        assert await world.work(lane="later") is not None
         row = await job_row(world, response)
         assert (row["state"], row["attempt"]) == ("failed", 1)
+        assert row["error_category"] == "configuration_error"
         assert row["failure_context"]["failure_detail_reason"] == "change_result_unknown"
         assert "systems.reprovision" in row["failure_context"]["failure_message"]
-        assert len(await world.rows("SELECT 1 FROM effects")) == 1, "the install began"
+        assert await world.rows("SELECT id FROM effects") == begun, "the install began"
+        (run,) = await world.rows("SELECT state FROM runs WHERE id = %s", waiting)
+        assert run["state"] == "succeeded", "the Run can no longer be installed"
+        await _reprovision(world)
+        await _install(world, waiting)
+        await _boot(world, waiting)
 
     run_installed(migrated_url, authority_role_dsns, drive)
 
@@ -336,87 +348,6 @@ def test_a_session_is_refused_after_an_install_while_it_was_opened(
         assert answer.suggested_next_actions[0] == ("runs.boot" if again else "runs.install")
         connector.close_transport.assert_called_once()
         assert await world.rows("SELECT 1 FROM debug_sessions") == []
-
-    run_installed(migrated_url, authority_role_dsns, drive)
-
-
-async def _leave_running_boot(world: Scene, run: UUID, *, age: str) -> None:
-    """Leave the claim of a boot whose worker died."""
-    await world.owner.execute(
-        "INSERT INTO run_steps (run_id, step, state) VALUES (%s, 'boot', 'running')", (run,)
-    )
-    async with world.owner.transaction():
-        await world.owner.execute("SET LOCAL session_replication_role = replica")
-        await world.owner.execute(
-            "UPDATE run_steps SET updated_at = now() - %s::interval WHERE run_id = %s "
-            "AND step = 'boot'",
-            (age, run),
-        )
-
-
-def test_a_refused_boot_drops_the_claim_of_a_dead_worker(
-    migrated_url: str, authority_role_dsns: _Dsns
-) -> None:
-    async def drive(world: Scene) -> None:
-        run = first(world)
-        assert await world.work() is not None
-        response = await request_boot(world, run)
-        await world.owner.execute("UPDATE jobs SET dispatch_lane = 'later' WHERE state = 'queued'")
-        await _change(world, "install")
-        await _leave_running_boot(world, run, age="1 minute")
-        assert await world.work(lane="later") is not None
-        assert (await job_row(world, response))["state"] == "failed"
-        await _install(world, run)
-        await _boot(world, run)
-
-    run_installed(migrated_url, authority_role_dsns, drive)
-
-
-def test_an_old_claim_of_a_canceled_boot_does_not_block_an_install(
-    migrated_url: str, authority_role_dsns: _Dsns
-) -> None:
-    """It is refused while the claim is young or any job of the Run is open."""
-
-    async def drive(world: Scene) -> None:
-        run = first(world)
-        assert await world.work() is not None
-        await _change(world, "install")
-        await _leave_running_boot(world, run, age="1 minute")
-        refused = await request_install(world, run)
-        assert refused.data["reason"] == "step_in_progress", refused
-        await world.owner.execute("DELETE FROM run_steps WHERE step = 'boot'")
-        await _leave_running_boot(world, run, age="31 minutes")
-        await world.owner.execute(
-            "INSERT INTO jobs (kind, state, max_attempts, payload, authorizing, dedup_key) "
-            "VALUES ('capture_traffic', 'queued', 1, %s, '{}', 'open')",
-            (Jsonb({"run_id": str(run)}),),
-        )
-        refused = await request_install(world, run)
-        assert refused.data["reason"] == "step_in_progress", refused
-        await world.owner.execute("DELETE FROM jobs WHERE dedup_key = 'open'")
-        await _install(world, run)
-        await _boot(world, run)
-
-    run_installed(migrated_url, authority_role_dsns, drive)
-
-
-def test_a_key_change_does_not_cost_a_finished_boot_its_result(
-    migrated_url: str, authority_role_dsns: _Dsns
-) -> None:
-    async def drive(world: Scene) -> None:
-        run = first(world)
-        assert await world.work() is not None
-        response = await request_boot(world, run)
-        real = boot._run_boot_and_capture_outcome
-
-        async def call(*args: Any, **kwargs: Any) -> Any:
-            result = await real(*args, **kwargs)
-            await hold_system(world.owner, world.system, operation="authorize_ssh_key")
-            return result
-
-        with patch.object(boot, "_run_boot_and_capture_outcome", call):
-            assert await world.work() is not None
-        assert (await job_row(world, response))["state"] == "succeeded"
 
     run_installed(migrated_url, authority_role_dsns, drive)
 

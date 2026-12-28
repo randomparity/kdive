@@ -56,7 +56,11 @@ _log = logging.getLogger(__name__)
 
 _BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 _UNSETTLED_LIMIT = 100
-_AUDIT_TOOLS = {"install": "runs.install", "debug_detach": "debug.end_session"}
+_AUDIT_TOOLS = {
+    "install": "runs.install",
+    "boot": "runs.boot",
+    "debug_detach": "debug.end_session",
+}
 _BUILDS = {
     SystemState.PROVISIONING: JobKind.PROVISION,
     SystemState.REPROVISIONING: JobKind.REPROVISION,
@@ -68,6 +72,8 @@ _UNKNOWN_ADVICE = {
     EffectOperation.TEARDOWN: "call systems.teardown to repeat it",
     EffectOperation.INSTALL: "the guest may hold parts of the kernel; call systems.reprovision to "
     "replace the guest, or systems.teardown to remove it",
+    EffectOperation.BOOT: "the guest may be off or only partly started; call "
+    "systems.reprovision to replace it, or systems.teardown to remove it",
 }
 _UNKNOWN_REPLACEMENT_ADVICE = (
     "recovery fails the System and queues no teardown; call systems.teardown to remove it"
@@ -187,7 +193,8 @@ async def _fail_job(
 ) -> None:
     """Fail the job whose change has an unknown result, so that no attempt repeats the change.
 
-    An install's Run ``run_id`` fails with its job, as it does when a worker fails the job.
+    An install's Run ``run_id`` fails with its job, as it does when a worker fails the job. The Run
+    of a boot keeps its state in both cases.
 
     A job that already failed keeps its category and message but gets the reason, so that its reader
     learns that no retry follows. A canceled job, or one that a new request has restarted since, is

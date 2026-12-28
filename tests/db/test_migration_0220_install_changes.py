@@ -58,17 +58,20 @@ def _seed_run(conn: psycopg.Connection, install: str) -> None:
 def test_existing_rows(
     pg_conn: psycopg.Connection, monkeypatch: pytest.MonkeyPatch, before: str, kept: bool
 ) -> None:
-    older = [migration for migration in migrate.discover_migrations() if migration.version < "0220"]
-    with monkeypatch.context() as patch:
-        patch.setattr(migrate, "discover_migrations", lambda *_: older)
-        migrate.apply_migrations(pg_conn)
+    known = migrate.discover_migrations()
+    last = "0219"
+    monkeypatch.setattr(
+        migrate, "discover_migrations", lambda *_: [m for m in known if m.version <= last]
+    )
+    migrate.apply_migrations(pg_conn)
     _seed_run(pg_conn, before)
     logged: list[str | None] = []
     pg_conn.add_notice_handler(lambda notice: logged.append(notice.message_primary))
     pg_conn.execute("SET client_min_messages = log")
     pg_conn.commit()
 
-    assert migrate.apply_migrations(pg_conn)[0] == "0220"
+    last = "0220"
+    assert migrate.apply_migrations(pg_conn) == ["0220"]
 
     steps = set(pg_conn.execute("SELECT step, state FROM run_steps").fetchall())
     assert steps == _STEPS | ({("install", before)} if kept else set())

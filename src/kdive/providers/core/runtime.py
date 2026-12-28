@@ -51,6 +51,7 @@ from kdive.providers.ports.retrieve import (
     Retriever,
     VmcoreIntrospector,
 )
+from kdive.providers.ports.running_kernel import RunningKernelPort
 from kdive.providers.ports.traffic import TrafficCaptureOperationPorts, TrafficCapturer
 from kdive.providers.ports.work_status import (
     ChangeTarget,
@@ -246,6 +247,8 @@ class ProviderRuntime:
     fault_injection: FaultInjectionInspector | None = None
     # Reports whether earlier provider work has ended (#3987). Ask through ``check_work``.
     work_status: WorkStatusPort | None = None
+    # Says which kernel a guest runs. Without it that is unknown, and a boot is not checked.
+    running_kernel: RunningKernelPort | None = None
     # Absent where an interrupted change could never be proved finished, so none may start (#3940).
     change_recovery: ChangeRecovery | None = None
 

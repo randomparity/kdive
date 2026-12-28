@@ -12,10 +12,26 @@ from pathlib import Path
 
 from kdive.providers.core import transport_reset
 from kdive.providers.infra import reaping
-from kdive.providers.ports import console, fault_injection, lifecycle, retrieve, traffic
+from kdive.providers.ports import (
+    console,
+    fault_injection,
+    lifecycle,
+    retrieve,
+    running_kernel,
+    traffic,
+)
 
 _SRC = Path(__file__).parents[2] / "src/kdive"
-_PORT_MODULES = (console, fault_injection, lifecycle, retrieve, traffic, reaping, transport_reset)
+_PORT_MODULES = (
+    console,
+    fault_injection,
+    lifecycle,
+    retrieve,
+    running_kernel,
+    traffic,
+    reaping,
+    transport_reset,
+)
 # Engine calls need an attachment, so the runtime methods that own one stand in for the engine.
 # The capture child process runs the executor; its launch is the supervisor's.
 _NOT_A_PORT = {"CaptureExecutionRequest", "TrafficCaptureExecutor"}
@@ -29,7 +45,7 @@ def _names(text: str) -> set[str]:
 _READS = _names(
     "captured_size fetch from_vmcore is_attached list_dump_volumes list_owned "
     "mark_boot_window read_resolved_cpu read_state read_window recorded_ssh_endpoint "
-    "run_crash_postmortem snapshot write_remediation"
+    "run_crash_postmortem running_kernel snapshot write_remediation"
 )
 _CHANGES = _names(
     "attach boot capture close_transport create delete delete_all delete_dump_volume "

@@ -38,7 +38,6 @@ from kdive.security.artifacts.artifact_search import (
     ArtifactSearchInputError,
     search_text,
 )
-from kdive.security.authz.context import RequestContext
 from kdive.security.secrets.secret_registry import SecretRegistry
 from tests.support.object_store import INERT_OBJECT_STORE
 
@@ -242,6 +241,7 @@ def test_register_handlers_binds_each_run_kind_to_its_handler(
     assert calls["boot"][2] == {
         "resolver": ports.resolver,
         "artifact_store": ports.artifact_store,
+        "secret_registry": ports.secret_registry,
         "incarnation_credential": ports.incarnation_credential,
     }
 
@@ -387,22 +387,15 @@ def _record(
     reachable: bool,
     failure_category: ErrorCategory = ErrorCategory.DEBUG_ATTACH_FAILURE,
     system_handle: SystemHandleResolver = libvirt_system_handle,
-) -> tuple[BootStepResult | None, list[object]]:
-    audits: list[object] = []
-
+) -> BootStepResult | None:
     async def _fake_get(_conn: object, _system_id: object) -> _FakeSystem:
         return _FakeSystem(_PROFILE_DICT)
 
-    async def _fake_audit(_conn: object, _ctx: object, run: object) -> None:
-        audits.append(run)
-
     monkeypatch.setattr(boot_evidence.SYSTEMS, "get", _fake_get)
-    monkeypatch.setattr(boot_evidence, "record_boot_audit", _fake_audit)
 
     async def _run() -> BootStepResult | None:
         return await boot_evidence.record_crash_halted_live(
             cast(AsyncConnection, object()),
-            cast(RequestContext, object()),
             cast(Run, _FakeRun(None)),
             system_id=uuid4(),
             connector=cast(Connector, _Connector(raises=not reachable, category=failure_category)),
@@ -411,25 +404,24 @@ def _record(
             system_handle=system_handle,
         )
 
-    return asyncio.run(_run()), audits
+    return asyncio.run(_run())
 
 
 def test_records_crashed_halted_live_on_panic_with_reachable_stub(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    result, audits = _record(
+    result = _record(
         monkeypatch, gdbstub=True, host_dump=False, console=_PANIC_CONSOLE, reachable=True
     )
     assert result is not None
     assert result["boot_outcome"] == "crashed_halted_live"
     assert result["available_capture"] == ["gdbstub", "console"]
-    assert len(audits) == 1  # the gate reversal is audited like the other outcomes
 
 
 def test_available_capture_includes_host_dump_when_preserve_provisioned(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    result, _ = _record(
+    result = _record(
         monkeypatch, gdbstub=True, host_dump=True, console=_PANIC_CONSOLE, reachable=True
     )
     assert result is not None
@@ -437,10 +429,10 @@ def test_available_capture_includes_host_dump_when_preserve_provisioned(
 
 
 def test_no_record_when_stub_unreachable(monkeypatch: pytest.MonkeyPatch) -> None:
-    result, audits = _record(
+    result = _record(
         monkeypatch, gdbstub=True, host_dump=False, console=_PANIC_CONSOLE, reachable=False
     )
-    assert result is None and audits == []
+    assert result is None
 
 
 def test_transport_failure_propagates_from_crashed_halted_probe(
@@ -460,17 +452,17 @@ def test_transport_failure_propagates_from_crashed_halted_probe(
 
 def test_no_record_when_console_has_no_panic(monkeypatch: pytest.MonkeyPatch) -> None:
     # Panic signature, not the probe, is the crash signal: a reachable stub is not enough.
-    result, audits = _record(
+    result = _record(
         monkeypatch, gdbstub=True, host_dump=False, console=b"[ 2.0] systemd up\n", reachable=True
     )
-    assert result is None and audits == []
+    assert result is None
 
 
 def test_no_record_when_gdbstub_not_provisioned(monkeypatch: pytest.MonkeyPatch) -> None:
-    result, audits = _record(
+    result = _record(
         monkeypatch, gdbstub=False, host_dump=False, console=_PANIC_CONSOLE, reachable=True
     )
-    assert result is None and audits == []
+    assert result is None
 
 
 def _record_expected(
@@ -483,24 +475,17 @@ def _record_expected(
     console: bytes = _PANIC_CONSOLE,
     connector: _Connector | None = None,
     system_handle: SystemHandleResolver = libvirt_system_handle,
-) -> tuple[BootStepResult | None, list[object]]:
-    audits: list[object] = []
-
+) -> BootStepResult | None:
     async def _fake_get(_conn: object, _system_id: object) -> _FakeSystem | None:
         return _FakeSystem(_PROFILE_DICT) if system_present else None
 
-    async def _fake_audit(_conn: object, _ctx: object, run: object) -> None:
-        audits.append(run)
-
     monkeypatch.setattr(boot_evidence.SYSTEMS, "get", _fake_get)
-    monkeypatch.setattr(boot_evidence, "record_boot_audit", _fake_audit)
 
     artifact = SavedConsole(uuid4(), console)
 
     async def _run() -> BootStepResult | None:
         return await boot_evidence.record_expected_crash(
             cast(AsyncConnection, object()),
-            cast(RequestContext, object()),
             cast(Run, _FakeRun({"kind": "console_crash", "pattern": "panic"})),
             system_id=uuid4(),
             profile_policy=cast(
@@ -512,7 +497,7 @@ def _record_expected(
             system_handle=system_handle,
         )
 
-    return asyncio.run(_run()), audits
+    return asyncio.run(_run())
 
 
 def test_record_expected_crash_discloses_console_and_inert(
@@ -520,7 +505,7 @@ def test_record_expected_crash_discloses_console_and_inert(
 ) -> None:
     # No connector supplied: the ADR-0383 post-ready call site never probes, so a provisioned
     # stub stays inert exactly as it did before ADR-0628.
-    result, audits = _record_expected(
+    result = _record_expected(
         monkeypatch, gdbstub=True, host_dump=True, kdump=False, system_present=True
     )
     assert result is not None
@@ -529,13 +514,12 @@ def test_record_expected_crash_discloses_console_and_inert(
     assert result["available_capture"] == ["console"]
     assert result["inert_capture"] == ["gdbstub", "host_dump"]
     assert result["matched_line"] == "Kernel panic - not syncing: matched line"
-    assert len(audits) == 1
 
 
 def test_record_expected_crash_admits_a_reachable_stub(monkeypatch: pytest.MonkeyPatch) -> None:
     # ADR-0628: a readiness-failure crash on a provisioned, answering stub is live-debuggable.
     conn_fake = _Connector(raises=False)
-    result, _ = _record_expected(
+    result = _record_expected(
         monkeypatch,
         gdbstub=True,
         host_dump=True,
@@ -555,7 +539,7 @@ def test_record_expected_crash_keeps_an_unreachable_stub_inert(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     conn_fake = _Connector(raises=True)
-    result, _ = _record_expected(
+    result = _record_expected(
         monkeypatch,
         gdbstub=True,
         host_dump=True,
@@ -578,7 +562,7 @@ def test_record_expected_crash_survives_a_non_attach_probe_fault(
     # about to return a successful BootStepResult, so a socket fault against a panicked guest
     # whose QEMU has gone would destroy the reproduction verdict. The probe fails closed instead.
     conn_fake = _Connector(raises=True, category=ErrorCategory.TRANSPORT_FAILURE)
-    result, audits = _record_expected(
+    result = _record_expected(
         monkeypatch,
         gdbstub=True,
         host_dump=True,
@@ -591,14 +575,13 @@ def test_record_expected_crash_survives_a_non_attach_probe_fault(
     assert result["available_capture"] == ["console"]
     assert result["inert_capture"] == ["gdbstub", "host_dump"]
     assert conn_fake.opened == ["gdbstub"]
-    assert len(audits) == 1
 
 
 def test_record_expected_crash_does_not_probe_an_unprovisioned_stub(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     conn_fake = _Connector(raises=False)
-    result, _ = _record_expected(
+    result = _record_expected(
         monkeypatch,
         gdbstub=False,
         host_dump=True,
@@ -618,7 +601,7 @@ def test_record_expected_crash_does_not_probe_without_a_panic(
     # ADR-0233 decision 3: an RSP connect stops the vCPU, and a declared expectation is a
     # caller-supplied literal rather than a panic signature, so the panic gates the probe.
     conn_fake = _Connector(raises=False)
-    result, _ = _record_expected(
+    result = _record_expected(
         monkeypatch,
         gdbstub=True,
         host_dump=True,
@@ -637,7 +620,7 @@ def test_record_expected_crash_degrades_when_system_gone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     conn_fake = _Connector(raises=False)
-    result, _ = _record_expected(
+    result = _record_expected(
         monkeypatch,
         gdbstub=True,
         host_dump=True,
@@ -661,7 +644,7 @@ def test_record_expected_crash_degrades_when_profile_unparseable(
     # System present + capture flags provisioned, but the profile fails to parse: the outcome is
     # still recorded (best-effort disclosure), inert set empty (ADR-0239).
     conn_fake = _Connector(raises=False)
-    result, audits = _record_expected(
+    result = _record_expected(
         monkeypatch,
         gdbstub=True,
         host_dump=True,
@@ -674,7 +657,6 @@ def test_record_expected_crash_degrades_when_profile_unparseable(
     assert result["available_capture"] == ["console"]
     assert result["inert_capture"] == []
     assert conn_fake.opened == []
-    assert len(audits) == 1
 
 
 def test_mark_boot_window_local_is_zero_regardless_of_log_size(tmp_path, monkeypatch) -> None:
@@ -735,11 +717,6 @@ def test_local_capture_excludes_prior_boot_panic_via_truncation(tmp_path, monkey
 # --- accel threading for TCG deadline scaling (ADR-0341, #1143) ------------------------------
 
 
-@dataclass
-class _FakeSystemAccel:
-    accel: str | None
-
-
 class _SpyBooter:
     """Booter that records the accel it was called with (the fact under test)."""
 
@@ -763,49 +740,18 @@ class _AccelRun:
         return self._system_id
 
 
-def test_resolve_system_accel_returns_persisted(monkeypatch: pytest.MonkeyPatch) -> None:
-    get_calls: list[tuple[object, object]] = []
-
-    async def _get(conn: object, sid: object) -> _FakeSystemAccel:
-        get_calls.append((conn, sid))
-        return _FakeSystemAccel("tcg")
-
-    monkeypatch.setattr(runs_boot.SYSTEMS, "get", _get)
-    conn = cast(AsyncConnection, object())
-    system_id = uuid4()
-    got = asyncio.run(runs_boot._resolve_system_accel(conn, system_id))
-    assert got == "tcg"
-    # The System is read with the handler's own (conn, system_id), not None/some other id.
-    assert get_calls == [(conn, system_id)]
-
-
-def test_resolve_system_accel_none_when_system_gone(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A vanished System must not crash the boot; it degrades to None → the safe (scaled) window.
-    async def _get(_conn: object, _sid: object) -> None:
-        return None
-
-    monkeypatch.setattr(runs_boot.SYSTEMS, "get", _get)
-    got = asyncio.run(runs_boot._resolve_system_accel(cast(AsyncConnection, object()), uuid4()))
-    assert got is None
-
-
 def test_boot_and_capture_forwards_accel_to_booter(monkeypatch: pytest.MonkeyPatch) -> None:
     spy = _SpyBooter()
-
-    async def _audit(*_a: object, **_k: object) -> None:
-        return None
-
-    monkeypatch.setattr(boot_evidence, "record_boot_audit", _audit)
 
     result = asyncio.run(
         runs_boot._run_boot_and_capture_outcome(
             cast(AsyncConnection, object()),
-            cast(RequestContext, object()),
             cast(Run, _AccelRun(uuid4())),
             cast(Booter, spy),
             cast(Connector, object()),
             cast(ProfilePolicy, object()),
             cast(BootConsole, _Console(None)),
+            reply_lost=lambda _exc: False,
             accel="tcg",
             system_handle=libvirt_system_handle,
         )
@@ -830,24 +776,21 @@ def test_ready_path_threads_collaborator_args_and_builds_result(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # The ready path drives booter.boot(system_id) and threads (conn, system_id, run.id, deps)
-    # verbatim into evaluate_expected_failure_after_ready / record_boot_audit,
+    # verbatim into evaluate_expected_failure_after_ready,
     # then returns {system_id, boot_outcome, evidence_artifact_id} — pin every one so an arg swapped
     # to None or a mistyped result key is caught.
     system_id = uuid4()
     run = _AccelRun(system_id)
     conn = cast(AsyncConnection, object())
-    job_ctx = cast(RequestContext, object())
     profile_policy = cast(ProfilePolicy, object())
     console = _Console(b"[ 1.0] kdive-ready\n")
     artifact = console.artifact
     booter = _SpyBooterFull()
 
     eval_calls: list[tuple[object, ...]] = []
-    audit_calls: list[tuple[object, ...]] = []
 
     async def _eval(
         c: object,
-        ctx: object,
         r: object,
         *,
         system_id: object,
@@ -857,24 +800,20 @@ def test_ready_path_threads_collaborator_args_and_builds_result(
         system_handle: object,
     ) -> object:
         assert system_handle is libvirt_system_handle
-        eval_calls.append((c, ctx, r, system_id, profile_policy, text, artifact))
+        eval_calls.append((c, r, system_id, profile_policy, text, artifact))
         return None
 
-    async def _audit(c: object, ctx: object, r: object) -> None:
-        audit_calls.append((c, ctx, r))
-
     monkeypatch.setattr(boot_evidence, "evaluate_expected_failure_after_ready", _eval)
-    monkeypatch.setattr(boot_evidence, "record_boot_audit", _audit)
 
     result = asyncio.run(
         runs_boot._run_boot_and_capture_outcome(
             conn,
-            job_ctx,
             cast(Run, run),
             cast(Booter, booter),
             cast(Connector, object()),
             profile_policy,
             cast(BootConsole, console),
+            reply_lost=lambda _exc: False,
             accel="kvm",
             system_handle=libvirt_system_handle,
         )
@@ -882,8 +821,7 @@ def test_ready_path_threads_collaborator_args_and_builds_result(
 
     assert booter.system_id_seen == system_id
     assert console.saved == [console.text]
-    assert eval_calls == [(conn, job_ctx, run, system_id, profile_policy, console.text, artifact)]
-    assert audit_calls == [(conn, job_ctx, run)]
+    assert eval_calls == [(conn, run, system_id, profile_policy, console.text, artifact)]
     assert result == {
         "system_id": str(system_id),
         "boot_outcome": "ready",
@@ -921,16 +859,10 @@ def _run_ready_path(
     connector: _Connector | None = None,
     system_present: bool = False,
     system_handle: SystemHandleResolver = libvirt_system_handle,
-) -> tuple[BootStepResult, list[object]]:
-    audits: list[object] = []
-
-    async def _audit(_conn: object, _ctx: object, run: object) -> None:
-        audits.append(run)
-
+) -> BootStepResult:
     async def _system(_conn: object, _sid: object) -> _FakeSystem | None:
         return _FakeSystem(_PROFILE_DICT) if system_present else None
 
-    monkeypatch.setattr(boot_evidence, "record_boot_audit", _audit)
     monkeypatch.setattr(boot_evidence.SYSTEMS, "get", _system)
 
     policy: object = (
@@ -940,17 +872,17 @@ def _run_ready_path(
     async def _go() -> BootStepResult:
         return await runs_boot._run_boot_and_capture_outcome(
             cast(AsyncConnection, object()),
-            cast(RequestContext, object()),
             cast(Run, _ExpectedFailureRun(uuid4(), expected)),
             cast(Booter, _ReadyBooter()),
             cast(Connector, object() if connector is None else connector),
             cast(ProfilePolicy, policy),
             cast(BootConsole, _Console(console)),
+            reply_lost=lambda _exc: False,
             accel=None,
             system_handle=system_handle,
         )
 
-    return asyncio.run(_go()), audits
+    return asyncio.run(_go())
 
 
 _MARKER_THEN_UBSAN_PANIC = (
@@ -966,7 +898,7 @@ def test_ready_boot_downgrades_to_expected_crash_when_panic_declared(
 ) -> None:
     # A regression run declaring an expected panic whose splat lands *after* the readiness
     # marker must record expected_crash_observed, not a false ready (#1267).
-    result, audits = _run_ready_path(
+    result = _run_ready_path(
         monkeypatch,
         expected={"kind": "panic", "pattern": "Kernel panic"},
         console=_MARKER_THEN_UBSAN_PANIC,
@@ -974,34 +906,30 @@ def test_ready_boot_downgrades_to_expected_crash_when_panic_declared(
     assert result["boot_outcome"] == "expected_crash_observed"
     assert result["expectation_matched"] is True
     assert "Kernel panic" in result["matched_line"]
-    # record_expected_crash audits the outcome exactly once; the ready-path audit is skipped.
-    assert len(audits) == 1
 
 
 def test_ready_boot_downgrades_to_expected_crash_when_ubsan_declared(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    result, audits = _run_ready_path(
+    result = _run_ready_path(
         monkeypatch,
         expected={"kind": "ubsan", "pattern": "UBSAN:"},
         console=_MARKER_THEN_UBSAN_PANIC,
     )
     assert result["boot_outcome"] == "expected_crash_observed"
     assert "UBSAN:" in result["matched_line"]
-    assert len(audits) == 1
 
 
 def test_ready_boot_stays_ready_when_declared_signature_absent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Declared expectation, but the console never shows it: the boot is a genuine ready.
-    result, audits = _run_ready_path(
+    result = _run_ready_path(
         monkeypatch,
         expected={"kind": "panic", "pattern": "Kernel panic"},
         console=b"[    1.0] booting\nkdive-ready\n[    2.0] all services up\n",
     )
     assert result["boot_outcome"] == "ready"
-    assert len(audits) == 1
 
 
 def test_ready_boot_downgrade_never_probes_the_gdbstub(
@@ -1013,7 +941,7 @@ def test_ready_boot_downgrade_never_probes_the_gdbstub(
     # — so this path passes no connector and the stub stays inert even though it is provisioned
     # and would answer.
     conn_fake = _Connector(raises=False)
-    result, _ = _run_ready_path(
+    result = _run_ready_path(
         monkeypatch,
         expected={"kind": "panic", "pattern": "Kernel panic"},
         console=_MARKER_THEN_UBSAN_PANIC,
@@ -1031,13 +959,12 @@ def test_ready_boot_stays_ready_without_expectation_even_with_post_marker_panic(
 ) -> None:
     # Blast-radius guard: a Run with no expected_boot_failure is never reclassified, even if
     # its console shows a post-marker panic. Only declared-expectation Runs are downgraded.
-    result, audits = _run_ready_path(
+    result = _run_ready_path(
         monkeypatch,
         expected=None,
         console=_MARKER_THEN_UBSAN_PANIC,
     )
     assert result["boot_outcome"] == "ready"
-    assert len(audits) == 1
 
 
 # --- #1415 mutation sweep: pin collaborator wiring, result dicts, and probe arguments -----------
@@ -1134,7 +1061,7 @@ def test_mark_boot_window_passes_system_id_to_snapshotter() -> None:
 def test_record_crash_halted_live_threads_args_and_pins_result(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    conn, ctx = object(), object()
+    conn = object()
     run = _FakeRun(None)
     sid = uuid4()
     connector = object()
@@ -1163,20 +1090,15 @@ def test_record_crash_halted_live_threads_args_and_pins_result(
         seen["reach"] = (connector_arg, system_id)
         return True
 
-    async def _audit(c, x, r):
-        seen["audit"] = (c, x, r)
-
     monkeypatch.setattr(boot_evidence.SYSTEMS, "get", _get)
     monkeypatch.setattr(
         boot_evidence.ProvisioningProfile, "parse", staticmethod(lambda _pd: profile)
     )
     monkeypatch.setattr(boot_evidence, "gdbstub_reachable", _reach)
-    monkeypatch.setattr(boot_evidence, "record_boot_audit", _audit)
 
     result = asyncio.run(
         boot_evidence.record_crash_halted_live(
             cast(AsyncConnection, conn),
-            cast(RequestContext, ctx),
             cast(Run, run),
             system_id=sid,
             connector=cast(Connector, connector),
@@ -1195,7 +1117,6 @@ def test_record_crash_halted_live_threads_args_and_pins_result(
     assert seen["get"] == (conn, sid)
     assert console.saved == [_PANIC_CONSOLE]
     assert seen["reach"] == (connector, "boot-provider-target")
-    assert seen["audit"] == (conn, ctx, run)
     assert None not in profiles_seen  # the parsed profile threads into every predicate
 
 
@@ -1211,7 +1132,6 @@ def test_record_crash_halted_live_needs_saved_evidence(
     result = asyncio.run(
         boot_evidence.record_crash_halted_live(
             cast(AsyncConnection, object()),
-            cast(RequestContext, object()),
             cast(Run, _FakeRun(None)),
             system_id=uuid4(),
             connector=cast(Connector, _Connector(raises=False)),
@@ -1226,7 +1146,7 @@ def test_record_crash_halted_live_needs_saved_evidence(
 def test_record_expected_crash_threads_args_and_pins_result(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    conn, ctx = object(), object()
+    conn = object()
     run = _FakeRun({"kind": "console_crash", "pattern": "panic"})
     sid = uuid4()
     pol = object()
@@ -1238,16 +1158,11 @@ def test_record_expected_crash_threads_args_and_pins_result(
         seen["capture"] = (c, s, p, connector, panicked)
         return ["console"], ["gdbstub"]
 
-    async def _audit(c, x, r):
-        seen["audit"] = (c, x, r)
-
     monkeypatch.setattr(boot_evidence, "_expected_crash_capture", _capture)
-    monkeypatch.setattr(boot_evidence, "record_boot_audit", _audit)
 
     result = asyncio.run(
         boot_evidence.record_expected_crash(
             cast(AsyncConnection, conn),
-            cast(RequestContext, ctx),
             cast(Run, run),
             system_id=sid,
             profile_policy=cast(ProfilePolicy, pol),
@@ -1269,7 +1184,6 @@ def test_record_expected_crash_threads_args_and_pins_result(
     # The panic-signature gate is computed by record_expected_crash and threaded in, and the
     # connector reaches the helper verbatim (ADR-0628).
     assert seen["capture"] == (conn, sid, pol, None, True)
-    assert seen["audit"] == (conn, ctx, run)
 
 
 def test_expected_crash_capture_threads_args(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1371,7 +1285,6 @@ def test_evaluate_expected_failure_none_without_text() -> None:
     out = asyncio.run(
         boot_evidence.evaluate_expected_failure_after_ready(
             cast(AsyncConnection, object()),
-            cast(RequestContext, object()),
             cast(Run, run),
             system_id=uuid4(),
             profile_policy=cast(ProfilePolicy, object()),
@@ -1386,24 +1299,23 @@ def test_evaluate_expected_failure_none_without_text() -> None:
 def test_evaluate_expected_failure_threads_args_to_record(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    conn, ctx = object(), object()
+    conn = object()
     run = _FakeRun({"kind": "console_crash", "pattern": "Kernel panic"})
     sid, pol = uuid4(), object()
     artifact = SavedConsole(uuid4(), _PANIC_CONSOLE)
     seen: dict[str, object] = {}
 
     async def _record_exp(
-        c, x, r, *, system_id, profile_policy, artifact, matched_line, system_handle
+        c, r, *, system_id, profile_policy, artifact, matched_line, system_handle
     ):
         assert system_handle is libvirt_system_handle
-        seen.update(c=c, x=x, r=r, sid=system_id, pol=profile_policy, art=artifact, ml=matched_line)
+        seen.update(c=c, r=r, sid=system_id, pol=profile_policy, art=artifact, ml=matched_line)
         return {"ok": True}
 
     monkeypatch.setattr(boot_evidence, "record_expected_crash", _record_exp)
     out = asyncio.run(
         boot_evidence.evaluate_expected_failure_after_ready(
             cast(AsyncConnection, conn),
-            cast(RequestContext, ctx),
             cast(Run, run),
             system_id=sid,
             profile_policy=cast(ProfilePolicy, pol),
@@ -1415,7 +1327,6 @@ def test_evaluate_expected_failure_threads_args_to_record(
     assert out == {"ok": True}
     assert seen == {
         "c": conn,
-        "x": ctx,
         "r": run,
         "sid": sid,
         "pol": pol,
@@ -1443,7 +1354,7 @@ def test_expected_crash_target_refusal_respects_probe_gates(
         calls.append(system_id)
         raise CategorizedError("target unavailable", category=ErrorCategory.NOT_IMPLEMENTED)
 
-    result, audits = _record_expected(
+    result = _record_expected(
         monkeypatch,
         gdbstub=gdbstub,
         host_dump=False,
@@ -1454,7 +1365,6 @@ def test_expected_crash_target_refusal_respects_probe_gates(
         system_handle=refuse,
     )
     assert result is not None and result["available_capture"] == ["console"]
-    assert len(audits) == 1
     assert len(calls) == int(gdbstub and connector_present and console == _PANIC_CONSOLE)
 
 
@@ -1478,7 +1388,7 @@ def test_ready_boot_never_resolves_an_operation_target(monkeypatch: pytest.Monke
     def forbidden(_id: UUID, _name: str | None) -> SystemHandle:
         raise AssertionError("a ready guest must not be probed")
 
-    result, audits = _run_ready_path(
+    result = _run_ready_path(
         monkeypatch,
         expected={"kind": "console_crash", "pattern": "Kernel panic"},
         console=_PANIC_CONSOLE,
@@ -1488,4 +1398,3 @@ def test_ready_boot_never_resolves_an_operation_target(monkeypatch: pytest.Monke
     )
     assert result["boot_outcome"] == "expected_crash_observed"
     assert result["available_capture"] == ["console"]
-    assert len(audits) == 1

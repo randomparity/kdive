@@ -38,7 +38,6 @@
     {"path": "tests/jobs/handlers/test_rootfs_reclaim_gate.py", "classification": "worker-act", "evidence": "authority_role_dsns"},
     {"path": "tests/jobs/handlers/test_rootfs_reclaim_staging.py", "classification": "owner-only", "evidence": "def test", "reason": "staging filesystem coverage"},
     {"path": "tests/jobs/handlers/test_runs_boot.py", "classification": "owner-only", "evidence": "def test", "reason": "run boot helper coverage"},
-    {"path": "tests/jobs/handlers/test_runs_common.py", "classification": "owner-only", "evidence": "def test", "reason": "run helper coverage"},
     {"path": "tests/jobs/handlers/test_runs_install.py", "classification": "owner-only", "evidence": "def test", "reason": "install helper coverage"},
     {"path": "tests/jobs/handlers/test_snapshot_handlers.py", "classification": "worker-act", "evidence": "_bind_worker_handler_calls"},
     {"path": "tests/jobs/handlers/test_ssh_authorize.py", "classification": "worker-act", "evidence": "authority_role_dsns"},
@@ -50,9 +49,7 @@
   ],
   "worker_write_coverage": [
     {"id": "boot.artifacts.insert", "job_kind": "boot", "table": "public.artifacts", "privilege": "INSERT", "route": "direct"},
-    {"id": "boot.run-steps.delete", "job_kind": "boot", "table": "public.run_steps", "privilege": "DELETE", "route": "direct"},
     {"id": "boot.run-steps.insert", "job_kind": "boot", "table": "public.run_steps", "privilege": "INSERT", "route": "direct"},
-    {"id": "boot.run-steps.update", "job_kind": "boot", "table": "public.run_steps", "privilege": "UPDATE", "route": "direct"},
     {"id": "capture-vmcore.artifacts.insert", "job_kind": "capture_vmcore", "table": "public.artifacts", "privilege": "INSERT", "route": "direct"},
     {"id": "capture-vmcore.audit-log.insert", "job_kind": "capture_vmcore", "table": "public.audit_log", "privilege": "INSERT", "route": "direct"},
     {"id": "console-rotate.artifacts.insert", "job_kind": "console_rotate", "table": "public.artifacts", "privilege": "INSERT", "route": "direct"},
