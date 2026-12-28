@@ -129,6 +129,7 @@ def test_crash_postmortem_adapter_passes_injected_seams(
 
     assert output.results == {"ok": True}
     assert calls[0]["vmcore_ref"] == "vmcore"
+    assert calls[0]["vmcore_version_id"] == "core-v1"
     assert calls[0]["debuginfo_ref"] == "vmlinux"
     assert calls[0]["expected_build_id"] == "build-id"
     assert calls[0]["commands"] == ["bt"]

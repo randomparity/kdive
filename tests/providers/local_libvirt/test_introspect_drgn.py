@@ -290,7 +290,7 @@ def _introspector(
     program: _FakeProgram | None = None,
     observed_build_id: str = "deadbeef",
     open_raises: CategorizedError | None = None,
-    fetch_versioned=None,
+    fetch_versioned=lambda ref, version: ref.encode("utf-8"),
 ) -> LocalLibvirtVmcoreIntrospect:
     """Build an introspector with every seam injected as a fake (no drgn, no store)."""
     prog = program if program is not None else _FakeProgram()
@@ -339,7 +339,7 @@ def test_from_vmcore_reusable_debuginfo_fetches_exact_version() -> None:
         expected_build_id="deadbeef",
     )
 
-    assert versioned == [("d", "version-8")]
+    assert versioned == [("v", "core-v1"), ("d", "version-8")]
 
 
 @pytest.mark.parametrize("arch", ["x86_64", "ppc64le"])
@@ -412,6 +412,7 @@ def test_from_vmcore_requires_both_drgn_seams() -> None:
     """A single configured seam is still off-gate: both must be present to introspect."""
     only_open = LocalLibvirtVmcoreIntrospect(
         fetch_object=lambda ref: ref.encode("utf-8"),
+        fetch_versioned_object=lambda ref, version: ref.encode("utf-8"),
         read_vmcore_build_id=lambda data: "deadbeef",
         secret_registry=SecretRegistry(),
         open_program=lambda core, vmlinux: _FakeProgram(),
@@ -500,7 +501,8 @@ def test_from_env_reaches_drgn_import_missing_dependency() -> None:
         return cast("_Program", open_vmcore_program(vmcore, vmlinux))
 
     introspector = LocalLibvirtVmcoreIntrospect(
-        fetch_object=lambda ref: core if "core" in ref else b"vmlinux-bytes",
+        fetch_object=lambda ref: b"vmlinux-bytes",
+        fetch_versioned_object=lambda ref, version: core,
         read_vmcore_build_id=read_vmcoreinfo_build_id,
         secret_registry=SecretRegistry(),
         open_program=_open,

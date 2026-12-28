@@ -342,6 +342,7 @@ def _crash_retriever(*, observed_build_id: str, crash: CrashResult) -> LocalLibv
         host_dump_capture=lambda s: None,
         secret_registry=SecretRegistry(),
         fetch_object=lambda ref: b"BYTES",
+        fetch_versioned_object=lambda ref, version: b"BYTES",
         run_crash=lambda vmlinux, vmcore, script: crash,
     )
 
@@ -385,6 +386,7 @@ def test_run_rejects_bad_command_before_fetching_or_running_crash() -> None:
         host_dump_capture=lambda s: None,
         secret_registry=SecretRegistry(),
         fetch_object=lambda ref: fetched.append(ref) or b"BYTES",
+        fetch_versioned_object=lambda ref, version: fetched.append(ref) or b"BYTES",
         run_crash=lambda vmlinux, vmcore, script: pytest.fail("crash seam should not run"),
     )
 

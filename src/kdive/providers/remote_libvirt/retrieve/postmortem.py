@@ -47,9 +47,9 @@ class CrashPostmortemAdapter:
         expected_build_id: str,
         commands: list[str],
     ) -> CrashOutput:
-        # The core is still read by key: the real providers do not use vmcore_version_id yet.
         return _run_crash_postmortem(
             vmcore_ref=vmcore_ref,
+            vmcore_version_id=vmcore_version_id,
             debuginfo_ref=debuginfo_ref,
             debuginfo_version_id=debuginfo_version_id,
             expected_build_id=expected_build_id,

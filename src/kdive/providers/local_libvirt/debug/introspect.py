@@ -10,6 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
+from kdive.artifacts.vmcore_retention import read_recorded_vmcore
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.providers.ports.retrieve import (
     IntrospectOutput,
@@ -45,7 +46,7 @@ class LocalLibvirtVmcoreIntrospect:
         self,
         *,
         fetch_object: _FetchObject,
-        fetch_versioned_object: _FetchVersionedObject | None = None,
+        fetch_versioned_object: _FetchVersionedObject,
         read_vmcore_build_id: _ReadBuildId,
         secret_registry: SecretRegistry,
         open_program: _OpenProgram | None = None,
@@ -101,22 +102,20 @@ class LocalLibvirtVmcoreIntrospect:
                 ``STALE_HANDLE`` when a referenced object is missing;
                 ``INFRASTRUCTURE_FAILURE`` for object-store IO failures; or
                 ``DEBUG_ATTACH_FAILURE`` if drgn cannot open the core or load the vmlinux.
-            RuntimeError: if versioned debuginfo is requested without a versioned fetch seam.
         """
         if self._open_program is None or self._run_helper is None:
             raise CategorizedError(
                 "offline drgn introspection runs only under the live_vm gate",
                 category=ErrorCategory.MISSING_DEPENDENCY,
             )
-        # The core is still read by key: the real providers do not use vmcore_version_id yet.
-        vmcore_bytes = self._fetch_object(vmcore_ref)
+        vmcore_bytes = read_recorded_vmcore(
+            self._fetch_versioned_object, vmcore_ref, vmcore_version_id
+        )
         self._verify_provenance(vmcore_bytes, expected_build_id, vmcore_ref)
         if debuginfo_version_id is None:
             vmlinux_bytes = self._fetch_object(debuginfo_ref)
-        elif self._fetch_versioned_object is not None:
-            vmlinux_bytes = self._fetch_versioned_object(debuginfo_ref, debuginfo_version_id)
         else:
-            raise RuntimeError("versioned drgn debuginfo fetch seam is not configured")
+            vmlinux_bytes = self._fetch_versioned_object(debuginfo_ref, debuginfo_version_id)
         with (
             tempfile.NamedTemporaryFile(suffix=".vmcore") as core_file,
             tempfile.NamedTemporaryFile(suffix=".vmlinux") as vmlinux_file,

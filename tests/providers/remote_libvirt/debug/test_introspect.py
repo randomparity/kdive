@@ -57,7 +57,8 @@ def _vmcore_introspect(
 ):
     return RemoteLibvirtVmcoreIntrospect(
         fetch_object=fetch or (lambda ref: b"core" if "core" in ref else b"vmlinux"),
-        fetch_versioned_object=fetch_versioned,
+        fetch_versioned_object=fetch_versioned
+        or (lambda ref, version: fetch(ref) if fetch else b"core"),
         read_vmcore_build_id=build_id,
         secret_registry=secret_registry or SecretRegistry(),
         open_program=open_program,
@@ -94,7 +95,7 @@ def test_from_vmcore_reusable_debuginfo_fetches_exact_version():
         expected_build_id="BID",
     )
 
-    assert seen == [("vmlinux", "version-9")]
+    assert seen == [("core", "core-v1"), ("vmlinux", "version-9")]
 
 
 def test_from_vmcore_off_gate_does_not_fetch_when_either_seam_missing():
