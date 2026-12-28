@@ -710,7 +710,8 @@ async def _finalize_external_build(
         result = _published_result(publication)
         if publication.created:
             await _insert_published_artifact_rows(conn, run.investigation_id, result, heads)
-        await _insert_run_only_artifact_rows(conn, run.id, candidate, finalization)
+        run_only = await _insert_run_only_artifact_rows(conn, run.id, candidate, finalization)
+        result = replace(result, artifact_versions={**(result.artifact_versions or {}), **run_only})
         await _record_build_step(conn, run.id, result)
         await _mark_run_succeeded(conn, run.id, state, result)
         await _record_complete_build_audit(conn, ctx, run)
@@ -814,9 +815,13 @@ async def _insert_run_only_artifact_rows(
     run_id: UUID,
     result: BuildStepResult,
     finalization: _ExternalBuildFinalization,
-) -> None:
-    """Keep non-reusable uploaded provenance, such as effective config, Run-owned."""
+) -> dict[str, str]:
+    """Keep non-reusable uploaded provenance, such as effective config, Run-owned.
+
+    Returns the checked version of each, for the Run's own build step.
+    """
     reusable_keys = set(result.refs().values())
+    versions: dict[str, str] = {}
     for name, head in finalization.heads.items():
         key = finalization.keys[name]
         if key in reusable_keys:
@@ -824,6 +829,8 @@ async def _insert_run_only_artifact_rows(
         stored = StoredArtifact(key, head.etag, Sensitivity.SENSITIVE, "build", head.version_id)
         row = register_artifact_row(stored, owner_kind="runs", owner_id=run_id)
         await ARTIFACTS.insert(conn, row)
+        versions[name] = head.version_id
+    return versions
 
 
 async def _record_build_step(

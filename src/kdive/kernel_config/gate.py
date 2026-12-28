@@ -12,7 +12,9 @@ Three consumers share :func:`load_effective_config` here:
   (ADR-0678).
 
 All fail open (an absent/unreadable/degenerate config yields ``None``: arm/attach/complete as
-today). Each seam formats its own envelope from the returned payload.
+today). If the config version recorded with the build is gone from the store, the seams that refuse
+raise and the seams that warn omit their warning (ADR-0902). Each seam formats its own envelope from
+the returned payload.
 """
 
 from __future__ import annotations
@@ -22,7 +24,8 @@ from uuid import UUID
 
 from psycopg import AsyncConnection
 
-from kdive.artifacts.catalog.read_model import effective_config_key
+from kdive.artifacts.catalog.read_model import effective_config_ref
+from kdive.domain.errors import CategorizedError
 from kdive.kernel_config.fetch import load_effective_config
 from kdive.kernel_config.parse import KernelConfig
 from kdive.kernel_config.requirements import (
@@ -138,6 +141,15 @@ def _clause_payload(
     return payload
 
 
+async def _config_for_warning(conn: AsyncConnection, run_id: UUID) -> KernelConfig | None:
+    """Read the config for a seam that warns: a lost version costs the warning, not the action."""
+    try:
+        return await load_effective_config(conn, run_id)
+    except CategorizedError as exc:
+        _log.warning("no config warning for run %s: %s", run_id, exc)
+        return None
+
+
 async def crash_capture_refusal(
     conn: AsyncConnection, run_id: UUID, *, arch: str
 ) -> dict[str, JsonValue] | None:
@@ -145,6 +157,9 @@ async def crash_capture_refusal(
 
     Missing or unreadable configs fail open. ``arch`` is the bound System's explicit
     provisioning-profile architecture, not the build document's optional architecture.
+
+    Raises:
+        CategorizedError: the config version recorded with the build is gone from the store.
     """
     config = await load_effective_config(conn, run_id)
     if config is None:
@@ -184,7 +199,7 @@ async def rootfs_mount_warning(
     the caller - the finalized ``BuildStepResult`` and the ``Run`` it already holds - rather than
     re-read here, and both default to the strict reading so a caller that forgets one over-warns.
     """
-    config = await load_effective_config(conn, run_id)
+    config = await _config_for_warning(conn, run_id)
     if config is None:
         return None
     unmet = unmet_advertised_clauses(
@@ -214,7 +229,7 @@ async def rhel_guest_crash_warning(
     """
     if os_id is not None and os_id not in RHEL_FAMILY_OS_IDS:
         return None
-    config = await load_effective_config(conn, run_id)
+    config = await _config_for_warning(conn, run_id)
     if config is None:
         return None
     unmet = unmet_advertised_clauses(config, feature_requirement(CRASH_CAPTURE_RHEL_GUEST))
@@ -246,7 +261,7 @@ async def missing_effective_config_nudge(
     Task cancellation still propagates. Advisory only: the completion always succeeds.
     """
     try:
-        key = await effective_config_key(conn, run_id)
+        ref = await effective_config_ref(conn, run_id)
     except Exception:  # noqa: BLE001 - this advisory must fail open for ordinary lookup faults
         _log.warning(
             "effective_config presence lookup failed for run %s; omitting nudge",
@@ -254,7 +269,7 @@ async def missing_effective_config_nudge(
             exc_info=True,
         )
         return None
-    if key is not None:
+    if ref is not None:
         return None
     return {
         "reason": NO_EFFECTIVE_CONFIG_REASON,
@@ -274,7 +289,7 @@ async def debuginfo_warning(
     """
     if has_uploaded_vmlinux:
         return None
-    if await load_effective_config(conn, run_id) is None:
+    if await _config_for_warning(conn, run_id) is None:
         return None
     return {
         "reason": MISSING_DEBUGINFO_REASON,

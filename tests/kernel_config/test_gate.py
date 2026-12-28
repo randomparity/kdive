@@ -297,7 +297,7 @@ def test_missing_effective_config_nudge_lookup_error_fails_open_with_traceback(
         raise RuntimeError("lookup failed")
 
     with (
-        patch("kdive.kernel_config.gate.effective_config_key", _boom),
+        patch("kdive.kernel_config.gate.effective_config_ref", _boom),
         caplog.at_level(logging.WARNING, logger="kdive.kernel_config.gate"),
     ):
         got = asyncio.run(missing_effective_config_nudge(_CONN, _RUN_ID))
@@ -315,7 +315,7 @@ def test_missing_effective_config_nudge_cancellation_propagates_without_fail_ope
         raise asyncio.CancelledError
 
     with (
-        patch("kdive.kernel_config.gate.effective_config_key", _cancel),
+        patch("kdive.kernel_config.gate.effective_config_ref", _cancel),
         caplog.at_level(logging.WARNING, logger="kdive.kernel_config.gate"),
         pytest.raises(asyncio.CancelledError),
     ):

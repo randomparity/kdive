@@ -473,6 +473,16 @@ now compares the start under those locks, before it extends or assembles anythin
 `upload_window_replaced`, as an upload in one piece already did. The new window and its chunks stay
 as they are. If the Run already has a recorded result, that result is returned.
 
+**The kernel config is read in the version that was checked.** The finalize records the version of
+the uploaded `effective_config` in the build step of the Run, also if the Run reuses a build that
+already exists. Every check of the config reads that version: crash capture at install, `vmcore.fetch`,
+and the warnings of `runs.complete_build` and of the debug tools. If that version is gone from the
+store, a newer one never takes its place. The two crash checks then refuse with
+`effective_config_version_gone` and the advice to upload the build to a new Run, and the warnings are
+left out. A Run that was finalized before this has no recorded version, so its newest config is read,
+as before. Every other failure to read the config still fails open, as in
+[ADR-0318](0318-debug-feature-config-gate.md).
+
 **What holds when an upload is interrupted:**
 
 - *A late object* becomes another version under the same key. The published version is the one that
@@ -501,3 +511,6 @@ as they are. If the Run already has a recorded result, that result is returned.
   requires removes it.
 - Other versions of a published file, from a late object or a lost reply, stay in the store until the
   published file is removed.
+- The config of a Run is removed by its age, as before, even if the build is kept longer. After that
+  the Run counts as one without an uploaded config. A check that runs while the config is being
+  removed can answer `effective_config_version_gone`.

@@ -22,9 +22,10 @@ _RAW_PCAP_NEWEST_KEY_SQL: LiteralString = (
     "ORDER BY created_at DESC, id DESC LIMIT 1"
 )
 
-_EFFECTIVE_CONFIG_KEY_SQL: LiteralString = (
-    "SELECT object_key FROM artifacts "
-    "WHERE owner_kind = 'runs' AND owner_id = %s AND object_key LIKE %s LIMIT 1"
+_EFFECTIVE_CONFIG_REF_SQL: LiteralString = (
+    "SELECT a.object_key, s.result->'artifact_versions'->>'effective_config' AS version_id "
+    "FROM artifacts a LEFT JOIN run_steps s ON s.run_id=a.owner_id AND s.step='build' "
+    "WHERE a.owner_kind = 'runs' AND a.owner_id = %s AND a.object_key LIKE %s LIMIT 1"
 )
 _EFFECTIVE_CONFIG_KEY_LIKE = "%/effective_config"
 
@@ -130,12 +131,16 @@ async def raw_pcap_key(conn: AsyncConnection, run_id: UUID, artifact_id: UUID | 
     return None if row is None else str(row["object_key"])
 
 
-async def effective_config_key(conn: AsyncConnection, run_id: UUID) -> str | None:
-    """Return a Run's ``effective_config`` key for the debug-feature gate, or ``None``."""
+async def effective_config_ref(conn: AsyncConnection, run_id: UUID) -> ArtifactReadRef | None:
+    """Return a Run's ``effective_config``, or ``None`` when it has none.
+
+    The version is the one that the build was finalized with. A Run that was finalized before
+    versions were recorded has none.
+    """
     async with conn.cursor(row_factory=dict_row) as cur:
-        await cur.execute(_EFFECTIVE_CONFIG_KEY_SQL, (run_id, _EFFECTIVE_CONFIG_KEY_LIKE))
+        await cur.execute(_EFFECTIVE_CONFIG_REF_SQL, (run_id, _EFFECTIVE_CONFIG_KEY_LIKE))
         row = await cur.fetchone()
-    return None if row is None else str(row["object_key"])
+    return None if row is None else ArtifactReadRef(row["object_key"], row["version_id"])
 
 
 def debuginfo_ref_for_run_sync(conn: Connection, run_id: UUID) -> ArtifactReadRef | None:

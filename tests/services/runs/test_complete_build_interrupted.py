@@ -21,6 +21,7 @@ import pytest
 from psycopg_pool import AsyncConnectionPool
 
 from kdive.artifacts.storage import (
+    FetchedArtifact,
     HeadResult,
     MultipartCompletion,
     ObjectVersion,
@@ -35,11 +36,15 @@ from kdive.artifacts.uploads.uploads import ChunkEntry, ManifestEntry
 from kdive.domain.capacity.state import RunState
 from kdive.domain.catalog.artifacts import Sensitivity
 from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.kernel_config import gate
+from kdive.kernel_config.fetch import load_effective_config
 from kdive.mcp.responses import ToolResponse
 from kdive.mcp.tools.catalog.artifacts import uploads as upload_tools
 from kdive.mcp.tools.lifecycle.runs.cancel import cancel_run
 from kdive.mcp.tools.lifecycle.runs.complete_build import CompleteBuildHandlers
+from kdive.reconciler.cleanup.artifacts.artifact_retention import gc_expired_build_artifacts
 from kdive.reconciler.cleanup.uploads.uploads import repair_abandoned_uploads
+from kdive.services.runs import complete_build as complete_build_service
 from tests.clock import STORE_MTIME
 from tests.mcp.complete_build_support import (
     ctx,
@@ -132,6 +137,15 @@ class _VersionedStore:
         assert found is not None
         return found[1][start : start + length]
 
+    def get_artifact(
+        self, key: str, etag: str | None, *, version_id: str | None = None
+    ) -> FetchedArtifact:
+        assert etag is None
+        found = self._select(key, version_id)
+        if found is None:
+            raise CategorizedError(f"{key} is gone", category=ErrorCategory.STALE_HANDLE)
+        return FetchedArtifact(found[1], Sensitivity.SENSITIVE, "build")
+
     def delete_version(self, key: str, version_id: str) -> None:
         self._reach("delete_version")
         kept = [entry for entry in self.versions.get(key, []) if entry[0] != version_id]
@@ -207,6 +221,9 @@ class _VersionedStore:
         for target in batch.targets:
             self.delete_version(target.key, target.version_id)
         return True
+
+    def delete_retired_key_batch(self, key: str, limit: int) -> bool:
+        return self.delete_batch(self.capture_exact_versions(key, limit))
 
 
 def _prefix(run_id: UUID) -> str:
@@ -730,5 +747,179 @@ def test_a_recorded_result_answers_before_the_replaced_window(
             assert await _rows(conn_pool, run_id) == _ONE_PUBLICATION
             assert len(store.versions[kernel_key]) == 1
             assert (await _window(conn_pool, run_id))[0] > started
+
+    asyncio.run(_run())
+
+
+_CRASH_CONFIG = b"".join(
+    b"CONFIG_%s=y\n" % symbol
+    for symbol in (
+        b"KEXEC_CORE",
+        b"KEXEC",
+        b"CRASH_DUMP",
+        b"PROC_VMCORE",
+        b"VMCORE_INFO",
+        b"FW_CFG_SYSFS",
+        b"RELOCATABLE",
+    )
+)
+_NO_CRASH_CONFIG = _CRASH_CONFIG.replace(b"CONFIG_PROC_VMCORE=y\n", b"")
+
+
+async def _seed_with_config(
+    conn_pool: AsyncConnectionPool, store: _VersionedStore, config: bytes
+) -> tuple[UUID, str]:
+    """Seed a Run whose kernel and config are uploaded; return its id and its config key."""
+    run_id = await seed_external_run_with_manifest(
+        conn_pool, entries=[_single("kernel", _KERNEL), _single("effective_config", config)]
+    )
+    store.put(f"{_prefix(run_id)}kernel", _KERNEL)
+    config_key = f"{_prefix(run_id)}effective_config"
+    store.put(config_key, config)
+    return run_id, config_key
+
+
+def _read_configs_from(store: _VersionedStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        gate,
+        "load_effective_config",
+        lambda conn, run_id: load_effective_config(conn, run_id, store_factory=lambda: store),
+    )
+
+
+async def _crash_refusal(conn_pool: AsyncConnectionPool, run_id: UUID) -> Any:
+    async with conn_pool.connection() as conn:
+        return await gate.crash_capture_refusal(conn, run_id, arch="x86_64")
+
+
+@pytest.mark.parametrize("before_the_commit", [True, False])
+@pytest.mark.parametrize(
+    ("checked", "late", "missing"),
+    [
+        pytest.param(_CRASH_CONFIG, _NO_CRASH_CONFIG, None, id="late-config-would-refuse"),
+        pytest.param(
+            _NO_CRASH_CONFIG, _CRASH_CONFIG, ["PROC_VMCORE"], id="late-config-would-allow"
+        ),
+    ],
+)
+def test_a_late_config_does_not_replace_the_checked_one(
+    migrated_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    before_the_commit: bool,
+    checked: bytes,
+    late: bytes,
+    missing: list[str] | None,
+) -> None:
+    publish = complete_build_service.publish_or_reuse_build
+
+    async def _run() -> None:
+        async with pool(migrated_url) as conn_pool:
+            store = _VersionedStore()
+            _read_configs_from(store, monkeypatch)
+            run_id, config_key = await _seed_with_config(conn_pool, store, checked)
+
+            async def _late_then_publish(*args: Any, **kwargs: Any) -> Any:
+                if before_the_commit:
+                    store.put(config_key, late)
+                return await publish(*args, **kwargs)
+
+            monkeypatch.setattr(
+                complete_build_service, "publish_or_reuse_build", _late_then_publish
+            )
+            response = await _complete(conn_pool, run_id, store)
+            assert response.status == "succeeded", response
+            if not before_the_commit:
+                store.put(config_key, late)
+            assert [data for _, data, _ in store.versions[config_key]] == [checked, late]
+            refusal = await _crash_refusal(conn_pool, run_id)
+            assert (refusal and refusal["missing"]) == missing
+
+    asyncio.run(_run())
+
+
+def test_a_lost_config_version_refuses_and_is_never_replaced_by_the_newest(
+    migrated_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _run() -> None:
+        async with pool(migrated_url) as conn_pool:
+            store = _VersionedStore()
+            _read_configs_from(store, monkeypatch)
+            run_id, config_key = await _seed_with_config(conn_pool, store, _CRASH_CONFIG)
+            assert (await _complete(conn_pool, run_id, store)).status == "succeeded"
+            checked = store.versions[config_key][0][0]
+            store.put(config_key, _CRASH_CONFIG)
+            store.delete_version(config_key, checked)
+
+            with pytest.raises(CategorizedError) as refused:
+                await _crash_refusal(conn_pool, run_id)
+            assert refused.value.category is ErrorCategory.CONFIGURATION_ERROR
+            assert refused.value.details["reason"] == "effective_config_version_gone"
+            # The build is published. A replay reports it and leaves out the config warnings.
+            replay = await _complete(conn_pool, run_id, store)
+            assert replay.status == "succeeded", replay
+            assert "missing_boot_config" not in replay.data
+
+    asyncio.run(_run())
+
+
+def test_a_run_that_reuses_a_build_reads_its_own_config(
+    migrated_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two Runs upload the same kernel. The second gets the first one's build, not its config."""
+
+    async def _run() -> None:
+        async with pool(migrated_url) as conn_pool:
+            store = _VersionedStore()
+            _read_configs_from(store, monkeypatch)
+            first, _ = await _seed_with_config(conn_pool, store, _CRASH_CONFIG)
+            second, config_key = await _seed_with_config(conn_pool, store, _NO_CRASH_CONFIG)
+            async with conn_pool.connection() as conn:
+                await conn.execute(
+                    "UPDATE runs SET investigation_id = "
+                    "(SELECT investigation_id FROM runs WHERE id = %s) WHERE id = %s",
+                    (first, second),
+                )
+            published = await _complete(conn_pool, first, store)
+            reused = await _complete(conn_pool, second, store)
+            assert reused.status == "succeeded", reused
+            assert reused.data["build_ref"] == published.data["build_ref"]
+            store.put(config_key, _CRASH_CONFIG)
+            assert await _crash_refusal(conn_pool, first) is None
+            refusal = await _crash_refusal(conn_pool, second)
+            assert refusal["missing"] == ["PROC_VMCORE"]
+
+    asyncio.run(_run())
+
+
+def test_cleanup_keeps_the_checked_config_and_then_removes_every_version(
+    migrated_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _run() -> None:
+        async with pool(migrated_url) as conn_pool:
+            store = _VersionedStore()
+            _read_configs_from(store, monkeypatch)
+            run_id, config_key = await _seed_with_config(conn_pool, store, _CRASH_CONFIG)
+            assert (await _complete(conn_pool, run_id, store)).status == "succeeded"
+            store.put(config_key, _NO_CRASH_CONFIG)
+            async with conn_pool.connection() as conn:
+                # A window that lapsed after the publication is the reaper's to collect.
+                await upload_manifest.replace_manifest(
+                    conn,
+                    upload_manifest.UploadManifestReplaceRequest(
+                        owner_kind="runs",
+                        owner_id=run_id,
+                        prefix=_prefix(run_id),
+                        entries=[_single("effective_config", _NO_CRASH_CONFIG)],
+                        ttl=timedelta(seconds=-1),
+                    ),
+                )
+            async with conn_pool.connection() as conn:
+                assert await repair_abandoned_uploads(conn, store) == 1
+                assert await gc_expired_build_artifacts(conn, store, timedelta(days=1)) == 0
+            assert await _crash_refusal(conn_pool, run_id) is None
+
+            async with conn_pool.connection() as conn:
+                assert await gc_expired_build_artifacts(conn, store, timedelta(0)) == 1
+            assert config_key not in store.versions
 
     asyncio.run(_run())
