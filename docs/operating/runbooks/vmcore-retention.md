@@ -1,7 +1,10 @@
 # Vmcore retention rollout
 
-`KDIVE_VMCORE_RETENTION_DAYS` is an optional positive integer number of days. Unset disables
-retirement, including pending history drains. There is no numeric default. Set the same value
+`KDIVE_VMCORE_RETENTION_DAYS` is an optional positive integer number of days. While it is unset, no
+published core is deleted, and a deletion of a published pair that has begun is not continued.
+Leftovers of captures that published nothing are deleted even then; see
+[Leftovers of interrupted captures](#leftovers-of-interrupted-captures). There is no numeric
+default. Set the same value
 on server, worker and reconciler only after completing the baseline below and obtaining the
 operator's activation authorization. This runbook describes the supported transition; it does
 not authorize executing maintenance, credential changes or deletion.
@@ -28,6 +31,49 @@ Run foreign key prevents deleting its owner; job IDs deliberately have no foreig
 history collection does not erase destination ownership. No runtime role can delete journal or
 baseline rows. This policy does not reclaim kernel builds or host dump volumes.
 
+### Leftovers of interrupted captures
+
+A capture that was interrupted, or that lost to another capture of the same Run, can leave a raw
+and a redacted object that no artifact row names. No read can return them. The reconciler replaces
+both with tombstones as soon as the capture's job attempt has ended or its lease has run out. This
+needs the baseline below, but no retention time: without the baseline nothing is deleted, because a
+write from before the baseline could still arrive. An execution whose objects an artifact row does
+name, or that was imported, is not treated as a leftover. The published pair of the Run is not
+touched, and the Run stays readable. The repair `vmcore_executions_retired_count` counts these
+executions too.
+
+To see what is left, count the executions that never published:
+
+```sql
+SELECT state, count(*) FROM vmcore_capture_executions WHERE published_at IS NULL GROUP BY state;
+```
+
+`capturing` is a capture that runs or waits for this cleanup, `retiring` is a cleanup that has begun,
+and `retired` is done.
+
+After the database was restored to an earlier time, do not start the reconciler and do not call
+`ops.reconcile_now` until the object store has been checked. A core that was published after that
+time can look like a leftover in the restored database and would be deleted. This lists the keys that
+the database still knows about:
+
+```sql
+SELECT run_id, state, raw_key, redacted_key FROM vmcore_capture_executions
+WHERE published_at IS NULL AND state <> 'retired';
+```
+
+A core whose capture started after that time is not in this list. Under `local/runs/`, the upload
+orphan cleanup deletes it too. So also look in the store for `vmcore-` objects that no artifact row
+names. Copy every core that must be kept out of the store before the reconciler runs; starting it
+does not publish them again.
+
+Import the baseline before the upgraded version captures for the first time. The import refuses a
+catalog or a store that already holds cores with the new names. A deployment that captured first has
+no supported way to import it until
+[#4045](https://github.com/randomparity/kdive/issues/4045) is done: leftovers stay, and the retention
+policy cannot be activated.
+
+### What reads show
+
 Affected reads expose `data.vmcore_retention`: `server_time`, `policy_enabled`, `eligible_at`,
 `protected_until`, `retired_at`, and `protection_reason`. All timestamps are absolute UTC on
 PostgreSQL's reference clock, scoped to one Run's pair. Authorized retired reads and capture
@@ -40,8 +86,9 @@ thread before releasing that lock. Database session loss releases database prote
 analysis after authority loss. Retry the same read if evidence remains available.
 
 For issued URLs, `download_expires_at` is the actual signed validity deadline and `server_time`
-is the reference clock. Protection is persisted before returning the URL. This protects URL
-validity, not completion of an external transfer after expiration. Request another URL through
+is the reference clock. Protection is persisted before returning the URL. It lasts 15 minutes longer
+than the URL, because the database and the object store may have different clocks; `protected_until`
+shows that later time. This protects URL validity, not completion of an external transfer after expiration. Request another URL through
 `artifacts.fetch_raw` or `artifacts.get` while the evidence remains available.
 
 ## Deployment prerequisites
@@ -111,6 +158,7 @@ them. Unknown identity inventory is a HOLD, not an alternative receipt mode.
    unregistered vmcore history require explicit reconciliation before activation. Do not infer
    quiescence from object age. The importer makes no storage deletion or credential change.
 6. Verify upgraded app binaries and conditional writes; start roles with the policy unset first.
+   From this start on, leftovers of captures that published nothing are deleted.
    Obtain the separate activation authorization, then configure the same positive days value
    across all roles through the existing deployment restart path. Historical evidence can be
    eligible immediately. Monitor the named `vmcore_executions_retired_count` repair and failures.
@@ -173,7 +221,7 @@ specific ownership, configuration or identity failure; never mark the baseline m
 it. If deletion fails, keep the retirement rows and fences intact and repair the store before
 retry. Other reconciler repairs continue and the failure remains visible in the repair report.
 
-Disabling the policy stops further retention drains but cannot restore deleted bytes or clear a
+Disabling the policy stops further deletion of published pairs but cannot restore deleted bytes or clear a
 Run's retirement marker. Roll back only to a version that honors the journal, conditional writes,
 retirement marker and read protections. Keep revoked credentials revoked and old producers stopped.
 Restore evidence only through an independently approved recovery procedure; never remove a retained
