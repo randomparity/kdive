@@ -572,6 +572,39 @@ The server, the workers and the reconciler are stopped before the upgrade to thi
 0225 fails the `cycle` and `reset` jobs that were running or waited for another attempt, with
 `power_not_repeated`. An `on` or `off` is tried again.
 
+### Amendment (2026-12-27): the systemd witness of the server and reconciler (#3989)
+
+Under systemd, each start of the server and the reconciler now has a service run:
+
+- **A root witness gives the secret.** The service asks for it over a Unix socket when it starts. The
+  kernel names the caller, and systemd must name it as the main process of one of the two system
+  units. The start is recorded before the answer, and each start gets one answer. The secret is in no
+  file, environment or log. The ID of the run is systemd's ID of that start. The process turns
+  off core dumps before it asks.
+- **The unit reports its own end**, in `ExecStopPost`. The witness records it only if no other
+  process of the unit is left.
+- **A missed end is made up for.** The witness keeps a list of open runs that only root can read. The
+  next start of the unit ends the runs on it, for example after a power loss or when the database
+  was down. A run stays open while one of its processes is left.
+- **A start that cannot be recorded fails**, and systemd tries again without a limit.
+- **A lost client cannot block the end for good.** A service limits its own transactions that lock its
+  run: the database drops them after ten idle seconds.
+- **A running call is not shown as stalled** in its first five minutes. A service has no lease that
+  would tell a slow call from a stuck one.
+
+The records show what the services did. They are not evidence against code that already runs as the
+service account.
+
+Services in Compose and Helm, user units, and hosts without the witness work as before and have no
+service run. They may not change a guest without a job once such changes must be recorded.
+
+**Considered and rejected**
+
+- **A root command in `ExecStartPre` that writes the secret to a file.** judgment: it would need
+  root for something the socket already does.
+- **The worker lifecycle socket.** judgment: it serves one operator and changes workers, while this
+  one serves the two services and only records.
+
 ### Amendment (2026-12-28): forced crash (#3989)
 
 A forced crash is a recorded change of its System and follows the rules above. This replaces the limit
