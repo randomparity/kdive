@@ -543,9 +543,10 @@ refusal is `change_result_unknown` and names both ways out, `systems.reprovision
 ignores it goes on running. The proof on real guests belongs to #3949.
 
 **Hot-plugged devices** are marked lost after an `off` or a `cycle`, as before. This now happens in the
-transaction that closes the change, also if recovery closes it, and also after a partial result,
-because the guest may have lost them. After an unknown result they stay as they are until the guest
-is replaced. After a `cycle` that the guest ignored, the marks are wrong: the devices are still there.
+transaction that closes the change, also if recovery closes it. Recovery marks them after a partial
+result too, because the provider then said that the guest was changed. A call that failed does not say
+that, so the devices stay attached: a device that is gone can still be unplugged, but one that counts
+as lost cannot. After an unknown result they stay as they are until the guest is replaced. After a `cycle` that the guest ignored, the marks are wrong: the devices are still there.
 A boot also powers the guest off, but does not mark them (#3951).
 
 **While the change is open**, no other recorded change of the System begins. A crash watch and the
