@@ -640,7 +640,8 @@ A guest whose SSH server does not answer and that saves a dump is seen when it h
 take longer than the job waits. A guest that restarts after its dump is seen only if KDIVE asks while the
 dump is saved. The console must have a kernel message with a time from the current boot, because only
 such messages count. Otherwise the guest is refused with `crash_not_observable`. The server and the
-reconciler read the console log too, so they need the console directory of the worker. The `pvpanic` device of `debug.preserve_on_crash` is not enough: the Fedora
+reconciler read the console log too, so they need the console directory of the worker. If the host
+rotates the log between the mark and the crash, the crash may not be seen. The `pvpanic` device of `debug.preserve_on_crash` is not enough: the Fedora
 44 image did not report its panic through it, because libvirt kept the state "running".
 
 **Remote libvirt** has no port yet, so it refuses a forced crash (#3934). A new vmcore capture there needs
