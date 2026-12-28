@@ -158,14 +158,17 @@ def is_same_or_peer_worker(uid: int, other: int) -> bool:
     """Whether two UIDs are one user, or both are fixed worker slots of this host (#4056).
 
     The host's account database names the slots, never the file under inspection. A worker that
-    is not a slot (the operator, or the only worker of a host) therefore has no peers.
+    is not a slot (the operator, or the only worker of a host) therefore has no peers. A slot name
+    that shares the UID of an earlier account, such as root or the operator, names no slot.
     """
     if uid == other:
         return True
     slots = set()
     for name in WORKER_SLOT_ACCOUNTS:
         with contextlib.suppress(KeyError):
-            slots.add(pwd.getpwnam(name).pw_uid)
+            slot = pwd.getpwnam(name).pw_uid
+            if pwd.getpwuid(slot).pw_name == name:
+                slots.add(slot)
     return {uid, other} <= slots
 
 

@@ -6,6 +6,7 @@ import os
 import pwd
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -21,13 +22,40 @@ from tests.providers.local_libvirt.lifecycle import console_worker_slots_script
 _NAMESPACE = ["unshare", "--map-auto", "--map-root-user"]
 
 
+def _install_accounts(monkeypatch: pytest.MonkeyPatch, *accounts: tuple[str, int]) -> None:
+    """Replace the account database; as in a real one, the first account of a UID names it."""
+
+    def _find(matches: Callable[[str, int], bool]) -> SimpleNamespace:
+        for name, uid in accounts:
+            if matches(name, uid):
+                return SimpleNamespace(pw_name=name, pw_uid=uid)
+        raise KeyError("no such account")
+
+    monkeypatch.setattr(pwd, "getpwnam", lambda wanted: _find(lambda name, _: name == wanted))
+    monkeypatch.setattr(pwd, "getpwuid", lambda wanted: _find(lambda _, uid: uid == wanted))
+
+
 def _become_second_slot(monkeypatch: pytest.MonkeyPatch, *, first_slot: int) -> int:
-    """Make this process slot 2 of a host whose slot 1 has the UID ``first_slot``."""
+    """Make this process slot 2 of a host that has two slots; slot 1 has the UID ``first_slot``."""
     second = os.geteuid() + 1
-    uids = {"kdive-worker-1": first_slot, "kdive-worker-2": second}
-    monkeypatch.setattr(pwd, "getpwnam", lambda name: SimpleNamespace(pw_uid=uids[name]))
+    _install_accounts(monkeypatch, ("kdive-worker-1", first_slot), ("kdive-worker-2", second))
     monkeypatch.setattr(os, "geteuid", lambda: second)
     return second
+
+
+def _assert_refused(log: Path, reason: str) -> None:
+    """The start is refused, and neither the log nor the boot marker changes."""
+    marker = log.with_suffix(".boot")
+    marker.write_text("a" * 32)
+    before = log.read_bytes()
+
+    with pytest.raises(CategorizedError) as caught:
+        storage_module._prepare_console_log(log)
+
+    assert caught.value.category is ErrorCategory.PROVISIONING_FAILURE
+    assert str(caught.value.details["reason"]).startswith(reason)
+    assert log.read_bytes() == before
+    assert marker.read_text() == "a" * 32
 
 
 def test_slot_prepares_the_log_of_another_slot(
@@ -62,12 +90,7 @@ def test_slot_refuses_a_log_of_another_slot_without_the_shared_mode(
     log.chmod(0o660)
     _become_second_slot(monkeypatch, first_slot=os.geteuid())
 
-    with pytest.raises(CategorizedError) as caught:
-        storage_module._prepare_console_log(log)
-
-    assert caught.value.category is ErrorCategory.PROVISIONING_FAILURE
-    assert str(caught.value.details["reason"]).startswith("has mode 0660, not 0664")
-    assert log.read_bytes() == b"prior boot"
+    _assert_refused(log, "has mode 0660, not 0664")
 
 
 def test_slot_refuses_a_log_of_a_user_that_is_not_a_slot(
@@ -79,11 +102,23 @@ def test_slot_refuses_a_log_of_a_user_that_is_not_a_slot(
     owner = os.geteuid()
     _become_second_slot(monkeypatch, first_slot=owner + 7)
 
-    with pytest.raises(CategorizedError) as caught:
-        storage_module._prepare_console_log(log)
+    _assert_refused(log, f"owned by uid {owner}, not ")
 
-    assert str(caught.value.details["reason"]).startswith(f"owned by uid {owner}, not ")
-    assert log.read_bytes() == b"prior boot"
+
+@pytest.mark.parametrize("name", ["root", "operator"])
+def test_slot_name_with_the_uid_of_another_account_names_no_slot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    log = tmp_path / "guest.log"
+    log.write_bytes(b"prior boot")
+    log.chmod(0o664)
+    owner = os.geteuid()
+    slot = _become_second_slot(monkeypatch, first_slot=owner)
+    _install_accounts(
+        monkeypatch, (name, owner), ("kdive-worker-1", owner), ("kdive-worker-2", slot)
+    )
+
+    _assert_refused(log, f"owned by uid {owner}, not ")
 
 
 @pytest.mark.parametrize("log_owner_is_a_slot", [True, False])
@@ -96,6 +131,8 @@ def test_reader_trusts_the_boot_marker_of_another_slot_only(
     marker_owner = _become_second_slot(
         monkeypatch, first_slot=owner if log_owner_is_a_slot else owner + 7
     )
+    # The reader itself is the operator, not a slot.
+    monkeypatch.setattr(os, "geteuid", lambda: owner + 20)
     real_fstat = os.fstat
 
     def _owned_by_second_slot(fd: int) -> os.stat_result:

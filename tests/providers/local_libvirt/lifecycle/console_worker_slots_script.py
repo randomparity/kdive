@@ -53,14 +53,14 @@ def _reads(text: bytes, *, other_than: str = "") -> None:
 
 
 def _refuses(reason: str) -> None:
-    before = _LOG.read_bytes()
+    before = _LOG.read_bytes(), _LOG.with_suffix(".boot").read_bytes()
     try:
         _prepare_console_log(_LOG)
     except CategorizedError as exc:
         assert reason in str(exc.details["reason"]), exc.details
     else:
         raise AssertionError(f"accepted a log that {reason}")
-    assert _LOG.read_bytes() == before
+    assert (_LOG.read_bytes(), _LOG.with_suffix(".boot").read_bytes()) == before
 
 
 def _another_slot_starts_the_system() -> None:
@@ -97,6 +97,8 @@ def main(directory: str) -> None:
     root = Path(directory, "console")
     uids = {"kdive-worker-1": _SLOT_1, "kdive-worker-2": _SLOT_2}
     pwd.getpwnam = lambda name: SimpleNamespace(pw_uid=uids[name])  # ty: ignore[invalid-assignment]
+    names = {uid: name for name, uid in uids.items()}
+    pwd.getpwuid = lambda uid: SimpleNamespace(pw_name=names[uid])  # ty: ignore[invalid-assignment]
     os.umask(0o022)
     root.mkdir()
     try:
