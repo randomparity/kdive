@@ -35,10 +35,13 @@ the environment file:
 
 ```bash
 sudo useradd --system --home-dir /opt/kdive --shell /usr/sbin/nologin kdive
-sudo install -d -o kdive -g kdive /etc/kdive
+sudo install -d -o root -g root -m 0755 /etc/kdive
 sudo install -m 0640 -o kdive -g kdive \
   deploy/systemd/kdive.env.example /etc/kdive/kdive.env
 ```
+
+The directory must belong to `root`, because the [service witness](#recorded-starts-and-ends)
+requires it.
 
 Edit `/etc/kdive/kdive.env` and fill in the `KDIVE_*` values and credentials from your
 secret store; the file ships credential-less by design. Every name in it is a registered
@@ -90,6 +93,58 @@ its first boot. Stop workers when they are idle. See
 [stopping a busy worker](runbooks/live-stack.md#stopping-a-busy-worker) for what the limit covers
 and how to raise it; for the generic units, edit `kdive-worker.service` instead (add `--user` for
 the user unit).
+
+## Recorded starts and ends
+
+A recorded change to a guest that has no job belongs to one start of the server or reconciler
+([ADR-0902](../adr/0902-claim-begin-settle-and-recover-job-work.md)).
+A root service, the *service witness*, records each start and its end in the database and gives the
+process a secret for that start. No operation needs this yet; debugger calls that change a guest
+will.
+
+The [live-worker lifecycle installer](../../deploy/systemd/README.md#fixed-live-worker-lifecycle-contract)
+installs the witness and a drop-in for `kdive-server.service` and `kdive-reconciler.service`. If
+`/opt/kdive` is the checkout itself, pass `--source /opt/kdive`. Restart both units after the
+installation. The witness uses the installer's lifecycle DSN, so that DSN must name the same
+database as `kdive.env`. It needs systemd 254 and Linux 6.5 or later, and was tested with
+systemd 257 and 259. On an older kernel the start fails with `the service
+witness needs Linux 6.5 or later`.
+
+A start is recorded whatever database login the service uses. The changes that a service will record
+later need a login with the database role of that service, `kdive_server` or `kdive_reconciler`.
+`kdive.env` is shared. For separate logins, put each `KDIVE_DATABASE_URL` in the service's own file, `/etc/kdive/kdive-server.env` and `/etc/kdive/kdive-reconciler.env`. The drop-in
+reads that file after `kdive.env`. systemd reads it as root, so mode 0600 and owner `root` are enough.
+
+- **The database is down at start.** The process logs `the service witness did not record this
+  start` and exits. systemd starts it again, at first after 5 seconds and later every 30, with no limit on
+  the number of tries.
+  The type of the error is in `journalctl -u 'kdive-service-witness@*'`.
+  The journal leaves out the text of the error, because it can hold parts of the connection string.
+  To see an error of the connection, connect once as the witness does:
+
+  ```bash
+  sudo /opt/kdive-live-worker-lifecycle/.venv/bin/python -I -c \
+    'import psycopg; psycopg.connect(open("/etc/kdive/credentials/live-worker-witness.dsn").read().strip()).close()'
+  ```
+
+  No output means that the connection works, but the database did not accept the record. Look at the
+  log of PostgreSQL. Check that the migrations are applied, and that the login of the DSN has the role
+  `kdive_lifecycle_witness`.
+
+- **The end cannot be recorded.** The stop takes at most about 20 seconds longer and does not fail.
+  The next start of the unit on this host records the missed end. The same holds after a power loss
+  and after a host reboot, when systemd no longer starts the witness for the last stop.
+- **A process of an earlier start is still there.** The new start is recorded, and the witness logs
+  that earlier runs stay open. They end when the process is gone and the unit stops or starts again.
+  A System that such a run was changing stays held until then.
+- **No core dumps.** A process with a recorded start writes none, because its memory holds the secret.
+  To attach a debugger or a profiler to it, be root.
+- **Several hosts share a database.** Give each its own host name. A start on a host with the same
+  name but another boot counts as a reboot of the first one.
+
+Compose, Helm, user units and hosts without the witness have no recorded starts. The services work
+there as before. When debugger calls that change a guest are recorded, such deployments will not be
+able to make them on real hosts.
 
 ## User scope
 

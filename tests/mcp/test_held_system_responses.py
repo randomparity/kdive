@@ -96,9 +96,15 @@ def test_a_hold_refuses_every_operation_that_changes_the_system(
     asyncio.run(drive())
 
 
-@pytest.mark.parametrize("operation", ["teardown", "debug_detach"])
+@pytest.mark.parametrize(
+    ("operation", "owner_ended"),
+    [("teardown", "worker_ended"), ("debug_detach", "service_ended")],
+)
 def test_a_refusal_the_waiting_job_and_the_system_all_show_the_recovery(
-    migrated_url: str, authority_role_dsns: Callable[[str], str], operation: str
+    migrated_url: str,
+    authority_role_dsns: Callable[[str], str],
+    operation: str,
+    owner_ended: str,
 ) -> None:
     async def drive() -> None:
         async with (
@@ -124,6 +130,11 @@ def test_a_refusal_the_waiting_job_and_the_system_all_show_the_recovery(
             assert all("recovery" not in data for data in await reads())
 
             effect, holder = await hold_system(owner, system, operation=operation)
+            # The System shows a call that a service is still making only after five minutes.
+            await owner.execute(
+                "UPDATE effects SET begun_at = begun_at - interval '6 minutes' WHERE id = %s",
+                (effect,),
+            )
             expected = partial(_recovery, system, operation=operation)
             refused = await control_tools.power_system(
                 pool, _CTX, system_id=str(system), action=PowerAction.OFF.value
@@ -131,7 +142,7 @@ def test_a_refusal_the_waiting_job_and_the_system_all_show_the_recovery(
             assert refused.error_category == "conflict"
             assert refused.data["reason"] == "system_held"
             for data in [refused.data, *await reads()]:
-                assert _shown(data) == expected("worker_ended", "provider_idle")
+                assert _shown(data) == expected(owner_ended, "provider_idle")
 
             await end_owner(owner, holder)
             for data in await reads():
