@@ -812,7 +812,9 @@ runs as usual.
 A debugger call that changes a guest is a recorded change of its System, owned by the service run of
 the server. This replaces the statement of the amendment "changes that a service makes" that
 `debug_detach` is the only operation of a service. **Only the fake provider records these calls so
-far.** On local-libvirt and remote-libvirt the debugger works as before, without a record.
+far.** On local-libvirt and remote-libvirt the debugger works as before, without a record. One detail
+is new on every provider: a call waits for an earlier call of its session before it looks whether the
+System is held, because on a provider that records, the earlier call is itself what holds it.
 
 **What is recorded.** Attaching, continuing, interrupting, stepping, and setting or clearing a
 breakpoint or watchpoint. The first call of a session attaches gdb, so even a read can record an
