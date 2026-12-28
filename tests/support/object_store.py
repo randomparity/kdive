@@ -56,7 +56,16 @@ class CreateOnlyStore:
     def head(self, key: str) -> HeadResult | None:
         if key not in self.objects:
             return None
-        return HeadResult(len(self.objects[key]), None, "etag", datetime.now(UTC), "v1")
+        request = next(created for created in reversed(self.created) if created.key == key)
+        return HeadResult(
+            len(self.objects[key]),
+            None,
+            "etag",
+            datetime.now(UTC),
+            "v1",
+            sensitivity=request.sensitivity,
+            metadata=request.metadata,
+        )
 
     def delete_version(self, key: str, version_id: str) -> None:
         assert version_id == "v1"

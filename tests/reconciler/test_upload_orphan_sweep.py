@@ -1069,7 +1069,7 @@ def test_an_object_rewritten_between_the_listing_and_the_delete_is_not_reclaimed
     before their ``artifacts`` row commits, and both reuse a deterministic key name. So a rowless
     key that outlived the threshold and is then re-written has, for the length of that PUT, no row
     to protect it — only its mtime. Re-checking the *listed* mtime would find it stale and delete
-    bytes that were just written, and ``finalize_capture`` would then commit rows against an object
+    bytes that were just written, and ``capture_handler`` would then commit rows against an object
     that no longer exists. ``repair_leaked_images`` is not exposed to this because image publishes
     are row-before-object; under ``local/runs/`` the ordering is reversed.
     """
