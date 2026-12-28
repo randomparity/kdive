@@ -29,7 +29,7 @@ from kdive.processes import reconciler, server
 from kdive.processes.lifecycle import service_run
 from kdive.processes.lifecycle.service_run import request_service_run
 from kdive.processes.lifecycle.systemd import service_witness
-from kdive.processes.lifecycle.systemd.service_witness import Host, read_private, serve
+from kdive.processes.lifecycle.systemd.service_witness import Host, read_dsn, serve
 from kdive.security.secrets.secret_registry import SecretRegistry
 from tests.conftest import _RoleDsns
 
@@ -278,6 +278,19 @@ def test_a_start_makes_up_for_an_end_that_was_missed(systemd: FakeSystemd) -> No
     assert systemd.ended() == {first: True, second: False}
 
 
+def test_a_start_is_listed_before_it_is_recorded(systemd: FakeSystemd) -> None:
+    boot = systemd.tmp / "proc/sys/kernel/random/boot_id"
+    boot.write_text("")
+    assert "error" in systemd.ask("start")
+    assert systemd.rows() == {}
+    listed = systemd.state / f"{UNIT}.json"
+    assert json.loads(listed.read_text()) == [str(systemd.run)]
+    boot.write_text(BOOT)
+    second = systemd.starts()
+    systemd.ask("start")
+    assert json.loads(listed.read_text()) == [str(second)]
+
+
 def test_a_run_stays_open_while_one_of_its_processes_is_left(
     systemd: FakeSystemd, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -342,20 +355,20 @@ def test_the_stop_command_of_the_unit_asks_for_the_end(
 def _private(tmp_path: Path) -> Path:
     (tmp_path / "a/b").mkdir(parents=True, mode=0o755)
     file = tmp_path / "a/b/dsn"
-    file.write_text("secret\n")
+    file.write_text("host=db password=secret\n")
     file.chmod(0o600)
     return file
 
 
 def _read(tmp_path: Path) -> str:
-    return read_private(Path("a/b/dsn"), root=tmp_path, owner=os.getuid())
+    return read_dsn(Path("a/b/dsn"), root=tmp_path, owner=os.getuid())
 
 
 def test_the_witness_reads_a_private_file(tmp_path: Path) -> None:
     _private(tmp_path)
-    assert _read(tmp_path) == "secret"
+    assert _read(tmp_path) == "host=db password=secret"
     with pytest.raises(PermissionError):
-        read_private(Path("a/b/dsn"), root=tmp_path, owner=os.getuid() + 1)
+        read_dsn(Path("a/b/dsn"), root=tmp_path, owner=os.getuid() + 1)
 
 
 @pytest.mark.parametrize("fault", ["directory", "readable", "link", "linked-directory", "hardlink"])
@@ -377,6 +390,16 @@ def test_the_witness_refuses_a_file_that_others_could_read_or_replace(
         _read(tmp_path)
     if fault == "directory":
         assert str(raised.value).startswith(f"{tmp_path / 'a'} must belong to root")
+
+
+@pytest.mark.parametrize(
+    "content", [b"", b"postgresql:///db?password=secret%zz", b"password=a secret", b"secret\xff"]
+)
+def test_a_broken_connection_string_is_not_shown(tmp_path: Path, content: bytes) -> None:
+    _private(tmp_path).write_bytes(content)
+    with pytest.raises(ValueError, match="has no connection string") as raised:
+        _read(tmp_path)
+    assert "secret" not in str(raised.value)
 
 
 class _OldKernel(socket.socket):

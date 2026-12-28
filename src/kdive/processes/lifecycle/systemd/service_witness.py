@@ -28,6 +28,7 @@ from pathlib import Path
 from uuid import UUID
 
 import psycopg
+from psycopg.conninfo import conninfo_to_dict
 
 SERVICES = {"kdive-server.service": "server", "kdive-reconciler.service": "reconciler"}
 
@@ -252,8 +253,8 @@ def serve(connection: socket.socket, host: Host, state: Path, read_dsn: Callable
         pidfd = _pidfd_of_peer(connection)
         try:
             connection.settimeout(_REQUEST_SECONDS)
-            with connection.makefile("rb") as lines:
-                request = lines.readline(16)
+            # The clients send their few bytes at once, so a caller that sends slowly gets no wait.
+            request = connection.recv(16)
             reply = answer(request, pidfd, host, state, read_dsn())
         finally:
             os.close(pidfd)
@@ -268,8 +269,8 @@ def serve(connection: socket.socket, host: Host, state: Path, read_dsn: Callable
     connection.sendall(json.dumps(reply).encode() + b"\n")
 
 
-def read_private(path: Path, *, root: Path = Path("/"), owner: int = 0) -> str:
-    """Read a file below ``root`` that nobody but ``owner`` can read, replace or redirect."""
+def read_dsn(path: Path, *, root: Path = Path("/"), owner: int = 0) -> str:
+    """Read a connection string that nobody but ``owner`` can read, replace or redirect."""
     flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
     descriptor = os.open(root, flags | os.O_DIRECTORY)
     try:
@@ -287,18 +288,24 @@ def read_private(path: Path, *, root: Path = Path("/"), owner: int = 0) -> str:
             descriptor, reached = child, reached / part
         if not stat.S_ISREG(found.st_mode) or found.st_nlink != 1:
             raise PermissionError(f"{root / path} is not a plain file")
-        text = os.read(descriptor, 4096).decode().strip()
+        content = os.read(descriptor, 4096)
     finally:
         os.close(descriptor)
+    # The errors of the decoder and of the database client would show parts of the password.
+    try:
+        text = content.decode().strip()
+        conninfo_to_dict(text)
+    except UnicodeDecodeError, psycopg.ProgrammingError:
+        text = ""
     if not text:
-        raise ValueError(f"{root / path} is empty")
+        raise ValueError(f"{root / path} has no connection string")
     return text
 
 
 def main() -> int:
     """Serve the connection that systemd passes as standard input."""
     with socket.socket(fileno=0) as connection:
-        serve(connection, Host(), _STATE, lambda: read_private(_DSN))
+        serve(connection, Host(), _STATE, lambda: read_dsn(_DSN))
     return 0
 
 

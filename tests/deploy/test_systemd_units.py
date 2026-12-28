@@ -187,4 +187,6 @@ def test_the_service_witness_takes_nothing_from_an_environment_file() -> None:
         "RuntimeMaxSec=60",
         "NoNewPrivileges=yes",
         "CapabilityBoundingSet=",
+        # "yes" would close /root, and the database client then cannot use TLS.
+        "ProtectHome=tmpfs",
     } <= set(unit)

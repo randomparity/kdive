@@ -389,8 +389,8 @@ Under systemd, each start of the server and the reconciler now has a service run
 - **A root witness gives the secret.** The service asks for it over a Unix socket when it starts. The
   kernel names the caller, and systemd must name it as the main process of one of the two system
   units. The start is recorded before the answer, and each start gets one answer. The secret is in no
-  file, environment or log. The ID of the run is systemd's ID of that start. The process allows no
-  core dump, and no other process of its account can read its memory.
+  file, environment or log. The ID of the run is systemd's ID of that start. The process turns
+  off core dumps before it asks.
 - **The unit reports its own end**, in `ExecStopPost`. The witness records it only if no other
   process of the unit is left.
 - **A missed end is made up for.** The witness keeps a list of open runs that only root can read. The

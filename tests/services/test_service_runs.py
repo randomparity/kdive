@@ -24,6 +24,7 @@ from tests.reconciler.conftest import connect, seed_system
 from tests.support.effects import (
     BOOT_1,
     BOOT_2,
+    add_incarnation,
     add_service_run,
     credential_hash,
     hold_system,
@@ -491,5 +492,20 @@ def test_a_call_that_a_service_is_making_is_not_shown_as_stalled(migrated_url: s
         ended = await effects.read_stalled_hold(owner, system)
         assert ended is not None
         assert ended.recovery()["missing_evidence"] == ["provider_idle"]
+
+    _run(migrated_url, drive)
+
+
+@pytest.mark.parametrize("boot_id", [BOOT_1, "", None])
+def test_only_a_recorded_boot_id_lets_a_reboot_be_recognized(
+    migrated_url: str, boot_id: str | None
+) -> None:
+    async def drive(owner: AsyncConnection, _system: UUID) -> None:
+        binding = local_binding(boot_id=boot_id or "")
+        if boot_id is None:
+            del binding["boot_id"]
+        await add_incarnation(owner, "worker-a", binding)
+        found = await effects.worker_has_boot_id(owner, credential=SecretStr("worker-a"))
+        assert found is (boot_id == BOOT_1)
 
     _run(migrated_url, drive)
