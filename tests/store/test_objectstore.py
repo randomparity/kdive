@@ -605,6 +605,7 @@ def _conditional_request() -> ConditionalArtifactWriteRequest:
 
 def test_create_if_absent_sends_precondition_metadata_and_returns_identity() -> None:
     client = _RecordingPutClient()
+    digest = base64.b64encode(hashlib.sha256(b"payload").digest()).decode("ascii")
 
     result = ObjectStore(client, "the-bucket").create_if_absent(_conditional_request())
 
@@ -613,6 +614,7 @@ def test_create_if_absent_sends_precondition_metadata_and_returns_identity() -> 
         "Key": "internal/capture-publication/probe",
         "Body": b"payload",
         "IfNoneMatch": "*",
+        "ChecksumSHA256": digest,
         "Metadata": {
             "operation-id": "op-1",
             "publication-kind": "capture",
@@ -626,6 +628,7 @@ def test_create_if_absent_sends_precondition_metadata_and_returns_identity() -> 
         Sensitivity.SENSITIVE,
         "capture",
         "put-version-1",
+        digest,
     )
 
 

@@ -280,11 +280,17 @@ def _require_stored(
             category=ErrorCategory.INFRASTRUCTURE_FAILURE,
         )
     for stored in (output.raw, output.redacted):
+        if stored.sha256_b64 is None:
+            raise CategorizedError(
+                "provider returned a vmcore object without its SHA-256",
+                category=ErrorCategory.INFRASTRUCTURE_FAILURE,
+            )
         head = store.head(stored.key)
         if (
             head is None
             or head.version_id != stored.version_id
             or head.etag != stored.etag
+            or head.checksum_sha256 not in (None, stored.sha256_b64)
             or head.metadata.get("vmcore-execution") != str(execution.id)
             or head.metadata.get("vmcore-kind") != "capture"
             or head.sensitivity != stored.sensitivity
