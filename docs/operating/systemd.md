@@ -115,7 +115,7 @@ reads that file after `kdive.env`. systemd reads it as root, so mode 0600 and ow
 - **The database is down at start.** The process logs `the service witness did not record this
   start` and exits. systemd starts it again, at first after 5 seconds and later every 30, with no limit on
   the number of tries.
-  The cause is in `journalctl -u 'kdive-service-witness@*'`.
+  The type of the error is in `journalctl -u 'kdive-service-witness@*'`.
 - **The end cannot be recorded.** The stop takes at most about 20 seconds longer and does not fail.
   The next start of the unit on this host records the missed end. The same holds after a power loss
   and after a host reboot, when systemd no longer starts the witness for the last stop.
