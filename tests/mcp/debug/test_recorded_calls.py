@@ -203,7 +203,7 @@ def test_a_caller_that_leaves_does_not_end_the_change_early(migrated_url: str) -
 
 def test_the_sweep_and_shutdown_save_what_was_not_saved(migrated_url: str, tmp_path: Path) -> None:
     async def run() -> None:
-        async with open_pool(migrated_url) as pool:
+        async with asyncio.timeout(20), open_pool(migrated_url) as pool:
             changes = DebugChanges(pool, None)
             owner = DebugRuntimeResolver(
                 ProviderResolver({}), changes=changes, transcript_dir=tmp_path
