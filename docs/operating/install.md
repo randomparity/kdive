@@ -387,8 +387,9 @@ See [remote-libvirt](providers/remote-libvirt.md) for remote-provider requiremen
 
 ### Provider limits while 0.6.0 is in development
 
-A provision, reprovision, teardown, kernel install, boot, power action, forced crash or SysRq command
-now starts only if KDIVE could later prove that an interrupted one has ended (#3940, #3941, #3942, #3989).
+A provision, reprovision, teardown, kernel install, boot, power action, forced crash, SysRq command or
+vmcore capture now starts only if KDIVE could later prove that an interrupted one has ended (#3940,
+#3941, #3942, #3943, #3989).
 
 - **Remote-libvirt cannot prove that yet.** Provision and teardown there fail with
   `provider_change_not_recoverable`, except for Systems that the provider-host authority owns.
