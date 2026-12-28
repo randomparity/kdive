@@ -22,7 +22,7 @@ import functools
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, LiteralString
+from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
 from psycopg import AsyncConnection
@@ -35,7 +35,6 @@ from kdive.domain.lifecycle.records import Run, System
 from kdive.domain.lifecycle.run_steps import (
     BOOT_OUTCOME_CRASHED_HALTED_LIVE,
     BOOT_OUTCOME_EXPECTED_CRASH_OBSERVED,
-    RUN_STEP_SUCCEEDED,
     parse_boot_outcome,
 )
 from kdive.kernel_config.gate import debuginfo_warning
@@ -227,20 +226,6 @@ async def _system_for_run(conn: AsyncConnection, run: Run) -> System | None:
     return await SYSTEMS.get(conn, run.require_system_id())
 
 
-async def _succeeded_boot_result(conn: AsyncConnection, run_id: UUID) -> dict[str, Any] | None:
-    """Return the succeeded ``boot`` step result for ``run_id`` when one exists."""
-    query: LiteralString = (
-        "SELECT result FROM run_steps WHERE run_id = %s AND step = 'boot' AND state = %s"
-    )
-    async with conn.cursor() as cur:
-        await cur.execute(query, (run_id, RUN_STEP_SUCCEEDED))
-        row = await cur.fetchone()
-    if row is None:
-        return None
-    result = row[0]
-    return result if isinstance(result, dict) else {}
-
-
 async def _system_occupied(
     conn: AsyncConnection, system_id: UUID, transport: DebugTransportKind
 ) -> bool:
@@ -373,6 +358,7 @@ class DebugSessionHandlers:
         if run is None or run.project not in ctx.projects:
             return _config_error(str(run_id))
         require_role(ctx, run.project, Role.CONTRIBUTOR)
+        boot = await debug_lifecycle.succeeded_boot(conn, run.id)
         system = await _attach_preconditions(conn, run, transport)
         if isinstance(system, ToolResponse):
             return system
@@ -406,6 +392,7 @@ class DebugSessionHandlers:
             session_id=session_id,
             transport=transport,
             connector=resources.connector,
+            checked_boot=boot,
             missing_debuginfo=missing,
         )
         probe = _runtime_probe(system, transport, missing, resources.live_introspector)
@@ -698,8 +685,8 @@ async def _attach_preconditions(
             suggested_next_actions=["runs.get"],
             data={"current_status": run.state.value},
         )
-    boot_result = await _succeeded_boot_result(conn, run.id)
-    if boot_result is None:
+    boot = await debug_lifecycle.succeeded_boot(conn, run.id)
+    if boot is None:
         return ToolResponse.failure(
             str(run.id),
             ErrorCategory.CONFIGURATION_ERROR,
@@ -707,9 +694,9 @@ async def _attach_preconditions(
             suggested_next_actions=["runs.boot", "runs.get"],
             data={"reason": "boot_first"},
         )
-    boot_outcome = parse_boot_outcome(boot_result.get("boot_outcome"))
+    boot_outcome = parse_boot_outcome(boot.result.get("boot_outcome"))
     if boot_outcome == BOOT_OUTCOME_EXPECTED_CRASH_OBSERVED and not (
-        transport == _GDBSTUB and _gdbstub_recorded_available(boot_result)
+        transport == _GDBSTUB and _gdbstub_recorded_available(boot.result)
     ):
         # An expected console_crash leaves the System READY, so vmcore.fetch always rejects and
         # postmortem.crash only self-corrects back to the console (#759). The non-gdbstub refusal

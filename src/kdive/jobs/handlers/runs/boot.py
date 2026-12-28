@@ -52,6 +52,7 @@ from kdive.services.effects import (
 )
 from kdive.services.runs.guest_kernel import kernel_refusal
 from kdive.services.runs.steps import step_progress
+from kdive.services.systems.reclaim import guest_is_leaving
 from kdive.store.objectstore import ObjectStore
 
 _log = logging.getLogger(__name__)
@@ -117,6 +118,8 @@ async def _run_boot_and_capture_outcome(
             )
             if crash is not None:
                 return crash
+        if matched_line is not None:
+            raise boot_evidence.crash_not_saved(run, exc) from exc
         raise
     text = await console.read()
     artifact = await console.save(text)
@@ -234,7 +237,7 @@ async def _begin(
 
     Raises:
         SystemHeld: Another change is open. The job runs again later.
-        CategorizedError: The guest does not hold the kernel of this Run.
+        CategorizedError: The guest does not hold the kernel of this Run, or a teardown waits.
     """
     async with before_call(conn, job, system.id):
         await require_free(conn, system.id)
@@ -244,6 +247,14 @@ async def _begin(
         progress = await step_progress(conn, run.id)
         if progress.boot == RUN_STEP_SUCCEEDED:
             return None
+        # Each attempt holds the System, so a boot that keeps failing would delay a teardown.
+        if await guest_is_leaving(conn, system):
+            raise CategorizedError(
+                "this System is about to be torn down, so the guest was not booted",
+                category=ErrorCategory.CONFIGURATION_ERROR,
+                details={"reason": "system_not_ready"},
+                terminal=True,
+            )
         return await begin(
             conn,
             job,

@@ -135,6 +135,10 @@ async def _plan_rotation(
         _log.info("system %s is no longer live; rotating nothing", system_id)
         return None
     start = await read_cursor(conn, system_id)
+    # Before the text, so that a boot that begins during the read does not get the text of the boot
+    # before it. A boot is recorded a moment before it empties the log, so a rotation at just that
+    # moment can still name the wrong one of the two Runs.
+    run_id = await _resolve_run_id(conn, system_id)
     try:
         boot, text = await asyncio.to_thread(read_boot_log, console_log_path(system_id))
     except CategorizedError:
@@ -145,7 +149,7 @@ async def _plan_rotation(
         )
         return None
     result = rotate(start, text, boot, redact)
-    return _Plan(start, result, await _resolve_run_id(conn, system_id))
+    return _Plan(start, result, run_id)
 
 
 async def _save(

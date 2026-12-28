@@ -7,6 +7,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 
 import psycopg
+import pytest
 from psycopg_pool import AsyncConnectionPool
 from pydantic import SecretStr
 
@@ -24,9 +25,10 @@ from kdive.jobs.handlers.external_boot.lifecycle import activate_handler
 from kdive.jobs.handlers.external_boot.ports import ExternalBootHandlerPorts
 from kdive.jobs.models import HandlerRegistry
 from kdive.jobs.worker import Worker
-from kdive.mcp.tools.debug.sessions.lifecycle import _attach_preconditions, _succeeded_boot_result
+from kdive.mcp.tools.debug.sessions.lifecycle import _attach_preconditions
 from kdive.mcp.tools.lifecycle.runs.steps import boot_run
 from kdive.security.secrets.secret_registry import SecretRegistry
+from kdive.services.debug.lifecycle import succeeded_boot
 from tests.jobs.handlers.external_boot.conftest import resolver_for, role_connection
 from tests.jobs.handlers.external_boot.seeding import (
     AUTHORITY_INSTANCE,
@@ -94,12 +96,13 @@ def test_committed_activation_records_succeeded_boot_step(
         ) as pool:
             assert await _worker(pool, case)._commit_external_result(job, result) is False
         async with await psycopg.AsyncConnection.connect(migrated_url, autocommit=True) as observer:
-            step = await _succeeded_boot_result(observer, case.vehicle.run_id)
+            step = await succeeded_boot(observer, case.vehicle.run_id)
             persisted = await JOBS.get(observer, job.id)
             built_run = await RUNS.get(observer, case.vehicle.run_id)
             assert built_run is not None
             gate = await _attach_preconditions(observer, built_run, "drgn-live")
-        assert step == {"system_id": str(case.vehicle.system_id), "boot_outcome": "ready"}
+        assert step is not None
+        assert step.result == {"system_id": str(case.vehicle.system_id), "boot_outcome": "ready"}
         assert persisted is not None and persisted.state is JobState.SUCCEEDED
         assert isinstance(gate, System)
 
@@ -119,7 +122,7 @@ def test_worker_with_wrong_incarnation_cannot_publish_boot_readiness(
                 is False
             )
         async with await psycopg.AsyncConnection.connect(migrated_url, autocommit=True) as observer:
-            assert await _succeeded_boot_result(observer, case.vehicle.run_id) is None
+            assert await succeeded_boot(observer, case.vehicle.run_id) is None
             persisted = await JOBS.get(observer, job.id)
         assert persisted is not None and persisted.state is JobState.RUNNING
 
@@ -177,5 +180,40 @@ def test_force_boot_preserves_active_authority_admission_and_readiness(
             "boot_outcome": "ready",
         }
         assert after == before
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("force", [False, True], ids=["plain", "forced"])
+def test_a_canceled_authority_boot_is_not_started_again(
+    migrated_url: str, authority_role_dsns: Callable[[str], str], force: bool
+) -> None:
+    async def run() -> None:
+        case, job, _result = await _prepared_activation(migrated_url, authority_role_dsns)
+        run_id = case.vehicle.run_id
+        config.load({"KDIVE_EXTERNAL_BOOT_AUTHORITY_INSTANCE": AUTHORITY_INSTANCE})
+        async with AsyncConnectionPool(migrated_url, min_size=1, max_size=2, open=False) as admin:
+            async with admin.connection() as seed:
+                await seed.execute("UPDATE resources SET name = 'authority-host'")
+                await seed.execute(
+                    "UPDATE jobs SET state = 'canceled', dedup_key = %s WHERE id = %s",
+                    (f"{run_id}:boot", job.id),
+                )
+            await mark_authority_owned(admin, str(case.vehicle.system_id), AUTHORITY_INSTANCE)
+            async with AsyncConnectionPool(
+                authority_role_dsns("kdive_server"), min_size=1, max_size=2, open=False
+            ) as server:
+                response = await boot_run(
+                    server,
+                    ctx(),
+                    str(run_id),
+                    force=force,
+                    resolver=provider_resolver(profile_policy=LOCAL_PROFILE_POLICY),
+                )
+            async with admin.connection() as observer:
+                after = await JOBS.get(observer, job.id)
+        assert (response.object_id, response.status) == (str(job.id), "canceled"), response
+        assert response.data["replayed"] is True
+        assert after is not None and after.state is JobState.CANCELED
 
     asyncio.run(run())

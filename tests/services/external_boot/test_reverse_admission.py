@@ -1376,6 +1376,7 @@ def test_debug_attach_is_denied_for_a_run_that_does_not_own_the_activation(
                     session_id=uuid4(),
                     transport="gdbstub",
                     connector=cast(Any, connector),
+                    checked_boot=await debug_lifecycle.succeeded_boot(conn, run.id),
                 )
                 with pytest.raises(ExternalBootDenied) as denied:
                     await debug_lifecycle.insert_session_locked(
@@ -1408,6 +1409,7 @@ def test_debug_attach_is_admitted_for_the_run_that_owns_the_activation(
                     session_id=uuid4(),
                     transport="gdbstub",
                     connector=cast(Any, connector),
+                    checked_boot=await debug_lifecycle.succeeded_boot(conn, run.id),
                 )
                 admitted = await debug_lifecycle.insert_session_locked(
                     conn, _ctx(), request, TransportHandle("handle-1")
@@ -1466,6 +1468,7 @@ def test_a_non_owning_run_may_detach_in_a_restricting_state(
                         session_id=uuid4(),
                         transport="gdbstub",
                         connector=cast(Any, connector),
+                        checked_boot=await debug_lifecycle.succeeded_boot(conn, run.id),
                     ),
                     TransportHandle("handle-1"),
                 )
@@ -1950,9 +1953,9 @@ async def _mark_step(pool: AsyncConnectionPool, run_id: str, step: str) -> None:
         )
 
 
-# (step, prior job state, whether the step's `run_steps` row exists). Both rows are replays the
-# hand-listed `{QUEUED, RUNNING}` probe reported as absent: under `NEVER` (row present) a
-# `succeeded` job is returned unchanged, and under `TERMINAL` (no row) a `canceled` one is.
+# (step, prior job state, whether the step's `run_steps` row exists). A `succeeded` job is a replay
+# that the hand-listed `{QUEUED, RUNNING}` probe reported as absent: under `NEVER` (row present) it
+# is returned unchanged. A `canceled` job has no row, and a repeat is fresh work (#3942).
 _SETTLED_STEP_ARMS = [
     ("install", "succeeded", True),
     ("install", "canceled", False),
@@ -1962,7 +1965,7 @@ _SETTLED_STEP_ARMS = [
 
 
 @pytest.mark.parametrize(("step", "prior_state", "has_row"), _SETTLED_STEP_ARMS)
-def test_a_settled_step_repeat_still_replays_under_an_activation(
+def test_a_settled_step_repeat_under_an_activation_is_a_replay_or_refused(
     migrated_url: str,
     seeded_activation: SeedActivation,
     step: str,
@@ -1971,10 +1974,10 @@ def test_a_settled_step_repeat_still_replays_under_an_activation(
 ) -> None:
     """The step sites' replay is wider than a live job, and the guard must sit behind all of it.
 
-    `_locked_enqueue` passes `NEVER` when the step's `run_steps` row is present and `TERMINAL`
-    when it is absent, so a `succeeded` job under the first and a `canceled` job under the second
-    are both returned unchanged — the repeat commits nothing. The differential gate above only
-    ever reaches a `queued` prior, which is why these arms are their own test (#2117 review).
+    `_locked_enqueue` passes `NEVER` when the step's `run_steps` row is present, so a `succeeded`
+    job is returned unchanged and the repeat commits nothing. Without the row a `canceled` job
+    would start again, so the guard decides. The differential gate above only ever reaches a
+    `queued` prior, which is why these arms are their own test (#2117 review).
     """
 
     async def _run() -> tuple[ToolResponse, ToolResponse]:
@@ -2001,6 +2004,9 @@ def test_a_settled_step_repeat_still_replays_under_an_activation(
 
     first, repeat = asyncio.run(_run())
     assert first.status == "queued", first.model_dump()
+    if not has_row:
+        assert repeat.error_category == "conflict", repeat.model_dump()
+        return
     assert repeat.error_category is None, repeat.model_dump()
     assert repeat.object_id == first.object_id
 
