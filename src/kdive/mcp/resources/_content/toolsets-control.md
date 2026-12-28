@@ -101,6 +101,10 @@ in the guest can make a running guest look crashed, so CRASHED is no proof again
 A guest with one virtual CPU whose SSH server did not answer before the request, and that saves no dump,
 is not seen to crash. Give it a second CPU if you need the crash.
 
+A guest with several virtual CPUs can be called CRASHED although it still runs, if all of this is true:
+its SSH server did not answer before the request, a root user in the guest wrote a panic line to the
+kernel log after the request, and one program keeps one CPU busy while the others are idle.
+
 If the host rotates the console log between the request and the crash, KDIVE may not see the crash. The
 System then stays CRASHING, and `systems.reprovision` or `systems.teardown` is the way out.
 
