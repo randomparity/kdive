@@ -22,7 +22,8 @@ and reconciler units.
 `kdive-live-server.service` and `kdive-live-reconciler.service` run the operator's checkout as the
 operator. `scripts/live-stack/stack-services.sh` writes what they run and starts them. A
 [polkit rule](polkit/50-kdive-live-stack.rules) lets members of `kdive-live-control` start, stop and
-restart exactly these two units; they cannot enable or change them.
+restart exactly these two units; they cannot enable or change them. If you remove the units, remove
+this rule first.
 
 On a disposable hosted runner, install the contract after the checkout's `uv sync`. Supply the
 lifecycle-witness member DSN on standard input so it is absent from the installer command line:

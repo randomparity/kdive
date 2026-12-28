@@ -1049,6 +1049,8 @@ elif systemctl cat kdive-server.service >/dev/null 2>&1 ||
     "docs/operating/systemd.md explains, and run this installer again." >&2
   exit 1
 else
-  echo "That is normal before the first start of the database. If this host will run" \
-    "kdive-server or kdive-reconciler, run this installer again when the database is ready." >&2
+  echo "If the database is not ready yet, that is normal. Otherwise correct the cause above, which" \
+    "docs/operating/systemd.md explains: until the witness can record, kdive-live-server and" \
+    "kdive-live-reconciler do not start. If this host will run kdive-server or kdive-reconciler," \
+    "run this installer again when the database is ready." >&2
 fi

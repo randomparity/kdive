@@ -285,8 +285,9 @@ configured_worker_count() {
 LIVE_UNITS=(kdive-live-server.service kdive-live-reconciler.service)
 LIVE_UNIT_LAUNCH_DIR=/run/kdive/live-stack
 
+# Succeeds only for the operator that they were installed for: the units run as that account.
 live_units_installed() {
-  systemctl cat "${LIVE_UNITS[@]}" >/dev/null 2>&1 && [[ -d "$LIVE_UNIT_LAUNCH_DIR" ]]
+  systemctl cat "${LIVE_UNITS[@]}" >/dev/null 2>&1 && [[ -O "$LIVE_UNIT_LAUNCH_DIR" ]]
 }
 
 manage_live_units() {
@@ -303,7 +304,8 @@ write_live_unit_launch() (
   service="$1" log="${log_dir}/$1.log" mask="$(umask)"
   # Each daemon gets its own database login only (#1929), and the witness socket from its unit.
   unset KDIVE_HARNESS_DATABASE_URL KDIVE_MIGRATION_DATABASE_URL KDIVE_SERVER_DATABASE_URL \
-    KDIVE_WORKER_DATABASE_URL KDIVE_RECONCILER_DATABASE_URL KDIVE_SERVICE_RUN_SOCKET
+    KDIVE_WORKER_DATABASE_URL KDIVE_RECONCILER_DATABASE_URL KDIVE_LIFECYCLE_WITNESS_DATABASE_URL \
+    KDIVE_SERVICE_RUN_SOCKET
   export KDIVE_DATABASE_URL="$2"
   : >"$log" || exit 1
   umask 077
@@ -324,8 +326,9 @@ restart_host_processes() {
     return 1
   }
   live_units_installed || {
-    echo "this host lacks the units of the live server and reconciler. Run" >&2
-    echo "deploy/systemd/install-live-worker-lifecycle.sh from this checkout again." >&2
+    echo "this host lacks the units of the live server and reconciler, or they belong to another" >&2
+    echo "operator than $(id -un). Run deploy/systemd/install-live-worker-lifecycle.sh from this" >&2
+    echo "checkout again." >&2
     return 1
   }
   mkdir -p "$log_dir"
@@ -370,11 +373,17 @@ DAEMON_SETTLE_SECONDS=15
 
 wait_for_daemons_to_settle() {
   local elapsed unit
+  local -A restarts
+  # Some versions of systemd still show the count of an earlier start.
+  for unit in "${LIVE_UNITS[@]}"; do
+    restarts[$unit]="$(systemctl show --property=NRestarts --value "$unit")"
+  done
   for ((elapsed = 0; elapsed < DAEMON_SETTLE_SECONDS; elapsed++)); do
     sleep 1
     for unit in "${LIVE_UNITS[@]}"; do
       systemctl is-active --quiet "$unit" &&
-        [[ "$(systemctl show --property=NRestarts --value "$unit")" == 0 ]] && continue
+        [[ "$(systemctl show --property=NRestarts --value "$unit")" == "${restarts[$unit]}" ]] &&
+        continue
       echo "${unit} exited during startup; systemd keeps trying to start it" >&2
       echo "check ${log_dir}/*.log — 'no database connection within' means the backend was" >&2
       echo "unreachable, or its credentials or database name are wrong. For 'the service witness" >&2

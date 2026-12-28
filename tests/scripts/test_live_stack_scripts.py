@@ -465,9 +465,10 @@ def test_configured_worker_count_rejects_an_int64_wrapping_value() -> None:
 def test_bring_up_fails_when_a_daemon_exits_or_was_started_again(
     active: str, restarts: int, settles: bool
 ) -> None:
+    """The count can still hold the restarts of an earlier start, which do not matter."""
     result = _lib(
-        "set -u\nsleep() { :; }\n"
-        f'systemctl() {{ if [[ "$1" == show ]]; then echo {restarts}; else {active}; fi; }}\n'
+        f"set -u\ncount=3\nsleep() {{ count={3 + restarts}; }}\n"
+        f'systemctl() {{ if [[ "$1" == show ]]; then echo "$count"; else {active}; fi; }}\n'
         "wait_for_daemons_to_settle\n",
     )
     assert (result.returncode == 0) is settles, result.stderr
@@ -482,6 +483,13 @@ def test_bring_up_stops_before_the_workers_when_the_units_are_missing(tmp_path: 
     assert result.returncode != 0
     assert "deploy/systemd/install-live-worker-lifecycle.sh" in result.stderr
     assert "worker" not in result.stderr.replace("live-worker-lifecycle", "")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root owns the directory of the other arm too")
+def test_the_units_are_there_only_for_their_own_operator(tmp_path: Path) -> None:
+    code = "systemctl() { :; }\nlive_units_installed\n"
+    assert _lib(f'LIVE_UNIT_LAUNCH_DIR="{tmp_path}"\n{code}').returncode == 0
+    assert _lib(f"LIVE_UNIT_LAUNCH_DIR=/proc/1\n{code}").returncode != 0
 
 
 def test_a_refused_unit_request_names_the_group_and_the_package() -> None:
@@ -503,11 +511,14 @@ def test_the_launch_file_is_private_and_carries_the_environment_literally(tmp_pa
         "write_live_unit_launch server postgresql://u:p@h/d\n",
         ODD_VALUE=odd,
         KDIVE_SERVICE_RUN_SOCKET="/elsewhere",
+        KDIVE_LIFECYCLE_WITNESS_DATABASE_URL="postgresql://witness-canary",
     )
     assert result.returncode == 0, result.stderr
     launch = tmp_path / "server"
     assert launch.stat().st_mode & 0o777 == 0o600
-    assert "KDIVE_SERVICE_RUN_SOCKET" not in launch.read_text(encoding="utf-8")
+    text = launch.read_text(encoding="utf-8")
+    assert "KDIVE_SERVICE_RUN_SOCKET" not in text
+    assert "witness-canary" not in text
     subprocess.run(["/bin/bash", str(launch)], check=True, env={}, cwd="/")
     log = (tmp_path / "server.log").read_text(encoding="utf-8")
     assert log == f"-m kdive server|{odd}|{tmp_path}|0027|"
