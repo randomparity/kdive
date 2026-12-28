@@ -1,8 +1,9 @@
 -- Record a power action before its provider call (#3989).
 --
 -- The workers are stopped during this migration (docs/operating/install.md). A cycle or a reset that
--- is still marked as running was therefore cut off, and nobody recorded whether it had restarted the
--- guest. Another attempt could restart it a second time, so the job ends here.
+-- is still marked as running was therefore cut off, and one that waits after a counted attempt had
+-- failed. Nobody recorded whether the guest had restarted. Another attempt could restart it a second
+-- time, so the job ends here. A job that waited for a held System got its attempt back.
 DO $$
 DECLARE
     v_failed bigint;
@@ -11,11 +12,12 @@ BEGIN
     SET state = 'failed', error_category = 'infrastructure_failure',
         failure_context = failure_context || pg_catalog.jsonb_build_object(
             'failure_detail_reason', 'power_not_repeated',
-            'failure_message', 'an upgrade of KDIVE interrupted this action, and the guest may have '
-                'restarted; look at the console, then call control.power again if it is needed')
-    WHERE kind = 'power' AND state = 'running' AND payload->>'action' IN ('cycle', 'reset');
+            'failure_message', 'this action was unfinished when KDIVE was upgraded, and the guest may '
+                'have restarted; look at the console, then call control.power again if it is needed')
+    WHERE kind = 'power' AND payload->>'action' IN ('cycle', 'reset')
+      AND (state = 'running' OR (state = 'queued' AND attempt > 0));
     GET DIAGNOSTICS v_failed = ROW_COUNT;
-    RAISE LOG 'migration 0225 failed % power jobs that were marked as running', v_failed;
+    RAISE LOG 'migration 0225 failed % unfinished power jobs', v_failed;
 END
 $$;
 

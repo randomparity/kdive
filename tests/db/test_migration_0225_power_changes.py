@@ -1,4 +1,4 @@
-"""Migration 0225 ends the cycles and resets that an upgrade interrupted (#3989)."""
+"""Migration 0225 ends the cycles and resets that had begun before the upgrade (#3989)."""
 
 from __future__ import annotations
 
@@ -9,15 +9,17 @@ from kdive.db import migrate
 
 
 @pytest.mark.parametrize(
-    ("action", "before", "after"),
+    ("action", "before", "attempt", "after"),
     [
-        ("cycle", "running", "failed"),
-        ("reset", "running", "failed"),
-        ("reset", "queued", "queued"),
-        ("reset", "succeeded", "succeeded"),
-        ("on", "running", "running"),
-        ("off", "running", "running"),
-        ("resume", "running", "running"),
+        ("cycle", "running", 1, "failed"),
+        ("reset", "running", 1, "failed"),
+        ("cycle", "queued", 1, "failed"),
+        ("reset", "queued", 1, "failed"),
+        ("reset", "queued", 0, "queued"),
+        ("reset", "succeeded", 1, "succeeded"),
+        ("on", "running", 1, "running"),
+        ("off", "queued", 1, "queued"),
+        ("resume", "running", 1, "running"),
     ],
 )
 def test_existing_power_jobs(
@@ -25,6 +27,7 @@ def test_existing_power_jobs(
     monkeypatch: pytest.MonkeyPatch,
     action: str,
     before: str,
+    attempt: int,
     after: str,
 ) -> None:
     older = [migration for migration in migrate.discover_migrations() if migration.version < "0225"]
@@ -33,8 +36,8 @@ def test_existing_power_jobs(
         migrate.apply_migrations(pg_conn)
     pg_conn.execute(
         "INSERT INTO jobs (kind, payload, state, attempt, max_attempts, authorizing, dedup_key) "
-        "VALUES ('power', jsonb_build_object('action', %s::text), %s, 1, 3, '{}', 'power')",
-        (action, before),
+        "VALUES ('power', jsonb_build_object('action', %s::text), %s, %s, 3, '{}', 'power')",
+        (action, before, attempt),
     )
     pg_conn.commit()
 
