@@ -38,8 +38,8 @@ from tests.mcp.systems_support import provisioning_profile as _provisioning_prof
 TEST_DT = datetime(2026, 1, 1, tzinfo=UTC)
 
 
-def valid_combined_kernel_tar() -> bytes:
-    """Return a minimal structurally valid external x86 kernel bundle."""
+def valid_combined_kernel_tar(*, modules: bool = True) -> bytes:
+    """Return a minimal external x86 kernel bundle, valid unless ``modules`` is false."""
     build_id = bytes.fromhex("0123456789abcdef")
     note = struct.pack("<III", 4, len(build_id), 3) + b"GNU\x00" + build_id
     elf = bytearray(64 + 112 + len(note) + 32)
@@ -64,12 +64,11 @@ def valid_combined_kernel_tar() -> bytes:
     boot[0x300:0x306] = b"6.9.0\x00"
     boot.extend(gzip.compress(elf))
     buf = io.BytesIO()
+    members = [("boot/vmlinuz", bytes(boot)), ("lib/modules/6.9.0/modules.dep", b"")]
+    if modules:
+        members.append(("lib/modules/6.9.0/kernel/drivers/foo.ko", b"\x7fELFmod"))
     with tarfile.open(fileobj=buf, mode="w:gz") as archive:
-        for name, data in (
-            ("boot/vmlinuz", bytes(boot)),
-            ("lib/modules/6.9.0/modules.dep", b""),
-            ("lib/modules/6.9.0/kernel/drivers/foo.ko", b"\x7fELFmod"),
-        ):
+        for name, data in members:
             member = tarfile.TarInfo(name)
             member.size = len(data)
             archive.addfile(member, io.BytesIO(data))
