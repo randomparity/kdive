@@ -514,3 +514,55 @@ as before. Every other failure to read the config still fails open, as in
 - The config of a Run is removed by its age, as before, even if the build is kept longer. After that
   the Run counts as one without an uploaded config. A check that runs while the config is being
   removed can answer `effective_config_version_gone`.
+
+### Amendment (2026-12-27): power actions (#3989)
+
+`on`, `off`, `cycle` and `reset` of `control.power` are recorded changes of their System. They follow
+the rules above. This replaces the limit of the amendment "booting a guest" that a power action is not
+recorded. `resume` is not recorded yet; it belongs to #3951.
+
+**Whether a failed action is repeated** depends on what a second one would do:
+
+| Action | After a known failure | Why |
+|---|---|---|
+| `on`, `off` | Repeated, up to the attempts of the job | A second one leads to the same state |
+| `cycle`, `reset` | The job fails with `power_not_repeated` | A second one could restart a guest that has restarted already |
+
+An attempt that is proved to have changed nothing may always be repeated. An attempt that is known to
+have succeeded is not: the next attempt of the job only saves its result. As for a boot, no attempt
+begins while a teardown of the System waits or after its allocation has ended.
+
+**After an unknown result** no action is repeated. No power action is accepted either while the result
+of the last install, boot or power action of the guest is unknown. Before, a user could reset a guest
+whose boot was lost. That is refused now, because a power action does not make the kernel known. The
+refusal is `change_result_unknown` and names both ways out, `systems.reprovision` and
+`systems.teardown`. `runs.install` and `runs.boot` are refused after an unknown power action as well.
+
+**What a finished action says.** It says that the provider reported success, no more. With libvirt,
+`cycle` asks the guest to reboot, and success means that libvirt accepted the request. A guest that
+ignores it goes on running. The proof on real guests belongs to #3949.
+
+**Hot-plugged devices** are marked lost after an `off` or a `cycle`, as before. This now happens in the
+transaction that closes the change, also if recovery closes it, and also after a partial result,
+because the guest may have lost them. After an unknown result they stay as they are until the guest
+is replaced. After a `cycle` that the guest ignored, the marks are wrong: the devices are still there.
+A boot also powers the guest off, but does not mark them (#3951).
+
+**While the change is open**, no other recorded change of the System begins. A crash watch and the
+rotation of the console only read, so they go on. A crash watch that sees the guest start again ends
+with `boot_ended`, as before.
+
+**The request is audited too**, not only the end, as for a boot. So a canceled or failed action also
+has an entry that names who asked for it.
+
+**Remote libvirt** refuses these actions with `provider_change_not_recoverable`, as it refuses other
+recorded changes, because nothing proves yet that a lost request on another host has ended (#3934).
+A local worker without a recorded boot ID is refused with `worker_boot_id_missing`.
+
+**Limits.** A forced crash, a diagnostic SysRq command and debug sessions are not recorded yet (#3989),
+so a power action can begin while one of them runs. Restoring a snapshot is not recorded either
+(#3951).
+
+The server, the workers and the reconciler are stopped before the upgrade to this version. Migration
+0225 fails the `cycle` and `reset` jobs that were running, with `power_not_repeated`. An `on` or `off`
+that was running is tried again.

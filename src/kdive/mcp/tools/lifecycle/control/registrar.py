@@ -684,8 +684,9 @@ def _register_control_power(app: FastMCP, pool: AsyncConnectionPool) -> None:
             Field(
                 description=(
                     "Power action: `on`/`off`/`cycle`/`reset`/`resume`. All require `contributor` "
-                    "(leaseholder control over your transient VM). Use `reset`/`cycle` to recover "
-                    "a wedged but READY guest. `on`/`off`/`cycle`/`reset` are admitted only on a "
+                    "(leaseholder control over your transient VM). Use `reset` to recover a wedged "
+                    "but READY guest; on libvirt `cycle` only asks the guest to reboot. "
+                    "`on`/`off`/`cycle`/`reset` are admitted only on a "
                     "READY System (refused on a CRASHED/CRASHING/PAUSED System). `resume` is the "
                     "exception: it resumes a PAUSED System (left suspended by a `systems.restore` "
                     "with `start_paused=true`) back to READY, and is admitted only from PAUSED. "
@@ -706,13 +707,19 @@ def _register_control_power(app: FastMCP, pool: AsyncConnectionPool) -> None:
         """Power action on a System: on/off/cycle/reset (READY only) or resume (PAUSED only).
 
         Requires contributor. A restricting external boot activation refuses every power action.
-        When admitted, reset/cycle can recover a hung READY guest, and resume returns a System
+        When admitted, reset can recover a hung READY guest, and resume returns a System
         paused by systems.restore to READY. Preserve needed evidence before changing power.
         On local libvirt, off requests clean shutdown. The per-job wait starts on the worker's
         monotonic clock; KVM uses the shared clean-stop bound and TCG scales that bound by its
         configured multiplier. If the guest remains active, the worker falls back to destroy.
         Returns a job handle; poll jobs.wait. Job success confirms the provider operation,
         not guest boot or SSH readiness.
+
+        A failed cycle or reset is not repeated by itself: its job fails with
+        `power_not_repeated`, because the guest may have restarted already. Every action except
+        resume is refused with `reason: "change_result_unknown"` while nobody can tell what the
+        last install, boot or power action did; call `systems.reprovision` or `systems.teardown`.
+        Remote libvirt fails every action except resume with `provider_change_not_recoverable`.
         """
         return await power_system(
             pool,
