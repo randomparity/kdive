@@ -6,8 +6,11 @@ from typing import NamedTuple
 
 from psycopg import AsyncConnection
 
-from kdive.artifacts.catalog.read_model import raw_vmcore_key
-from kdive.artifacts.vmcore_retention import require_vmcore_available
+from kdive.artifacts.vmcore_retention import (
+    VMCORE_VERSION_GONE,
+    published_vmcore,
+    require_vmcore_available,
+)
 from kdive.db.repositories import RUNS
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.lifecycle.records import Run
@@ -43,6 +46,7 @@ _VMCORE_NEXT_ACTIONS: dict[str, list[str]] = {
     NO_BUILD: ["runs.complete_build", "runs.get"],
     NO_VMCORE: ["vmcore.fetch", "runs.get"],
     "vmcore_retired": ["runs.get"],
+    VMCORE_VERSION_GONE: ["runs.get"],
 }
 
 
@@ -53,12 +57,13 @@ class RunVmcoreTarget(NamedTuple):
     debuginfo_version_id: str | None
     build_id: str
     vmcore_ref: str
+    vmcore_version_id: str
 
 
 async def resolve_run_vmcore_target(
     conn: AsyncConnection, ctx: RequestContext, run_id: str
 ) -> RunVmcoreTarget:
-    """Resolve debuginfo ref, build-id, and raw vmcore key for a viewer-authorized Run.
+    """Resolve debuginfo ref, build-id, and raw vmcore version for a viewer-authorized Run.
 
     A malformed ``run_id`` is a parse failure (``configuration_error``). A syntactically valid
     id that resolves to no visible Run — absent, in an ungranted project (no-leak), or missing a
@@ -78,8 +83,8 @@ async def resolve_run_vmcore_target(
         raise _target_not_found()
     require_role(ctx, run.project, Role.VIEWER)
     await require_vmcore_available(conn, uid)
-    vmcore_ref = await raw_vmcore_key(conn, uid)
-    if vmcore_ref is None:
+    core = await published_vmcore(conn, uid)
+    if core is None or core.raw_version_id is None:
         raise _no_vmcore_not_found(run)
     if run.debuginfo_ref is None:
         raise _precondition_not_found(NO_DEBUGINFO)
@@ -93,7 +98,9 @@ async def resolve_run_vmcore_target(
             "reusable vmlinux is missing its immutable object version",
             category=ErrorCategory.INFRASTRUCTURE_FAILURE,
         )
-    return RunVmcoreTarget(run.debuginfo_ref, version_id, build.build_id, vmcore_ref)
+    return RunVmcoreTarget(
+        run.debuginfo_ref, version_id, build.build_id, core.raw_key, core.raw_version_id
+    )
 
 
 def vmcore_target_failure(run_id: str, exc: CategorizedError) -> ToolResponse:

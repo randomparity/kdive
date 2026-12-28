@@ -180,6 +180,7 @@ def test_vmcore_introspector_is_protocol() -> None:
             self,
             *,
             vmcore_ref: str,
+            vmcore_version_id: str,
             debuginfo_ref: str,
             debuginfo_version_id: str | None = None,
             expected_build_id: str,
@@ -187,7 +188,9 @@ def test_vmcore_introspector_is_protocol() -> None:
             return IntrospectOutput(tasks={}, modules={}, sysinfo={}, truncated=False)
 
     impl: VmcoreIntrospector = _Impl()
-    result = impl.from_vmcore(vmcore_ref="v", debuginfo_ref="d", expected_build_id="b")
+    result = impl.from_vmcore(
+        vmcore_ref="v", vmcore_version_id="core-v1", debuginfo_ref="d", expected_build_id="b"
+    )
     assert result.truncated is False
 
 
@@ -315,7 +318,7 @@ def _introspector(
 
 def test_from_vmcore_happy_path_populates_report() -> None:
     out = _introspector().from_vmcore(
-        vmcore_ref="v", debuginfo_ref="d", expected_build_id="deadbeef"
+        vmcore_ref="v", vmcore_version_id="core-v1", debuginfo_ref="d", expected_build_id="deadbeef"
     )
     assert out.sysinfo["release"] == "6.8.0"
     assert cast("list[object]", out.tasks["tasks"])  # the canned blocked task is present
@@ -330,6 +333,7 @@ def test_from_vmcore_reusable_debuginfo_fetches_exact_version() -> None:
 
     introspector.from_vmcore(
         vmcore_ref="v",
+        vmcore_version_id="core-v1",
         debuginfo_ref="d",
         debuginfo_version_id="version-8",
         expected_build_id="deadbeef",
@@ -347,7 +351,7 @@ def test_from_vmcore_yields_same_contract_shape_across_arches(arch: str) -> None
     cannot) exercise real drgn DWARF decoding — that is the `live_vm` proof's job (AC1a).
     """
     out = _introspector(program=_FakeProgram(arch=arch)).from_vmcore(
-        vmcore_ref="v", debuginfo_ref="d", expected_build_id="deadbeef"
+        vmcore_ref="v", vmcore_version_id="core-v1", debuginfo_ref="d", expected_build_id="deadbeef"
     )
     # Same four sections, same keys, same shape — only machine tracks the arch.
     assert out.sysinfo["machine"] == arch
@@ -364,7 +368,7 @@ def test_from_vmcore_happy_path_populates_every_section_distinctly() -> None:
         modules=[_FakeModule("nfs", refcount=3)],
     )
     out = _introspector(program=prog).from_vmcore(
-        vmcore_ref="v", debuginfo_ref="d", expected_build_id="deadbeef"
+        vmcore_ref="v", vmcore_version_id="core-v1", debuginfo_ref="d", expected_build_id="deadbeef"
     )
     # modules section carries module rows (not task rows misrouted by a bad helper name).
     module_rows = cast("list[dict[str, object]]", out.modules["modules"])
@@ -382,7 +386,12 @@ def test_from_vmcore_happy_path_populates_every_section_distinctly() -> None:
 def test_from_vmcore_build_id_mismatch_is_configuration_error() -> None:
     introspector = _introspector(observed_build_id="0ther")
     with pytest.raises(CategorizedError) as exc:
-        introspector.from_vmcore(vmcore_ref="v", debuginfo_ref="d", expected_build_id="deadbeef")
+        introspector.from_vmcore(
+            vmcore_ref="v",
+            vmcore_version_id="core-v1",
+            debuginfo_ref="d",
+            expected_build_id="deadbeef",
+        )
     assert exc.value.category is ErrorCategory.CONFIGURATION_ERROR
 
 
@@ -391,7 +400,10 @@ def test_from_vmcore_build_id_mismatch_records_offending_ref_in_details() -> Non
     introspector = _introspector(observed_build_id="0ther")
     with pytest.raises(CategorizedError) as exc:
         introspector.from_vmcore(
-            vmcore_ref="run-7/core", debuginfo_ref="d", expected_build_id="deadbeef"
+            vmcore_ref="run-7/core",
+            vmcore_version_id="core-v1",
+            debuginfo_ref="d",
+            expected_build_id="deadbeef",
         )
     assert exc.value.details == {"vmcore_ref": "run-7/core"}
 
@@ -406,7 +418,12 @@ def test_from_vmcore_requires_both_drgn_seams() -> None:
         run_helper=None,
     )
     with pytest.raises(CategorizedError) as exc:
-        only_open.from_vmcore(vmcore_ref="v", debuginfo_ref="d", expected_build_id="deadbeef")
+        only_open.from_vmcore(
+            vmcore_ref="v",
+            vmcore_version_id="core-v1",
+            debuginfo_ref="d",
+            expected_build_id="deadbeef",
+        )
     assert exc.value.category is ErrorCategory.MISSING_DEPENDENCY
 
 
@@ -414,14 +431,19 @@ def test_from_vmcore_open_failure_is_debug_attach_failure() -> None:
     boom = CategorizedError("drgn cannot open", category=ErrorCategory.DEBUG_ATTACH_FAILURE)
     introspector = _introspector(open_raises=boom)
     with pytest.raises(CategorizedError) as exc:
-        introspector.from_vmcore(vmcore_ref="v", debuginfo_ref="d", expected_build_id="deadbeef")
+        introspector.from_vmcore(
+            vmcore_ref="v",
+            vmcore_version_id="core-v1",
+            debuginfo_ref="d",
+            expected_build_id="deadbeef",
+        )
     assert exc.value.category is ErrorCategory.DEBUG_ATTACH_FAILURE
 
 
 def test_from_vmcore_redacts_guest_strings_at_the_port_boundary() -> None:
     prog = _FakeProgram(tasks=[_FakeTask(13, "token=hunter2", "D")])
     out = _introspector(program=prog).from_vmcore(
-        vmcore_ref="v", debuginfo_ref="d", expected_build_id="deadbeef"
+        vmcore_ref="v", vmcore_version_id="core-v1", debuginfo_ref="d", expected_build_id="deadbeef"
     )
     rows = cast("list[dict[str, object]]", out.tasks["tasks"])
     assert "hunter2" not in str(rows)
@@ -433,7 +455,9 @@ def test_from_vmcore_byte_cap_trims_tasks_and_sets_truncated() -> None:
     introspector = _introspector(program=prog)
     # A tiny cap forces trimming of the (capped-at-200) tasks list.
     introspector._report_byte_cap = 256
-    out = introspector.from_vmcore(vmcore_ref="v", debuginfo_ref="d", expected_build_id="deadbeef")
+    out = introspector.from_vmcore(
+        vmcore_ref="v", vmcore_version_id="core-v1", debuginfo_ref="d", expected_build_id="deadbeef"
+    )
     assert out.truncated is True
     trimmed = cast("list[object]", out.tasks["tasks"])
     assert len(trimmed) < 200
@@ -484,7 +508,10 @@ def test_from_env_reaches_drgn_import_missing_dependency() -> None:
     )
     with pytest.raises(CategorizedError) as exc:
         introspector.from_vmcore(
-            vmcore_ref="run/core", debuginfo_ref="run/vmlinux", expected_build_id=build_id
+            vmcore_ref="run/core",
+            vmcore_version_id="core-v1",
+            debuginfo_ref="run/vmlinux",
+            expected_build_id=build_id,
         )
     assert exc.value.category in (
         ErrorCategory.MISSING_DEPENDENCY,

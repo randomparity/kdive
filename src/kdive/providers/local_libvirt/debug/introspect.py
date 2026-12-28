@@ -86,6 +86,7 @@ class LocalLibvirtVmcoreIntrospect:
         self,
         *,
         vmcore_ref: str,
+        vmcore_version_id: str,
         debuginfo_ref: str,
         debuginfo_version_id: str | None = None,
         expected_build_id: str,
@@ -107,6 +108,7 @@ class LocalLibvirtVmcoreIntrospect:
                 "offline drgn introspection runs only under the live_vm gate",
                 category=ErrorCategory.MISSING_DEPENDENCY,
             )
+        # The core is still read by key: the real providers do not use vmcore_version_id yet.
         vmcore_bytes = self._fetch_object(vmcore_ref)
         self._verify_provenance(vmcore_bytes, expected_build_id, vmcore_ref)
         if debuginfo_version_id is None:

@@ -19,10 +19,17 @@ from kdive.mcp.auth import RequestContext
 from kdive.mcp.responses import ToolResponse
 from kdive.mcp.tools.catalog.artifacts.raw_fetch import RawAsset, fetch_raw
 from kdive.mcp.tools.catalog.artifacts.reads import ArtifactsGetRequest, artifacts_get
-from kdive.security.authz.rbac import Role
+from kdive.mcp.tools.debug.introspection.offline import introspect_from_vmcore
+from kdive.mcp.tools.lifecycle.vmcore.handlers import VmcoreHandlers
+from kdive.providers.core.invocation import ProviderInvocation
+from kdive.providers.core.runtime import ProviderRuntime
+from kdive.providers.fault_inject.composition import build_runtime as build_fault_inject_runtime
+from kdive.security.authz.rbac import Role, RoleDenied
+from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.store.objectstore import ObjectStore
 from tests.capture_store import journal_existing_test_pair
 from tests.mcp._seed import seed_crashed_system, seed_run_on_system
+from tests.mcp.systems_support import provider_resolver
 from tests.store.conftest import minio_store as minio_store
 
 _RECORDED, _NEWER = b"recorded evidence", b"another object, written later"
@@ -249,5 +256,118 @@ def test_redacted_content_is_discarded_after_session_loss(
         response = await _get(pool, core, minio_store)
         assert response.error_category == ErrorCategory.INFRASTRUCTURE_FAILURE
         assert response.data == {} and response.refs == {}
+
+    _check(migrated_url, minio_store, body)
+
+
+type _Analyze = Callable[[AsyncConnectionPool, _Core, ProviderRuntime], Awaitable[ToolResponse]]
+
+
+def _fake_provider(store: ObjectStore) -> ProviderRuntime:
+    return build_fault_inject_runtime(store=store, invocation=ProviderInvocation.synchronous())
+
+
+async def _introspect(
+    pool: AsyncConnectionPool, core: _Core, runtime: ProviderRuntime
+) -> ToolResponse:
+    return await introspect_from_vmcore(
+        pool,
+        _ctx(Role.VIEWER),
+        run_id=core.run_id,
+        introspector=runtime.vmcore_introspector,
+    )
+
+
+async def _postmortem(
+    pool: AsyncConnectionPool, core: _Core, runtime: ProviderRuntime
+) -> ToolResponse:
+    handlers = VmcoreHandlers(
+        resolver=provider_resolver(crash_postmortem=runtime.crash_postmortem),
+        secret_registry=SecretRegistry(),
+    )
+    return await handlers.postmortem_crash(pool, _ctx(Role.CONTRIBUTOR), run_id=core.run_id)
+
+
+_ANALYZERS = pytest.mark.parametrize("analyze", [_introspect, _postmortem])
+
+
+@_ANALYZERS
+def test_analysis_reads_the_recorded_version(
+    migrated_url: str,
+    minio_store: ObjectStore,
+    monkeypatch: pytest.MonkeyPatch,
+    analyze: _Analyze,
+) -> None:
+    async def body(pool: AsyncConnectionPool, core: _Core) -> None:
+        original, read = minio_store.get_artifact, list[tuple[str, bytes]]()
+
+        def record(key: str, etag: str | None, *, version_id: str | None = None) -> FetchedArtifact:
+            fetched = original(key, etag, version_id=version_id)
+            read.append((key, fetched.data))
+            return fetched
+
+        monkeypatch.setattr(minio_store, "get_artifact", record)
+        response = await analyze(pool, core, _fake_provider(minio_store))
+        assert response.status != "error"
+        assert read == [(core.keys[0], _RECORDED)]
+
+    _check(migrated_url, minio_store, body)
+
+
+@_ANALYZERS
+def test_analysis_refuses_when_the_recorded_version_is_gone(
+    migrated_url: str, minio_store: ObjectStore, analyze: _Analyze
+) -> None:
+    async def body(pool: AsyncConnectionPool, core: _Core) -> None:
+        minio_store.delete_version(core.keys[0], core.versions[0])
+        _assert_gone(await analyze(pool, core, _fake_provider(minio_store)))
+
+    _check(migrated_url, minio_store, body)
+
+
+@_ANALYZERS
+def test_analysis_is_discarded_after_session_loss(
+    migrated_url: str,
+    minio_store: ObjectStore,
+    monkeypatch: pytest.MonkeyPatch,
+    analyze: _Analyze,
+) -> None:
+    async def body(pool: AsyncConnectionPool, core: _Core) -> None:
+        original = minio_store.get_artifact
+
+        def read(key: str, etag: str | None, *, version_id: str | None = None) -> FetchedArtifact:
+            fetched = original(key, etag, version_id=version_id)
+            _end_reader_session(migrated_url)
+            return fetched
+
+        monkeypatch.setattr(minio_store, "get_artifact", read)
+        response = await analyze(pool, core, _fake_provider(minio_store))
+        assert response.error_category == ErrorCategory.INFRASTRUCTURE_FAILURE
+        assert response.data == {} and response.refs == {}
+
+    _check(migrated_url, minio_store, body)
+
+
+def test_each_reader_keeps_its_role(migrated_url: str, minio_store: ObjectStore) -> None:
+    """A viewer reads redacted output and offline drgn; the raw core and crash need more."""
+
+    async def body(pool: AsyncConnectionPool, core: _Core) -> None:
+        runtime = _fake_provider(minio_store)
+        assert (await _get(pool, core, minio_store)).status == "available"
+        assert (await _introspect(pool, core, runtime)).status != "error"
+        with pytest.raises(RoleDenied):
+            await fetch_raw(
+                pool,
+                _ctx(Role.VIEWER),
+                run_id=core.run_id,
+                asset=RawAsset.VMCORE,
+                store_factory=lambda: minio_store,
+            )
+        handlers = VmcoreHandlers(
+            resolver=provider_resolver(crash_postmortem=runtime.crash_postmortem),
+            secret_registry=SecretRegistry(),
+        )
+        with pytest.raises(RoleDenied):
+            await handlers.postmortem_crash(pool, _ctx(Role.VIEWER), run_id=core.run_id)
 
     _check(migrated_url, minio_store, body)

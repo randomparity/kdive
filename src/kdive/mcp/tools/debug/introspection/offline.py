@@ -44,6 +44,7 @@ async def introspect_from_vmcore(
                         partial(
                             introspector.from_vmcore,
                             vmcore_ref=resolved.vmcore_ref,
+                            vmcore_version_id=resolved.vmcore_version_id,
                             debuginfo_ref=resolved.debuginfo_ref,
                             debuginfo_version_id=resolved.debuginfo_version_id,
                             expected_build_id=resolved.build_id,

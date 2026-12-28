@@ -96,6 +96,22 @@ def vmcore_version_gone() -> CategorizedError:
     )
 
 
+def read_recorded_vmcore(
+    fetch_version: Callable[[str, str], bytes], key: str, version_id: str
+) -> bytes:
+    """Read the core that a capture recorded, never another version of its key.
+
+    Raises:
+        CategorizedError: the version is gone (:func:`vmcore_version_gone`), or the store failed.
+    """
+    try:
+        return fetch_version(key, version_id)
+    except CategorizedError as exc:
+        if exc.category is ErrorCategory.STALE_HANDLE:
+            raise vmcore_version_gone() from exc
+        raise
+
+
 async def require_vmcore_available(conn: AsyncConnection, run_id: UUID) -> None:
     async with conn.cursor() as cur:
         await cur.execute("SELECT vmcore_retired_at FROM runs WHERE id = %s", (run_id,))

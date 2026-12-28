@@ -41,11 +41,13 @@ class CrashPostmortemAdapter:
         self,
         *,
         vmcore_ref: str,
+        vmcore_version_id: str,
         debuginfo_ref: str,
         debuginfo_version_id: str | None = None,
         expected_build_id: str,
         commands: list[str],
     ) -> CrashOutput:
+        # The core is still read by key: the real providers do not use vmcore_version_id yet.
         return _run_crash_postmortem(
             vmcore_ref=vmcore_ref,
             debuginfo_ref=debuginfo_ref,

@@ -121,6 +121,7 @@ def test_crash_postmortem_adapter_passes_injected_seams(
 
     output = adapter.run_crash_postmortem(
         vmcore_ref="vmcore",
+        vmcore_version_id="core-v1",
         debuginfo_ref="vmlinux",
         expected_build_id="build-id",
         commands=["bt"],

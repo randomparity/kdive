@@ -11,6 +11,7 @@ import pytest
 from kdive.artifacts.storage import (
     ArtifactWriteRequest,
     ConditionalArtifactWriteRequest,
+    FetchedArtifact,
     StoredArtifact,
 )
 from kdive.components.references import ROOTFS_COMPONENT
@@ -214,6 +215,7 @@ class _RecordingStore:
 
     def __init__(self) -> None:
         self.requests: list[ConditionalArtifactWriteRequest] = []
+        self.reads: list[tuple[str, str | None]] = []
 
     def put_artifact(self, request: ArtifactWriteRequest) -> StoredArtifact:
         return StoredArtifact(
@@ -231,11 +233,19 @@ class _RecordingStore:
             request.key, "etag", request.sensitivity, request.retention_class, "test-version"
         )
 
+    def get_artifact(
+        self, key: str, etag: str | None, *, version_id: str | None = None
+    ) -> FetchedArtifact:
+        self.reads.append((key, version_id))
+        return FetchedArtifact(b"core", Sensitivity.SENSITIVE, "vmcore")
+
 
 def test_introspect_outputs_are_empty_but_non_null_collections() -> None:
-    introspect = FaultInjectIntrospect()
+    introspect = FaultInjectIntrospect(store_factory=_RecordingStore)
 
-    offline = introspect.from_vmcore(vmcore_ref="v", debuginfo_ref="d", expected_build_id="b")
+    offline = introspect.from_vmcore(
+        vmcore_ref="v", vmcore_version_id="core-v1", debuginfo_ref="d", expected_build_id="b"
+    )
     live = introspect.introspect_live(
         transport_handle="gdbstub://127.0.0.1:1234", helper="drgn", key_path="/tmp/key"
     )
@@ -364,7 +374,11 @@ def test_crash_postmortem_maps_each_command_to_a_synthetic_result() -> None:
     retrieve = FaultInjectRetrieve(store_factory=_RecordingStore)
 
     output = retrieve.run_crash_postmortem(
-        vmcore_ref="v", debuginfo_ref="d", expected_build_id="b", commands=["bt", "ps"]
+        vmcore_ref="v",
+        vmcore_version_id="core-v1",
+        debuginfo_ref="d",
+        expected_build_id="b",
+        commands=["bt", "ps"],
     )
 
     assert output.results == {"bt": "synthetic", "ps": "synthetic"}
@@ -380,7 +394,11 @@ def test_crash_postmortem_rejection_carries_the_reason_in_details() -> None:
 
     with pytest.raises(CategorizedError) as excinfo:
         retrieve.run_crash_postmortem(
-            vmcore_ref="v", debuginfo_ref="d", expected_build_id="b", commands=[bad_command]
+            vmcore_ref="v",
+            vmcore_version_id="core-v1",
+            debuginfo_ref="d",
+            expected_build_id="b",
+            commands=[bad_command],
         )
 
     error = excinfo.value
