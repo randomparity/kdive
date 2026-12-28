@@ -670,7 +670,8 @@ recorded change of the System begins, so none starts or removes the guest while 
 `systems.teardown` is still accepted and waits. Work by a provider-host authority has its own rules.
 
 A capture can now wait long for that proof. So a waiting capture job keeps the allocation of its
-`crashed` System, which is otherwise released after 30 minutes without activity.
+`crashed` System, which is otherwise released after 30 minutes without activity. The lease of the
+allocation still ends as usual, and the capture is then not tried again.
 
 **Before the call** the job takes the locks of the System and the Run and looks again. If a core of the
 Run was published meanwhile, the job returns that one. If the System is no longer `crashed`, or a
