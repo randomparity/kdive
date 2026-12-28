@@ -17,6 +17,7 @@ from kdive.providers.fault_inject import work
 from kdive.providers.fault_inject.guest import BootScript, FakeGuest
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
+from kdive.providers.ports.guest_crash import CrashAnswer
 from tests.integration.ownership.converted import (
     Scene,
     allow_crash,
@@ -222,6 +223,25 @@ def test_a_guest_that_crashed_between_two_attempts_is_not_asked_again(
         await world.lease_expired()
         assert await world.work() is not None
         await _crashed(world, job="succeeded", results=["nothing"], calls=1)
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_crash_between_two_attempts_counts_also_if_it_is_seen_later(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        await world.witness_end(await world.kill_worker_during_the_call())
+        world.end_call(steps=0)
+        await world.reconcile()
+        _set_guest(world, _guest(world).crashed())
+        await world.lease_expired()
+        answers = [CrashAnswer.NOT_SEEN, CrashAnswer.CRASHED]
+        with patch.object(FaultInjectInventory, "crashed_since", side_effect=answers) as ask:
+            assert await world.work() is not None
+        assert len({call.args for call in ask.call_args_list}) == 1, "the first mark stays"
+        (system,) = await world.rows("SELECT state FROM systems WHERE id = %s", world.system)
+        assert system["state"] == "crashed"
 
     _run(migrated_url, authority_role_dsns, drive)
 

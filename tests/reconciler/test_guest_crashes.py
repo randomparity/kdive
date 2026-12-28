@@ -162,7 +162,7 @@ def test_an_answer_about_a_replaced_guest_is_not_used(
 
 
 def test_an_answer_is_not_used_if_the_guest_was_torn_down_meanwhile(
-    migrated_url: str, authority_role_dsns: _Dsns
+    migrated_url: str, authority_role_dsns: _Dsns, caplog: pytest.LogCaptureFixture
 ) -> None:
     async def drive(owner: _Conn, inventory: _Inventory, look: Any) -> None:
         system = await _crashing(owner, inventory)
@@ -174,6 +174,7 @@ def test_an_answer_is_not_used_if_the_guest_was_torn_down_meanwhile(
         inventory.meanwhile = tear_down
         assert await look() == 0
         assert await _states(owner) == {system: "torn_down"}
+        assert "could not ask" not in caplog.text
 
     _drive(migrated_url, authority_role_dsns, drive)
 
