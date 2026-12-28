@@ -91,7 +91,7 @@ jobs:
           version: v3.21.0
 
       - name: Pre-pull the testcontainer images
-        # Same reason as the PR gate: this job runs the same `just test` with
+        # Same reason as the PR gate: this job runs the same suite, by shard, with
         # KDIVE_REQUIRE_DOCKER=1, so it carries the identical registry-cascade exposure
         # (ADR-0553, #1913). Fixing only ci.yml would leave the weekly run failing in the
         # thousands-of-errors shape that issue is about.

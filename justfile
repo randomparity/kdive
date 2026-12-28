@@ -173,7 +173,7 @@ _TEST_XDIST := _TEST_WORKERS + ' --dist worksteal'
 # collects parametrized tests in the same order. It defaults to 0 but is overridable: the
 # weekly test-ordering workflow sets the run number as a concrete seed, records it in the
 # log and job summary, and surfaces order-dependent assertions reproducibly with
-# `PYTHONHASHSEED=<seed> just test` (#2065). That workflow also runs `test-collect-order`
+# `PYTHONHASHSEED=<seed> just test-shard <shard>` (#2065). That workflow also runs `test-collect-order`
 # under the fixed seeds 1 and 2, directly detecting parametrization backed by an unsorted
 # set from the resulting ordered node-id diff (#2072).
 #
