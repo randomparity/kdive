@@ -111,6 +111,8 @@ where new captures are refused for now. Cores that were published stay as they a
 The release carrying migration 0231 (#3943) needs the same stop. Let running captures finish first. From
 then on a worker saves the SHA-256 of both objects with each core, and the database refuses a core
 that an older worker publishes without them. Cores that were published before have no saved digest.
+The object store must return the SHA-256 of an object, as uploads already need. Otherwise a capture
+fails and no core is published.
 
 ### Hosts that share a database need different host names
 

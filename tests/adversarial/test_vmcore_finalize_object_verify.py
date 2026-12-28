@@ -464,6 +464,27 @@ def test_an_object_with_another_digest_commits_no_row(
     asyncio.run(_run())
 
 
+def test_a_store_that_reports_no_digest_gets_no_row(migrated_url: str) -> None:
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            run_id, job = await _seeded_capture_job(pool)
+            store = _VerifyStore(_stored_capture(run_id))
+            store.wrong_digest[_redacted_key(run_id)] = None
+            async with pool.connection() as conn:
+                with pytest.raises(CategorizedError, match="reports no SHA-256") as caught:
+                    await run_claimed(
+                        vmcore_plane.capture_handler,
+                        conn,
+                        await _claim(conn, job),
+                        resolver=provider_resolver(retriever=_FakeRetriever(run_id)),
+                        artifact_store=store,
+                    )
+            assert caught.value.terminal, "another capture would end the same way"
+            assert await _artifact_count(pool, run_id) == 0
+
+    asyncio.run(_run())
+
+
 def test_an_object_that_a_provider_returns_without_a_digest_commits_no_row(
     migrated_url: str,
 ) -> None:

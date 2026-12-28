@@ -857,7 +857,8 @@ compared with a digest when it is published.
   refuses the object if other bytes arrive.
 - **Before it publishes the pair,** the handler compares that digest with the one that the store
   reports for the object, next to the version, the etag, the mark of the attempt and the sensitivity. If
-  one differs, the pair is not published. A store that reports no digest is accepted.
+  one differs, the pair is not published. A store that reports no digest is refused, as it is for
+  uploads, and the capture is not tried again.
 - **The digests are saved** with the versions, in the transaction that publishes the pair. The trigger
   on the table lets a worker save them only then, and refuses a pair without them.
 

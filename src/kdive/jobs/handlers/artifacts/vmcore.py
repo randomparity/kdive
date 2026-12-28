@@ -304,6 +304,14 @@ def _require_stored(
                     "stored_etag": head.etag if head is not None else None,
                 },
             )
+        if head.checksum_sha256 is None:
+            raise CategorizedError(
+                "the object store reports no SHA-256 for a vmcore object, so the core was not "
+                "published; use a store that returns the checksum of an object",
+                category=ErrorCategory.CONFIGURATION_ERROR,
+                details={"object_key": stored.key},
+                terminal=True,
+            )
 
 
 async def _publish(
