@@ -494,14 +494,14 @@ def test_a_refused_unit_request_names_the_group_and_the_package() -> None:
 def test_the_launch_file_is_private_and_carries_the_environment_literally(tmp_path: Path) -> None:
     """It holds passwords, and its values can hold anything that a shell would expand."""
     python = tmp_path / "python"
-    python.write_text('#!/bin/sh\nprintf "%s|" "$*" "$KDIVE_ODD" "$PWD" "$(umask)"\n')
+    python.write_text('#!/bin/sh\nprintf "%s|" "$*" "$ODD_VALUE" "$PWD" "$(umask)"\n')
     python.chmod(0o755)
     odd = "a 'b' \"c\" $(touch x) `d`\n\\e"
     result = _lib(
         f'repo_root="{tmp_path}"\npy="{python}"\nlog_dir="{tmp_path}"\n'
         f'LIVE_UNIT_LAUNCH_DIR="{tmp_path}"\numask 027\n'
         "write_live_unit_launch server postgresql://u:p@h/d\n",
-        KDIVE_ODD=odd,
+        ODD_VALUE=odd,
         KDIVE_SERVICE_RUN_SOCKET="/elsewhere",
     )
     assert result.returncode == 0, result.stderr
