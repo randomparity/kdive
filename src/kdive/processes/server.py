@@ -10,6 +10,7 @@ from starlette.middleware import Middleware
 from kdive.db.pool import create_pool
 from kdive.mcp.middleware.bare_bearer_hint import BareBearerHintMiddleware
 from kdive.mcp.middleware.transport_trace import TransportTraceMiddleware
+from kdive.processes.lifecycle.service_run import request_service_run
 from kdive.processes.runtime import HEARTBEAT_STALE_SECONDS, run_process_runtime
 
 if TYPE_CHECKING:
@@ -79,6 +80,7 @@ async def run_server(
             middleware=server_http_middleware(trace_enabled=trace_enabled),
         )
 
+    await request_service_run(secret_registry)
     await run_process_runtime(
         process="server",
         pool=create_pool(),

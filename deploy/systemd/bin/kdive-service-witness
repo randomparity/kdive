@@ -1,0 +1,5 @@
+#!/bin/bash
+set -euo pipefail
+
+exec /opt/kdive-live-worker-lifecycle/.venv/bin/python -I \
+  -m kdive.processes.lifecycle.systemd.service_witness
