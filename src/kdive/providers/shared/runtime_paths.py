@@ -151,25 +151,23 @@ def console_boot_marker_path(log_path: Path) -> Path:
 
 
 # The fixed worker slots of a host, one account each (install-live-worker-lifecycle.sh).
-WORKER_SLOT_ACCOUNTS = tuple(f"kdive-worker-{slot}" for slot in range(1, 9))
+WORKER_SLOT_ACCOUNTS = frozenset(f"kdive-worker-{slot}" for slot in range(1, 9))
 
 
 def is_same_or_peer_worker(uid: int, other: int) -> bool:
     """Whether two UIDs are one user, or both are fixed worker slots of this host (#4056).
 
     The host's account database names the slots, never the file under inspection. A worker that
-    is not a slot (the operator, or the only worker of a host) therefore has no peers. A slot name
-    that shares the UID of an earlier account, such as root or the operator, names no slot.
+    is not a slot (the operator, or the only worker of a host) therefore has no peers. A UID that
+    also belongs to another account, such as root or the operator, is no slot.
     """
     if uid == other:
         return True
-    slots = set()
-    for name in WORKER_SLOT_ACCOUNTS:
-        with contextlib.suppress(KeyError):
-            slot = pwd.getpwnam(name).pw_uid
-            if pwd.getpwuid(slot).pw_name == name:
-                slots.add(slot)
-    return {uid, other} <= slots
+    names: dict[int, set[str]] = {uid: set(), other: set()}
+    for account in pwd.getpwall():
+        if account.pw_uid in names:
+            names[account.pw_uid].add(account.pw_name)
+    return all(found and found <= WORKER_SLOT_ACCOUNTS for found in names.values())
 
 
 # The worker's per-start nonce (storage.record_console_boot): 128 bits, lowercase hex.
@@ -184,10 +182,12 @@ def _read_boot_nonce(log_path: Path) -> str:
     owner or another worker slot: the slot that starts a System need not be the one that created
     its log (#4056).
     ``O_NONBLOCK`` keeps a planted FIFO from stalling the caller. A missing marker (a System
-    started before #3254) yields a stable empty nonce.
+    started before #3254) yields a stable empty nonce, and so does a log that is not a regular file.
     """
     try:
-        owner_uid = log_path.stat().st_uid
+        log = log_path.lstat()
+        if not stat.S_ISREG(log.st_mode):
+            return ""
         fd = os.open(
             console_boot_marker_path(log_path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
         )
@@ -195,7 +195,7 @@ def _read_boot_nonce(log_path: Path) -> str:
         return ""
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or not is_same_or_peer_worker(st.st_uid, owner_uid):
+        if not stat.S_ISREG(st.st_mode) or not is_same_or_peer_worker(st.st_uid, log.st_uid):
             return ""
         raw = os.read(fd, _BOOT_MARKER_READ_LIMIT)
     except OSError:

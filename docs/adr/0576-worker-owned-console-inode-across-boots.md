@@ -82,11 +82,11 @@ the start failed.
 
 The owner may now be the calling worker, or another worker slot of the same host. Two users are
 slots of one host only if both are fixed slot accounts (`kdive-worker-1` to `kdive-worker-8`) in
-the host's account database. The file itself never decides this, and a slot name that shares the
-UID of an earlier account, such as root or the operator, does not count. A worker that is not a
-slot has no peers, so for it the rule of decision 2 is unchanged. A log that belongs to root, to
-the operator of the daemon or to any other user is still refused, and so are a symlink, a hard link
-and a file that is not regular.
+the host's account database. The file itself never decides this, and a UID that also belongs to
+another account, such as root or the operator, is not that of a slot. A worker that is not a slot
+has no peers, so for it the rule of decision 2 is unchanged. A log that belongs to root, to the
+operator of the daemon or to any other user is still refused, and so are a symlink, a hard link and
+a file that is not regular.
 
 The log has mode `0664`, not the `0644` of decision 2: the daemon appends through the shared group.
 A slot is not privileged, so it can change the mode of its own files only. It therefore restores

@@ -95,10 +95,9 @@ def _unsafe_logs_are_refused() -> None:
 
 def main(directory: str) -> None:
     root = Path(directory, "console")
-    uids = {"kdive-worker-1": _SLOT_1, "kdive-worker-2": _SLOT_2}
-    pwd.getpwnam = lambda name: SimpleNamespace(pw_uid=uids[name])  # ty: ignore[invalid-assignment]
-    names = {uid: name for name, uid in uids.items()}
-    pwd.getpwuid = lambda uid: SimpleNamespace(pw_name=names[uid])  # ty: ignore[invalid-assignment]
+    accounts = {"kdive-worker-1": _SLOT_1, "kdive-worker-2": _SLOT_2, "operator": _OPERATOR}
+    found = [SimpleNamespace(pw_name=name, pw_uid=uid) for name, uid in accounts.items()]
+    pwd.getpwall = lambda: found  # ty: ignore[invalid-assignment]
     os.umask(0o022)
     root.mkdir()
     try:
