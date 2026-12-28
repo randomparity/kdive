@@ -80,12 +80,11 @@ servers and reconcilers whose [starts are recorded](systemd.md#recorded-starts-a
 hosts had the same name, a start on one would look like a reboot of the other. A System could then be
 released while the other host may still change its guest.
 
-### Recorded starts need Linux 6.5 and one database login for each service
+### Recorded starts need Linux 6.5
 
 This applies to a server and a reconciler that run as system units on a host with the live-worker
 lifecycle. The start fails with `the service witness needs Linux 6.5 or later` on an older kernel.
-Give each of the two services its own environment file with its own database login. See
-[recorded starts and ends](systemd.md#recorded-starts-and-ends).
+See [recorded starts and ends](systemd.md#recorded-starts-and-ends).
 
 ### Every host needs a KDIVE host ID
 

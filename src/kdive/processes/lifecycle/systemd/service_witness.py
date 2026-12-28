@@ -148,19 +148,19 @@ def open_runs(state: Path, unit: str) -> Generator[OpenRuns]:
 
 
 def _end_all(conn: psycopg.Connection, listed: OpenRuns, seconds: float) -> None:
-    """Record the end of every listed run; one that an open transaction blocks stays listed."""
+    """Record the end of every listed run, but stop at one that an open transaction blocks."""
     deadline = time.monotonic() + seconds
-    for run in list(listed.runs):
-        while True:
-            try:
-                conn.execute("SELECT public.record_service_end(%s)", (run,))
-            except psycopg.errors.LockNotAvailable:
-                if time.monotonic() < deadline:
-                    continue
-                print(f"the end of service run {run} is blocked; it stays listed", file=sys.stderr)
-            else:
-                listed.remove(run)
-            break
+    while listed.runs:
+        run = listed.runs[0]
+        try:
+            conn.execute("SELECT public.record_service_end(%s)", (run,))
+        except psycopg.errors.LockNotAvailable:
+            if time.monotonic() >= deadline:
+                left = len(listed.runs)
+                print(f"service run {run} is blocked; {left} runs stay open", file=sys.stderr)
+                return
+        else:
+            listed.remove(run)
 
 
 def _start(conn: psycopg.Connection, host: Host, unit: Unit, listed: OpenRuns) -> str:
@@ -190,20 +190,12 @@ def _start(conn: psycopg.Connection, host: Host, unit: Unit, listed: OpenRuns) -
 
 def answer(request: bytes, pidfd: int, host: Host, state: Path, dsn: str) -> dict[str, str]:
     """Check the caller behind ``pidfd``, record what it asks for and return the reply."""
-    pid = _pid_of(pidfd)
-    unit = host.unit_of(pid)
-    if request == b"start\n":
-        allowed = pid == unit.main_pid
-    elif request == b"end\n":
-        allowed = (
-            (unit.main_pid, unit.control_pid, unit.sub_state) == (0, pid, "stop-post")
-        ) and host.is_alone(unit, pid)
-    else:
+    if request not in (b"start\n", b"end\n"):
         raise Refused("the request must be start or end")
-    # The PID has not been reused since the first look at it if its process is still there.
-    if not allowed or _has_exited(pidfd):
-        raise Refused("this process may not start or end the unit's service run")
-    with open_runs(state, unit.name) as listed:
+    pid = _pid_of(pidfd)
+    with open_runs(state, host.unit_of(pid).name) as listed:
+        # Look again: another start may have been listed while this request waited for the lock.
+        unit = _checked_unit(request, pid, pidfd, host)
         if request == b"start\n" and unit.run in listed.runs:
             raise Refused("this start of the unit already has its service run")
         with psycopg.connect(
@@ -213,6 +205,21 @@ def answer(request: bytes, pidfd: int, host: Host, state: Path, dsn: str) -> dic
                 _end_all(conn, listed, _END_SECONDS)
                 return {}
             return {"credential": _start(conn, host, unit, listed)}
+
+
+def _checked_unit(request: bytes, pid: int, pidfd: int, host: Host) -> Unit:
+    """Return the caller's unit if the caller may make this request now."""
+    if not _has_exited(pidfd):
+        unit = host.unit_of(pid)
+        if request == b"start\n":
+            allowed = pid == unit.main_pid
+        else:
+            stopping = (unit.main_pid, unit.control_pid, unit.sub_state) == (0, pid, "stop-post")
+            allowed = stopping and host.is_alone(unit, pid)
+        # The PID has not been reused since the first look at it if its process is still there.
+        if allowed and not _has_exited(pidfd):
+            return unit
+    raise Refused("this process may not start or end the unit's service run")
 
 
 def _pidfd_of_peer(connection: socket.socket) -> int:

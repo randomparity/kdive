@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import json
 import logging
 import socket
@@ -16,6 +17,7 @@ from kdive.security.secrets.secret_registry import SecretRegistry
 
 # Longer than the witness needs to connect and to end two earlier runs that are blocked.
 _SECONDS = 30.0
+_PR_SET_DUMPABLE = 4  # from linux/prctl.h
 
 _log = logging.getLogger(__name__)
 
@@ -33,6 +35,7 @@ async def request_service_run(secret_registry: SecretRegistry) -> SecretStr | No
         _log.info("no service witness is configured; this start has no recorded service run")
         return None
     try:
+        _hide_memory()
         reply = await asyncio.to_thread(_ask, path)
         credential = reply.get("credential")
         problem = reply.get("error", "the reply has no credential")
@@ -52,6 +55,13 @@ async def request_service_run(secret_registry: SecretRegistry) -> SecretStr | No
         )
     secret_registry.register(credential, scope=None)
     return SecretStr(credential)
+
+
+def _hide_memory() -> None:
+    """Keep the secret out of core dumps and from other processes of the same account."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(_PR_SET_DUMPABLE, 0, 0, 0, 0) != 0:
+        raise OSError(ctypes.get_errno(), "PR_SET_DUMPABLE failed")
 
 
 def _ask(path: str) -> dict[str, str]:

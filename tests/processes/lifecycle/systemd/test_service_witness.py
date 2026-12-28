@@ -17,7 +17,7 @@ import threading
 from collections.abc import Callable, Iterator
 from hashlib import sha256
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from uuid import UUID, uuid4
 
 import psycopg
@@ -25,6 +25,8 @@ import pytest
 
 from kdive.config.core_settings import SERVICE_RUN_SOCKET
 from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.processes import reconciler, server
+from kdive.processes.lifecycle import service_run
 from kdive.processes.lifecycle.service_run import request_service_run
 from kdive.processes.lifecycle.systemd import service_witness
 from kdive.processes.lifecycle.systemd.service_witness import Host, read_private, serve
@@ -106,6 +108,13 @@ def systemd(tmp_path: Path, migrated_url: str, authority_role_dsns: _RoleDsns) -
     return FakeSystemd(tmp_path, migrated_url, authority_role_dsns("kdive_lifecycle_witness"))
 
 
+@pytest.fixture(autouse=True)
+def dumpable() -> Iterator[None]:
+    """Undo what a recorded start does to the memory of this test process."""
+    yield
+    service_run.ctypes.CDLL(None).prctl(4, 1, 0, 0, 0)
+
+
 @pytest.fixture
 def configured(systemd: FakeSystemd, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Serve one connection on a real socket, whose path the process gets from its unit."""
@@ -132,6 +141,8 @@ def configured(systemd: FakeSystemd, monkeypatch: pytest.MonkeyPatch) -> Iterato
 def test_a_start_is_recorded_before_the_process_gets_its_secret(systemd: FakeSystemd) -> None:
     registry = SecretRegistry()
     credential = asyncio.run(request_service_run(registry))
+    get_dumpable = 3
+    assert service_run.ctypes.CDLL(None).prctl(get_dumpable, 0, 0, 0, 0) == 0
     assert credential is not None
     secret = credential.get_secret_value()
     assert systemd.rows() == {
@@ -160,6 +171,27 @@ def test_a_process_whose_start_is_not_recorded_fails(systemd: FakeSystemd) -> No
 def test_a_process_without_a_witness_runs_without_a_secret(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(SERVICE_RUN_SOCKET.name, raising=False)
     assert asyncio.run(request_service_run(SecretRegistry())) is None
+
+
+@pytest.mark.parametrize("process", [server, reconciler], ids=lambda module: module.__name__)
+def test_each_service_asks_for_its_run_before_it_does_anything(
+    process: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Asked(Exception):
+        pass
+
+    async def ask(_registry: SecretRegistry) -> None:
+        raise Asked
+
+    monkeypatch.setattr(process, "request_service_run", ask)
+    monkeypatch.setattr(process, "install_stop", lambda: None, raising=False)
+    monkeypatch.setattr(process, "create_pool", lambda **_: pytest.fail("the pool came first"))
+    registry, telemetry = SecretRegistry(), cast(Any, None)
+    with pytest.raises(Asked):
+        if process is server:
+            asyncio.run(server.run_server("", 0, registry, telemetry, trace_enabled=False))
+        else:
+            asyncio.run(reconciler.run_reconciler(registry, telemetry))
 
 
 def test_the_secret_is_given_only_once_for_each_start(systemd: FakeSystemd) -> None:
@@ -217,6 +249,26 @@ def test_the_end_is_recorded_when_nothing_of_the_unit_is_left(systemd: FakeSyste
     systemd.contains(os.getpid())
     assert systemd.ask("end") == {}
     assert systemd.ended() == {systemd.run: True}
+
+
+def test_an_end_that_waited_does_not_end_the_next_start(
+    systemd: FakeSystemd, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    systemd.ask("start")
+    first = systemd.run
+    systemd.stops()
+    lock = service_witness.open_runs
+    begun: list[UUID] = []
+
+    def overtaken(state: Path, unit: str) -> Any:
+        monkeypatch.setattr(service_witness, "open_runs", lock)
+        begun.append(systemd.starts())
+        assert "credential" in systemd.ask("start")
+        return lock(state, unit)
+
+    monkeypatch.setattr(service_witness, "open_runs", overtaken)
+    assert "error" in systemd.ask("end")
+    assert systemd.ended() == {first: True, begun[0]: False}
 
 
 def test_a_start_makes_up_for_an_end_that_was_missed(systemd: FakeSystemd) -> None:

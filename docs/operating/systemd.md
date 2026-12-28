@@ -107,9 +107,9 @@ database as `kdive.env`. It needs systemd 257 and Linux 6.5 or later; every
 [supported worker host](install.md) has them. On an older kernel the start fails with `the service
 witness needs Linux 6.5 or later`.
 
-The server and the reconciler need different database logins, because a service run counts only for
-the database role of its own service. `kdive.env` is shared, so put each `KDIVE_DATABASE_URL` in the
-service's own file, `/etc/kdive/kdive-server.env` and `/etc/kdive/kdive-reconciler.env`. The drop-in
+A start is recorded whatever database login the service uses. The changes that a service will record
+later need a login with the database role of that service, `kdive_server` or `kdive_reconciler`.
+`kdive.env` is shared. For separate logins, put each `KDIVE_DATABASE_URL` in the service's own file, `/etc/kdive/kdive-server.env` and `/etc/kdive/kdive-reconciler.env`. The drop-in
 reads that file after `kdive.env`. systemd reads it as root, so mode 0600 and owner `root` are enough.
 
 - **The database is down at start.** The process logs `the service witness did not record this
@@ -122,6 +122,7 @@ reads that file after `kdive.env`. systemd reads it as root, so mode 0600 and ow
 - **A process of an earlier start is still there.** The new start is recorded, and the witness logs
   that earlier runs stay open. They end when the process is gone and the unit stops or starts again.
   A System that such a run was changing stays held until then.
+- **No core dumps.** A process with a recorded start writes none, because its memory holds the secret.
 - **Several hosts share a database.** Give each its own host name. A start on a host with the same
   name but another boot counts as a reboot of the first one.
 
