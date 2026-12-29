@@ -6,6 +6,7 @@ import asyncio
 import subprocess
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -16,10 +17,12 @@ from kdive.mcp.responses import ToolResponse
 from scripts.coverage_campaign.evidence import Outcome
 from tests.integration.live_stack import held_change
 from tests.integration.live_stack import worker_interruption as wi
+from tests.integration.live_stack.orchestration_faults import Body
 from tests.integration.live_stack.scenario import Endpoint, ScenarioStop
 from tests.live_vm.installed_local_authority_support import RunningJobClaim
 
 _W1, _W2 = "worker-1", "worker-2"
+_NOW = datetime(2026, 12, 29, tzinfo=UTC)
 _UUID = "5d1c2f9a-8f0e-4f4e-9d3c-2b1a0e9f8c7d"
 _ENDPOINT = Endpoint("127.0.0.1", 22)
 _CLAIM = cast(RunningJobClaim, SimpleNamespace(worker_id=_W1))
@@ -32,6 +35,7 @@ class _Stack:
         self.calls: list[str] = []
         self.job: dict[str, Any] = {}
         self.record = "active"
+        self.ended_at = _NOW
         self.keys = {"own": 1, "new": 0}
         self.state, self.domain, self.overlay = "ready", (True, _UUID), True
         self.lock_held = True
@@ -50,6 +54,7 @@ class _Stack:
             "open": True,
             "open_for_s": 0.1,
             "changes": [operation],
+            "closed_at": None,
         }
 
     def finish(self, operation: str) -> None:
@@ -58,7 +63,7 @@ class _Stack:
 
     async def rows(self, _db: str, query: str, _params: object) -> list[dict[str, Any]]:
         if query is wi.fleet.INCARNATION:
-            return [{"state": self.record}]
+            return [{"state": self.record, "terminated_at": self.ended_at}]
         if self.job["lease_left_s"] is not None:
             self.job["lease_left_s"] -= 0.02
         return [dict(self.job)]
@@ -78,7 +83,8 @@ class _Stack:
     def lifecycle(self, operation: str) -> None:
         assert operation == "status"
         self.record = "terminated"
-        self.job |= {"open": False, "changes": ["authorize_ssh_key partial recovery"]}
+        changes = ["authorize_ssh_key partial recovery"]
+        self.job |= {"open": False, "changes": changes, "closed_at": _NOW}
         self.event("witness")
 
     async def key_count(self, _endpoint: Endpoint, _key: Path, public: str) -> int:
@@ -255,6 +261,7 @@ def test_another_worker_repeats_the_change_of_an_ended_one(stack: _Stack, tmp_pa
         ("witness", {"open": True}, "the end of the change was not seen"),
         ("witness", {"changes": ["authorize_ssh_key unknown recovery"]}, "did not close"),
         ("witness", {"changes": ["authorize_ssh_key partial worker"]}, "did not close"),
+        ("witness", {"attempt": 2, "worker_id": _W2}, "taken before the lease"),
         ("job-2 ended", {"state": "failed"}, "no other worker finished"),
         ("job-2 ended", {"attempt": 3}, "no other worker finished"),
         ("job-2 ended", {"worker_id": _W1}, "no other worker finished"),
@@ -273,6 +280,8 @@ def test_a_wrong_recovery_fails_and_the_fleet_starts_again(
     ("event", "attribute", "value", "reason"),
     [
         ("kill", "record", "terminated", "fault point missed"),
+        ("witness", "record", "active", "without a proved end"),
+        ("witness", "ended_at", _NOW + timedelta(seconds=1), "without a proved end"),
         ("witness", "keys", {"own": 1, "new": 1}, "did not keep the interrupted change"),
         ("witness", "lock_held", False, "did not keep the interrupted change"),
         ("job-2 ended", "keys", {"own": 1, "new": 2}, r"\[2, 1\] times"),
@@ -329,6 +338,78 @@ def test_the_guest_must_stay_the_same(
     asyncio.run(wi._require_same_guest(_HELD, _UUID, "paused"))
     setattr(stack, attribute, value)
     _refused(lambda: asyncio.run(wi._require_same_guest(_HELD, _UUID, "paused")), reason)
+
+
+# --- the scenario ------------------------------------------------------------------------
+
+
+@pytest.fixture
+def steps(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[object]:
+    """The order of the scenario's steps, each replaced by a record of its call."""
+    calls: list[object] = []
+
+    def step(name: str, answer: object = None) -> Callable[..., Awaitable[object]]:
+        async def record(*args: object, **_k: object) -> object:
+            calls.append((name, args[-1]) if name == "same guest" else name)
+            return answer
+
+        return record
+
+    async def frame(*_a: object, body: Body, **_k: object) -> None:
+        await body(cast(wi.Held, SimpleNamespace(provision=step("provision", "job-1"))), {}, 60.0)
+
+    for name, value in {
+        "preconditions": lambda *_a, **_k: calls.append("preconditions"),
+        "require_stoppable_workers": lambda: calls.append("no stopped worker"),
+        "frame": frame,
+        "require_direct": step("direct"),
+        "in_flight": step("in flight", (_CLAIM, _UUID)),
+        "_paused_worker": step("paused", {"attempt": 1}),
+        "_ended_worker": step("ended", {"attempt": 2}),
+        "_require_same_guest": step("same guest"),
+        "_finish": step("finish"),
+    }.items():
+        monkeypatch.setattr(wi, name, value)
+    monkeypatch.setattr(wi.fleet, "replaceable_slots", lambda _seams: calls.append("slots") or 2)
+    return calls
+
+
+def _scenario(steps: list[object], tmp: Path) -> None:
+    run = cast(wi.CellRun, SimpleNamespace(prove=lambda name, value: steps.append((name, value))))
+    issuer = cast(wi.OidcIssuer, None)
+    asyncio.run(wi.worker_interruption(run, "url", issuer, "db", tmp=tmp, remote=False))
+
+
+def test_the_scenario_proves_both_steps_on_one_guest(steps: list[object], tmp_path: Path) -> None:
+    _scenario(steps, tmp_path)
+    proof = {"paused": {"attempt": 1}, "ended": {"attempt": 2}, "domain_uuid": _UUID}
+    assert steps == [
+        "preconditions",
+        "no stopped worker",
+        "slots",
+        "provision",
+        "direct",
+        "in flight",
+        "paused",
+        ("same guest", "paused"),
+        "ended",
+        ("same guest", "ended"),
+        ("worker-interruption", proof),
+        "finish",
+    ]
+
+
+@pytest.mark.parametrize("missing", ["require_stoppable_workers", "replaceable_slots"])
+def test_a_missing_precondition_blocks_before_the_provision(
+    steps: list[object], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    def blocked(*_a: object) -> None:
+        raise ScenarioStop(Outcome.BLOCKED, "not here")
+
+    monkeypatch.setattr(wi.fleet if missing == "replaceable_slots" else wi, missing, blocked)
+    with pytest.raises(ScenarioStop, match="not here"):
+        _scenario(steps, tmp_path)
+    assert "provision" not in steps
 
 
 # --- the lock in the guest, run in a local shell -----------------------------------------

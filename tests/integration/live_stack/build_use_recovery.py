@@ -163,11 +163,12 @@ async def kill_worker(seams: Seams, unit: str) -> None:
 
 
 def replaceable_slots(seams: Seams) -> int:
-    """How many slots are started; block if there is none or a unit cannot be killed."""
+    """How many slots are started; block unless all are and their units can be killed."""
     seams.sudo("systemctl", "--version")
-    slots = started_slots(seams.lifecycle("status"))
-    if not slots:
-        raise ScenarioStop(Outcome.BLOCKED, "no worker slot is started")
+    response = seams.lifecycle("status")
+    slots, known = started_slots(response), len(response.slots)
+    if not slots or slots != known:
+        raise ScenarioStop(Outcome.BLOCKED, f"{slots} of {known} worker slots are started")
     return slots
 
 

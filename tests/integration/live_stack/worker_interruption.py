@@ -9,6 +9,8 @@
 
 Step 2 proves the recovery of a change whose hold ends with its worker. It does not prove the
 recovery of a provision: a killed local provision holds its System until the host reboots (#3922).
+The worker is killed so soon that its call may not have reached the guest yet. The lock makes sure
+that it did not add the key in either case.
 """
 
 from __future__ import annotations
@@ -16,12 +18,13 @@ from __future__ import annotations
 import asyncio
 import shlex
 import time
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
+from datetime import datetime
 from functools import partial
 from pathlib import Path
-from typing import LiteralString
+from typing import Any, LiteralString
 
 from kdive.jobs.handlers.connectivity.ssh_authorize import _LOCK
 from kdive.mcp.dev_harness import OidcIssuer
@@ -66,7 +69,7 @@ _LOOK: LiteralString = (
     "(e.id IS NOT NULL AND e.closed_at IS NULL) AS open, "
     "extract(epoch FROM coalesce(e.closed_at, clock_timestamp()) - e.begun_at)::float8 "
     " AS open_for_s, "
-    "ARRAY(SELECT concat_ws(' ', c.operation, c.result, c.closed_by) FROM effects c "
+    "e.closed_at, ARRAY(SELECT concat_ws(' ', c.operation, c.result, c.closed_by) FROM effects c "
     " WHERE c.job_id = j.id ORDER BY c.begun_at, c.id) AS changes "
     "FROM jobs j LEFT JOIN LATERAL (SELECT * FROM effects WHERE job_id = j.id "
     " ORDER BY begun_at DESC, id DESC LIMIT 1) e ON true WHERE j.id = %s"
@@ -84,6 +87,7 @@ class Look:
     open: bool
     open_for_s: float | None
     changes: list[str]
+    closed_at: datetime | None
 
     def held_by(self, worker: str) -> bool:
         """Whether ``worker`` still holds the job at attempt 1 with its change unfinished."""
@@ -208,6 +212,13 @@ def _require_reached(cut: Look, worker: str, record: str) -> None:
         )
 
 
+def _require_proved_end(record: Mapping[str, Any], closed: Look) -> None:
+    """The change was closed only after the end of its worker had been recorded."""
+    ended = record["terminated_at"]
+    if record["state"] != "terminated" or closed.closed_at is None or ended > closed.closed_at:
+        raise _fail(f"the change was closed without a proved end of its worker: {record}, {closed}")
+
+
 async def _ended_worker(
     held: Held, db_url: str, tmp: Path, seams: fleet.Seams, slots: int
 ) -> dict[str, object]:
@@ -242,7 +253,12 @@ async def _ended_worker(
             closed = await sampled(held, closing)
             if closed.changes != ["authorize_ssh_key partial recovery"]:
                 raise _fail(f"recovery did not close the change as partial: {closed}")
+            (record,) = await fleet.rows(db_url, fleet.INCARNATION, (worker,))
+            _require_proved_end(record, closed)
             await asyncio.sleep(SCRIPT_S)
+            waiting = await look(db_url, job_id)
+            if (waiting.state, waiting.attempt, waiting.worker_id) != ("running", 1, worker):
+                raise _fail(f"the job was taken before the lease of {worker} ended: {waiting}")
             if await _key_count(endpoint, key, public) or not await release():
                 raise _fail("the guest lock did not keep the interrupted change from the key file")
             limit = max(closed.lease_left_s or 0.0, 0.0) + CLAIM_S
@@ -257,7 +273,7 @@ async def _ended_worker(
         raise _fail(f"the new key and the earlier key are in the file {counts} times, not once")
     return {
         "killed": worker,
-        "at_the_kill": asdict(cut),
+        "change_open_at_the_kill_s": cut.open_for_s,
         "worker": end.worker_id,
         "attempt": end.attempt,
         "changes": end.changes,

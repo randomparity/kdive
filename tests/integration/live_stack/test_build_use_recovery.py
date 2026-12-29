@@ -121,9 +121,14 @@ def _restore(host: _Host, *, killed: bool, recovers: bool = True) -> None:
 
 @pytest.mark.parametrize(
     ("phases", "slots"),
-    [((SlotPhase.STARTED, SlotPhase.STARTED), 2), ((SlotPhase.TERMINATED,), None), ((), None)],
+    [
+        ((SlotPhase.STARTED, SlotPhase.STARTED), 2),
+        ((SlotPhase.STARTED, SlotPhase.TERMINATED), None),
+        ((SlotPhase.TERMINATED,), None),
+        ((), None),
+    ],
 )
-def test_a_fleet_without_a_started_slot_blocks_the_cell(
+def test_a_fleet_that_is_not_all_started_blocks_the_cell(
     monkeypatch: pytest.MonkeyPatch, phases: tuple[SlotPhase, ...], slots: int | None
 ) -> None:
     host = _Host(pins=[[]])
@@ -131,7 +136,7 @@ def test_a_fleet_without_a_started_slot_blocks_the_cell(
     if slots is not None:
         assert recovery.replaceable_slots(host.seams()) == slots
         return
-    with pytest.raises(ScenarioStop, match="no worker slot is started") as stop:
+    with pytest.raises(ScenarioStop, match="worker slots are started") as stop:
         recovery.replaceable_slots(host.seams())
     assert stop.value.outcome is Outcome.BLOCKED
 

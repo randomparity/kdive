@@ -1375,7 +1375,8 @@ plus `no-duplicates`, `protected-state` and `cleanup`.
     `worker-lifecycle.sh status` records the end of the worker. The reconciler must close the
     change as `partial`. After the lease of the killed worker, another worker must add the key at
     attempt 2, and the key must be in the file once. The cell then stops, recovers and starts the
-    worker fleet.
+    worker fleet. The start takes the worker settings from the environment of the test, so run the
+    test in the environment of the bring-up.
 
   The second step proves the recovery of a change whose hold ends with its worker. It does not
   prove the recovery of a provision: a killed local provision holds its System until the host
@@ -2578,9 +2579,9 @@ compares. Only the two resolve tools require the provider `authority` role
     them it records `blocked` before it changes anything.
   - The cell continues the worker on a failure, a timeout, Ctrl-C, SIGTERM and SIGHUP, and before the
     worker's lease ends. Ctrl-\ and Ctrl-Z act like Ctrl-C during the stop. Only a hard end of the
-    test process (SIGKILL) or its suspension with SIGSTOP can leave the worker stopped. No other
-    cell checks for this, so run its functional cell next: it records `blocked`, and its
-    reason names the unit and the command that continues it.
+    test process (SIGKILL) or its suspension with SIGSTOP can leave the worker stopped. Then run a
+    functional `ops.force_release` cell: it records `blocked`, and its reason names the unit and
+    the command that continues it. Of the other cells, only `worker-interruption` checks for this.
 - The `ops.resolve_recovery_orphan` and
   `systems.resolve_external_boot_conflict` functional cells run only on the installed authority
   lanes ([authority functional tool cells](#authority-functional-tool-cells-3186)). On the
