@@ -73,14 +73,15 @@ async def _audited_once(world: Scene) -> None:
         EffectOperation.DEBUG_DETACH: "debug.end_session",
     }
     entries = await world.rows(
-        "SELECT e.operation, a.tool, a.principal FROM effects e "
+        "SELECT e.operation, a.tool, a.principal, a.object_id FROM effects e "
         "LEFT JOIN audit_log a ON a.change_id = e.id "
         "WHERE e.operation LIKE 'debug_%%' ORDER BY e.begun_at"
     )
-    user = request_context().principal
+    (session,) = await world.rows("SELECT id FROM debug_sessions")
+    named = {"principal": request_context().principal, "object_id": session["id"]}
     changes = [operation for operation, _result in await recorded(world)]
     assert entries == [
-        {"operation": operation, "tool": tools[EffectOperation(operation)], "principal": user}
+        {"operation": operation, "tool": tools[EffectOperation(operation)], **named}
         for operation in changes
         if operation.startswith("debug_")
     ]
