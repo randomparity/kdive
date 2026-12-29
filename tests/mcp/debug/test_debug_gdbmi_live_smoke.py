@@ -115,9 +115,11 @@ class _LiveDebugSurface:
         self,
         *,
         vmlinux: Path,
+        changes: set[str],
         module_fixture: _ModuleFixture | None = None,
         boot_result: dict[str, object] | None = None,
     ) -> AsyncGenerator[_LiveDebugSession]:
+        """Start a session, and check at its end that it recorded ``changes`` and the attach."""
         engine = GdbMiEngine(module_debuginfo_resolver=_module_resolver(module_fixture))
         provider = provider_resolver(
             connector=LocalLibvirtConnect.from_env(),
@@ -148,7 +150,7 @@ class _LiveDebugSurface:
             try:
                 async with _debug_client(pool, runtime_resolver, self.monkeypatch) as client:
                     yield _LiveDebugSession(client=client, pool=pool, session_id=session_id)
-                await _assert_calls_were_recorded(pool)
+                await _assert_changes(pool, {*changes, "debug_attach"})
             finally:
                 await _end_live_session(pool, handlers, session_id)
 
@@ -470,8 +472,10 @@ async def _drive_gdbmi_smoke(
     vmlinux: Path,
     module_fixture: _ModuleFixture | None,
 ) -> None:
+    watches = surface.profile["arch"] not in _REFUSED_WATCHPOINT_ARCHES
     async with surface.session(
         vmlinux=vmlinux,
+        changes={"debug_watchpoint"} if watches else set(),
         module_fixture=module_fixture,
         boot_result={"boot_outcome": "crashed_halted_live"},
     ) as live:
@@ -487,10 +491,10 @@ async def _drive_gdbmi_smoke(
         assert isinstance(instruction_count, int)
         assert instruction_count > 0
 
-        if surface.profile["arch"] in _REFUSED_WATCHPOINT_ARCHES:
-            await _assert_watchpoint_refused(client, session_id)
-        else:
+        if watches:
             await _set_list_clear_watchpoint(client, session_id)
+        else:
+            await _assert_watchpoint_refused(client, session_id)
 
         modules = await _call_tool(client, "debug.list_modules", {"session_id": session_id})
         assert modules.status == "listed", modules
@@ -545,7 +549,8 @@ async def _drive_advance_modes(
     pc_register: str,
     refusal: str | None,
 ) -> None:
-    async with surface.session(vmlinux=vmlinux) as live:
+    changes = {"debug_breakpoint", "debug_continue"} | (set() if refusal else {"debug_step"})
+    async with surface.session(vmlinux=vmlinux, changes=changes) as live:
         if refusal is not None:
             await _assert_advance_modes_refused(
                 live.client, live.session_id, modes, ssh_port, pc_register, refusal
@@ -717,15 +722,12 @@ async def _advance_audit_transitions(pool: AsyncConnectionPool, session_id: str)
         return [str(row[0]) for row in await cursor.fetchall()]
 
 
-async def _assert_calls_were_recorded(pool: AsyncConnectionPool) -> None:
+async def _assert_changes(pool: AsyncConnectionPool, expected: set[str]) -> None:
     async with pool.connection() as conn:
         cursor = await conn.execute(
-            "SELECT operation, result FROM effects WHERE starts_with(operation, 'debug_') "
-            "ORDER BY begun_at"
+            "SELECT DISTINCT operation, result FROM effects WHERE starts_with(operation, 'debug_')"
         )
-        changes = await cursor.fetchall()
-    assert changes[0] == ("debug_attach", "completed"), changes
-    assert {result for _, result in changes} == {"completed"}, changes
+        assert set(await cursor.fetchall()) == {(change, "completed") for change in expected}
 
 
 async def _start_live_session(
@@ -736,8 +738,6 @@ async def _start_live_session(
     profile: dict[str, Any],
 ) -> str:
     alloc_id = await granted_allocation(pool)
-    async with pool.connection() as conn:  # a recorded call needs a System that is in use
-        await conn.execute("UPDATE allocations SET state = 'active'")
     # The live domains render with the default `kvm` accelerator; the System records it so the
     # debug capability table sees the same target the proof boots (ADR-0712).
     sys_id = await seed_system(pool, alloc_id, SystemState.READY, profile=profile, accel="kvm")
