@@ -7,7 +7,7 @@ already accepted. The caller must know by other means that the worker will send 
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Protocol
 from uuid import UUID
@@ -26,6 +26,7 @@ class WorkFound(StrEnum):
     COMPLETED = "completed"
     NOTHING = "nothing"
     PARTIAL = "partial"
+    UNKNOWN = "unknown"  # it has ended, and nobody can tell what it did
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,10 +57,14 @@ class ChangeTarget:
 
 @dataclass(frozen=True, slots=True)
 class WorkAnswer:
-    """The provider's answer; ``found`` is set exactly when the work has finished."""
+    """The provider's answer; ``found`` is set exactly when the work has finished.
+
+    ``detail`` says for the host operator why nothing is proved yet.
+    """
 
     state: WorkState
     found: WorkFound | None = None
+    detail: str = field(default="", compare=False)
 
     def __post_init__(self) -> None:
         if (self.state is WorkState.FINISHED) != (self.found is not None):

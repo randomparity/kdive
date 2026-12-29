@@ -35,7 +35,7 @@ def test_a_change_the_provider_never_received_is_unknown(case: WorkCase) -> None
     assert _ask(case) == WorkAnswer(WorkState.UNKNOWN)
 
 
-@pytest.mark.parametrize("found", WorkFound)
+@pytest.mark.parametrize("found", [f for f in WorkFound if f is not WorkFound.UNKNOWN])
 def test_work_that_outlives_its_worker_runs_until_it_finishes(
     case: WorkCase, found: WorkFound
 ) -> None:
