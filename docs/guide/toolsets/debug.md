@@ -28,14 +28,15 @@ is benign: the early-boot handler has already consumed the option.
 
 At the end of a gdb session its breakpoints and watchpoints are removed and the guest runs on, also if
 gdb had halted it. The guest of a paused System stays halted. `guest_execution` in the reply says how the
-guest was left: `running`, `halted`, or `unknown` if gdb did not answer or the guest is being replaced.
+guest was left: `running`, `halted`, or `unknown` if gdb did not answer now or earlier, or if the
+guest was powered off, booted or replaced, or was already in an unknown state.
 
 A gdb session has no time limit. **A session that you forget keeps its guest halted**, so end it when you
 are done. Any contributor of the project can do that; `debug.list_sessions` lists the sessions. KDIVE ends
 a gdb session by itself when
 
 - the lease of the System ends or the System is torn down or reprovisioned,
-- the guest is booted, power-cycled, reset or crashed by KDIVE, or
+- the guest is booted, powered on or off, power-cycled, reset or crashed by KDIVE, or
 - the server stops or restarts. At a normal stop gdb leaves each guest as at `debug.end_session`, and the
   reconciler ends the sessions afterwards.
 

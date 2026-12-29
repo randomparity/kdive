@@ -2519,7 +2519,7 @@ def test_a_session_whose_gdb_stalled_takes_no_more_calls(
             ended = await _session_handlers(runtime).end_session(
                 pool, request_context(), session_id
             )
-            assert ended.status == "detached"
+            assert ended.status == "detached" and ended.data["guest_execution"] == "unknown"
 
     asyncio.run(_run())
 

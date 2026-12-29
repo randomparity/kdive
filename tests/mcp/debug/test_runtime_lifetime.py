@@ -2,6 +2,7 @@
 
 import asyncio
 import threading
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
@@ -77,6 +78,15 @@ def _session() -> DebugSession:
         principal="test",
         project="test",
     )
+
+
+async def _call(
+    runtime: DebugEngineRuntime,
+    session: DebugSession,
+    op: Callable[[GdbMiEngine, GdbMiAttachment], ToolResponse],
+) -> ToolResponse:
+    async with runtime.lock_for(str(session.id)):  # as the tools do
+        return await runtime.run(session, op)
 
 
 def _owner(runtime: DebugEngineRuntime) -> ops.DebugRuntimeResolver:
@@ -289,6 +299,51 @@ def test_a_long_sweep_does_not_delay_the_shutdown(
     assert "not every gdb has left its guest in time" in caplog.text
 
 
+def test_a_first_attach_does_not_wait_for_the_call_of_another_session(tmp_path: Path) -> None:
+    async def check() -> None:
+        runtime, attachment = _owned(tmp_path)
+        busy, new = _session(), _session()
+        busy.id = uuid4()
+        used = GdbMiAttachment(Mock(spec=GdbController), "127.0.0.1", 2, tmp_path / "used")
+        runtime._registry.register(str(busy.id), used)
+        attaching, release, end_call = threading.Event(), threading.Event(), threading.Event()
+
+        def attach(**_kwargs: object) -> GdbMiAttachment:
+            attaching.set()
+            assert release.wait(30)
+            return attachment
+
+        def wait(*_: object) -> ToolResponse:
+            assert end_call.wait(30)
+            return ToolResponse.success("s", "live")
+
+        runtime._attach = attach
+        calls = [
+            asyncio.create_task(_call(runtime, busy, wait)),
+            asyncio.create_task(
+                _call(runtime, new, lambda _e, _a: ToolResponse.success("s", "live"))
+            ),
+        ]
+        try:
+            assert await asyncio.to_thread(attaching.wait, 5)
+            runtime.begin_close()
+            closing = asyncio.create_task(runtime.shut_down())
+            await asyncio.sleep(0)
+            release.set()
+            async with asyncio.timeout(10):
+                while str(new.id) in runtime.owned_session_ids() or not calls[1].done():
+                    await asyncio.sleep(0.01)
+            assert runtime.owned_session_ids() == (str(busy.id),) and not closing.done()
+        finally:
+            release.set()
+            end_call.set()
+            await asyncio.gather(*calls)
+        await closing
+        assert not runtime.owned_session_ids()
+
+    asyncio.run(check())
+
+
 def test_shutdown_drains_unpublished_first_attach(tmp_path: Path) -> None:
     async def check() -> None:
         runtime, attachment = _owned(tmp_path)
@@ -305,14 +360,14 @@ def test_shutdown_drains_unpublished_first_attach(tmp_path: Path) -> None:
         context = owner.lifespan(_pool(("live",)))
         await context.__aenter__()
         running = asyncio.create_task(
-            runtime.run(session, lambda _e, _a: ToolResponse.success("s", "live"))
+            _call(runtime, session, lambda _e, _a: ToolResponse.success("s", "live"))
         )
         closing = None
         try:
             assert await asyncio.to_thread(entered.wait, 5)
             assert not runtime.owned_session_ids()
             closing = asyncio.create_task(context.__aexit__(None, None, None))
-            # Without the drain, shutdown would find nothing to end and return at once.
+            # The shutdown must not return at once, although no session owns a gdb yet.
             await asyncio.sleep(0.5)
             assert not closing.done()
         finally:
@@ -443,12 +498,11 @@ def test_engine_close_rejects_new_admission(tmp_path: Path, operation: str) -> N
                 )
         assert caught.value.category is ErrorCategory.INFRASTRUCTURE_FAILURE
         assert runtime.owned_session_ids() == ()
-        await runtime.drain()
 
     asyncio.run(check())
 
 
-def test_shutdown_closes_all_engines_before_draining_and_final_cleanup(
+def test_shutdown_closes_all_engines_before_it_ends_a_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def check() -> None:
@@ -472,19 +526,6 @@ def test_shutdown_closes_all_engines_before_draining_and_final_cleanup(
 
         first._attach = attach_first
         second._attach = attach_second
-        first_drain_started, second_drain_started = asyncio.Event(), asyncio.Event()
-        first_drain, second_drain = first.drain, second.drain
-
-        async def drain_first() -> None:
-            first_drain_started.set()
-            await first_drain()
-
-        async def drain_second() -> None:
-            second_drain_started.set()
-            await second_drain()
-
-        monkeypatch.setattr(first, "drain", drain_first)
-        monkeypatch.setattr(second, "drain", drain_second)
         events: list[str] = []
         first_boundary = cast(DebugEngineRuntime, _EngineLifecycleBoundary(first, events, "first"))
         second_boundary = cast(
@@ -498,10 +539,10 @@ def test_shutdown_closes_all_engines_before_draining_and_final_cleanup(
         await context.__aenter__()
         running = [
             asyncio.create_task(
-                first.run(first_session, lambda _e, _a: ToolResponse.success("a", "live"))
+                _call(first, first_session, lambda _e, _a: ToolResponse.success("a", "live"))
             ),
             asyncio.create_task(
-                second.run(second_session, lambda _e, _a: ToolResponse.success("b", "live"))
+                _call(second, second_session, lambda _e, _a: ToolResponse.success("b", "live"))
             ),
         ]
         closing = None
@@ -510,7 +551,8 @@ def test_shutdown_closes_all_engines_before_draining_and_final_cleanup(
             assert await asyncio.to_thread(second_entered.wait, 5)
             assert first.owned_session_ids() == second.owned_session_ids() == ()
             closing = asyncio.create_task(context.__aexit__(None, None, None))
-            await asyncio.wait_for(first_drain_started.wait(), timeout=5)
+            while "first:shutdown" not in events:
+                await asyncio.sleep(0.01)
             # An admission regression must fail immediately, not block another fake attach.
             for engine in (first, second):
                 monkeypatch.setattr(
@@ -524,7 +566,6 @@ def test_shutdown_closes_all_engines_before_draining_and_final_cleanup(
             assert not closing.done()
             first_release.set()
             await running[0]
-            await asyncio.wait_for(second_drain_started.wait(), timeout=5)
             assert not closing.done()
             assert (
                 second_attachment.staging_dir is not None and second_attachment.staging_dir.exists()

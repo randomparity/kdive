@@ -241,7 +241,7 @@ class DebugEngineRuntime:
 
     Owns the in-process :class:`GdbMiSessionRegistry`, a per-session ``asyncio.Lock`` table (the
     get-or-create guarded by a plain :class:`threading.Lock`), and the injected
-    :class:`AttachSeam`, session cleanup eligibility and close/drain bookkeeping (ADR-0862).
+    :class:`AttachSeam`, session cleanup eligibility and close bookkeeping (ADR-0862).
     Instances are shared by Debug-plane handlers and `end_session` through the provider resolver.
     ``record`` makes a call that changes the guest as a recorded change of its System, and ``leave``
     does so when gdb leaves the guest.
@@ -269,7 +269,7 @@ class DebugEngineRuntime:
         self._pending_roots: dict[str, Path] = {}
         # Sessions whose gdb stalled. They stay here, because a stall is rare and an ID is small.
         self._lost: set[str] = set()
-        self._active: set[asyncio.Task[ToolResponse]] = set()
+        self._active: dict[asyncio.Task[ToolResponse], str] = {}
         self._locks_guard = threading.Lock()
 
     @property
@@ -301,6 +301,8 @@ class DebugEngineRuntime:
         return guest
 
     async def _leave_guest(self, session_id: str) -> GuestExecution | None:
+        if session_id in self._lost:
+            return "unknown"
         attachment = self._registry.get(session_id)
         if attachment is None or attachment.failed or attachment.cleanup_pending:
             return None
@@ -387,11 +389,11 @@ class DebugEngineRuntime:
                 "debug runtime is shutting down", category=ErrorCategory.INFRASTRUCTURE_FAILURE
             )
         task = asyncio.create_task(self._attach_and_run(session, op, while_running, change))
-        self._active.add(task)
+        self._active[task] = str(session.id)
         try:
             return await _finish_task(task)
         finally:
-            self._active.discard(task)
+            del self._active[task]
 
     async def _attach_and_run(
         self,
@@ -533,10 +535,9 @@ class DebugEngineRuntime:
                 )
 
     async def shut_down(self) -> None:
-        """End every gdb, also one that a call still uses: this waits for the call."""
-        await asyncio.gather(*map(self._end_at_shutdown, self.owned_session_ids()))
-        await self.drain()  # a first attach may own a gdb only now
-        await asyncio.gather(*map(self._end_at_shutdown, self.owned_session_ids()))
+        """End every gdb. The lock of a session makes only its own end wait for its call."""
+        sessions = {*self.owned_session_ids(), *self._active.values()}  # one may only attach now
+        await asyncio.gather(*map(self._end_at_shutdown, sessions))
 
     async def _end_at_shutdown(self, session_id: str) -> None:
         async with self.lock_for(session_id):
@@ -554,12 +555,6 @@ class DebugEngineRuntime:
     def begin_close(self) -> None:
         """Reject new admission before the resolver waits for any active engine work."""
         self._closing = True
-
-    async def drain(self) -> None:
-        """Wait for admitted work, including first attaches that have not published an owner."""
-        active = tuple(self._active)
-        if active:
-            await asyncio.wait(active)
 
 
 async def _session_state(pool: AsyncConnectionPool, session_id: str) -> str | None:
