@@ -39,9 +39,11 @@ async def debug(
 ) -> ToolResponse:
     """Make one debugger call as the first of a server, so that it attaches before.
 
-    The end of the session is the call ``debug_detach``.
+    The end of the session is the call ``debug_detach``. An end that could not be saved is saved
+    later, as the server's periodic sweep does.
     """
-    async with AsyncConnectionPool(dsn, min_size=1, max_size=4, open=False) as pool:
+    # With one connection, a loss of all sessions is over after one failed attempt.
+    async with AsyncConnectionPool(dsn, min_size=1, max_size=1, open=False) as pool:
         # Reading the registers changes nothing, so only its attach is recorded.
         tool = TOOLS.get(call, "debug.read_registers")
         async with pool.connection() as conn:  # as if this server had started the session
@@ -49,7 +51,8 @@ async def debug(
                 "UPDATE debug_sessions SET service_run = %s, state = 'live' WHERE id = %s",
                 (await own_service_run(conn, credential), session),
             )
-        runtimes = DebugRuntimeResolver(resolver, changes=DebugChanges(pool, credential))
+        changes = DebugChanges(pool, credential)
+        runtimes = DebugRuntimeResolver(resolver, changes=changes)
         answer = await run_engine_op_with_resolver(
             pool,
             request_context(),
@@ -58,12 +61,13 @@ async def debug(
             lambda _engine, _attachment: ToolResponse.success(str(session), "done"),
             audit=_op_audit(tool),
         )
-        if call is not EffectOperation.DEBUG_DETACH:
-            return answer
-        handlers = DebugSessionHandlers.from_resolver(
-            resolver, runtime_resolver=runtimes, secret_registry=SecretRegistry()
-        )
-        return await handlers.end_session(pool, request_context(), str(session))
+        if call is EffectOperation.DEBUG_DETACH:
+            handlers = DebugSessionHandlers.from_resolver(
+                resolver, runtime_resolver=runtimes, secret_registry=SecretRegistry()
+            )
+            answer = await handlers.end_session(pool, request_context(), str(session))
+        await changes.save_unsaved()
+        return answer
 
 
 def _child(
