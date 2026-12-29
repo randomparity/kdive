@@ -934,7 +934,7 @@ stays possible.
 
 **Limits.** Local-libvirt needs a server that runs as a systemd service, as the amendment "the systemd
 witness of the server and reconciler" describes. The limits about detaching and snapshots stay. With
-`wait=false`, `debug.continue` returns when gdb has sent the command, and its change is closed then. A
+`wait=false`, `debug.continue` returns when gdb has answered, and its change is closed then. A
 QEMU that hangs at that moment starts the guest later, or not at all. The session stays connected
 meanwhile. A later command of it either arrives after this one, or gets no answer and then ends the
 session; if it changes the guest, it holds the System too.
