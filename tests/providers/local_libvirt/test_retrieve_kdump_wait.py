@@ -104,10 +104,14 @@ def test_settle_window_constants_are_sane() -> None:
     assert _KDUMP_SETTLE_TIMEOUT_S > _KDUMP_SETTLE_POLL_INTERVAL_S > 0
 
 
+def _host_dump(system_id: UUID) -> object:
+    return host_dump_capture._real_host_dump_capture(system_id, uuid4())
+
+
 _DOMAIN_PROBES = [
     (guestfs._real_domain_settled, True, "check_domain_settled"),
     (guestfs._force_off_domain, None, "force_off_domain"),
-    (host_dump_capture._real_host_dump_capture, None, "host_dump_capture"),
+    (_host_dump, None, "host_dump_capture"),
 ]
 
 
@@ -203,7 +207,7 @@ def test_native_retrieve_open_failures(
         (guestfs._real_domain_settled, "state", "check_domain_settled"),
         (guestfs._force_off_domain, "isActive", "force_off_domain"),
         (guestfs._force_off_domain, "destroy", "force_off_domain"),
-        (host_dump_capture._real_host_dump_capture, "isActive", "host_dump_capture"),
+        (_host_dump, "isActive", "host_dump_capture"),
     ],
 )
 @pytest.mark.parametrize("code", [libvirt.VIR_ERR_RPC, libvirt.VIR_ERR_NO_DOMAIN])

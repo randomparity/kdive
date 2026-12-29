@@ -80,7 +80,7 @@ class _StorePort(Protocol):
 
 
 type _WaitForVmcore = Callable[[UUID], HarvestOutcome]
-type _HostDumpCapture = Callable[[UUID], Path | None]
+type _HostDumpCapture = Callable[[UUID, UUID], Path | None]
 type _ReadBuildId = Callable[[bytes], str]
 type _ReadBuildIdFromFile = Callable[[Path], str]
 type _ExtractRedactedFromFile = Callable[[Path], bytes]
@@ -148,9 +148,8 @@ class LocalLibvirtRetrieve:
     ) -> CaptureOutput:
         """Capture a Run-owned core plus redacted dmesg, returning refs and build-id."""
         if method is CaptureMethod.HOST_DUMP:
-            return self._capture_via_file(
-                system_id, run_id, method, self._host_dump_capture(system_id), execution_id
-            )
+            core = self._host_dump_capture(system_id, execution_id)
+            return self._capture_via_file(system_id, run_id, method, core, execution_id)
         outcome = self._wait_for_vmcore(system_id)
         if outcome.core is None and outcome.incomplete_found:
             raise self._incomplete_core(system_id)
