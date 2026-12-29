@@ -26,8 +26,7 @@ minutes. The log of the server or reconciler names the cause, with `stays held`:
 ## Clear it
 
 1. If the server has stopped, start it again on the same host. The start also records the missed end of
-   the old one; see [recorded starts and ends](../systemd.md#recorded-starts-and-ends). If QEMU hangs, the
-   start can take a minute longer, because systemd first waits for the old gdb.
+   the old one; see [recorded starts and ends](../systemd.md#recorded-starts-and-ends).
 2. Look for a debugger that is not KDIVE's, with the port from the log. Run this as root on the host:
 
    ```bash

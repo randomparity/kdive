@@ -45,9 +45,6 @@ class _SyntheticGdbController:
     ) -> list[dict[str, object]]:
         return []
 
-    def exit(self) -> None:
-        return None
-
     def kill(self) -> None:
         return None
 
@@ -128,6 +125,11 @@ class FaultInjectDebugEngine:
 
     def interrupt(self, attachment: GdbMiAttachment) -> GdbHalt:
         return GdbHalt(halted_by="already_halted")
+
+    def detach(self, attachment: GdbMiAttachment) -> None:
+        with self._lock:
+            self._breakpoints.pop(attachment.transcript_path, None)
+            self._watchpoints.pop(attachment.transcript_path, None)
 
     def backtrace(self, attachment: GdbMiAttachment, *, max_frames: int = 64) -> GdbBacktrace:
         del attachment, max_frames

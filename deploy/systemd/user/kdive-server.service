@@ -9,6 +9,10 @@ EnvironmentFile=%h/.config/kdive/kdive.env
 ExecStart=%h/.local/share/kdive/.venv/bin/python -m kdive server
 Restart=on-failure
 RestartSec=5
+# At a stop the server first lets each gdb leave its guest. So only the server is asked to end, and
+# what is left of its processes afterwards is killed.
+KillMode=mixed
+TimeoutStopSec=90
 # Backends (Postgres/SeaweedFS/OIDC) are external and not systemd-ordered here; the unit
 # retries until they are reachable rather than failing terminally (ADR-0114 §4).
 

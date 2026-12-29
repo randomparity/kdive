@@ -1,7 +1,7 @@
 """Operator-run remote-libvirt spine e2e (#207, M2 issue 8; mirrors ADR-0042's local spine).
 
 Drives allocate(remote-libvirt) → provision(disk-image) → upload-build → install → boot →
-attach(gdb-MI direct TCP) → force-crash → two-phase KDUMP vmcore capture →
+refused gdb session (#3934) → force-crash → two-phase KDUMP vmcore capture →
 introspect(from_vmcore) → release → (reconciler) teardown → accounting report, over the live MCP
 HTTP transport under per-project role tokens, against a genuinely remote ``qemu+tls://`` host the
 server/worker tier does not share a filesystem with. It is ``live_stack``-marked and preflights to
@@ -9,9 +9,9 @@ a clean skip unless the remote provider config + a reachable stack + issuer + DB
 (CI deselects ``live_stack``). The shared spine scaffolding lives in
 ``tests.integration.live_stack.spine``; this module adds the remote preflight, the disk-image
 profile factory, the remote spine body, and the M2.5 four-method capture capstone (#304):
-``test_remote_four_method_capture_over_the_wire`` exercises gdbstub, console, host_dump, and
-kdump on the live remote spine — host_dump and kdump on **separate** crashed Systems, since
-``ensure_method_match`` (#118/ADR-0050) makes the first vmcore method win per System.
+``test_remote_four_method_capture_over_the_wire`` exercises the refused gdbstub, console,
+host_dump, and kdump on the live remote spine — host_dump and kdump on **separate** crashed Systems,
+since ``ensure_method_match`` (#118/ADR-0050) makes the first vmcore method win per System.
 
 Non-gated unit tests pin the CI-runnable surface: the remote profile factory parses through the
 real validator (the disk-image↔remote-section pairing rule), and the preflight skips with an
@@ -339,8 +339,7 @@ def test_remote_spine_over_the_wire() -> None:
                 async with phase("upload-build"):
                     # The server-build lane (runs.build) was removed with schema 0062; the Run
                     # reaches a built state through the external-build upload lane instead.
-                    # with_vmlinux: the attach phase's debug.read_registers resolves symbols from
-                    # the vmlinux artifact; without it the gdb-MI tier reports no_debuginfo.
+                    # with_vmlinux: the introspection of the vmcore resolves symbols from it.
                     await build_and_upload_kernel(
                         op,
                         run_id=run_id,
@@ -355,25 +354,7 @@ def test_remote_spine_over_the_wire() -> None:
                         env = ok(await scalar(op, f"runs.{step}", run_id=run_id), step)
                         await drain_job(op, step, env.object_id)
                 async with phase("attach"):
-                    env = ok(
-                        await scalar(op, "debug.start_session", run_id=run_id, transport="gdbstub"),
-                        "attach",
-                    )
-                    session_id = env.object_id
-                    ok(
-                        await scalar(
-                            op, "debug.read_registers", session_id=session_id, registers=["rip"]
-                        ),
-                        "attach",
-                    )
-                    # Detach before crashing. A gdb client on the QEMU gdbstub HALTS the guest —
-                    # it is why read_registers can read rip at all — so a session left open means
-                    # force_crash injects an NMI into a halted CPU that never executes it, the
-                    # guest never panics into the kdump capture kernel, and capture times out as
-                    # readiness_failure. The capstone already ends its session before crash-B;
-                    # this arm did not, which only became reachable once the gdbstub attach
-                    # worked.
-                    ok(await scalar(op, "debug.end_session", session_id=session_id), "attach")
+                    await _gdbstub_refused(op, run_id, "attach")
                 async with phase("crash-rbac-negative"):
                     denied = await scalar(op, "control.force_crash", system_id=system_id)
                     if denied.status != "error" or denied.error_category != "authorization_denied":
@@ -446,6 +427,13 @@ _FOUR_METHOD_PROJECT = "remote-capstone-proj"
 _FOUR_METHOD_SESSION = "remote-capstone-sess"
 
 
+async def _gdbstub_refused(client: LiveStackClient, run_id: str, phase_name: str) -> None:
+    """Remote libvirt records no debugger calls before #3934, so a gdb session is refused."""
+    refused = await scalar(client, "debug.start_session", run_id=run_id, transport="gdbstub")
+    if refused.data.get("code") != "provider_change_not_recoverable":
+        raise SpinePhaseError(phase_name, "a gdbstub session was not refused", data=refused.data)
+
+
 async def _assert_vmcore_captured(
     client: LiveStackClient, drained: ToolResponse, *, run_id: str, method: str
 ) -> None:
@@ -486,12 +474,12 @@ async def _assert_console_captured(client: LiveStackClient, *, system_id: str, r
 
 @pytest.mark.live_stack
 def test_remote_four_method_capture_over_the_wire() -> None:
-    """Capstone (#304): exercise gdbstub, console, host_dump, and kdump on the remote spine.
+    """Capstone (#304): console, host_dump, and kdump on the remote spine, and no gdbstub.
 
     host_dump and kdump are both vmcore methods requiring a crashed System, and
     ``ensure_method_match`` (#118/ADR-0050) makes the first captured method win per System — so
-    each runs on its own crashed System (A → host_dump, B → kdump), never the same one. gdbstub
-    attaches to a running System; console capture spans System B's boot→crash lifetime.
+    each runs on its own crashed System (A → host_dump, B → kdump), never the same one. A
+    gdbstub session is refused until #3934; console capture spans System B's boot→crash lifetime.
     """
     issuer, base_url, db_url = _remote_spine_preflight()
 
@@ -594,7 +582,7 @@ def test_remote_four_method_capture_over_the_wire() -> None:
                             "a second vmcore method on System A was not rejected",
                         )
 
-                # --- System B: full boot → gdbstub attach → console + kdump across the crash --
+                # --- System B: full boot → refused gdbstub → console + kdump across the crash --
                 async with phase("alloc-B"):
                     alloc_b = await allocate_remote(
                         op, project=_FOUR_METHOD_PROJECT, phase_name="alloc-B"
@@ -643,18 +631,7 @@ def test_remote_four_method_capture_over_the_wire() -> None:
                         env = ok(await scalar(op, f"runs.{step}", run_id=run_b), f"{step}-B")
                         await drain_job(op, f"{step}-B", env.object_id)
                 async with phase("gdbstub"):
-                    env = ok(
-                        await scalar(op, "debug.start_session", run_id=run_b, transport="gdbstub"),
-                        "gdbstub",
-                    )
-                    session_b = env.object_id
-                    ok(
-                        await scalar(
-                            op, "debug.read_registers", session_id=session_b, registers=["rip"]
-                        ),
-                        "gdbstub",
-                    )
-                    ok(await scalar(op, "debug.end_session", session_id=session_b), "gdbstub")
+                    await _gdbstub_refused(op, run_b, "gdbstub")
                 async with phase("crash-B"):
                     await crash_to_crashed(admin, system_id=system_b, phase_name="crash-B")
                 async with phase("kdump"):

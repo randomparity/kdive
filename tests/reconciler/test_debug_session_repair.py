@@ -10,6 +10,7 @@ import asyncio
 from datetime import timedelta
 from typing import Any
 
+import pytest
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from psycopg_pool import AsyncConnectionPool
@@ -25,6 +26,7 @@ from tests.reconciler.conftest import (
     seed_run,
     seed_system,
 )
+from tests.support.effects import add_service_run, hold_system, release_hold
 
 
 def _points(reader: InMemoryMetricReader, name: str) -> list[Any]:
@@ -146,5 +148,50 @@ def test_disabled_telemetry_is_noop(migrated_url: str) -> None:
 
         assert count == 1
         assert not _points(reader, "kdive.debug.session.duration")
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize(
+    ("server", "after", "result", "ends"),
+    [
+        ("running", None, None, False),
+        ("ended", None, None, True),
+        ("none", None, None, True),
+        ("running", "removed", None, True),
+        ("running", "power_cycle", "completed", True),
+        ("running", "power_cycle", "unknown", True),
+        ("running", "teardown", "completed", True),
+        ("running", "install", "completed", True),
+        ("running", "power_cycle", "nothing", False),
+        ("running", "debug_continue", "completed", False),
+    ],
+)
+def test_a_gdb_session_ends_with_its_server_or_its_guest_and_not_by_its_age(
+    migrated_url: str, server: str, after: str | None, result: str, ends: bool
+) -> None:
+    async def _run() -> None:
+        async with await connect(migrated_url) as seed:
+            system_id = await seed_system(seed)
+            started_by, _credential = await add_service_run(seed, "server")
+            await seed_debug_session(
+                seed,
+                await seed_run(seed, system_id),
+                heartbeat_ago=timedelta(hours=1),
+                service_run=None if server == "none" else started_by,
+            )
+            if after == "removed":  # by a teardown that recorded no change
+                await seed.execute("UPDATE systems SET state = 'torn_down'")
+            elif after is not None:
+                change = (await hold_system(seed, system_id, operation=after))[0]
+                await release_hold(seed, change, result=result)
+            if server == "ended":
+                await seed.execute("SELECT record_service_end(%s)", (started_by,))
+        async with AsyncConnectionPool(migrated_url, min_size=1, max_size=4) as pool:
+            for expected in (int(ends), 0):
+                assert expected == await run_repair(
+                    pool,
+                    lambda conn: repair_dead_sessions(conn, timedelta(minutes=2), NullResetter()),
+                )
 
     asyncio.run(_run())

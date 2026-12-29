@@ -208,7 +208,7 @@ def test_stage_and_attach_exits_a_partial_attachment_before_removing_symbols(
     controller = cast(Mock, partial.controller)
     staged: list[Path] = []
     # The symbols must still exist while gdb exits; a failed exit keeps them for the owner.
-    controller.exit.side_effect = (
+    controller.kill.side_effect = (
         OSError("synthetic exit") if exit_fails else lambda: staged[0].read_bytes()
     )
     cause = CategorizedError("target-select remote", category=ErrorCategory.DEBUG_ATTACH_FAILURE)
@@ -227,7 +227,7 @@ def test_stage_and_attach_exits_a_partial_attachment_before_removing_symbols(
             debuginfo.stage_and_attach(run_id="r1", attach=attach, resolver=resolver)
         assert error.value is cause
         assert list(tmp_path.iterdir()) == []
-    controller.exit.assert_called_once()
+    controller.kill.assert_called_once()
 
 
 def test_gdb_attach_seam_uses_engine_factory_with_staged_vmlinux(

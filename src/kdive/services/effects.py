@@ -38,8 +38,7 @@ HELD_DETAIL = "an earlier change to this System has not been confirmed as finish
 class EffectOperation(StrEnum):
     """The recorded operations, named after the provider port method or the job that runs them.
 
-    Only a service run makes those of the debugger, and only jobs make the others. No service
-    records a ``DEBUG_DETACH`` yet (#3989).
+    Only a service run makes those of the debugger, and only jobs make the others.
     """
 
     PROVISION = "provision"
@@ -517,6 +516,11 @@ async def begin_for_service(
     if effect is None:
         raise ServiceRunRefused
     return effect
+
+
+async def own_service_run(conn: AsyncConnection, credential: SecretStr) -> UUID | None:
+    """Return the service run that ``credential`` names, or ``None`` if it has ended."""
+    return (await _one(conn, "SELECT own_service_run(%s)", (_digest(credential),)))[0]
 
 
 async def settle_service_change(
