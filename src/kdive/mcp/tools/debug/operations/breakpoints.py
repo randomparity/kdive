@@ -139,7 +139,7 @@ def _register_debug_list_breakpoints(
         (breakpoint or a watchpoint kind) and the location gdb reports, func and addr for a
         breakpoint or what (the watched expression, named expr by the watchpoint tools) for a
         watchpoint. data.count is the row count. A breakpoint gdb resolved to several locations
-        shows addr `<MULTIPLE>` and no func.
+        shows addr `<MULTIPLE>`, no func, and locations: the number, addr and func of each one.
         """
         return await run_engine_op_with_resolver(
             pool, current_context(), session_id, runtime, _list_breakpoints_op(session_id)

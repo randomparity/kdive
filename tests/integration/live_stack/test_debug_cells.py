@@ -735,6 +735,44 @@ def test_list_breakpoints_matches_the_installed_rows(monkeypatch: pytest.MonkeyP
     assert ("debug.clear_breakpoint", {"session_id": "ses-1", "number": "1"}) in debugger.calls
 
 
+def _two_locations(second: tuple[str, str]) -> ToolResponse:
+    listed = [(BREAK_AT, _RIP), second]
+    first = {
+        "number": "1",
+        "type": "breakpoint",
+        "addr": "<MULTIPLE>",
+        "locations": [
+            {"number": f"1.{i}", "func": f, "addr": a} for i, (f, a) in enumerate(listed, 1)
+        ],
+    }
+    row = {"number": "2", "type": "breakpoint", "func": "vfs_write", "addr": _VFS_WRITE[2]}
+    return _ok("listed", count=2, breakpoints=[first, row])({})
+
+
+def test_list_breakpoints_accepts_every_location_inside_the_function(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    debugger = _list_breakpoints(_two_locations((BREAK_AT, _RIP)), _listing(_VFS_WRITE))
+    observed = _run("debug.list_breakpoints", debugger, monkeypatch)
+    assert observed == {"counts": [2, 1], "numbers_match": True, "addr_within_kallsyms": True}
+
+
+@pytest.mark.parametrize(
+    ("second", "message"),
+    [
+        ((BREAK_AT, "0xffffffff81200400"), "not in vfs_read"),
+        (("ksys_read", _RIP), "breakpoint 1 is"),
+    ],
+    ids=["address", "function"],
+)
+def test_list_breakpoints_checks_every_location(
+    second: tuple[str, str], message: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    debugger = _list_breakpoints(_two_locations(second), _listing(_VFS_WRITE))
+    with pytest.raises(AssertionError, match=message):
+        _run("debug.list_breakpoints", debugger, monkeypatch)
+
+
 def test_list_breakpoints_needs_the_address_inside_the_function(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

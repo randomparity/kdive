@@ -2377,7 +2377,8 @@ uv run python -m pytest -m live_stack tests/integration/test_debug_tool_cells_li
   `rdi`, `rsi`, `rdx` and `rcx` registers, plus a user-half `buf` and a `ret` local (ADR-0781).
   gdb's `<name>@entry` rows are set aside for the name check and must equal the same register.
   The `debug.list_breakpoints` cell compares each listed row's
-  number, kind, function and address with the installed breakpoints (ADR-0780).
+  number, kind, function and address with the installed breakpoints (ADR-0780). For a
+  breakpoint with several locations, it compares the function and address of each location.
 - The `debug.interrupt` cell leaves the guest running with `debug.continue` `wait=false`
   (ADR-0783), requires `halted_by=interrupt` with `signal-received`, records which path the
   `vfs_read` breakpoint stop took (`resume_reply` or `waiting_continue`), and ends the session
