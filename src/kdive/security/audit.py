@@ -254,3 +254,38 @@ async def record_system(
     if row is None:  # Invariant: INSERT ... RETURNING always yields one row.
         raise RuntimeError("INSERT into audit_log returned no row")
     return row[0]
+
+
+async def record_change(
+    conn: AsyncConnection,
+    *,
+    principal: str,
+    agent_session: str | None,
+    event: AuditEvent,
+    change_id: UUID,
+    on_behalf_of: str | None = None,
+) -> None:
+    """Append the one `audit_log` row of a recorded change that no job made (ADR 0902).
+
+    ``on_behalf_of`` names the caller if a service closes the change in its own name. The writer
+    composes this with the end of the change in one ``conn.transaction()``, and has checked that the
+    caller is a member of ``event.project``.
+    """
+    await conn.execute(
+        "INSERT INTO audit_log "
+        "(principal, agent_session, project, tool, object_kind, object_id, "
+        " transition, args_digest, change_id, on_behalf_of) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        (
+            principal,
+            agent_session,
+            event.project,
+            event.tool,
+            event.object_kind,
+            event.object_id,
+            event.transition,
+            args_digest(event.args),
+            change_id,
+            on_behalf_of,
+        ),
+    )

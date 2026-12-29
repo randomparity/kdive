@@ -31,7 +31,12 @@ from tests.integration.ownership.service_runs import ServiceProcess, service_pro
 from tests.reconciler.conftest import seed_debug_session
 from tests.support.effects import add_service_run
 
-TOOLS = {operation: tool for tool, operation in _RECORDED_OPS.items()}
+# An attach has no tool of its own.
+TOOLS = {
+    operation: tool
+    for tool, operation in _RECORDED_OPS.items()
+    if operation is not EffectOperation.DEBUG_ATTACH
+}
 
 
 async def debug(
@@ -39,9 +44,11 @@ async def debug(
 ) -> ToolResponse:
     """Make one debugger call as the first of a server, so that it attaches before.
 
-    The end of the session is the call ``debug_detach``.
+    The end of the session is the call ``debug_detach``. An end that could not be saved is saved
+    later, as the server's periodic sweep does.
     """
-    async with AsyncConnectionPool(dsn, min_size=1, max_size=4, open=False) as pool:
+    # With one connection, a loss of all sessions is over after one failed attempt.
+    async with AsyncConnectionPool(dsn, min_size=1, max_size=1, open=False) as pool:
         # Reading the registers changes nothing, so only its attach is recorded.
         tool = TOOLS.get(call, "debug.read_registers")
         async with pool.connection() as conn:  # as if this server had started the session
@@ -49,7 +56,8 @@ async def debug(
                 "UPDATE debug_sessions SET service_run = %s, state = 'live' WHERE id = %s",
                 (await own_service_run(conn, credential), session),
             )
-        runtimes = DebugRuntimeResolver(resolver, changes=DebugChanges(pool, credential))
+        changes = DebugChanges(pool, credential)
+        runtimes = DebugRuntimeResolver(resolver, changes=changes)
         answer = await run_engine_op_with_resolver(
             pool,
             request_context(),
@@ -58,12 +66,13 @@ async def debug(
             lambda _engine, _attachment: ToolResponse.success(str(session), "done"),
             audit=_op_audit(tool),
         )
-        if call is not EffectOperation.DEBUG_DETACH:
-            return answer
-        handlers = DebugSessionHandlers.from_resolver(
-            resolver, runtime_resolver=runtimes, secret_registry=SecretRegistry()
-        )
-        return await handlers.end_session(pool, request_context(), str(session))
+        if call is EffectOperation.DEBUG_DETACH:
+            handlers = DebugSessionHandlers.from_resolver(
+                resolver, runtime_resolver=runtimes, secret_registry=SecretRegistry()
+            )
+            answer = await handlers.end_session(pool, request_context(), str(session))
+        await changes.save_unsaved()
+        return answer
 
 
 def _child(
@@ -132,6 +141,22 @@ async def call_again(world: Scene) -> ToolResponse:
     )
 
 
+async def expect_caller(world: Scene) -> None:
+    """Expect the caller and session of the last change, and one entry of the reconciler."""
+    ctx = request_context()
+    (session,) = await world.rows("SELECT id FROM debug_sessions")
+    change = (await world.rows("SELECT * FROM effects ORDER BY begun_at"))[-1]
+    assert (change["requested_by"], change["requested_agent_session"], change["debug_session"]) == (
+        ctx.principal,
+        ctx.agent_session,
+        session["id"],
+    )
+    entries = await world.rows(
+        "SELECT principal, on_behalf_of FROM audit_log WHERE change_id = %s", change["id"]
+    )
+    assert entries == [{"principal": "system:reconciler", "on_behalf_of": ctx.principal}]
+
+
 async def lose_server(world: Scene, call: EffectOperation, *, job: str = "queued") -> None:
     """End a call of a lost server so that nobody can tell what it did."""
     async with server_in(world, call) as server:
@@ -144,6 +169,7 @@ async def lose_server(world: Scene, call: EffectOperation, *, job: str = "queued
         await world.reboot()
         await world.reconcile()
     assert (await recorded(world))[-1] == (call.value, "unknown")
+    await expect_caller(world)
     refused = await call_again(world)
     assert refused.data["reason"] == "debugger_result_unknown"
     assert refused.suggested_next_actions[:2] == ["runs.boot", "control.power"]

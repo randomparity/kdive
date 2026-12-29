@@ -4,18 +4,22 @@ from __future__ import annotations
 
 import grp
 import os
+import re
 import stat
 from pathlib import Path
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import libvirt
 
 from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.providers.local_libvirt.change_recovery import reply_lost
 from kdive.providers.local_libvirt.retrieve.guestfs import _remove_spool, _retrieve_domain
 from kdive.providers.shared.debug_common.core_file import MAX_CORE_BYTES
+from kdive.providers.shared.directory_listing import list_directory_descriptor
 
 _HOST_DUMP_ROOT = Path("/var/lib/kdive/host-dump")
 _HOST_DUMP_GROUP = "kdive-live-libvirt"
+_CAPTURE_NAME = re.compile(r"capture-([0-9a-f]{32})")
 
 
 def _open_host_dump_root(group_id: int) -> int:
@@ -46,13 +50,17 @@ def _open_host_dump_root(group_id: int) -> int:
         raise
 
 
-def _prepare_host_dump() -> Path:
+def _capture_name(execution_id: UUID) -> str:
+    return f"capture-{execution_id.hex}"
+
+
+def _prepare_host_dump(execution_id: UUID) -> Path:
     root_fd = directory_fd = -1
     dest: Path | None = None
     try:
         group_id = grp.getgrnam(_HOST_DUMP_GROUP).gr_gid
         root_fd = _open_host_dump_root(group_id)
-        name = f"capture-{uuid4().hex}"
+        name = _capture_name(execution_id)
         os.mkdir(name, mode=0o700, dir_fd=root_fd)
         dest = _HOST_DUMP_ROOT / name / "vmcore"
         directory_fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
@@ -97,7 +105,9 @@ def _prepare_host_dump() -> Path:
             os.close(root_fd)
 
 
-def _real_host_dump_capture(system_id: UUID) -> Path | None:  # pragma: no cover - live_vm (libvirt)
+def _real_host_dump_capture(
+    system_id: UUID, execution_id: UUID
+) -> Path | None:  # pragma: no cover - live_vm (libvirt)
     """Dump active domain memory to the prepared shared-group spool (ADR-0211, ADR-0774).
 
     Return a caller-owned core path for streaming and removal, or None for a missing/inactive
@@ -107,14 +117,17 @@ def _real_host_dump_capture(system_id: UUID) -> Path | None:  # pragma: no cover
     core contents; this is not tenant isolation. Missing or unsafe preparation and oversized cores
     raise CONFIGURATION_ERROR; native and metadata failures raise INFRASTRUCTURE_FAILURE (ADR-0859).
     Ordinary connection-close failures warn without replacing the result.
+
+    If the reply to the dump call is lost, libvirt may still write the file, so it stays for
+    HostDumpSpool to remove once the call is proved to have ended (ADR-0902).
     """
     dest: Path | None = None
-    handed_off = False
+    keep = False
     try:
         with _retrieve_domain(system_id, operation="host_dump_capture") as domain:
             if domain is None or not domain.isActive():
                 return None
-            dest = _prepare_host_dump()
+            dest = _prepare_host_dump(execution_id)
             try:
                 domain.coreDumpWithFormat(
                     str(dest),
@@ -122,6 +135,7 @@ def _real_host_dump_capture(system_id: UUID) -> Path | None:  # pragma: no cover
                     libvirt.VIR_DUMP_MEMORY_ONLY,
                 )
             except libvirt.libvirtError as exc:
+                keep = reply_lost(exc)
                 raise CategorizedError(
                     "local host_dump core-dump failed",
                     category=ErrorCategory.INFRASTRUCTURE_FAILURE,
@@ -141,8 +155,64 @@ def _real_host_dump_capture(system_id: UUID) -> Path | None:  # pragma: no cover
                     category=ErrorCategory.CONFIGURATION_ERROR,
                     details={"size_bytes": size_bytes, "max_bytes": MAX_CORE_BYTES},
                 )
-        handed_off = True
+        keep = True
         return dest
     finally:
-        if dest is not None and not handed_off:
+        if dest is not None and not keep:
             _remove_spool(dest)
+
+
+class HostDumpSpool:
+    """Answer ``CaptureSpoolPort`` for the dumps that this worker's account created."""
+
+    def executions(self) -> list[UUID]:
+        try:
+            root_fd = _open_host_dump_root(grp.getgrnam(_HOST_DUMP_GROUP).gr_gid)
+        except FileNotFoundError, KeyError:  # this host is not prepared for host_dump
+            return []
+        try:
+            names = map(_CAPTURE_NAME.fullmatch, list_directory_descriptor(root_fd))
+            return [UUID(name[1]) for name in names if name and _is_own(name[0], root_fd)]
+        finally:
+            os.close(root_fd)
+
+    def remove(self, execution_id: UUID) -> None:
+        name = _capture_name(execution_id)
+        root_fd = _open_host_dump_root(grp.getgrnam(_HOST_DUMP_GROUP).gr_gid)
+        try:
+            if not _is_own(name, root_fd):
+                return
+            directory_fd = os.open(
+                name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd
+            )
+            try:
+                entries = list_directory_descriptor(directory_fd)
+                if any(not _is_core(entry, directory_fd) for entry in entries):
+                    raise CategorizedError(
+                        f"{name} in the host_dump directory holds something that no capture "
+                        "created; inspect and remove it by hand",
+                        category=ErrorCategory.INFRASTRUCTURE_FAILURE,
+                    )
+                for entry in entries:
+                    os.unlink(entry, dir_fd=directory_fd)
+            finally:
+                os.close(directory_fd)
+            os.rmdir(name, dir_fd=root_fd)
+        except FileNotFoundError:
+            return  # someone else removed it meanwhile
+        finally:
+            os.close(root_fd)
+
+
+def _is_own(name: str, root_fd: int) -> bool:
+    """Return whether ``name`` is a directory of this account, and neither a link nor gone."""
+    try:
+        info = os.stat(name, dir_fd=root_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
+
+
+def _is_core(entry: str, directory_fd: int) -> bool:
+    info = os.stat(entry, dir_fd=directory_fd, follow_symlinks=False)
+    return entry == "vmcore" and stat.S_ISREG(info.st_mode)

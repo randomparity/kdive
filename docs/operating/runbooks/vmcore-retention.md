@@ -29,7 +29,9 @@ storage costs, not remaining crash evidence. Generic upload cleanup excludes jou
 in every state. Do not manually delete tombstones, journal rows, or the baseline. The journal's
 Run foreign key prevents deleting its owner; job IDs deliberately have no foreign key, so job
 history collection does not erase destination ownership. No runtime role can delete journal or
-baseline rows. This policy does not reclaim kernel builds or host dump volumes.
+baseline rows. This policy does not reclaim kernel builds or the dump volumes of
+remote libvirt. The dump files that lost local captures left are removed without it; see
+[Dump files on the host](#dump-files-on-the-host).
 
 ### Leftovers of interrupted captures
 
@@ -74,6 +76,48 @@ catalog or a store that already holds cores with the new names. A deployment tha
 no supported way to import it until
 [#4045](https://github.com/randomparity/kdive/issues/4045) is done: leftovers stay, and the retention
 policy cannot be activated.
+
+### Dump files on the host
+
+A local `host_dump` capture writes the dump to `/var/lib/kdive/host-dump/capture-<id>/vmcore` before it
+uploads it, and removes it afterwards. If the worker dies or loses its connection to libvirt, the file
+stays, and libvirt may still write it. The worker of the same slot removes it once the provider call is
+proved to have ended. Today only a reboot of the host proves that after a worker or a connection was
+lost. The worker looks when it starts and then every minute. It needs neither the baseline nor a
+retention time.
+
+It logs `removed the dump of lost capture`, or `was not removed; trying again` with the reason. It
+leaves alone what a running capture uses, what the database does not name, and what no capture created.
+
+So these leftovers stay, and an operator removes them:
+
+- files from before the upgrade to this version, because their names say nothing about their capture;
+- files of captures that the database does not know, for example after it was restored to an earlier time
+  or replaced;
+- files of a slot that has no worker any more;
+- a directory that holds something else beside the dump. The log names it.
+
+To remove them:
+
+1. When the workers are idle, stop them from the checkout with
+   `scripts/live-stack/worker-lifecycle.sh stop`. Stop the workers of any other KDIVE installation on
+   this host too. Keep them all stopped until step 5.
+2. Reboot the host. This ends every dump that libvirt may still write. It also stops every guest on
+   the host, and the memory of a crashed one is lost. So fetch each vmcore that you still need before
+   step 1.
+3. Check that no worker has started again: `systemctl list-units 'kdive-live-worker@*'`.
+4. Now no capture uses these files any more. Remove the dumps, then the empty directories. The commands
+   follow no links:
+
+   ```bash
+   sudo find /var/lib/kdive/host-dump -mindepth 2 -maxdepth 2 -regextype posix-extended \
+     -regex '.*/capture-[0-9a-f]{32}/vmcore' -type f -print -delete
+   sudo find /var/lib/kdive/host-dump -mindepth 1 -maxdepth 1 -regextype posix-extended \
+     -regex '.*/capture-[0-9a-f]{32}' -type d -empty -print -delete
+   ```
+
+   KDIVE did not create what is still there. Inspect it before you remove it. Keep `host-dump` itself.
+5. Start the workers as described in [After a host reboot](live-stack.md#after-a-host-reboot).
 
 ### What reads show
 

@@ -134,7 +134,7 @@ def _kdump_retriever(
         read_vmcore_build_id=lambda data: pytest.fail("bytes build-id seam used on kdump path"),
         read_vmcore_build_id_from_file=lambda path: build_id,
         extract_redacted_from_file=lambda path: b"dmesg: password=[REDACTED]",
-        host_dump_capture=lambda _sid: pytest.fail("host_dump seam used on kdump path"),
+        host_dump_capture=lambda *_: pytest.fail("host_dump seam used on kdump path"),
         secret_registry=SecretRegistry(),
     )
 
@@ -339,7 +339,7 @@ def _crash_retriever(*, observed_build_id: str, crash: CrashResult) -> LocalLibv
         read_vmcore_build_id=lambda data: observed_build_id,
         read_vmcore_build_id_from_file=lambda path: observed_build_id,
         extract_redacted_from_file=lambda path: b"",
-        host_dump_capture=lambda s: None,
+        host_dump_capture=lambda *_: None,
         secret_registry=SecretRegistry(),
         fetch_object=lambda ref: b"BYTES",
         fetch_versioned_object=lambda ref, version: b"BYTES",
@@ -383,7 +383,7 @@ def test_run_rejects_bad_command_before_fetching_or_running_crash() -> None:
         read_vmcore_build_id=lambda data: "deadbeef",
         read_vmcore_build_id_from_file=lambda path: "deadbeef",
         extract_redacted_from_file=lambda path: b"",
-        host_dump_capture=lambda s: None,
+        host_dump_capture=lambda *_: None,
         secret_registry=SecretRegistry(),
         fetch_object=lambda ref: fetched.append(ref) or b"BYTES",
         fetch_versioned_object=lambda ref, version: fetched.append(ref) or b"BYTES",
@@ -415,7 +415,7 @@ def _host_dump_retriever(
         read_vmcore_build_id=lambda _b: pytest.fail("bytes build-id seam used on host_dump path"),
         read_vmcore_build_id_from_file=lambda _p: build_id,
         extract_redacted_from_file=lambda _p: b"dmesg: password=[REDACTED]",
-        host_dump_capture=lambda _sid: core_path,
+        host_dump_capture=lambda *_: core_path,
         secret_registry=SecretRegistry(),
     )
 
@@ -423,9 +423,15 @@ def _host_dump_retriever(
 def test_capture_host_dump_streams_raw_core_and_returns_build_id(tmp_path: Path) -> None:
     core = _spooled_core(tmp_path, b"\x7fELFcore")
     store = _FakeStore()
-    out = _host_dump_retriever(store, core_path=core).capture(
-        _SYS, _RUN, CaptureMethod.HOST_DUMP, execution_id=UUID(int=1)
-    )
+    retriever, asked = _host_dump_retriever(store, core_path=core), []
+
+    def host_dump(*ids: UUID) -> Path:
+        asked.append(ids)
+        return core
+
+    retriever._host_dump_capture = host_dump
+    out = retriever.capture(_SYS, _RUN, CaptureMethod.HOST_DUMP, execution_id=UUID(int=1))
+    assert asked == [(_SYS, UUID(int=1))], "the cleanup finds the dump by the execution ID"
     assert isinstance(out, CaptureOutput)
     assert (
         out.raw.key
@@ -493,7 +499,7 @@ def _retriever_with_build_id_seam(
         read_vmcore_build_id=lambda _b: pytest.fail("bytes build-id seam used on host_dump path"),
         read_vmcore_build_id_from_file=build_id_seam,
         extract_redacted_from_file=lambda _p: pytest.fail("dmesg read after a build-id failure"),
-        host_dump_capture=lambda _sid: core_path,
+        host_dump_capture=lambda *_: core_path,
         secret_registry=SecretRegistry(),
     )
 

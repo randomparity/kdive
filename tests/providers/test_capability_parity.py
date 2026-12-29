@@ -69,6 +69,10 @@ _WAIVERS: dict[str, str] = {
         "the stranded observation serves local-libvirt, where #3138 and ADR-0752's inventory "
         "declaration live; a remote stranded System stays stranded (ADR-0816 amendment, #3574)."
     ),
+    "port:capture_spool": (
+        "a remote dump is a volume on the remote host, not a file on the host of the worker; the "
+        "volumes that a lost capture leaves there belong to #3934."
+    ),
     "port:guest_crash": (
         "a forced crash is refused on remote-libvirt until #3934 gives it a read-only check that "
         "says whether the guest crashed."
