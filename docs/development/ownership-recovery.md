@@ -77,6 +77,22 @@ result. The guest is destroyed once, and the artifact of its Run remains.
 host while the witness is out. Of the debugger's calls, only the attach has a test for the loss of
 the sessions.
 
+## Metered capacity
+
+`test_slot_return.py` checks the slot of a seeded Allocation. `test_metered_cleanup.py`,
+`test_metered_provision.py` and `test_metered_hosts.py` check one that came through normal admission
+and is billed (#3944). The lease ends with one final charge, and the project's quota with it. The slot
+does not while a guest may be left: another project asks before the destroy and after it, and gets
+nothing until the save is committed. Unless the worker is lost or late, it also asks while the end is
+being saved. If no provider call was ever made for the System, there is nothing to wait for, and the
+slot is free without a teardown.
+
+`metered.py` computes the expected charge from the saved interval and the saved rate, without the
+product's pricing code. A stop that the product never reaches fails the test after 30 seconds.
+
+An unknown result, a host reboot and an outage of the witness are tested without a bill, in
+`test_slot_return.py`, `test_effect_recovery.py` and `test_converted.py`.
+
 ## Observations for #3921
 
 The table below records historical failures at the named revision. All are fixed, so `reproduce.py`
