@@ -407,18 +407,26 @@ def test_a_waiting_call_holds_no_connection_and_a_cancelled_one_stops_looking(
 
     async def _run() -> None:
         async with AsyncConnectionPool(migrated_url, min_size=1, max_size=1) as pool:
-            call = _call(pool)
-            await _until_requests(migrated_url, 1)
-            # The one connection of the pool is free between two looks.
-            for _ in range(3):
-                async with pool.connection(timeout=5):
-                    await asyncio.sleep(0.02)
-            call.cancel()
+            # A long pause between looks: the one connection of the pool must be free in it.
+            sleeping = asyncio.create_task(
+                ops_reconcile.reconcile_now(pool, _ctx(platform_roles=_OPERATOR), poll_s=60)
+            )
+            async with asyncio.timeout(10):
+                while not looks:
+                    await asyncio.sleep(0.01)
+            async with pool.connection(timeout=5):
+                pass
+            sleeping.cancel()
             with contextlib.suppress(asyncio.CancelledError):
-                await call
+                await sleeping
+            polling = _call(pool)
+            await _until_requests(migrated_url, 2)
+            polling.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await polling
             seen = looks
             await asyncio.sleep(0.1)
-            assert looks == seen > 0
+            assert looks == seen > 1
 
     asyncio.run(_run())
 
