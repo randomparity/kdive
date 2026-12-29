@@ -74,6 +74,8 @@ class _Stack:
 
     def hold(self, claim: RunningJobClaim, action: str) -> str:
         assert claim == _CLAIM
+        ignored = signal.getsignal(signal.SIGTERM) is signal.SIG_IGN
+        assert ignored is (action == "continue"), f"SIGTERM ignored during {action}: {ignored}"
         self.signals.append(action)
         return "0" * 32
 
@@ -192,6 +194,16 @@ def test_a_slot_that_returns_with_the_change_fails(stack: _Stack) -> None:
         _run(stack)
 
 
+def test_a_teardown_that_ended_unseen_fails(stack: _Stack) -> None:
+    def all_at_once() -> None:
+        stack.reads = 2
+        stack.advance()
+
+    stack.on_provision_end = all_at_once
+    with pytest.raises(AssertionError, match="the teardown ended before the slot was read"):
+        _run(stack)
+
+
 def test_a_teardown_that_never_ends_fails(stack: _Stack) -> None:
     stack.on_provision_end = lambda: setattr(stack, "reads", 3)
     with pytest.raises(ScenarioStop, match="no finished teardown was seen"):
@@ -236,10 +248,19 @@ def test_a_timeout_or_a_cancellation_continues_the_worker(
     assert stack.signals == ["stop", "continue"]
 
 
+@pytest.mark.parametrize("background", [False, True])
 @pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
 def test_a_signal_continues_the_worker(
-    stack: _Stack, monkeypatch: pytest.MonkeyPatch, number: signal.Signals
+    stack: _Stack,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+    number: signal.Signals,
+    background: bool,
 ) -> None:
+    interrupt = signal.getsignal(signal.SIGINT)
+    request.addfinalizer(lambda: signal.signal(signal.SIGINT, interrupt))
+    if background:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
     handlers = [signal.getsignal(guarded) for guarded in held_change._GUARDED]
 
     async def interrupted(_tool: str, _args: object) -> ToolResponse:

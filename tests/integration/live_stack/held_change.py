@@ -106,9 +106,12 @@ def stopped_worker(claim: RunningJobClaim) -> Generator[None]:
     test at once; here they act like Ctrl-C.
     """
     before = {number: signal.getsignal(number) for number in _GUARDED}
+    interrupt = before[signal.SIGINT]
+    if not callable(interrupt):  # a shell starts a background job with SIGINT ignored
+        interrupt = signal.default_int_handler
     try:
         for number in _GUARDED:
-            signal.signal(number, before[signal.SIGINT])
+            signal.signal(number, interrupt)
         set_exact_worker_hold(claim, "stop")
         yield
     finally:
