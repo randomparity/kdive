@@ -335,7 +335,8 @@ def _add_symbol_file(
             details={
                 "code": "add_symbol_failed",
                 "module": module,
-                **_gdb_reason(_gdb_message(exc)),
+                # gdb names the file it was given; the worker's staging path stays private.
+                **_gdb_reason((_gdb_message(exc) or "").replace(text, path.name)),
             },
         ) from exc
 

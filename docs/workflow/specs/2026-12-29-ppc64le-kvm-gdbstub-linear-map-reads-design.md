@@ -47,8 +47,8 @@ the module tools' gdb errors, the coverage contract, its debug cells, and the to
   `Mode: focused-test`, `tests/mcp/debug/test_debug_ops.py`; red: the call reaches the engine.
 - Unchanged platforms (criterion 2 context): `Mode: focused-test`, the same file, x86_64 and
   TCG read a low address; red: refusal.
-- `gdb_reason` (criterion 4): `Mode: focused-test`,
-  `tests/providers/debug_common/test_gdbmi_commands.py`; red: key absent.
+- `gdb_reason` (criterion 4): `Mode: focused-test`, `tests/mcp/debug/test_debug_ops.py`; red:
+  key absent.
 - Cell kind and refusal body (criterion 5): `Mode: focused-test`,
   `tests/scripts/test_coverage_contract.py` and
   `tests/integration/live_stack/test_debug_cells.py`; red: `functional`, or another code passes.

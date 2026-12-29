@@ -2805,7 +2805,9 @@ _SECRET = "hunter2-module-secret"  # pragma: allowlist secret
 def test_module_errors_keep_gdbs_reason_redacted_and_capped(
     failing: list[str], code: str, migrated_url: str
 ) -> None:
-    reason = f"Cannot access memory at address 0xc008000000410900 {_SECRET} " + "x" * 500
+    reason = f"Cannot access memory at address 0xc008000000410900 {_SECRET} /x/ext4.ko " + "x" * 500
+    if failing != [_ADD_SYMBOLS]:
+        reason = reason.replace("/x/ext4.ko ", "")
     responses = _module_walk_responses() | dict.fromkeys(failing, _gdb_error(reason))
     layout_error = "There is no member named core_layout."
     if len(failing) == 2:
@@ -2841,6 +2843,7 @@ def test_module_errors_keep_gdbs_reason_redacted_and_capped(
         assert "Cannot access memory at address 0xc008000000410900" in gdb_reason
         assert _SECRET not in gdb_reason
         assert len(gdb_reason) <= 300
+        assert "/x/ext4.ko" not in gdb_reason
         assert (layout_error in gdb_reason) is (len(failing) == 2)
 
     asyncio.run(_run())

@@ -550,7 +550,9 @@ def test_module_refusal_checks_the_code(tool: str, monkeypatch: pytest.MonkeyPat
         "code": "module_memory_unsupported",
         "memory_read": True,
     }
-    assert "debug.read_memory" in [name for name, _ in good.calls]
+    called = {name for name, _ in good.calls}
+    assert "debug.read_memory" in called
+    assert called & {"debug.list_modules", "debug.load_module_symbols"} == {tool}
     other = _Debugger(_refusing_modules("single_step_unsupported"))
     with pytest.raises(AssertionError, match="refused with code"):
         _run_refusal(tool, other, monkeypatch)
