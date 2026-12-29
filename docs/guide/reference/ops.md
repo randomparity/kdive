@@ -147,10 +147,13 @@ most 20 per exact key. It first takes the System lock and confirms a
 present gone System and that no artifact row names the exact key, then releases the
 database transaction before the object-store deletion. After a successful pass, if
 eligible versions remain, call `ops.reconcile_now` again. Confirmed deletions appear in
-`data.repair_counts.local_system_object_versions_deleted`. With several reconcilers,
+`data.repair_counts.local_system_object_versions_deleted`. Where the reconciler hosts the
+consoles of remote-libvirt Systems, the pass can also permanently delete remote System
+object versions, counted in `remote_system_object_versions_deleted`. With several
+reconcilers,
 each one that sees the request may run a pass, and the result is that of the first to
-finish: its counts and failures are only its own share, and the reconciler logs hold
-the others.
+finish: its counts and failures are only its own share, so success does not exclude a
+failure in another pass. The reconciler logs hold the others.
 
 The result is of a pass that started after this call; two calls at the same time may
 share one pass. The call waits at most 120 seconds (server clock). After that

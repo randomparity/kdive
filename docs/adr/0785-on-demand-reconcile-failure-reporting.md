@@ -56,7 +56,8 @@ Accurate reporting did not give an operator a complete pass on demand.
   pass at a time in a process. A request during a pass gets the next one.
 - The requested pass is a periodic pass: the reconciler's account, configuration, locks and provider
   ports. With several reconcilers each one that sees the request may run a pass, and only the first
-  report is kept: the counts and failures of the other passes are in the reconciler logs.
+  report is kept: the counts and failures of the other passes are in the reconciler logs, so success does not
+  exclude a failure in one of them.
 - The call waits at most 120 seconds on the server's monotonic clock. Then it returns
   `infrastructure_failure` with `reconcile_pass_not_answered`, never success. The pass may still run.
 - The server holds no database connection between two looks at the row.

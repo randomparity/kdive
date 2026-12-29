@@ -639,3 +639,21 @@ def test_a_database_fault_while_waiting_is_no_answer_yet(
     response = asyncio.run(_run())
 
     assert response.data["reason"] == "reconcile_pass_not_answered"
+
+
+def test_a_look_that_never_returns_ends_at_the_time_limit(
+    migrated_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _finished_report(conn: object, request_id: object) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(reconcile_requests, "finished_report", _finished_report)
+
+    async def _run() -> ToolResponse:
+        async with AsyncConnectionPool(migrated_url, min_size=1, max_size=1) as pool:
+            async with asyncio.timeout(10):
+                return await _call(pool, time_limit_s=0.1)
+
+    response = asyncio.run(_run())
+
+    assert response.data["reason"] == "reconcile_pass_not_answered"

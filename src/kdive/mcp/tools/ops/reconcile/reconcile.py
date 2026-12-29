@@ -111,9 +111,9 @@ async def _look(
 ) -> tuple[object] | None:
     """Read the report once. A database fault is no answer yet: the request is already made."""
     try:
-        async with pool.connection(timeout=timeout_s) as conn:
+        async with asyncio.timeout(timeout_s), pool.connection() as conn:
             return await reconcile_requests.finished_report(conn, request_id)
-    except psycopg.OperationalError:
+    except psycopg.OperationalError, TimeoutError:
         _log.warning("could not look for the report of a requested pass", exc_info=True)
         return None
 
@@ -238,10 +238,13 @@ def register(app: FastMCP, pool: AsyncConnectionPool) -> None:
         present gone System and that no artifact row names the exact key, then releases the
         database transaction before the object-store deletion. After a successful pass, if
         eligible versions remain, call `ops.reconcile_now` again. Confirmed deletions appear in
-        `data.repair_counts.local_system_object_versions_deleted`. With several reconcilers,
+        `data.repair_counts.local_system_object_versions_deleted`. Where the reconciler hosts the
+        consoles of remote-libvirt Systems, the pass can also permanently delete remote System
+        object versions, counted in `remote_system_object_versions_deleted`. With several
+        reconcilers,
         each one that sees the request may run a pass, and the result is that of the first to
-        finish: its counts and failures are only its own share, and the reconciler logs hold
-        the others.
+        finish: its counts and failures are only its own share, so success does not exclude a
+        failure in another pass. The reconciler logs hold the others.
 
         The result is of a pass that started after this call; two calls at the same time may
         share one pass. The call waits at most {time_limit_s} seconds (server clock). After that

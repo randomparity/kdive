@@ -46,7 +46,7 @@ slot stays in use:
 
 It never repeats a teardown whose result is unknown, unless an admin had asked for the repeat and that
 request was canceled while the Allocation was live. The warnings are not repeated on every
-pass, but a restart, a later change to the job or the System, or `ops.reconcile_now` can repeat one.
+pass, but a restart, a later change to the job or the System can repeat one.
 
 After the Allocation ended, only a project `admin` can cancel the teardown job, also the one that the
 reconciler queued. A canceled one is then not queued again. The slot stays in use, although neither
