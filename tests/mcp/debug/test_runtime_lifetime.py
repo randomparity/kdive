@@ -498,6 +498,23 @@ def test_engine_close_rejects_new_admission(tmp_path: Path, operation: str) -> N
     asyncio.run(check())
 
 
+def test_a_close_that_overtakes_a_call_refuses_it_although_gdb_is_attached(tmp_path: Path) -> None:
+    async def check() -> None:
+        runtime, attachment = _owned(tmp_path)
+        session = live_session()
+        runtime._registry.register(str(session.id), attachment)
+        op = Mock()
+        call = asyncio.create_task(runtime.run(session, op, request_context()))
+        await asyncio.sleep(0)  # The call is admitted, and its own task has not started.
+        assert runtime._active
+        runtime.begin_close()
+        with pytest.raises(CategorizedError, match="shutting down"):
+            await call
+        op.assert_not_called()
+
+    asyncio.run(check())
+
+
 def test_shutdown_closes_all_engines_before_it_ends_a_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
