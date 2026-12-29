@@ -355,25 +355,7 @@ def test_remote_spine_over_the_wire() -> None:
                         env = ok(await scalar(op, f"runs.{step}", run_id=run_id), step)
                         await drain_job(op, step, env.object_id)
                 async with phase("attach"):
-                    env = ok(
-                        await scalar(op, "debug.start_session", run_id=run_id, transport="gdbstub"),
-                        "attach",
-                    )
-                    session_id = env.object_id
-                    ok(
-                        await scalar(
-                            op, "debug.read_registers", session_id=session_id, registers=["rip"]
-                        ),
-                        "attach",
-                    )
-                    # Detach before crashing. A gdb client on the QEMU gdbstub HALTS the guest —
-                    # it is why read_registers can read rip at all — so a session left open means
-                    # force_crash injects an NMI into a halted CPU that never executes it, the
-                    # guest never panics into the kdump capture kernel, and capture times out as
-                    # readiness_failure. The capstone already ends its session before crash-B;
-                    # this arm did not, which only became reachable once the gdbstub attach
-                    # worked.
-                    ok(await scalar(op, "debug.end_session", session_id=session_id), "attach")
+                    await _gdbstub_refused(op, run_id, "attach")
                 async with phase("crash-rbac-negative"):
                     denied = await scalar(op, "control.force_crash", system_id=system_id)
                     if denied.status != "error" or denied.error_category != "authorization_denied":
@@ -444,6 +426,13 @@ def test_remote_spine_over_the_wire() -> None:
 
 _FOUR_METHOD_PROJECT = "remote-capstone-proj"
 _FOUR_METHOD_SESSION = "remote-capstone-sess"
+
+
+async def _gdbstub_refused(client: LiveStackClient, run_id: str, phase_name: str) -> None:
+    """Remote libvirt records no debugger calls before #3934, so a gdb session is refused."""
+    refused = await scalar(client, "debug.start_session", run_id=run_id, transport="gdbstub")
+    if refused.data.get("code") != "provider_change_not_recoverable":
+        raise SpinePhaseError(phase_name, "a gdbstub session was not refused", data=refused.data)
 
 
 async def _assert_vmcore_captured(
@@ -643,18 +632,7 @@ def test_remote_four_method_capture_over_the_wire() -> None:
                         env = ok(await scalar(op, f"runs.{step}", run_id=run_b), f"{step}-B")
                         await drain_job(op, f"{step}-B", env.object_id)
                 async with phase("gdbstub"):
-                    env = ok(
-                        await scalar(op, "debug.start_session", run_id=run_b, transport="gdbstub"),
-                        "gdbstub",
-                    )
-                    session_b = env.object_id
-                    ok(
-                        await scalar(
-                            op, "debug.read_registers", session_id=session_b, registers=["rip"]
-                        ),
-                        "gdbstub",
-                    )
-                    ok(await scalar(op, "debug.end_session", session_id=session_b), "gdbstub")
+                    await _gdbstub_refused(op, run_b, "gdbstub")
                 async with phase("crash-B"):
                     await crash_to_crashed(admin, system_id=system_b, phase_name="crash-B")
                 async with phase("kdump"):
