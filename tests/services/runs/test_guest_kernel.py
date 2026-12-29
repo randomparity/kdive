@@ -116,6 +116,10 @@ def test_an_unknown_debugger_call_counts_until_the_process_of_the_guest_has_ende
         ([("boot", "completed")], None),
         ([("power_reset", "completed")], _DEBUG),
         ([("power_reset", "unknown")], _UNKNOWN),
+        # An install without modules leaves the guest as gdb left it.
+        ([("install", "completed")], _DEBUG),
+        ([("install", "partial")], _DEBUG),
+        ([("install", "completed"), ("boot", "completed")], None),
     ],
 )
 @pytest.mark.parametrize("lost", [True, False])
@@ -146,9 +150,46 @@ def test_a_gdb_that_was_lost_with_its_server_leaves_the_guest_unknown(
             if lost:
                 await end_owner(conn, server)
             expected = None if refusal is _DEBUG and not lost else refusal
-            assert await kernel_refusal(conn, run) is expected
+            if expected is _DEBUG or all(operation != "install" for operation, _ in changes):
+                assert await kernel_refusal(conn, run) is expected
             assert await guest_unknown(conn, system) is expected
             if expected is _DEBUG:
                 assert await guest_unknown(conn, system, ends_process=True) is None
+
+    asyncio.run(drive())
+
+
+@pytest.mark.parametrize("operation", ["provision", "teardown"])
+def test_a_new_or_removed_guest_settles_a_lost_gdb(migrated_url: str, operation: str) -> None:
+    async def drive() -> None:
+        async with await psycopg.AsyncConnection.connect(migrated_url, autocommit=True) as conn:
+            system = await seed_system(conn)
+            attach, server = await hold_system(conn, system, operation="debug_attach")
+            await release_hold(conn, attach, result="completed")
+            await end_owner(conn, server)
+            assert await guest_unknown(conn, system) is _DEBUG
+            change, _ = await hold_system(conn, system, operation=operation)
+            await release_hold(conn, change, result="nothing")
+            assert await guest_unknown(conn, system) is _DEBUG
+            change, _ = await hold_system(conn, system, operation=operation)
+            await release_hold(conn, change, result="completed")
+            assert await guest_unknown(conn, system) is None
+
+    asyncio.run(drive())
+
+
+def test_a_lost_gdb_is_named_before_the_install_of_another_run(migrated_url: str) -> None:
+    async def drive() -> None:
+        async with await psycopg.AsyncConnection.connect(migrated_url, autocommit=True) as conn:
+            system = await seed_system(conn)
+            await save_install(conn, run := await seed_run(conn, system))
+            attach, server = await hold_system(conn, system, operation="debug_attach")
+            await release_hold(conn, attach, result="completed")
+            await save_install(conn, await seed_run(conn, system))
+            assert await kernel_refusal(conn, run) is KernelRefusal.OTHER_INSTALLED
+            await end_owner(conn, server)
+            assert await kernel_refusal(conn, run) is _DEBUG
+            booting = await kernel_refusal(conn, run, ends_process=True)
+            assert booting is KernelRefusal.OTHER_INSTALLED
 
     asyncio.run(drive())

@@ -32,15 +32,18 @@ WITHOUT_GUEST = frozenset(
     }
 )
 # The gdb of a server start that ended without letting go of the guest. Nobody recorded how it left:
-# a halted guest may run now, and a running one may still have breakpoints.
+# a halted guest may run now, and a running one may still have breakpoints. An install does not
+# settle that, because one without modules leaves the guest as it is, so these rows are put last.
 _GDB_LOST: LiteralString = (
     "(e.operation = 'debug_attach' AND e.result = 'completed' "
     "AND service_run_ended(e.service_run) AND NOT EXISTS ("
     "SELECT 1 FROM effects gone WHERE gone.system_id = e.system_id "
-    "AND gone.service_run = e.service_run AND gone.begun_at > e.begun_at "
-    "AND gone.operation = 'debug_detach' AND gone.result IS DISTINCT FROM 'nothing'))"
+    "AND gone.begun_at > e.begun_at AND gone.result IS DISTINCT FROM 'nothing' "
+    "AND (gone.operation IN ('provision', 'teardown') "
+    "OR (gone.operation = 'debug_detach' AND gone.service_run = e.service_run))))"
 )
 _RESULT: LiteralString = f"CASE WHEN {_GDB_LOST} THEN 'unknown' ELSE e.result END AS result"
+_ORDER: LiteralString = f"ORDER BY {_GDB_LOST}, e.begun_at, e.id"
 # The changes that say what is in the guest. A known boot, power action, SysRq command or debugger
 # call leaves its kernel there. An unknown debugger call counts until the process that ran the guest
 # has ended. Only a power-off and a boot end it: a cycle, a reset and a power-on may keep it.
@@ -197,7 +200,7 @@ async def kernel_refusal(
             f"SELECT e.operation, {_RESULT}, j.payload->>'run_id' = %s AS own "
             "FROM effects e LEFT JOIN jobs j ON j.id = e.job_id "
             "WHERE e.system_id = (SELECT system_id FROM runs WHERE id = %s) "
-            f"AND {_COUNTS} ORDER BY e.begun_at, e.id",
+            f"AND {_COUNTS} {_ORDER}",
             (str(run_id), run_id),
         )
         changes = _seen_by(await cur.fetchall(), ends_process)
@@ -222,7 +225,7 @@ async def guest_unknown(
     async with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
             f"SELECT e.operation, {_RESULT} FROM effects e WHERE e.system_id = %s AND {_COUNTS} "
-            "ORDER BY e.begun_at, e.id",
+            f"{_ORDER}",
             (system_id,),
         )
         return _unknown(_seen_by(await cur.fetchall(), ends_process))

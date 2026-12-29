@@ -1025,7 +1025,8 @@ is read under its lock:
 | Being restored, replaced or torn down, without a lease, powered off, installed or booted since, or with an unknown result | It is killed and sends nothing, and nothing is recorded |
 
 An install counts because it powers the guest off to write modules into its disk. After one that writes none,
-the guest runs on, or stays halted if gdb had halted it, until the Run is booted.
+or that failed before it, the guest stays halted if gdb had halted it. If it ran, it runs on and can keep
+its breakpoints, and it halts when it reaches one. The boot that has to follow an install ends that.
 
 If gdb does not answer, it is killed and the result is `unknown`, as for every debugger call. A held System
 or a change that could not be saved leaves gdb attached; the server tries again every 30 seconds.
@@ -1044,7 +1045,7 @@ the start has ended.
 result: only a boot, a power-off, a reprovision and a teardown are allowed. Nobody records how such a gdb
 leaves. On a real host a halted guest ran on, and a running one kept a breakpoint and halted when it
 reached it. The rule follows from the records: a completed `debug_attach` counts as `unknown` when the start of the server
-that made it has ended without a later `debug_detach`. So it also holds for a gdb that a stop had to kill,
+that made it has ended without a later `debug_detach`. A later install does not settle it. So it also holds for a gdb that a stop had to kill,
 for one that was killed earlier because it did not answer a read, and for a session of the version before
 this one, which recorded no `debug_detach`.
 

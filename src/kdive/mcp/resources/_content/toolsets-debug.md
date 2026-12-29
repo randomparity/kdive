@@ -36,7 +36,8 @@ are done. Any contributor of the project can do that; `debug.list_sessions` list
 a gdb session by itself when
 
 - the lease of the System ends or the System is torn down or reprovisioned,
-- a kernel is installed in the System with `runs.install`,
+- a kernel is installed in the System with `runs.install`; if the guest was not powered off for that, it
+  stays halted, or keeps its breakpoints, until you boot it with `runs.boot`,
 - the guest is booted, powered on or off, power-cycled, reset or crashed by KDIVE, or
 - the server stops or restarts. At a normal stop gdb leaves each guest as at `debug.end_session`, and the
   reconciler ends the sessions afterwards. If the server is lost while gdb is attached, nobody knows how gdb
