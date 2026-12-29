@@ -23,6 +23,7 @@ from tests.live_vm.installed_local_authority_support import RunningJobClaim
 _NOW = datetime(2026, 12, 29, tzinfo=UTC)
 _SYSTEM = "11111111-1111-1111-1111-111111111111"
 _CLAIM = RunningJobClaim("worker-1", 1, _NOW + timedelta(minutes=5), _NOW)
+_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT, signal.SIGTSTP)
 
 
 def _change(operation: str, begun: int, closed: int | None) -> dict[str, Any]:
@@ -262,7 +263,7 @@ def test_a_timeout_or_a_cancellation_continues_the_worker(
 
 
 @pytest.mark.parametrize("background", [False, True])
-@pytest.mark.parametrize("number", held_change._GUARDED)
+@pytest.mark.parametrize("number", _SIGNALS)
 def test_a_signal_continues_the_worker(
     stack: _Stack,
     monkeypatch: pytest.MonkeyPatch,
@@ -271,12 +272,13 @@ def test_a_signal_continues_the_worker(
     background: bool,
 ) -> None:
     # Known handlers, whatever an earlier test left behind.
-    start: dict[signal.Signals, Any] = dict.fromkeys(held_change._GUARDED, signal.SIG_DFL)
+    start: dict[signal.Signals, Any] = dict.fromkeys(_SIGNALS, signal.SIG_DFL)
     start[signal.SIGINT] = signal.SIG_IGN if background else signal.default_int_handler
     for guarded, handler in start.items():
         request.addfinalizer(partial(signal.signal, guarded, signal.signal(guarded, handler)))
 
     async def interrupted(_tool: str, _args: object) -> ToolResponse:
+        assert signal.getsignal(number) is not signal.SIG_DFL, "the signal is not guarded"
         signal.raise_signal(number)
         await asyncio.sleep(30)
         raise AssertionError("the signal was ignored")
