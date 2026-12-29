@@ -1004,7 +1004,8 @@ or a change that could not be saved leaves gdb attached; the server tries again 
 
 **When the server gets the stop signal,** it refuses new debugger calls and lets every gdb leave its guest,
 all at the same time. It has 60 seconds for that, counted from the signal; a session with a running call
-waits for this call within them, and a `debug.continue` with a long wait can use them up. So the server
+waits for this call within them, and a `debug.continue` with a long wait can use them up. Many such calls
+at once can also delay the other sessions, because all share the worker threads of the server. The server
 handles the signal itself: uvicorn would raise it again when it has served, and that would end the process. The server units use `KillMode=mixed`, because systemd would
 otherwise end every gdb at once, and `TimeoutStopSec=90`. On a held System, or if the change cannot be
 saved, gdb is killed and the guest stays as it is. What is not done in time is ended by systemd: a halted
