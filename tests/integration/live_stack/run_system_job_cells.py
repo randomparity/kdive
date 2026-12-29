@@ -721,8 +721,8 @@ def _xml_files(xml: str) -> set[str]:
 def _native(system_id: str) -> dict[str, object]:
     """The System's domain and storage as the operator reads them, without asking KDIVE.
 
-    ``runs.install`` stages files and redefines the saved domain, which leaves the running XML
-    unchanged until the next start. Thus both XML forms and the staging directory are observed.
+    ``runs.install`` stages boot files and redefines the saved domain. The XML of a running domain
+    does not show a redefinition, so both XML forms and the staging directory are observed.
     """
     connection = libvirt.openReadOnly(worker_libvirt_uri())
     try:
