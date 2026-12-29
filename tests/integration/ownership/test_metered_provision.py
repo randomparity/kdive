@@ -121,7 +121,6 @@ def test_a_provision_that_a_teardown_overtook_is_free(
         await case.reserved()  # no credit before the lease ends
         await case.end_lease(billed=False)
         await case.granted()
-        await case.quota_returned()
         await case.finished(effects=[CLEANED])
 
     run_metered(migrated_url, authority_role_dsns, bucket, drive)

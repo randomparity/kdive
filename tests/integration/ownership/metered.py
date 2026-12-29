@@ -34,7 +34,7 @@ from kdive.mcp.tools.ops.security import breakglass
 from kdive.providers.fault_inject.inventory import synthetic_host_id
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from kdive.security.authz.rbac import PlatformRole
-from kdive.services.allocation.promotion import promote_pending
+from kdive.services.allocation import promotion
 from kdive.store.objectstore import ObjectStore
 from tests.integration.conftest import open_pool, request_context
 from tests.integration.ownership.cases import competing, protected_artifact
@@ -222,7 +222,7 @@ class Metered:
         assert response.data["in_use_held_only"] == (0 if live else 1)
 
     async def granted(self) -> None:
-        """The competitor holds the slot, and is charged once."""
+        """The competitor holds the slot and is charged once, and nobody else gets the slot."""
         if self.queued:
             await self.world.reconcile()
         else:
@@ -230,12 +230,18 @@ class Metered:
             assert response.status == "granted", response
         assert await self.competitors() == ["granted"], "the free slot was not reused"
         assert await self.competitor_charges() == ["reserved"]
+        await self.quota_returned()
 
     async def promote(self) -> None:
-        """Run the promotion of a pass alone, so that it can run while a teardown is saved."""
+        """Run the promotion of a pass alone, so that it can run while a teardown is saved.
+
+        It logs the failure of a request and goes on, which must not look like a refusal here.
+        """
         dsn = self.world.dsn("kdive_reconciler")
         async with await psycopg.AsyncConnection.connect(dsn, autocommit=True) as conn:
-            await promote_pending(conn)
+            with patch.object(promotion._log, "warning") as failure:
+                await promotion.promote_pending(conn)
+        assert failure.call_args_list == [], "the promotion failed"
 
     async def competitors(self) -> list[str]:
         rows = await self.world.rows("SELECT state FROM allocations WHERE project = 'competitor'")

@@ -90,7 +90,6 @@ def test_the_slot_and_the_bill_outlive_a_teardown_during_the_lease(
             assert (await case.release()).status == "released"
         await case.granted()
         await case.lease_ended()
-        await case.quota_returned()
         await case.finished(effects=ONCE)
 
     run_metered(migrated_url, authority_role_dsns, bucket, drive)
