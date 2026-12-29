@@ -109,7 +109,11 @@ def build_runtime(
     connector = FaultInjectConnect(inventory)
     guest_console = FaultInjectConsole(inventory, secret_registry or SecretRegistry())
     console = ConsoleCapabilities(guest_console, reader_factory=lambda: guest_console)
-    debug = DebugCapabilities(attach_seam=fault_inject_attach_seam, engine=FaultInjectDebugEngine())
+    debug = DebugCapabilities(
+        attach_seam=fault_inject_attach_seam,
+        engine=FaultInjectDebugEngine(),
+        make_recorded=work.make_recorded,
+    )
 
     def assemble(
         engine: FaultEngine | None,

@@ -30,6 +30,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Protocol
 from uuid import UUID
 from weakref import WeakValueDictionary
 
@@ -71,6 +72,9 @@ from kdive.providers.shared.debug_common.gdbmi.policy.debuginfo import close_att
 from kdive.security import audit
 from kdive.security.authz.context import RequestContext
 from kdive.serialization import JsonValue
+from kdive.services.debug.changes import DebugChanges
+from kdive.services.effects import EffectOperation, SystemHeld
+from kdive.services.runs.guest_kernel import GUEST_UNKNOWN, KernelRefusal
 
 _EngineOp = Callable[[GdbMiEngine, GdbMiAttachment], ToolResponse]
 
@@ -82,6 +86,8 @@ _RECOVERY_ACTIONS: dict[str, tuple[str, ...]] = {
     "inferior_running": ("debug.interrupt", "debug.continue"),
     "transport_stall": ("debug.interrupt", "debug.end_session"),
     "interrupt_refused": ("debug.end_session",),
+    "session_outdated": ("debug.end_session", "debug.start_session"),
+    "system_not_ready": ("systems.get", "debug.end_session"),
 }
 
 
@@ -125,6 +131,19 @@ _AUDITED_OPS: frozenset[str] = frozenset(
         "debug.select_thread",
     }
 )
+
+
+# The Debug-plane ops that change the guest, so each call is recorded as a change of its System. An
+# attach is recorded too, whichever op needs it. Symbols and the selected CPU exist only in gdb.
+_RECORDED_OPS: Mapping[str, EffectOperation] = {
+    "debug.set_breakpoint": EffectOperation.DEBUG_BREAKPOINT,
+    "debug.clear_breakpoint": EffectOperation.DEBUG_BREAKPOINT,
+    "debug.set_watchpoint": EffectOperation.DEBUG_WATCHPOINT,
+    "debug.clear_watchpoint": EffectOperation.DEBUG_WATCHPOINT,
+    "debug.continue": EffectOperation.DEBUG_CONTINUE,
+    "debug.interrupt": EffectOperation.DEBUG_INTERRUPT,
+    "debug.advance": EffectOperation.DEBUG_STEP,
+}
 
 
 def _op_audit(tool: str, transition: str | None = None, /, **args: object) -> _OpAudit | None:
@@ -181,6 +200,12 @@ async def _finish_task[T](task: asyncio.Future[T]) -> T:
     return task.result()
 
 
+class _Record(Protocol):
+    async def __call__[T](
+        self, session: DebugSession, operation: EffectOperation, call: Callable[[], T]
+    ) -> T: ...
+
+
 class ReapFailure(Exception):
     """Local cleanup failed after detach; ``halted`` is False when the halt before it also did."""
 
@@ -196,11 +221,18 @@ class DebugEngineRuntime:
     get-or-create guarded by a plain :class:`threading.Lock`), and the injected
     :class:`AttachSeam`, session cleanup eligibility and close/drain bookkeeping (ADR-0862).
     Instances are shared by Debug-plane handlers and `end_session` through the provider resolver.
+    ``record`` makes a call that changes the guest as a recorded change of its System.
     """
 
     def __init__(
-        self, *, engine: GdbMiEngine, attach: AttachSeam, transcript_dir: Path | None = None
+        self,
+        *,
+        engine: GdbMiEngine,
+        attach: AttachSeam,
+        transcript_dir: Path | None = None,
+        record: _Record | None = None,
     ) -> None:
+        self._record = record
         self._engine = engine
         self._attach = attach
         self._transcript_dir = (
@@ -296,20 +328,49 @@ class DebugEngineRuntime:
         return attachment
 
     async def run(
-        self, session: DebugSession, op: _EngineOp, *, while_running: bool = False
+        self,
+        session: DebugSession,
+        op: _EngineOp,
+        *,
+        while_running: bool = False,
+        change: EffectOperation | None = None,
     ) -> ToolResponse:
+        """Attach if needed and run ``op``, which makes ``change`` if it changes the guest."""
         if self._closing:
             raise CategorizedError(
                 "debug runtime is shutting down", category=ErrorCategory.INFRASTRUCTURE_FAILURE
             )
-        task = asyncio.create_task(
-            asyncio.to_thread(_attach_and_run, self, session, op, while_running)
-        )
+        task = asyncio.create_task(self._attach_and_run(session, op, while_running, change))
         self._active.add(task)
         try:
             return await _finish_task(task)
         finally:
             self._active.discard(task)
+
+    async def _attach_and_run(
+        self,
+        session: DebugSession,
+        op: _EngineOp,
+        while_running: bool,
+        change: EffectOperation | None,
+    ) -> ToolResponse:
+        attached = self._registry.get(str(session.id))
+        reuse = attached is not None and not attached.cleanup_pending
+        attachment = await self._call(
+            session,
+            None if reuse else EffectOperation.DEBUG_ATTACH,
+            lambda: self.attach_or_reuse(session),
+        )
+        if attachment.execution == "running" and not while_running:
+            raise inferior_running()
+        return await self._call(session, change, lambda: op(self._engine, attachment))
+
+    async def _call[T](
+        self, session: DebugSession, change: EffectOperation | None, call: Callable[[], T]
+    ) -> T:
+        if change is None or self._record is None:
+            return await asyncio.to_thread(call)
+        return await self._record(session, change, call)
 
     def owned_session_ids(self) -> tuple[str, ...]:
         """Snapshot attachment and pending-root ownership without exposing their containers."""
@@ -398,8 +459,15 @@ async def _held_sessions(pool: AsyncConnectionPool, session_ids: list[str]) -> f
 class DebugRuntimeResolver:
     """Provider-aware cache of per-provider debug engine runtimes."""
 
-    def __init__(self, resolver: ProviderResolver, *, transcript_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        resolver: ProviderResolver,
+        *,
+        changes: DebugChanges | None = None,
+        transcript_dir: Path | None = None,
+    ) -> None:
         self._resolver = resolver
+        self._changes = changes
         self._transcript_dir = transcript_dir
         self._closing = False
         self._runtimes: dict[tuple[ResourceKind, str | None], DebugEngineRuntime] = {}
@@ -440,6 +508,9 @@ class DebugRuntimeResolver:
                     engine=debug.engine,
                     attach=debug.attach_seam,
                     transcript_dir=self._transcript_dir,
+                    record=None
+                    if self._changes is None
+                    else functools.partial(self._changes.make, binding.runtime),
                 )
                 self._runtimes[binding.cache_key] = runtime
             return runtime
@@ -452,6 +523,8 @@ class DebugRuntimeResolver:
     async def sweep_once(self, pool: AsyncConnectionPool, *, shutdown: bool = False) -> None:
         with self._guard:
             runtimes = tuple(self._runtimes.values())
+        if self._changes is not None:
+            await self._changes.save_unsaved()
         held = None
         if shutdown:
             held = await _held_sessions(pool, [sid for _, sid in self.owned()])
@@ -500,6 +573,8 @@ def _op_failure(session_id: str, exc: CategorizedError) -> ToolResponse:
     actions = _RECOVERY_ACTIONS.get(code) if isinstance(code, str) else None
     if exc.details.get("reason") == "debug_cleanup_pending":
         actions = ("debug.end_session", "debug.get_session")
+    if (reason := exc.details.get("reason")) in GUEST_UNKNOWN:
+        actions = tuple(KernelRefusal(reason).next_actions)
     return ToolResponse.failure_from_error(
         session_id,
         exc,
@@ -520,11 +595,11 @@ async def run_to_completion[T](call: Callable[[], T]) -> T:
 
 
 async def _live_session(
-    pool: AsyncConnectionPool, ctx: RequestContext, session_id: str
+    pool: AsyncConnectionPool, ctx: RequestContext, session_id: str, *, held_ok: bool = False
 ) -> DebugSession | ToolResponse:
     """UUID-parse, load, project/role-gate, and require ``live`` state (ADR-0034 §5a codes).
 
-    Also refuses while an unfinished change holds the System (#3940).
+    Also refuses while an unfinished change holds the System (#3940), unless ``held_ok``.
     """
     async with pool.connection() as conn:
         resolved = await resolve_debug_session_context(
@@ -533,7 +608,7 @@ async def _live_session(
         if isinstance(resolved, ToolResponse):
             return resolved
         held = None
-        if resolved.system_id is not None:
+        if resolved.system_id is not None and not held_ok:
             held = await held_refusal(conn, session_id, resolved.system_id)
     return resolved.session if held is None else held
 
@@ -619,7 +694,8 @@ async def _run_engine_op(
     gets the not-live refusal instead of attaching a new gdb to a detached session (#3244).
     """
     with bind_context(principal=ctx.principal):
-        gated = await _live_session(pool, ctx, session_id)
+        # The hold may be a call of this session, which the lock below waits for.
+        gated = await _live_session(pool, ctx, session_id, held_ok=True)
         if isinstance(gated, ToolResponse):
             return gated
         session = gated
@@ -636,7 +712,15 @@ async def _run_engine_op(
             if isinstance(regated, ToolResponse):
                 return regated
             try:
-                result = await resolved_runtime.run(regated, op, while_running=while_running)
+                result = await resolved_runtime.run(
+                    regated,
+                    op,
+                    while_running=while_running,
+                    change=None if audit is None else _RECORDED_OPS.get(audit.tool),
+                )
+            except SystemHeld as exc:
+                held = await _live_session(pool, ctx, key)
+                return held if isinstance(held, ToolResponse) else _op_failure(session_id, exc)
             except CategorizedError as exc:
                 return _op_failure(session_id, exc)
         if audit is not None and result.error_category is None:
@@ -694,12 +778,3 @@ async def _record_op_audit(
                 project=session.project,
             ),
         )
-
-
-def _attach_and_run(
-    runtime: DebugEngineRuntime, session: DebugSession, op: _EngineOp, while_running: bool
-) -> ToolResponse:
-    attachment = runtime.attach_or_reuse(session)
-    if attachment.execution == "running" and not while_running:
-        raise inferior_running()
-    return op(runtime.engine, attachment)

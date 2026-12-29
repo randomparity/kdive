@@ -71,7 +71,7 @@ async def run_server(
         pool: AsyncConnectionPool, heartbeat: Heartbeat, probe: HealthProbe
     ) -> None:
         del heartbeat, probe
-        app = build_app(pool, secret_registry=secret_registry)
+        app = build_app(pool, secret_registry=secret_registry, service_credential=credential)
         await app.run_async(
             transport="http",
             host=host,
@@ -80,7 +80,7 @@ async def run_server(
             middleware=server_http_middleware(trace_enabled=trace_enabled),
         )
 
-    await request_service_run(secret_registry)
+    credential = await request_service_run(secret_registry)
     await run_process_runtime(
         process="server",
         pool=create_pool(),

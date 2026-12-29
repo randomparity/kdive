@@ -53,7 +53,7 @@ async def detach(
     """Record the change, make the call and finish; return whether the run settled it."""
     async with await psycopg.AsyncConnection.connect(dsn, autocommit=True) as conn:
         change = await begin(conn, system, credential)
-        await asyncio.to_thread(work.run, change.call, system, change.domain_name, ("detach",))
+        await asyncio.to_thread(work.run, change.call, system, change.domain_name, ("debug",))
         return await effects.finish(
             conn, change, EffectResult.COMPLETED, settle, credential=credential
         )
@@ -95,13 +95,15 @@ class ServiceProcess:
 
 
 @asynccontextmanager
-async def service_process(world: Scene, service: str) -> AsyncGenerator[ServiceProcess]:
+async def service_process(
+    world: Scene, service: str, child_main: Callable[..., None] = _child, *extra: Any
+) -> AsyncGenerator[ServiceProcess]:
     """Start the service and wait until its call is running."""
     witness_dsn = world.dsn("kdive_lifecycle_witness")
     async with await psycopg.AsyncConnection.connect(witness_dsn, autocommit=True) as witness:
         run, credential = await add_service_run(witness, service)
         child = SPAWN.Process(
-            target=_child,
+            target=child_main,
             args=(
                 world.dsn(f"kdive_{service}"),
                 credential.get_secret_value(),
@@ -109,6 +111,7 @@ async def service_process(world: Scene, service: str) -> AsyncGenerator[ServiceP
                 world.domains,
                 world.guests,
                 world.accepted,
+                *extra,
             ),
         )
         child.start()

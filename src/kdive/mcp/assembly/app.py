@@ -12,6 +12,7 @@ from opentelemetry import metrics, trace
 from opentelemetry.metrics import Meter
 from opentelemetry.trace import Tracer
 from psycopg_pool import AsyncConnectionPool
+from pydantic import SecretStr
 
 from kdive.assembly import ProcessAssembly, build_process_assembly
 from kdive.mcp.assembly.tool_registration import AppAssembly, build_plane_registrars
@@ -31,6 +32,7 @@ from kdive.mcp.tools.debug.operations.runtime import DebugRuntimeResolver
 from kdive.mcp.verbosity import compact_responses_enabled
 from kdive.observability.debug_session_telemetry import DebugSessionTelemetry
 from kdive.security.secrets.secret_registry import SecretRegistry
+from kdive.services.debug.changes import DebugChanges
 from kdive.worker_lifecycle.contracts import WorkerDeathVerifier
 
 _log = logging.getLogger(__name__)
@@ -44,6 +46,7 @@ def build_app_from_assembly(
     tracer: Tracer | None = None,
     meter: Meter | None = None,
     worker_death_verifier: WorkerDeathVerifier | None = None,
+    service_credential: SecretStr | None = None,
 ) -> FastMCP:
     """Construct the FastMCP app and register every plane's tools.
 
@@ -59,6 +62,8 @@ def build_app_from_assembly(
             ``process_assembly.worker_death_verifier``. When configured, build-use recovery tools
             are registered. This is only a registration marker; recovery requires the
             witness's durable exact-holder termination row (ADR-0722).
+        service_credential: Names this start of the server as the owner of the changes that its
+            debugger makes, or ``None`` where no witness recorded the start (ADR 0902).
 
     Returns:
         The assembled FastMCP app.
@@ -67,7 +72,7 @@ def build_app_from_assembly(
     stores = process.object_stores
     composition = process.providers
     resolver = composition.build_provider_resolver()
-    runtime = DebugRuntimeResolver(resolver)
+    runtime = DebugRuntimeResolver(resolver, changes=DebugChanges(pool, service_credential))
 
     @asynccontextmanager
     async def debug_lifespan(_app: FastMCP) -> AsyncGenerator[dict[str, object]]:
@@ -130,6 +135,7 @@ def build_app(
     tracer: Tracer | None = None,
     meter: Meter | None = None,
     worker_death_verifier: WorkerDeathVerifier | None = None,
+    service_credential: SecretStr | None = None,
 ) -> FastMCP:
     """Construct the production FastMCP app from environment-backed process assembly."""
     return build_app_from_assembly(
@@ -139,4 +145,5 @@ def build_app(
         tracer=tracer,
         meter=meter,
         worker_death_verifier=worker_death_verifier,
+        service_credential=service_credential,
     )
