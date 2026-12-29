@@ -1200,7 +1200,7 @@ def test_fixture_names_match_the_fixture_script(monkeypatch: pytest.MonkeyPatch)
 def _remote_authority_cell() -> Cell:
     return next(
         c
-        for c in tool_cells(("ops.force_release",))
+        for c in tool_cells(("ops.resolve_recovery_orphan",))
         if c.kind == "functional" and c.provider == "remote-libvirt" and c.guest_arch == "x86_64"
     )
 

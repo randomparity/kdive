@@ -120,7 +120,8 @@ def watch_budget_s(claim: RunningJobClaim) -> float:
 # --- the observations --------------------------------------------------------------------
 
 
-def _domain_active(guest: Guest) -> bool:
+def domain_active(guest: Guest) -> bool:
+    """Whether the provider's own libvirt runs the System's domain."""
     conn = guest.lane.connect()
     try:
         return bool(conn.lookupByName(domain_name_for(UUID(guest.system_id))).isActive())
@@ -145,7 +146,7 @@ async def _await_open(guest: Guest, db_url: str, job_id: str, known: int) -> Run
     deadline = time.monotonic() + OPEN_S
     while True:
         changes = await _rows(db_url, _CHANGES, guest.system_id)
-        if _open(changes, known) and await asyncio.to_thread(_domain_active, guest):
+        if _open(changes, known) and await asyncio.to_thread(domain_active, guest):
             return await running_job_claim(db_url, job_id)
         ended = len(changes) >= known + 2 and changes[known + 1]["closed_at"] is not None
         if ended or time.monotonic() >= deadline:
@@ -157,7 +158,7 @@ async def _assert_held(guest: Guest, db_url: str, known: int, in_use: int) -> di
     """The change is unfinished and nothing of the guest or its slot was given back."""
     assert _open(await _rows(db_url, _CHANGES, guest.system_id), known), "the change is not open"
     assert await capacity_in_use(guest.op) == in_use, "the slot returned before the change ended"
-    assert await asyncio.to_thread(_domain_active, guest), "the guest went before the change ended"
+    assert await asyncio.to_thread(domain_active, guest), "the guest went before the change ended"
     (lease,) = await _rows(db_url, _LEASE, guest.system_id)
     assert lease["system"] == "reprovisioning", f"the System is {lease['system']}"
     assert lease["teardowns"] == 0, "a teardown was queued before the change ended"
@@ -208,10 +209,11 @@ async def held_provision_release(
     assert (provision["operation"], provision["result"]) == ("provision", "completed"), provision
     assert (teardown["operation"], teardown["result"]) == ("teardown", "completed"), teardown
     assert teardown["begun_at"] > provision["closed_at"], "the teardown did not wait"
-    assert not await asyncio.to_thread(_domain_active, guest), "the guest is still running"
+    assert not await asyncio.to_thread(domain_active, guest), "the guest is still running"
     after = await capacity_in_use(op)
     assert after == in_use - 1, f"{after} slots in use after the teardown, not {in_use - 1}"
     return {
+        "allocation": lease["id"],
         "held_change": "provision",
         "allocation_while_held": "released",
         "in_use": [in_use, after],
