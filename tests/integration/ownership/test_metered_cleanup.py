@@ -54,7 +54,7 @@ def test_the_slot_outlives_the_bill_until_the_teardown_is_saved(
 def test_these_tests_notice_a_slot_that_is_free_too_early(
     migrated_url: str, authority_role_dsns: Dsns, bucket: Bucket, queued: bool
 ) -> None:
-    """The control: an ended lease no longer holds its slot."""
+    """The control: the first request after the lease gets a slot that no longer counts."""
     real = occupancy.slot_holders_of_rows
 
     async def live_only(*args: Any) -> list[occupancy.SlotHolder]:

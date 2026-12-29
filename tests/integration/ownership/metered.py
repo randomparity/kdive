@@ -52,7 +52,6 @@ PLACEMENTS = pytest.mark.parametrize("queued", [False, True], ids=["direct", "pr
 ONCE = [("provision", "completed"), ("teardown", "completed")]
 
 VCPUS, MEMORY_GB, WINDOW_HOURS, COEFFICIENT = 4, 4, Decimal(3), Decimal("1.5")
-ACCEL_WEIGHTS = {None: Decimal(1), "kvm": Decimal(1), "tcg": Decimal(4)}
 
 
 class Gate:
@@ -260,22 +259,22 @@ class Metered:
 
     async def reserved(self) -> None:
         """Only the whole window is charged."""
-        assert await self._ledger() == [("reserved", _charge(WINDOW_HOURS, None))]
+        assert await self._ledger() == [("reserved", _charge(WINDOW_HOURS))]
         await self._totals()
 
     async def lease_ended(self, state: str = "released", *, billed: bool = True) -> None:
         """The lease is over and its bill is final: nothing at all unless a guest was ready."""
         (row,) = await self.world.rows(
-            "SELECT a.state, a.active_started_at AS start, a.active_ended_at AS stop, s.accel "
-            "FROM allocations a LEFT JOIN systems s ON s.allocation_id = a.id WHERE a.id = %s",
+            "SELECT state, active_started_at AS start, active_ended_at AS stop "
+            "FROM allocations WHERE id = %s",
             self.allocation,
         )
         assert row["state"] == state
         used = row["stop"] - row["start"] if billed else timedelta()
         if billed:
             assert timedelta(hours=1) <= used < timedelta(hours=1, minutes=2)
-        charge = _charge(Decimal(used // timedelta(microseconds=1)) / 3_600_000_000, row["accel"])
-        reservation = _charge(WINDOW_HOURS, None)
+        charge = _charge(Decimal(used // timedelta(microseconds=1)) / 3_600_000_000)
+        reservation = _charge(WINDOW_HOURS)
         assert await self._ledger() == [
             ("reserved", reservation),
             ("reconciled", charge - reservation),
@@ -337,9 +336,9 @@ class Metered:
         assert rows and all(row["spent_kcu"] == row["charged"] for row in rows), rows
 
 
-def _charge(hours: Decimal, accel: str | None) -> Decimal:
-    """Price ``hours`` of this module's size by ADR 0007 and ADR 0362."""
-    rate = COEFFICIENT * ACCEL_WEIGHTS[accel] * (VCPUS + Decimal(MEMORY_GB) / 4)
+def _charge(hours: Decimal) -> Decimal:
+    """Price ``hours`` of this module's size by ADR 0007."""
+    rate = COEFFICIENT * (VCPUS + Decimal(MEMORY_GB) / 4)
     return (rate * hours).quantize(Decimal("0.0001"), ROUND_HALF_EVEN)
 
 

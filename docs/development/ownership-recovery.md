@@ -73,8 +73,9 @@ object, between the two, and after both. It checks that only the attempt that wr
 `test_slot_return.py` checks the slot of a seeded Allocation. `test_metered_cleanup.py`,
 `test_metered_provision.py` and `test_metered_hosts.py` check one that came through normal admission
 and is billed (#3944). The lease ends with one final charge, and the project's quota with it. The slot
-does not while a guest may be left: another project asks before the destroy, after it, and while its
-end is being saved, and gets nothing until the save is committed. If no provider call was ever made
+does not while a guest may be left: another project asks before the destroy and after it, and gets
+nothing until the save is committed. Unless the worker is lost or late, it also asks while the end is
+being saved. If no provider call was ever made
 for the System, there is nothing to wait for, and the slot is free without a teardown.
 
 `metered.py` computes the expected charge from the saved interval and the saved rate, without the
