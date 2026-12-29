@@ -1119,7 +1119,7 @@ remove them.
 
 ### Amendment (2026-12-29): the caller of a debugger call (#4088)
 
-This replaces the limits of the amendment above about calls without an entry and without a caller.
+This replaces the limits of the amendment for #4082 about calls without an entry and without a caller.
 
 **The caller is saved before the call.** The row of the change in `effects` has the principal and the agent
 session whose tool call causes it, and the debug session. They come from the verified login, never from the

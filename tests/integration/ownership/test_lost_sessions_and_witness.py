@@ -84,6 +84,12 @@ async def _audited_once(world: Scene) -> None:
         for operation in changes
         if operation.startswith("debug_")
     ]
+    others = await world.rows(
+        "SELECT tool FROM audit_log WHERE change_id IS NULL "
+        "AND object_id IN (SELECT id FROM debug_sessions)"
+    )
+    # Only the end of the session has another entry.
+    assert others == ([{"tool": "debug.end_session"}] if "debug_detach" in changes else [])
 
 
 @each([*RETAINED, *REPROVISION])
