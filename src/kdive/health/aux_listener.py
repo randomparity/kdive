@@ -11,6 +11,9 @@ widening the boundary is an explicit, reviewed act, not implementation memory.
 
 from __future__ import annotations
 
+from collections.abc import Generator
+from contextlib import contextmanager
+
 import uvicorn
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from starlette.applications import Starlette
@@ -77,6 +80,18 @@ def _code(ok: bool) -> int:
     return 200 if ok else 503
 
 
+class _AuxServer(uvicorn.Server):
+    """Leave the stop signals to the process, which cancels this server.
+
+    A second uvicorn in the process would otherwise put back the handlers that it had found, and so
+    take away those of the first one.
+    """
+
+    @contextmanager
+    def capture_signals(self) -> Generator[None]:
+        yield
+
+
 async def serve_aux(
     app: Starlette,
     *,
@@ -89,5 +104,4 @@ async def serve_aux(
     :data:`kdive.config.core_settings.HEALTH_BIND_ADDR`); this function does not widen it.
     """
     config = uvicorn.Config(app, host=host, port=port, log_level="warning", access_log=False)
-    server = uvicorn.Server(config)
-    await server.serve()
+    await _AuxServer(config).serve()
