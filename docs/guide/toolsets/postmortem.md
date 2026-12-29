@@ -25,9 +25,9 @@ for parameters and returned fields.
    kernel/rootfs evidence, but an unverified or absent signal can pass and does not prove
    capture readiness. External-boot admission also checks the owning Run and activation state.
 3. Call `vmcore.fetch` and poll its job with `jobs.wait` until terminal. Require success
-   before analysis. Repeating the same Run/method reuses its capture job, including a terminal
-   job; a new idempotency key does not force recapture. Inspect the existing job's failure
-   guidance instead of repeatedly submitting it or changing methods to bypass the failure.
+   before analysis. Repeating the same Run/method reuses its capture job; a new idempotency key
+   does not force recapture. Only a failed or canceled job is started again. Follow its failure
+   guidance first instead of repeatedly submitting it or changing methods to bypass the failure.
 
 A fresh capture publishes a **redacted artifact ID** in the completed job's `refs.result`;
 `runs.get` also exposes it as `refs.vmcore` for non-failed Runs. For a failed Run, use the
