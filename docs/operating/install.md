@@ -104,8 +104,9 @@ with `sysrq_not_repeated`, because the guest may have run the command already.
 
 The release carrying migration 0228 (#3943) needs the same stop. Let running captures finish first.
 The migration fails a `capture_vmcore` job that was running or waited for another attempt, with
-`capture_not_repeated`, because KDIVE cannot tell later whether its call has ended. `vmcore.fetch` with
-the same method then returns that failed job. Cores that were published stay as they are.
+`capture_not_repeated`, because KDIVE cannot tell later whether its call has ended. If the System is
+still `crashed` after the upgrade, ask for the core again with `vmcore.fetch`, except on remote libvirt,
+where new captures are refused for now. Cores that were published stay as they are.
 
 The release carrying migration 0230 (#3989) needs the same stop. It allows new kinds of recorded
 changes, and an older server, reconciler or worker does not count them when it decides whether the
