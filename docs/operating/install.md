@@ -497,8 +497,8 @@ vmcore capture now starts only if KDIVE could later prove that an interrupted on
   records debugger calls, but not yet the end of a session, is refused with `debugger_result_unknown` after
   the upgrade until its guest is booted or powered off.
 - **Update the unit of the server**, so that it gives gdb the time to leave the guests at a stop. Copy
-  `kdive-server.service` [again](systemd.md) and run `systemctl daemon-reload`, both for the system unit and
-  for a user unit. The installer or the playbook does this only for the live-stack unit.
+  `kdive-server.service` [again](systemd.md) and run `systemctl daemon-reload`, for a user unit
+  `systemctl --user daemon-reload`. The installer or the playbook does this only for the live-stack unit.
 - **gdb sessions are refused for every remote-libvirt System** with `provider_change_not_recoverable`.
 - **A debugger call holds its System while it runs.** If gdb does not answer, the server ends it, and the
   session takes no more calls. After a call whose result is unknown, or if the server is lost while gdb is
