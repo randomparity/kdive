@@ -87,6 +87,7 @@ end of the session. The first call of a session attaches gdb, so it is recorded 
 | `transport_stall` | gdb did not answer, or died, and was ended. If it dies while `debug.continue` waits, the error comes only at the end of the wait | `debug.end_session`, then `debug.start_session` |
 | `debugger_lost` | gdb was ended after an earlier `transport_stall` | `debug.end_session`, then `debug.start_session` |
 | `change_not_saved` | The database did not confirm the record, so gdb was not called | Call again |
+| `audit_not_saved` | The audit entry of a call that changes no guest could not be saved, so its answer is withheld | Call again |
 
 After a `transport_stall` of a call that changes the guest, the System is held until KDIVE has proved that
 the virtual machine will not carry out the call later. That usually takes less than a second. The result
@@ -94,9 +95,9 @@ of the call is then unknown, so the next session is refused with `debugger_resul
 the actions in that row has completed. After a read, or if gdb had not connected to the guest yet, nothing
 is unknown and a new session can start while this server runs. The guest stays halted until then if it was halted.
 
-If the System stays held (`system_held`), the virtual machine hangs or another debugger is attached to
-it. The message names the port. The host operator can end the hold without a reboot of the host; the
-runbook "System held by a debugger call" says how.
+If the System stays held (`system_held`), the virtual machine hangs, another debugger is attached to
+it (the message then names the port), or the database does not save the end of the call. The host operator
+can end the hold without a reboot of the host; the runbook "System held by a debugger call" says how.
 
 ## Breakpoints and watchpoints
 

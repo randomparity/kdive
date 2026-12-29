@@ -47,6 +47,8 @@ _log = logging.getLogger(__name__)
 
 _SAVE_TIMEOUT_S = 5.0
 
+# Writes the audit entry of a call in the transaction that closes its change.
+type AuditEntry = Callable[[AsyncConnection], Awaitable[object]]
 type GuestExecution = Literal["running", "halted", "unknown"]
 
 
@@ -65,6 +67,7 @@ class _End:
     system_id: UUID
     result: EffectResult
     proof: Callable[[], str | None] | None = None
+    entry: AuditEntry | None = None
 
 
 class DebugChanges:
@@ -85,8 +88,12 @@ class DebugChanges:
         session: DebugSession,
         operation: EffectOperation,
         call: Callable[[], T],
+        entry_for: Callable[[T], AuditEntry | None] = lambda _answer: None,
     ) -> T:
         """Save the change, run the blocking ``call`` in a thread and close the change.
+
+        The audit entry that ``entry_for`` returns for the answer is saved together with the end of
+        the change, also if that succeeds only later.
 
         Raises:
             SystemHeld: Another change to the System is unfinished.
@@ -100,7 +107,7 @@ class DebugChanges:
 
         effect = await self._begin(runtime, session.id, operation, check)
         assert effect is not None  # the check refuses, or returns the System
-        return await self._call(record, runtime, effect, call)
+        return await self._call(record, runtime, effect, call, entry_for)
 
     async def leave(
         self, runtime: ProviderRuntime, session_id: UUID, let_go: Callable[[Leave], None]
@@ -135,7 +142,12 @@ class DebugChanges:
         return "halted" if how is Leave.HALTED else "running"
 
     async def _call[T](
-        self, record: MakeRecorded, runtime: ProviderRuntime, effect: Effect, call: Callable[[], T]
+        self,
+        record: MakeRecorded,
+        runtime: ProviderRuntime,
+        effect: Effect,
+        call: Callable[[], T],
+        entry_for: Callable[[T], AuditEntry | None] = lambda _answer: None,
     ) -> T:
         target = ChangeTarget(effect.system_id, effect.domain_name)
         try:
@@ -153,7 +165,8 @@ class DebugChanges:
             # An error of gdb does not say how far the call got.
             await self._end(effect.id, _End(effect.system_id, EffectResult.PARTIAL))
             raise
-        await self._end(effect.id, _End(effect.system_id, EffectResult.COMPLETED))
+        end = _End(effect.system_id, EffectResult.COMPLETED, entry=entry_for(answer))
+        await self._end(effect.id, end)
         return answer
 
     def require_recordable(self, runtime: ProviderRuntime) -> MakeRecorded:
@@ -275,11 +288,18 @@ class DebugChanges:
                 return unproved
             end = self._unsaved[change_id] = replace(end, proof=None)
         try:
-            async with asyncio.timeout(_SAVE_TIMEOUT_S), self._pool.connection() as conn:
-                await settle_service_change(
+            async with (
+                asyncio.timeout(_SAVE_TIMEOUT_S),
+                self._pool.connection() as conn,
+                conn.transaction(),
+            ):
+                closed = await settle_service_change(
                     conn, change_id, end.system_id, end.result, credential=self._credential
                 )
-        except (psycopg.Error, OSError) as exc:  # a timeout is an OSError
+                # Not closed here: it was before, with its entry, or this start has ended.
+                if closed and end.entry is not None:
+                    await end.entry(conn)
+        except Exception as exc:  # noqa: BLE001 - one change must not stop the sweep for the others
             _log.warning(
                 "the end of debugger change %s was not saved (%s); it is tried again, and system "
                 "%s stays held until then",
