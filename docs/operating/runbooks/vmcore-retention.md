@@ -102,7 +102,9 @@ To remove them:
 1. When the workers are idle, stop them from the checkout with
    `scripts/live-stack/worker-lifecycle.sh stop`. Stop the workers of any other KDIVE installation on
    this host too. Keep them all stopped until step 5.
-2. Reboot the host. This ends every dump that libvirt may still write.
+2. Reboot the host. This ends every dump that libvirt may still write. It also stops every guest on
+   the host, and the memory of a crashed one is lost. So fetch each vmcore that you still need before
+   step 1.
 3. Check that no worker has started again: `systemctl list-units 'kdive-live-worker@*'`.
 4. Now no capture uses these files any more. Remove the dumps, then the empty directories. The commands
    follow no links:

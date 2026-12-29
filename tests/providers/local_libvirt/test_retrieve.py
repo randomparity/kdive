@@ -423,9 +423,15 @@ def _host_dump_retriever(
 def test_capture_host_dump_streams_raw_core_and_returns_build_id(tmp_path: Path) -> None:
     core = _spooled_core(tmp_path, b"\x7fELFcore")
     store = _FakeStore()
-    out = _host_dump_retriever(store, core_path=core).capture(
-        _SYS, _RUN, CaptureMethod.HOST_DUMP, execution_id=UUID(int=1)
-    )
+    retriever, asked = _host_dump_retriever(store, core_path=core), []
+
+    def host_dump(*ids: UUID) -> Path:
+        asked.append(ids)
+        return core
+
+    retriever._host_dump_capture = host_dump
+    out = retriever.capture(_SYS, _RUN, CaptureMethod.HOST_DUMP, execution_id=UUID(int=1))
+    assert asked == [(_SYS, UUID(int=1))], "the cleanup finds the dump by the execution ID"
     assert isinstance(out, CaptureOutput)
     assert (
         out.raw.key

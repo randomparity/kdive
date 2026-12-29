@@ -198,6 +198,7 @@ def test_run_worker_wires_runtime_registry_probe_and_worker(
 
         monkeypatch.setattr("kdive.processes.worker.authenticate_worker_incarnation", authenticate)
         await body(pool, "heartbeat", probe)
+        assert events[-1] == "cleanup-stopped", "the pool closes next"
 
     monkeypatch.setattr("kdive.processes.worker.run_process_runtime", _runtime)
 
