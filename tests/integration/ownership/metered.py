@@ -406,8 +406,9 @@ async def _admitted(url: str, dsn: Dsns, bucket: Bucket) -> AsyncGenerator[Meter
             shared = (manager.dict(), manager.dict(), manager.dict())
             unset: Any = None  # until the System is requested
             world = Scene(JobKind.PROVISION, owner, pool, dsn, unset, unset, *shared, None)
+            world.bucket = store = bucket.open()
             world.system, world.job = await _provision(world, response.object_id)
-            case = Metered(world, response.object_id, resource, bucket.open())
+            case = Metered(world, response.object_id, resource, store)
             await case.reserved()
             try:
                 yield case

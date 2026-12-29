@@ -405,6 +405,8 @@ _FUNCTIONS = {
     "lock_service_run(bytea)": set(),
     "begin_service_effect(uuid,bytea,uuid,text,text,text)": {"kdive_server", "kdive_reconciler"},
     "record_service_effect_return(uuid,bytea,text)": {"kdive_server", "kdive_reconciler"},
+    "own_service_run(bytea)": {"kdive_server"},
+    "service_run_ended(uuid)": {"kdive_server", "kdive_worker", "kdive_reconciler"},
 }
 _CLOSE = {("UPDATE", column) for column in ("closed_at", "result", "closed_by")}
 _ROLES = ("kdive_server", "kdive_worker", "kdive_reconciler", "kdive_lifecycle_witness")

@@ -52,9 +52,6 @@ class _DoneController:
     ) -> list[dict[str, object]]:
         return []
 
-    def exit(self) -> None:
-        return None
-
     def kill(self) -> None:
         return None
 

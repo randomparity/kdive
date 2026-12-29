@@ -34,13 +34,15 @@ class DebugSessionContext:
 
 
 def debug_session_error(
-    session_id: str, code: str, *, current_status: str | None = None
+    session_id: str, code: str, *, current_status: str | None = None, detail: str | None = None
 ) -> ToolResponse:
     """Return the standard debug-session configuration failure envelope."""
     data = {"code": code}
     if current_status is not None:
         data["current_status"] = current_status
-    return ToolResponse.failure(session_id, ErrorCategory.CONFIGURATION_ERROR, data=data)
+    return ToolResponse.failure(
+        session_id, ErrorCategory.CONFIGURATION_ERROR, detail=detail, data=data
+    )
 
 
 async def resolve_debug_session_context(
@@ -61,7 +63,12 @@ async def resolve_debug_session_context(
         return debug_session_error(session_id, "unknown_session")
     require_role(ctx, session.project, Role.CONTRIBUTOR)
     if require_live and session.state is not DebugSessionState.LIVE:
-        return debug_session_error(session_id, "not_live", current_status=session.state.value)
+        return debug_session_error(
+            session_id,
+            "not_live",
+            current_status=session.state.value,
+            detail="this debug session is not live; start a new session",
+        )
     if required_transport is not None and session.transport != required_transport:
         return debug_session_error(session_id, "wrong_transport")
     if required_transport is not None and session.transport_handle is None:

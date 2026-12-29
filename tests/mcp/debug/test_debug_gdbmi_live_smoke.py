@@ -119,7 +119,7 @@ class _LiveDebugSurface:
         module_fixture: _ModuleFixture | None = None,
         boot_result: dict[str, object] | None = None,
     ) -> AsyncGenerator[_LiveDebugSession]:
-        """Start a session, and check at its end that it recorded ``changes`` and the attach."""
+        """Start a session, and check at its end that it recorded ``changes``, attach and detach."""
         engine = GdbMiEngine(module_debuginfo_resolver=_module_resolver(module_fixture))
         provider = provider_resolver(
             connector=LocalLibvirtConnect.from_env(),
@@ -150,9 +150,9 @@ class _LiveDebugSurface:
             try:
                 async with _debug_client(pool, runtime_resolver, self.monkeypatch) as client:
                     yield _LiveDebugSession(client=client, pool=pool, session_id=session_id)
-                await _assert_changes(pool, {*changes, "debug_attach"})
             finally:
                 await _end_live_session(pool, handlers, session_id)
+            await _assert_changes(pool, {*changes, "debug_attach", "debug_detach"})
 
 
 @pytest.fixture
@@ -753,7 +753,7 @@ async def _end_live_session(
     session_id: str,
 ) -> None:
     resp = await handlers.end_session(pool, request_context(), session_id)
-    assert resp.status in {"detached", "already_detached"}, resp
+    assert resp.status == "detached" and resp.data["guest_execution"] == "running", resp
 
 
 @contextlib.asynccontextmanager

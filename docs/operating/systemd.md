@@ -144,6 +144,11 @@ reads that file after `kdive.env`. systemd reads it as root, so mode 0600 and ow
 - **A process of an earlier start is still there.** The new start is recorded, and the witness logs
   that earlier runs stay open. They end when the process is gone and the unit stops or starts again.
   A System that such a run was changing stays held until then.
+- **Debug sessions end with the server.** At a stop the server lets each gdb leave its guest first, so the
+  stop can take up to 90 seconds. What is left then is killed. Such a guest can stay halted or run on, and it can
+  keep breakpoints; KDIVE then refuses it with `debugger_result_unknown`. A server that is killed cannot do
+  this at all. After an update of KDIVE, copy the server unit again, or run the installer again for the
+  live-stack unit, because `KillMode=mixed` in the unit is needed for this.
 - **No core dumps.** A process with a recorded start writes none, because its memory holds the secret.
   To attach a debugger or a profiler to it, be root.
 - **Several hosts share a database.** Give each its own host name. A start on a host with the same
