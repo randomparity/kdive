@@ -8,16 +8,18 @@ from collections.abc import Awaitable, Callable
 from hashlib import sha256
 from typing import Any
 from unittest.mock import patch
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
+from psycopg_pool import AsyncConnectionPool
 
 from kdive.db.repositories import ARTIFACTS
 from kdive.domain.capture import CaptureMethod
 from kdive.domain.catalog.artifacts import Artifact, Sensitivity
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import JobKind, dispatch_lane_for_kind
+from kdive.jobs.capture_spool import remove_ended_captures
 from kdive.jobs.handlers.artifacts import vmcore
 from kdive.jobs.handlers.change_guard import PROVED_ON_FAKE, FakeCase
 from kdive.mcp.responses import ToolResponse
@@ -26,6 +28,7 @@ from kdive.providers.fault_inject import work
 from kdive.providers.fault_inject._common import fake_core
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from kdive.providers.fault_inject.retrieve import FaultInjectRetrieve
+from kdive.providers.ports.capture_spool import CaptureSpoolPort
 from kdive.reconciler.cleanup.artifacts.vmcore_retention import sweep_vmcore_retention
 from kdive.security.authz.rbac import Role
 from kdive.store.objectstore import ObjectStore
@@ -479,3 +482,105 @@ def test_objects_of_a_lost_capture_are_deleted_once_its_call_has_ended(
         for key in written:
             for version in minio_store.capture_exact_versions(key, 20).targets:
                 minio_store.delete_version(key, version.version_id)
+
+
+def _spool(world: Scene) -> CaptureSpoolPort:
+    spool = world.resolver().runtimes()[0].capture_spool
+    assert spool is not None
+    return spool
+
+
+async def _clean(world: Scene) -> int:
+    """Run one cleanup pass as a worker does; return how many dumps are left."""
+    async with AsyncConnectionPool(world.dsn("kdive_worker"), min_size=1) as pool:
+        await remove_ended_captures(pool, _spool(world))
+    return len(_spool(world).executions())
+
+
+def _run_host_dump(url: str, dsns: _Dsns, drive: _Drive) -> None:
+    run_scene(url, dsns, JobKind.CAPTURE_VMCORE, drive, capture=CaptureMethod.HOST_DUMP)
+
+
+@pytest.mark.parametrize("ended_by", ["provider", "reboot"])
+def test_the_dump_of_a_killed_worker_goes_once_its_call_has_ended(
+    migrated_url: str, authority_role_dsns: _Dsns, ended_by: str
+) -> None:
+    async def drive(world: Scene) -> None:
+        killed = await world.kill_worker_during_the_call()
+        await world.lease_expired()
+        await world.reconcile()
+        assert await _clean(world) == 1, "the worker may still live"
+        await world.witness_end(killed)
+        await world.reconcile()
+        assert await _clean(world) == 1, "the provider may still write"
+        if ended_by == "provider":
+            world.end_call(steps=1)
+        else:
+            world.end_call(steps=0, lost=True)
+            await world.reboot()
+        assert await _clean(world) == 1, "nothing has recorded the end yet"
+        await world.reconcile()
+        assert await _clean(world) == 0
+        assert await world.work() is not None
+        assert _spool(world).executions() == [], "a capture that succeeds leaves nothing"
+
+    _run_host_dump(migrated_url, authority_role_dsns, drive)
+
+
+@pytest.mark.parametrize("lost", ["nothing", "claim", "job"])
+def test_the_dump_of_a_running_capture_stays(
+    migrated_url: str, authority_role_dsns: _Dsns, lost: str
+) -> None:
+    """The worker still uses the file, also after it lost its claim or the job was canceled."""
+
+    async def drive(world: Scene) -> None:
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(world.work(delayed=True, renew=lost != "claim"))
+            await world.called()
+            if lost == "claim":
+                await world.lease_expired()
+            elif lost == "job":
+                await cancel(world)
+            await world.reconcile()
+            assert await _clean(world) == 1
+            world.end_call()
+        assert _spool(world).executions() == [], "the capture removes its own dump"
+
+    _run_host_dump(migrated_url, authority_role_dsns, drive)
+
+
+def test_the_dump_stays_when_only_the_reply_is_lost(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        with patch.object(work, "_DELAY_LIMIT_S", 0.1):
+            assert await world.work(delayed=True) is not None
+        await world.reconcile()
+        assert await _clean(world) == 1
+        world.end_call()
+        await world.reconcile()
+        assert await _clean(world) == 0
+
+    _run_host_dump(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_dump_that_the_database_does_not_know_stays(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    """For example after the database was replaced or restored."""
+
+    removed: list[UUID] = []
+
+    class Unknown:
+        def executions(self) -> list[UUID]:
+            return [uuid4()]
+
+        def remove(self, execution_id: UUID) -> None:
+            removed.append(execution_id)
+
+    async def drive(world: Scene) -> None:
+        async with AsyncConnectionPool(world.dsn("kdive_worker"), min_size=1) as pool:
+            await remove_ended_captures(pool, Unknown())
+        assert removed == []
+
+    _run_host_dump(migrated_url, authority_role_dsns, drive)

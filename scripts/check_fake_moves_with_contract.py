@@ -43,6 +43,7 @@ REFERENCE = (
 OWNERSHIP = (
     "src/kdive/jobs/queue.py",
     "src/kdive/jobs/worker.py",
+    "src/kdive/jobs/capture_spool.py",
     "src/kdive/jobs/capture_operations/recovery.py",
     "src/kdive/jobs/capture_operations/supervisor.py",
     "src/kdive/jobs/capture_operations/storage/publication.py",

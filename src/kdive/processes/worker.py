@@ -14,6 +14,7 @@ from kdive.db.pool import create_pool
 from kdive.jobs.worker import worker_pool_floor
 from kdive.processes.runtime import (
     HEARTBEAT_STALE_SECONDS,
+    cancel,
     install_stop,
     readiness,
     run_process_runtime,
@@ -74,6 +75,7 @@ async def run_worker(secret_registry: SecretRegistry, telemetry: Telemetry) -> N
     )
     from kdive.jobs.capture_operations.launcher import verify_capture_bootstrap_manifest
     from kdive.jobs.capture_operations.recovery import recover_capture_operations
+    from kdive.jobs.capture_spool import clean_capture_spools
     from kdive.jobs.worker import Worker, WorkerConfig
     from kdive.jobs.worker_telemetry import WorkerTelemetry
     from kdive.store.objectstore import object_store_from_env
@@ -142,7 +144,16 @@ async def run_worker(secret_registry: SecretRegistry, telemetry: Telemetry) -> N
                 ),
             ),
         )
-        await worker.run(stop)
+        spools = [
+            runtime.capture_spool
+            for runtime in handler_assembly.resolver.runtimes()
+            if runtime.capture_spool is not None
+        ]
+        cleanup = asyncio.create_task(clean_capture_spools(pool, spools))
+        try:
+            await worker.run(stop)
+        finally:
+            await cancel(cleanup)
 
     await run_process_runtime(
         process="worker",
