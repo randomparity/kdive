@@ -82,7 +82,13 @@ def test_a_provision_canceled_in_the_queue_frees_the_slot_without_waiting_for_a_
         assert await case.system_state() == "failed"
         await case.granted()
         await case.follow_teardown()
-        await case.tear_down(case.quota_returned, guest=False)
+
+        async def unchanged() -> None:
+            assert await case.competitors() == ["granted"]
+            await case.quota_returned()
+
+        await case.tear_down(unchanged, guest=False)
+        await unchanged()
         await case.finished(effects=[CLEANED], system="failed")
 
     run_metered(migrated_url, authority_role_dsns, bucket, drive)
