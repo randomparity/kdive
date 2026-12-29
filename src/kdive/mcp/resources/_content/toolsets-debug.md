@@ -36,7 +36,8 @@ a gdb session by itself when
 
 - the lease of the System ends or the System is torn down or reprovisioned,
 - the guest is booted, power-cycled, reset or crashed by KDIVE, or
-- the server stops or restarts. At a normal stop it ends each session as `debug.end_session` does.
+- the server stops or restarts. At a normal stop gdb leaves each guest as at `debug.end_session`, and the
+  reconciler ends the sessions afterwards.
 
 A `drgn-live` session still ends about two minutes after its start, even if it is in use. Calls to a session
 that has ended are refused with `not_live`. Start a new session then.

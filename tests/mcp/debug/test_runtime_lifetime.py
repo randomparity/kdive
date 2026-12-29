@@ -5,7 +5,7 @@ import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
-from unittest.mock import AsyncMock, MagicMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -208,7 +208,13 @@ def test_shutdown_lets_gdb_leave_every_guest_at_the_same_time(tmp_path: Path) ->
         runtime._registry.register(str(uuid4()), attachment)
         owner._runtimes[(ResourceKind.LOCAL_LIBVIRT, number)] = runtime
         attachments.append((runtime, attachment))
-    asyncio.run(owner._shut_down(tuple(owner._runtimes.values())))
+
+    async def check() -> None:
+        with patch.object(DebugEngineRuntime, "sweep_once", AsyncMock()):
+            async with owner.lifespan(_pool()):
+                pass
+
+    asyncio.run(check())
     for runtime, attachment in attachments:
         cast(Mock, runtime.engine).detach.assert_called_once_with(attachment)
         assert not attachment.failed
@@ -263,6 +269,24 @@ def test_variant_identity_cancellation_and_waiters(
         assert attachment.staging_dir is not None and not attachment.staging_dir.exists()
 
     asyncio.run(check())
+
+
+def test_a_sweep_that_hangs_does_not_delay_the_shutdown(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def check() -> None:
+        runtime, attachment = _owned(tmp_path)
+        runtime._registry.register(str(uuid4()), attachment)
+        with (
+            patch.object(runtime, "sweep_once", lambda _pool: asyncio.Event().wait()),
+            patch.object(ops, "_SHUTDOWN_S", 0.5),
+        ):
+            async with asyncio.timeout(10), _owner(runtime).lifespan(_pool()):
+                await asyncio.sleep(0)
+        cast(Mock, runtime.engine).detach.assert_called_once()
+
+    asyncio.run(check())
+    assert "not every gdb has left its guest in time" in caplog.text
 
 
 def test_shutdown_drains_unpublished_first_attach(tmp_path: Path) -> None:

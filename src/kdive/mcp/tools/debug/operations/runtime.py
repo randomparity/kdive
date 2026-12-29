@@ -657,40 +657,50 @@ class DebugRuntimeResolver:
         for runtime in runtimes:
             await runtime.sweep_once(pool)
 
-    async def _shut_down(self, runtimes: tuple[DebugEngineRuntime, ...]) -> None:
+    async def _shut_down(
+        self, runtimes: tuple[DebugEngineRuntime, ...], sweep: asyncio.Task[None]
+    ) -> None:
         await asyncio.gather(*(runtime.shut_down() for runtime in runtimes))
+        await asyncio.wait((sweep,))
         if self._changes is not None:
             await self._changes.save_unsaved(shutdown=True)
 
     @asynccontextmanager
-    async def lifespan(self, pool: AsyncConnectionPool) -> AsyncGenerator[None]:
-        stopped = asyncio.Event()
+    async def lifespan(
+        self, pool: AsyncConnectionPool, stop: asyncio.Event | None = None
+    ) -> AsyncGenerator[None]:
+        """Sweep until ``stop`` is set or the context ends, then end every gdb.
 
-        async def sweep():
+        The server sets ``stop`` at the stop signal. The context ends only once the running calls
+        have returned, and that is too late for the guests that nobody uses.
+        """
+        stopped = asyncio.Event() if stop is None else stop
+
+        async def sweep() -> None:
             while not stopped.is_set():
                 await self.sweep_once(pool)
                 with suppress(TimeoutError):
                     await asyncio.wait_for(stopped.wait(), timeout=30.0)
 
-        task = asyncio.create_task(sweep())
+        async def shut_down() -> None:
+            await stopped.wait()
+            with self._guard:
+                self._closing = True
+                runtimes = tuple(self._runtimes.values())
+                for runtime in runtimes:
+                    runtime.begin_close()
+            ending = asyncio.create_task(self._shut_down(runtimes, sweeping))
+            _done, late = await asyncio.wait((ending,), timeout=_SHUTDOWN_S)
+            if late:
+                _log.warning("debug shutdown: not every gdb has left its guest in time")
+
+        sweeping = asyncio.create_task(sweep())
+        ending = asyncio.create_task(shut_down())
         try:
             yield
         finally:
-
-            async def shutdown() -> None:
-                with self._guard:
-                    self._closing = True
-                    runtimes = tuple(self._runtimes.values())
-                    for runtime in runtimes:
-                        runtime.begin_close()
-                stopped.set()
-                await task
-                ending = asyncio.create_task(self._shut_down(runtimes))
-                _done, late = await asyncio.wait((ending,), timeout=_SHUTDOWN_S)
-                if late:
-                    _log.warning("debug shutdown: not every gdb has left its guest in time")
-
-            await _finish_task(asyncio.create_task(shutdown()))
+            stopped.set()
+            await _finish_task(ending)
 
 
 _RuntimeLookup = Callable[[DebugSession], Awaitable[DebugEngineRuntime | ToolResponse]]
