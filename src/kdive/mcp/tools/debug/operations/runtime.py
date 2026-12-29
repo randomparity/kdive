@@ -472,6 +472,7 @@ class DebugEngineRuntime:
                 attaching=True,
             )
         else:
+            # In a thread, as an attach does it: a shutdown that starts meanwhile refuses the call.
             await asyncio.to_thread(self._refuse_if_closing)
         if attachment.execution == "running" and not while_running:
             raise inferior_running()
