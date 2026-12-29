@@ -237,16 +237,16 @@ def test_a_lost_database_does_not_lose_the_entry_of_a_change(migrated_url: str, 
 def test_an_entry_that_can_never_be_saved_holds_the_system_until_the_server_ends(
     migrated_url: str, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
+    async def refused(*args: Any) -> None:
+        await args[-1].execute("SELECT 1 / 0")  # the last argument is the connection
+
     async def drive(world: _World) -> None:
-        await _set(
-            world,
-            "ALTER TABLE audit_log ADD CONSTRAINT broken CHECK (tool <> 'debug.set_breakpoint')",
-        )
-        assert (await world.call("debug.set_breakpoint")).error_category is None
+        with patch.object(runtime, "_op_entry", refused):
+            assert (await world.call("debug.set_breakpoint")).error_category is None
         changes = world.owner._changes
         assert changes is not None
         for tries in range(1, 4):
-            logged = [line for line in caplog.messages if "was not saved (CheckViolation)" in line]
+            logged = [line for line in caplog.messages if "was not saved (DivisionByZero)" in line]
             assert len(logged) == tries and "stays held" in logged[-1]
             assert (await world.changes())[-1] == ("debug_breakpoint", None)
             await changes.save_unsaved()
