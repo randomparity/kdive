@@ -187,7 +187,7 @@ def _alloc_data(row: dict[str, object]) -> dict[str, str | None]:
     expiry = row["lease_expiry"]
     return {
         "id": str(row["id"]),
-        "resource_id": str(row["resource_id"]),
+        "resource_id": _as_str(row["resource_id"]),
         "project": _as_str(row["project"]),
         "principal": _as_str(row["principal"]),
         "state": _as_str(row["state"]),
