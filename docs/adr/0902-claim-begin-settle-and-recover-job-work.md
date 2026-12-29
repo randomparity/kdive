@@ -895,11 +895,16 @@ them. A kernel without IPv6 has no table for it, which is no error.
 The result is then `unknown`, because nobody can tell what the call did. Such an answer counts only on
 the host, and in the boot, in which the call was made.
 
-**When gdb stops answering,** its later answer could be taken for the answer to the next command. So the
-server ends gdb and does not try again, not even an attach. If gdb had not yet tried to connect, the
-change is closed as `partial`. Otherwise it stays open until the second proof, which the server repeats
-every 30 seconds; when the server has ended, the reconciler goes on. The session takes no more calls,
-also after a read that stalled. They fail with `debugger_lost`, and the user starts a new session.
+**When gdb does not answer a command,** because it hangs or has died, its command may still lie in the
+socket, and a late answer could be taken for the answer to the next command. So the server kills gdb and
+does not try again, not even an attach. It does not ask gdb to end, because gdb then detaches, and that
+resumes the guest. A guest that was halted therefore stays halted until a new session takes it over. If
+gdb had not yet tried to connect, the change is closed as `partial`. Otherwise it stays open until the
+second proof, which the server repeats every 30 seconds; when the server has ended, the reconciler goes
+on. The session takes no more calls. They fail with `debugger_lost`, and the user starts a new session.
+
+A read that is not answered ends gdb and the session in the same way. It is not a change, so it holds
+nothing, and its result is not `unknown`: what is left in the socket only reads.
 
 **When QEMU does not finish,** the System stays held. Guessing would be worse, because the command could
 still reach the guest after other work has begun. A foreign debugger on the same port has this effect
@@ -913,4 +918,7 @@ first call of a session attaches gdb. Sessions with `drgn-live` are not affected
 stays possible.
 
 **Limits.** Local-libvirt needs a server that runs as a systemd service, as the amendment "the systemd
-witness of the server and reconciler" describes. The limits about detaching and snapshots stay.
+witness of the server and reconciler" describes. The limits about detaching and snapshots stay. With
+`wait=false`, `debug.continue` returns when gdb has sent the command, and its change is closed then. A
+QEMU that hangs at that moment starts the guest later. The session stays connected meanwhile, and its
+later commands arrive after this one.

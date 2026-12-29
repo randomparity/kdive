@@ -95,6 +95,9 @@ class _FakeMiController:
     def exit(self) -> None:
         self.exited = True
 
+    def kill(self) -> None:
+        self.exit()
+
 
 class _TimeoutGdbController:
     def get_gdb_response(
@@ -3008,7 +3011,7 @@ def test_actual_attach_validates_target_and_cleans_up_failure(
         # The attachment's owner, not the engine, exits gdb before removing its symbols (ADR-0799).
         assert failure.value.attachment is not None
         assert failure.value.attachment.controller is controller
-        assert not controller.exited
+        assert not controller.exited and not failure.value.attachment.failed
     else:
         attachment = engine.attach(
             host="127.0.0.1",
@@ -3235,6 +3238,7 @@ def test_an_attach_that_gdb_does_not_answer_is_not_tried_again(tmp_path: Path, s
     assert cause.category is ErrorCategory.DEBUG_ATTACH_FAILURE
     assert cause.details["stalled"] is True and cause.details["command"] == silent
     assert controller.written.count(silent) == 1 and controller.written[-1] == silent
+    assert failure.value.attachment is not None and failure.value.attachment.failed
 
 
 def test_a_stall_in_the_module_commands_stays_a_stall(tmp_path: Path) -> None:

@@ -14,6 +14,7 @@ import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import Mock
 from uuid import UUID, uuid4
 
 import pytest
@@ -86,6 +87,9 @@ class _FakeMiController:
 
     def exit(self) -> None:
         self.exited = True
+
+    def kill(self) -> None:
+        self.exit()
 
 
 class _CountingAttach:
@@ -2447,22 +2451,26 @@ def test_shutdown_interrupts_the_guest_unless_its_system_is_known_to_be_held(
 
 
 class _StuckController(_FakeMiController):
-    """A gdb that answers nothing after its attach and may resist being ended."""
+    """A gdb that answers nothing after its attach and may resist being killed."""
 
-    def __init__(self, *, resists: int = 0) -> None:
+    def __init__(self, *, resists: int = 0, dead: bool = False) -> None:
         super().__init__()
         self.resists = resists
-        self.exits = 0
+        self.dead = dead
+        self.kills = 0
 
     def write(self, command: str, *, timeout_sec: float) -> list[dict[str, object]]:
         self.written.append(command)
-        raise timeout_error(command, timeout_sec)
+        raise BrokenPipeError if self.dead else timeout_error(command, timeout_sec)
 
     def exit(self) -> None:
-        self.exits += 1
-        if self.exits <= self.resists:
+        raise AssertionError("gdb would detach, which resumes the guest")
+
+    def kill(self) -> None:
+        self.kills += 1
+        if self.kills <= self.resists:
             raise OSError("still there")
-        super().exit()
+        self.exited = True
 
 
 class _Recorder:
@@ -2494,12 +2502,15 @@ async def _call(
     )
 
 
+@pytest.mark.parametrize("dead", [False, True], ids=["silent", "dead"])
 @pytest.mark.parametrize("op", ["interrupt", "read_memory"])
-def test_a_session_whose_gdb_stalled_takes_no_more_calls(migrated_url: str, op: str) -> None:
+def test_a_session_whose_gdb_stalled_takes_no_more_calls(
+    migrated_url: str, op: str, dead: bool
+) -> None:
     async def _run() -> None:
         async with open_pool(migrated_url) as pool:
             session_id = await seed_live_session(pool, state=DebugSessionState.LIVE)
-            controller = _StuckController()
+            controller = _StuckController(dead=dead)
             seam = _RunningAttach if op == "interrupt" else _CountingAttach
             attach, recorder = seam(controller), _Recorder()
             runtime = _runtime(attach)
@@ -2543,7 +2554,7 @@ def test_a_gdb_that_resists_is_ended_without_a_halt(migrated_url: str) -> None:
             with pytest.raises(ReapFailure):
                 await asyncio.to_thread(runtime.reap, session_id)
             assert stall.end_gdb() and stall.end_gdb()
-            assert controller.exits == 4 and not runtime.owned_session_ids()
+            assert controller.kills == 4 and not runtime.owned_session_ids()
             assert controller.written == ["-exec-interrupt"]
 
     asyncio.run(_run())
@@ -2570,6 +2581,7 @@ def test_an_attach_that_stalls_says_whether_it_reached_the_guest(
                     details={"command": command, "stalled": True},
                 )
                 failure = GdbMiAttachFailure(attachment, cause)
+                attachment.failed = True  # as the engine does
                 if cleaned:
                     raise cause from failure
                 raise failure
@@ -2587,5 +2599,46 @@ def test_an_attach_that_stalls_says_whether_it_reached_the_guest(
                 pool, runtime, session_id, "read_memory", **_GUARDED_OPS["read_memory"]
             )
             assert resp.data["code"] == "debugger_lost"
+
+    asyncio.run(_run())
+
+
+def test_a_gdb_that_dies_during_a_wait_leaves_its_command_behind(migrated_url: str) -> None:
+    """The resume may still lie in the socket, so its change must not end as if gdb had answered."""
+
+    class Dying(_StuckController):
+        def write(self, command: str, *, timeout_sec: float) -> list[dict[str, object]]:
+            if command == "-exec-continue":
+                self.written.append(command)
+                return [{"type": "result", "message": "running"}]
+            return super().write(command, timeout_sec=timeout_sec)
+
+    async def _run() -> None:
+        async with open_pool(migrated_url) as pool:
+            session_id = await seed_live_session(pool, state=DebugSessionState.LIVE)
+            controller, recorder = Dying(dead=True), _Recorder()
+            runtime = _runtime(_CountingAttach(controller))
+            runtime._record = recorder
+            resp = await _call(pool, runtime, session_id, "continue", timeout_sec=1.0)
+            assert resp.data["code"] == "transport_stall"
+            assert controller.written == ["-exec-continue", "-exec-interrupt"]
+            assert [stall.reached_guest for stall in recorder.stalls] == [True]
+            assert controller.exited and not runtime.owned_session_ids()
+
+    asyncio.run(_run())
+
+
+def test_an_attach_that_fails_before_gdb_starts_loses_no_session(migrated_url: str) -> None:
+    async def _run() -> None:
+        async with open_pool(migrated_url) as pool:
+            session_id = await seed_live_session(pool, state=DebugSessionState.LIVE)
+            attach = Mock(side_effect=ConnectionError("the object store is away"))
+            runtime = _runtime(attach)
+            for _ in range(2):
+                with pytest.raises(ConnectionError):
+                    await _call(
+                        pool, runtime, session_id, "read_memory", **_GUARDED_OPS["read_memory"]
+                    )
+            assert attach.call_count == 2
 
     asyncio.run(_run())

@@ -59,6 +59,7 @@ from kdive.providers.ports.debug import (
     GdbMiAttachFailure,
     GdbMiAttachment,
     GdbMiEngine,
+    gdb_answered,
 )
 from kdive.providers.ports.lifecycle import TransportHandleData
 from kdive.providers.shared.debug_common.gdbmi.core.engine import (
@@ -81,6 +82,8 @@ from kdive.services.runs.guest_kernel import GUEST_UNKNOWN, KernelRefusal
 _EngineOp = Callable[[GdbMiEngine, GdbMiAttachment], ToolResponse]
 
 _log = logging.getLogger(__name__)
+
+_CONNECT = "-target-select"
 
 # Next actions for engine failures an agent recovers from without new input (#3244): a running
 # guest is halted or waited on; a session whose gdb stalled is ended.
@@ -277,7 +280,7 @@ class DebugEngineRuntime:
         if attachment is None:
             return True
         halted = True
-        if halt and attachment.execution == "running" and session_id not in self._lost:
+        if halt and attachment.execution == "running" and not attachment.failed:
             try:
                 self._engine.interrupt(attachment)
             except Exception:
@@ -372,46 +375,62 @@ class DebugEngineRuntime:
             session,
             None if reuse else EffectOperation.DEBUG_ATTACH,
             lambda: self.attach_or_reuse(session),
+            attaching=True,
         )
         if attachment.execution == "running" and not while_running:
             raise inferior_running()
         return await self._call(session, change, lambda: op(self._engine, attachment))
 
     async def _call[T](
-        self, session: DebugSession, change: EffectOperation | None, call: Callable[[], T]
+        self,
+        session: DebugSession,
+        change: EffectOperation | None,
+        call: Callable[[], T],
+        *,
+        attaching: bool = False,
     ) -> T:
-        watched = functools.partial(self._end_if_stalled, str(session.id), call)
+        watched = functools.partial(self._end_if_stalled, str(session.id), call, attaching)
         if change is None or self._record is None:
             return await asyncio.to_thread(watched)
         return await self._record(session, change, watched)
 
-    def _end_if_stalled[T](self, session_id: str, call: Callable[[], T]) -> T:
-        """Make the blocking ``call``. If gdb does not answer it, end gdb and refuse later calls."""
+    def _end_if_stalled[T](self, session_id: str, call: Callable[[], T], attaching: bool) -> T:
+        """Make the blocking ``call``. If gdb does not answer, kill it and refuse later calls."""
         try:
             return call()
-        except CategorizedError as exc:
-            cause = exc.__cause__.cause if isinstance(exc.__cause__, GdbMiAttachFailure) else exc
-            stall = cause if isinstance(cause, CategorizedError) else exc
-            attaching = "stalled" in stall.details
-            if not attaching and stall.details.get("code") != "transport_stall":
-                raise
+        except Exception as exc:
+            failure = exc.__cause__ if isinstance(exc.__cause__, GdbMiAttachFailure) else None
+            cause = exc if failure is None else failure.cause
+            if gdb_answered(cause) or (
+                attaching and (failure is None or failure.attachment is None)
+            ):
+                raise  # or gdb was not even started
             self._lost.add(session_id)
             end_gdb = functools.partial(self._end_gdb, session_id, self._registry.get(session_id))
             end_gdb()
-            command = str(stall.details.get("command", ""))
+            stall = (
+                cause
+                if isinstance(cause, CategorizedError)
+                else CategorizedError(
+                    f"the call of gdb failed ({type(cause).__name__})",
+                    category=ErrorCategory.INFRASTRUCTURE_FAILURE,
+                )
+            )
+            command = str(stall.details.get("command", _CONNECT))
             raise DebuggerStalled(
                 stall,
-                reached_guest=not attaching or command.startswith("-target-select"),
+                reached_guest=not attaching or command.startswith(_CONNECT),
                 end_gdb=end_gdb,
             ) from exc
 
     def _end_gdb(self, session_id: str, attachment: GdbMiAttachment | None) -> bool:
-        """End the gdb of a stalled session without a halt, and say whether it is gone.
+        """Kill the gdb of a failed call and say whether it is gone.
 
         The sweep leaves gdb alone while the System is held, so whoever holds it calls this again.
         """
         if attachment is None or attachment.controller_exited:
             return True
+        attachment.failed = True
         try:
             close_attachment(attachment)
             self._registry.reap(session_id)

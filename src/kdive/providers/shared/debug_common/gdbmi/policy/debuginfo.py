@@ -125,7 +125,10 @@ class ModuleDebuginfo:
 def close_attachment(attachment: GdbMiAttachment) -> None:
     attachment.cleanup_pending = True
     if not attachment.controller_exited:
-        attachment.controller.exit()
+        if attachment.failed:
+            attachment.controller.kill()
+        else:
+            attachment.controller.exit()
         attachment.controller_exited = True
     if attachment.staging_dir is not None:
         with suppress(FileNotFoundError):

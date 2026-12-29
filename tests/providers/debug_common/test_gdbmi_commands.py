@@ -59,6 +59,9 @@ class _NoopController:
     def exit(self) -> None:
         return None
 
+    def kill(self) -> None:
+        return None
+
 
 def _attachment() -> GdbMiAttachment:
     return GdbMiAttachment(

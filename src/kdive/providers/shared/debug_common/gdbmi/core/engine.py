@@ -36,6 +36,7 @@ from kdive.providers.ports.debug import (
     GdbMiAttachFailure,
     GdbMiAttachment,
     GdbStopRecord,
+    gdb_answered,
 )
 from kdive.providers.shared.debug_common.gdbmi._errors import config_error
 from kdive.providers.shared.debug_common.gdbmi.commands.breakpoints import GdbMiBreakpointCommands
@@ -223,6 +224,7 @@ class GdbMiEngine(
             self.execute_mi_command(attachment, f"-gdb-set remotetimeout {RSP_REMOTE_TIMEOUT_SEC}")
             self._connect_with_retry(attachment, host, port)
         except BaseException as exc:
+            attachment.failed = not gdb_answered(exc)
             cause = self._as_attach_failure(exc) if isinstance(exc, CategorizedError) else exc
             raise GdbMiAttachFailure(attachment, cause) from exc
         # The RSP connect halts a running guest (ADR-0798), so debug.interrupt reports `attach`.

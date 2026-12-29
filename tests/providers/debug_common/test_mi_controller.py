@@ -192,3 +192,17 @@ def test_exit_escalates_and_requires_confirmed_wait(last_wait_fails: bool) -> No
     process.terminate.assert_called_once()
     process.kill.assert_called_once()
     assert process.wait.call_args_list == [call(timeout=2.0), call(timeout=2.0)]
+
+
+def test_kill_does_not_ask_gdb_to_end() -> None:
+    """A gdb that is asked detaches first, which resumes the guest."""
+    from unittest.mock import Mock
+
+    process = Mock(stdin=None, stdout=None, stderr=None)
+    process.poll.return_value = None
+    controller = object.__new__(PygdbmiController)
+    controller._controller = Mock(gdb_process=process)
+    controller.kill()
+    process.kill.assert_called_once_with()
+    process.terminate.assert_not_called()
+    process.wait.assert_called_once()

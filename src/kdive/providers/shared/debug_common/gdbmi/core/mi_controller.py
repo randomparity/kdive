@@ -64,12 +64,18 @@ class PygdbmiController:  # pragma: no cover - live_vm
             return []
 
     def exit(self) -> None:
+        self._end(kill=False)
+
+    def kill(self) -> None:
+        self._end(kill=True)
+
+    def _end(self, *, kill: bool) -> None:
         process = self._controller.gdb_process
         if process is None:
             return
         try:
             if process.poll() is None:
-                process.terminate()
+                process.kill() if kill else process.terminate()
             try:
                 process.wait(timeout=2.0)
             except subprocess.TimeoutExpired:
