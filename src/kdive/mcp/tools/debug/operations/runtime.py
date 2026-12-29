@@ -306,7 +306,6 @@ class DebugEngineRuntime:
             except Exception as exc:
                 # Even after an answer: the guest may run with breakpoints, or stay halted.
                 raise self._lose(session_id, exc, reached_guest=True) from exc
-            attachment.cleanup_pending = True  # so that it is only killed from now on
 
         if self._leave is not None:
             return await self._leave(UUID(session_id), let_go)

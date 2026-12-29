@@ -283,11 +283,14 @@ async def _set(world: _World, statement: LiteralString) -> None:
         await conn.execute(statement)
 
 
-async def _end(world: _World) -> ToolResponse:
-    handlers = DebugSessionHandlers.from_resolver(
+def _handlers(world: _World) -> DebugSessionHandlers:
+    return DebugSessionHandlers.from_resolver(
         world.resolver, runtime_resolver=world.owner, secret_registry=SecretRegistry()
     )
-    return await handlers.end_session(world.pool, request_context(), world.session)
+
+
+async def _end(world: _World) -> ToolResponse:
+    return await _handlers(world).end_session(world.pool, request_context(), world.session)
 
 
 def _attachment(world: _World) -> GdbMiAttachment:
@@ -423,5 +426,32 @@ def test_the_end_of_the_lease_ends_a_forgotten_session(migrated_url: str) -> Non
         assert attachment.controller_exited and not world.owner._runtimes[_KIND].owned_session_ids()
         assert await world.changes() == [("debug_attach", "completed")]
         assert (await world.call("debug.list_threads")).data["code"] == "not_live"
+
+    _run(migrated_url, drive)
+
+
+@pytest.mark.parametrize("transport", ["gdbstub", "drgn-live"])
+def test_only_a_new_gdb_session_belongs_to_the_start_of_the_server(
+    migrated_url: str, transport: str
+) -> None:
+    async def drive(world: _World) -> None:
+        await _end(world)
+        async with world.pool.connection() as conn:
+            row = await (await conn.execute("SELECT id FROM runs")).fetchone()
+        assert row is not None
+        started = await _handlers(world).start_session(
+            world.pool, request_context(), run_id=str(row[0]), transport=transport
+        )
+        assert started.status == "live", started
+        async with world.pool.connection() as conn:
+            cursor = await conn.execute(
+                "SELECT d.service_run IS NOT DISTINCT FROM s.id, d.service_run IS NULL "
+                "FROM debug_sessions d, service_runs s WHERE d.state = 'live'"
+            )
+            gdb = transport == "gdbstub"
+            assert await cursor.fetchall() == [(gdb, not gdb)]
+        if gdb:
+            world.session = started.object_id
+            assert (await world.call("debug.set_breakpoint")).error_category is None
 
     _run(migrated_url, drive)
