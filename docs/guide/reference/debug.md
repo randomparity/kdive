@@ -36,8 +36,8 @@ is no stack to unwind while the kernel runs. Walks the CPU chosen with debug.sel
 else gdb's current thread (debug.list_threads shows both). data.thread_id is the id of the
 thread that was walked.
 
-Known limit on a ppc64le guest under KVM, read from the code and not observed: frames
-that are unwound from user memory can be wrong, because the gdbstub reads it as
+Known limit on a ppc64le guest under KVM, read from the code and not observed: the
+frames of a stop in user mode can be wrong, because the gdbstub reads user memory as
 physical memory.
 
 | Parameter | Type | Required | Description |
