@@ -16,6 +16,7 @@ from kdive.observability.debug_session_telemetry import (
 )
 from kdive.providers.core.transport_reset import TransportResetter
 from kdive.services.debug.sessions import RESTARTED_SQL, RESTARTS_GUEST
+from kdive.services.runs.guest_kernel import WITHOUT_GUEST
 
 _log = logging.getLogger(__name__)
 
@@ -35,7 +36,8 @@ async def repair_dead_sessions(
 ) -> int:
     """Detach dead ``live`` debug sessions, then reset each dead transport best-effort.
 
-    A gdb session is dead when its server has ended, or when its guest was restarted or replaced.
+    A gdb session is dead when its server has ended, or when its guest was restarted, replaced or
+    removed.
     One without a server is from before migration 0232. Any other session is dead ``stale_after``
     its start, because nothing renews its heartbeat.
 
@@ -49,6 +51,8 @@ async def repair_dead_sessions(
             "WHERE d.state = %(live)s AND CASE WHEN d.transport = 'gdbstub' "
             "  THEN d.service_run IS NULL OR service_run_ended(d.service_run) "
             f"   OR {RESTARTED_SQL} "
+            "   OR EXISTS (SELECT 1 FROM runs r JOIN systems s ON s.id = r.system_id "
+            "     WHERE r.id = d.run_id AND s.state = ANY(%(without_guest)s)) "
             "  ELSE d.worker_heartbeat_at < now() - %(stale_after)s END "
             "  AND NOT EXISTS ( "
             "    SELECT 1 FROM effects e JOIN runs r ON r.system_id = e.system_id "
@@ -61,6 +65,7 @@ async def repair_dead_sessions(
                 "live": _LIVE_DEBUG_SESSION_STATE_VALUE,
                 "stale_after": stale_after,
                 "restarts": list(RESTARTS_GUEST),
+                "without_guest": [state.value for state in WITHOUT_GUEST],
             },
         )
         rows = await cur.fetchall()

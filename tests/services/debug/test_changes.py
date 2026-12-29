@@ -623,6 +623,8 @@ def test_a_login_without_the_role_of_the_server_starts_no_session(
         async with await connect(authority_role_dsns("kdive_reconciler")) as conn:
             with pytest.raises(CategorizedError, match="the role kdive_server") as refused:
                 await case.changes.own_run(conn, case.runtime)
+            # The start of a drgn-live session goes on in the same transaction.
+            assert await (await conn.execute("SELECT 1")).fetchone() == (1,)
         assert refused.value.details["code"] == "service_run_refused"
 
     _run(migrated_url, authority_role_dsns, drive)

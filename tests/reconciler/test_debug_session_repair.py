@@ -158,6 +158,7 @@ def test_disabled_telemetry_is_noop(migrated_url: str) -> None:
         ("running", None, None, False),
         ("ended", None, None, True),
         ("none", None, None, True),
+        ("running", "removed", None, True),
         ("running", "power_cycle", "completed", True),
         ("running", "power_cycle", "unknown", True),
         ("running", "teardown", "completed", True),
@@ -178,7 +179,9 @@ def test_a_gdb_session_ends_with_its_server_or_its_guest_and_not_by_its_age(
                 heartbeat_ago=timedelta(hours=1),
                 service_run=None if server == "none" else started_by,
             )
-            if after is not None:
+            if after == "removed":  # by a teardown that recorded no change
+                await seed.execute("UPDATE systems SET state = 'torn_down'")
+            elif after is not None:
                 change = (await hold_system(seed, system_id, operation=after))[0]
                 await release_hold(seed, change, result=result)
             if server == "ended":
