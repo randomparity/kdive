@@ -3,6 +3,7 @@
 A root unit runs this once for every connection to its socket. ``start`` gives the main process of
 a known unit the secret of its run, and ``end`` comes from the unit's ``ExecStopPost``. Neither
 names a run: the kernel says who the caller is, and systemd says which start of which unit it is.
+``check`` comes from the installer and records nothing.
 """
 
 from __future__ import annotations
@@ -30,7 +31,12 @@ from uuid import UUID
 import psycopg
 from psycopg.conninfo import conninfo_to_dict
 
-SERVICES = {"kdive-server.service": "server", "kdive-reconciler.service": "reconciler"}
+SERVICES = {
+    "kdive-server.service": "server",
+    "kdive-reconciler.service": "reconciler",
+    "kdive-live-server.service": "server",
+    "kdive-live-reconciler.service": "reconciler",
+}
 
 _SO_PEERPIDFD = 77  # Linux 6.5; Python has no name for it
 _DSN = Path("etc/kdive/credentials/live-worker-witness.dsn")
@@ -189,19 +195,37 @@ def _start(conn: psycopg.Connection, host: Host, unit: Unit, listed: OpenRuns) -
     return credential
 
 
+def _connect(dsn: str) -> psycopg.Connection:
+    return psycopg.connect(
+        dsn, autocommit=True, connect_timeout=_CONNECT_SECONDS, tcp_user_timeout=10_000
+    )
+
+
+def _check(dsn: str) -> None:
+    """Raise unless this login can record starts in a migrated database."""
+    with _connect(dsn) as conn:
+        row = conn.execute(
+            "SELECT has_function_privilege("
+            "'public.record_service_start(uuid, text, text, text, bytea)', 'EXECUTE')"
+        ).fetchone()
+    if row != (True,):
+        raise Refused("the database login does not have the role kdive_lifecycle_witness")
+
+
 def answer(request: bytes, pidfd: int, host: Host, state: Path, dsn: str) -> dict[str, str]:
     """Check the caller behind ``pidfd``, record what it asks for and return the reply."""
+    if request == b"check\n":
+        _check(dsn)
+        return {}
     if request not in (b"start\n", b"end\n"):
-        raise Refused("the request must be start or end")
+        raise Refused("the request must be start, end or check")
     pid = _pid_of(pidfd)
     with open_runs(state, host.unit_of(pid).name) as listed:
         # Look again: another start may have been listed while this request waited for the lock.
         unit = _checked_unit(request, pid, pidfd, host)
         if request == b"start\n" and unit.run in listed.runs:
             raise Refused("this start of the unit already has its service run")
-        with psycopg.connect(
-            dsn, autocommit=True, connect_timeout=_CONNECT_SECONDS, tcp_user_timeout=10_000
-        ) as conn:
+        with _connect(dsn) as conn:
             if request == b"end\n":
                 _end_all(conn, listed, _END_SECONDS)
                 return {}
@@ -262,8 +286,8 @@ def serve(connection: socket.socket, host: Host, state: Path, read_dsn: Callable
         reply = {"error": str(exc)}
     except (psycopg.Error, UnicodeError) as exc:
         # The text of the error can hold a part of the password that was taken for the host name.
-        reply = {"error": "the database did not record the service run"}
-        print(f"{reply['error']}: {type(exc).__name__}", file=sys.stderr)
+        reply = {"error": f"the database did not accept the request ({type(exc).__name__})"}
+        print(reply["error"], file=sys.stderr)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         reply = {"error": "the service witness failed; see its journal"}
         print(f"service witness failed: {exc!r}", file=sys.stderr)

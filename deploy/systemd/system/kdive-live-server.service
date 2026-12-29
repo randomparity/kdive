@@ -1,0 +1,14 @@
+[Unit]
+Description=KDIVE server of the local live stack
+Documentation=https://github.com/randomparity/kdive
+After=network-online.target
+# scripts/live-stack/stack-services.sh writes this file and then starts the unit.
+AssertPathExists=/run/kdive/live-stack/server
+
+[Service]
+Type=exec
+# The installer puts the operator here. The unit runs the operator's checkout.
+User=@OPERATOR@
+ExecStart=/bin/bash /run/kdive/live-stack/server
+Restart=on-failure
+RestartSec=5

@@ -387,6 +387,13 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
       exit 2
     }
     require_compatible_lifecycle
+    # The job that asks this starts the stack next, and an older installation has no such units.
+    live_units_installed || {
+      echo "the units of the live server and reconciler are missing, or belong to another account;" \
+        "reprovision the runner with deploy/ansible/playbooks/runner.yml, see Prerequisites in" \
+        "docs/operating/runbooks/live-stack.md" >&2
+      exit "$DRIFT_STATUS"
+    }
     ;;
   start)
     [[ "${2:-}" =~ ^[1-8]$ ]] || {
