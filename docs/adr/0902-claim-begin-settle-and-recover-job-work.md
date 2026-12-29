@@ -862,8 +862,12 @@ compared with a digest when it is published.
 - **The digests are saved** with the versions, in the transaction that publishes the pair. The trigger
   on the table lets a worker save them only then, and refuses a pair without them.
 
-Every conditional write of bytes that are in memory now sends their SHA-256. For a file, the caller
-gives it.
+Every conditional write of bytes that are in memory now sends their SHA-256, for example a saved boot
+console or a tombstone. For a file, the caller gives it.
+
+**Providers.** A provider that uploads an object from its host or guest through a signed link must
+return the digest that it signed. Without it no core is published. The kdump upload of remote libvirt
+does so. #3934 must keep this.
 
 **Limits.** A digest proves that the object is what KDIVE sent. It does not prove that the dump is
 complete or correct. Cores that were published before migration 0231, and imported ones, have no saved
