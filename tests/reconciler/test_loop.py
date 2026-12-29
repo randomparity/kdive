@@ -66,6 +66,7 @@ from tests.reconciler.conftest import (
     seed_running_job,
     seed_system,
 )
+from tests.support.effects import add_service_run
 from tests.support.open_hosts import accepted_id
 from tests.support.worker_fence import dequeue_as_current_worker, register_worker
 
@@ -888,7 +889,11 @@ def test_recent_heartbeat_session_not_touched(migrated_url: str) -> None:
             system_id = await seed_system(seed)
             run_id = await seed_run(seed, system_id)
             session_id = await seed_debug_session(
-                seed, run_id, state=DebugSessionState.LIVE, heartbeat_ago=timedelta(seconds=1)
+                seed,
+                run_id,
+                state=DebugSessionState.LIVE,
+                heartbeat_ago=timedelta(seconds=1),
+                transport="drgn-live",
             )
         async with AsyncConnectionPool(migrated_url, min_size=1, max_size=4) as pool:
             count = await run_repair(pool, _detach(loop.DEFAULT_DEBUG_SESSION_STALE_AFTER))
@@ -909,7 +914,11 @@ def test_null_heartbeat_session_not_touched(migrated_url: str) -> None:
             system_id = await seed_system(seed)
             run_id = await seed_run(seed, system_id)
             session_id = await seed_debug_session(
-                seed, run_id, state=DebugSessionState.LIVE, heartbeat_ago=None
+                seed,
+                run_id,
+                state=DebugSessionState.LIVE,
+                heartbeat_ago=None,
+                transport="drgn-live",
             )
         async with AsyncConnectionPool(migrated_url, min_size=1, max_size=4) as pool:
             count = await run_repair(pool, _detach(loop.DEFAULT_DEBUG_SESSION_STALE_AFTER))
@@ -976,11 +985,12 @@ def test_live_holder_guard_skips_reset(migrated_url: str) -> None:
                 transport_handle="gdbstub://10.0.0.5:1234",
             )
             fresh_run = await seed_run(seed, system_id)
+            server, _credential = await add_service_run(seed, "server")
             await seed_debug_session(
                 seed,
                 fresh_run,
                 state=DebugSessionState.LIVE,
-                heartbeat_ago=timedelta(seconds=1),
+                service_run=server,
                 transport="gdbstub",
                 transport_handle="gdbstub://10.0.0.5:1234",
             )

@@ -1562,6 +1562,47 @@ module finalizer outside every cell, so a failed reclaim shows only as an `ERROR
 A cell killed mid-run can leave an open investigation, a created Run or the System;
 `demo-down.sh --wipe --yes` clears them, as it clears the history above.
 
+#### Queued-install cells of `jobs.cancel` and `jobs.list` (#3097, #4067)
+
+`tests/integration/test_run_system_job_tool_cells_live.py::test_run_system_job_tool_cell` carries
+the cells of the Run, System and job tools on the same harness, bindings and assembly as the cells
+above. The functional cells of `jobs.cancel` and `jobs.list` also need an exclusive, idle stack:
+each one pauses the job queue of the whole stack with `ops.set_queue_paused`, queues a real
+`runs.install`, cancels it and starts the queue again. They run on the ordinary fixed-worker lane
+and need no provider authority. The environment is the
+[run tool cells'](#run-and-image-tool-cells-3119), with the kernel fixture of the host's
+architecture and the operator approval. Write the bindings and set `KDIVE_ARTIFACT_DIR` as for
+those cells, then run:
+
+```bash
+source examples/local-libvirt/env.sh
+export KDIVE_DATABASE_URL="$KDIVE_HARNESS_DATABASE_URL"
+export KDIVE_SYSTEMS_TOML=~/.config/kdive/systems.toml
+export KDIVE_FIXTURE_ROOT=$HOME/kfix
+export KDIVE_3097_EXCLUSIVE_QUEUE=approved   # only when nobody else uses this stack
+uv run python -m pytest -m live_stack tests/integration/test_run_system_job_tool_cells_live.py \
+  -k 'functional and (jobs.cancel or jobs.list)' -vv --tb=short
+```
+
+The three exposures of each tool run; the cells of the other server configuration skip. The
+`recovery` cells need a stack started with `KDIVE_WORKER_DEATH_VERIFIER=docker`. Without the
+approval the cells record `blocked` and do not pause the queue. Before the run, make sure that the
+queue runs and is empty. If it is already paused, the cell's provisioning times out. If it holds
+other work, the cell fails and does not pause it. The reconciler's `console_rotate` job of the
+cell's own System is not other work.
+
+- The cell compares the state before the install request with the state after the request, after
+  the cancellation, and for 35 seconds after the queue starts again. The job must stay unclaimed.
+- The comparison covers the System, Run and step rows, the build pins and the recorded provider
+  work. It also reads the domain and its files as the operator, through a read-only connection to
+  the worker's libvirt: the running and the saved XML, whether the domain runs, the identity of
+  its disks, their backing files, the kernel and the initrd, and whether an install staging
+  directory exists for the System. `KDIVE_INSTALL_STAGING` must name the workers' staging root.
+- A run that was killed, or that could not settle its install, can leave the queue paused. As
+  `platform_operator`, find its `install` job with `ops.jobs_list`. Cancel it with `jobs.cancel` and
+  a `contributor` token for its `cov-<hex>` project. If there is no `install` job, there is nothing
+  to cancel. Then, as `platform_operator`, call `ops.set_queue_paused` with `paused=false`.
+
 #### Read-only operator tool cells (#2812)
 
 `tests/integration/test_operator_tool_cells_live.py::test_operator_tool_cell` carries the 124
@@ -1716,6 +1757,13 @@ never the remote host. On a lane without one, add a `[[fault_inject]]` entry (`n
 `memory_mb`, `cost_class`): reconcile creates its row without composing the fault-inject
 provider. Adding a `[[remote_libvirt]]` entry instead enables the remote provider for the whole
 stack. Run one cell at a time on the lane, as for the frame.
+
+The `functional` cells of `ops.set_cost_class_coeff`, `ops.set_host_capacity`,
+`resources.deregister` and `resources.set_scheduling` place work on a `fault-inject` host that the
+cell registers, because a new host takes no work until the reconciler reads its
+[KDIVE host ID](host-id.md). Set `KDIVE_FAULT_INJECT=1` on the server and the reconciler; the
+fixed local workers do not take it, and these cells start no job. Without it these cells record
+`blocked`, and the reason names the setting.
 
 Cells change shared state while they run and restore it before they finish: the queue pause,
 the lane host's cordon (`resources.drain`), the declared host's cap, and the coefficient of the

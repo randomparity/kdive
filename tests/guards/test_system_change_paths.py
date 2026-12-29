@@ -37,7 +37,7 @@ _PORT_MODULES = (
 # Engine calls need an attachment, so the runtime methods that own one stand in for the engine.
 # The capture child process runs the executor; its launch is the supervisor's.
 _NOT_A_PORT = {"CaptureExecutionRequest", "TrafficCaptureExecutor"}
-_ATTACHMENT_METHODS = {"attach_or_reuse", "reap"}
+_ATTACHMENT_METHODS = {"attach_or_reuse", "end", "reap"}
 
 
 def _names(text: str) -> set[str]:
@@ -75,7 +75,8 @@ _CHECKED = {
     "mcp/tools/debug/faultinject.py": "reset_faults set_fault",
     "mcp/tools/debug/introspection/gate.py": "probe_symbol_resolution",
     "mcp/tools/debug/introspection/live.py": "_introspect_live_session _run_live_script",
-    "mcp/tools/debug/operations/runtime.py": "_attach_and_run attach_or_reuse sweep_once",
+    "mcp/tools/debug/operations/runtime.py": "_attach_and_run _end _end_at_shutdown "
+    "_leave_guest attach_or_reuse sweep_once",
     "mcp/tools/debug/sessions/lifecycle.py": "_close _end_debug_session _open_transport",
     "reconciler/cleanup/provider_resources/capture_reaping.py": "_dispatch_capture",
     "reconciler/cleanup/provider_resources/dump_volume_reaping.py": "_delete_if_still_orphaned",

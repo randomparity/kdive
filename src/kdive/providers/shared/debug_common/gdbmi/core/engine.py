@@ -355,6 +355,12 @@ class GdbMiEngine(
         """Halt a running guest and attribute the halt; a halted guest gets no command."""
         return self._execution.interrupt(attachment)
 
+    def detach(self, attachment: GdbMiAttachment) -> None:
+        """Halt the guest if it runs, then let gdb remove its breakpoints and resume it."""
+        self.interrupt(attachment)
+        self.execute_mi_command(attachment, "-target-detach")
+        attachment.execution = "running"
+
     def wait_for_stop(
         self, attachment: GdbMiAttachment, *, timeout_sec: float
     ) -> GdbStopRecord | None:

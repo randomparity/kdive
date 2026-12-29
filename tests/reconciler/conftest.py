@@ -196,6 +196,7 @@ async def seed_debug_session(
     heartbeat_ago: timedelta | None = None,
     transport: str = "gdbstub",
     transport_handle: str | None = None,
+    service_run: UUID | None = None,
 ) -> UUID:
     """Insert a debug session; set ``worker_heartbeat_at = now() - heartbeat_ago`` if given.
 
@@ -214,6 +215,7 @@ async def seed_debug_session(
             state=state,
             transport=transport,
             worker_heartbeat_at=None,
+            service_run=service_run,
         ),
     )
     if heartbeat_ago is not None:

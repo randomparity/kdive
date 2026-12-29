@@ -321,6 +321,13 @@ jobs:
         with:
           version: v3.21.0
 
+      # Ubuntu's AppArmor takes all capabilities away in an unprivileged user namespace, so
+      # test_real_users_share_a_console_log cannot change users there (#4075). The test is in
+      # the `other` shard, and the runner is disposable.
+      - name: Allow a user namespace with several users
+        if: matrix.shard == 'other'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       - name: Pre-pull the testcontainer images
         # The db/store fixtures pull Postgres and SeaweedFS lazily from inside pytest,
         # so an unreachable Docker Hub surfaced as `3 failed, 8938 passed, 3448 errors` with
@@ -346,6 +353,8 @@ jobs:
         # rendered as a node id you can paste back into pytest.
         env:
           KDIVE_REQUIRE_DOCKER: "1"
+          # The console log test with real users fails here instead of skipping (#4075).
+          REQUIRE_CONSOLE_USERS: "1"
           PYTEST_SHARD: ${{ matrix.shard }}
           PYTEST_ADDOPTS: >-
             --junit-xml=${{ runner.temp }}/pytest-junit.xml

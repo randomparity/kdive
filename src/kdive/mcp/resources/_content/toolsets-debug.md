@@ -26,9 +26,28 @@ is benign: the early-boot handler has already consumed the option.
 - `debug.list_sessions` — list the debug sessions you can see.
 - `debug.end_session` — detach and end a session when done.
 
-KDIVE ends every session, also a `drgn-live` one, about two minutes after its start, even if it is in
-use. For a gdb session this happens only between calls: gdb detaches, its breakpoints are gone, and a
-halted guest runs on. Later calls are refused, because the session has ended. Start a new session then.
+At the end of a gdb session its breakpoints and watchpoints are removed and the guest runs on, also if
+gdb had halted it. The guest of a paused System stays halted. `guest_execution` in the reply says how the
+guest was left: `running`, `halted`, or `unknown` if gdb did not answer now or earlier, or if the
+guest was powered off, installed, booted or replaced, or was already in an unknown state.
+
+A gdb session has no time limit. **A session that you forget keeps its guest halted**, so end it when you
+are done. Any contributor of the project can do that; `debug.list_sessions` lists the sessions. KDIVE ends
+a gdb session by itself when
+
+- the lease of the System ends or the System is torn down or reprovisioned,
+- a kernel is installed in the System with `runs.install`; if the guest was not powered off for that, it
+  stays halted, or keeps its breakpoints, until you boot it with `runs.boot`,
+- the guest is booted, powered on or off, power-cycled, reset or crashed by KDIVE, or
+- the server stops or restarts. At a normal stop gdb leaves each guest as at `debug.end_session`, and the
+  reconciler ends the sessions afterwards. If the server is lost while gdb is attached, nobody knows how gdb
+  left the guest. The guest is then refused with `debugger_result_unknown`, see [below](#recorded-calls).
+  The same holds if the server restarts, also normally, after an install has ended the session and before the
+  guest is booted: boot it, or power it off with `control.power` if the install failed. If nobody knows what
+  the install did, only `systems.reprovision` and `systems.teardown` are left.
+
+A `drgn-live` session still ends about two minutes after its start, even if it is in use. Calls to a session
+that has ended are refused with `not_live`. Start a new session then.
 
 ## Run control
 
@@ -52,30 +71,33 @@ halted. Use `out`, or a breakpoint and `debug.continue`, there. End the session 
 
 ## Recorded calls
 
-Each call that changes the guest is recorded: the attach, run control, breakpoints and watchpoints. The
-first call of a session attaches gdb, so it is recorded even if it only reads. A call can be refused:
+Each call that changes the guest is recorded: the attach, run control, breakpoints, watchpoints and the
+end of the session. The first call of a session attaches gdb, so it is recorded even if it only reads. A call can be refused:
 
 | `code` or `reason` | What happened | What to do |
 |---|---|---|
-| `session_outdated` | The guest was restarted, crashed or replaced after the session had started | `debug.end_session`, then `debug.start_session` |
+| `not_live` | The session has ended | `debug.start_session` |
+| `session_outdated` | A kernel was installed, or the guest was restarted, crashed or replaced, after the session had started, or the server was restarted | `debug.end_session`, then `debug.start_session` |
 | `system_not_ready` | The System is not ready or paused, or is about to be torn down | `systems.get` |
-| `debugger_result_unknown` | An earlier call was cut off, because gdb did not answer or the server was lost, and nobody can tell what it did | `runs.boot` with `force=true`, `control.power` with `off`, `systems.reprovision` or `systems.teardown` |
+| `debugger_result_unknown` | An earlier call was cut off because gdb did not answer, or the server was lost while gdb was attached, and nobody can tell what happened to the guest | `runs.boot` with `force=true`, `control.power` with `off`, `systems.reprovision` or `systems.teardown` |
 | `change_result_unknown` | Nobody can tell what an install, boot, power action or SysRq command did | `systems.reprovision` or `systems.teardown` |
 | `service_run_missing` | Nobody recorded the start of this server | The host operator must run it as a systemd service |
+| `service_run_refused` | The database refuses the recorded start of this server | The host operator must check that the database login of the server has the role `kdive_server`, and restart the server |
 | `provider_change_not_recoverable` | The provider is remote-libvirt | Not possible for now; `drgn-live` sessions work |
 | `transport_stall` | gdb did not answer, or died, and was ended. If it dies while `debug.continue` waits, the error comes only at the end of the wait | `debug.end_session`, then `debug.start_session` |
 | `debugger_lost` | gdb was ended after an earlier `transport_stall` | `debug.end_session`, then `debug.start_session` |
 | `change_not_saved` | The database did not confirm the record, so gdb was not called | Call again |
+| `audit_not_saved` | The audit entry of a call that changes no guest could not be saved, so its answer is withheld | Call again |
 
 After a `transport_stall` of a call that changes the guest, the System is held until KDIVE has proved that
 the virtual machine will not carry out the call later. That usually takes less than a second. The result
 of the call is then unknown, so the next session is refused with `debugger_result_unknown` until one of
 the actions in that row has completed. After a read, or if gdb had not connected to the guest yet, nothing
-is unknown and a new session can start. The guest stays halted until then if it was halted.
+is unknown and a new session can start while this server runs. The guest stays halted until then if it was halted.
 
-If the System stays held (`system_held`), the virtual machine hangs or another debugger is attached to
-it. The message names the port. The host operator can end the hold without a reboot of the host; the
-runbook "System held by a debugger call" says how.
+If the System stays held (`system_held`), the virtual machine hangs, another debugger is attached to
+it (the message then names the port), or the database does not save the end of the call. The host operator
+can end the hold without a reboot of the host; the runbook "System held by a debugger call" says how.
 
 ## Breakpoints and watchpoints
 
