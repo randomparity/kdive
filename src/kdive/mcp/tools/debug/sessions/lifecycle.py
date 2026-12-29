@@ -638,16 +638,19 @@ async def _end_debug_session(
             resources_or_response = await detach_resources(conn, uid)
             if isinstance(resources_or_response, ToolResponse):
                 return resources_or_response
-            resources = resources_or_response
+            resources, key = resources_or_response, str(uid)
+            if resources.runtime is not None:
+                resources.runtime.name_ender(key, ctx)
             envelope = await _detach_locked(
                 conn, ctx, uid, resolved_session.system_id, resources.connector
             )
-        key = str(uid)
+            if resources.runtime is not None and envelope.error_category is not None:
+                resources.runtime.name_ender(key, None)
         if resources.runtime is not None and envelope.error_category is None:
             runtime = resources.runtime
             async with runtime.lock_for(key):
                 try:
-                    guest = await runtime.end(key, ctx)
+                    guest = await runtime.end(key)
                 except Exception as exc:
                     guest = exc.guest if isinstance(exc, ReapFailure) else None
                     envelope = ToolResponse.failure(

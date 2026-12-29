@@ -279,6 +279,7 @@ class DebugEngineRuntime:
         self._pending_roots: dict[str, Path] = {}
         # Sessions whose gdb stalled. They stay here, because a stall is rare and an ID is small.
         self._lost: set[str] = set()
+        self._ended_by: dict[str, RequestContext] = {}
         self._active: dict[asyncio.Task[ToolResponse], str] = {}
         self._locks_guard = threading.Lock()
 
@@ -294,23 +295,34 @@ class DebugEngineRuntime:
         with self._locks_guard:
             return self._locks.setdefault(session_id, asyncio.Lock())
 
-    async def end(
-        self, session_id: str, ctx: RequestContext | None = None
-    ) -> GuestExecution | None:
+    def name_ender(self, session_id: str, ctx: RequestContext | None) -> None:
+        """Remember who ends a session, before that is saved, or forget it if it was refused.
+
+        From then on the sweep may let gdb leave before the call of that user does.
+        """
+        if ctx is None:
+            self._ended_by.pop(session_id, None)
+        else:
+            self._ended_by[session_id] = ctx
+
+    async def end(self, session_id: str) -> GuestExecution | None:
         """Let gdb leave the guest of a session, end gdb and remove its symbol files.
 
-        The caller holds the session's lock, and ``ctx`` is the user who asked for this, if one did.
-        Returns ``None`` if no gdb was attached.
+        The caller holds the session's lock. Returns ``None`` if no gdb was attached.
 
         Raises:
             SystemHeld: Another change holds the System, so gdb stays attached.
             CategorizedError: The change could not be saved, so gdb stays attached.
             ReapFailure: gdb has left the guest, and the rest is tried again by the sweep.
         """
-        return await _finish_task(asyncio.create_task(self._end(session_id, ctx)))
+        return await _finish_task(asyncio.create_task(self._end(session_id)))
 
-    async def _end(self, session_id: str, ctx: RequestContext | None) -> GuestExecution | None:
-        guest = await self._leave_guest(session_id, ctx)
+    async def _end(
+        self, session_id: str, successor: RequestContext | None = None
+    ) -> GuestExecution | None:
+        """End gdb for the user who ended the session, or else for the one who needs its port."""
+        guest = await self._leave_guest(session_id, self._ended_by.get(session_id, successor))
+        self._ended_by.pop(session_id, None)
         try:
             await asyncio.to_thread(self.reap, session_id)
         except Exception as exc:

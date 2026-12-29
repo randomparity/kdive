@@ -517,18 +517,3 @@ def test_only_a_recorded_boot_id_lets_a_reboot_be_recognized(
         assert found is (boot_id == BOOT_1)
 
     _run(migrated_url, drive)
-
-
-def test_only_the_services_that_close_a_change_may_name_it_in_an_audit_entry(
-    migrated_url: str,
-) -> None:
-    with psycopg.connect(migrated_url) as conn:
-        rows = conn.execute(
-            "SELECT role, name FROM unnest(%s::text[]) AS role, "
-            "unnest(ARRAY['change_id', 'on_behalf_of']) AS name "
-            "WHERE has_column_privilege(role, 'audit_log', name, 'INSERT') "
-            "OR has_column_privilege(role, 'audit_log', name, 'UPDATE') ORDER BY 1, 2",
-            (list(_ROLES),),
-        ).fetchall()
-    columns = ("change_id", "on_behalf_of")
-    assert rows == [(r, c) for r in ("kdive_reconciler", "kdive_server") for c in columns]

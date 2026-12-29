@@ -34,6 +34,7 @@ from kdive.mcp.tools.debug.operations import (
     watchpoints,
 )
 from kdive.mcp.tools.debug.operations.runtime import DebugRuntimeResolver
+from kdive.mcp.tools.debug.sessions import lifecycle
 from kdive.mcp.tools.debug.sessions.lifecycle import DebugSessionHandlers
 from kdive.mcp.tools.ops.audit.audit import ProjectAuditQuery, query_project
 from kdive.providers.core.invocation import ProviderInvocation
@@ -397,6 +398,42 @@ def test_a_server_that_ends_during_a_call_leaves_the_caller_and_one_entry(
             await _save(world)
         entry = "system:reconciler for second: held->recovered:completed"
         assert _callers(migrated_url)[1:] == [("debug_breakpoint", "completed", *change, [entry])]
+
+    _run(migrated_url, drive)
+
+
+def test_a_sweep_that_comes_first_names_the_user_who_ended_the_session(migrated_url: str) -> None:
+    async def drive(world: _World) -> None:
+        await world.call("debug.list_threads")
+        (engine,) = world.owner._runtimes.values()
+        async with engine.lock_for(world.session):  # as during a call that only reads
+            sweep = asyncio.create_task(world.owner.sweep_once(world.pool))
+            await asyncio.sleep(0.2)
+            end = _handlers(world).end_session(world.pool, _member("second"), world.session)
+            ending = asyncio.create_task(end)
+            async with world.pool.connection() as conn:
+                await conn.set_autocommit(True)
+                query = "SELECT 1 FROM debug_sessions WHERE state = 'detached'"
+                while await (await conn.execute(query)).fetchone() is None:
+                    await asyncio.sleep(0.01)
+        assert (await ending).status == "detached" and _GUEST not in (await ending).data
+        await sweep
+        detach = ("debug_detach", "completed", "second", "second-agent", world.session)
+        assert _callers(migrated_url)[1:] == [(*detach, ["second: detach"])]
+        assert not engine._ended_by
+
+    _run(migrated_url, drive)
+
+
+def test_a_refused_end_does_not_name_its_user_later(migrated_url: str) -> None:
+    async def drive(world: _World) -> None:
+        await world.call("debug.list_threads")
+        refused = ToolResponse.failure(world.session, ErrorCategory.CONFIGURATION_ERROR)
+        with patch.object(lifecycle, "_detach_locked", return_value=refused):
+            assert (await _end(world)).error_category is not None
+        await _set(world, "UPDATE debug_sessions SET state = 'detached'")
+        await world.owner.sweep_once(world.pool)
+        assert _callers(migrated_url)[1][2:] == (None, None, world.session, [])
 
     _run(migrated_url, drive)
 

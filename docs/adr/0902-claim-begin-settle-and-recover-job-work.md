@@ -1094,12 +1094,12 @@ This replaces the limits of the amendment above about calls without an entry and
 **The caller is saved before the call.** The row of the change in `effects` has the principal and the agent
 session whose tool call causes it, and the debug session. They come from the verified login, never from the
 arguments of a tool. An attach is caused by the first call that needs gdb, also if that call only reads. A
-detach is caused by `debug.end_session`, or by a call for a new session if the gdb of an ended one still uses
-the port. These users need not be the one who started the session. If the caller cannot be saved, the call is
+detach is caused by `debug.end_session`, also if the sweep is faster, or else by a call for a new session if
+the gdb of an ended one still uses the port. These users need not be the one who started the session. If the caller cannot be saved, the call is
 not made.
 
-**A gdb that the server ends by itself has no caller**: at a normal stop, and in the sweep after its session
-has ended. The debug session is saved, and the server writes no audit entry. A detach also has no caller
+**A gdb that the server ends by itself has no caller**: at a normal stop, and in the sweep if no user has
+ended its session. The debug session is saved, and the server writes no audit entry. A detach also has no caller
 if the user is not a member of the project of the ended session.
 
 **Each closed change that has a caller has one audit entry**, saved in the transaction that closes the

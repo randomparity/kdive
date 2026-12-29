@@ -74,7 +74,7 @@ halted. Use `out`, or a breakpoint and `debug.continue`, there. End the session 
 Each call that changes the guest is recorded: the attach, run control, breakpoints, watchpoints and the
 end of the session. The first call of a session attaches gdb, so it is recorded even if it only reads.
 
-The audit log names the user of each recorded call, also if the call fails. The `transition` of its entry then
+The audit log names the user of each recorded call that a user made, also if the call fails. The `transition` of its entry then
 ends with `:failed`, `:partial`, `:unknown` or `:nothing`. If the server is lost during a call, the entry is
 written later by `system:reconciler`.
 

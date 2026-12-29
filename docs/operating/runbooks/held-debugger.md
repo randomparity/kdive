@@ -69,7 +69,7 @@ LIMIT 20;
 - `requested_by` is the user whose call caused the change. For an attach that is the first user who
   needed gdb, and not always the one who started the session.
 - It is empty for a `debug_detach` that the server made by itself: when it stopped, or because the session
-  had ended. It is also empty for changes from before migration 0233. `debug_session` is the `id` of the
+  had ended without a user. It is empty too if a user of another project needed the port. It is also empty for changes from before migration 0233. `debug_session` is the `id` of the
   session in `debug_sessions`, whose `principal` started it. It is empty for changes from before the
   migration.
 - `transition` ends with `:failed`, `:partial`, `:unknown` or `:nothing` if the call did not succeed;
