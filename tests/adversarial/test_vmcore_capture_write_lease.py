@@ -74,6 +74,7 @@ def _core(run_id: str, execution_id: UUID) -> CaptureOutput:
         Sensitivity.SENSITIVE,
         "vmcore",
         version_id="test-version",
+        sha256_b64="raw-digest",
     )
     redacted = StoredArtifact(
         f"local/runs/{run_id}/vmcore-{_METHOD.value}-{execution_id}-redacted",
@@ -81,6 +82,7 @@ def _core(run_id: str, execution_id: UUID) -> CaptureOutput:
         Sensitivity.REDACTED,
         "vmcore",
         version_id="test-version",
+        sha256_b64="redacted-digest",
     )
     return CaptureOutput(raw=raw, redacted=redacted, vmcore_build_id="deadbeef", raw_size_bytes=512)
 

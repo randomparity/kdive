@@ -279,7 +279,13 @@ def _require_stored(
             "provider returned inconsistent vmcore destinations or sensitivity",
             category=ErrorCategory.INFRASTRUCTURE_FAILURE,
         )
-    for stored in (output.raw, output.redacted):
+    for name, stored in (("raw", output.raw), ("redacted", output.redacted)):
+        if stored.sha256_b64 is None:
+            raise CategorizedError(
+                "provider returned a vmcore object without its SHA-256",
+                category=ErrorCategory.INFRASTRUCTURE_FAILURE,
+                terminal=True,
+            )
         head = store.head(stored.key)
         if (
             head is None
@@ -297,6 +303,22 @@ def _require_stored(
                     "captured_etag": stored.etag,
                     "stored_etag": head.etag if head is not None else None,
                 },
+            )
+        if head.checksum_sha256 is None:
+            raise CategorizedError(
+                "the vmcore was not published, because the object store reports no SHA-256 for "
+                f"its {name} object; configure a store that returns "
+                "ChecksumSHA256 on HeadObject, then ask for the vmcore again",
+                category=ErrorCategory.CONFIGURATION_ERROR,
+                details={"reason": "vmcore_checksum_missing"},
+                terminal=True,
+            )
+        if head.checksum_sha256 != stored.sha256_b64:
+            raise CategorizedError(
+                "the vmcore was not published, because the object store reports another SHA-256 "
+                f"for its {name} object than KDIVE sent",
+                category=ErrorCategory.INFRASTRUCTURE_FAILURE,
+                details={"reason": "vmcore_checksum_mismatch"},
             )
 
 

@@ -35,10 +35,14 @@ import kdive.mcp.tools.debug.operations.stack as ops_stack
 import kdive.mcp.tools.debug.operations.watchpoints as ops_watchpoints
 from kdive.domain.capacity.state import SystemState
 from kdive.mcp.responses import ToolResponse
-from kdive.mcp.tools.debug.operations.runtime import DebugEngineRuntime
+from kdive.mcp.tools.debug.operations.runtime import DebugRuntimeResolver
 from kdive.mcp.tools.debug.sessions import lifecycle as debug_tools
 from kdive.profiles.provisioning import ProvisioningProfile
-from kdive.providers.core.resolver import ProviderBinding
+from kdive.providers.core.runtime import DebugCapabilities
+from kdive.providers.local_libvirt.debug.work_status import (
+    LocalLibvirtWorkStatus,
+    make_recorded,
+)
 from kdive.providers.local_libvirt.lifecycle.connect import LocalLibvirtConnect
 from kdive.providers.local_libvirt.lifecycle.xml import render_domain_xml
 from kdive.providers.ports.debug import GdbMiAttachment
@@ -47,6 +51,7 @@ from kdive.providers.shared.debug_common.gdbmi.policy.debuginfo import ModuleDeb
 from kdive.providers.shared.libvirt_xml import KDIVE_METADATA_NS, QEMU_NS
 from kdive.providers.shared.runtime_paths import system_id_from_domain_name
 from kdive.security.secrets.secret_registry import SecretRegistry
+from kdive.services.debug.changes import DebugChanges
 from kdive.testing.live_vm import boot_gdbstub_domain, create_overlay
 from tests.live_vm import (
     require_live_vm_bzimage,
@@ -70,6 +75,7 @@ from tests.mcp.debug.session_support import (
 from tests.mcp.systems_support import provider_resolver
 from tests.support import loopback_ports
 from tests.support.domain_ownership import drop_ownership_metadata
+from tests.support.effects import add_service_run
 
 # gdb's program-counter register per native guest arch: POWER gdb has ``pc``, not ``nip`` (#2739).
 _PC_REGISTER = {"x86_64": "rip", "ppc64le": "pc"}
@@ -109,41 +115,44 @@ class _LiveDebugSurface:
         self,
         *,
         vmlinux: Path,
+        changes: set[str],
         module_fixture: _ModuleFixture | None = None,
         boot_result: dict[str, object] | None = None,
     ) -> AsyncGenerator[_LiveDebugSession]:
+        """Start a session, and check at its end that it recorded ``changes``, attach and detach."""
         engine = GdbMiEngine(module_debuginfo_resolver=_module_resolver(module_fixture))
-        runtime = DebugEngineRuntime(
-            engine=engine,
-            attach=_attach_with_vmlinux(engine, vmlinux),
-            transcript_dir=self.transcript_dir,
+        provider = provider_resolver(
+            connector=LocalLibvirtConnect.from_env(),
+            profile_policy=PROFILE_POLICY,
+            supported_debug_transports=frozenset({"gdbstub"}),
+            debug=DebugCapabilities(
+                attach_seam=_attach_with_vmlinux(engine, vmlinux),
+                engine=engine,
+                make_recorded=make_recorded,
+            ),
+            work_status=LocalLibvirtWorkStatus.from_env(),
         )
-        runtime_resolver = _FixedDebugRuntimeResolver(runtime)
         async with open_pool(self.migrated_url) as pool:
+            async with pool.connection() as conn:
+                _run, credential = await add_service_run(conn, "server")
+            # The resolver of the server: a call that it does not record is refused.
+            runtime_resolver = DebugRuntimeResolver(
+                provider,
+                changes=DebugChanges(pool, credential),
+                transcript_dir=self.transcript_dir,
+            )
+            handlers = debug_tools.DebugSessionHandlers.from_resolver(
+                provider, runtime_resolver=runtime_resolver, secret_registry=SecretRegistry()
+            )
             session_id = await _start_live_session(
-                pool, runtime_resolver, boot_result=boot_result, profile=self.profile
+                pool, handlers, boot_result=boot_result, profile=self.profile
             )
             try:
                 async with _debug_client(pool, runtime_resolver, self.monkeypatch) as client:
                     yield _LiveDebugSession(client=client, pool=pool, session_id=session_id)
             finally:
-                await _end_live_session(pool, runtime_resolver, session_id)
-
-
-class _FixedDebugRuntimeResolver:
-    def __init__(self, runtime: DebugEngineRuntime) -> None:
-        self._runtime = runtime
-
-    async def runtime_for_session(
-        self, _pool: AsyncConnectionPool, _session_id: object
-    ) -> DebugEngineRuntime:
-        return self._runtime
-
-    def runtime_for_binding(
-        self, _binding: ProviderBinding, *, object_id: str | None = None
-    ) -> DebugEngineRuntime:
-        del object_id
-        return self._runtime
+                await _end_live_session(pool, handlers, session_id)
+            await _assert_changes(pool, {*changes, "debug_attach", "debug_detach"})
 
 
 @pytest.fixture
@@ -463,8 +472,10 @@ async def _drive_gdbmi_smoke(
     vmlinux: Path,
     module_fixture: _ModuleFixture | None,
 ) -> None:
+    watches = surface.profile["arch"] not in _REFUSED_WATCHPOINT_ARCHES
     async with surface.session(
         vmlinux=vmlinux,
+        changes={"debug_watchpoint"} if watches else set(),
         module_fixture=module_fixture,
         boot_result={"boot_outcome": "crashed_halted_live"},
     ) as live:
@@ -480,10 +491,10 @@ async def _drive_gdbmi_smoke(
         assert isinstance(instruction_count, int)
         assert instruction_count > 0
 
-        if surface.profile["arch"] in _REFUSED_WATCHPOINT_ARCHES:
-            await _assert_watchpoint_refused(client, session_id)
-        else:
+        if watches:
             await _set_list_clear_watchpoint(client, session_id)
+        else:
+            await _assert_watchpoint_refused(client, session_id)
 
         modules = await _call_tool(client, "debug.list_modules", {"session_id": session_id})
         assert modules.status == "listed", modules
@@ -538,7 +549,8 @@ async def _drive_advance_modes(
     pc_register: str,
     refusal: str | None,
 ) -> None:
-    async with surface.session(vmlinux=vmlinux) as live:
+    changes = {"debug_breakpoint", "debug_continue"} | (set() if refusal else {"debug_step"})
+    async with surface.session(vmlinux=vmlinux, changes=changes) as live:
         if refusal is not None:
             await _assert_advance_modes_refused(
                 live.client, live.session_id, modes, ssh_port, pc_register, refusal
@@ -710,9 +722,17 @@ async def _advance_audit_transitions(pool: AsyncConnectionPool, session_id: str)
         return [str(row[0]) for row in await cursor.fetchall()]
 
 
+async def _assert_changes(pool: AsyncConnectionPool, expected: set[str]) -> None:
+    async with pool.connection() as conn:
+        cursor = await conn.execute(
+            "SELECT DISTINCT operation, result FROM effects WHERE starts_with(operation, 'debug_')"
+        )
+        assert set(await cursor.fetchall()) == {(change, "completed") for change in expected}
+
+
 async def _start_live_session(
     pool: AsyncConnectionPool,
-    runtime_resolver: _FixedDebugRuntimeResolver,
+    handlers: debug_tools.DebugSessionHandlers,
     *,
     boot_result: dict[str, object] | None,
     profile: dict[str, Any],
@@ -722,7 +742,6 @@ async def _start_live_session(
     # debug capability table sees the same target the proof boots (ADR-0712).
     sys_id = await seed_system(pool, alloc_id, SystemState.READY, profile=profile, accel="kvm")
     run_id = await seed_run(pool, sys_id, boot_result=boot_result)
-    handlers = _session_handlers(runtime_resolver)
     resp = await handlers.start_session(pool, request_context(), run_id=run_id, transport="gdbstub")
     assert resp.status == "live", resp
     return resp.object_id
@@ -730,32 +749,17 @@ async def _start_live_session(
 
 async def _end_live_session(
     pool: AsyncConnectionPool,
-    runtime_resolver: _FixedDebugRuntimeResolver,
+    handlers: debug_tools.DebugSessionHandlers,
     session_id: str,
 ) -> None:
-    handlers = _session_handlers(runtime_resolver)
     resp = await handlers.end_session(pool, request_context(), session_id)
-    assert resp.status in {"detached", "already_detached"}, resp
-
-
-def _session_handlers(
-    runtime_resolver: _FixedDebugRuntimeResolver,
-) -> debug_tools.DebugSessionHandlers:
-    return debug_tools.DebugSessionHandlers.from_resolver(
-        provider_resolver(
-            connector=LocalLibvirtConnect.from_env(),
-            profile_policy=PROFILE_POLICY,
-            supported_debug_transports=frozenset({"gdbstub"}),
-        ),
-        runtime_resolver=cast(Any, runtime_resolver),
-        secret_registry=SecretRegistry(),
-    )
+    assert resp.status == "detached" and resp.data["guest_execution"] == "running", resp
 
 
 @contextlib.asynccontextmanager
 async def _debug_client(
     pool: AsyncConnectionPool,
-    runtime_resolver: _FixedDebugRuntimeResolver,
+    runtime_resolver: DebugRuntimeResolver,
     monkeypatch: pytest.MonkeyPatch,
 ) -> Any:
     for module in (
@@ -768,7 +772,7 @@ async def _debug_client(
     ):
         monkeypatch.setattr(module, "current_context", request_context)
     app: FastMCP = FastMCP(name="live-gdbmi-smoke")
-    debug_ops_registrar.register(app, pool, cast(Any, runtime_resolver))
+    debug_ops_registrar.register(app, pool, runtime_resolver)
     async with Client(app) as client:
         yield client
 

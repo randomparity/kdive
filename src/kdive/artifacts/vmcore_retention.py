@@ -191,9 +191,17 @@ async def publish_vmcore(
         await cur.execute(
             "UPDATE vmcore_capture_executions SET state='published', published_at=now(), "
             "captured_at=(SELECT max(created_at) FROM artifacts WHERE object_key IN (%s,%s)), "
-            "raw_version_id=%s, redacted_version_id=%s "
+            "raw_version_id=%s, redacted_version_id=%s, raw_sha256=%s, redacted_sha256=%s "
             "WHERE id=%s AND state='capturing' RETURNING id",
-            (raw.key, redacted.key, raw.version_id, redacted.version_id, execution.id),
+            (
+                raw.key,
+                redacted.key,
+                raw.version_id,
+                redacted.version_id,
+                raw.sha256_b64,
+                redacted.sha256_b64,
+                execution.id,
+            ),
         )
         row = await cur.fetchone()
     if row is None:

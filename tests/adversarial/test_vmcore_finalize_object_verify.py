@@ -8,10 +8,11 @@ peer PUT to survive and finalize, while finalize still rejects unrelated identit
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, Iterator
+from collections.abc import AsyncGenerator, Callable, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import UUID
 
 import pytest
@@ -75,6 +76,7 @@ class _VerifyStore:
         for key, (etag, age) in objects.items():
             self._append_version(key, etag, age)
         self.headed_keys: list[str] = []
+        self.wrong_digest: dict[str, str | None] = {}
         self.deleted: list[str] = []
         self.deleted_etags: list[str] = []
 
@@ -105,9 +107,10 @@ class _VerifyStore:
         if entry is None:
             return None
         etag, age = entry
+        digest = "redacted-digest" if key.endswith("-redacted") else "raw-digest"
         return HeadResult(
             size_bytes=1,
-            checksum_sha256=None,
+            checksum_sha256=self.wrong_digest.get(key, digest),
             etag=etag,
             last_modified=datetime.now(UTC) - age,
             version_id="test-version",
@@ -238,6 +241,7 @@ def _capture_output(run_id: str, method: CaptureMethod = _METHOD) -> CaptureOutp
             Sensitivity.SENSITIVE,
             "vmcore",
             version_id="test-version",
+            sha256_b64="raw-digest",
         ),
         redacted=StoredArtifact(
             _redacted_key(run_id, method),
@@ -245,6 +249,7 @@ def _capture_output(run_id: str, method: CaptureMethod = _METHOD) -> CaptureOutp
             Sensitivity.REDACTED,
             "vmcore",
             version_id="test-version",
+            sha256_b64="redacted-digest",
         ),
         vmcore_build_id="deadbeef",
         raw_size_bytes=512,
@@ -434,6 +439,79 @@ def test_the_redacted_sibling_is_verified_too(migrated_url: str) -> None:
     asyncio.run(_run())
 
 
+@pytest.mark.parametrize(("name", "key_of"), [("raw", _raw_key), ("redacted", _redacted_key)])
+def test_an_object_with_another_digest_commits_no_row(
+    migrated_url: str, name: str, key_of: Callable[[str], str]
+) -> None:
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            run_id, job = await _seeded_capture_job(pool)
+            store = _VerifyStore(_stored_capture(run_id))
+            store.wrong_digest[key_of(run_id)] = "digest-of-some-other-bytes"
+
+            async with pool.connection() as conn:
+                with pytest.raises(CategorizedError, match=f"its {name} object") as caught:
+                    await run_claimed(
+                        vmcore_plane.capture_handler,
+                        conn,
+                        await _claim(conn, job),
+                        resolver=provider_resolver(retriever=_FakeRetriever(run_id)),
+                        artifact_store=store,
+                    )
+            assert caught.value.details == {"reason": "vmcore_checksum_mismatch"}
+            assert await _artifact_count(pool, run_id) == 0
+
+    asyncio.run(_run())
+
+
+def test_a_store_that_reports_no_digest_gets_no_row(migrated_url: str) -> None:
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            run_id, job = await _seeded_capture_job(pool)
+            store = _VerifyStore(_stored_capture(run_id))
+            store.wrong_digest[_redacted_key(run_id)] = None
+            async with pool.connection() as conn:
+                with pytest.raises(CategorizedError, match="its redacted object") as caught:
+                    await run_claimed(
+                        vmcore_plane.capture_handler,
+                        conn,
+                        await _claim(conn, job),
+                        resolver=provider_resolver(retriever=_FakeRetriever(run_id)),
+                        artifact_store=store,
+                    )
+            assert caught.value.terminal, "another capture would end the same way"
+            assert caught.value.details == {"reason": "vmcore_checksum_missing"}
+            assert await _artifact_count(pool, run_id) == 0
+
+    asyncio.run(_run())
+
+
+def test_an_object_that_a_provider_returns_without_a_digest_commits_no_row(
+    migrated_url: str,
+) -> None:
+    class _NoDigest(_FakeRetriever):
+        def capture(self, *args: Any, **kwargs: Any) -> CaptureOutput:
+            output = super().capture(*args, **kwargs)
+            return output._replace(redacted=output.redacted._replace(sha256_b64=None))
+
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            run_id, job = await _seeded_capture_job(pool)
+            async with pool.connection() as conn:
+                with pytest.raises(CategorizedError, match="without its SHA-256") as caught:
+                    await run_claimed(
+                        vmcore_plane.capture_handler,
+                        conn,
+                        await _claim(conn, job),
+                        resolver=provider_resolver(retriever=_NoDigest(run_id)),
+                        artifact_store=_VerifyStore(_stored_capture(run_id)),
+                    )
+            assert caught.value.terminal, "the provider would return the same again"
+            assert await _artifact_count(pool, run_id) == 0
+
+    asyncio.run(_run())
+
+
 def test_a_capture_whose_objects_are_intact_still_commits(migrated_url: str) -> None:
     """The fence must open: a store that still holds both objects at their etags commits normally.
 
@@ -456,6 +534,11 @@ def test_a_capture_whose_objects_are_intact_still_commits(migrated_url: str) -> 
             assert ref is not None
             assert await _artifact_count(pool, run_id) == 2
             assert store.headed_keys == [_raw_key(run_id), _redacted_key(run_id)]
+            async with pool.connection() as conn:
+                cursor = await conn.execute(
+                    "SELECT raw_sha256, redacted_sha256 FROM vmcore_capture_executions"
+                )
+                assert await cursor.fetchall() == [("raw-digest", "redacted-digest")]
 
     asyncio.run(_run())
 
