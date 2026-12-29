@@ -142,6 +142,18 @@ def test_split_jobs_carry_their_own_runtime_and_base_ref_prerequisites() -> None
     assert '"${BASE_SHA:-origin/main}"' in schema["run"]
 
 
+def test_console_log_test_cannot_skip_in_ci() -> None:
+    """The test with real users needs a user namespace; a skip there must not pass (#4075)."""
+    steps = _jobs()["tests"]["steps"]
+    names = [step["name"] for step in steps]
+    allow = next(s for s in steps if s["name"] == "Allow a user namespace with several users")
+    assert names.index(allow["name"]) < names.index("Test")
+    assert allow["if"] == "matrix.shard == 'other'"
+    assert allow["run"] == "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0"
+    test = next(s for s in steps if s["name"] == "Test")
+    assert test["env"]["REQUIRE_CONSOLE_USERS"] == "1"
+
+
 def test_type_check_sees_the_libguestfs_binding() -> None:
     """Without the binding, a type error that needs its annotations passes CI (#3588)."""
     checks = _jobs()["checks"]

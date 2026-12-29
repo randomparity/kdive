@@ -191,16 +191,25 @@ def _run_in_own_group(args: list[str], *, timeout: float) -> subprocess.Complete
     return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
 
 
+def _skip_unless_required(reason: str) -> None:
+    """Skip on a host without the namespace; CI sets the variable so that a skip fails there."""
+    if os.environ.get("REQUIRE_CONSOLE_USERS") == "1":
+        pytest.fail(f"REQUIRE_CONSOLE_USERS=1, but {reason}")
+    pytest.skip(reason)
+
+
 def test_real_users_share_a_console_log(tmp_path: Path) -> None:
     become_another_user = ["setpriv", "--reuid=1", "--regid=1", "--clear-groups", "true"]
     try:
         probe = _run_in_own_group([*_NAMESPACE, *become_another_user], timeout=10)
     except FileNotFoundError:
-        pytest.skip("unshare is not installed")
+        _skip_unless_required("unshare is not installed")
     except subprocess.TimeoutExpired as expired:
-        pytest.skip(f"the user namespace probe did not end: {expired} {expired.stderr}")
+        _skip_unless_required(f"the user namespace probe did not end: {expired} {expired.stderr}")
     if probe.returncode != 0:
-        pytest.skip(f"this host gives no user namespace with several users: {probe.stderr.strip()}")
+        _skip_unless_required(
+            f"this host gives no user namespace with several users: {probe.stderr.strip()}"
+        )
 
     result = _run_in_own_group(
         [*_NAMESPACE, sys.executable, "-m", console_worker_slots_script.__name__, str(tmp_path)],
