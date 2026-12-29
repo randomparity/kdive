@@ -1,0 +1,100 @@
+"""Every operation through a loss of its database sessions, and an outage of the witness (#3945).
+
+``test_converted.py`` has both for a provision and a teardown. The loss of the sessions during
+``debug_continue`` is not covered here.
+"""
+
+from __future__ import annotations
+
+from tests.integration.ownership.converted import Scene
+from tests.integration.ownership.guests import Guests
+from tests.integration.ownership.interrupted import (
+    ATTACH,
+    BOOT,
+    CAPTURE,
+    DEBUGGER,
+    INSTALL,
+    KEY,
+    REPROVISION,
+    RETAINED,
+    SYSRQ,
+    Change,
+    Dsns,
+    each,
+    killed_during,
+    open_change,
+    recorded,
+    run_change,
+    running,
+)
+
+_TEARDOWN, _PROVISION = REPROVISION
+
+
+async def _goes_on(world: Scene, guests: Guests, change: Change, result: str = "completed") -> None:
+    """Expect that the hold is over, and that the next worker does only what is still needed."""
+    done = [*change.before, (change.call.value, result)]
+    assert await recorded(world) == done
+    assert await world.work() is not None, "the job was not released"
+    # An install, a boot and a capture are safe to repeat, and their saved result was lost.
+    if change in (INSTALL, BOOT, CAPTURE) or (change is KEY and result == "partial"):
+        done.append((change.call.value, "completed"))
+    elif change is _TEARDOWN:
+        done.append(("provision", "completed"))
+    elif change in DEBUGGER:
+        done.append(("install", "completed"))  # it waited for the debugger
+    assert await recorded(world) == done
+    if change is KEY:
+        assert guests.count("connected") == len(done)
+    else:
+        # The scene of a boot forgets the call of the install before it.
+        assert len(world.accepted) == len(done) - (change is BOOT), "a call was not recorded"
+    (job,) = await world.rows("SELECT state FROM jobs WHERE id = %s", world.job.id)
+    # Nobody read the output of the SysRq command, and it is not sent twice.
+    assert job["state"] == ("failed" if change is SYSRQ else "succeeded")
+    assert await world.work() is None
+
+
+@each([change for change in RETAINED if change not in DEBUGGER] + [ATTACH, *REPROVISION])
+def test_losing_every_database_session_during_the_call(
+    migrated_url: str, authority_role_dsns: Dsns, guests: Guests, change: Change
+) -> None:
+    """The caller's session and its locks are gone, but the record still holds the System."""
+
+    async def drive(world: Scene) -> None:
+        async with running(world, change, guests) as end_call:
+            lost = await world.rows(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                "WHERE datname = current_database() AND pid <> pg_backend_pid()"
+            )
+            assert lost, "nobody had a session"
+            await world.held(job=change.job_state)
+            await open_change(world, change)
+            end_call()
+        await _goes_on(world, guests, change)
+
+    run_change(migrated_url, authority_role_dsns, guests, change, drive)
+
+
+@each([*RETAINED, *REPROVISION])
+def test_a_reboot_during_a_witness_outage_keeps_the_hold(
+    migrated_url: str, authority_role_dsns: Dsns, guests: Guests, change: Change
+) -> None:
+    """The provider is done and its host has started again, but nobody has seen the caller end."""
+
+    async def drive(world: Scene) -> None:
+        async with killed_during(world, change, guests) as witness_end:
+            if change is KEY:
+                guests.unblock("script")
+                await guests.wait("ended")
+            else:
+                world.end_call()
+            await world.reboot()
+            await world.reconcile()
+            await world.held(job=change.job_state)
+            await open_change(world, change)
+            await witness_end()
+            await world.reconcile()
+            await _goes_on(world, guests, change, "partial" if change is KEY else "completed")
+
+    run_change(migrated_url, authority_role_dsns, guests, change, drive)
