@@ -113,8 +113,9 @@ database as `kdive.env`. It needs systemd 254 and Linux 6.5 or later, and was te
 systemd 257 and 259. On an older kernel the start fails with `the service
 witness needs Linux 6.5 or later`.
 
-A start is recorded whatever database login the service uses. The changes that a service will record
-later need a login with the database role of that service, `kdive_server` or `kdive_reconciler`.
+A start is recorded whatever database login the service uses. The debugger calls that the server records
+need a login with its database role, `kdive_server`. Changes that the reconciler will record later need
+`kdive_reconciler`.
 `kdive.env` is shared. For separate logins, put each `KDIVE_DATABASE_URL` in the service's own file, `/etc/kdive/kdive-server.env` and `/etc/kdive/kdive-reconciler.env`. The drop-in
 reads that file after `kdive.env`. systemd reads it as root, so mode 0600 and owner `root` are enough.
 
