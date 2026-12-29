@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import subprocess
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -23,6 +24,7 @@ from tests.live_vm.installed_local_authority_support import RunningJobClaim
 
 _W1, _W2 = "worker-1", "worker-2"
 _NOW = datetime(2026, 12, 29, tzinfo=UTC)
+_LEASE = timedelta(minutes=5)
 _UUID = "5d1c2f9a-8f0e-4f4e-9d3c-2b1a0e9f8c7d"
 _ENDPOINT = Endpoint("127.0.0.1", 22)
 _CLAIM = cast(RunningJobClaim, SimpleNamespace(worker_id=_W1))
@@ -50,11 +52,13 @@ class _Stack:
             "state": "running",
             "attempt": 1,
             "worker_id": _W1,
+            "lease_expires_at": _NOW + _LEASE,
             "lease_left_s": 0.02,
             "open": True,
             "open_for_s": 0.1,
-            "changes": [operation],
+            "begun_at": _NOW,
             "closed_at": None,
+            "changes": [operation],
         }
 
     def finish(self, operation: str) -> None:
@@ -110,6 +114,7 @@ class _Stack:
             self.keys["new"] += 1
             changes = [*self.job["changes"], "authorize_ssh_key"]
             self.job |= {"attempt": 2, "worker_id": _W2, "changes": changes}
+            self.job["begun_at"] = _NOW + _LEASE
             self.finish("authorize_ssh_key")
         self.event(f"{job_id} ended")
 
@@ -212,7 +217,7 @@ def test_a_job_that_leaves_its_paused_worker_fails(
 
 
 def test_a_lease_that_does_not_end_fails(stack: _Stack, monkeypatch: pytest.MonkeyPatch) -> None:
-    clock = iter(range(0, 10_000, 20))
+    clock = itertools.count(0, 20)
     monkeypatch.setattr(wi.time, "monotonic", lambda: float(next(clock)))
     stack.on["stop"] = lambda: stack.job.update(lease_left_s=1000.0)
     _refused(lambda: _paused(stack), "the lease of the paused worker did not end")
@@ -266,6 +271,7 @@ def test_another_worker_repeats_the_change_of_an_ended_one(stack: _Stack, tmp_pa
         ("job-2 ended", {"attempt": 3}, "no other worker finished"),
         ("job-2 ended", {"worker_id": _W1}, "no other worker finished"),
         ("job-2 ended", {"changes": ["authorize_ssh_key partial recovery"]}, "not one completed"),
+        ("job-2 ended", {"begun_at": _NOW}, "before the lease ended"),
     ],
 )
 def test_a_wrong_recovery_fails_and_the_fleet_starts_again(
@@ -308,6 +314,27 @@ def test_no_open_change_kills_no_worker(
     monkeypatch.setattr(wi, "scalar", finished)
     _refused(lambda: _ended(stack, tmp_path), "an open key change was not seen")
     assert stack.calls == ["unlocked"]
+
+
+@pytest.mark.parametrize(
+    ("change", "before"),
+    [({"attempt": 2}, "fault point missed"), ({}, "None$")],
+    ids=["second-failure", "only-failure"],
+)
+def test_a_failed_restart_does_not_hide_what_failed_before(
+    stack: _Stack,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    change: dict[str, object],
+    before: str,
+) -> None:
+    def refused(*_a: object) -> None:
+        raise AssertionError("no recovery")
+
+    stack.on["kill"] = lambda: stack.job.update(change)
+    monkeypatch.setattr(wi.fleet, "restart_fleet", refused)
+    reason = f"did not start again: no recovery; failed before that: {before}"
+    _refused(lambda: _ended(stack, tmp_path), reason)
 
 
 def test_a_cancellation_starts_the_fleet_again(stack: _Stack, tmp_path: Path) -> None:

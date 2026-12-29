@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import shlex
+import sys
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
@@ -64,13 +65,13 @@ _LOOK_EVERY_S = 1.0
 _POLL_S = 0.05
 
 _LOOK: LiteralString = (
-    "SELECT j.state, j.attempt, j.worker_id, "
+    "SELECT j.state, j.attempt, j.worker_id, j.lease_expires_at, "
     "extract(epoch FROM j.lease_expires_at - clock_timestamp())::float8 AS lease_left_s, "
     "(e.id IS NOT NULL AND e.closed_at IS NULL) AS open, "
     "extract(epoch FROM coalesce(e.closed_at, clock_timestamp()) - e.begun_at)::float8 "
     " AS open_for_s, "
-    "e.closed_at, ARRAY(SELECT concat_ws(' ', c.operation, c.result, c.closed_by) FROM effects c "
-    " WHERE c.job_id = j.id ORDER BY c.begun_at, c.id) AS changes "
+    "e.begun_at, e.closed_at, ARRAY(SELECT concat_ws(' ', c.operation, c.result, c.closed_by) "
+    " FROM effects c WHERE c.job_id = j.id ORDER BY c.begun_at, c.id) AS changes "
     "FROM jobs j LEFT JOIN LATERAL (SELECT * FROM effects WHERE job_id = j.id "
     " ORDER BY begun_at DESC, id DESC LIMIT 1) e ON true WHERE j.id = %s"
 )
@@ -78,16 +79,18 @@ _LOOK: LiteralString = (
 
 @dataclass(frozen=True)
 class Look:
-    """One read of a job and its changes; ``open`` and ``open_for_s`` are about the last change."""
+    """One read of a job and its changes; what is not of the job is about the last change."""
 
     state: str
     attempt: int
     worker_id: str | None
+    lease_expires_at: datetime | None
     lease_left_s: float | None
     open: bool
     open_for_s: float | None
-    changes: list[str]
+    begun_at: datetime | None
     closed_at: datetime | None
+    changes: list[str]
 
     def held_by(self, worker: str) -> bool:
         """Whether ``worker`` still holds the job at attempt 1 with its change unfinished."""
@@ -219,6 +222,22 @@ def _require_proved_end(record: Mapping[str, Any], closed: Look) -> None:
         raise _fail(f"the change was closed without a proved end of its worker: {record}, {closed}")
 
 
+def _restart_fleet(seams: fleet.Seams, slots: int) -> None:
+    """Start the fleet again; if that fails, the reason also names what failed before."""
+    before = sys.exception()
+    try:
+        fleet.restart_fleet(seams, slots)
+    except AssertionError as exc:
+        raise _fail(f"the fleet did not start again: {exc}; failed before that: {before}") from exc
+
+
+def _require_after_the_lease(waiting: Look, end: Look) -> None:
+    """The repeated change began only after the lease of the killed worker, seen in ``waiting``."""
+    lease, begun = waiting.lease_expires_at, end.begun_at
+    if lease is None or begun is None or begun < lease:
+        raise _fail(f"the change was repeated at {begun}, before the lease ended at {lease}")
+
+
 async def _ended_worker(
     held: Held, db_url: str, tmp: Path, seams: fleet.Seams, slots: int
 ) -> dict[str, object]:
@@ -240,7 +259,7 @@ async def _ended_worker(
         assert worker is not None
         unit = await fleet.worker_unit(seams, db_url, worker)
         # A killed slot starts again only after the whole fleet was stopped and recovered.
-        with undone(partial(fleet.restart_fleet, seams, slots)):
+        with undone(partial(_restart_fleet, seams, slots)):
             await fleet.kill_worker(seams, unit)
             cut = await look(db_url, job_id)
             (record,) = await fleet.rows(db_url, fleet.INCARNATION, (worker,))
@@ -268,6 +287,7 @@ async def _ended_worker(
         raise _fail(f"no other worker finished the job of {worker} at attempt 2: {end}")
     if end.changes != [*closed.changes, "authorize_ssh_key completed worker"]:
         raise _fail(f"the repeated change was not one completed change: {end.changes}")
+    _require_after_the_lease(waiting, end)
     counts = [await _key_count(endpoint, key, line) for line in (public, own)]
     if counts != [1, 1]:
         raise _fail(f"the new key and the earlier key are in the file {counts} times, not once")
