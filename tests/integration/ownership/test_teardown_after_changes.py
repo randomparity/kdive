@@ -39,7 +39,7 @@ from tests.integration.ownership.interrupted import (
     open_change,
     run_change,
 )
-from tests.integration.ownership.test_slot_return import Slot
+from tests.integration.ownership.slots import Slot
 from tests.reconciler.conftest import seed_run
 
 _REPORT = b"what the Run saved"
