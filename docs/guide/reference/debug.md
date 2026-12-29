@@ -49,7 +49,7 @@ Clear a breakpoint by number on a live DebugSession. Requires contributor.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
-| `number` | string | yes | Breakpoint number to clear (from debug.list_breakpoints). |
+| `number` | string | yes | Breakpoint number to clear: a row's number from debug.list_breakpoints, not the number of one of its locations. |
 | `session_id` | string | yes | The live DebugSession whose breakpoint to clear. |
 
 ## `debug.clear_watchpoint`
@@ -168,7 +168,8 @@ data.breakpoints has one row per gdb breakpoint-table entry: number, type
 (breakpoint or a watchpoint kind) and the location gdb reports, func and addr for a
 breakpoint or what (the watched expression, named expr by the watchpoint tools) for a
 watchpoint. data.count is the row count. A breakpoint gdb resolved to several locations
-shows addr `<MULTIPLE>` and no func.
+shows addr `<MULTIPLE>`, no func, and locations: the number and addr of each one, and its
+func when gdb reports it.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
