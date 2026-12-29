@@ -37,7 +37,11 @@ def test_ordinary_ci_runs_every_test_of_the_ownership_map() -> None:
     assert named, "the map names no test"
     collected = subprocess.run(
         [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider"]
-        + ["-m", _markers(), *sorted({name.split("::")[0] for name in named})],
+        + [
+            "-m",
+            f"({_markers()}) and not skip and not skipif and not xfail",
+            *sorted({name.split("::")[0] for name in named}),
+        ],
         cwd=_ROOT,
         capture_output=True,
         text=True,
