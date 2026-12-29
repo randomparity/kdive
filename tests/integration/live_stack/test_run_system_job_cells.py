@@ -840,15 +840,23 @@ def test_queued_install_needs_the_operator_approval(
         )
 
 
-@pytest.mark.parametrize("own_rotation", [True, False])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {},
+        {"payload": {"system_id": "other"}},
+        {"kind": "authorize_ssh_key"},
+        {"authorizing": {"principal": "user", "agent_session": None, "project": "p"}},
+    ],
+)
 def test_queued_install_pauses_only_a_queue_without_foreign_work(
-    monkeypatch: pytest.MonkeyPatch, own_rotation: bool
+    monkeypatch: pytest.MonkeyPatch, change: dict[str, object]
 ) -> None:
     from types import SimpleNamespace
     from typing import cast
 
     monkeypatch.setenv("KDIVE_3097_EXCLUSIVE_QUEUE", "approved")
-    job = _rotation() if own_rotation else {**_rotation(), "payload": {"system_id": "other"}}
+    job = {**_rotation(), **change}
 
     async def built(*_args: object) -> str:
         return "run"
@@ -865,8 +873,12 @@ def test_queued_install_pauses_only_a_queue_without_foreign_work(
     system = SimpleNamespace(op="op", project="p", system_id="s")
     c = cast(Any, SimpleNamespace(base_url="http://localhost", issuer=None))
     pending = carrier._queued_install(c, carrier._contributor("p"), "db", system, cast(Any, None))
-    with pytest.raises(_UploadReached if own_rotation else AssertionError):
-        asyncio.run(pending)
+    if change:
+        with pytest.raises(AssertionError, match="foreign work"):
+            asyncio.run(pending)
+    else:
+        with pytest.raises(_UploadReached):
+            asyncio.run(pending)
 
 
 @pytest.mark.parametrize(
