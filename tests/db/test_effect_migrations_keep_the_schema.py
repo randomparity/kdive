@@ -85,3 +85,18 @@ def test_0229_changes_nothing_that_was_there(pg_conn: psycopg.Connection[Any]) -
         "function protect_recorded_vmcores()",
         "trigger vmcore_capture_executions protect_recorded_vmcores",
     }
+
+
+def test_0230_changes_only_the_rules_for_recorded_operations(
+    pg_conn: psycopg.Connection[Any],
+) -> None:
+    _migrate_through(pg_conn, "0229")
+    before = dict(pg_conn.execute(_SCHEMA).fetchall())
+    assert _migrate_through(pg_conn, "0230") == ["0230"]
+    after = dict(pg_conn.execute(_SCHEMA).fetchall())
+
+    assert set(after) == set(before)
+    assert {name for name in before if after[name] != before[name]} == {
+        "constraint effects effects_operation_check",
+        "constraint effects effects_one_owner",
+    }

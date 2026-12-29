@@ -633,10 +633,8 @@ def _vmcore_retention_repair(
     reconcile_config: ReconcileConfig,
     _image_publish_grace: timedelta,
     _state: _RepairState,
-) -> _RepairFn | None:
+) -> _RepairFn:
     days = config.get(VMCORE_RETENTION_DAYS)
-    if days is None:
-        return None
     return lambda conn: sweep_vmcore_retention(conn, reconcile_config.upload_store, days)
 
 

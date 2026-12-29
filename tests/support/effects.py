@@ -85,9 +85,9 @@ async def hold_system(
     """Save an unfinished change to the System; return its ID and its worker or service run.
 
     The change's job names no System and has ended, so only the hold can stop another path. A
-    ``debug_detach`` has no job and belongs to a server run.
+    change of the debugger has no job and belongs to a server run.
     """
-    if operation == "debug_detach":
+    if operation.startswith("debug_"):
         run, _credential = await add_service_run(conn, "server")
         change = uuid4()
         await conn.execute(

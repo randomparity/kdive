@@ -2003,7 +2003,9 @@ def test_build_artifact_repairs_are_in_all_repair_kinds() -> None:
     assert "expired_build_artifacts_gc_count" in loop.ALL_REPAIR_KINDS
 
 
-def test_vmcore_retention_is_disabled_when_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_vmcore_leftovers_are_swept_when_no_retention_time_is_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.delenv("KDIVE_VMCORE_RETENTION_DAYS", raising=False)
     names = [
         spec.name
@@ -2013,4 +2015,4 @@ def test_vmcore_retention_is_disabled_when_unset(monkeypatch: pytest.MonkeyPatch
             image_publish_grace=timedelta(seconds=1),
         )
     ]
-    assert "vmcore_executions_retired_count" not in names
+    assert "vmcore_executions_retired_count" in names

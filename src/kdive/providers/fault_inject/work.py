@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import MutableMapping
+from collections.abc import Callable, MutableMapping
 from dataclasses import dataclass, replace
 from typing import Literal
 from uuid import UUID, uuid4
@@ -29,10 +29,10 @@ from kdive.providers.ports.work_status import (
 )
 from kdive.store.assembly import UNCONFIGURED_OBJECT_STORE
 
-# "start" reboots into the installed kernel, and "ready" waits until the guest is ready. "detach"
-# changes nothing here yet, because the fake's debugger has no state. "shut_down" is "power_off"
-# for a guest that must be on. "write" adds to the console log, which is all that a SysRq
-# does here. What a "crash" does depends on the script of the boot. "write_raw" and
+# "start" reboots into the installed kernel, and "ready" waits until the guest is ready. "debug"
+# is a debugger call, which changes nothing here, because the fake's debugger has no state.
+# "shut_down" is "power_off" for a guest that must be on. "write" adds to the console log, which is
+# all that a SysRq does here. What a "crash" does depends on the script of the boot. "write_raw" and
 # "write_redacted" store a core that was read when the call began, so they go on after the guest is
 # gone, as an upload does.
 # A cycle has two steps, because a real guest can shut down and not come back. The power-off and the
@@ -44,7 +44,7 @@ type Step = Literal[
     "install",
     "start",
     "ready",
-    "detach",
+    "debug",
     "power_on",
     "power_off",
     "shut_down",
@@ -157,6 +157,13 @@ class FaultInjectWork:
                 category=work.failure,
             )
         return work
+
+    def make_recorded[T](
+        self, change: RecordedChange, target: ChangeTarget, call: Callable[[], T]
+    ) -> T:
+        """Accept a debugger call, and make it once the work has finished."""
+        self.run(change, target.system_id, target.domain_name, ("debug",))
+        return call()
 
     def finish(self, change: RecordedChange, *, steps: int | None = None) -> None:
         """End running work after its first ``steps`` steps, or after all; only one caller may."""

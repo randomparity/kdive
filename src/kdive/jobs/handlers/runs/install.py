@@ -49,6 +49,7 @@ from kdive.services.effects import (
 from kdive.services.external_boot.routing import require_worker_authority_route
 from kdive.services.runs.build_catalog import keep_active_build, resolve_build
 from kdive.services.runs.guest_kernel import (
+    GUEST_UNKNOWN,
     WITHOUT_GUEST,
     KernelRefusal,
     crash_refusal,
@@ -165,7 +166,7 @@ async def _begin(
             return None
         now = await SYSTEMS.get(conn, system.id)
         crashed = None if now is None else crash_refusal(now.state)
-        if crashed is not None or refusal is KernelRefusal.UNKNOWN:
+        if crashed is not None or refusal in GUEST_UNKNOWN:
             return crashed or refusal
         await _require_unchanged(conn, run, system)
         for step in ("install", "boot"):  # saved for a kernel that this install replaces

@@ -369,7 +369,7 @@ def test_a_teardown_takes_over_while_the_job_looks_for_the_crash(
 
     async def drive(world: Scene) -> None:
         _set_guest(world, FakeGuest(booted=BootScript(crash="ignored")))
-        async with asyncio.timeout(60):
+        async with asyncio.timeout(30):
             crash = asyncio.create_task(world.work())
             looking = asyncio.create_task(asked.wait())
             await asyncio.wait({crash, looking}, return_when=asyncio.FIRST_COMPLETED)

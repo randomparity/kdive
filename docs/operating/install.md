@@ -50,7 +50,7 @@ These procedures own stopping old workers, migration, credentials, and restart o
 substitute raw lifecycle commands or an old image for their evidence checks. The historical
 versioning and schema decisions remain in ADRs; they do not authorize a current upgrade.
 
-### Migrations 0210 and 0220 to 0228 need the old roles stopped first
+### Migrations 0210, 0220 to 0228 and 0230 need the old roles stopped first
 
 The release carrying migration 0210 (#3940) adds a column to the job table. Stop the server,
 reconciler and workers before migrating. An older worker would claim jobs and then drop them,
@@ -104,8 +104,13 @@ with `sysrq_not_repeated`, because the guest may have run the command already.
 
 The release carrying migration 0228 (#3943) needs the same stop. Let running captures finish first.
 The migration fails a `capture_vmcore` job that was running or waited for another attempt, with
-`capture_not_repeated`, because KDIVE cannot tell later whether its call has ended. `vmcore.fetch` with
-the same method then returns that failed job. Cores that were published stay as they are.
+`capture_not_repeated`, because KDIVE cannot tell later whether its call has ended. If the System is
+still `crashed` after the upgrade, ask for the core again with `vmcore.fetch`, except on remote libvirt,
+where new captures are refused for now. Cores that were published stay as they are.
+
+The release carrying migration 0230 (#3989) needs the same stop. It allows new kinds of recorded
+changes, and an older server, reconciler or worker does not count them when it decides whether the
+state of a guest is known.
 
 ### Hosts that share a database need different host names
 

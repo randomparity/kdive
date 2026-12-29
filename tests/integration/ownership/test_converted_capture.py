@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 from unittest.mock import patch
 
+import psycopg
 import pytest
 
 from kdive.domain.capture import CaptureMethod
@@ -18,7 +19,10 @@ from kdive.providers.fault_inject import work
 from kdive.providers.fault_inject._common import fake_core
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from kdive.providers.fault_inject.retrieve import FaultInjectRetrieve
+from kdive.reconciler.cleanup.artifacts.vmcore_retention import sweep_vmcore_retention
+from kdive.store.objectstore import ObjectStore
 from tests.integration.ownership.converted import Scene, cancel, request_capture, run_scene
+from tests.store.conftest import minio_store as minio_store
 
 type _Dsns = Callable[[str], str]
 type _Drive = Callable[[Scene], Awaitable[None]]
@@ -247,3 +251,53 @@ def test_a_core_that_was_published_meanwhile_is_not_replaced(
         assert [row["state"] for row in jobs] == ["failed", "succeeded"]
 
     _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_objects_of_a_lost_capture_are_deleted_once_its_call_has_ended(
+    migrated_url: str, authority_role_dsns: _Dsns, minio_store: ObjectStore
+) -> None:
+    """Without a retention time, and the core of the next attempt stays."""
+
+    written: set[str] = set()
+
+    async def sweep(world: Scene) -> list[str]:
+        for request in world.store.created:
+            written.add(request.key)
+            minio_store.create_if_absent(request)
+        # Only for this sweep: the passes of the scene use a store that keeps no versions.
+        await world.owner.execute("INSERT INTO vmcore_retention_baseline (mode) VALUES ('fresh')")
+        async with await psycopg.AsyncConnection.connect(world.dsn("kdive_reconciler")) as conn:
+            await sweep_vmcore_retention(conn, minio_store, None)
+        await world.owner.execute("DELETE FROM vmcore_retention_baseline")
+        rows = await world.rows("SELECT state FROM vmcore_capture_executions ORDER BY created_at")
+        return [row["state"] for row in rows]
+
+    def sizes(keys: list[str]) -> list[int]:
+        found = [minio_store.head(key) for key in keys]
+        return [head.size_bytes for head in found if head is not None]
+
+    async def drive(world: Scene) -> None:
+        killed = await world.kill_worker_during_the_call()
+        await world.lease_expired()
+        await world.reconcile()
+        assert await sweep(world) == ["capturing"], "the call may still write"
+
+        await world.witness_end(killed)
+        world.end_call(steps=2)
+        await world.reconcile()
+        lost = list(world.store.objects)
+        assert await sweep(world) == ["retired"]
+        assert sizes(lost) == [0, 0], "only the tombstones are left"
+
+        assert await world.work() is not None
+        assert await sweep(world) == ["retired", "published"]
+        published = [key for key in world.store.objects if key not in lost]
+        assert sizes(published) == [len(world.store.objects[key]) for key in published]
+        assert len(published) == 2
+
+    try:
+        _run(migrated_url, authority_role_dsns, drive)
+    finally:
+        for key in written:
+            for version in minio_store.capture_exact_versions(key, 20).targets:
+                minio_store.delete_version(key, version.version_id)

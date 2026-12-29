@@ -821,3 +821,94 @@ The server and reconciler of the live stack now run in two system units of their
 The installer binds the generic units to the witness only after the witness has proved that it can
 record: that the kernel can name a caller, that the login works, and that it may record a start. On a
 host without that proof the services stay as they are.
+
+### Amendment (2026-12-28): asking for a vmcore again (#3943)
+
+This replaces the limit above that a capture whose job has ended without a core is not started again.
+
+A new `vmcore.fetch` for the same Run and method restarts a job that failed or was canceled. This also
+covers the jobs that migration 0228 failed. The job keeps its ID and gets its full number of attempts
+again. A job that succeeded, waits or runs is returned as it is.
+
+- **Not while the earlier call may still run.** The System is held until that call is proved to have
+  ended, and the request is refused with `system_held`.
+- **Only the same crash.** The System must still be `crashed`. The worker checks this again under the
+  System lock before it calls the provider. No state leads from `crashed` back to a running guest.
+- **Never a second core.** The core is published in the transaction that completes its job. A failed or
+  canceled job therefore has none. Before migration 0228 a core could be published shortly before its
+  job ended; a restart then returns that core and calls no provider. Otherwise the new attempt writes
+  two new objects, and those of a lost attempt remain leftovers for the retention sweep.
+- **Two callers** who ask at the same time restart the job once and get the same job.
+- **A repeated idempotency key** returns its old answer and restarts nothing.
+- **Each request that queues the job is audited** with its user, the Run and the method, in the
+  transaction that queues the job. A restarted job, as every job that is queued again, keeps its
+  first requester, and the audit entry of the published core names that one.
+
+A different method is a different job, as before.
+
+### Amendment (2026-12-28): debugger calls (#3989)
+
+A debugger call that changes a guest is a recorded change of its System, owned by the service run of
+the server. This replaces the statement of the amendment "changes that a service makes" that
+`debug_detach` is the only operation of a service. **Only the fake provider records these calls so
+far.** On local-libvirt and remote-libvirt the debugger works as before, without a record. One detail
+is new on every provider: a call waits for an earlier call of its session before it looks whether the
+System is held, because on a provider that records, the earlier call is itself what holds it.
+
+**What is recorded.** Attaching, continuing, interrupting, stepping, and setting or clearing a
+breakpoint or watchpoint. The first call of a session attaches gdb, so even a read can record an
+attach. Reads, the selected CPU and module symbols change only gdb, or nothing, and are not recorded.
+
+**How long it holds.** The change is saved before the call and closed when the call returns. It does
+not hold the System for the whole session, nor while the guest runs after `debug.continue` with
+`wait=false`. A caller that goes away does not end the call or the change.
+
+**What is checked** under the System lock, when the change is saved: the session is live, the System is
+`ready` or `paused`, no teardown waits, no earlier change has an unknown result, and the guest is
+still the one that the session was started for. A boot, a power action, a forced crash or a new guest
+makes the session outdated if it ended after the session had started, unless it is known to have done
+nothing. The call then fails with
+`session_outdated`, and the user starts a new session. Both times are those of the database. A
+session counts from the moment at which it began to wait for the System lock, so a restart that ends
+during that wait makes it outdated too.
+
+**Errors.** No call is repeated. If gdb reports an error, the call may have done a part of its work, but
+it has ended. The change is closed as `partial`, which does not count as an unknown result. The fake has
+no gdb that stops answering. A provider with a real one must not record its calls until this is solved,
+because such a gdb could still deliver the command after the change was closed. The server must first
+end gdb and its connection, and close the change only when both are gone (#3989).
+
+**Lost database replies.** If the database does not confirm that a change was saved, the call is not
+made. The server closes the change by its ID, which it chose itself. If the end of a change cannot be
+saved, the server keeps it in memory and tries again every 30 seconds and when it shuts down. Until
+then the System stays held.
+
+**After an unknown result** the guest may be halted, or may run on with breakpoints that nobody knows.
+Whatever the call left there is part of the process that runs the guest, and ends with it. So the way
+out is wider than after a power action: besides `systems.reprovision` and `systems.teardown`,
+`control.power` with `off` and `runs.boot` are allowed. Refused with `debugger_result_unknown` are an
+install, a new SSH key, a forced crash, a SysRq command, a new debug session, further debugger calls,
+and the power actions `cycle`, `reset` and `on`: on libvirt the first two keep the process, and the third
+does nothing to a guest that is on. Resuming a paused guest, restoring a snapshot, devices and traffic
+capture are not checked yet (#3951). Once a power-off or a boot has
+completed, the call no longer counts. A failed one changes nothing about it. If another change of the
+guest has an unknown result too, only the stricter rule of that change applies. For a Run that is
+already booted, `runs.boot` needs `force=true`, because it would otherwise only return the old job.
+
+**Refusals.** A provider that records its debugger calls refuses them with `service_run_missing` if
+nobody recorded the start of the server, because nobody could then prove its end.
+
+**Limits.** Detaching, ending a session and the cleanup of ended sessions are not recorded yet
+(#3989), and neither is opening the transport. Restoring a snapshot leaves no record (#3951), so it
+does not make a session outdated.
+
+### Amendment (2026-12-28): vmcore links and leftovers (#3943)
+
+This is an amendment because it removes one limit of the amendment on download links and changes
+nothing else in it. The limit said that the protection of a vmcore link "ends with the link and has
+no allowance for clocks". It now lasts 15 minutes longer than the link, like that of every other
+artifact. The protection is still the one of
+[ADR 0786](0786-vmcore-retention-write-fence.md), which records the change.
+
+The amendment on capturing a vmcore says that the sweep of unfinished pairs needs a retention time. That
+no longer holds: it needs only the verified baseline.

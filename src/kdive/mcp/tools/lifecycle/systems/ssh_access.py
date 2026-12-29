@@ -43,6 +43,7 @@ from kdive.services.external_boot import (
     ExternalBootOperation,
     check_external_boot_admission,
 )
+from kdive.services.runs.guest_kernel import guest_unknown
 from kdive.services.systems.authority_owned import (
     authority_ssh_forward_port,
     ordinary_mutation_is_fenced,
@@ -221,6 +222,11 @@ async def authorize_ssh_key(
                 if await guest_is_leaving(conn, system):
                     return ToolResponse.failure(
                         system_id, ErrorCategory.READINESS_FAILURE, detail=_LEAVING_DETAIL
+                    )
+                unknown = await guest_unknown(conn, uid)
+                if unknown is not None:
+                    return ToolResponse.failure_from_error(
+                        system_id, unknown.error(), suggested_next_actions=unknown.next_actions
                     )
                 job = await queue.enqueue(
                     conn,
