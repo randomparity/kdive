@@ -279,7 +279,7 @@ def _require_stored(
             "provider returned inconsistent vmcore destinations or sensitivity",
             category=ErrorCategory.INFRASTRUCTURE_FAILURE,
         )
-    for stored in (output.raw, output.redacted):
+    for name, stored in (("raw", output.raw), ("redacted", output.redacted)):
         if stored.sha256_b64 is None:
             raise CategorizedError(
                 "provider returned a vmcore object without its SHA-256",
@@ -306,10 +306,11 @@ def _require_stored(
             )
         if head.checksum_sha256 is None:
             raise CategorizedError(
-                "the object store reports no SHA-256 for a vmcore object, so the core was not "
-                "published; use a store that returns the checksum of an object",
+                "the vmcore was not published, because the object store reports no SHA-256 for "
+                f"its {name} object; configure a store that returns "
+                "ChecksumSHA256 on HeadObject, then ask for the vmcore again",
                 category=ErrorCategory.CONFIGURATION_ERROR,
-                details={"object_key": stored.key},
+                details={"reason": "vmcore_checksum_missing"},
                 terminal=True,
             )
 

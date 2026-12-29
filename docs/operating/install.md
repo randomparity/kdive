@@ -26,6 +26,13 @@ version with `aws s3api get-object --version-id "$version_id" --bucket "$bucket"
 "$probe_key" /tmp/kdive-version-probe`. Delete that exact version after the bytes compare equal.
 Do not start KDIVE until this exact-version read succeeds with the runtime identity.
 
+The store must also keep the SHA-256 of an object and return it. Uploads and vmcore captures are refused
+otherwise. Write the probe with `--checksum-sha256 "$(openssl dgst -sha256 -binary "$probe" | base64)"`,
+then check that `aws s3api head-object --checksum-mode ENABLED --bucket "$bucket" --key "$probe_key"`
+prints the same value as `ChecksumSHA256`. If it prints none, a capture job fails with
+`vmcore_checksum_missing` and no core is published. After the store is fixed, ask again with
+`vmcore.fetch` while the System is still `crashed`.
+
 KDIVE presigns object-store URLs with SigV4, which signs the `Host` header. Set
 `KDIVE_S3_ENDPOINT_URL` to the one address every consumer reaches: the server, workers, MCP
 clients, and remote guests. A proxy in front of the store that rewrites `Host` breaks every
@@ -111,8 +118,8 @@ where new captures are refused for now. Cores that were published stay as they a
 The release carrying migration 0231 (#3943) needs the same stop. Let running captures finish first. From
 then on a worker saves the SHA-256 of both objects with each core, and the database refuses a core
 that an older worker publishes without them. Cores that were published before have no saved digest.
-The object store must return the SHA-256 of an object, as uploads already need. Otherwise a capture
-fails and no core is published.
+The object store must return the SHA-256 of an object; see the
+[object-store preflight](#object-store-preflight).
 
 ### Hosts that share a database need different host names
 

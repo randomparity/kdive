@@ -471,7 +471,7 @@ def test_a_store_that_reports_no_digest_gets_no_row(migrated_url: str) -> None:
             store = _VerifyStore(_stored_capture(run_id))
             store.wrong_digest[_redacted_key(run_id)] = None
             async with pool.connection() as conn:
-                with pytest.raises(CategorizedError, match="reports no SHA-256") as caught:
+                with pytest.raises(CategorizedError, match="its redacted object") as caught:
                     await run_claimed(
                         vmcore_plane.capture_handler,
                         conn,
@@ -480,6 +480,7 @@ def test_a_store_that_reports_no_digest_gets_no_row(migrated_url: str) -> None:
                         artifact_store=store,
                     )
             assert caught.value.terminal, "another capture would end the same way"
+            assert caught.value.details == {"reason": "vmcore_checksum_missing"}
             assert await _artifact_count(pool, run_id) == 0
 
     asyncio.run(_run())
