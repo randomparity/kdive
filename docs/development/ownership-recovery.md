@@ -75,8 +75,8 @@ object, between the two, and after both. It checks that only the attempt that wr
 and is billed (#3944). The lease ends with one final charge, and the project's quota with it. The slot
 does not while a guest may be left: another project asks before the destroy and after it, and gets
 nothing until the save is committed. Unless the worker is lost or late, it also asks while the end is
-being saved. If no provider call was ever made
-for the System, there is nothing to wait for, and the slot is free without a teardown.
+being saved. If no provider call was ever made for the System, there is nothing to wait for, and the
+slot is free without a teardown.
 
 `metered.py` computes the expected charge from the saved interval and the saved rate, without the
 product's pricing code. A stop that the product never reaches fails the test after 30 seconds.
