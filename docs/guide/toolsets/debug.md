@@ -53,7 +53,7 @@ first call of a session attaches gdb, so it is recorded even if it only reads. A
 |---|---|---|
 | `session_outdated` | The guest was restarted, crashed or replaced after the session had started | `debug.end_session`, then `debug.start_session` |
 | `system_not_ready` | The System is not ready or paused, or is about to be torn down | `systems.get` |
-| `debugger_result_unknown` | The server was lost during an earlier call, and nobody can tell what that call did | `runs.boot` with `force=true`, `control.power` with `off`, `systems.reprovision` or `systems.teardown` |
+| `debugger_result_unknown` | An earlier call was cut off, because gdb did not answer or the server was lost, and nobody can tell what it did | `runs.boot` with `force=true`, `control.power` with `off`, `systems.reprovision` or `systems.teardown` |
 | `change_result_unknown` | Nobody can tell what an install, boot, power action or SysRq command did | `systems.reprovision` or `systems.teardown` |
 | `service_run_missing` | Nobody recorded the start of this server | The host operator must run it as a systemd service |
 | `provider_change_not_recoverable` | The provider is remote-libvirt | Not possible for now; `drgn-live` sessions work |
