@@ -446,7 +446,7 @@ async def _detach_request(
     cursor = await conn.execute(
         "SELECT principal, agent_session FROM audit_log "
         "WHERE tool = 'debug.end_session' AND object_kind = 'debug_sessions' AND object_id = %s "
-        "AND change_id IS NULL ORDER BY ts LIMIT 1",
+        "AND change_id IS NULL",
         (session_id,),
     )
     user: tuple[str, str | None] | None = await cursor.fetchone()

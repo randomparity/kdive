@@ -448,6 +448,17 @@ def test_only_the_first_user_who_ends_a_session_is_named(migrated_url: str) -> N
     _run(migrated_url, drive)
 
 
+def test_a_later_end_of_a_session_that_no_user_ended_is_named(migrated_url: str) -> None:
+    async def drive(world: _World) -> None:
+        await world.call("debug.list_threads")
+        await _set(world, "UPDATE debug_sessions SET state = 'detached'")
+        await _handlers(world).end_session(world.pool, _member("second"), world.session)
+        detach = ("debug_detach", "completed", "second", "second-agent", world.session)
+        assert _callers(migrated_url)[1:] == [(*detach, ["second: detach"])]
+
+    _run(migrated_url, drive)
+
+
 def test_an_end_that_fails_does_not_name_its_user_later(migrated_url: str) -> None:
     async def drive(world: _World) -> None:
         await world.call("debug.list_threads")
