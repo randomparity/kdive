@@ -7,6 +7,7 @@ import pytest
 
 from kdive.domain.platform.arch_traits import SUPPORTED_ARCHES
 from kdive.mcp.tools.debug.operations.execution import _advance_requirement
+from kdive.mcp.tools.debug.operations.modules import _MODULE_REQUIREMENT
 from kdive.mcp.tools.debug.operations.watchpoints import _WATCHPOINT_REQUIREMENT
 from kdive.mcp.tools.lifecycle.vmcore.handlers import VMCORE_METHODS
 from kdive.providers.shared.debug_common.gdbmi.policy.capabilities import (
@@ -950,9 +951,11 @@ def test_debug_capability_cells_follow_the_policy(inventory: Inventory) -> None:
         refused = not supports(cell.guest_arch, system_accel(cell.accelerator), need)
         assert (cell.kind == "unsupported") is refused, cell.id
         tool, code = REFUSAL_CODES[need]
+        tool = tool or cell.operation
         if refused:
             assert cell.unsupported_reason is not None, cell.id
-            assert "ADR-0712" in cell.unsupported_reason, cell.id
+            adr = "ADR-0878" if need is DebugCapability.NONLINEAR_MEMORY else "ADR-0712"
+            assert adr in cell.unsupported_reason, cell.id
             assert f"{tool} refuses with not_implemented code {code}" in cell.unsupported_reason
         else:
             assert cell.kind == "functional" and cell.unsupported_reason is None, cell.id
@@ -960,7 +963,7 @@ def test_debug_capability_cells_follow_the_policy(inventory: Inventory) -> None:
     assert {(c.guest_arch, c.accelerator) for c in unsupported} == {("ppc64le", "kvm-hv")}
     assert Counter(c.operation for c in unsupported) == dict.fromkeys(DEBUG_NEEDS, 8)
     x86 = [c for c in cells if c.guest_arch == "x86_64"]
-    assert len(x86) == 32 and {c.kind for c in x86} == {"functional"}
+    assert len(x86) == 48 and {c.kind for c in x86} == {"functional"}
     # The tcg case (verified, not assumed): the policy refuses nothing under tcg, and the
     # contract binds no tcg debug cell.
     assert all(supports("ppc64le", "tcg", capability) for capability in DebugCapability)
@@ -979,6 +982,9 @@ def test_debug_needs_match_the_product_refusals() -> None:
         assert REFUSAL_CODES[step] == ("debug.advance", requirement.code)
     assert _advance_requirement("out") is None
     assert {DEBUG_NEEDS[t] for t in ("debug.list_watchpoints", "debug.clear_watchpoint")} == {watch}
+    for tool in ("debug.list_modules", "debug.load_module_symbols"):
+        assert DEBUG_NEEDS[tool] is _MODULE_REQUIREMENT.capability, tool
+    assert REFUSAL_CODES[_MODULE_REQUIREMENT.capability] == (None, _MODULE_REQUIREMENT.code)
 
 
 def test_system_accel_names_the_persisted_accelerator() -> None:

@@ -2498,6 +2498,16 @@ with `single_step_unsupported` for the `into`, `over` and `instruction` modes of
 `watchpoint_unsupported` for `debug.set_watchpoint`, with no watchpoint listed and memory still
 readable. They record `unsupported`. Their rejection cells run.
 
+Under KVM the pseries gdbstub also translates each debug address as if guest address
+translation were off, so it cannot read module memory (#4062,
+[ADR-0878](../../adr/0878-ppc64le-kvm-debug-cells-are-unsupported.md)). The contract therefore
+binds the 16 ppc64le functional cells of `debug.list_modules` and `debug.load_module_symbols` as
+`unsupported` cells. Each one boots the fixture and proves the refusal through the cell's
+exposure: `not_implemented` with `module_memory_unsupported`, and a session that still reads
+kernel memory. `debug.read_memory` and `debug.disassemble` keep their functional cells, which
+read the linear map. Both refuse a range outside `0xc000000000000000` to `0xc0003d0000000000`
+with `address_outside_linear_map`.
+
 Last run (the 21-tool set, 440 cells, before #3690): candidate `e5215fc6d` (server, worker and
 reconciler at that SHA in both configurations), a disposable Fedora 44 x86_64 KVM lab guest with
 SELinux enforcing, the `longterm` fixture `v6.18.54` built on that host. Each configuration ran on

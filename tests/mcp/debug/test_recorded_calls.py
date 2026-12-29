@@ -52,8 +52,8 @@ from kdive.security.authz.rbac import Role, RoleDenied
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.services.debug import lifecycle as debug_lifecycle
 from kdive.services.debug.changes import DebugChanges, _End
+from tests.mcp.debug.session_support import live_profile, request_context, seed_live_session
 from tests.mcp.debug.session_support import pool as open_pool
-from tests.mcp.debug.session_support import request_context, seed_live_session
 from tests.support.effects import BOOT_1, add_service_run, hold_system, release_hold
 
 _MODULES = (breakpoints, execution, memory, modules, stack, threads, watchpoints)
@@ -95,8 +95,8 @@ class _World:
         self.pool, self.session, self.client = pool, session, client
         self.resolver, self.owner = resolver, owner
 
-    async def call(self, tool: str) -> ToolResponse:
-        arguments = {"session_id": self.session, **_TOOLS[tool][0]}
+    async def call(self, tool: str, **extra: Any) -> ToolResponse:
+        arguments = {"session_id": self.session, **_TOOLS[tool][0], **extra}
         result = await self.client.call_tool(tool, arguments, raise_on_error=False)
         assert result.structured_content is not None, result
         return ToolResponse.model_validate(result.structured_content)
@@ -109,9 +109,11 @@ class _World:
 
 
 @asynccontextmanager
-async def _world(url: str) -> AsyncGenerator[_World]:
+async def _world(url: str, profile: dict[str, Any] | None = None) -> AsyncGenerator[_World]:
     async with open_pool(url) as pool:
-        session = await seed_live_session(pool, state=DebugSessionState.LIVE, accel="kvm")
+        session = await seed_live_session(
+            pool, state=DebugSessionState.LIVE, profile=profile, accel="kvm"
+        )
         async with pool.connection() as conn:
             run, credential = await add_service_run(conn, "server")
             await conn.execute("UPDATE debug_sessions SET service_run = %s", (run,))
@@ -135,9 +137,13 @@ async def _world(url: str) -> AsyncGenerator[_World]:
             yield _World(pool, session, client, resolver, owner)
 
 
-def _run(url: str, drive: Callable[[_World], Awaitable[None]]) -> None:
+def _run(
+    url: str,
+    drive: Callable[[_World], Awaitable[None]],
+    profile: dict[str, Any] | None = None,
+) -> None:
     async def run() -> None:
-        async with asyncio.timeout(60), _world(url) as world:
+        async with asyncio.timeout(60), _world(url, profile) as world:
             await drive(world)
 
     patches = [patch.object(module, "current_context", request_context) for module in _MODULES]
@@ -847,3 +853,19 @@ def test_a_new_session_waits_until_the_gdb_of_the_old_one_has_left(
         assert _callers(migrated_url)[1][2:] == ("user-1", "s", ended, ["user-1: detach"])
 
     _run(migrated_url, drive)
+
+
+@pytest.mark.parametrize(
+    "tool",
+    ["debug.list_modules", "debug.load_module_symbols", "debug.read_memory", "debug.disassemble"],
+)
+def test_a_platform_refusal_records_nothing(migrated_url: str, tool: str) -> None:
+    async def drive(world: _World) -> None:
+        # The table's disassemble arguments name no target.
+        extra = {"address": 4096} if tool == "debug.disassemble" else {}
+        refused = await world.call(tool, **extra)
+        assert refused.error_category == ErrorCategory.NOT_IMPLEMENTED.value, refused
+        assert await world.changes() == []
+        assert _entries(migrated_url) == []
+
+    _run(migrated_url, drive, live_profile("ppc64le"))
