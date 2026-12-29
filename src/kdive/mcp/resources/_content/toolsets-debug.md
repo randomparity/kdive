@@ -67,8 +67,8 @@ the next session is refused with `debugger_result_unknown` until one of the acti
 completed. If gdb had not connected to the guest yet, nothing is unknown and a new session can start.
 
 If the System stays held (`system_held`), the virtual machine hangs or another debugger is attached to
-it. The message names the port. The host operator can
-[end the hold](../../operating/runbooks/held-debugger.md) without a reboot of the host.
+it. The message names the port. The host operator can end the hold without a reboot of the host; the
+runbook "System held by a debugger call" says how.
 
 ## Breakpoints and watchpoints
 
