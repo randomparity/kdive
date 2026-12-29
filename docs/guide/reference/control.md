@@ -49,7 +49,8 @@ enqueue.
 A command that the guest may have received is not repeated by itself: its job fails with
 `sysrq_not_repeated`. The request is refused with `reason: "change_result_unknown"` while
 nobody can tell what the last install, boot, power action or SysRq command did; call
-`systems.reprovision` or `systems.teardown`. Remote libvirt fails every command with
+`systems.reprovision` or `systems.teardown`. After a debugger call with an unknown result
+the reason is `debugger_result_unknown`. Remote libvirt fails every command with
 `provider_change_not_recoverable` for now.
 
 | Parameter | Type | Required | Description |
@@ -74,7 +75,8 @@ crashing. KDIVE does not ask the guest again, but goes on looking, and the Syste
 become crashed. The ways out are systems.reprovision and systems.teardown; both destroy the
 evidence in the guest.
 Refused if the provider cannot report a crash, as remote-libvirt (`crash_not_observable`),
-or if the state of the guest is unknown (`change_result_unknown`).
+or if the state of the guest is unknown (`change_result_unknown`,
+`debugger_result_unknown`).
 This operation does not capture a vmcore, and its success alone does not prove the guest
 produced one. Check console evidence before vmcore.fetch, then wait for capture success
 before analysis.
@@ -104,7 +106,8 @@ A failed cycle or reset is not repeated by itself: its job fails with
 `power_not_repeated`, because the guest may have restarted already. Every action except
 resume is refused with `reason: "change_result_unknown"` while nobody can tell what the
 last install, boot, power action or SysRq command did; call `systems.reprovision` or
-`systems.teardown`.
+`systems.teardown`. After a debugger call with an unknown result every action except resume
+and off is refused with `reason: "debugger_result_unknown"`.
 Remote libvirt fails every action except resume with `provider_change_not_recoverable`.
 
 | Parameter | Type | Required | Description |

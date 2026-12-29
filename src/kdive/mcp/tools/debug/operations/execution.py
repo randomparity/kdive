@@ -194,8 +194,8 @@ def _register_debug_continue(
         wait=True, which waits for that stop without resuming again; debug.continue with
         wait=False on a running guest returns 'running' again. Another call on the same session,
         debug.interrupt included, waits while a wait=True continue is in progress; use
-        wait=False when you need to break in. A transport_stall failure leaves the guest's state
-        unknown: call debug.interrupt again or debug.end_session. If gdb refuses the
+        wait=False when you need to break in. A transport_stall failure ends gdb, and the
+        guest's state is unknown: call debug.end_session. If gdb refuses the
         interrupt-back the call fails with debug_attach_failure code interrupt_refused; end the
         session."""
         return await run_engine_op_with_resolver(
@@ -229,8 +229,8 @@ def _register_debug_interrupt(
         first debug call; 'already_halted' when nothing was running. 'attach' and
         'already_halted' send nothing to the guest and return at once. The guest runs between
         calls only after debug.continue with wait=False. If a running guest reports no stop the
-        call fails with infrastructure_failure code transport_stall after up to {halt_s} seconds
-        and the guest's state is unknown; call debug.interrupt again or debug.end_session. If
+        call fails with infrastructure_failure code transport_stall after up to {halt_s} seconds,
+        gdb is ended and the guest's state is unknown; call debug.end_session. If
         gdb refuses the interrupt the call fails with debug_attach_failure code
         interrupt_refused; end the session."""
         return await run_engine_op_with_resolver(

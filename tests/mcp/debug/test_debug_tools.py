@@ -13,11 +13,13 @@ import copy
 import logging
 from dataclasses import replace
 from typing import Any, cast
+from unittest.mock import Mock
 from uuid import UUID, uuid4
 
 import pytest
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
+from pydantic import SecretStr
 
 from kdive.db.repositories import RUNS, SYSTEMS
 from kdive.domain.capacity.state import (
@@ -31,6 +33,7 @@ from kdive.domain.lifecycle.records import System
 from kdive.mcp.auth import RequestContext
 from kdive.mcp.responses import ToolResponse
 from kdive.mcp.tools.debug.introspection import gate as introspect_gate
+from kdive.mcp.tools.debug.operations.runtime import DebugRuntimeResolver
 from kdive.mcp.tools.debug.sessions import lifecycle as debug_lifecycle
 from kdive.mcp.tools.debug.sessions import lifecycle as debug_tools
 from kdive.mcp.tools.debug.sessions.lifecycle import _EXPECTED_CRASH_GDBSTUB_DETAIL
@@ -38,6 +41,7 @@ from kdive.mcp.tools.lifecycle.vmcore.view import CONSOLE_CRASH_GUIDANCE
 from kdive.profiles.provider_policy import ProfilePolicy
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
+from kdive.providers.core.runtime import DebugCapabilities
 from kdive.providers.fault_inject.profile_policy import FaultInjectProfilePolicy
 from kdive.providers.ports.handles import (
     SystemHandle,
@@ -57,6 +61,7 @@ from kdive.security.secrets.system_bootstrap_key import (
     load_system_bootstrap_private_key,
 )
 from kdive.services.debug import lifecycle as debug_service_lifecycle
+from kdive.services.debug.changes import DebugChanges
 from tests.mcp.debug.session_support import (
     FIXED_TIME,
     PROFILE,
@@ -2025,3 +2030,43 @@ def test_start_session_uses_bound_target_policy(migrated_url: str, refusing: boo
                 assert connector.opened == [("debug-provider-target", "gdbstub")]
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("transport", ["gdbstub", "drgn-live"])
+def test_a_provider_that_cannot_record_debugger_calls_starts_no_gdb_session(
+    migrated_url: str, transport: str
+) -> None:
+    async def _run() -> None:
+        async with open_pool(migrated_url) as pool:
+            alloc_id = await granted_allocation(pool)
+            sys_id = await seed_system(pool, alloc_id, SystemState.READY)
+            run_id = await seed_run(pool, sys_id)
+            connector = _FakeConnector()
+            kind = ResourceKind.LOCAL_LIBVIRT
+            runtime = provider_resolver(connector=connector, profile_policy=PROFILE_POLICY).resolve(
+                kind
+            )
+            gdb = DebugCapabilities(attach_seam=Mock(), engine=Mock())
+            resolver = ProviderResolver({kind: replace(runtime, debug=gdb)})
+            handlers = debug_tools.DebugSessionHandlers.from_resolver(
+                resolver,
+                runtime_resolver=DebugRuntimeResolver(
+                    resolver, changes=DebugChanges(pool, SecretStr("credential"))
+                ),
+                secret_registry=SecretRegistry(),
+            )
+            resp = await handlers.start_session(
+                pool, request_context(), run_id=run_id, transport=transport
+            )
+            if transport == "drgn-live":
+                assert resp.data.get("code") != "provider_change_not_recoverable"
+                return
+            assert resp.error_category == "configuration_error"
+            assert resp.data["code"] == "provider_change_not_recoverable"
+            assert connector.opened == [] and await _session_count(pool) == 0
+
+            session_id = await seed_session(pool, run_id, DebugSessionState.LIVE)
+            ended = await handlers.end_session(pool, request_context(), session_id)
+            assert ended.status == "detached"
+
+    asyncio.run(_run())

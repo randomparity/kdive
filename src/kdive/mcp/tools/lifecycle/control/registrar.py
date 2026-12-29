@@ -744,7 +744,8 @@ def _register_control_power(app: FastMCP, pool: AsyncConnectionPool) -> None:
         `power_not_repeated`, because the guest may have restarted already. Every action except
         resume is refused with `reason: "change_result_unknown"` while nobody can tell what the
         last install, boot, power action or SysRq command did; call `systems.reprovision` or
-        `systems.teardown`.
+        `systems.teardown`. After a debugger call with an unknown result every action except resume
+        and off is refused with `reason: "debugger_result_unknown"`.
         Remote libvirt fails every action except resume with `provider_change_not_recoverable`.
         """
         return await power_system(
@@ -792,7 +793,8 @@ def _register_control_force_crash(
         become crashed. The ways out are systems.reprovision and systems.teardown; both destroy the
         evidence in the guest.
         Refused if the provider cannot report a crash, as remote-libvirt (`crash_not_observable`),
-        or if the state of the guest is unknown (`change_result_unknown`).
+        or if the state of the guest is unknown (`change_result_unknown`,
+        `debugger_result_unknown`).
         This operation does not capture a vmcore, and its success alone does not prove the guest
         produced one. Check console evidence before vmcore.fetch, then wait for capture success
         before analysis.
@@ -852,7 +854,8 @@ def _register_control_diagnostic_sysrq(
         A command that the guest may have received is not repeated by itself: its job fails with
         `sysrq_not_repeated`. The request is refused with `reason: "change_result_unknown"` while
         nobody can tell what the last install, boot, power action or SysRq command did; call
-        `systems.reprovision` or `systems.teardown`. Remote libvirt fails every command with
+        `systems.reprovision` or `systems.teardown`. After a debugger call with an unknown result
+        the reason is `debugger_result_unknown`. Remote libvirt fails every command with
         `provider_change_not_recoverable` for now.
         """
         return await diagnostic_sysrq_system(

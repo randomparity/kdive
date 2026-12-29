@@ -28,7 +28,7 @@ from kdive.jobs.payloads import Authorizing, TeardownPayload, run_id_from_payloa
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import ProviderRuntime
-from kdive.providers.ports.work_status import ChangeTarget, WorkState
+from kdive.providers.ports.work_status import ChangeTarget, WorkFound, WorkState
 from kdive.reconciler.repairs.allocations import SYSTEM_RECONCILER_PRINCIPAL
 from kdive.reconciler.repairs.systems import SystemRepairProgress
 from kdive.security import audit
@@ -174,10 +174,18 @@ def _inspect(runtime: ProviderRuntime, hold: Hold, same_daemon: bool) -> EffectR
         effect.call,
         ChangeTarget(effect.system_id, effect.domain_name),
     )
-    if answer.found is not None:
+    # Another host, or this one after a reboot, says nothing about how the old QEMU was.
+    if answer.found is not None and (same_daemon or answer.found is not WorkFound.UNKNOWN):
         return EffectResult(answer.found.value)
-    if answer.state is not WorkState.UNKNOWN:
+    if answer.state in (WorkState.RUNNING, WorkState.WRONG_TARGET):
         return None
+    if answer.detail:
+        _log.warning(
+            "reconciler: system %s stays held by its %s: %s",
+            effect.system_id,
+            effect.operation,
+            answer.detail,
+        )
     presence = runtime.domain_presence
     # A fault here propagates: a target that cannot be reached stays held.
     gone = presence is not None and not presence.is_defined(effect.domain_name)

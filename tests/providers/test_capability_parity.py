@@ -60,6 +60,11 @@ _WAIVERS: dict[str, str] = {
         "remote-libvirt has no way yet to prove that an interrupted change has ended, so ordinary "
         "provision and teardown are refused there until #3934.",
     ),
+    **dict.fromkeys(
+        ("port:work_status", "port:debug.make_recorded"),
+        "remote-libvirt cannot yet report whether an interrupted debugger call has ended, so the "
+        "gdb debugger is refused there until #3934.",
+    ),
     "port:domain_presence": (
         "the stranded observation serves local-libvirt, where #3138 and ADR-0752's inventory "
         "declaration live; a remote stranded System stays stranded (ADR-0816 amendment, #3574)."

@@ -44,6 +44,7 @@ from kdive.providers.shared.debug_common.gdbmi.core.engine import (
     parse_mi_records,
 )
 from kdive.providers.shared.debug_common.gdbmi.core.execution import ExecutionControl
+from kdive.providers.shared.debug_common.gdbmi.core.mi_controller import timeout_error
 from kdive.providers.shared.debug_common.gdbmi.core.mi_protocol import (
     disassembly_rows,
     evaluate_value,
@@ -93,6 +94,9 @@ class _FakeMiController:
 
     def exit(self) -> None:
         self.exited = True
+
+    def kill(self) -> None:
+        self.exit()
 
 
 class _TimeoutGdbController:
@@ -3007,7 +3011,7 @@ def test_actual_attach_validates_target_and_cleans_up_failure(
         # The attachment's owner, not the engine, exits gdb before removing its symbols (ADR-0799).
         assert failure.value.attachment is not None
         assert failure.value.attachment.controller is controller
-        assert not controller.exited
+        assert not controller.exited and not failure.value.attachment.failed
     else:
         attachment = engine.attach(
             host="127.0.0.1",
@@ -3198,3 +3202,94 @@ def test_read_with_stale_selection_is_unknown_thread(tmp_path: Path) -> None:
             read()
         assert exc.value.details["code"] == "unknown_thread"
     assert attachment.selected_thread == "3"
+
+
+@pytest.mark.parametrize(
+    "silent", ["-target-select remote 127.0.0.1:4242", "-gdb-set remotetimeout 30"]
+)
+def test_an_attach_that_gdb_does_not_answer_is_not_tried_again(tmp_path: Path, silent: str) -> None:
+    """The answer to the first try would be taken for the answer to the second."""
+
+    class Silent(_FakeMiController):
+        def write(self, command: str, *, timeout_sec: float) -> list[dict[str, object]]:
+            records = super().write(command, timeout_sec=timeout_sec)
+            if command == silent:
+                raise timeout_error(command, timeout_sec)
+            return records
+
+    controller = Silent()
+    engine = GdbMiEngine(
+        controller_factory=lambda command: controller,
+        gdb_path_finder=lambda name: "/test/gdb",
+        host_arch_finder=lambda: "x86_64",
+        sleep=lambda seconds: None,
+    )
+    symbols = tmp_path / "vmlinux"
+    symbols.write_bytes(b"test symbols")
+    with pytest.raises(GdbMiAttachFailure) as failure:
+        engine.attach(
+            host="127.0.0.1",
+            port=4242,
+            vmlinux_path=symbols,
+            transcript_path=tmp_path / "transcript.jsonl",
+        )
+    cause = failure.value.cause
+    assert isinstance(cause, CategorizedError)
+    assert cause.category is ErrorCategory.DEBUG_ATTACH_FAILURE
+    assert cause.details["stalled"] is True and cause.details["command"] == silent
+    assert controller.written.count(silent) == 1 and controller.written[-1] == silent
+    assert failure.value.attachment is not None and failure.value.attachment.failed
+
+
+def test_gdb_reports_a_refused_port_before_the_limit_for_one_command(tmp_path: Path) -> None:
+    """Otherwise it would count as a gdb that does not answer, with an unknown result."""
+    connect = "-target-select remote 127.0.0.1:4242"
+    refused: list[dict[str, object]] = [
+        {"type": "result", "message": "error", "payload": {"msg": "Connection refused."}}
+    ]
+    controller = _FakeMiController(responses={connect: refused})
+    engine = GdbMiEngine(
+        controller_factory=lambda command: controller,
+        gdb_path_finder=lambda name: "/test/gdb",
+        host_arch_finder=lambda: "x86_64",
+        sleep=lambda seconds: None,
+    )
+    symbols = tmp_path / "vmlinux"
+    symbols.write_bytes(b"test symbols")
+    with pytest.raises(GdbMiAttachFailure) as failure:
+        engine.attach(
+            host="127.0.0.1",
+            port=4242,
+            vmlinux_path=symbols,
+            transcript_path=tmp_path / "transcript.jsonl",
+        )
+    before = controller.written[: controller.written.index(connect)]
+    limits = [c.split()[-1] for c in before if c.startswith("-gdb-set tcp connect-timeout ")]
+    assert len(limits) == 1 and int(limits[0]) < 10
+    assert controller.written.count(connect) == 3
+    assert failure.value.attachment is not None and not failure.value.attachment.failed
+    assert isinstance(failure.value.cause, CategorizedError)
+    assert "stalled" not in failure.value.cause.details
+
+
+def test_a_stall_in_the_module_commands_stays_a_stall(tmp_path: Path) -> None:
+    """Otherwise the session would go on, and take the late answer for the next one."""
+
+    class Silent(_FakeMiController):
+        silent = ""
+
+        def write(self, command: str, *, timeout_sec: float) -> list[dict[str, object]]:
+            if self.silent in command:
+                raise timeout_error(command, timeout_sec)
+            return super().write(command, timeout_sec=timeout_sec)
+
+    responses = _two_module_responses()
+    responses[_srcversion_cmd("0x2000")] = _eval('"SRC123"')
+    controller = Silent(responses=responses)
+    engine = _engine_with_resolver(ModuleDebuginfo(Path("/x/ext4.ko"), "SRC123", None))
+    for silent in ("-data-evaluate-expression", "add-symbol-file"):
+        controller.silent = silent
+        with pytest.raises(CategorizedError) as exc:
+            _load(engine, _attachment(controller, tmp_path), "ext4")
+        assert exc.value.details["code"] == "transport_stall"
+        assert silent in str(exc.value.details["command"])

@@ -55,6 +55,9 @@ class _DoneController:
     def exit(self) -> None:
         return None
 
+    def kill(self) -> None:
+        return None
+
 
 def _elf(tmp_path: Path, e_machine: int) -> Path:
     ident = b"\x7fELF" + bytes([2, 1, 1]) + b"\x00" * 9

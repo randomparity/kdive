@@ -53,6 +53,9 @@ class _NoopGdbController:
     def exit(self) -> None:
         return None
 
+    def kill(self) -> None:
+        return None
+
 
 class _RecordingConsoleSnapshotter:
     def __init__(self, snapshot: bytes | None) -> None:

@@ -90,6 +90,9 @@ def register(
 
         Refused after a reprovision or an install of another Run, because the guest may no longer
         run the kernel that this Run booted; `data.reason` and the next action say what to do.
+        After a debugger call with an unknown result it is refused with `debugger_result_unknown`.
+        A `gdbstub` session is refused on remote libvirt (`provider_change_not_recoverable`) and if
+        the server does not run as a systemd service (`service_run_missing`).
 
         A `gdbstub` session on a System whose guest architecture differs from the worker host's
         (e.g. a ppc64le guest on an x86_64 host) needs a multiarch-capable gdb on the worker; a

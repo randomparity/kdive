@@ -4,8 +4,8 @@ The remote-libvirt provider runs QEMU/KVM guests on a separate Linux host. The K
 connects over mutually authenticated libvirt TLS; it needs no local KVM. Remote-libvirt is
 opt-in through a `[[remote_libvirt]]` instance in the `systems.toml` inventory.
 
-> **Provision, reprovision, teardown, kernel installs, power actions, forced crashes, SysRq commands and
-> new vmcore captures are refused for now.**
+> **Provision, reprovision, teardown, kernel installs, power actions, forced crashes, SysRq commands, gdb
+> sessions and new vmcore captures are refused for now.**
 > Provision, teardown and `runs.install` fail with
 > `provider_change_not_recoverable`, except for Systems that the provider-host authority owns,
 > because KDIVE cannot yet prove that an interrupted request on another host has ended (#3940, #3942).
@@ -15,6 +15,8 @@ opt-in through a `[[remote_libvirt]]` instance in the `systems.toml` inventory.
 > guest on another host crashed (#3934). A new capture with `vmcore.fetch` fails with
 > `provider_change_not_recoverable` for every remote System, also for one that was crashed before the
 > upgrade (#3943). Cores that were published before stay readable.
+> gdb sessions are refused too: `debug.start_session` with `gdbstub` and every debugger call fail with
+> `provider_change_not_recoverable`. Sessions with `drgn-live` work (#3989, #3934).
 > Reprovision is refused for every remote System (#3941). Before you upgrade to this version, tear
 > down every remote System.
 
