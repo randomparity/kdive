@@ -68,6 +68,20 @@ that the build is kept for as long as the hold.
 `test_converted_capture.py` runs the cases for a vmcore capture, and cuts the call before its first
 object, between the two, and after both. It checks that only the attempt that wrote a pair publishes it.
 
+Two modules run their tests over the recorded operations that keep the guest, except `debug_detach`.
+`test_teardown_after_changes.py` requests a teardown during an interrupted change. It checks that
+nothing destroys the guest before both proofs, whichever comes first; an SSH key change needs only
+the end of its worker. It also requests a teardown or a reprovision after a change with an unknown
+result, which an SSH key change never has. The guest is destroyed once, and the artifact of its Run
+remains. `test_current_install.py` has the reprovision after an install and a boot, and a System that
+crashed for a capture cannot be reprovisioned.
+
+`test_lost_sessions_and_witness.py` ends every database session during the call, and restarts the
+host while the witness is out. It also covers both calls of a reprovision. If a server is lost while
+its gdb is attached, the state of the guest is unknown, so an install that waited for the debugger is
+refused. The loss of all sessions during `debug.continue`, or another recorded call of the debugger
+after the attach, is not covered yet and waits for #4082.
+
 ## Metered capacity
 
 `test_slot_return.py` checks the slot of a seeded Allocation. `test_metered_cleanup.py`,
@@ -78,11 +92,15 @@ nothing until the save is committed. Unless the worker is lost or late, it also 
 being saved. If no provider call was ever made for the System, there is nothing to wait for, and the
 slot is free without a teardown.
 
+`test_metered_hosts.py` changes something else during the cleanup: a queued request is canceled, the
+host's cap changes, or the machine moves or is replaced. A slot that a higher cap adds is granted
+during the cleanup.
+
 `metered.py` computes the expected charge from the saved interval and the saved rate, without the
 product's pricing code. A stop that the product never reaches fails the test after 30 seconds.
 
 An unknown result, a host reboot and an outage of the witness are tested without a bill, in
-`test_slot_return.py`, `test_effect_recovery.py` and `test_converted.py`.
+`test_slot_return.py`, `tests/reconciler/test_effect_recovery.py` and `test_converted.py`.
 
 ## Observations for #3921
 
