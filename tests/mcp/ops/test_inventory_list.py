@@ -83,7 +83,7 @@ async def _resource(conn: psycopg.AsyncConnection) -> UUID:
 
 async def _alloc(
     conn: psycopg.AsyncConnection,
-    resource_id: UUID,
+    resource_id: UUID | None,
     project: str,
     principal: str,
     state: AllocationState = AllocationState.ACTIVE,
@@ -178,6 +178,18 @@ def _allocations(resp: ToolResponse) -> list[dict[str, object]]:
         for item in resp.items
         if item.data["kind"] == "allocation"
     ]
+
+
+def test_allocation_released_before_placement_has_a_null_resource_id(migrated_url: str) -> None:
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            async with pool.connection() as conn:
+                await _alloc(conn, None, "proj-a", "alice", AllocationState.RELEASED)
+            ctx = _ctx(platform_roles=frozenset({PlatformRole.PLATFORM_AUDITOR}))
+            resp = await inventory_tools.list_inventory(pool, ctx)
+        assert [row["resource_id"] for row in _allocations(resp)] == [None]
+
+    asyncio.run(_run())
 
 
 # ---- authorization ----------------------------------------------------------------
