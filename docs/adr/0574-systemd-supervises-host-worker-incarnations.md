@@ -230,6 +230,20 @@ The design does not protect two trusted local operators from sequentially replac
 each other's live stack. That host is a single-flow development resource; callers needing concurrent
 stacks use separate hosts.
 
+### Amendment (2026-12-28): the live server and reconciler are system units too (#3989)
+
+They run in `kdive-live-server.service` and `kdive-live-reconciler.service`, so that the
+[service witness](0902-claim-begin-settle-and-recover-job-work.md) can record their starts and ends.
+They still run as the operator, from the operator's checkout, each with its own database login.
+A host without these units must run the installer or the role again; there is no fallback.
+
+The launcher writes the environment of each service to a file in `/run/kdive/live-stack` that only
+the operator can read, because a unit does not inherit the environment of a shell.
+
+Members of `kdive-live-control` may start, stop and restart exactly these two units through a polkit
+rule. They get no other unit and no other action. judgment: the group already controls the workers,
+and `sudo` in the launcher stays rejected for the reasons below.
+
 ## Considered & rejected
 
 - **A long-running host orchestration daemon.** Continuous monitoring shortens recovery latency but

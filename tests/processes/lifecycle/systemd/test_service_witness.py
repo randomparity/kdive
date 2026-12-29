@@ -10,6 +10,7 @@ import asyncio
 import errno
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -22,6 +23,7 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
+from psycopg.conninfo import make_conninfo
 from pydantic import SecretStr
 
 from kdive.config.core_settings import SERVICE_RUN_SOCKET
@@ -379,6 +381,57 @@ def test_the_stop_command_of_the_unit_asks_for_the_end(
             assert command.wait(20) == status
 
 
+def test_the_installer_uses_the_same_command_to_ask_for_a_check(tmp_path: Path) -> None:
+    path = tmp_path / "w.sock"
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(str(path))
+        listener.listen()
+        listener.settimeout(20)
+        with subprocess.Popen(
+            [sys.executable, "-I", str(END_SCRIPT), "--check"],
+            env={SERVICE_RUN_SOCKET.name: str(path)},
+            stderr=subprocess.PIPE,
+            text=True,
+        ) as command:
+            connection, _address = listener.accept()
+            with connection:
+                assert connection.recv(16) == b"check\n"
+                connection.sendall(b'{"error": "no"}\n')
+            _out, shown = command.communicate(timeout=20)
+    assert command.returncode == 1
+    assert shown == "the service witness cannot record the starts of services: no\n"
+
+
+def test_a_check_records_nothing_and_needs_no_unit(systemd: FakeSystemd) -> None:
+    systemd.contains(os.getpid(), path="/system.slice/other.service")
+    assert systemd.ask("check") == {}
+    assert systemd.rows() == {}
+
+
+def test_a_check_finds_a_login_that_may_not_record(
+    systemd: FakeSystemd, authority_role_dsns: _RoleDsns
+) -> None:
+    systemd.dsn = authority_role_dsns("kdive_server")
+    role = "the database login does not have the role kdive_lifecycle_witness"
+    assert systemd.ask("check") == {"error": role}
+
+
+def test_a_check_finds_a_database_without_the_schema(systemd: FakeSystemd) -> None:
+    systemd.dsn = make_conninfo(systemd.dsn, dbname="postgres")
+    reply = systemd.ask("check")
+    assert reply == {"error": "the database did not accept the request (UndefinedFunction)"}
+
+
+@pytest.mark.parametrize("service", ["server", "reconciler"])
+def test_the_units_of_the_live_stack_are_known(systemd: FakeSystemd, service: str) -> None:
+    systemd.cgroup = f"/system.slice/kdive-live-{service}.service"
+    (systemd.tmp / "cg" / systemd.cgroup[1:]).mkdir()
+    run = systemd.starts()
+    reply = systemd.ask("start")
+    assert list(reply) == ["credential"], reply
+    assert systemd.rows()[run][2] == service
+
+
 def _private(tmp_path: Path) -> Path:
     (tmp_path / "a/b").mkdir(parents=True, mode=0o755)
     file = tmp_path / "a/b/dsn"
@@ -436,9 +489,9 @@ def test_a_connection_error_shows_only_its_type(
     """In ``u:a@b@host`` the password ends at the first ``@``, and the rest becomes the host."""
     systemd.dsn = "postgresql://" + f"u:a@{wrong_host}/db"
     reply = systemd.ask("start")
-    assert reply == {"error": "the database did not record the service run"}
     shown = capsys.readouterr().err
-    assert "Error" in shown
+    assert re.fullmatch(r"the database did not accept the request \(\w+Error\)", reply["error"])
+    assert shown == reply["error"] + "\n"
     assert "secret" not in shown
 
 

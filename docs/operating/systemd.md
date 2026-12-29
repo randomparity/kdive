@@ -103,7 +103,10 @@ process a secret for that start. The gdb debugger needs this: without the witnes
 with `service_run_missing`.
 
 The [live-worker lifecycle installer](../../deploy/systemd/README.md#fixed-live-worker-lifecycle-contract)
-installs the witness and a drop-in for `kdive-server.service` and `kdive-reconciler.service`. If
+installs the witness and a drop-in for `kdive-server.service` and `kdive-reconciler.service`. Start the
+database and apply the migrations first: the installer writes this drop-in only after the witness has
+proved that it can record. If it cannot, the installer says why and leaves both units as they are;
+correct the cause and run it again. If
 `/opt/kdive` is the checkout itself, pass `--source /opt/kdive`. Restart both units after the
 installation. The witness uses the installer's lifecycle DSN, so that DSN must name the same
 database as `kdive.env`. It needs systemd 254 and Linux 6.5 or later, and was tested with
@@ -127,9 +130,12 @@ reads that file after `kdive.env`. systemd reads it as root, so mode 0600 and ow
     'import psycopg; psycopg.connect(open("/etc/kdive/credentials/live-worker-witness.dsn").read().strip()).close()'
   ```
 
-  No output means that the connection works, but the database did not accept the record. Look at the
-  log of PostgreSQL. Check that the migrations are applied, and that the login of the DSN has the role
-  `kdive_lifecycle_witness`.
+  No output means that the connection works. Then one of these is the cause:
+
+  - The witness refused the file of the DSN before it connected. Its journal then names the file or
+    directory and the rule, `must belong to root` or `have mode 0600`. Run the installer again.
+  - The database did not accept the record. Check that the migrations are applied, and that the login
+    of the DSN has the role `kdive_lifecycle_witness`. The log of PostgreSQL has the details.
 
 - **The end cannot be recorded.** The stop takes at most about 20 seconds longer and does not fail.
   The next start of the unit on this host records the missed end. The same holds after a power loss
