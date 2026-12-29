@@ -10,9 +10,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Literal
 from uuid import UUID, uuid4
@@ -30,6 +30,8 @@ from kdive.domain.lifecycle.records import DebugSession, System
 from kdive.providers.core.runtime import MakeRecorded, ProviderRuntime
 from kdive.providers.ports.debug import DebuggerStalled
 from kdive.providers.ports.work_status import ChangeTarget, WorkState
+from kdive.security import audit
+from kdive.security.authz.context import RequestContext
 from kdive.services.debug.sessions import ENDS_PROCESS, RESTARTS_GUEST, restarted_since
 from kdive.services.effects import (
     Effect,
@@ -47,8 +49,6 @@ _log = logging.getLogger(__name__)
 
 _SAVE_TIMEOUT_S = 5.0
 
-# Writes the audit entry of a call in the transaction that closes its change.
-type AuditEntry = Callable[[AsyncConnection], Awaitable[object]]
 type GuestExecution = Literal["running", "halted", "unknown"]
 
 
@@ -61,13 +61,66 @@ class Leave(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
+class DebugRequest:
+    """What a user asked for, as the audit entry of the call names it."""
+
+    principal: str
+    agent_session: str | None
+    tool: str
+    transition: str
+    args: Mapping[str, object] = field(default_factory=dict)
+
+    def event(self, session: DebugSession, outcome: str = "") -> audit.AuditEvent:
+        """Return the entry for ``session``. Without ``outcome`` the call has succeeded."""
+        return audit.AuditEvent(
+            tool=self.tool,
+            object_kind="debug_sessions",
+            object_id=session.id,
+            transition=f"{self.transition}:{outcome}" if outcome else self.transition,
+            args={"session_id": str(session.id), "run_id": str(session.run_id), **self.args},
+            project=session.project,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class _Call:
+    """A debugger call on the guest. ``request`` is ``None`` if the server makes it by itself."""
+
+    session: DebugSession
+    request: DebugRequest | None
+
+
+type _Checked = tuple[System, DebugRequest | None]
+
+
+@dataclass(frozen=True, slots=True)
 class _End:
-    """How a change ended. ``proof`` is still to be asked for: it returns what is not proved yet."""
+    """How a change ended. ``proof`` is still to be asked for: it returns what is not proved yet.
+
+    ``failed`` is about a completed call to which gdb answered with an error.
+    """
 
     system_id: UUID
     result: EffectResult
+    of: _Call
     proof: Callable[[], str | None] | None = None
-    entry: AuditEntry | None = None
+    failed: bool = False
+
+    async def save_entry(self, conn: AsyncConnection, change_id: UUID) -> None:
+        """Save the audit entry of the call if a user asked for it."""
+        request = self.of.request
+        if request is None:
+            return
+        outcome: str = self.result.value
+        if self.result is EffectResult.COMPLETED:
+            outcome = "failed" if self.failed else ""
+        await audit.record_change(
+            conn,
+            principal=request.principal,
+            agent_session=request.agent_session,
+            event=request.event(self.of.session, outcome),
+            change_id=change_id,
+        )
 
 
 class DebugChanges:
@@ -88,12 +141,13 @@ class DebugChanges:
         session: DebugSession,
         operation: EffectOperation,
         call: Callable[[], T],
-        entry_for: Callable[[T], AuditEntry | None] = lambda _answer: None,
+        request: DebugRequest,
+        failed: Callable[[T], bool] = lambda _answer: False,
     ) -> T:
         """Save the change, run the blocking ``call`` in a thread and close the change.
 
-        The audit entry that ``entry_for`` returns for the answer is saved together with the end of
-        the change, also if that succeeds only later.
+        The caller is saved with the change, and the audit entry with its end, whatever the result
+        is and also if the end is saved only later. ``failed`` says whether an answer is an error.
 
         Raises:
             SystemHeld: Another change to the System is unfinished.
@@ -101,18 +155,25 @@ class DebugChanges:
         """
         record = self.require_recordable(runtime)
 
-        async def check(conn: AsyncConnection, system_id: UUID) -> System:
+        async def check(conn: AsyncConnection, system_id: UUID) -> _Checked:
             own_run = await self.own_run(conn, runtime)
-            return await _require_same_guest(conn, session.id, system_id, own_run)
+            return await _require_same_guest(conn, session.id, system_id, own_run), request
 
-        effect = await self._begin(runtime, session.id, operation, check)
-        assert effect is not None  # the check refuses, or returns the System
-        return await self._call(record, runtime, effect, call, entry_for)
+        begun = await self._begin(runtime, session.id, operation, check)
+        assert begun is not None  # the check refuses, or returns the System
+        return await self._call(record, runtime, *begun, call, failed)
 
     async def leave(
-        self, runtime: ProviderRuntime, session_id: UUID, let_go: Callable[[Leave], None]
+        self,
+        runtime: ProviderRuntime,
+        session_id: UUID,
+        let_go: Callable[[Leave], None],
+        ctx: RequestContext | None,
     ) -> GuestExecution:
         """Let gdb leave the guest of a session by the blocking ``let_go``, as a recorded change.
+
+        The change names the user who ended the session. If nobody did, it names ``ctx``, whose call
+        needs this, or no one if the server does it by itself.
 
         Nothing is recorded, and ``let_go`` is not called, where the guest is to stay untouched. The
         caller then kills gdb, which sends nothing.
@@ -123,18 +184,21 @@ class DebugChanges:
         """
         record, how = self.require_recordable(runtime), Leave.UNTOUCHED
 
-        async def check(conn: AsyncConnection, system_id: UUID) -> System | None:
+        async def check(conn: AsyncConnection, system_id: UUID) -> _Checked | None:
             nonlocal how
             await require_free(conn, system_id)
             system = await SYSTEMS.get(conn, system_id)
             how = Leave.UNTOUCHED if system is None else await _leave(conn, session_id, system)
-            return None if how is Leave.UNTOUCHED else system
+            if system is None or how is Leave.UNTOUCHED:
+                return None
+            return system, await _detach_request(conn, session_id, system, ctx)
 
+        operation = EffectOperation.DEBUG_DETACH
         try:
-            effect = await self._begin(runtime, session_id, EffectOperation.DEBUG_DETACH, check)
-            if effect is None:
+            begun = await self._begin(runtime, session_id, operation, check)
+            if begun is None:
                 return "unknown"
-            await self._call(record, runtime, effect, lambda: let_go(how))
+            await self._call(record, runtime, *begun, lambda: let_go(how))
         except CategorizedError as exc:
             if exc.details.get("code") not in ("system_gone", "transport_stall"):
                 raise
@@ -146,14 +210,15 @@ class DebugChanges:
         record: MakeRecorded,
         runtime: ProviderRuntime,
         effect: Effect,
+        of: _Call,
         call: Callable[[], T],
-        entry_for: Callable[[T], AuditEntry | None] = lambda _answer: None,
+        failed: Callable[[T], bool] = lambda _answer: False,
     ) -> T:
         target = ChangeTarget(effect.system_id, effect.domain_name)
         try:
             answer = await asyncio.to_thread(lambda: record(effect.call, target, call))
         except DebuggerStalled as stall:
-            unproved = await self._end(effect.id, _end_of_stalled(stall, runtime, effect))
+            unproved = await self._end(effect.id, _end_of_stalled(stall, runtime, effect, of))
             if unproved:
                 raise CategorizedError(
                     f"{stall}. The System stays held, because the call may still act: {unproved}",
@@ -163,9 +228,9 @@ class DebugChanges:
             raise
         except Exception:
             # An error of gdb does not say how far the call got.
-            await self._end(effect.id, _End(effect.system_id, EffectResult.PARTIAL))
+            await self._end(effect.id, _End(effect.system_id, EffectResult.PARTIAL, of))
             raise
-        end = _End(effect.system_id, EffectResult.COMPLETED, entry=entry_for(answer))
+        end = _End(effect.system_id, EffectResult.COMPLETED, of, failed=failed(answer))
         await self._end(effect.id, end)
         return answer
 
@@ -224,27 +289,29 @@ class DebugChanges:
         runtime: ProviderRuntime,
         session_id: UUID,
         operation: EffectOperation,
-        check: Callable[[AsyncConnection, UUID], Awaitable[System | None]],
-    ) -> Effect | None:
+        check: Callable[[AsyncConnection, UUID], Awaitable[_Checked | None]],
+    ) -> tuple[Effect, _Call] | None:
         """Save the change if ``check`` returns the System, which it reads under the lock."""
         credential, recovery = self._credential, runtime.change_recovery
         assert credential is not None and recovery is not None  # the caller has checked
-        change_id, system_id = uuid4(), None
+        change_id, system_id, of = uuid4(), None, None
         try:
             async with self._pool.connection() as conn:
                 session = await DEBUG_SESSIONS.get(conn, session_id)
                 run = None if session is None else await RUNS.get(conn, session.run_id)
                 system_id = None if run is None else run.system_id
-                if system_id is None:
+                if session is None or system_id is None:
                     raise _refusal("the System of this session is gone", "system_gone")
                 async with (
                     conn.transaction(),
                     advisory_xact_lock(conn, LockScope.SYSTEM, system_id),
                 ):
-                    system = await check(conn, system_id)
-                    if system is None:
+                    checked = await check(conn, system_id)
+                    if checked is None:
                         return None
-                    return await begin_for_service(
+                    system, request = checked
+                    of = _Call(session, request)
+                    effect = await begin_for_service(
                         conn,
                         change_id,
                         system_id,
@@ -252,11 +319,17 @@ class DebugChanges:
                         operation,
                         local_endpoint=recovery.local_endpoint,
                         credential=credential,
+                        requested_by=None if request is None else request.principal,
+                        requested_agent_session=(
+                            None if request is None else request.agent_session
+                        ),
+                        debug_session=session_id,
                     )
+                    return effect, of
         except psycopg.Error as exc:
-            if system_id is not None:
+            if system_id is not None and of is not None:
                 # The database may have saved the change before the reply was lost.
-                await self._end(change_id, _End(system_id, EffectResult.NOTHING))
+                await self._end(change_id, _End(system_id, EffectResult.NOTHING, of))
             raise CategorizedError(
                 "the database did not confirm the change, so the debugger was not called; "
                 "try again",
@@ -297,8 +370,8 @@ class DebugChanges:
                     conn, change_id, end.system_id, end.result, credential=self._credential
                 )
                 # Not closed here: it was before, with its entry, or this start has ended.
-                if closed and end.entry is not None:
-                    await end.entry(conn)
+                if closed:
+                    await end.save_entry(conn, change_id)
         except Exception as exc:  # noqa: BLE001 - one change must not stop the sweep for the others
             _log.warning(
                 "the end of debugger change %s was not saved (%s); it is tried again, and system "
@@ -312,7 +385,9 @@ class DebugChanges:
         return None
 
 
-def _end_of_stalled(stall: DebuggerStalled, runtime: ProviderRuntime, effect: Effect) -> _End:
+def _end_of_stalled(
+    stall: DebuggerStalled, runtime: ProviderRuntime, effect: Effect, of: _Call
+) -> _End:
     """Say how the call of a gdb that did not answer ends, and what has to be proved before."""
 
     def proof() -> str | None:
@@ -327,7 +402,7 @@ def _end_of_stalled(stall: DebuggerStalled, runtime: ProviderRuntime, effect: Ef
         return answer.detail or "the provider cannot say that it is done with the call"
 
     result = EffectResult.UNKNOWN if stall.reached_guest else EffectResult.PARTIAL
-    return _End(effect.system_id, result, proof)
+    return _End(effect.system_id, result, of, proof)
 
 
 async def _require_same_guest(
@@ -359,6 +434,29 @@ async def _require_same_guest(
             "session_outdated",
         )
     return system
+
+
+async def _detach_request(
+    conn: AsyncConnection, session_id: UUID, system: System, ctx: RequestContext | None
+) -> DebugRequest | None:
+    """Return who ended the session, from its audit entry, or else the user whose call needs it.
+
+    The sweep can be faster than the call of the user who ended the session.
+    """
+    cursor = await conn.execute(
+        "SELECT principal, agent_session FROM audit_log "
+        "WHERE tool = 'debug.end_session' AND object_kind = 'debug_sessions' AND object_id = %s "
+        "AND change_id IS NULL",
+        (session_id,),
+    )
+    user: tuple[str, str | None] | None = await cursor.fetchone()
+    # A user whose session needs the port of another project's gdb is not named in that project.
+    if user is None and ctx is not None and system.project in ctx.projects:
+        user = ctx.principal, ctx.agent_session
+    if user is None:
+        return None
+    principal, agent_session = user
+    return DebugRequest(principal, agent_session, "debug.end_session", "detach")
 
 
 async def _leave(conn: AsyncConnection, session_id: UUID, system: System) -> Leave:

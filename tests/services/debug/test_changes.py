@@ -29,15 +29,16 @@ from kdive.providers.ports.work_status import (
     WorkFound,
     WorkState,
 )
-from kdive.security import audit
+from kdive.security.authz.context import RequestContext
 from kdive.services.debug import changes as debug_changes
-from kdive.services.debug.changes import DebugChanges, Leave
+from kdive.services.debug.changes import DebugChanges, DebugRequest, Leave
 from kdive.services.effects import EffectOperation, EffectResult, SystemHeld, is_held
 from tests.mcp.debug.session_support import request_context
 from tests.reconciler.conftest import connect, seed_debug_session, seed_run, seed_system
 from tests.support.effects import add_service_run, hold_system, release_hold
 
 BREAKPOINT = EffectOperation.DEBUG_BREAKPOINT
+REQUEST = DebugRequest("user-1", "s", "debug.set_breakpoint", "set_breakpoint")
 
 
 @dataclass
@@ -58,7 +59,7 @@ class _Case:
             self.calls += 1
             return "answer" if call is None else call()
 
-        return await self.changes.make(self.runtime, session, BREAKPOINT, count)
+        return await self.changes.make(self.runtime, session, BREAKPOINT, count, REQUEST)
 
     async def results(self) -> list[tuple[Any, ...]]:
         cursor = await self.owner.execute(
@@ -126,6 +127,7 @@ def test_an_error_of_the_debugger_closes_the_change_as_partial(
             await case.make(fail)
         assert raised.value is stall
         assert await case.results() == [("debug_breakpoint", "partial", "service")]
+        assert await _entries(case) == [_entry("set_breakpoint:partial")]
         assert await case.make() == "answer"  # the state of the guest does not count as unknown
 
     _run(migrated_url, authority_role_dsns, drive)
@@ -305,6 +307,7 @@ def test_a_lost_reply_to_the_save_makes_no_call_and_leaves_no_hold(
         assert case.calls == 0
         expected = [("debug_breakpoint", "nothing", "service")] if saved else []
         assert await case.results() == expected and not await case.held()
+        assert await _entries(case) == ([_entry("set_breakpoint:nothing")] if saved else [])
 
     _run(migrated_url, authority_role_dsns, drive)
 
@@ -337,59 +340,116 @@ def test_an_end_that_was_not_saved_is_saved_later(
     _run(migrated_url, authority_role_dsns, drive)
 
 
-async def _entry(conn: psycopg.AsyncConnection) -> None:
-    event = audit.AuditEvent("debug.set_breakpoint", "debug_sessions", uuid4(), "set", {}, "proj")
-    await audit.record(conn, request_context(), event)
-
-
-async def _make_audited(case: _Case, entry: debug_changes.AuditEntry = _entry) -> str:
-    session = await DEBUG_SESSIONS.get(case.owner, case.session)
-    assert session is not None
-    return await case.changes.make(
-        case.runtime, session, BREAKPOINT, lambda: "answer", lambda _answer: entry
+async def _entries(case: _Case) -> list[tuple[Any, ...]]:
+    cursor = await case.owner.execute(
+        "SELECT a.principal, a.transition, a.on_behalf_of, e.requested_by, "
+        "e.requested_agent_session, e.debug_session = a.object_id "
+        "FROM audit_log a LEFT JOIN effects e ON e.id = a.change_id ORDER BY a.ts"
     )
+    return await cursor.fetchall()
 
 
-async def _entries(case: _Case) -> int:
-    cursor = await case.owner.execute("SELECT 1 FROM audit_log")
-    return len(await cursor.fetchall())
+def _entry(transition: str) -> tuple[Any, ...]:
+    return ("user-1", transition, None, "user-1", "s", True)
 
 
 @pytest.mark.parametrize("error", [psycopg.OperationalError, ValueError])
 def test_a_change_stays_open_as_long_as_its_audit_entry_is_not_saved(
-    migrated_url: str, authority_role_dsns: Callable[[str], str], error: type[Exception]
+    migrated_url: str,
+    authority_role_dsns: Callable[[str], str],
+    monkeypatch: pytest.MonkeyPatch,
+    error: type[Exception],
 ) -> None:
     async def drive(case: _Case) -> None:
-        broken = True
+        save = debug_changes._End.save_entry
 
-        async def entry(conn: psycopg.AsyncConnection) -> None:
-            await _entry(conn)
-            if broken:
-                raise error("not saved")
+        async def broken(*args: Any) -> None:
+            await save(*args)
+            raise error("not saved")
 
-        assert await _make_audited(case, entry) == "answer"
-        assert await case.held() and await _entries(case) == 0
-        broken = False
+        with monkeypatch.context() as patch:
+            patch.setattr(debug_changes._End, "save_entry", broken)
+            assert await case.make() == "answer"
+            assert await case.held() and await _entries(case) == []
         await case.changes.save_unsaved()
-        assert not await case.held() and await _entries(case) == 1
+        assert not await case.held() and await _entries(case) == [_entry("set_breakpoint")]
 
     _run(migrated_url, authority_role_dsns, drive)
 
 
 def test_a_lost_reply_to_the_end_does_not_repeat_the_audit_entry(
-    migrated_url: str, authority_role_dsns: Callable[[str], str]
+    migrated_url: str, authority_role_dsns: Callable[[str], str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def drive(case: _Case) -> None:
-        async def saved_but_lost(conn: psycopg.AsyncConnection) -> None:
-            await _entry(conn)
+        save = debug_changes._End.save_entry
+
+        async def saved_but_lost(end: Any, conn: psycopg.AsyncConnection, change: UUID) -> None:
+            await save(end, conn, change)
             await conn.execute("COMMIT")
             raise psycopg.OperationalError("connection lost")
 
-        assert await _make_audited(case, saved_but_lost) == "answer"
-        assert case.changes._unsaved and await _entries(case) == 1
+        monkeypatch.setattr(debug_changes._End, "save_entry", saved_but_lost)
+        assert await case.make() == "answer"
+        assert case.changes._unsaved and await _entries(case) == [_entry("set_breakpoint")]
         await case.changes.save_unsaved()
-        assert not case.changes._unsaved and await _entries(case) == 1
+        assert not case.changes._unsaved and len(await _entries(case)) == 1
         assert await case.results() == [("debug_breakpoint", "completed", "service")]
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_server_from_before_the_caller_was_saved_makes_no_call(
+    migrated_url: str, authority_role_dsns: Callable[[str], str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def drive(case: _Case) -> None:
+        async def old(conn: psycopg.AsyncConnection, *args: Any, **_kwargs: Any) -> Any:
+            await conn.execute(
+                "SELECT * FROM begin_service_effect(%s, ''::bytea, %s, %s, %s, NULL)",
+                (args[0], args[1], args[3].value, args[2]),
+            )
+
+        monkeypatch.setattr(debug_changes, "begin_for_service", old)
+        with pytest.raises(CategorizedError) as refused:
+            await case.make()
+        assert isinstance(refused.value.__cause__, psycopg.errors.UndefinedFunction)
+        assert refused.value.details["reason"] == "change_not_saved"
+        assert case.calls == 0 and await case.results() == [] and not await case.held()
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_recorded_caller_does_not_keep_its_session_from_being_removed(
+    migrated_url: str, authority_role_dsns: Callable[[str], str]
+) -> None:
+    async def drive(case: _Case) -> None:
+        await case.make()
+        await case.owner.execute("DELETE FROM debug_sessions")
+        assert await _entries(case) == [_entry("set_breakpoint")]
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+@pytest.mark.parametrize("projects", [("proj",), ("another",)])
+def test_only_a_member_of_the_project_is_named_as_the_caller_of_a_detach(
+    migrated_url: str, authority_role_dsns: Callable[[str], str], projects: tuple[str, ...]
+) -> None:
+    """An entry under a project that the user is not in could never be saved."""
+
+    async def drive(case: _Case) -> None:
+        guest, _asked = await _leave(case, ctx=request_context(projects=projects))
+        assert guest == "running" and not await case.held()
+        assert await _entries(case) == ([_entry("detach")] if projects == ("proj",) else [])
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_the_entry_of_an_earlier_detach_does_not_say_who_ended_the_session(
+    migrated_url: str, authority_role_dsns: Callable[[str], str]
+) -> None:
+    async def drive(case: _Case) -> None:
+        for name in ("user-1", "second"):
+            await _leave(case, ctx=replace(request_context(), principal=name))
+        assert [entry[0] for entry in await _entries(case)] == ["user-1", "second"]
 
     _run(migrated_url, authority_role_dsns, drive)
 
@@ -409,8 +469,12 @@ def test_unsaved_ends_do_not_wait_for_each_other(
                 return True
 
         monkeypatch.setattr(debug_changes, "settle_service_change", settle)
+        session = await DEBUG_SESSIONS.get(case.owner, case.session)
+        assert session is not None
+        by_server = debug_changes._Call(session, None)
+        end = debug_changes._End(case.system, EffectResult.COMPLETED, by_server)
         for _ in range(3):
-            case.changes._unsaved[uuid4()] = debug_changes._End(case.system, EffectResult.COMPLETED)
+            case.changes._unsaved[uuid4()] = end
         await case.changes.save_unsaved()
         assert not case.changes._unsaved
 
@@ -477,9 +541,11 @@ def test_a_stalled_call_holds_its_system_until_the_provider_is_done(
             await case.changes.save_unsaved()
             assert await case.held()
         await case.changes.save_unsaved(shutdown=True)  # the reconciler goes on from here
-        assert len(asked) == 3 and await case.held()
+        assert len(asked) == 3 and await case.held() and await _entries(case) == []
 
-        await case.changes.save_unsaved()
+        for _ in range(2):
+            await case.changes.save_unsaved()
+        assert await _entries(case) == [_entry("set_breakpoint:unknown")]
         assert await case.results() == [("debug_breakpoint", "unknown", "service")]
         assert len(set(asked)) == 1 and asked[0][1].system_id == case.system
         assert asked[0][0].operation == "debug_breakpoint" and case.calls == 1
@@ -535,7 +601,9 @@ def test_a_check_that_fails_proves_nothing_and_ends_neither_sweep_nor_shutdown(
 
 
 async def _leave(
-    case: _Case, let_go: Callable[[Leave], None] | None = None
+    case: _Case,
+    let_go: Callable[[Leave], None] | None = None,
+    ctx: RequestContext | None = None,
 ) -> tuple[str, list[Leave]]:
     """End the session as the server does, and return the answer and how gdb was let go."""
     asked: list[Leave] = []
@@ -545,7 +613,7 @@ async def _leave(
         if let_go is not None:
             let_go(how)
 
-    return await case.changes.leave(case.runtime, case.session, call), asked
+    return await case.changes.leave(case.runtime, case.session, call, ctx), asked
 
 
 async def _ready(_case: _Case) -> None:

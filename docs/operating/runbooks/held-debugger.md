@@ -51,6 +51,35 @@ Then nobody knows what the call did to the guest. Start the guest again with `ru
 `force=true`, or use `systems.reprovision` or `systems.teardown`. Debug sessions from before are
 outdated: end them and start new ones.
 
+## Find who made the call
+
+Each recorded debugger call names its caller and the debug session, also while it holds the System and if
+its result is unknown. No tool shows this for a change. Ask the database, with the ID of the System:
+
+```sql
+SELECT e.begun_at, e.operation, e.result, e.requested_by, e.requested_agent_session,
+       e.debug_session, a.principal AS entry_by, a.transition
+FROM effects AS e
+LEFT JOIN audit_log AS a ON a.change_id = e.id
+WHERE e.system_id = 'SYSTEM_ID' AND e.operation LIKE 'debug\_%'
+ORDER BY e.begun_at DESC
+LIMIT 20;
+```
+
+- `requested_by` is the user whose call caused the change. For an attach that is the first user who
+  needed gdb, and not always the one who started the session.
+- It is empty for a `debug_detach` that the server made by itself: when it stopped, or because the session
+  had ended without a user. It is empty too if a user of another project needed the port. It is also empty for changes from before migration 0233. `debug_session` is the `id` of the
+  session in `debug_sessions`, whose `principal` started it. It is empty for changes from before the
+  migration.
+- `transition` ends with `:failed`, `:partial`, `:unknown` or `:nothing` if the call did not succeed;
+  `:nothing` means that it was recorded but not made. If the server was lost, the reconciler wrote the
+  entry: `entry_by` is then `system:reconciler`, `transition` is `held->recovered:` with the result, and
+  `on_behalf_of` in `audit_log` names the caller too.
+- There is no entry while the change is open (`result` is empty).
+
+Admins of the project see the entries with `audit.query`, but not `on_behalf_of` or the change.
+
 ## A guest that starts late
 
 `debug.continue` with `wait=false` holds the System only until gdb has answered `running`. If QEMU hangs at

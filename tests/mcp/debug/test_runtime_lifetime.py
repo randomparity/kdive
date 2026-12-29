@@ -70,7 +70,7 @@ async def _call(
     op: Callable[[GdbMiEngine, GdbMiAttachment], ToolResponse],
 ) -> ToolResponse:
     async with runtime.lock_for(str(session.id)):  # as the tools do
-        return await runtime.run(session, op)
+        return await runtime.run(session, op, request_context())
 
 
 def _owner(runtime: DebugEngineRuntime) -> ops.DebugRuntimeResolver:
@@ -363,7 +363,9 @@ def test_shutdown_drains_unpublished_first_attach(tmp_path: Path) -> None:
                 await context.__aexit__(None, None, None)
         assert attachment.staging_dir is not None and not attachment.staging_dir.exists()
         with pytest.raises(CategorizedError):
-            await runtime.run(session, lambda _e, _a: ToolResponse.success("s", "live"))
+            await runtime.run(
+                session, lambda _e, _a: ToolResponse.success("s", "live"), request_context()
+            )
 
     asyncio.run(check())
 
@@ -478,7 +480,9 @@ def test_engine_close_rejects_new_admission(tmp_path: Path, operation: str) -> N
                 runtime.attach_or_reuse(live_session())
             else:
                 await runtime.run(
-                    live_session(), lambda _engine, _attachment: ToolResponse.success("s", "live")
+                    live_session(),
+                    lambda _engine, _attachment: ToolResponse.success("s", "live"),
+                    request_context(),
                 )
         assert caught.value.category is ErrorCategory.INFRASTRUCTURE_FAILURE
         assert runtime.owned_session_ids() == ()
@@ -544,7 +548,11 @@ def test_shutdown_closes_all_engines_before_it_ends_a_session(
                 )
             for engine, session in ((first, first_session), (second, second_session)):
                 with pytest.raises(CategorizedError) as caught:
-                    await engine.run(session, lambda _e, _a: ToolResponse.success("new", "live"))
+                    await engine.run(
+                        session,
+                        lambda _e, _a: ToolResponse.success("new", "live"),
+                        request_context(),
+                    )
                 assert caught.value.category is ErrorCategory.INFRASTRUCTURE_FAILURE
             assert events.index("second:close") < events.index("first:shutdown")
             assert not closing.done()
