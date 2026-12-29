@@ -7,7 +7,7 @@ import threading
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, LiteralString
 from unittest.mock import patch
 from uuid import UUID
 
@@ -30,17 +30,21 @@ from kdive.mcp.tools.debug.operations import (
     watchpoints,
 )
 from kdive.mcp.tools.debug.operations.runtime import DebugRuntimeResolver
+from kdive.mcp.tools.debug.sessions.lifecycle import DebugSessionHandlers
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.fault_inject.composition import build_runtime
 from kdive.providers.fault_inject.debug.gdb import FaultInjectDebugEngine
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
+from kdive.providers.ports.debug import GdbMiAttachment
+from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.services.debug.changes import DebugChanges
 from tests.mcp.debug.session_support import pool as open_pool
 from tests.mcp.debug.session_support import request_context, seed_live_session
 from tests.support.effects import add_service_run, hold_system
 
 _MODULES = (breakpoints, execution, memory, modules, stack, threads, watchpoints)
+_GUEST = "guest_execution"
 # Every debug tool of a session, and what it records once gdb is attached.
 _TOOLS: dict[str, tuple[dict[str, Any], str | None]] = {
     "debug.set_breakpoint": ({"location": "panic"}, "debug_breakpoint"),
@@ -67,9 +71,15 @@ _TOOLS: dict[str, tuple[dict[str, Any], str | None]] = {
 
 class _World:
     def __init__(
-        self, pool: AsyncConnectionPool, session: str, client: Client, owner: DebugRuntimeResolver
+        self,
+        pool: AsyncConnectionPool,
+        session: str,
+        client: Client,
+        resolver: ProviderResolver,
+        owner: DebugRuntimeResolver,
     ) -> None:
-        self.pool, self.session, self.client, self.owner = pool, session, client, owner
+        self.pool, self.session, self.client = pool, session, client
+        self.resolver, self.owner = resolver, owner
 
     async def call(self, tool: str) -> ToolResponse:
         arguments = {"session_id": self.session, **_TOOLS[tool][0]}
@@ -89,7 +99,8 @@ async def _world(url: str) -> AsyncGenerator[_World]:
     async with open_pool(url) as pool:
         session = await seed_live_session(pool, state=DebugSessionState.LIVE, accel="kvm")
         async with pool.connection() as conn:
-            _run, credential = await add_service_run(conn, "server")
+            run, credential = await add_service_run(conn, "server")
+            await conn.execute("UPDATE debug_sessions SET service_run = %s", (run,))
             # The seeded allocation is not in use yet, which a debug session never sees.
             await conn.execute("UPDATE allocations SET state = 'active'")
             await conn.execute("UPDATE resources SET kind = 'fault-inject'")
@@ -99,14 +110,15 @@ async def _world(url: str) -> AsyncGenerator[_World]:
         inventory = FaultInjectInventory()
         inventory.record(row[0], row[1])
         provider = build_runtime(inventory=inventory, invocation=ProviderInvocation.synchronous())
+        resolver = ProviderResolver({ResourceKind.FAULT_INJECT: provider})
         owner = DebugRuntimeResolver(
-            ProviderResolver({ResourceKind.FAULT_INJECT: provider}),
+            resolver,
             changes=DebugChanges(pool, credential),
         )
         app: FastMCP = FastMCP(name="t")
         registrar.register(app, pool, owner)
         async with Client(app) as client:
-            yield _World(pool, session, client, owner)
+            yield _World(pool, session, client, resolver, owner)
 
 
 def _run(url: str, drive: Callable[[_World], Awaitable[None]]) -> None:
@@ -259,3 +271,113 @@ def test_the_sweep_and_shutdown_save_what_was_not_saved(migrated_url: str, tmp_p
                 assert save.await_count == swept + 1
 
     asyncio.run(run())
+
+
+async def _set(world: _World, statement: LiteralString) -> None:
+    async with world.pool.connection() as conn:
+        await conn.execute(statement)
+
+
+async def _end(world: _World) -> ToolResponse:
+    handlers = DebugSessionHandlers.from_resolver(
+        world.resolver, runtime_resolver=world.owner, secret_registry=SecretRegistry()
+    )
+    return await handlers.end_session(world.pool, request_context(), world.session)
+
+
+def _attachment(world: _World) -> GdbMiAttachment:
+    (engine,) = world.owner._runtimes.values()
+    attachment = engine._registry.get(world.session)
+    assert attachment is not None
+    return attachment
+
+
+@pytest.mark.parametrize(
+    ("state", "guest"), [("ready", "running"), ("paused", "halted"), ("torn_down", "unknown")]
+)
+def test_the_end_of_a_session_is_recorded_once(migrated_url: str, state: str, guest: str) -> None:
+    async def drive(world: _World) -> None:
+        await world.call("debug.list_threads")
+        attachment = _attachment(world)
+        async with world.pool.connection() as conn:
+            await conn.execute("UPDATE systems SET state = %s", (state,))
+        answers = await asyncio.gather(_end(world), _end(world))
+        assert [answer.status for answer in answers] == ["detached"] * 2
+        told = [answer.data["guest_execution"] for answer in answers if answer.data.get(_GUEST)]
+        assert told == [guest] and attachment.controller_exited and not attachment.failed
+        detached = [] if guest == "unknown" else [("debug_detach", "completed")]
+        assert await world.changes() == [("debug_attach", "completed"), *detached]
+
+    _run(migrated_url, drive)
+
+
+def test_a_session_without_gdb_ends_without_a_change(migrated_url: str) -> None:
+    async def drive(world: _World) -> None:
+        ended = await _end(world)
+        assert ended.status == "detached" and _GUEST not in ended.data
+        assert await world.changes() == []
+
+    _run(migrated_url, drive)
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_a_shutdown_ends_every_gdb_and_leaves_a_held_guest_alone(
+    migrated_url: str, held: bool
+) -> None:
+    async def drive(world: _World) -> None:
+        await world.call("debug.list_threads")
+        attachment = _attachment(world)
+        if held:
+            async with world.pool.connection() as conn:
+                row = await (await conn.execute("SELECT id FROM systems")).fetchone()
+                assert row is not None
+                await hold_system(conn, UUID(str(row[0])))
+        async with world.owner.lifespan(world.pool):
+            pass
+        assert attachment.controller_exited
+        detached = [] if held else [("debug_detach", "completed")]
+        assert await world.changes() == [("debug_attach", "completed"), *detached]
+
+    _run(migrated_url, drive)
+
+
+def test_a_shutdown_does_not_wait_longer_than_its_limit(
+    migrated_url: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    release = threading.Event()
+
+    async def drive(world: _World) -> None:
+        await world.call("debug.list_threads")
+        with (
+            patch.object(FaultInjectDebugEngine, "detach", lambda *_: release.wait(30)),
+            patch.object(runtime, "_SHUTDOWN_S", 0.2),
+        ):
+            async with asyncio.timeout(10), world.owner.lifespan(world.pool):
+                pass
+            assert (await world.changes())[-1] == ("debug_detach", None)
+            release.set()
+            while (await world.changes())[-1] != ("debug_detach", "completed"):
+                await asyncio.sleep(0.01)
+
+    try:
+        _run(migrated_url, drive)
+    finally:
+        release.set()
+    assert "not every gdb has left its guest in time" in caplog.text
+
+
+def test_a_detached_session_is_ended_by_the_sweep_as_a_recorded_change(migrated_url: str) -> None:
+    async def drive(world: _World) -> None:
+        await world.call("debug.list_threads")
+        attachment = _attachment(world)
+        await world.owner.sweep_once(world.pool)
+        assert not attachment.controller_exited
+        await _set(world, "UPDATE debug_sessions SET state = 'detached'")
+        await world.owner.sweep_once(world.pool)
+        assert attachment.controller_exited
+        assert await world.changes() == [
+            ("debug_attach", "completed"),
+            ("debug_detach", "completed"),
+        ]
+
+    _run(migrated_url, drive)

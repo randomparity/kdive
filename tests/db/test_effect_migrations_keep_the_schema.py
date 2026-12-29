@@ -100,3 +100,18 @@ def test_0230_changes_only_the_rules_for_recorded_operations(
         "constraint effects effects_operation_check",
         "constraint effects effects_one_owner",
     }
+
+
+def test_0232_adds_only_the_run_of_a_debug_session(pg_conn: psycopg.Connection[Any]) -> None:
+    _migrate_through(pg_conn, "0230")
+    before = dict(pg_conn.execute(_SCHEMA).fetchall())
+    assert _migrate_through(pg_conn, "0232") == ["0232"]
+    after = dict(pg_conn.execute(_SCHEMA).fetchall())
+
+    assert {name: after.get(name) for name in before} == before
+    assert set(after) - set(before) == {
+        "column debug_sessions.service_run",
+        "constraint debug_sessions debug_sessions_service_run_fkey",
+        "function own_service_run(bytea)",
+        "function service_run_ended(uuid)",
+    }

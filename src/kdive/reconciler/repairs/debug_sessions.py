@@ -15,6 +15,7 @@ from kdive.observability.debug_session_telemetry import (
     DebugSessionTelemetry,
 )
 from kdive.providers.core.transport_reset import TransportResetter
+from kdive.services.debug.sessions import RESTARTED_SQL, RESTARTS_GUEST
 
 _log = logging.getLogger(__name__)
 
@@ -32,7 +33,11 @@ async def repair_dead_sessions(
     resetter: TransportResetter,
     telemetry: DebugSessionTelemetry = _NULL_TELEMETRY,
 ) -> int:
-    """Detach stale ``live`` debug sessions, then reset each dead transport best-effort.
+    """Detach dead ``live`` debug sessions, then reset each dead transport best-effort.
+
+    A gdb session is dead when its server has ended, or when its guest was restarted or replaced.
+    One without a server is from before migration 0232. Any other session is dead ``stale_after``
+    its start, because nothing renews its heartbeat.
 
     For each reaped row the session age is computed in SQL (``EXTRACT(EPOCH FROM
     (now() - created_at))``) to avoid worker-vs-DB clock skew, and recorded on
@@ -40,16 +45,23 @@ async def repair_dead_sessions(
     """
     async with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
-            "UPDATE debug_sessions SET state = %s "
-            "WHERE state = %s AND worker_heartbeat_at IS NOT NULL "
-            "  AND worker_heartbeat_at < now() - %s "
+            "UPDATE debug_sessions d SET state = %(detached)s "
+            "WHERE d.state = %(live)s AND CASE WHEN d.transport = 'gdbstub' "
+            "  THEN d.service_run IS NULL OR service_run_ended(d.service_run) "
+            f"   OR {RESTARTED_SQL} "
+            "  ELSE d.worker_heartbeat_at < now() - %(stale_after)s END "
             "  AND NOT EXISTS ( "
             "    SELECT 1 FROM effects e JOIN runs r ON r.system_id = e.system_id "
-            "    WHERE r.id = debug_sessions.run_id AND e.closed_at IS NULL "
+            "    WHERE r.id = d.run_id AND e.closed_at IS NULL "
             "  ) "
             "RETURNING id, run_id, transport, transport_handle, "
             "  EXTRACT(EPOCH FROM (now() - created_at)) AS age_seconds",
-            (_DETACHED_DEBUG_SESSION_STATE_VALUE, _LIVE_DEBUG_SESSION_STATE_VALUE, stale_after),
+            {
+                "detached": _DETACHED_DEBUG_SESSION_STATE_VALUE,
+                "live": _LIVE_DEBUG_SESSION_STATE_VALUE,
+                "stale_after": stale_after,
+                "restarts": list(RESTARTS_GUEST),
+            },
         )
         rows = await cur.fetchall()
     for row in rows:

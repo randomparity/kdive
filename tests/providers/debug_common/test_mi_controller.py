@@ -16,7 +16,6 @@ class _FakeGdbController:
         self.timeout = timeout
         self.writes: list[tuple[str, float, bool]] = []
         self.reads: list[tuple[float, bool]] = []
-        self.exited = False
         self.gdb_process: _FakeGdbController | None = self
         self.stdin = self.stdout = self.stderr = None
 
@@ -46,9 +45,6 @@ class _FakeGdbController:
 
     def poll(self) -> int | None:
         return None
-
-    def terminate(self) -> None:
-        self.exited = True
 
     def wait(self, timeout: float) -> int:
         return 0
@@ -159,39 +155,23 @@ def test_get_gdb_response_maps_or_suppresses_timeout() -> None:
     assert controller.get_gdb_response(timeout_sec=0.5, raise_error_on_timeout=False) == []
 
 
-def test_exit_delegates_to_underlying_controller() -> None:
-    fake = _FakeGdbController()
-    controller = _controller(fake)
-
-    controller.exit()
-
-    assert fake.exited is True
-
-
-@pytest.mark.parametrize("last_wait_fails", [False, True])
-def test_exit_escalates_and_requires_confirmed_wait(last_wait_fails: bool) -> None:
+@pytest.mark.parametrize("wait_fails", [False, True])
+def test_kill_requires_a_confirmed_end(wait_fails: bool) -> None:
     import subprocess
-    from unittest.mock import Mock, call
+    from unittest.mock import Mock
 
-    process = Mock()
+    process = Mock(stdin=None, stdout=None, stderr=None)
     process.poll.return_value = None
-    process.stdin = process.stdout = process.stderr = None
-    process.wait.side_effect = [
-        subprocess.TimeoutExpired("gdb", 2),
-        subprocess.TimeoutExpired("gdb", 2) if last_wait_fails else 0,
-    ]
+    process.wait.side_effect = subprocess.TimeoutExpired("gdb", 2) if wait_fails else None
     controller = object.__new__(PygdbmiController)
     controller._controller = Mock(gdb_process=process)
-    if last_wait_fails:
+    if wait_fails:
         with pytest.raises(CategorizedError):
-            controller.exit()
+            controller.kill()
         assert controller._controller.gdb_process is process
     else:
-        controller.exit()
+        controller.kill()
         assert controller._controller.gdb_process is None
-    process.terminate.assert_called_once()
-    process.kill.assert_called_once()
-    assert process.wait.call_args_list == [call(timeout=2.0), call(timeout=2.0)]
 
 
 def test_kill_does_not_ask_gdb_to_end() -> None:

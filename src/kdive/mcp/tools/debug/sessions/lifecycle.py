@@ -18,7 +18,6 @@ insert, and a lost race closes the just-opened transport (ADR-0032 §6a). The
 from __future__ import annotations
 
 import asyncio
-import functools
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -50,7 +49,7 @@ from kdive.mcp.tools._common import external_boot_denial as _external_boot_denia
 from kdive.mcp.tools._common import held_refusal as _held_refusal
 from kdive.mcp.tools._common import invalid_uuid_error as _invalid_uuid_error
 from kdive.mcp.tools.debug.introspection.gate import augment_with_runtime_probe
-from kdive.mcp.tools.debug.operations.runtime import ReapFailure, run_to_completion
+from kdive.mcp.tools.debug.operations.runtime import ReapFailure
 from kdive.mcp.tools.debug.sessions.context import resolve_debug_session_context
 from kdive.mcp.tools.lifecycle.vmcore.view import CONSOLE_CRASH_GUIDANCE
 from kdive.observability.debug_session_telemetry import (
@@ -131,6 +130,8 @@ class _AttachResources:
     system_handle: SystemHandleResolver
     #: Why this System takes no gdb session now, whatever its state.
     gdb_refusal: CategorizedError | None = None
+    #: The start of this server, to which a gdb session belongs.
+    service_run: UUID | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,6 +197,9 @@ def _resolved_connector_for_run(
             live_introspector=runtime.live_introspector,
             gdb_refusal=(
                 None if runtime_resolver is None else runtime_resolver.start_refusal(runtime)
+            ),
+            service_run=(
+                None if runtime_resolver is None else await runtime_resolver.own_run(conn)
             ),
         )
 
@@ -403,6 +407,7 @@ class DebugSessionHandlers:
             connector=resources.connector,
             checked_boot=boot,
             missing_debuginfo=missing,
+            service_run=resources.service_run if transport == _GDBSTUB else None,
         )
         probe = _runtime_probe(system, transport, missing, resources.live_introspector)
         forward = await self._authority_ssh_forward(conn, system, transport)
@@ -642,24 +647,20 @@ async def _end_debug_session(
             runtime = resources.runtime
             async with runtime.lock_for(key):
                 try:
-                    halted = await run_to_completion(functools.partial(runtime.reap, key))
+                    guest = await runtime.end(key)
                 except Exception as exc:
-                    data: dict[str, JsonValue] = {"reason": "debug_cleanup_pending"}
-                    if isinstance(exc, ReapFailure) and not exc.halted:
-                        data["guest_execution"] = "unknown"
+                    guest = exc.guest if isinstance(exc, ReapFailure) else None
                     envelope = ToolResponse.failure(
                         session_id,
                         ErrorCategory.INFRASTRUCTURE_FAILURE,
                         detail="debug session detached; local GDB cleanup is pending",
-                        data=data,
+                        data={"reason": "debug_cleanup_pending"},
                         suggested_next_actions=["debug.end_session", "debug.get_session"],
                     )
-                else:
-                    if not halted:
-                        # The guest was running and the halt before detach failed (#3244).
-                        envelope = envelope.model_copy(
-                            update={"data": {**envelope.data, "guest_execution": "unknown"}}
-                        )
+            if guest is not None:
+                envelope = envelope.model_copy(
+                    update={"data": {**envelope.data, "guest_execution": guest}}
+                )
         seconds = (datetime.now(UTC) - resolved_session.session.created_at).total_seconds()
         outcome: DebugSessionOutcome = "ok" if envelope.status != "error" else "error"
         telemetry.record(resolved_session.session.transport, outcome, seconds)

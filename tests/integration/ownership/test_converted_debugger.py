@@ -26,10 +26,12 @@ from kdive.mcp.tools.debug.operations.runtime import (
     _op_audit,
     run_engine_op_with_resolver,
 )
+from kdive.mcp.tools.debug.sessions.lifecycle import DebugSessionHandlers
 from kdive.providers.ports.lifecycle import TransportHandleData
 from kdive.reconciler.repairs import effects as recovery
+from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.services.debug.changes import DebugChanges
-from kdive.services.effects import EffectOperation
+from kdive.services.effects import EffectOperation, own_service_run
 from tests.integration.conftest import request_context
 from tests.integration.ownership.converted import Scene, _resolver, request_power, run_scene
 from tests.integration.ownership.current_install import (
@@ -46,25 +48,40 @@ from tests.support.effects import add_service_run
 type _Dsns = Callable[[str], str]
 
 _TOOLS = {operation: tool for tool, operation in _RECORDED_OPS.items()}
-_CALLS = [EffectOperation.DEBUG_ATTACH, *_TOOLS]
+_CALLS = [EffectOperation.DEBUG_ATTACH, *_TOOLS, EffectOperation.DEBUG_DETACH]
 CALLS = pytest.mark.parametrize("call", _CALLS)
 
 
 async def _debug(
     dsn: str, credential: SecretStr, session: UUID, resolver: Any, call: EffectOperation
 ) -> ToolResponse:
-    """Make one debugger call as the first of a server, so that it attaches before."""
+    """Make one debugger call as the first of a server, so that it attaches before.
+
+    The end of the session is the call ``debug_detach``.
+    """
     async with AsyncConnectionPool(dsn, min_size=1, max_size=4, open=False) as pool:
         # Reading the registers changes nothing, so only its attach is recorded.
         tool = _TOOLS.get(call, "debug.read_registers")
-        return await run_engine_op_with_resolver(
+        async with pool.connection() as conn:  # as if this server had started the session
+            await conn.execute(
+                "UPDATE debug_sessions SET service_run = %s, state = 'live' WHERE id = %s",
+                (await own_service_run(conn, credential), session),
+            )
+        runtimes = DebugRuntimeResolver(resolver, changes=DebugChanges(pool, credential))
+        answer = await run_engine_op_with_resolver(
             pool,
             request_context(),
             str(session),
-            DebugRuntimeResolver(resolver, changes=DebugChanges(pool, credential)),
+            runtimes,
             lambda _engine, _attachment: ToolResponse.success(str(session), "done"),
             audit=_op_audit(tool),
         )
+        if call is not EffectOperation.DEBUG_DETACH:
+            return answer
+        handlers = DebugSessionHandlers.from_resolver(
+            resolver, runtime_resolver=runtimes, secret_registry=SecretRegistry()
+        )
+        return await handlers.end_session(pool, request_context(), str(session))
 
 
 def _child(

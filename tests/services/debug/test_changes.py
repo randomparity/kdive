@@ -30,7 +30,7 @@ from kdive.providers.ports.work_status import (
     WorkState,
 )
 from kdive.services.debug import changes as debug_changes
-from kdive.services.debug.changes import DebugChanges
+from kdive.services.debug.changes import DebugChanges, Leave
 from kdive.services.effects import EffectOperation, EffectResult, SystemHeld, is_held
 from tests.reconciler.conftest import connect, seed_debug_session, seed_run, seed_system
 from tests.support.effects import add_service_run, hold_system, release_hold
@@ -80,7 +80,8 @@ async def _case(url: str, dsn: str) -> AsyncGenerator[_Case]:
         await owner.execute("UPDATE debug_sessions SET created_at = clock_timestamp()")
         inventory = FaultInjectInventory()
         inventory.record(system, domain_name(system))
-        _run, credential = await add_service_run(owner, "server")
+        run, credential = await add_service_run(owner, "server")
+        await owner.execute("UPDATE debug_sessions SET service_run = %s", (run,))
         runtime = build_runtime(inventory=inventory, invocation=ProviderInvocation.synchronous())
         yield _Case(owner, DebugChanges(pool, credential), runtime, system, session)
 
@@ -153,6 +154,15 @@ async def _unknown(case: _Case) -> None:
     await _after(case, "debug_continue", "unknown")
 
 
+async def _other_run(case: _Case) -> None:
+    run, _credential = await add_service_run(case.owner, "server")
+    await case.owner.execute("UPDATE debug_sessions SET service_run = %s", (run,))
+
+
+async def _old(case: _Case) -> None:
+    await case.owner.execute("UPDATE debug_sessions SET service_run = NULL")
+
+
 async def _no_run(case: _Case) -> None:
     case.changes._credential = None
 
@@ -175,6 +185,8 @@ async def _no_recording(case: _Case) -> None:
         (_crashing, "system_not_ready"),
         (_leaving, "system_not_ready"),
         (_unknown, "debugger_result_unknown"),
+        (_other_run, "session_outdated"),
+        (_old, "session_outdated"),
         (_no_run, "service_run_missing"),
         (_no_recovery, "provider_change_not_recoverable"),
         (_no_recording, "provider_change_not_recoverable"),
@@ -258,6 +270,19 @@ def test_a_held_system_refuses_the_call(
     _run(migrated_url, authority_role_dsns, drive)
 
 
+def _losing_begin(saved: bool) -> Callable[..., Awaitable[Any]]:
+    """Return a ``begin_for_service`` that loses its connection before or after it has saved."""
+    begin = debug_changes.begin_for_service
+
+    async def lose(conn: psycopg.AsyncConnection, *args: Any, **kwargs: Any) -> Any:
+        if saved:
+            await begin(conn, *args, **kwargs)
+            await conn.execute("COMMIT")
+        raise psycopg.OperationalError("connection lost")
+
+    return lose
+
+
 @pytest.mark.parametrize("saved", [True, False])
 def test_a_lost_reply_to_the_save_makes_no_call_and_leaves_no_hold(
     migrated_url: str,
@@ -266,15 +291,7 @@ def test_a_lost_reply_to_the_save_makes_no_call_and_leaves_no_hold(
     saved: bool,
 ) -> None:
     async def drive(case: _Case) -> None:
-        begin = debug_changes.begin_for_service
-
-        async def lose(conn: psycopg.AsyncConnection, *args: Any, **kwargs: Any) -> Any:
-            if saved:
-                await begin(conn, *args, **kwargs)
-                await conn.execute("COMMIT")
-            raise psycopg.OperationalError("connection lost")
-
-        monkeypatch.setattr(debug_changes, "begin_for_service", lose)
+        monkeypatch.setattr(debug_changes, "begin_for_service", _losing_begin(saved))
         with pytest.raises(CategorizedError) as failed:
             await case.make()
         assert failed.value.details["reason"] == "change_not_saved"
@@ -449,5 +466,146 @@ def test_a_check_that_fails_proves_nothing_and_ends_neither_sweep_nor_shutdown(
         assert "the check failed (RuntimeError)" in await _make_stalled(case)
         await case.changes.save_unsaved()
         assert await case.held()
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+async def _leave(
+    case: _Case, let_go: Callable[[Leave], None] | None = None
+) -> tuple[str, list[Leave]]:
+    """End the session as the server does, and return the answer and how gdb was let go."""
+    asked: list[Leave] = []
+
+    def call(how: Leave) -> None:
+        asked.append(how)
+        if let_go is not None:
+            let_go(how)
+
+    return await case.changes.leave(case.runtime, case.session, call), asked
+
+
+async def _ready(_case: _Case) -> None:
+    """Keep the System as it was seeded."""
+
+
+async def _paused(case: _Case) -> None:
+    await case.owner.execute("UPDATE systems SET state = 'paused'")
+
+
+async def _restoring(case: _Case) -> None:
+    await case.owner.execute("UPDATE systems SET state = 'restoring'")
+
+
+async def _reprovisioning(case: _Case) -> None:
+    await case.owner.execute("UPDATE systems SET state = 'reprovisioning'")
+
+
+async def _torn_down(case: _Case) -> None:
+    await case.owner.execute("UPDATE systems SET state = 'torn_down'")
+
+
+async def _lease_ended(case: _Case) -> None:
+    await case.owner.execute("UPDATE allocations SET state = 'expired'")
+
+
+async def _reset(case: _Case) -> None:
+    await _after(case, "power_reset", "completed")
+
+
+async def _powered_off(case: _Case) -> None:
+    await _after(case, "power_off", "completed")
+
+
+async def _booted(case: _Case) -> None:
+    await _after(case, "boot", "completed")
+
+
+@pytest.mark.parametrize(
+    ("prepare", "how"),
+    [
+        (_ready, Leave.RESUME),
+        (_detached, Leave.RESUME),  # the session row ends before gdb leaves
+        (_other_run, Leave.RESUME),
+        (_crashing, Leave.RESUME),
+        (_reset, Leave.RESUME),  # the process, and so gdb's connection, is the same
+        (_paused, Leave.HALTED),
+        (_restoring, Leave.UNTOUCHED),
+        (_reprovisioning, Leave.UNTOUCHED),
+        (_torn_down, Leave.UNTOUCHED),
+        (_leaving, Leave.UNTOUCHED),
+        (_lease_ended, Leave.UNTOUCHED),
+        (_powered_off, Leave.UNTOUCHED),
+        (_booted, Leave.UNTOUCHED),
+        (_unknown, Leave.UNTOUCHED),
+    ],
+)
+def test_gdb_leaves_the_guest_as_its_system_needs_it(
+    migrated_url: str,
+    authority_role_dsns: Callable[[str], str],
+    prepare: Callable[[_Case], Awaitable[None]],
+    how: Leave,
+) -> None:
+    async def drive(case: _Case) -> None:
+        await prepare(case)
+        before = await case.results()
+        guest, asked = await _leave(case)
+        after = await case.results()
+        if how is Leave.UNTOUCHED:
+            assert (guest, asked, after) == ("unknown", [], before)
+        else:
+            assert guest == ("halted" if how is Leave.HALTED else "running") and asked == [how]
+            assert after == [*before, ("debug_detach", "completed", "service")]
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_gdb_does_not_leave_the_guest_of_a_held_system(
+    migrated_url: str, authority_role_dsns: Callable[[str], str]
+) -> None:
+    async def drive(case: _Case) -> None:
+        await hold_system(case.owner, case.system)
+        with pytest.raises(SystemHeld):
+            await _leave(case, Mock(side_effect=AssertionError))
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_gdb_stays_if_its_end_could_not_be_saved(
+    migrated_url: str,
+    authority_role_dsns: Callable[[str], str],
+    monkeypatch: pytest.MonkeyPatch,
+    saved: bool,
+) -> None:
+    async def drive(case: _Case) -> None:
+        with monkeypatch.context() as broken:
+            broken.setattr(debug_changes, "begin_for_service", _losing_begin(saved))
+            with pytest.raises(CategorizedError) as failed:
+                await _leave(case, Mock(side_effect=AssertionError))
+        assert failed.value.details["reason"] == "change_not_saved"
+        assert not await case.held()
+        assert (await _leave(case))[0] == "running"
+        lost = [("debug_detach", "nothing", "service")] if saved else []
+        assert await case.results() == [*lost, ("debug_detach", "completed", "service")]
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+@pytest.mark.parametrize("proved", [True, False])
+def test_a_gdb_that_failed_to_leave_makes_the_guest_unknown(
+    migrated_url: str, authority_role_dsns: Callable[[str], str], proved: bool
+) -> None:
+    async def drive(case: _Case) -> None:
+        def fail(_how: Leave) -> None:
+            raise _stall(case, gone=proved)
+
+        assert (await _leave(case, fail))[0] == "unknown"
+        assert await case.held() is not proved
+        case.gdb_gone = True
+        await case.changes.save_unsaved()
+        assert await case.results() == [("debug_detach", "unknown", "service")]
+        with pytest.raises(CategorizedError) as refused:
+            await case.make()
+        assert refused.value.details["reason"] == "debugger_result_unknown"
 
     _run(migrated_url, authority_role_dsns, drive)

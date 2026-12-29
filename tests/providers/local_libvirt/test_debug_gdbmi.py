@@ -92,11 +92,8 @@ class _FakeMiController:
             raise gdbmi._timeout_error("get_gdb_response", timeout_sec)
         return []
 
-    def exit(self) -> None:
-        self.exited = True
-
     def kill(self) -> None:
-        self.exit()
+        self.exited = True
 
 
 class _TimeoutGdbController:
@@ -107,9 +104,6 @@ class _TimeoutGdbController:
 
         del timeout_sec, raise_error_on_timeout
         raise GdbTimeoutError("timed out")
-
-    def exit(self) -> None:
-        pass
 
 
 def _pygdbmi_controller(controller: object) -> PygdbmiController:

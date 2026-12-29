@@ -25,11 +25,13 @@ from kdive.providers.shared.debug_common.gdbmi.policy import debuginfo
 from tests.mcp.debug.session_support import request_context
 
 
-def test_reap_exits_before_removing_staged_symbols(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_reap_kills_gdb_before_removing_staged_symbols(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     monkeypatch.setattr(debuginfo.tempfile, "tempdir", str(tmp_path))
     paths: list[Path] = []
     controller = Mock(spec=GdbController)
-    controller.exit.side_effect = lambda: paths[0].read_bytes()
+    controller.kill.side_effect = lambda: paths[0].read_bytes()
     attachment = GdbMiAttachment(controller, "127.0.0.1", 1, tmp_path / "transcript")
 
     def attach(path: Path) -> GdbMiAttachment:
@@ -45,7 +47,7 @@ def test_reap_exits_before_removing_staged_symbols(tmp_path: Path, monkeypatch: 
     )
     runtime._registry.register("session", attachment)
     runtime.reap("session")
-    controller.exit.assert_called_once()
+    controller.kill.assert_called_once()
     assert not paths[0].parent.exists()
 
 
@@ -143,15 +145,15 @@ def test_cached_debug_engine_does_not_reuse_operation_invocation(
     assert observed == [2, 3]
 
 
-@pytest.mark.parametrize("exit_fails", [False, True])
+@pytest.mark.parametrize("kill_fails", [False, True])
 def test_reap_retains_owner_until_retry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exit_fails: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kill_fails: bool
 ) -> None:
     runtime, attachment = _owned(tmp_path)
     runtime._registry.register("s", attachment)
     controller = cast(Mock, attachment.controller)
-    if exit_fails:
-        controller.exit.side_effect = [OSError("synthetic"), None]
+    if kill_fails:
+        controller.kill.side_effect = [OSError("synthetic"), None]
     else:
         original = ops.shutil.rmtree
         failures = iter([True, False])
@@ -162,14 +164,13 @@ def test_reap_retains_owner_until_retry(
             original(path)
 
         monkeypatch.setattr(ops.shutil, "rmtree", remove)
-    with pytest.raises(ops.ReapFailure) as failure:
+    with pytest.raises(OSError, match="synthetic"):
         runtime.reap("s")
-    assert isinstance(failure.value.__cause__, OSError) and failure.value.halted
     assert runtime._registry.get("s") is attachment
     assert attachment.staging_dir is not None and attachment.staging_dir.exists()
     runtime.reap("s")
     assert runtime._registry.get("s") is None and not attachment.staging_dir.exists()
-    assert controller.exit.call_count == (2 if exit_fails else 1)
+    assert controller.kill.call_count == (2 if kill_fails else 1)
 
 
 @pytest.mark.parametrize("row", [None, ("detached",), ("live",)])
@@ -196,23 +197,22 @@ def test_owner_outage_and_pending_retry(tmp_path: Path) -> None:
     assert runtime._registry.get(sid) is None
 
 
-def test_shutdown_asks_an_unreachable_database_once_and_halts_every_guest(tmp_path: Path) -> None:
+def test_shutdown_lets_gdb_leave_every_guest_at_the_same_time(tmp_path: Path) -> None:
     owner = ops.DebugRuntimeResolver(cast(ProviderResolver, Mock()))
+    together = threading.Barrier(2, timeout=30)
     attachments = []
     for number in ("1", "2"):
         (tmp_path / number).mkdir()
         runtime, attachment = _owned(tmp_path / number)
-        attachment.execution = "running"
+        cast(Mock, runtime.engine).detach.side_effect = lambda _attachment: together.wait()
         runtime._registry.register(str(uuid4()), attachment)
         owner._runtimes[(ResourceKind.LOCAL_LIBVIRT, number)] = runtime
         attachments.append((runtime, attachment))
-    pool = MagicMock()
-    pool.connection.side_effect = OSError("synthetic")
-    asyncio.run(owner.sweep_once(cast(AsyncConnectionPool, pool), shutdown=True))
-    assert pool.connection.call_count == 1
+    asyncio.run(owner._shut_down(tuple(owner._runtimes.values())))
     for runtime, attachment in attachments:
-        cast(Mock, runtime.engine).interrupt.assert_called_once_with(attachment)
-        cast(Mock, attachment.controller).exit.assert_called_once()
+        cast(Mock, runtime.engine).detach.assert_called_once_with(attachment)
+        assert not attachment.failed
+        cast(Mock, attachment.controller).kill.assert_called_once()
 
 
 @pytest.mark.parametrize("variant", ["upper", "hex"])
@@ -265,9 +265,7 @@ def test_variant_identity_cancellation_and_waiters(
     asyncio.run(check())
 
 
-def test_shutdown_drains_unpublished_first_attach(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_shutdown_drains_unpublished_first_attach(tmp_path: Path) -> None:
     async def check() -> None:
         runtime, attachment = _owned(tmp_path)
         entered, release = threading.Event(), threading.Event()
@@ -280,15 +278,6 @@ def test_shutdown_drains_unpublished_first_attach(
         runtime._attach = attach
         session = _session()
         owner = _owner(runtime)
-        swept = threading.Event()
-        original_sweep = owner.sweep_once
-
-        async def sweep_once(pool: AsyncConnectionPool, *, shutdown: bool = False) -> None:
-            if shutdown:
-                swept.set()
-            await original_sweep(pool, shutdown=shutdown)
-
-        monkeypatch.setattr(owner, "sweep_once", sweep_once)
         context = owner.lifespan(_pool(("live",)))
         await context.__aenter__()
         running = asyncio.create_task(
@@ -297,10 +286,10 @@ def test_shutdown_drains_unpublished_first_attach(
         closing = None
         try:
             assert await asyncio.to_thread(entered.wait, 5)
-            assert not owner.owned()
+            assert not runtime.owned_session_ids()
             closing = asyncio.create_task(context.__aexit__(None, None, None))
-            # Without the drain, shutdown's final sweep would run (and find nothing) at once.
-            assert not await asyncio.to_thread(swept.wait, 0.5)
+            # Without the drain, shutdown would find nothing to end and return at once.
+            await asyncio.sleep(0.5)
             assert not closing.done()
         finally:
             release.set()
@@ -334,15 +323,14 @@ def test_repeated_live_cleanup_failure_is_typed(
     assert attachment.staging_dir.exists() and runtime._pending_roots
 
 
-def test_failed_halt_survives_a_failed_cleanup(tmp_path: Path) -> None:
+def test_a_failed_detach_survives_a_failed_cleanup(tmp_path: Path) -> None:
     runtime, attachment = _owned(tmp_path)
-    attachment.execution = "running"
-    cast(Mock, runtime.engine).interrupt.side_effect = OSError("synthetic halt")
-    cast(Mock, attachment.controller).exit.side_effect = OSError("synthetic exit")
+    cast(Mock, runtime.engine).detach.side_effect = OSError("synthetic detach")
+    cast(Mock, attachment.controller).kill.side_effect = OSError("synthetic exit")
     runtime._registry.register("session", attachment)
     with pytest.raises(ops.ReapFailure) as failure:
-        runtime.reap("session")
-    assert failure.value.halted is False
+        asyncio.run(runtime.end("session"))
+    assert failure.value.guest == "unknown"
     assert attachment.staging_dir is not None and attachment.staging_dir.exists()
     assert runtime._registry.get("session") is attachment
 
@@ -377,19 +365,17 @@ class _EngineLifecycleBoundary:
     def owned_session_ids(self) -> tuple[str, ...]:
         return self.engine.owned_session_ids()
 
-    async def sweep_once(
-        self, pool: AsyncConnectionPool, *, held_at_shutdown: frozenset[str] | None = None
-    ) -> None:
-        self.events.append(f"{self.name}:{'sweep' if held_at_shutdown is None else 'shutdown'}")
-        await self.engine.sweep_once(pool, held_at_shutdown=held_at_shutdown)
+    async def sweep_once(self, pool: AsyncConnectionPool) -> None:
+        self.events.append(f"{self.name}:sweep")
+        await self.engine.sweep_once(pool)
+
+    async def shut_down(self) -> None:
+        self.events.append(f"{self.name}:shutdown")
+        await self.engine.shut_down()
 
     def begin_close(self) -> None:
         self.events.append(f"{self.name}:close")
         self.engine.begin_close()
-
-    async def drain(self) -> None:
-        self.events.append(f"{self.name}:drain")
-        await self.engine.drain()
 
 
 def test_resolver_uses_engine_lifecycle_without_private_bookkeeping(tmp_path: Path) -> None:
@@ -404,7 +390,7 @@ def test_resolver_uses_engine_lifecycle_without_private_bookkeeping(tmp_path: Pa
         events: list[str] = []
         boundary = cast(DebugEngineRuntime, _EngineLifecycleBoundary(runtime, events, "engine"))
         owner = _owner(boundary)
-        assert set(owner.owned()) == {(boundary, str(session.id)), (boundary, pending_id)}
+        assert set(runtime.owned_session_ids()) == {str(session.id), pending_id}
         await owner.sweep_once(_pool(("live",)))
         assert not pending_root.exists()
         assert attachment.staging_dir is not None and attachment.staging_dir.exists()
@@ -413,8 +399,7 @@ def test_resolver_uses_engine_lifecycle_without_private_bookkeeping(tmp_path: Pa
             pass
         assert not attachment.staging_dir.exists()
         assert runtime.owned_session_ids() == ()
-        assert events.index("engine:close") < events.index("engine:drain")
-        assert events.index("engine:drain") < events.index("engine:shutdown")
+        assert events[-2:] == ["engine:close", "engine:shutdown"]
 
     asyncio.run(check())
 
@@ -483,15 +468,6 @@ def test_shutdown_closes_all_engines_before_draining_and_final_cleanup(
         )
         owner = _owner(first_boundary)
         owner._runtimes[(ResourceKind.REMOTE_LIBVIRT, "second")] = second_boundary
-        final_sweep_started = asyncio.Event()
-        original_sweep = owner.sweep_once
-
-        async def sweep(pool: AsyncConnectionPool, *, shutdown: bool = False) -> None:
-            if shutdown:
-                final_sweep_started.set()
-            await original_sweep(pool, shutdown=shutdown)
-
-        monkeypatch.setattr(owner, "sweep_once", sweep)
         first_session, second_session = _session(), _session()
         second_session.id = uuid4()
         context = owner.lifespan(_pool(("live",)))
@@ -508,7 +484,7 @@ def test_shutdown_closes_all_engines_before_draining_and_final_cleanup(
         try:
             assert await asyncio.to_thread(first_entered.wait, 5)
             assert await asyncio.to_thread(second_entered.wait, 5)
-            assert owner.owned() == ()
+            assert first.owned_session_ids() == second.owned_session_ids() == ()
             closing = asyncio.create_task(context.__aexit__(None, None, None))
             await asyncio.wait_for(first_drain_started.wait(), timeout=5)
             # An admission regression must fail immediately, not block another fake attach.
@@ -520,12 +496,12 @@ def test_shutdown_closes_all_engines_before_draining_and_final_cleanup(
                 with pytest.raises(CategorizedError) as caught:
                     await engine.run(session, lambda _e, _a: ToolResponse.success("new", "live"))
                 assert caught.value.category is ErrorCategory.INFRASTRUCTURE_FAILURE
-            assert events.index("second:close") < events.index("first:drain")
-            assert not final_sweep_started.is_set() and not closing.done()
+            assert events.index("second:close") < events.index("first:shutdown")
+            assert not closing.done()
             first_release.set()
             await running[0]
             await asyncio.wait_for(second_drain_started.wait(), timeout=5)
-            assert not final_sweep_started.is_set() and not closing.done()
+            assert not closing.done()
             assert (
                 second_attachment.staging_dir is not None and second_attachment.staging_dir.exists()
             )
@@ -537,13 +513,12 @@ def test_shutdown_closes_all_engines_before_draining_and_final_cleanup(
                 await context.__aexit__(None, None, None)
             else:
                 await closing
-        assert final_sweep_started.is_set()
         assert (
             first_attachment.staging_dir is not None and not first_attachment.staging_dir.exists()
         )
         assert (
             second_attachment.staging_dir is not None and not second_attachment.staging_dir.exists()
         )
-        assert owner.owned() == ()
+        assert first.owned_session_ids() == second.owned_session_ids() == ()
 
     asyncio.run(check())

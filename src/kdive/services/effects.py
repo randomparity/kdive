@@ -519,6 +519,11 @@ async def begin_for_service(
     return effect
 
 
+async def own_service_run(conn: AsyncConnection, credential: SecretStr) -> UUID | None:
+    """Return the service run that ``credential`` names, or ``None`` if it has ended."""
+    return (await _one(conn, "SELECT own_service_run(%s)", (_digest(credential),)))[0]
+
+
 async def settle_service_change(
     conn: AsyncConnection,
     change_id: UUID,
