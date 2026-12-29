@@ -44,4 +44,5 @@ async def until_open(
 def require_only_cordon_or_health(row: dict[str, Any]) -> None:
     """A host ID block refuses placement like a cordon (ADR-0903), so require that there is none."""
     assert row["host_block"] is None, f"host block {row['host_block']} refuses it, not a cordon"
-    assert row["cordoned"] or row["status"] != "available", "neither cordoned nor unavailable"
+    seen = f"neither cordoned nor unavailable: {row['cordoned']=} {row['status']=}"
+    assert row["cordoned"] or row["status"] != "available", seen
