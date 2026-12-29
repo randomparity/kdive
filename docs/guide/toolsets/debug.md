@@ -26,6 +26,10 @@ is benign: the early-boot handler has already consumed the option.
 - `debug.list_sessions` — list the debug sessions you can see.
 - `debug.end_session` — detach and end a session when done.
 
+KDIVE ends every session, also a `drgn-live` one, about two minutes after its start, even if it is in
+use. For a gdb session this happens only between calls: gdb detaches, its breakpoints are gone, and a
+halted guest runs on. Later calls are refused, because the session has ended. Start a new session then.
+
 ## Run control
 
 - `debug.continue` — resume a halted kernel and wait for a stop event; with `wait=false` it
