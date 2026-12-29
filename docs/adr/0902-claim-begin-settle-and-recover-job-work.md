@@ -902,6 +902,17 @@ nobody recorded the start of the server, because nobody could then prove its end
 (#3989), and neither is opening the transport. Restoring a snapshot leaves no record (#3951), so it
 does not make a session outdated.
 
+### Amendment (2026-12-28): vmcore links and leftovers (#3943)
+
+This is an amendment because it removes one limit of the amendment on download links and changes
+nothing else in it. The limit said that the protection of a vmcore link "ends with the link and has
+no allowance for clocks". It now lasts 15 minutes longer than the link, like that of every other
+artifact. The protection is still the one of
+[ADR 0786](0786-vmcore-retention-write-fence.md), which records the change.
+
+The amendment on capturing a vmcore says that the sweep of unfinished pairs needs a retention time. That
+no longer holds: it needs only the verified baseline.
+
 ### Amendment (2026-12-28): the debugger on local-libvirt (#3989)
 
 Local-libvirt now records its debugger calls by the rules of the amendment "debugger calls". This
