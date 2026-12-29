@@ -36,6 +36,10 @@ is no stack to unwind while the kernel runs. Walks the CPU chosen with debug.sel
 else gdb's current thread (debug.list_threads shows both). data.thread_id is the id of the
 thread that was walked.
 
+Known limit on a ppc64le guest under KVM, read from the code and not observed: frames
+that are unwound from user memory can be wrong, because the gdbstub reads it as
+physical memory.
+
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `max_frames` | integer | no | Maximum frames to return (1-64); the backtrace is truncated past it. |
@@ -98,10 +102,10 @@ Disassemble a bounded window around a symbol/address on a live DebugSession.
 
 The target must be stopped first (halt it with debug.interrupt or hit a breakpoint).
 Requires contributor. A ppc64le guest under KVM disassembles only a window of
-instruction_count * 16 bytes inside 0xc000000000000000 (included) to 0xc0003d0000000000
-(excluded); any other returns not_implemented with code address_outside_linear_map. An
-address there above the guest's RAM is not refused and reads physical address space,
-which can be a device.
+instruction_count times 16 bytes inside 0xc000000000000000 (included)
+to 0xc0003d0000000000 (excluded); any other returns not_implemented with code
+address_outside_linear_map. An address there above the guest's RAM is not refused and
+reads physical address space, which can be a device.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|

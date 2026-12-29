@@ -2934,3 +2934,21 @@ def test_disassemble_checks_where_a_symbol_resolves(
         assert (resp.data.get("code") == "address_outside_linear_map") is not inside, resp
 
     asyncio.run(_run())
+
+
+@pytest.mark.parametrize(
+    "target", [{}, {"symbol": "panic", "address": 0x1000}], ids=["neither", "both"]
+)
+def test_disassemble_without_one_target_reads_nothing_on_ppc64le_kvm(
+    target: dict[str, object], migrated_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resp, attach, _rows = _call_on(
+        migrated_url,
+        monkeypatch,
+        arch="ppc64le",
+        accel="kvm",
+        tool="debug.disassemble",
+        arguments=target,
+    )
+    assert resp.data["code"] == "bad_target", resp
+    assert attach.controller.written == []

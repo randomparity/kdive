@@ -127,6 +127,8 @@ can end the hold without a reboot of the host; the runbook "System held by a deb
   memory with `introspect.script` on a `drgn-live` session.
 - `debug.resolve_symbol` — resolve a symbol name to an address.
 - `debug.backtrace` — unwind the call stack at the halt; `data.thread_id` names the CPU walked.
+  On a ppc64le guest under KVM, frames unwound from user memory can be wrong (read from the code,
+  not observed).
 - `debug.read_frame` — read one stack frame with its arguments and locals. On a ppc64le guest
   under KVM a value that points to user memory can be wrong (read from the code, not observed).
 - `debug.disassemble` — disassemble instructions around an address. A ppc64le guest under KVM has

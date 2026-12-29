@@ -848,7 +848,9 @@ async def _run_engine_op(
     cannot be saved. A gate failure or op error writes nothing.
 
     When ``requires`` is set and the session's System lacks that capability, the refusal returns
-    before the runtime lookup, so no gdb/MI command reaches the target (ADR-0712).
+    before the runtime lookup, so no gdb/MI command reaches the target (ADR-0712). With
+    ``requires.instead``, that op runs in place of ``op``: gdb attaches, and the op returns the
+    refusal itself when what gdb tells it calls for one.
 
     The session is re-gated after the lock is taken: an op queued behind ``end_session``'s reap
     gets the not-live refusal instead of attaching a new gdb to a detached session (#3244).

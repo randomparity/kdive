@@ -48,6 +48,14 @@ def _with_variable_bounds[F: Callable[..., object]](func: F) -> F:
     return func
 
 
+def _with_instruction_bytes[F: Callable[..., object]](func: F) -> F:
+    """Interpolate the bytes gdb reads per instruction into disassemble's docstring."""
+    if func.__doc__ is None:
+        raise AssertionError("debug.disassemble states its read window in its docstring")
+    func.__doc__ = func.__doc__.format(instruction_bytes=MAX_INSTRUCTION_BYTES)
+    return func
+
+
 def _backtrace_op(session_id: str, max_frames: int) -> _EngineOp:
     def op(engine: GdbMiEngine, attachment: GdbMiAttachment) -> ToolResponse:
         result = engine.backtrace(attachment, max_frames=max_frames)
@@ -170,6 +178,10 @@ def _register_debug_backtrace(
         is no stack to unwind while the kernel runs. Walks the CPU chosen with debug.select_thread,
         else gdb's current thread (debug.list_threads shows both). data.thread_id is the id of the
         thread that was walked.
+
+        Known limit on a ppc64le guest under KVM, read from the code and not observed: frames
+        that are unwound from user memory can be wrong, because the gdbstub reads it as
+        physical memory.
         """
         return await run_engine_op_with_resolver(
             pool,
@@ -231,6 +243,7 @@ def _register_debug_disassemble(
         annotations=_docmeta.read_only(),
         meta=_gdbmi_maturity(),
     )
+    @_with_instruction_bytes
     async def debug_disassemble(
         session_id: Annotated[str, Field(description="The live DebugSession to disassemble on.")],
         symbol: Annotated[
@@ -252,10 +265,10 @@ def _register_debug_disassemble(
 
         The target must be stopped first (halt it with debug.interrupt or hit a breakpoint).
         Requires contributor. A ppc64le guest under KVM disassembles only a window of
-        instruction_count * 16 bytes inside 0xc000000000000000 (included) to 0xc0003d0000000000
-        (excluded); any other returns not_implemented with code address_outside_linear_map. An
-        address there above the guest's RAM is not refused and reads physical address space,
-        which can be a device.
+        instruction_count times {instruction_bytes} bytes inside 0xc000000000000000 (included)
+        to 0xc0003d0000000000 (excluded); any other returns not_implemented with code
+        address_outside_linear_map. An address there above the guest's RAM is not refused and
+        reads physical address space, which can be a device.
         """
         return await run_engine_op_with_resolver(
             pool,
