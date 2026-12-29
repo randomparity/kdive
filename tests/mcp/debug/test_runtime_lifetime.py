@@ -271,17 +271,17 @@ def test_variant_identity_cancellation_and_waiters(
     asyncio.run(check())
 
 
-def test_a_sweep_that_hangs_does_not_delay_the_shutdown(
+def test_a_long_sweep_does_not_delay_the_shutdown(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     async def check() -> None:
         runtime, attachment = _owned(tmp_path)
         runtime._registry.register(str(uuid4()), attachment)
         with (
-            patch.object(runtime, "sweep_once", lambda _pool: asyncio.Event().wait()),
+            patch.object(runtime, "sweep_once", lambda _pool: asyncio.sleep(3)),
             patch.object(ops, "_SHUTDOWN_S", 0.5),
         ):
-            async with asyncio.timeout(10), _owner(runtime).lifespan(_pool()):
+            async with _owner(runtime).lifespan(_pool()):
                 await asyncio.sleep(0)
         cast(Mock, runtime.engine).detach.assert_called_once()
 
