@@ -796,6 +796,12 @@ core is not published.
 for a leftover as soon as its change is closed. Before, the lease of the job decided, and a call can
 outlast that. The sweep still needs a verified baseline and a retention time.
 
+**Recorded cores are protected against wrong writes by a worker.** A trigger lets a worker add only the
+pair of an open capture whose job runs, under the names that belong to it. The worker can publish that
+pair once, when the capture has completed and before its job ends. The trigger allows no other change.
+The handler checks in the same transaction that the attempt still owns its job. The server and the
+reconciler retire cores as before, and the owner of the database imports old ones.
+
 **Providers.** Local libvirt needs workers that run as host services, as for the other recorded changes.
 Remote libvirt has no recovery port yet, so a new capture there is refused until #3934.
 
