@@ -55,8 +55,8 @@ Accurate reporting did not give an operator a complete pass on demand.
   report to those rows, so a report is always of a pass that started after the request. There is one
   pass at a time in a process. A request during a pass gets the next one.
 - The requested pass is a periodic pass: the reconciler's account, configuration, locks and provider
-  ports. With several reconcilers any one of them may answer, and the lanes that need the
-  console-hosting leader act only if that one is the leader.
+  ports. With several reconcilers each one that sees the request may run a pass, and only the first
+  report is kept: the counts and failures of the other passes are in the reconciler logs.
 - The call waits at most 120 seconds on the server's monotonic clock. Then it returns
   `infrastructure_failure` with `reconcile_pass_not_answered`, never success. The pass may still run.
 - The server holds no database connection between two looks at the row.
@@ -76,7 +76,8 @@ sees. A client with a shorter request timeout, such as the 60-second default of 
 SDK, can give up first; the pass runs all the same.
 
 This also changes what [ADR-0903](0903-physical-host-id.md) says of `ops.reconcile_now`: the pass
-runs in the reconciler and stores the KDIVE host IDs that it reads.
+runs in the reconciler and stores the KDIVE host IDs that it reads. ADR-0062, ADR-0095, ADR-0455
+and ADR-0565 also speak of a pass in the server; no repair runs there now.
 
 Upgrade the reconciler together with the server.
 

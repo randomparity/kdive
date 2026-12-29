@@ -12,6 +12,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Collection
 from contextlib import asynccontextmanager
 from typing import LiteralString, cast
 
+import psycopg
 import pytest
 from fastmcp import FastMCP
 from psycopg.types.json import Jsonb
@@ -621,3 +622,20 @@ def test_legacy_failure_report_keeps_a_safe_explanation() -> None:
             "recovery": "operator_inspection",
         }
     ]
+
+
+def test_a_database_fault_while_waiting_is_no_answer_yet(
+    migrated_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _finished_report(conn: object, request_id: object) -> None:
+        raise psycopg.OperationalError("the server closed the connection")
+
+    monkeypatch.setattr(reconcile_requests, "finished_report", _finished_report)
+
+    async def _run() -> ToolResponse:
+        async with AsyncConnectionPool(migrated_url, min_size=1, max_size=1) as pool:
+            return await _call(pool, time_limit_s=0.1)
+
+    response = asyncio.run(_run())
+
+    assert response.data["reason"] == "reconcile_pass_not_answered"

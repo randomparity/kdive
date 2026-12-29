@@ -1180,6 +1180,8 @@ class Reconciler:
         self._system_repair_progress = system_repairs.SystemRepairProgress()
         #: The requests that the last pass took; a row that stays open does not start another pass.
         self._taken_requests: frozenset[UUID] = frozenset()
+        #: The wait looks every second, so only the first failed read of a run of them is logged.
+        self._request_read_failed = False
         self._heartbeat_tick = config.heartbeat_tick.total_seconds()
         self._telemetry = config.telemetry or ReconcilerTelemetry.disabled()
         self._fleet_telemetry = config.fleet_telemetry or FleetTelemetry.disabled()
@@ -1211,10 +1213,14 @@ class Reconciler:
     async def _open_requests(self) -> list[UUID]:
         try:
             async with self._pool.connection() as conn:
-                return await reconcile_requests.open_ids(conn)
+                requests = await reconcile_requests.open_ids(conn)
         except Exception:  # noqa: BLE001 - the periodic pass runs whether or not one was requested
-            _log.warning("reconciler: could not read pass requests", exc_info=True)
+            if not self._request_read_failed:
+                _log.warning("reconciler: could not read pass requests", exc_info=True)
+            self._request_read_failed = True
             return []
+        self._request_read_failed = False
+        return requests
 
     async def _answer_requests(self, requests: list[UUID], report: ReconcileReport) -> None:
         try:

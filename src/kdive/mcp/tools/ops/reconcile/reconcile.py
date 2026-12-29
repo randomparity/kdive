@@ -12,9 +12,11 @@ no result arrives.
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable
 from uuid import UUID, uuid4
 
+import psycopg
 from fastmcp import FastMCP
 from psycopg_pool import AsyncConnectionPool
 
@@ -34,6 +36,8 @@ from kdive.security import audit
 from kdive.security.authz.context import RequestContext
 from kdive.security.authz.rbac import AuthorizationError, PlatformRole, require_platform_role
 from kdive.serialization import JsonValue
+
+_log = logging.getLogger(__name__)
 
 _RECONCILE_TOOL = "ops.reconcile_now"
 _RECONCILE_OBJECT_ID = "reconcile"
@@ -89,8 +93,7 @@ async def reconcile_now(
         clock = asyncio.get_running_loop().time
         deadline = clock() + time_limit_s
         while True:
-            async with pool.connection() as conn:
-                answer = await reconcile_requests.finished_report(conn, request_id)
+            answer = await _look(pool, request_id, timeout_s=max(deadline - clock(), poll_s))
             if answer is not None:
                 break
             if (remaining := deadline - clock()) <= 0:
@@ -101,6 +104,18 @@ async def reconcile_now(
         except UnreadableReport:
             return _unreadable()
         return _reconcile_response(report)
+
+
+async def _look(
+    pool: AsyncConnectionPool, request_id: UUID, *, timeout_s: float
+) -> tuple[object] | None:
+    """Read the report once. A database fault is no answer yet: the request is already made."""
+    try:
+        async with pool.connection(timeout=timeout_s) as conn:
+            return await reconcile_requests.finished_report(conn, request_id)
+    except psycopg.OperationalError:
+        _log.warning("could not look for the report of a requested pass", exc_info=True)
+        return None
 
 
 async def _request_pass(pool: AsyncConnectionPool, ctx: RequestContext) -> UUID:
@@ -224,8 +239,9 @@ def register(app: FastMCP, pool: AsyncConnectionPool) -> None:
         database transaction before the object-store deletion. After a successful pass, if
         eligible versions remain, call `ops.reconcile_now` again. Confirmed deletions appear in
         `data.repair_counts.local_system_object_versions_deleted`. With several reconcilers,
-        any one of them answers; the remote System-object lane and the console collector reaping
-        act only when that one hosts the consoles.
+        each one that sees the request may run a pass, and the result is that of the first to
+        finish: its counts and failures are only its own share, and the reconciler logs hold
+        the others.
 
         The result is of a pass that started after this call; two calls at the same time may
         share one pass. The call waits at most {time_limit_s} seconds (server clock). After that

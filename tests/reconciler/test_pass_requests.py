@@ -7,9 +7,10 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from typing import LiteralString
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
+from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
 
 from kdive.db import reconcile_requests
@@ -140,3 +141,29 @@ def test_old_requests_are_deleted_though_none_is_open(migrated_url: str) -> None
         assert await _count(migrated_url) == 1
 
     asyncio.run(_run())
+
+
+def test_only_the_first_failed_read_of_a_run_is_logged(
+    migrated_url: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    real = reconcile_requests.open_ids
+    fails = [True, True, False, True]
+
+    async def _open_ids(conn: AsyncConnection) -> list[UUID]:
+        if fails.pop(0):
+            raise RuntimeError("no table")
+        return await real(conn)
+
+    monkeypatch.setattr(reconcile_requests, "open_ids", _open_ids)
+
+    async def _run() -> None:
+        async with AsyncConnectionPool(migrated_url, min_size=1, max_size=2) as pool:
+            reconciler = Reconciler(pool, NullReaper(), config=make_reconcile_config())
+            for _ in range(4):
+                await reconciler.run_once()
+
+    with caplog.at_level("WARNING"):
+        asyncio.run(_run())
+
+    assert not fails
+    assert caplog.text.count("could not read pass requests") == 2

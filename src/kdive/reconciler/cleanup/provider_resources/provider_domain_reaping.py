@@ -71,9 +71,8 @@ async def repair_leaked_domains(
     """Check the domains of every host that answered; return how many teardowns were queued.
 
     With ``host_id_warnings``, also store the ID that each host reports and close or open the host
-    (ADR-0903). It remembers, for one runner, the problems it already warned about. Only the
-    periodic reconciler passes it. An on-demand pass may run on a machine that its local URI does
-    not mean, so it stores no ID and uses only the listing of a host that reports the accepted one.
+    (ADR-0903). It remembers, for one runner, the problems it already warned about. Without it the
+    pass stores no ID and uses only the listing of a host that reports the accepted one.
 
     No lock is held while the hosts are listed, so anything that changed since then is left to the
     next pass. ``unregistered`` remembers, for one runner, the hosts it already warned about.

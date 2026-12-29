@@ -290,8 +290,7 @@ async def settle_systems_of_ended_jobs(
     """Settle each System whose job ended before it could; return how many.
 
     That happens when a provision, reprovision or teardown job is canceled, or loses its last
-    attempt, while its change is running or between its changes. An on-demand pass has the server
-    role, which may settle all but a teardown; the next scheduled pass settles that.
+    attempt, while its change is running or between its changes.
 
     Each pass inspects at most 100 Systems and the next pass goes on after them, so that Systems
     which cannot be settled do not hide the others (ADR-0852).
