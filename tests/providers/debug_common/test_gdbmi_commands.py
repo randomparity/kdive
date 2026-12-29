@@ -56,9 +56,6 @@ class _NoopController:
         del timeout_sec, raise_error_on_timeout
         return []
 
-    def exit(self) -> None:
-        return None
-
     def kill(self) -> None:
         return None
 

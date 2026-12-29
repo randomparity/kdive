@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from dataclasses import dataclass, replace
-from typing import LiteralString
+from enum import StrEnum
+from typing import Literal
 from uuid import UUID, uuid4
 
 import psycopg
@@ -28,29 +30,32 @@ from kdive.domain.lifecycle.records import DebugSession, System
 from kdive.providers.core.runtime import MakeRecorded, ProviderRuntime
 from kdive.providers.ports.debug import DebuggerStalled
 from kdive.providers.ports.work_status import ChangeTarget, WorkState
+from kdive.services.debug.sessions import ENDS_PROCESS, RESTARTS_GUEST, restarted_since
 from kdive.services.effects import (
     Effect,
     EffectOperation,
     EffectResult,
     begin_for_service,
+    own_service_run,
     require_free,
     settle_service_change,
 )
-from kdive.services.runs.guest_kernel import guest_unknown
+from kdive.services.runs.guest_kernel import WITHOUT_GUEST, guest_unknown
 from kdive.services.systems.reclaim import guest_is_leaving
 
 _log = logging.getLogger(__name__)
 
 _SAVE_TIMEOUT_S = 5.0
 
-# These replace or restart the guest, so the session's gdb is no longer attached to it. One that had
-# begun before the session counts too if it ended later. The caller sees that none is unfinished.
-_RESTARTED: LiteralString = (
-    "SELECT 1 FROM effects e JOIN debug_sessions d ON d.id = %s "
-    "WHERE e.system_id = %s AND e.closed_at > d.created_at "
-    "AND e.operation IN ('provision', 'teardown', 'boot', 'power_on', 'power_off', 'power_cycle', "
-    "'power_reset', 'force_crash') AND e.result IS DISTINCT FROM 'nothing' LIMIT 1"
-)
+type GuestExecution = Literal["running", "halted", "unknown"]
+
+
+class Leave(StrEnum):
+    """How gdb leaves the guest when its session ends."""
+
+    RESUME = "resume"
+    HALTED = "halted"  # the System is paused, and gdb was only a visitor
+    UNTOUCHED = "untouched"  # nobody may rely on this guest any more
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,7 +93,50 @@ class DebugChanges:
             CategorizedError: The call was refused and not made, or it failed.
         """
         record = self.require_recordable(runtime)
-        effect = await self._begin(runtime, session, operation)
+
+        async def check(conn: AsyncConnection, system_id: UUID) -> System:
+            own_run = await self.own_run(conn, runtime)
+            return await _require_same_guest(conn, session.id, system_id, own_run)
+
+        effect = await self._begin(runtime, session.id, operation, check)
+        assert effect is not None  # the check refuses, or returns the System
+        return await self._call(record, runtime, effect, call)
+
+    async def leave(
+        self, runtime: ProviderRuntime, session_id: UUID, let_go: Callable[[Leave], None]
+    ) -> GuestExecution:
+        """Let gdb leave the guest of a session by the blocking ``let_go``, as a recorded change.
+
+        Nothing is recorded, and ``let_go`` is not called, where the guest is to stay untouched. The
+        caller then kills gdb, which sends nothing.
+
+        Raises:
+            SystemHeld: A change to the System is unfinished, so gdb must stay.
+            CategorizedError: The change could not be saved, and gdb stays.
+        """
+        record, how = self.require_recordable(runtime), Leave.UNTOUCHED
+
+        async def check(conn: AsyncConnection, system_id: UUID) -> System | None:
+            nonlocal how
+            await require_free(conn, system_id)
+            system = await SYSTEMS.get(conn, system_id)
+            how = Leave.UNTOUCHED if system is None else await _leave(conn, session_id, system)
+            return None if how is Leave.UNTOUCHED else system
+
+        try:
+            effect = await self._begin(runtime, session_id, EffectOperation.DEBUG_DETACH, check)
+            if effect is None:
+                return "unknown"
+            await self._call(record, runtime, effect, lambda: let_go(how))
+        except CategorizedError as exc:
+            if exc.details.get("code") not in ("system_gone", "transport_stall"):
+                raise
+            return "unknown"
+        return "halted" if how is Leave.HALTED else "running"
+
+    async def _call[T](
+        self, record: MakeRecorded, runtime: ProviderRuntime, effect: Effect, call: Callable[[], T]
+    ) -> T:
         target = ChangeTarget(effect.system_id, effect.domain_name)
         try:
             answer = await asyncio.to_thread(lambda: record(effect.call, target, call))
@@ -138,15 +186,41 @@ class DebugChanges:
         # At the same time, so that a lost database delays a shutdown by one timeout only.
         await asyncio.gather(*map(self._save, changes))
 
+    async def own_run(self, conn: AsyncConnection, runtime: ProviderRuntime) -> UUID:
+        """Return this start of the server, to which a new gdb session belongs.
+
+        Raises:
+            CategorizedError: The calls of such a session would be refused.
+        """
+        self.require_recordable(runtime)
+        assert self._credential is not None  # checked by the line above
+        run = None
+        with suppress(psycopg.errors.InsufficientPrivilege):
+            run = await own_service_run(conn, self._credential)
+        if run is None:
+            raise _refusal(
+                "the database refuses the recorded start of this server; ask the host operator to "
+                "check that the database login of the server has the role kdive_server, and to "
+                "restart the server",
+                "service_run_refused",
+            )
+        return run
+
     async def _begin(
-        self, runtime: ProviderRuntime, session: DebugSession, operation: EffectOperation
-    ) -> Effect:
+        self,
+        runtime: ProviderRuntime,
+        session_id: UUID,
+        operation: EffectOperation,
+        check: Callable[[AsyncConnection, UUID], Awaitable[System | None]],
+    ) -> Effect | None:
+        """Save the change if ``check`` returns the System, which it reads under the lock."""
         credential, recovery = self._credential, runtime.change_recovery
         assert credential is not None and recovery is not None  # the caller has checked
         change_id, system_id = uuid4(), None
         try:
             async with self._pool.connection() as conn:
-                run = await RUNS.get(conn, session.run_id)
+                session = await DEBUG_SESSIONS.get(conn, session_id)
+                run = None if session is None else await RUNS.get(conn, session.run_id)
                 system_id = None if run is None else run.system_id
                 if system_id is None:
                     raise _refusal("the System of this session is gone", "system_gone")
@@ -154,7 +228,9 @@ class DebugChanges:
                     conn.transaction(),
                     advisory_xact_lock(conn, LockScope.SYSTEM, system_id),
                 ):
-                    system = await _require_same_guest(conn, session.id, system_id)
+                    system = await check(conn, system_id)
+                    if system is None:
+                        return None
                     return await begin_for_service(
                         conn,
                         change_id,
@@ -234,12 +310,20 @@ def _end_of_stalled(stall: DebuggerStalled, runtime: ProviderRuntime, effect: Ef
     return _End(effect.system_id, result, proof)
 
 
-async def _require_same_guest(conn: AsyncConnection, session_id: UUID, system_id: UUID) -> System:
+async def _require_same_guest(
+    conn: AsyncConnection, session_id: UUID, system_id: UUID, own_run: UUID
+) -> System:
     """Return the System if the session still belongs to its guest. The caller holds the lock."""
     await require_free(conn, system_id)
     session = await DEBUG_SESSIONS.get(conn, session_id)
     if session is None or session.state is not DebugSessionState.LIVE:
         raise _refusal("this debug session has ended", "not_live")
+    if session.service_run != own_run:
+        raise _refusal(
+            "the server was restarted after this session had started, and its gdb is gone; end "
+            "it and start a new session",
+            "session_outdated",
+        )
     system = await SYSTEMS.get(conn, system_id)
     if system is None or system.state not in (SystemState.READY, SystemState.PAUSED):
         raise _refusal("the System of this session is not ready", "system_not_ready")
@@ -248,13 +332,26 @@ async def _require_same_guest(conn: AsyncConnection, session_id: UUID, system_id
     unknown = await guest_unknown(conn, system_id)
     if unknown is not None:
         raise unknown.error()
-    if await (await conn.execute(_RESTARTED, (session_id, system_id))).fetchone() is not None:
+    if await restarted_since(conn, session_id, RESTARTS_GUEST):
         raise _refusal(
-            "the guest was restarted, crashed or replaced after this session had started; end it "
-            "and start a new session",
+            "a kernel was installed, or the guest was restarted, crashed or replaced, after this "
+            "session had started; end it and start a new session",
             "session_outdated",
         )
     return system
+
+
+async def _leave(conn: AsyncConnection, session_id: UUID, system: System) -> Leave:
+    """Say how gdb may leave. The caller holds the lock, and no change is unfinished."""
+    if (
+        system.state in WITHOUT_GUEST
+        or system.state is SystemState.RESTORING
+        or await guest_is_leaving(conn, system)
+        or await guest_unknown(conn, system.id) is not None
+        or await restarted_since(conn, session_id, ENDS_PROCESS)
+    ):
+        return Leave.UNTOUCHED
+    return Leave.HALTED if system.state is SystemState.PAUSED else Leave.RESUME
 
 
 def _refusal(detail: str, code: str) -> CategorizedError:

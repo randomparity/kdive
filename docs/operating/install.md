@@ -492,9 +492,17 @@ vmcore capture now starts only if KDIVE could later prove that an interrupted on
   [service witness](systemd.md#recorded-starts-and-ends), in the first PID namespace of the host that
   runs the guests. Otherwise its calls are refused with `service_run_missing`. `drgn-live` sessions do
   not need this.
+- **End all gdb sessions before you upgrade.** The old server does not let gdb leave the guest when it stops,
+  so a running guest can keep breakpoints and halt later. A System that was debugged with a version that
+  records debugger calls, but not yet the end of a session, is refused with `debugger_result_unknown` after
+  the upgrade until its guest is booted or powered off.
+- **Update the unit of the server**, so that it gives gdb the time to leave the guests at a stop. Copy
+  `kdive-server.service` [again](systemd.md) and run `systemctl daemon-reload`, for a user unit
+  `systemctl --user daemon-reload`. The installer or the playbook does this only for the live-stack unit.
 - **gdb sessions are refused for every remote-libvirt System** with `provider_change_not_recoverable`.
 - **A debugger call holds its System while it runs.** If gdb does not answer, the server ends it, and the
-  session takes no more calls. After a call whose result is unknown, most tools refuse the guest with
+  session takes no more calls. After a call whose result is unknown, or if the server is lost while gdb is
+  attached, most tools refuse the guest with
   `debugger_result_unknown` until `runs.boot` with `force=true`, `control.power` with `off`,
   `systems.reprovision` or `systems.teardown` has completed. If the virtual machine hangs, the hold stays; see
   [System held by a debugger call](runbooks/held-debugger.md).

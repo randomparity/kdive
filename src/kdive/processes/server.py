@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import signal
 from typing import TYPE_CHECKING, Any
 
 from psycopg_pool import AsyncConnectionPool
@@ -11,7 +13,12 @@ from kdive.db.pool import create_pool
 from kdive.mcp.middleware.bare_bearer_hint import BareBearerHintMiddleware
 from kdive.mcp.middleware.transport_trace import TransportTraceMiddleware
 from kdive.processes.lifecycle.service_run import request_service_run
-from kdive.processes.runtime import HEARTBEAT_STALE_SECONDS, run_process_runtime
+from kdive.processes.runtime import (
+    HEARTBEAT_STALE_SECONDS,
+    cancel,
+    install_stop,
+    run_process_runtime,
+)
 
 if TYPE_CHECKING:
     from kdive.health.heartbeat import Heartbeat
@@ -44,6 +51,14 @@ def server_http_middleware(trace_enabled: bool) -> list[Middleware]:
     return middleware
 
 
+async def _repeat_stop(stop: asyncio.Event) -> None:
+    """Repeat the stop signal, because uvicorn misses one that comes before it serves."""
+    await stop.wait()
+    while True:
+        await asyncio.sleep(1)
+        signal.raise_signal(signal.SIGTERM)
+
+
 async def run_server(
     host: str,
     port: int,
@@ -71,14 +86,23 @@ async def run_server(
         pool: AsyncConnectionPool, heartbeat: Heartbeat, probe: HealthProbe
     ) -> None:
         del heartbeat, probe
-        app = build_app(pool, secret_registry=secret_registry, service_credential=credential)
-        await app.run_async(
-            transport="http",
-            host=host,
-            port=port,
-            uvicorn_config=server_uvicorn_config(),
-            middleware=server_http_middleware(trace_enabled=trace_enabled),
+        # uvicorn raises the stop signal again when it has served. Without a handler of our own that
+        # would end the process before the debugger has left the guests.
+        stop = install_stop()
+        app = build_app(
+            pool, secret_registry=secret_registry, service_credential=credential, stop=stop
         )
+        repeating = asyncio.create_task(_repeat_stop(stop))
+        try:
+            await app.run_async(
+                transport="http",
+                host=host,
+                port=port,
+                uvicorn_config=server_uvicorn_config(),
+                middleware=server_http_middleware(trace_enabled=trace_enabled),
+            )
+        finally:
+            await cancel(repeating)
 
     credential = await request_service_run(secret_registry)
     await run_process_runtime(

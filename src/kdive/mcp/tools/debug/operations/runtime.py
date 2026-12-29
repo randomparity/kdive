@@ -34,6 +34,7 @@ from typing import Protocol
 from uuid import UUID
 from weakref import WeakValueDictionary
 
+from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
 
 import kdive.config as config
@@ -75,7 +76,7 @@ from kdive.providers.shared.debug_common.gdbmi.policy.debuginfo import close_att
 from kdive.security import audit
 from kdive.security.authz.context import RequestContext
 from kdive.serialization import JsonValue
-from kdive.services.debug.changes import DebugChanges
+from kdive.services.debug.changes import DebugChanges, GuestExecution, Leave
 from kdive.services.effects import EffectOperation, SystemHeld
 from kdive.services.runs.guest_kernel import GUEST_UNKNOWN, KernelRefusal
 
@@ -84,6 +85,10 @@ _EngineOp = Callable[[GdbMiEngine, GdbMiAttachment], ToolResponse]
 _log = logging.getLogger(__name__)
 
 _CONNECT = "-target-select"
+
+# How long a stop waits until gdb has left all guests. The units allow 90 seconds for the whole
+# stop. systemd then kills what is left, and the reconciler decides about its changes.
+_SHUTDOWN_S = 60.0
 
 # Next actions for engine failures an agent recovers from without new input (#3244): a running
 # guest is halted or waited on; a session whose gdb stalled is ended.
@@ -212,12 +217,23 @@ class _Record(Protocol):
     ) -> T: ...
 
 
-class ReapFailure(Exception):
-    """Local cleanup failed after detach; ``halted`` is False when the halt before it also did."""
+type _LeaveGuest = Callable[[UUID, Callable[[Leave], None]], Awaitable[GuestExecution]]
 
-    def __init__(self, halted: bool) -> None:
+
+def _cleanup_pending() -> CategorizedError:
+    return CategorizedError(
+        "debug attachment cleanup is pending",
+        category=ErrorCategory.INFRASTRUCTURE_FAILURE,
+        details={"reason": "debug_cleanup_pending"},
+    )
+
+
+class ReapFailure(Exception):
+    """Local cleanup failed after gdb had left the guest in the state ``guest``."""
+
+    def __init__(self, guest: GuestExecution | None) -> None:
         super().__init__("debug attachment cleanup failed")
-        self.halted = halted
+        self.guest = guest
 
 
 class DebugEngineRuntime:
@@ -225,9 +241,10 @@ class DebugEngineRuntime:
 
     Owns the in-process :class:`GdbMiSessionRegistry`, a per-session ``asyncio.Lock`` table (the
     get-or-create guarded by a plain :class:`threading.Lock`), and the injected
-    :class:`AttachSeam`, session cleanup eligibility and close/drain bookkeeping (ADR-0862).
+    :class:`AttachSeam`, session cleanup eligibility and close bookkeeping (ADR-0862).
     Instances are shared by Debug-plane handlers and `end_session` through the provider resolver.
-    ``record`` makes a call that changes the guest as a recorded change of its System.
+    ``record`` makes a call that changes the guest as a recorded change of its System, and ``leave``
+    does so when gdb leaves the guest.
     """
 
     def __init__(
@@ -237,8 +254,10 @@ class DebugEngineRuntime:
         attach: AttachSeam,
         transcript_dir: Path | None = None,
         record: _Record | None = None,
+        leave: _LeaveGuest | None = None,
     ) -> None:
         self._record = record
+        self._leave = leave
         self._engine = engine
         self._attach = attach
         self._transcript_dir = (
@@ -250,7 +269,7 @@ class DebugEngineRuntime:
         self._pending_roots: dict[str, Path] = {}
         # Sessions whose gdb stalled. They stay here, because a stall is rare and an ID is small.
         self._lost: set[str] = set()
-        self._active: set[asyncio.Task[ToolResponse]] = set()
+        self._active: dict[asyncio.Task[ToolResponse], str] = {}
         self._locks_guard = threading.Lock()
 
     @property
@@ -261,15 +280,56 @@ class DebugEngineRuntime:
         with self._locks_guard:
             return self._locks.setdefault(session_id, asyncio.Lock())
 
-    def reap(self, session_id: str, *, halt: bool = True) -> bool:
-        """Exit the session's gdb and remove its owned symbol root (no-op if never attached).
+    async def end(self, session_id: str) -> GuestExecution | None:
+        """Let gdb leave the guest of a session, end gdb and remove its symbol files.
 
-        A guest left running by a background continue is halted first, so gdb exits from a
-        halted target as on every other detach (#3244), unless ``halt`` is false or gdb stalled.
-        Returns False only when that halt failed, leaving the guest's execution unknown; blocking,
-        so call it off the event loop.
-        A failed exit or attachment-root removal raises :class:`ReapFailure` and keeps the owner
-        registered for a retry; a failed removal of a root-only pending owner raises its OSError.
+        The caller holds the session's lock. Returns ``None`` if no gdb was attached.
+
+        Raises:
+            SystemHeld: Another change holds the System, so gdb stays attached.
+            CategorizedError: The change could not be saved, so gdb stays attached.
+            ReapFailure: gdb has left the guest, and the rest is tried again by the sweep.
+        """
+        return await _finish_task(asyncio.create_task(self._end(session_id)))
+
+    async def _end(self, session_id: str) -> GuestExecution | None:
+        guest = await self._leave_guest(session_id)
+        try:
+            await asyncio.to_thread(self.reap, session_id)
+        except Exception as exc:
+            raise ReapFailure(guest) from exc
+        return guest
+
+    async def _leave_guest(self, session_id: str) -> GuestExecution | None:
+        if session_id in self._lost:
+            return "unknown"
+        attachment = self._registry.get(session_id)
+        if attachment is None or attachment.failed or attachment.cleanup_pending:
+            return None
+
+        def let_go(how: Leave) -> None:
+            try:
+                if how is Leave.HALTED:
+                    self._engine.interrupt(attachment)
+                else:
+                    self._engine.detach(attachment)
+            except Exception as exc:
+                # Even after an answer: the guest may run with breakpoints, or stay halted.
+                raise self._lose(session_id, exc, reached_guest=True) from exc
+
+        if self._leave is not None:
+            return await self._leave(UUID(session_id), let_go)
+        try:
+            await asyncio.to_thread(let_go, Leave.RESUME)
+        except DebuggerStalled:
+            return "unknown"
+        return "running"
+
+    def reap(self, session_id: str) -> None:
+        """Kill the session's gdb and remove its symbol files (no-op if never attached).
+
+        This sends nothing to the guest. Blocking, so call it off the event loop. After an error the
+        owner stays registered for a retry.
         """
         root = self._pending_roots.get(session_id)
         if root is not None:
@@ -277,21 +337,9 @@ class DebugEngineRuntime:
                 shutil.rmtree(root)
             self._pending_roots.pop(session_id)
         attachment = self._registry.get(session_id)
-        if attachment is None:
-            return True
-        halted = True
-        if halt and attachment.execution == "running" and not attachment.failed:
-            try:
-                self._engine.interrupt(attachment)
-            except Exception:
-                _log.warning("debug session %s: halt before detach failed", session_id)
-                halted = False
-        try:
+        if attachment is not None:
             close_attachment(attachment)
-        except Exception as exc:
-            raise ReapFailure(halted) from exc
-        self._registry.reap(session_id)
-        return halted
+            self._registry.reap(session_id)
 
     def attach_or_reuse(self, session: DebugSession) -> GdbMiAttachment:
         session_id = str(session.id)
@@ -304,11 +352,7 @@ class DebugEngineRuntime:
             try:
                 self.reap(session_id)
             except Exception as exc:
-                raise CategorizedError(
-                    "debug attachment cleanup is pending",
-                    category=ErrorCategory.INFRASTRUCTURE_FAILURE,
-                    details={"reason": "debug_cleanup_pending"},
-                ) from exc
+                raise _cleanup_pending() from exc
             existing = None
         if existing is not None:
             return existing
@@ -327,11 +371,7 @@ class DebugEngineRuntime:
             else:
                 failure.attachment.cleanup_pending = True
                 self._registry.register(session_id, failure.attachment)
-            raise CategorizedError(
-                "debug attachment cleanup is pending",
-                category=ErrorCategory.INFRASTRUCTURE_FAILURE,
-                details={"reason": "debug_cleanup_pending"},
-            ) from failure
+            raise _cleanup_pending() from failure
         self._registry.register(session_id, attachment)
         return attachment
 
@@ -349,11 +389,11 @@ class DebugEngineRuntime:
                 "debug runtime is shutting down", category=ErrorCategory.INFRASTRUCTURE_FAILURE
             )
         task = asyncio.create_task(self._attach_and_run(session, op, while_running, change))
-        self._active.add(task)
+        self._active[task] = str(session.id)
         try:
             return await _finish_task(task)
         finally:
-            self._active.discard(task)
+            del self._active[task]
 
     async def _attach_and_run(
         self,
@@ -371,6 +411,8 @@ class DebugEngineRuntime:
             )
         attached = self._registry.get(str(session.id))
         reuse = attached is not None and not attached.cleanup_pending
+        if not reuse:
+            await self._end_predecessors(session)
         attachment = await self._call(
             session,
             None if reuse else EffectOperation.DEBUG_ATTACH,
@@ -380,6 +422,27 @@ class DebugEngineRuntime:
         if attachment.execution == "running" and not while_running:
             raise inferior_running()
         return await self._call(session, change, lambda: op(self._engine, attachment))
+
+    async def _end_predecessors(self, session: DebugSession) -> None:
+        """Let the gdb of an ended session leave the port, which serves one connection at a time.
+
+        Without this the attach would get no answer until the sweep has ended that gdb.
+        """
+        endpoint = TransportHandleData.decode(session.transport_handle or "")
+        for other in self._registry.ids():
+            attachment = self._registry.get(other)
+            if (
+                other != str(session.id)
+                and attachment is not None
+                and (attachment.rsp_host, attachment.rsp_port) == (endpoint.host, endpoint.port)
+            ):
+                if attachment.cleanup_pending:
+                    raise _cleanup_pending()  # the sweep tries again
+                try:
+                    async with self.lock_for(other):
+                        await self._end(other)
+                except ReapFailure as exc:
+                    raise _cleanup_pending() from exc
 
     async def _call[T](
         self,
@@ -405,23 +468,25 @@ class DebugEngineRuntime:
                 attaching and (failure is None or failure.attachment is None)
             ):
                 raise  # or gdb was not even started
-            self._lost.add(session_id)
-            end_gdb = functools.partial(self._end_gdb, session_id, self._registry.get(session_id))
-            end_gdb()
-            stall = (
-                cause
-                if isinstance(cause, CategorizedError)
-                else CategorizedError(
-                    f"the call of gdb failed ({type(cause).__name__})",
-                    category=ErrorCategory.INFRASTRUCTURE_FAILURE,
-                )
+            command = _CONNECT
+            if isinstance(cause, CategorizedError):
+                command = str(cause.details.get("command", _CONNECT))
+            reached_guest = not attaching or command.startswith(_CONNECT)
+            raise self._lose(session_id, cause, reached_guest=reached_guest) from exc
+
+    def _lose(
+        self, session_id: str, cause: BaseException, *, reached_guest: bool
+    ) -> DebuggerStalled:
+        """Kill the gdb of a failed call, and return the error that says so."""
+        self._lost.add(session_id)
+        end_gdb = functools.partial(self._end_gdb, session_id, self._registry.get(session_id))
+        end_gdb()
+        if not isinstance(cause, CategorizedError):
+            cause = CategorizedError(
+                f"the call of gdb failed ({type(cause).__name__})",
+                category=ErrorCategory.INFRASTRUCTURE_FAILURE,
             )
-            command = str(stall.details.get("command", _CONNECT))
-            raise DebuggerStalled(
-                stall,
-                reached_guest=not attaching or command.startswith(_CONNECT),
-                end_gdb=end_gdb,
-            ) from exc
+        return DebuggerStalled(cause, reached_guest=reached_guest, end_gdb=end_gdb)
 
     def _end_gdb(self, session_id: str, attachment: GdbMiAttachment | None) -> bool:
         """Kill the gdb of a failed call and say whether it is gone.
@@ -444,23 +509,15 @@ class DebugEngineRuntime:
         """Snapshot attachment and pending-root ownership without exposing their containers."""
         return tuple(set(self._registry.ids()) | self._pending_roots.keys())
 
-    async def sweep_once(
-        self, pool: AsyncConnectionPool, *, held_at_shutdown: frozenset[str] | None = None
-    ) -> None:
-        """Clean up attachments whose session ended, or all of them at shutdown.
-
-        A held System's attachment waits for a later pass (#3940). Shutdown cannot wait, so gdb
-        closes without a halt for the sessions in ``held_at_shutdown``. QEMU then keeps gdb's
-        breakpoints, and one can stop the guest with nobody attached, so that set names only
-        sessions whose System is known to be held.
-        """
+    async def sweep_once(self, pool: AsyncConnectionPool) -> None:
+        """End gdb where its session has ended. On a held System it waits for a later pass."""
         for sid in self.owned_session_ids():
             try:
                 async with self.lock_for(sid):
                     attachment = self._registry.get(sid)
                     if attachment is None and sid not in self._pending_roots:
                         continue
-                    if held_at_shutdown is None and attachment is not None:
+                    if attachment is not None:
                         state = None
                         try:
                             state = await _session_state(pool, sid)
@@ -469,24 +526,35 @@ class DebugEngineRuntime:
                                 raise
                         if state == "held" or (state == "live" and not attachment.cleanup_pending):
                             continue
-                    halt = sid not in (held_at_shutdown or ())
-                    await run_to_completion(functools.partial(self.reap, sid, halt=halt))
+                    await self.end(sid)
             except Exception as exc:
-                logging.getLogger(__name__).warning(
+                _log.warning(
                     "debug cleanup pending for %s (%s); retry debug.end_session after recovery",
                     sid,
                     type(exc).__name__,
                 )
 
+    async def shut_down(self) -> None:
+        """End every gdb. The lock of a session makes only its own end wait for its call."""
+        sessions = {*self.owned_session_ids(), *self._active.values()}  # one may only attach now
+        await asyncio.gather(*map(self._end_at_shutdown, sessions))
+
+    async def _end_at_shutdown(self, session_id: str) -> None:
+        async with self.lock_for(session_id):
+            try:
+                await self.end(session_id)
+            except Exception as exc:
+                _log.warning(
+                    "debug session %s: gdb is killed, and the guest stays as it is (%s)",
+                    session_id,
+                    type(exc).__name__,
+                )
+                with suppress(Exception):  # systemd ends what is left
+                    await asyncio.to_thread(self.reap, session_id)
+
     def begin_close(self) -> None:
         """Reject new admission before the resolver waits for any active engine work."""
         self._closing = True
-
-    async def drain(self) -> None:
-        """Wait for admitted work, including first attaches that have not published an owner."""
-        active = tuple(self._active)
-        if active:
-            await asyncio.wait(active)
 
 
 async def _session_state(pool: AsyncConnectionPool, session_id: str) -> str | None:
@@ -501,27 +569,6 @@ async def _session_state(pool: AsyncConnectionPool, session_id: str) -> str | No
         )
         row = await cur.fetchone()
     return None if row is None else row[0]
-
-
-async def _held_sessions(pool: AsyncConnectionPool, session_ids: list[str]) -> frozenset[str]:
-    """Return the sessions whose System is known to be held; none when that cannot be read.
-
-    One read covers them all, so an unreachable database delays shutdown by 5 seconds in total.
-    """
-    if not session_ids:
-        return frozenset()
-    try:
-        async with asyncio.timeout(5.0), pool.connection() as conn, conn.cursor() as cur:
-            await cur.execute(
-                "SELECT d.id FROM debug_sessions d JOIN runs r ON r.id = d.run_id "
-                "JOIN effects e ON e.system_id = r.system_id AND e.closed_at IS NULL "
-                "WHERE d.id = ANY(%s)",
-                ([UUID(sid) for sid in session_ids],),
-            )
-            return frozenset(str(row[0]) for row in await cur.fetchall())
-    except Exception as exc:
-        _log.warning("debug shutdown: holds could not be read (%s)", type(exc).__name__)
-        return frozenset()
 
 
 class DebugRuntimeResolver:
@@ -579,64 +626,76 @@ class DebugRuntimeResolver:
                     record=None
                     if self._changes is None
                     else functools.partial(self._changes.make, binding.runtime),
+                    leave=None
+                    if self._changes is None
+                    else functools.partial(self._changes.leave, binding.runtime),
                 )
                 self._runtimes[binding.cache_key] = runtime
             return runtime
 
-    def start_refusal(self, runtime: ProviderRuntime) -> CategorizedError | None:
-        """Return why no gdb session may be started, because its calls would be refused."""
+    async def own_run(
+        self, conn: AsyncConnection, runtime: ProviderRuntime
+    ) -> UUID | CategorizedError | None:
+        """Return the start of this server that a new gdb session belongs to, or its refusal."""
         if self._changes is None:
             return None
         try:
-            self._changes.require_recordable(runtime)
+            return await self._changes.own_run(conn, runtime)
         except CategorizedError as exc:
             return exc
-        return None
 
-    def owned(self) -> tuple[tuple[DebugEngineRuntime, str], ...]:
-        with self._guard:
-            runtimes = tuple(self._runtimes.values())
-        return tuple((runtime, sid) for runtime in runtimes for sid in runtime.owned_session_ids())
-
-    async def sweep_once(self, pool: AsyncConnectionPool, *, shutdown: bool = False) -> None:
+    async def sweep_once(self, pool: AsyncConnectionPool) -> None:
         with self._guard:
             runtimes = tuple(self._runtimes.values())
         if self._changes is not None:
-            await self._changes.save_unsaved(shutdown=shutdown)
-        held = None
-        if shutdown:
-            held = await _held_sessions(pool, [sid for _, sid in self.owned()])
+            await self._changes.save_unsaved()
         for runtime in runtimes:
-            await runtime.sweep_once(pool, held_at_shutdown=held)
+            await runtime.sweep_once(pool)
+
+    async def _shut_down(
+        self, runtimes: tuple[DebugEngineRuntime, ...], sweep: asyncio.Task[None]
+    ) -> None:
+        await asyncio.gather(*(runtime.shut_down() for runtime in runtimes))
+        await asyncio.wait((sweep,))
+        if self._changes is not None:
+            await self._changes.save_unsaved(shutdown=True)
 
     @asynccontextmanager
-    async def lifespan(self, pool: AsyncConnectionPool) -> AsyncGenerator[None]:
-        stopped = asyncio.Event()
+    async def lifespan(
+        self, pool: AsyncConnectionPool, stop: asyncio.Event | None = None
+    ) -> AsyncGenerator[None]:
+        """Sweep until ``stop`` is set or the context ends, then end every gdb.
 
-        async def sweep():
+        The server sets ``stop`` at the stop signal. The context ends only once the running calls
+        have returned, and that is too late for the guests that nobody uses.
+        """
+        stopped = asyncio.Event() if stop is None else stop
+
+        async def sweep() -> None:
             while not stopped.is_set():
                 await self.sweep_once(pool)
                 with suppress(TimeoutError):
                     await asyncio.wait_for(stopped.wait(), timeout=30.0)
 
-        task = asyncio.create_task(sweep())
+        async def shut_down() -> None:
+            await stopped.wait()
+            with self._guard:
+                self._closing = True
+                runtimes = tuple(self._runtimes.values())
+                for runtime in runtimes:
+                    runtime.begin_close()
+            ending = asyncio.create_task(self._shut_down(runtimes, sweeping))
+            _done, late = await asyncio.wait((ending,), timeout=_SHUTDOWN_S)
+            if late:
+                _log.warning("debug shutdown: not every gdb has left its guest in time")
+
+        sweeping = asyncio.create_task(sweep())
+        ending = asyncio.create_task(shut_down())
         try:
             yield
         finally:
-
-            async def shutdown() -> None:
-                with self._guard:
-                    self._closing = True
-                    runtimes = tuple(self._runtimes.values())
-                    for runtime in runtimes:
-                        runtime.begin_close()
-                stopped.set()
-                await task
-                for runtime in runtimes:
-                    await runtime.drain()
-                await self.sweep_once(pool, shutdown=True)
-
-            await _finish_task(asyncio.create_task(shutdown()))
+            stopped.set()
+            await _finish_task(ending)
 
 
 _RuntimeLookup = Callable[[DebugSession], Awaitable[DebugEngineRuntime | ToolResponse]]

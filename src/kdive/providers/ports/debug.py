@@ -191,19 +191,13 @@ class GdbController(Protocol):
         """
         ...
 
-    def exit(self) -> None:
-        """Confirm the underlying gdb process has exited before returning.
-
-        Raises:
-            CategorizedError: ``INFRASTRUCTURE_FAILURE`` if the controller cannot be
-                terminated cleanly.
-        """
-        ...
-
     def kill(self) -> None:
-        """Like :meth:`exit`, but gdb can send nothing more.
+        """End gdb without letting it send anything more, and return once it is gone.
 
         A gdb that is asked to end detaches first, which resumes the guest.
+
+        Raises:
+            CategorizedError: ``INFRASTRUCTURE_FAILURE`` if the process is not known to be gone.
         """
         ...
 
@@ -435,6 +429,13 @@ class GdbMiEngine(Protocol):
             CategorizedError: ``INFRASTRUCTURE_FAILURE`` / ``transport_stall`` when a running
                 guest reports no stop after the interrupt; ``DEBUG_ATTACH_FAILURE`` /
                 ``interrupt_refused`` when gdb answers the interrupt with ``^error``.
+        """
+        ...
+
+    def detach(self, attachment: GdbMiAttachment) -> None:
+        """Halt a running guest, remove gdb's breakpoints from it and resume it without gdb.
+
+        After an error the guest may run with breakpoints or stay halted.
         """
         ...
 
