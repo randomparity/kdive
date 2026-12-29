@@ -31,6 +31,7 @@ from kdive.mcp.tools.lifecycle.allocations.lifecycle import release_allocation
 from kdive.mcp.tools.lifecycle.allocations.request import request_allocation
 from kdive.mcp.tools.lifecycle.systems.provision import SystemProvisionHandlers
 from kdive.mcp.tools.ops.security import breakglass
+from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.fault_inject.inventory import synthetic_host_id
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from kdive.security.authz.rbac import PlatformRole
@@ -104,7 +105,7 @@ class Metered:
 
     async def ask_again(self) -> ToolResponse:
         """The owner's project, whose quota is one Allocation, asks for another."""
-        return await _request(self.world.pool, self.resource)
+        return await request(self.world.pool, self.resource)
 
     async def release(self) -> ToolResponse:
         return await release_allocation(self.world.pool, request_context(), self.allocation)
@@ -287,23 +288,29 @@ class Metered:
         response = await self.ask_again()
         assert response.data.get("reason") == "at_capacity", response
 
-    async def finished(self, *, effects: list[tuple[str, str]], system: str = "torn_down") -> None:
-        """Everything happened once, and asking again for the end of the lease changes nothing."""
-        await self._happened_once(effects, system)
+    async def finished(
+        self, *, effects: list[tuple[str, str]], system: str = "torn_down", forgotten: int = 0
+    ) -> None:
+        """Everything happened once, and asking again for the end of the lease changes nothing.
+
+        The provider has ``forgotten`` the first calls.
+        """
+        calls = len(effects) - forgotten
+        await self._happened_once(effects, system, calls)
         await self.release()
         await self.force_release()
         await self.world.reconcile()
         assert await self.world.work() is None, "a finished job ran again"
-        await self._happened_once(effects, system)
+        await self._happened_once(effects, system, calls)
 
-    async def _happened_once(self, effects: list[tuple[str, str]], system: str) -> None:
+    async def _happened_once(self, effects: list[tuple[str, str]], system: str, calls: int) -> None:
         assert await self._bill() == self.credit, "the bill changed after the lease"
         await self._totals()
         assert await self.system_state() == system
         assert not self.world.domains
         rows = await self.world.rows("SELECT operation, result FROM effects ORDER BY begun_at")
         assert [(row["operation"], row["result"]) for row in rows] == effects
-        assert len(self.world.accepted) == len(effects), "a call was repeated or never made"
+        assert len(self.world.accepted) == calls, "a call was repeated or never made"
         assert len(await self.jobs("provision")) == 1
         assert [job["state"] for job in await self.jobs("teardown")] == ["succeeded"]
         repeated = await self.world.rows(
@@ -342,7 +349,9 @@ def _charge(hours: Decimal) -> Decimal:
     return (rate * hours).quantize(Decimal("0.0001"), ROUND_HALF_EVEN)
 
 
-async def _request(pool: AsyncConnectionPool, resource: UUID) -> ToolResponse:
+async def request(
+    pool: AsyncConnectionPool, resource: UUID, *, key: str | None = None
+) -> ToolResponse:
     return await request_allocation(
         pool,
         request_context(),
@@ -354,10 +363,11 @@ async def _request(pool: AsyncConnectionPool, resource: UUID) -> ToolResponse:
             window=WINDOW_HOURS,
             resource=ResourceById(mode="id", resource_id=str(resource)),
         ),
+        idempotency_key=key,
     )
 
 
-async def _empty_host(pool: AsyncConnectionPool, owner: psycopg.AsyncConnection) -> UUID:
+async def empty_host(pool: AsyncConnectionPool, owner: psycopg.AsyncConnection) -> UUID:
     """Fund the project for one Allocation, and give it a fake host with one slot and a price."""
     seeded = await systems_support.granted_allocation(pool, cap=1)
     cursor = await owner.execute(
@@ -375,17 +385,28 @@ async def _empty_host(pool: AsyncConnectionPool, owner: psycopg.AsyncConnection)
     return row[0]
 
 
-async def _provision(world: Scene, allocation: str) -> tuple[UUID, Job]:
-    runtime = world.resolver().resolve(ResourceKind.FAULT_INJECT)
+async def provision(
+    pool: AsyncConnectionPool,
+    resolver: ProviderResolver,
+    allocation: str,
+    *,
+    key: str | None = None,
+) -> ToolResponse:
+    runtime = resolver.resolve(ResourceKind.FAULT_INJECT)
     handlers = SystemProvisionHandlers(
         runtime.profile_policy, runtime.support.component_sources, lambda _root: None
     )
-    response = await handlers.provision_system(
-        world.pool,
+    return await handlers.provision_system(
+        pool,
         request_context(),
         allocation_id=allocation,
         profile=systems_support.fault_inject_profile(),
+        idempotency_key=key,
     )
+
+
+async def _provision(world: Scene, allocation: str) -> tuple[UUID, Job]:
+    response = await provision(world.pool, world.resolver(), allocation)
     assert response.status == "queued", response
     job = await JOBS.get(world.owner, UUID(response.object_id))
     assert job is not None
@@ -400,8 +421,8 @@ async def _admitted(url: str, dsn: Dsns, bucket: Bucket) -> AsyncGenerator[Meter
             open_pool(url) as pool,
             await psycopg.AsyncConnection.connect(url, autocommit=True) as owner,
         ):
-            resource = await _empty_host(pool, owner)
-            response = await _request(pool, resource)
+            resource = await empty_host(pool, owner)
+            response = await request(pool, resource)
             assert response.status == "granted", response
             shared = (manager.dict(), manager.dict(), manager.dict())
             unset: Any = None  # until the System is requested
