@@ -147,3 +147,57 @@ def test_a_destroy_that_returns_late_does_not_free_the_billed_slot(
         await case.finished(effects=ONCE)
 
     run_metered(migrated_url, authority_role_dsns, bucket, drive)
+
+
+@PLACEMENTS
+def test_an_unknown_teardown_keeps_the_billed_slot_until_it_is_repeated(
+    migrated_url: str, authority_role_dsns: Dsns, bucket: Bucket, queued: bool
+) -> None:
+    """The host restarted, so nobody can tell whether the destroy took place."""
+
+    async def drive(case: Metered) -> None:
+        world = case.world
+        await _ready(case, queued=queued)
+        await case.end_lease()
+        await world.reconcile()
+        await case.follow_teardown()
+        await world.lose_call()
+        await case.refused()
+        assert await world.work() is None, "an unknown teardown was repeated by itself"
+        await world.restart_teardown()
+        await case.refused()
+        assert await world.work() is not None
+        await case.granted()
+        effects = [ONCE[0], ("teardown", "unknown"), ONCE[1]]
+        await case.finished(effects=effects, forgotten=2)
+
+    run_metered(migrated_url, authority_role_dsns, bucket, drive)
+
+
+@PLACEMENTS
+def test_a_reboot_during_a_witness_outage_keeps_the_billed_slot(
+    migrated_url: str, authority_role_dsns: Dsns, bucket: Bucket, queued: bool
+) -> None:
+    """The guest is gone and its host has started again, but nobody has seen the worker end."""
+
+    async def drive(case: Metered) -> None:
+        world = case.world
+        await _ready(case, queued=queued)
+        await case.end_lease()
+        await world.reconcile()
+        await case.follow_teardown()
+        killed = await world.kill_worker_during_the_call()
+        await world.lease_expired()
+        world.end_call()
+        await world.reboot()
+        await world.reconcile()
+        await case.refused()
+        assert await world.work() is None, "a job began while the System was held"
+        await world.witness_end(killed)
+        await world.reconcile()
+        await case.refused()  # the guest is gone, but its teardown is not saved
+        assert await world.work() is not None
+        await case.granted()
+        await case.finished(effects=ONCE)
+
+    run_metered(migrated_url, authority_role_dsns, bucket, drive)

@@ -14,18 +14,10 @@ from functools import partial
 from uuid import UUID
 
 import pytest
-from psycopg_pool import AsyncConnectionPool
 
 from kdive.db.repositories import JOBS
 from kdive.domain.operations.jobs import JobKind, PowerAction
-from kdive.mcp.responses import ToolResponse
-from kdive.mcp.tools.debug.operations.runtime import (
-    DebugRuntimeResolver,
-    run_engine_op_with_resolver,
-)
-from kdive.services.debug.changes import DebugChanges
-from kdive.services.effects import EffectOperation, own_service_run
-from tests.integration.conftest import request_context
+from kdive.services.effects import EffectOperation
 from tests.integration.ownership.converted import (
     Scene,
     kill_service,
@@ -34,7 +26,7 @@ from tests.integration.ownership.converted import (
     worker_process,
 )
 from tests.integration.ownership.current_install import first, request_boot
-from tests.integration.ownership.debugger import add_session, lose_server, server_in
+from tests.integration.ownership.debugger import add_session, debug, lose_server, server_in
 from tests.integration.ownership.guests import Guests
 from tests.support.effects import add_service_run
 
@@ -99,11 +91,15 @@ DEBUGGER = [
         )
     ),
 ]
+# After it no gdb is attached that could be lost, so the install runs.
+DETACH = Change(
+    EffectOperation.DEBUG_DETACH, JobKind.INSTALL, before=(("debug_attach", "completed"),)
+)
 REPROVISION = [
     Change(EffectOperation.TEARDOWN, JobKind.REPROVISION),
     Change(EffectOperation.PROVISION, JobKind.REPROVISION, before=(("teardown", "completed"),)),
 ]
-RETAINED = [KEY, INSTALL, BOOT, *POWER, CRASH, SYSRQ, CAPTURE, *DEBUGGER]
+RETAINED = [KEY, INSTALL, BOOT, *POWER, CRASH, SYSRQ, CAPTURE, *DEBUGGER, DETACH]
 
 
 def each(changes: list[Change]) -> pytest.MarkDecorator:
@@ -181,36 +177,23 @@ async def running(
             yield partial(guests.unblock, "script")
             return
         if change.by_server:
-            assert change.call is EffectOperation.DEBUG_ATTACH
-            tasks.create_task(_attach_here(world))
+            tasks.create_task(_debug_here(world, change))
             await world.called()
+            if change is not ATTACH:
+                world.end_call()  # the attach
+                await world.called()
         else:
             tasks.create_task(world.work(delayed=True))
             await world.reached(change.call)
         yield world.end_call
 
 
-async def _attach_here(world: Scene) -> None:
-    """Attach the debugger as a server does, and save the end as its periodic sweep does."""
-    dsn = world.dsn("kdive_server")
+async def _debug_here(world: Scene, change: Change) -> None:
     session = await add_session(world)
     _run, credential = await add_service_run(world.owner, "server")
-    async with AsyncConnectionPool(dsn, min_size=1, max_size=1, open=False) as pool:
-        async with pool.connection() as conn:  # as if this server had started the session
-            await conn.execute(
-                "UPDATE debug_sessions SET service_run = %s WHERE id = %s",
-                (await own_service_run(conn, credential), session),
-            )
-        changes = DebugChanges(pool, credential)
-        answer = await run_engine_op_with_resolver(
-            pool,
-            request_context(),
-            str(session),
-            DebugRuntimeResolver(world.resolver(delayed=True), changes=changes),
-            lambda _engine, _attachment: ToolResponse.success(str(session), "done"),
-        )
-        assert answer.status == "done", answer
-        await changes.save_unsaved()
+    resolver = world.resolver(delayed=True)
+    answer = await debug(world.dsn("kdive_server"), credential, session, resolver, change.call)
+    assert answer.status != "error", answer
 
 
 async def end_call(world: Scene, change: Change, guests: Guests) -> None:

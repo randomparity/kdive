@@ -20,6 +20,7 @@ from kdive.reconciler.cleanup.artifacts.artifact_retention import (
 from kdive.services.runs import admission as run_admission_module
 from kdive.services.runs import complete_build as complete_build_module
 from kdive.services.runs.complete_build import CompleteBuildFinalizer as _CompleteBuildFinalizer
+from tests.db_waits import wait_until_any_backend_waiting, wait_until_backend_waiting
 from tests.mcp.complete_build_support import (
     FakeValidator,
     build_output,
@@ -99,8 +100,10 @@ def test_real_create_wins_before_reclaim_lock(
                 reclaim = asyncio.create_task(
                     gc_investigation_artifacts(reclaimer, _Store(), timedelta(days=1))
                 )
-                await asyncio.sleep(0)
-                assert not reclaim.done()
+                async with pool.connection() as observer:
+                    await wait_until_backend_waiting(
+                        observer, reclaimer.info.backend_pid, locktype="advisory"
+                    )
                 release.set()
                 response = await create
                 await reclaim
@@ -153,8 +156,7 @@ def test_reclaim_lock_wins_and_real_create_rejects_reference(
                         build_ref=build_ref,
                     )
                 )
-                await asyncio.sleep(0)
-                assert not create.done()
+                await wait_until_any_backend_waiting(reclaim_conn, locktype="advisory")
                 release.set()
                 await reclaim
                 response = await create
@@ -221,8 +223,7 @@ def test_reclaim_wins_and_real_install_rejects_reclaiming_reference(
                 )
                 await acquired.wait()
                 install = asyncio.create_task(install_run(pool, request_context(), run_id))
-                await asyncio.sleep(0)
-                assert not install.done()
+                await wait_until_any_backend_waiting(reclaim_conn, locktype="advisory")
                 release.set()
                 await reclaim
                 response = await install
@@ -261,8 +262,10 @@ def test_real_install_wins_and_queued_job_pins_generation(
                 reclaim = asyncio.create_task(
                     gc_investigation_artifacts(reclaim_conn, _Store(), timedelta(days=1))
                 )
-                await asyncio.sleep(0)
-                assert not reclaim.done()
+                async with pool.connection() as observer:
+                    await wait_until_backend_waiting(
+                        observer, reclaim_conn.info.backend_pid, locktype="advisory"
+                    )
                 release.set()
                 response = await install
                 assert response.status == "queued"
@@ -348,8 +351,10 @@ def test_real_complete_build_wins_and_reclaim_isolates_new_generation(
                 reclaim = asyncio.create_task(
                     gc_expired_build_artifacts(reclaimer, _Store(), timedelta(days=30))
                 )
-                await asyncio.sleep(0)
-                assert not reclaim.done()
+                async with pool.connection() as observer:
+                    await wait_until_backend_waiting(
+                        observer, reclaimer.info.backend_pid, locktype="advisory"
+                    )
                 release.set()
                 fresh = await completion
                 assert await reclaim >= 1
@@ -402,8 +407,7 @@ def test_reclaim_wins_and_real_complete_build_publishes_fresh_generation(
                         ),
                     )
                 )
-                await asyncio.sleep(0)
-                assert not completion.done()
+                await wait_until_any_backend_waiting(reclaimer, locktype="advisory")
                 release.set()
                 assert await reclaim >= 1
                 fresh = await completion
