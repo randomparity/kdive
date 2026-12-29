@@ -1393,7 +1393,8 @@ plus `no-duplicates`, `protected-state` and `cleanup`.
 
 Preconditions, checked before anything is allocated (each one missing blocks the cell):
 
-- `KDIVE_WORKER_COUNT=2` or more running fixed worker slots;
+- `KDIVE_WORKER_COUNT=2` or more running fixed worker slots, and for `worker-interruption` every
+  slot of the fleet started;
 - passwordless `sudo -n /usr/bin/python3` for the worker hold;
 - for `worker-interruption`, passwordless `sudo -n systemctl` for the kill, and no stopped worker;
 - journal access (the `systemd-journal` group);
@@ -1425,8 +1426,8 @@ After the run, check all of the following:
 A cell that stops mid-fault continues the paused worker, starts the worker fleet again and
 restarts Postgres by itself. If the run itself is killed, send `SIGCONT` to the paused unit's main
 PID and run `docker compose start postgres` by hand before anything else. After a killed worker,
-run `worker-lifecycle.sh stop`, `recover` and `start <count>`. The `remote-libvirt` cells
-are in the [remote runbook](remote-live-stack.md#11-remote-orchestration-fault-cells-3117).
+run `worker-lifecycle.sh stop`, `recover` and `start <count>` in the environment of the bring-up.
+The `remote-libvirt` cells are in the [remote runbook](remote-live-stack.md#11-remote-orchestration-fault-cells-3117).
 
 #### Core tool cells and server configurations (#2811)
 
@@ -1714,7 +1715,8 @@ Every cell restores the lane before its System teardown. A pin that is left is r
 tool, after its holder was killed. The fleet is replaced with `worker-lifecycle.sh stop`, `recover`
 and `start <the started slot count>`, and no pin may be left.
 
-Run these cells serially on an otherwise idle stack: the restart replaces every worker slot.
+Run these cells serially on an otherwise idle stack: the restart replaces every worker slot. Every
+slot of the fleet must be started before the run; if one is not, the cell stops `blocked`.
 
 ```sh
 uv run python -m pytest -m live_stack tests/integration/test_operator_tool_cells_live.py \
