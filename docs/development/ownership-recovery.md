@@ -45,8 +45,6 @@ Not covered:
 
 - Snapshots and restore, attached devices, traffic capture, `drgn-live` calls and the power action
   `resume` do not record their changes yet (#3951).
-- The loss of all database sessions during a recorded debugger call between the attach and the detach
-  waits for #4082.
 - Real providers: #3934, #3949 and #3950.
 
 ### Case 1: host and operator
@@ -113,6 +111,7 @@ Not covered:
 | After a lost gdb or an unknown result, only an action that ends the process of the guest is allowed | `test_converted_debugger.py::test_after_an_unknown_result_only_ending_the_process_helps`, `test_converted_debugger.py::test_after_an_unknown_result_the_guest_can_be_booted_again`, `services/runs/test_guest_kernel.py::test_a_gdb_that_was_lost_with_its_server_leaves_the_guest_unknown` |
 | A debugger call belongs to one session, guest and server start | `services/debug/test_changes.py::test_a_refused_call_is_neither_made_nor_saved`, `services/debug/test_changes.py::test_a_session_ends_with_the_guest_that_it_was_started_for`, `mcp/debug/test_recorded_calls.py::test_only_a_new_gdb_session_belongs_to_the_start_of_the_server` |
 | The end of a session lets gdb leave as the System needs it, also at a server stop; a held System keeps its gdb | `services/debug/test_changes.py::test_gdb_leaves_the_guest_as_its_system_needs_it`, `services/debug/test_changes.py::test_gdb_does_not_leave_the_guest_of_a_held_system`, `mcp/debug/test_recorded_calls.py::test_the_end_of_a_session_is_recorded_once`, `mcp/debug/test_debug_ops.py::test_end_session_leaves_a_held_systems_guest_alone`, `processes/test_server_stop.py::test_at_the_stop_signal_gdb_leaves_every_guest` |
+| The audit entry of a debugger call is saved together with its end, once, also after a loss of all database sessions | `test_lost_sessions_and_witness.py::test_losing_every_database_session_during_the_call`, `services/debug/test_changes.py::test_an_end_that_was_not_saved_is_saved_later` |
 | The reconciler ends only sessions whose server or guest is gone | `reconciler/test_debug_session_repair.py::test_a_gdb_session_ends_with_its_server_or_its_guest_and_not_by_its_age` |
 
 ### Case 7: kdump and analysis
@@ -225,10 +224,10 @@ remains. `test_current_install.py` has the reprovision after an install and a bo
 crashed for a capture cannot be reprovisioned.
 
 `test_lost_sessions_and_witness.py` ends every database session during the call, and restarts the
-host while the witness is out. It also covers both calls of a reprovision. If a server is lost while
-its gdb is attached, the state of the guest is unknown, so an install that waited for the debugger is
-refused. The loss of all sessions during `debug.continue`, or another recorded call of the debugger
-between the attach and the detach, is not covered yet and waits for #4082.
+host while the witness is out. It also covers both calls of a reprovision. After a loss of the
+sessions, each audited call of the debugger still has one audit entry. If a server is lost while its
+gdb is attached, the state of the guest is unknown, so an install that waited for the debugger is
+refused.
 
 ## Metered capacity
 

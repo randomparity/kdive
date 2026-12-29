@@ -1,16 +1,15 @@
 """Recorded operations through a loss of all database sessions, and a witness outage (#3945).
 
-``test_converted.py`` has both for a provision and a teardown. The loss of the sessions
-during ``debug.continue`` and the debugger's other recorded calls between the attach and the detach
-is not covered yet; it waits for #4082.
+``test_converted.py`` has both for a provision and a teardown.
 """
 
 from __future__ import annotations
 
+from tests.integration.conftest import request_context
 from tests.integration.ownership.converted import Scene, recorded
+from tests.integration.ownership.debugger import TOOLS
 from tests.integration.ownership.guests import Guests
 from tests.integration.ownership.interrupted import (
-    ATTACH,
     BOOT,
     CAPTURE,
     DEBUGGER,
@@ -66,7 +65,16 @@ async def _goes_on(world: Scene, guests: Guests, change: Change, *, killed: bool
     assert await world.work() is None
 
 
-@each([change for change in RETAINED if change not in DEBUGGER] + [ATTACH, *REPROVISION])
+async def _audited_once(world: Scene, tool: str) -> None:
+    """Expect one entry for the debugger's call, with the user who made it (#4082)."""
+    (session,) = await world.rows("SELECT id FROM debug_sessions")
+    entries = await world.rows(
+        "SELECT tool, principal FROM audit_log WHERE object_id = %s", session["id"]
+    )
+    assert entries == [{"tool": tool, "principal": request_context().principal}]
+
+
+@each([*RETAINED, *REPROVISION])
 def test_losing_every_database_session_during_the_call(
     migrated_url: str, authority_role_dsns: Dsns, guests: Guests, change: Change
 ) -> None:
@@ -84,6 +92,8 @@ def test_losing_every_database_session_during_the_call(
             await world.held(job=change.job_state)
             await open_change(world, change)
             end()
+        if change.call in TOOLS:
+            await _audited_once(world, TOOLS[change.call])
         await _goes_on(world, guests, change, killed=False)
 
     run_change(migrated_url, authority_role_dsns, guests, change, drive)

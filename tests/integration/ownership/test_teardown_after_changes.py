@@ -6,17 +6,20 @@ traffic capture, drgn-live and ``resume`` record nothing yet (#3951).
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from uuid import UUID
 
 import pytest
 
-from kdive.artifacts.storage import ArtifactWriteRequest
+from kdive.artifacts.storage import ArtifactWriteRequest, StoredArtifact
 from kdive.domain.capacity.state import RunState
 from kdive.domain.catalog.artifacts import Sensitivity
 from kdive.domain.operations.jobs import JobKind, dispatch_lane_for_kind
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
+from kdive.store.objectstore import ObjectStore
 from tests.integration.ownership.converted import Scene, recorded
 from tests.integration.ownership.current_install import job_row, request_reprovision
+from tests.integration.ownership.evidence import require_object
 from tests.integration.ownership.guests import Guests
 from tests.integration.ownership.interrupted import (
     BOOT,
@@ -39,6 +42,7 @@ from tests.integration.ownership.interrupted import (
     open_change,
     run_change,
 )
+from tests.integration.ownership.resources import Bucket
 from tests.integration.ownership.slots import Slot
 from tests.reconciler.conftest import seed_run
 
@@ -47,26 +51,40 @@ _REPORT = b"what the Run saved"
 _KNOWN_BY_ITS_CALL = [*POWER, CRASH]
 
 
-async def _save_report(world: Scene) -> UUID:
-    """Save an artifact of a Run on the System, in the store that the workers use."""
-    run = await seed_run(world.owner, world.system, run_state=RunState.SUCCEEDED)
-    stored = world.store.put_artifact(
-        ArtifactWriteRequest(
-            tenant="local",
-            owner_kind="runs",
-            owner_id=str(run),
-            name="report",
-            data=_REPORT,
-            sensitivity=Sensitivity.REDACTED,
-            retention_class="report",
+@dataclass(frozen=True)
+class _Saved:
+    """An artifact of a Run on the System, in the bucket that workers and reconciler clean."""
+
+    run: UUID
+    store: ObjectStore
+    stored: StoredArtifact
+
+    @classmethod
+    async def on(cls, world: Scene, bucket: Bucket) -> _Saved:
+        world.bucket = store = bucket.open()
+        run = await seed_run(world.owner, world.system, run_state=RunState.SUCCEEDED)
+        stored = store.put_artifact(
+            ArtifactWriteRequest(
+                tenant="local",
+                owner_kind="runs",
+                owner_id=str(run),
+                name="report",
+                data=_REPORT,
+                sensitivity=Sensitivity.REDACTED,
+                retention_class="report",
+            )
         )
-    )
-    await world.owner.execute(
-        "INSERT INTO artifacts (owner_kind, owner_id, object_key, etag, sensitivity, "
-        "retention_class) VALUES ('runs', %s, %s, %s, 'redacted', 'report')",
-        (run, stored.key, stored.etag),
-    )
-    return run
+        await world.owner.execute(
+            "INSERT INTO artifacts (owner_kind, owner_id, object_key, etag, sensitivity, "
+            "retention_class) VALUES ('runs', %s, %s, %s, 'redacted', 'report')",
+            (run, stored.key, stored.etag),
+        )
+        return cls(run, store, stored)
+
+    async def remains(self, world: Scene) -> None:
+        rows = await world.rows("SELECT object_key FROM artifacts WHERE owner_id = %s", self.run)
+        assert rows == [{"object_key": self.stored.key}]
+        require_object(self.store, self.stored, _REPORT)
 
 
 async def _waits(world: Scene, slot: Slot, change: Change, teardown: str) -> None:
@@ -86,7 +104,7 @@ async def _removed_once(
     change: Change,
     result: str,
     teardown: str,
-    run: UUID,
+    saved: _Saved,
     *,
     then: list[tuple[str, str]],
     job: str,
@@ -107,14 +125,18 @@ async def _removed_once(
     (row,) = await world.rows("SELECT state FROM jobs WHERE id = %s", world.job.id)
     assert row["state"] == job
     await slot.reused()
-    (saved,) = await world.rows("SELECT object_key FROM artifacts WHERE owner_id = %s", run)
-    assert world.store.objects[saved["object_key"]] == _REPORT
+    await saved.remains(world)
 
 
 @pytest.mark.parametrize("first", ["caller", "call"])
 @each(RETAINED)
 def test_a_teardown_waits_for_both_proofs_of_the_change_before_it(
-    migrated_url: str, authority_role_dsns: Dsns, guests: Guests, change: Change, first: str
+    migrated_url: str,
+    authority_role_dsns: Dsns,
+    guests: Guests,
+    bucket: Bucket,
+    change: Change,
+    first: str,
 ) -> None:
     """Whether the ``first`` to end is the caller or its call, one proof is not enough.
 
@@ -122,7 +144,7 @@ def test_a_teardown_waits_for_both_proofs_of_the_change_before_it(
     """
 
     async def drive(world: Scene) -> None:
-        run, slot = await _save_report(world), await Slot.of(world, queued=False)
+        saved, slot = await _Saved.on(world, bucket), await Slot.of(world, queued=False)
         async with killed_during(world, change, guests) as witness_end:
             teardown = await world.request_teardown()
             await slot.end_lease()
@@ -143,7 +165,7 @@ def test_a_teardown_waits_for_both_proofs_of_the_change_before_it(
             # install ends its Run.
             then = [("install", "completed")] if change in (INSTALL, DETACH) else []
             job = "succeeded" if then or change in _KNOWN_BY_ITS_CALL else "failed"
-            await _removed_once(world, slot, change, result, teardown, run, then=then, job=job)
+            await _removed_once(world, slot, change, result, teardown, saved, then=then, job=job)
             if change in DEBUGGER:
                 await install_refused(world)
 
@@ -152,29 +174,29 @@ def test_a_teardown_waits_for_both_proofs_of_the_change_before_it(
 
 @each([change for change in RETAINED if change is not KEY])
 def test_a_teardown_removes_a_guest_in_an_unknown_state(
-    migrated_url: str, authority_role_dsns: Dsns, guests: Guests, change: Change
+    migrated_url: str, authority_role_dsns: Dsns, guests: Guests, bucket: Bucket, change: Change
 ) -> None:
     """A key change never ends as unknown: its hold ends with its worker."""
 
     async def drive(world: Scene) -> None:
-        run, slot = await _save_report(world), await Slot.of(world, queued=False)
+        saved, slot = await _Saved.on(world, bucket), await Slot.of(world, queued=False)
         await lose_result(world, change)
         teardown = await world.request_teardown()
         await slot.end_lease()
         await expire_lease(world)
-        await _removed_once(world, slot, change, "unknown", teardown, run, then=[], job="failed")
+        await _removed_once(world, slot, change, "unknown", teardown, saved, then=[], job="failed")
 
     run_change(migrated_url, authority_role_dsns, guests, change, drive)
 
 
 @each([change for change in RETAINED if change not in (KEY, INSTALL, BOOT, CAPTURE)])
 def test_a_reprovision_replaces_a_guest_in_an_unknown_state(
-    migrated_url: str, authority_role_dsns: Dsns, guests: Guests, change: Change
+    migrated_url: str, authority_role_dsns: Dsns, guests: Guests, bucket: Bucket, change: Change
 ) -> None:
     """``test_current_install.py`` has the install and the boot. A crashed System is refused."""
 
     async def drive(world: Scene) -> None:
-        run = await _save_report(world)
+        saved = await _Saved.on(world, bucket)
         await lose_result(world, change)
         response = await request_reprovision(world)
         lane = dispatch_lane_for_kind(JobKind.REPROVISION)
@@ -188,7 +210,6 @@ def test_a_reprovision_replaces_a_guest_in_an_unknown_state(
         assert dict(world.domains) == {domain_name(world.system): world.system}
         (system,) = await world.rows("SELECT state FROM systems")
         assert system["state"] == "ready"
-        (saved,) = await world.rows("SELECT object_key FROM artifacts WHERE owner_id = %s", run)
-        assert world.store.objects[saved["object_key"]] == _REPORT
+        await saved.remains(world)
 
     run_change(migrated_url, authority_role_dsns, guests, change, drive)
