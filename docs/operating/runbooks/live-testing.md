@@ -1571,9 +1571,11 @@ each one pauses the job queue of the whole stack with `ops.set_queue_paused`, qu
 `runs.install`, cancels it and starts the queue again. They run on the ordinary fixed-worker lane
 and need no provider authority. The environment is the
 [run tool cells'](#run-and-image-tool-cells-3119), with the kernel fixture of the host's
-architecture and the operator approval:
+architecture and the operator approval. Write the bindings and set `KDIVE_ARTIFACT_DIR` as for
+those cells, then run:
 
 ```bash
+source examples/local-libvirt/env.sh
 export KDIVE_DATABASE_URL="$KDIVE_HARNESS_DATABASE_URL"
 export KDIVE_SYSTEMS_TOML=~/.config/kdive/systems.toml
 export KDIVE_FIXTURE_ROOT=$HOME/kfix
@@ -1582,11 +1584,11 @@ uv run python -m pytest -m live_stack tests/integration/test_run_system_job_tool
   -k 'functional and (jobs.cancel or jobs.list)' -vv --tb=short
 ```
 
-The three exposures of each tool run; the cells of the other server configuration skip. Without
-the approval the cells record `blocked` and do not pause the queue. Before the run, make sure that
-the queue runs and is empty: a cell first provisions its System and uploads the kernel, and a
-paused queue stops it there until the provisioning times out. After that it refuses to pause a
-queue that is already paused or holds other work. The reconciler's `console_rotate` job of the
+The three exposures of each tool run; the cells of the other server configuration skip. The
+`recovery` cells need a stack started with `KDIVE_WORKER_DEATH_VERIFIER=docker`. Without the
+approval the cells record `blocked` and do not pause the queue. Before the run, make sure that the
+queue runs and is empty. If it is already paused, the cell's provisioning times out. If it holds
+other work, the cell fails and does not pause it. The reconciler's `console_rotate` job of the
 cell's own System is not other work.
 
 - The cell compares the state before the install request with the state after the request, after
@@ -1596,10 +1598,10 @@ cell's own System is not other work.
   the worker's libvirt: the running and the saved XML, whether the domain runs, the identity of
   its disks, their backing files, the kernel and the initrd, and whether an install staging
   directory exists for the System. `KDIVE_INSTALL_STAGING` must name the workers' staging root.
-- If the cell cannot tell whether its install was queued, or cannot cancel it, it leaves the queue
-  paused and says so. Find that job with `ops.jobs_list` and cancel it with `jobs.cancel` and a
-  `contributor` token for its `cov-<hex>` project. If there is no `install` job, there is nothing
-  to cancel. Then call `ops.set_queue_paused` with `paused=false` as `platform_operator`.
+- A run that was killed, or that could not settle its install, can leave the queue paused. Find its
+  `install` job with `ops.jobs_list` and cancel it with `jobs.cancel` and a `contributor` token for
+  its `cov-<hex>` project. If there is no `install` job, there is nothing to cancel. Then call
+  `ops.set_queue_paused` with `paused=false` as `platform_operator`.
 
 #### Read-only operator tool cells (#2812)
 

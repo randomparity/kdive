@@ -222,7 +222,7 @@ def test_worker_observation_reports_each_domain_and_storage_change(
     monkeypatch.setenv("KDIVE_LIBVIRT_URI", "qemu+unix:///session?socket=/worker")
     monkeypatch.setenv("KDIVE_INSTALL_STAGING", str(staging))
     monkeypatch.setattr(carrier.libvirt, "openReadOnly", connect)
-    with pytest.raises(AssertionError, match="install staging root"):
+    with pytest.raises(AssertionError, match="no install staging root"):
         carrier._native(_SYSTEM_ID)
     staging.mkdir()
     opened.clear()
@@ -867,6 +867,46 @@ def test_queued_install_pauses_only_a_queue_without_foreign_work(
     pending = carrier._queued_install(c, carrier._contributor("p"), "db", system, cast(Any, None))
     with pytest.raises(_UploadReached if own_rotation else AssertionError):
         asyncio.run(pending)
+
+
+@pytest.mark.parametrize(
+    "native",
+    [
+        {"active": False, "install_staging_absent": True},
+        {"active": True, "install_staging_absent": False},
+    ],
+)
+def test_queued_install_leaves_the_queue_alone_without_a_clean_running_domain(
+    monkeypatch: pytest.MonkeyPatch, native: dict[str, bool]
+) -> None:
+    from types import SimpleNamespace
+    from typing import cast
+
+    monkeypatch.setenv("KDIVE_3097_EXCLUSIVE_QUEUE", "approved")
+
+    async def built(*_args: object) -> str:
+        return "run"
+
+    async def rows(_db: str, query: str, _params: object = ()) -> list[dict[str, object]]:
+        return [{"queue_paused": False}] if "ops_control" in query else []
+
+    async def state(*_args: object) -> dict[str, object]:
+        empty = dict.fromkeys(("uses", "journal", "authorities"), [])
+        return {**empty, "steps": [{"step": "build"}], "native": native}
+
+    async def call(*_args: object, **_kwargs: object) -> ToolResponse:
+        raise RuntimeError("a tool was called")
+
+    monkeypatch.setattr(carrier, "_built_fixture_run", built)
+    monkeypatch.setattr(carrier, "_rows", rows)
+    monkeypatch.setattr(carrier, "_cancel_state", state)
+    monkeypatch.setattr(carrier, "_call", call)
+    system = SimpleNamespace(op="op", project="p", system_id="s")
+    c = cast(Any, SimpleNamespace(base_url="http://localhost", issuer=None))
+    with pytest.raises(AssertionError, match="not a running domain"):
+        asyncio.run(
+            carrier._queued_install(c, carrier._contributor("p"), "db", system, cast(Any, None))
+        )
 
 
 def _rotation() -> dict[str, Any]:

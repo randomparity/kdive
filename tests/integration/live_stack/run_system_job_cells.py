@@ -733,7 +733,9 @@ def _native(system_id: str) -> dict[str, object]:
     finally:
         connection.close()
     staging = Path(config.require(INSTALL_STAGING))
-    assert staging.is_dir(), f"the install staging root {staging} is not this host's worker's"
+    assert staging.is_dir(), (
+        f"no install staging root {staging}; export the workers' KDIVE_INSTALL_STAGING"
+    )
     files = sorted(_xml_files(running) | _xml_files(saved))
     assert files, "the System's domain names no file"
     stats = [(path, os.stat(path)) for path in files]
