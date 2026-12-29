@@ -1583,19 +1583,23 @@ uv run python -m pytest -m live_stack tests/integration/test_run_system_job_tool
 ```
 
 The three exposures of each tool run; the cells of the other server configuration skip. Without
-the approval the cells record `blocked` and do not pause the queue. A cell also refuses to
-start if the queue is already paused or holds other work. The reconciler's `console_rotate` job of
-the cell's own System is not other work.
+the approval the cells record `blocked` and do not pause the queue. Before the run, make sure that
+the queue runs and is empty: a cell first provisions its System and uploads the kernel, and a
+paused queue stops it there until the provisioning times out. After that it refuses to pause a
+queue that is already paused or holds other work. The reconciler's `console_rotate` job of the
+cell's own System is not other work.
 
 - The cell compares the state before the install request with the state after the request, after
   the cancellation, and for 35 seconds after the queue starts again. The job must stay unclaimed.
 - The comparison covers the System, Run and step rows, the build pins and the recorded provider
   work. It also reads the domain and its files as the operator, through a read-only connection to
   the worker's libvirt: the running and the saved XML, whether the domain runs, the identity of
-  each file that they name, and whether an install staging directory exists for the System.
+  its disks, their backing files, the kernel and the initrd, and whether an install staging
+  directory exists for the System. `KDIVE_INSTALL_STAGING` must name the workers' staging root.
 - If the cell cannot tell whether its install was queued, or cannot cancel it, it leaves the queue
-  paused and says so. Find that job with `ops.jobs_list`, cancel it with `jobs.cancel`, and then
-  call `ops.set_queue_paused` with `paused=false`.
+  paused and says so. Find that job with `ops.jobs_list` and cancel it with `jobs.cancel` and a
+  `contributor` token for its `cov-<hex>` project. If there is no `install` job, there is nothing
+  to cancel. Then call `ops.set_queue_paused` with `paused=false` as `platform_operator`.
 
 #### Read-only operator tool cells (#2812)
 

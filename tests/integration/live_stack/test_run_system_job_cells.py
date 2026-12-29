@@ -222,6 +222,10 @@ def test_worker_observation_reports_each_domain_and_storage_change(
     monkeypatch.setenv("KDIVE_LIBVIRT_URI", "qemu+unix:///session?socket=/worker")
     monkeypatch.setenv("KDIVE_INSTALL_STAGING", str(staging))
     monkeypatch.setattr(carrier.libvirt, "openReadOnly", connect)
+    with pytest.raises(AssertionError, match="install staging root"):
+        carrier._native(_SYSTEM_ID)
+    staging.mkdir()
+    opened.clear()
     before = carrier._native(_SYSTEM_ID)
     assert before["install_staging_absent"] is True
     if change in {"saved", "running"}:
@@ -229,7 +233,7 @@ def test_worker_observation_reports_each_domain_and_storage_change(
     elif change == "stopped":
         domain.active = 0
     elif change == "staging":
-        (staging / _SYSTEM_ID).mkdir(parents=True)
+        (staging / _SYSTEM_ID).mkdir()
     elif change != "none":
         (tmp_path / "new").write_text(change)
         (tmp_path / "new").replace(tmp_path / change)
@@ -240,6 +244,29 @@ def test_worker_observation_reports_each_domain_and_storage_change(
         with pytest.raises(AssertionError, match="changed domain/storage"):
             carrier._assert_retained(before, after)
     assert opened == ["qemu+unix:///session?socket=/worker"] * 2
+
+
+def test_recorded_provider_work_is_part_of_the_compared_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    effects: list[dict[str, object]] = [{"operation": "provision"}]
+
+    async def rows(_db: str, query: str, params: object = ()) -> list[dict[str, object]]:
+        if "FROM effects" in query:
+            assert params == (_SYSTEM_ID,)
+            return list(effects)
+        return [{"id": "row"}]
+
+    monkeypatch.setattr(carrier, "_rows", rows)
+    monkeypatch.setattr(carrier, "_native", lambda _system_id: {})
+    system = SimpleNamespace(system_id=_SYSTEM_ID)
+    before = asyncio.run(carrier._cancel_state("db", system, "run"))
+    carrier._assert_retained(before, asyncio.run(carrier._cancel_state("db", system, "run")))
+    effects.append({"operation": "install"})
+    with pytest.raises(AssertionError, match="provider work"):
+        carrier._assert_retained(before, asyncio.run(carrier._cancel_state("db", system, "run")))
 
 
 def test_complete_owner_binding_set() -> None:

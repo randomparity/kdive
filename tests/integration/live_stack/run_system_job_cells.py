@@ -732,6 +732,8 @@ def _native(system_id: str) -> dict[str, object]:
         active = bool(domain.isActive())
     finally:
         connection.close()
+    staging = Path(config.require(INSTALL_STAGING))
+    assert staging.is_dir(), f"the install staging root {staging} is not this host's worker's"
     files = sorted(_xml_files(running) | _xml_files(saved))
     assert files, "the System's domain names no file"
     stats = [(path, os.stat(path)) for path in files]
@@ -740,9 +742,7 @@ def _native(system_id: str) -> dict[str, object]:
         "saved_xml": saved,
         "active": active,
         "files": [(path, st.st_dev, st.st_ino) for path, st in stats],
-        "install_staging_absent": disk_absent(
-            str(Path(config.require(INSTALL_STAGING)) / system_id)
-        ),
+        "install_staging_absent": disk_absent(str(staging / system_id)),
     }
 
 
