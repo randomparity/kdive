@@ -43,7 +43,6 @@ from tests.integration.ownership.evidence import ProtectedRun, protected, requir
 from tests.integration.ownership.resources import Bucket
 from tests.integration.ownership.workers import SPAWN
 from tests.mcp import systems_support
-from tests.support.object_store import CreateOnlyStore
 
 type End = Literal["release", "expiry", "idle", "force"]
 type Ask = Callable[[], Awaitable[None]]
@@ -71,17 +70,6 @@ class Gate:
 
     def open(self) -> None:
         self._open.set()
-
-
-class BucketStore(CreateOnlyStore):
-    """Give the workers a real versioned bucket, so that a cleanup can reach what must stay."""
-
-    def __init__(self, bucket: ObjectStore) -> None:
-        super().__init__()
-        self._bucket = bucket
-
-    def port(self) -> ObjectStore:
-        return self._bucket
 
 
 @dataclass
@@ -418,8 +406,7 @@ async def _admitted(url: str, dsn: Dsns, bucket: Bucket) -> AsyncGenerator[Meter
             shared = (manager.dict(), manager.dict(), manager.dict())
             unset: Any = None  # until the System is requested
             world = Scene(JobKind.PROVISION, owner, pool, dsn, unset, unset, *shared, None)
-            store = bucket.open()
-            world.store, world.swept = BucketStore(store), store
+            world.bucket = store = bucket.open()
             world.system, world.job = await _provision(world, response.object_id)
             case = Metered(world, response.object_id, resource, store)
             await case.reserved()

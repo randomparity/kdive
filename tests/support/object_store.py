@@ -90,5 +90,6 @@ class CreateOnlyStore:
         assert version_id == "v1"
         del self.objects[key]
 
-    def delete_retired_key_batch(self, _key: str, _limit: int) -> bool:
+    def delete_retired_key_batch(self, key: str, _limit: int) -> bool:
+        self.objects.pop(key, None)
         return True

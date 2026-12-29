@@ -94,7 +94,7 @@ async def _removed_once(
     then: list[tuple[str, str]],
     job: str,
 ) -> None:
-    """Let the workers do what is left; expect one destroy and no other call to the guest."""
+    """Let the workers do what is left; expect one destroy, and no other change but ``then``."""
     await slot.retained()
     for _ in range(2):  # the interrupted job, if it did not end yet, and the teardown
         await world.work()

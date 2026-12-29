@@ -38,7 +38,7 @@ async def _goes_on(world: Scene, guests: Guests, change: Change, result: str = "
     done = [*change.before, (change.call.value, result)]
     assert await recorded(world) == done
     assert await world.work() is not None, "the job was not released"
-    # An install, a boot and a capture are safe to repeat, and their saved result was lost.
+    # An install, a boot and a capture are safe to repeat, and their job was not saved as done.
     if change in (INSTALL, BOOT, CAPTURE) or (change is KEY and result == "partial"):
         done.append((change.call.value, "completed"))
     elif change is _TEARDOWN:
