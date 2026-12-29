@@ -6,7 +6,8 @@ Two entry points, by audience. Pick by whether you need real VM provisioning.
 
 Brings up EVERYTHING needed to provision real VMs, in order: compose backends (+ observability),
 DB migrations (this checkout is the authoritative migrator), libvirt, and the host
-kdive processes. Server and reconciler run as the configured operator; workers run as isolated
+kdive processes. Server and reconciler run as the configured operator, in `kdive-live-server.service`
+and `kdive-live-reconciler.service`; workers run as isolated
 fixed accounts in `kdive-live-worker@1..8.service` through the provisioned lifecycle socket.
 Install that host contract first with the `live_vm_host` Ansible role. The supported worker URI is
 the explicit operator-owned session socket published in `/etc/kdive/live-worker-libvirt.env`.
@@ -53,7 +54,7 @@ That exit propagates: `stack-services.sh --reset-db` runs `stack-down.sh --wipe 
 actually wiped.
 
 `stack-services.sh --skip-libvirt` skips VM provisioning checks but still requires and uses the installed
-systemd worker contract. There is no direct-worker fallback.
+systemd units. There is no fallback without them.
 
 `stack-down.sh` and `stack-status.sh` declare themselves libvirt-free with `LIBVIRT_OPTIONAL=1`
 (ADR-0659), so a `/etc/kdive/live-worker-libvirt.env` that fails validation leaves them working

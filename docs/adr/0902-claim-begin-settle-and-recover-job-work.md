@@ -807,6 +807,15 @@ The server, the workers and the reconciler are stopped before the upgrade to thi
 `capture_not_repeated`, because nothing recorded whether their call has ended. A job that had not begun
 runs as usual.
 
+### Amendment (2026-12-28): the live stack has the witness too (#3989)
+
+The server and reconciler of the live stack now run in two system units of their own
+([ADR-0574](0574-systemd-supervises-host-worker-incarnations.md)), and the witness knows these as well.
+
+The installer binds the generic units to the witness only after the witness has proved that it can
+record: that the kernel can name a caller, that the login works, and that it may record a start. On a
+host without that proof the services stay as they are.
+
 ### Amendment (2026-12-28): vmcore links and leftovers (#3943)
 
 This is an amendment because it removes one limit of the amendment on download links and changes
