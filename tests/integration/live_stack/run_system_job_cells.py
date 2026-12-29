@@ -10,21 +10,27 @@ import secrets
 import socket
 import sys
 import time
+import xml.etree.ElementTree as ET  # noqa: S405 - parses the worker's own domain XML  # nosec B405
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from functools import partial
+from pathlib import Path
 from typing import Any, LiteralString, cast
+from uuid import UUID
 
+import libvirt
+
+import kdive.config as config
+from kdive.config.core_settings import INSTALL_STAGING
 from kdive.domain.capture import CaptureMethod, capture_methods_for_arch
 from kdive.domain.errors import ErrorCategory
 from kdive.mcp.dev_harness import OidcIssuer
 from kdive.mcp.responses import ToolResponse
+from kdive.providers.shared.runtime_paths import domain_name_for
 from scripts.coverage_campaign.contract import FILTERED_LIST_BOUNDARIES
 from scripts.coverage_campaign.evidence import Outcome
-from tests.integration.live_stack.authority_lane import (
-    on_authority_system,
-)
+from tests.integration.live_stack.cleanup import disk_absent
 from tests.integration.live_stack.scenario import CellRun, ScenarioStop
 from tests.integration.live_stack.service_cells import (
     _ABSENT_ID,
@@ -49,7 +55,13 @@ from tests.integration.live_stack.service_cells import (
     _versions,
     _viewer,
 )
-from tests.integration.live_stack.spine import build_and_upload_kernel, build_profile, ok, scalar
+from tests.integration.live_stack.spine import (
+    build_and_upload_kernel,
+    build_profile,
+    ok,
+    scalar,
+    worker_libvirt_uri,
+)
 from tests.integration.live_stack.tool_cells import (
     Boundary,
     FilteredListControl,
@@ -168,7 +180,7 @@ def _assert_unclaimed(job: Mapping[str, Any], state: str) -> None:
 
 def _assert_retained(before: object, after: object) -> None:
     assert after == before, (
-        "queued cancellation changed domain/storage/System/build or authority work"
+        "queued cancellation changed domain/storage/System/build or provider work"
     )
 
 
@@ -566,6 +578,11 @@ async def _cancel_state(db: str, system: Any, run_id: str) -> dict[str, object]:
         "authorities": await _rows(
             db, "SELECT * FROM external_boot_authorities WHERE system_id = %s", (system.system_id,)
         ),
+        "effects": await _rows(
+            db,
+            "SELECT * FROM effects WHERE system_id = %s ORDER BY begun_at, id",
+            (system.system_id,),
+        ),
         "native": await asyncio.to_thread(_native, system.system_id),
     }
 
@@ -611,8 +628,10 @@ async def _queued_install(
     run_id = await _built_fixture_run(db, system, inv)
     queue = await _rows(db, "SELECT queue_paused FROM ops_control")
     assert queue == [{"queue_paused": False}], "queue is already paused; refusing ownership"
-    active = await _rows(db, "SELECT id FROM jobs WHERE state IN ('queued', 'running')")
-    assert not active, "queue contains foreign work; exclusive lane is not idle"
+    active = await _rows(db, "SELECT * FROM jobs WHERE state IN ('queued', 'running')")
+    assert all(is_lane_rotation(job, system.project, system.system_id) for job in active), (
+        "queue contains foreign work; exclusive lane is not idle"
+    )
     operator = Grants(
         f"{system.project}-queue",
         (system.project,),
@@ -627,6 +646,10 @@ async def _queued_install(
     job_id: str | None = None
     before = await _cancel_state(db, system, run_id)
     assert not before["uses"] and not before["journal"] and not before["authorities"]
+    native = cast(dict[str, Any], before["native"])
+    assert native["active"] and native["install_staging_absent"], (
+        "the System is not a running domain without an install"
+    )
     assert [r["step"] for r in cast(list[dict[str, Any]], before["steps"])] == ["build"]
     try:
         pause_requested = True
@@ -687,65 +710,40 @@ async def _cancel(c: HttpCaller, g: Grants, *, db: str, system: Any) -> dict[str
         return await _queued_install(c, g, db, system, inv)
 
 
-_NATIVE = r"""
-import hashlib, json, stat, sys
-from pathlib import Path
-from uuid import UUID
-import libvirt
-from defusedxml.ElementTree import fromstring
-sid = str(UUID(sys.argv[1]))
-endpoint = Path("/run/kdive/provider-authority/libvirt/libvirt-sock")
-if not stat.S_ISSOCK(endpoint.lstat().st_mode):
-    raise SystemExit("authority endpoint is not the expected socket")
-connection = libvirt.openReadOnly("qemu+unix:///session?socket=/run/kdive/provider-authority/libvirt/libvirt-sock")
-if connection is None:
-    raise SystemExit("authority daemon unavailable")
-try:
-    domain = connection.lookupByName("kdive-" + sid)
-    xml = domain.XMLDesc(0)
-    disks = []
-    for source in fromstring(xml).findall("./devices/disk//source"):
-        name = source.get("file")
-        if name:
-            path = Path(name)
-            st = path.stat()
-            disks.append((str(path), st.st_dev, st.st_ino))
-    journal = Path("/var/lib/kdive/provider-authority/journal") / (sid + ".jsonl")
-    if journal.exists() and journal.stat().st_size > 1024 * 1024:
-        raise SystemExit("authority journal exceeds bounded observation")
-    raw = journal.read_bytes() if journal.exists() else b""
-    print(json.dumps({"xml": xml, "active": domain.isActive(), "disks": disks,
-                      "journal_sha256": hashlib.sha256(raw).hexdigest()}))
-finally:
-    connection.close()
-"""
+def _xml_files(xml: str) -> set[str]:
+    """Every file that a domain's XML names: its disks, their backing files and its boot files."""
+    root = ET.fromstring(xml)  # noqa: S314 - trusted worker-rendered XML  # nosec B314
+    disks = {source.get("file") for source in root.findall("./devices/disk//source")}
+    boot = {root.findtext(f"./os/{name}") for name in ("kernel", "initrd")}
+    return {path for path in disks | boot if path}
 
 
-def _native(system_id: str) -> object:
-    import subprocess
-    from uuid import UUID
+def _native(system_id: str) -> dict[str, object]:
+    """The System's domain and storage as the operator reads them, without asking KDIVE.
 
-    result = subprocess.run(
-        [
-            "sudo",
-            "-n",
-            "-H",
-            "-u",
-            "kdive-provider-authority",
-            "/opt/kdive-provider-authority/.venv/bin/python",
-            "-I",
-            "-c",
-            _NATIVE,
-            str(UUID(system_id)),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=False,
-    )
-    assert result.returncode == 0, "independent authority domain/storage observation failed"
-    assert len(result.stdout) < 1024 * 1024, "authority observation exceeded its bound"
-    return json.loads(result.stdout)
+    ``runs.install`` stages files and redefines the saved domain, which leaves the running XML
+    unchanged until the next start. Thus both XML forms and the staging directory are observed.
+    """
+    connection = libvirt.openReadOnly(worker_libvirt_uri())
+    try:
+        domain = connection.lookupByName(domain_name_for(UUID(system_id)))
+        running = domain.XMLDesc(0)
+        saved = domain.XMLDesc(libvirt.VIR_DOMAIN_XML_INACTIVE)
+        active = bool(domain.isActive())
+    finally:
+        connection.close()
+    files = sorted(_xml_files(running) | _xml_files(saved))
+    assert files, "the System's domain names no file"
+    stats = [(path, os.stat(path)) for path in files]
+    return {
+        "running_xml": running,
+        "saved_xml": saved,
+        "active": active,
+        "files": [(path, st.st_dev, st.st_ino) for path, st in stats],
+        "install_staging_absent": disk_absent(
+            str(Path(config.require(INSTALL_STAGING)) / system_id)
+        ),
+    }
 
 
 def _valid(tool: str, project: str) -> dict[str, object]:
@@ -890,11 +888,6 @@ async def _scenario_body(run: CellRun, base_url: str, issuer: OidcIssuer, db: st
             return await _cancel(c, g, db=db, system=system)
         return await _run_body(c, g, tool=tool, db=db, system=system)
 
-    frame = (
-        on_authority_system
-        if functional and tool in {"jobs.cancel", "jobs.list"}
-        else on_lane_system
-    )
     try:
         if functional and tool == "systems.list":
 
@@ -904,7 +897,7 @@ async def _scenario_body(run: CellRun, base_url: str, issuer: OidcIssuer, db: st
             await on_lane_system(fixture, base_url, issuer, db, project=project, body=history)
             run.artifacts.extend(fixture.assertions.values())
             run.artifacts.append(run.writer.artifact({"fixture_observed": fixture.observed}))
-        await frame(fixture, base_url, issuer, db, project=project, body=body)
+        await on_lane_system(fixture, base_url, issuer, db, project=project, body=body)
     finally:
         run.artifacts.extend(fixture.artifacts)
         run.artifacts.extend(fixture.assertions.values())

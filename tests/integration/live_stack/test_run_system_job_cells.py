@@ -175,6 +175,73 @@ def test_canceled_envelope_does_not_hide_a_claim_or_provider_effect() -> None:
             carrier._assert_retained(retained, {**retained, name: value})
 
 
+_SYSTEM_ID = "00000000-0000-0000-0000-000000000001"
+
+
+class _Domain:
+    """A worker domain whose saved XML an install can redefine while the running XML stays."""
+
+    def __init__(self, root: Path) -> None:
+        for name in ("overlay", "base", "kernel", "initrd"):
+            (root / name).write_text(name)
+        self.saved = self.running = (
+            f"<domain><os><kernel>{root}/kernel</kernel><initrd>{root}/initrd</initrd></os>"
+            f"<devices><disk><source file='{root}/overlay'/>"
+            f"<backingStore><source file='{root}/base'/></backingStore></disk></devices></domain>"
+        )
+        self.active = 1
+
+    def lookupByName(self, name: str) -> _Domain:  # noqa: N802 - libvirt binding name
+        assert name == f"kdive-{_SYSTEM_ID}"
+        return self
+
+    def XMLDesc(self, flags: int) -> str:  # noqa: N802 - libvirt binding name
+        return self.saved if flags == carrier.libvirt.VIR_DOMAIN_XML_INACTIVE else self.running
+
+    def isActive(self) -> int:  # noqa: N802 - libvirt binding name
+        return self.active
+
+    def close(self) -> None:
+        pass
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["none", "saved", "running", "stopped", "overlay", "base", "kernel", "initrd", "staging"],
+)
+def test_worker_observation_reports_each_domain_and_storage_change(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, change: str
+) -> None:
+    domain, staging = _Domain(tmp_path), tmp_path / "install"
+    opened: list[str] = []
+
+    def connect(uri: str) -> _Domain:
+        opened.append(uri)
+        return domain
+
+    monkeypatch.setenv("KDIVE_LIBVIRT_URI", "qemu+unix:///session?socket=/worker")
+    monkeypatch.setenv("KDIVE_INSTALL_STAGING", str(staging))
+    monkeypatch.setattr(carrier.libvirt, "openReadOnly", connect)
+    before = carrier._native(_SYSTEM_ID)
+    assert before["install_staging_absent"] is True
+    if change in {"saved", "running"}:
+        setattr(domain, change, domain.saved.replace("<os>", "<os><cmdline>new</cmdline>"))
+    elif change == "stopped":
+        domain.active = 0
+    elif change == "staging":
+        (staging / _SYSTEM_ID).mkdir(parents=True)
+    elif change != "none":
+        (tmp_path / "new").write_text(change)
+        (tmp_path / "new").replace(tmp_path / change)
+    after = carrier._native(_SYSTEM_ID)
+    if change == "none":
+        carrier._assert_retained(before, after)
+    else:
+        with pytest.raises(AssertionError, match="changed domain/storage"):
+            carrier._assert_retained(before, after)
+    assert opened == ["qemu+unix:///session?socket=/worker"] * 2
+
+
 def test_complete_owner_binding_set() -> None:
     cells = [c for c in build_contract().cells if c.owner == 3097]
     assert len(cells) == 220
@@ -203,7 +270,7 @@ def test_complete_owner_binding_set() -> None:
         if c.operation == "jobs.wait" and c.kind == "functional"
     )
     assert all(
-        c.roles == ("server", "worker", "reconciler", "authority")
+        c.roles == ("server", "worker", "reconciler")
         for c in cells
         if c.operation == "jobs.cancel" and c.kind == "functional"
     )
@@ -449,7 +516,7 @@ def test_build_step_matches_exact_adopted_versions() -> None:
 
 
 @pytest.mark.parametrize("fails", [False, True])
-@pytest.mark.parametrize("tool", ["jobs.cancel", "systems.list"])
+@pytest.mark.parametrize("tool", ["jobs.cancel", "jobs.list", "systems.list"])
 def test_frame_evidence_survives_without_changing_service_context(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fails: bool, tool: str
 ) -> None:
@@ -471,13 +538,12 @@ def test_frame_evidence_survives_without_changing_service_context(
         )
         cleanup_refs.append(cleanup_ref)
         fixture.artifacts.append(cleanup_ref)
-        if fails and (tool == "jobs.cancel" or len(cleanup_refs) == 2):
+        if fails and (tool != "systems.list" or len(cleanup_refs) == 2):
             raise AssertionError("scenario failed")
         fixture.prove("effect", {"effect": True})
         fixture.prove("cleanup", {"restored": True, "frame": len(cleanup_refs)})
         proof_refs.extend(fixture.assertions.values())
 
-    monkeypatch.setattr(carrier, "on_authority_system", frame)
     monkeypatch.setattr(tool_cells, "on_lane_system", frame)
     issuer = cast(carrier.OidcIssuer, None)
     if fails:
@@ -729,6 +795,51 @@ def test_queued_install_refuses_a_fixture_built_for_another_arch(
             )
         )
     assert inv.runs == []
+
+
+@pytest.mark.parametrize("approval", [None, "", "yes"])
+def test_queued_install_needs_the_operator_approval(
+    monkeypatch: pytest.MonkeyPatch, approval: str | None
+) -> None:
+    from typing import cast
+
+    monkeypatch.delenv("KDIVE_3097_EXCLUSIVE_QUEUE", raising=False)
+    if approval is not None:
+        monkeypatch.setenv("KDIVE_3097_EXCLUSIVE_QUEUE", approval)
+    unused = cast(Any, None)
+    with pytest.raises(carrier.ScenarioStop, match="separate operator approval"):
+        asyncio.run(
+            carrier._queued_install(unused, carrier._contributor("p"), "db", unused, unused)
+        )
+
+
+@pytest.mark.parametrize("own_rotation", [True, False])
+def test_queued_install_pauses_only_a_queue_without_foreign_work(
+    monkeypatch: pytest.MonkeyPatch, own_rotation: bool
+) -> None:
+    from types import SimpleNamespace
+    from typing import cast
+
+    monkeypatch.setenv("KDIVE_3097_EXCLUSIVE_QUEUE", "approved")
+    job = _rotation() if own_rotation else {**_rotation(), "payload": {"system_id": "other"}}
+
+    async def built(*_args: object) -> str:
+        return "run"
+
+    async def rows(_db: str, query: str, _params: object = ()) -> list[dict[str, object]]:
+        return [{"queue_paused": False}] if "ops_control" in query else [job]
+
+    async def state(*_args: object) -> dict[str, object]:
+        raise _UploadReached
+
+    monkeypatch.setattr(carrier, "_built_fixture_run", built)
+    monkeypatch.setattr(carrier, "_rows", rows)
+    monkeypatch.setattr(carrier, "_cancel_state", state)
+    system = SimpleNamespace(op="op", project="p", system_id="s")
+    c = cast(Any, SimpleNamespace(base_url="http://localhost", issuer=None))
+    pending = carrier._queued_install(c, carrier._contributor("p"), "db", system, cast(Any, None))
+    with pytest.raises(_UploadReached if own_rotation else AssertionError):
+        asyncio.run(pending)
 
 
 def _rotation() -> dict[str, Any]:

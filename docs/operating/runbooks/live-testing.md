@@ -1562,6 +1562,41 @@ module finalizer outside every cell, so a failed reclaim shows only as an `ERROR
 A cell killed mid-run can leave an open investigation, a created Run or the System;
 `demo-down.sh --wipe --yes` clears them, as it clears the history above.
 
+#### Queued-install cells of `jobs.cancel` and `jobs.list` (#3097, #4067)
+
+`tests/integration/test_run_system_job_tool_cells_live.py::test_run_system_job_tool_cell` carries
+the cells of the Run, System and job tools on the same harness, bindings and assembly as the cells
+above. The functional cells of `jobs.cancel` and `jobs.list` also need an exclusive, idle stack:
+each one pauses the job queue of the whole stack with `ops.set_queue_paused`, queues a real
+`runs.install`, cancels it and starts the queue again. They run on the ordinary fixed-worker lane
+and need no provider authority. The environment is the
+[run tool cells'](#run-and-image-tool-cells-3119), with the kernel fixture of the host's
+architecture and the operator approval:
+
+```bash
+export KDIVE_DATABASE_URL="$KDIVE_HARNESS_DATABASE_URL"
+export KDIVE_SYSTEMS_TOML=~/.config/kdive/systems.toml
+export KDIVE_FIXTURE_ROOT=$HOME/kfix
+export KDIVE_3097_EXCLUSIVE_QUEUE=approved   # only when nobody else uses this stack
+uv run python -m pytest -m live_stack tests/integration/test_run_system_job_tool_cells_live.py \
+  -k 'functional and (jobs.cancel or jobs.list)' -vv --tb=short
+```
+
+The three exposures of each tool run; the cells of the other server configuration skip. Without
+the approval the cells record `blocked` and do not pause the queue. A cell also refuses to
+start if the queue is already paused or holds other work. The reconciler's `console_rotate` job of
+the cell's own System is not other work.
+
+- The cell compares the state before the install request with the state after the request, after
+  the cancellation, and for 35 seconds after the queue starts again. The job must stay unclaimed.
+- The comparison covers the System, Run and step rows, the build pins and the recorded provider
+  work. It also reads the domain and its files as the operator, through a read-only connection to
+  the worker's libvirt: the running and the saved XML, whether the domain runs, the identity of
+  each file that they name, and whether an install staging directory exists for the System.
+- If the cell cannot tell whether its install was queued, or cannot cancel it, it leaves the queue
+  paused and says so. Find that job with `ops.jobs_list`, cancel it with `jobs.cancel`, and then
+  call `ops.set_queue_paused` with `paused=false`.
+
 #### Read-only operator tool cells (#2812)
 
 `tests/integration/test_operator_tool_cells_live.py::test_operator_tool_cell` carries the 124
