@@ -73,6 +73,9 @@ fi
 
 banner() { printf '\n=== %s ===\n' "$1"; }
 
+# Before anything is wiped or migrated: the daemons of an older checkout may still run.
+[[ "$stage" == "backends" ]] || require_live_units || exit 1
+
 if [[ "$reset_db" == "1" ]]; then
   banner "reset-db (down --wipe)"
   "${here}/stack-down.sh" --wipe --yes
@@ -273,7 +276,7 @@ banner "inventory reconcile (register images + upload kernel-config siblings to 
 # only the reconciler's own authority in the environment (#1929 per-daemon pattern).
 KDIVE_DATABASE_URL="${KDIVE_RECONCILER_DATABASE_URL}" \
   env -u KDIVE_HARNESS_DATABASE_URL -u KDIVE_MIGRATION_DATABASE_URL -u KDIVE_SERVER_DATABASE_URL \
-  -u KDIVE_WORKER_DATABASE_URL \
+  -u KDIVE_WORKER_DATABASE_URL -u KDIVE_LIFECYCLE_WITNESS_DATABASE_URL \
   "$py" -m kdive reconcile-systems || {
   echo "inventory reconcile failed; the catalog may be missing images or kernel configs" >&2
   exit 1

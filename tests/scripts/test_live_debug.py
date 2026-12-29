@@ -766,38 +766,25 @@ def test_transcript_renders_records(
 
 def test_reload_restarts_server_and_accepts_http_error_as_ready(
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
 ) -> None:
     live_debug = _load_live_debug()
     run_calls: list[list[str]] = []
-    pids = iter([[1234], []])
-
-    def fake_server_pids() -> list[int]:
-        return next(pids)
-
-    def fake_run(cmd: list[str], **_kwargs: Any) -> object:
-        run_calls.append(cmd)
-        return object()
 
     def fake_urlopen(_url: str, *, timeout: int) -> object:
         assert timeout == 2
         raise urllib.error.HTTPError(_url, 404, "not found", hdrs=Message(), fp=None)
 
-    monkeypatch.setattr(live_debug, "REPO_ROOT", tmp_path)
-    monkeypatch.setattr(live_debug, "BASE_URL", "http://127.0.0.1:8000/mcp")
-    monkeypatch.setattr(live_debug, "_server_pids", fake_server_pids)
     monkeypatch.setattr(live_debug, "_required_executable", lambda name: f"/bin/{name}")
-    monkeypatch.setattr(live_debug.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        live_debug.subprocess, "run", lambda cmd, *, check: run_calls.append(cmd) if check else None
+    )
     monkeypatch.setattr(live_debug.time, "sleep", lambda _seconds: None)
     monkeypatch.setattr(live_debug.urllib.request, "urlopen", fake_urlopen)
 
-    rc = live_debug._cmd_reload(argparse.Namespace())
-
-    assert rc == 0
-    assert run_calls[0] == ["/bin/kill", "1234"]
-    assert run_calls[1][:2] == ["/bin/bash", "-c"]
-    assert run_calls[1][2].startswith(f"cd {tmp_path} &&")
-    assert "-m kdive server" in run_calls[1][2]
+    assert live_debug._cmd_reload(argparse.Namespace()) == 0
+    assert run_calls == [
+        ["/bin/systemctl", "--no-ask-password", "restart", "kdive-live-server.service"]
+    ]
 
 
 def test_main_routes_sync_commands(monkeypatch: pytest.MonkeyPatch) -> None:
