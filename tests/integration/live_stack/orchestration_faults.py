@@ -1,4 +1,4 @@
-"""Orchestration-fault carriers: worker interruption, lost response, backing service (#3117).
+"""Orchestration-fault carriers: lost response and backing service, and the shared frame (#3117).
 
 Each ``failure-resource/<provider>/<arch>/{worker-interruption,lost-response,backing-service}``
 cell proves its recovery outcome plus ``no-duplicates``, ``protected-state`` and ``cleanup`` on
@@ -7,9 +7,7 @@ the managed host stack's direct provision path
 Postgres faults land in the provision's first-boot window (the owned domain active and the job
 running at attempt 1); the lost-response replay runs while the provision job is running.
 
-- ``worker-interruption`` pauses the exact job holder (SIGSTOP through a pidfd, never a systemd
-  restart), waits for a real lease lapse and a reclaim by another worker, then resumes the stale
-  worker and proves its late effects left the System, domain and overlay alone.
+- ``worker-interruption`` is in ``worker_interruption.py``.
 - ``lost-response`` provisions with an idempotency key, discards the envelope once its row is
   committed and replays the key from a new session while the job runs and after it finishes.
 - ``backing-service`` stops the stack's Postgres for a fixed outage and restarts the same
@@ -71,13 +69,10 @@ from tests.live_vm.installed_local_authority_support import (
     RunningJobClaim,
     _active_worker_readyz_urls,
     running_job_claim,
-    set_exact_worker_hold,
-    wait_for_reclaimed_job,
 )
 
 FAILURES = ("worker-interruption", "lost-response", "backing-service")
 PROJECT = "orchestration-faults"
-STALE_DROPPED = "completed but was reclaimed; result dropped"
 HEARTBEAT_LOST = "heartbeat for job {job_id} failed; stopping (lease will lapse)"
 TERMINAL = frozenset({"succeeded", "failed", "canceled"})
 ROOT = Path(__file__).resolve().parents[3]
@@ -119,73 +114,6 @@ def window_reached(domain_active: bool, row: JobRow) -> bool:
 def window_missed(row: JobRow) -> bool:
     """The job finished before the fault point was seen; the cell is incomplete, never passed."""
     return row.state in TERMINAL
-
-
-def stale_outcome(journal: str, job_id: str) -> str | None:
-    if f"job {job_id} {STALE_DROPPED}" in journal:
-        return "dropped"
-    failed = attempt_categories(journal, job_id)
-    return f"failed:{failed[-1]}" if failed else None
-
-
-@dataclass(frozen=True)
-class Interruption:
-    """What the worker-interruption cell observed around the paused holder."""
-
-    original: RunningJobClaim
-    replacement: RunningJobClaim
-    final: JobRow
-    after_resume: JobRow
-    system_state: str
-    domain_uuid_before: str
-    domain_uuid_after: str | None
-    domain_active_after: bool
-    overlay_present: bool
-    stale_journal: str
-    job_id: str
-
-
-def interruption_verdict(seen: Interruption) -> dict[str, object]:
-    """Prove a reclaimed provision finished once and the resumed stale attempt changed nothing."""
-    if seen.replacement.worker_id == seen.original.worker_id:
-        raise _fail(f"job {seen.job_id} was reclaimed by its own paused worker")
-    if seen.replacement.attempt <= seen.original.attempt:
-        raise _fail(
-            f"reclaim attempt {seen.replacement.attempt} is not above {seen.original.attempt}"
-        )
-    expected = JobRow("succeeded", seen.replacement.attempt, seen.replacement.worker_id)
-    if seen.final != expected:
-        raise _fail(f"reclaimed job ended {seen.final}, expected {expected}")
-    if seen.after_resume != seen.final:
-        raise _fail(f"the resumed stale worker changed the job row to {seen.after_resume}")
-    if seen.system_state == "failed":
-        raise _fail("the stale attempt failed the System after the reclaim committed it")
-    if seen.system_state != "ready":
-        raise _fail(f"System is {seen.system_state} after recovery, not ready")
-    if seen.domain_uuid_after is None:
-        raise _fail("the stale attempt tore down the reclaimed System's domain")
-    if seen.domain_uuid_after != seen.domain_uuid_before:
-        raise _fail(
-            f"domain UUID changed from {seen.domain_uuid_before} to {seen.domain_uuid_after}"
-        )
-    if not seen.domain_active_after:
-        raise _fail("the stale attempt stopped the reclaimed System's domain")
-    if not seen.overlay_present:
-        raise _fail("the stale attempt reclaimed the overlay the reclaimed System runs on")
-    stale = stale_outcome(seen.stale_journal, seen.job_id)
-    if stale is None:
-        raise _fail(f"the resumed stale worker logged no outcome for job {seen.job_id}")
-    return {
-        "original": {"worker": seen.original.worker_id, "attempt": seen.original.attempt},
-        "replacement": {"worker": seen.replacement.worker_id, "attempt": seen.replacement.attempt},
-        "final": {
-            "state": seen.final.state,
-            "attempt": seen.final.attempt,
-            "worker": seen.final.worker_id,
-        },
-        "stale_outcome": stale,
-        "domain_uuid": seen.domain_uuid_after,
-    }
 
 
 def admitted(stored: Mapping[str, object]) -> tuple[str, str]:
@@ -461,23 +389,6 @@ async def system_state(op: LiveStackClient, system_id: str) -> str:
     return "failed" if system_failed(env) else env.status
 
 
-def invocation_journal(invocation_id: str) -> str:
-    """The journal of one systemd invocation, message text only."""
-    return _run(
-        ["journalctl", "--no-pager", "-o", "cat", f"_SYSTEMD_INVOCATION_ID={invocation_id}"]
-    )
-
-
-async def stale_journal(job_id: str, invocation_id: str, deadline_s: float) -> str:
-    """Wait for the resumed stale invocation to log its outcome for ``job_id``."""
-    deadline = time.monotonic() + deadline_s
-    while True:
-        journal = await asyncio.to_thread(invocation_journal, invocation_id)
-        if stale_outcome(journal, job_id) is not None or time.monotonic() >= deadline:
-            return journal
-        await asyncio.sleep(2.0)
-
-
 def ready_urls(base_url: str, units: Sequence[str]) -> list[str]:
     """The ``/readyz`` of the server, the reconciler and every running fixed worker slot.
 
@@ -577,50 +488,6 @@ async def _finish(held: Held, job_id: str) -> None:
 
 
 # --- the scenarios -----------------------------------------------------------------------
-
-
-async def worker_interruption(
-    run: CellRun, base_url: str, issuer: OidcIssuer, db_url: str, *, tmp: Path, remote: bool
-) -> None:
-    """Pause the holder mid-provision; another worker reclaims it; the stale attempt is inert."""
-    del tmp
-    preconditions(base_url, postgres=False)
-
-    async def body(held: Held, profile: dict[str, object], window_s: float) -> None:
-        job_id = await held.provision(profile)
-        assert held.system_id is not None and held.sampler is not None
-        await require_direct(db_url, job_id)
-        claim, uuid_before = await in_flight(held, db_url, job_id, window_s)
-        invocation = await asyncio.to_thread(set_exact_worker_hold, claim, "stop")
-        try:
-            try:
-                replacement = await sampled(held, wait_for_reclaimed_job(db_url, job_id, claim))
-            except TimeoutError:
-                raise _fail("no other worker reclaimed the paused job (incomplete)") from None
-            await wait_terminal(held.op, job_id, held.sampler, deadline_s=terminal_s(window_s))
-            final = await job_holder(db_url, job_id)
-        finally:
-            await asyncio.to_thread(set_exact_worker_hold, claim, "continue")
-        journal = await stale_journal(job_id, invocation, window_s + 60.0)
-        await held.sampler.sample(held.op)
-        active_after, uuid_after = await asyncio.to_thread(_domain, held.provider, held.system_id)
-        seen = Interruption(
-            original=claim,
-            replacement=replacement,
-            final=final,
-            after_resume=await job_holder(db_url, job_id),
-            system_state=await system_state(held.op, held.system_id),
-            domain_uuid_before=uuid_before,
-            domain_uuid_after=uuid_after,
-            domain_active_after=active_after,
-            overlay_present=await overlay_present(held),
-            stale_journal=journal,
-            job_id=job_id,
-        )
-        run.prove("worker-interruption", {**interruption_verdict(seen), "invocation": invocation})
-        await _finish(held, job_id)
-
-    await frame(run, base_url, issuer, db_url, remote=remote, body=body)
 
 
 async def lost_response(

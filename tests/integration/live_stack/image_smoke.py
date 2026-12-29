@@ -108,16 +108,9 @@ def toolchain_command(entry: RootfsCatalogEntry) -> str:
     )
 
 
-def ssh(
-    endpoint: Endpoint,
-    key: Path,
-    command: str,
-    *,
-    deadline_s: float = 300.0,
-    timeout_s: float = 120.0,
-) -> subprocess.CompletedProcess[str]:
-    """Run ``command`` as root at ``endpoint``, retrying while sshd is down."""
-    argv = [
+def ssh_argv(endpoint: Endpoint, key: Path, command: str) -> list[str]:
+    """The ``ssh`` call that runs ``command`` as root at ``endpoint``."""
+    return [
         "ssh",
         "-i",
         str(key),
@@ -137,6 +130,18 @@ def ssh(
         "--",
         command,
     ]
+
+
+def ssh(
+    endpoint: Endpoint,
+    key: Path,
+    command: str,
+    *,
+    deadline_s: float = 300.0,
+    timeout_s: float = 120.0,
+) -> subprocess.CompletedProcess[str]:
+    """Run ``command`` as root at ``endpoint``, retrying while sshd is down."""
+    argv = ssh_argv(endpoint, key, command)
     deadline = time.monotonic() + deadline_s
     while True:
         result = subprocess.run(  # noqa: S603 - fixed argv  # nosec B603

@@ -20,11 +20,11 @@ from tests.integration.live_stack.orchestration_faults import (
     FAILURES,
     backing_service,
     lost_response,
-    worker_interruption,
 )
 from tests.integration.live_stack.remote_lifecycle import skip_foreign_provider
 from tests.integration.live_stack.resource_limits import arch_failure, cells, failure
 from tests.integration.live_stack.scenario import run_cell
+from tests.integration.live_stack.worker_interruption import worker_interruption
 
 pytestmark = pytest.mark.live_stack
 
