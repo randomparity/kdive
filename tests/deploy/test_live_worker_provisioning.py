@@ -2096,7 +2096,12 @@ source_root={ROOT} operator=someone operator_uid=1 libvirt_group_gid=1 state_roo
 _libvirt_config=c _libvirt_uri=u _libvirt_socket=s _libvirt_pid=p _libvirt_daemon=d
 _libvirt_tuple_action=keep uv_bin={uv}
 note() {{ echo "$*" >>{log}; }}
-install() {{ note "install $*"; [[ "$*" != */dev/stdin* ]] || cat >>{log}; }}
+install() {{
+  note "install $*"
+  case "${{@: -1}}" in
+  */kdive-live-server.service | */kdive-live-reconciler.service) cat "${{@: -2:1}}" >>{log} ;;
+  esac
+}}
 systemctl() {{
   note "systemctl $*"
   case "$*" in
@@ -2129,6 +2134,50 @@ done
         assert lines.index("systemctl enable --now kdive-service-witness.socket") < asked
         last_file = max(i for i, line in enumerate(lines) if "50-service-run.conf" in line)
         assert "systemctl daemon-reload" in lines[last_file:]
+
+
+def test_the_installer_rewrites_existing_live_service_units(tmp_path: Path) -> None:
+    """uutils `install` refuses /dev/stdin over an existing file, so a second run failed (#4068)."""
+    units, scratch = tmp_path / "system", tmp_path / "kdive"
+    units.mkdir()
+    scratch.mkdir()
+    names = ("kdive-live-server.service", "kdive-live-reconciler.service")
+    for name in names:
+        (units / name).write_text("stale\n")
+        (units / name).chmod(0o600)
+    first = f"for unit in {' '.join(names)}; do\n"
+    body = _text(INSTALLER).partition(first)[2].partition("\ndone\n")[0]
+    step = f"{first}{body}\ndone\n".replace("/etc/systemd/system", str(units))
+    step = step.replace("/etc/kdive", str(scratch))
+    # GNU install accepts /dev/stdin, so refuse it here. Only root may set the owner.
+    prelude = f"""
+set -euo pipefail
+source_root={shlex.quote(str(ROOT))} operator=someone
+install() {{
+  [[ "$*" != */dev/stdin* ]] || {{ echo "install must not read /dev/stdin" >&2; return 1; }}
+  local args=()
+  while (($#)); do
+    case $1 in
+    -o | -g) shift 2 ;;
+    *) args+=("$1") && shift ;;
+    esac
+  done
+  command install "${{args[@]}}"
+}}
+"""
+
+    result = subprocess.run(
+        ["/bin/bash", "-c", prelude + step], capture_output=True, text=True, check=False
+    )
+
+    assert result.returncode == 0, result.stderr
+    for name in names:
+        template = _text(ROOT / "deploy/systemd/system" / name)
+        assert (units / name).read_text(encoding="utf-8") == template.replace(
+            "@OPERATOR@", "someone"
+        )
+        assert stat.S_IMODE((units / name).stat().st_mode) == 0o644
+    assert list(scratch.iterdir()) == []
 
 
 def test_the_runner_role_binds_the_services_to_the_witness_last() -> None:
