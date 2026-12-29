@@ -85,7 +85,7 @@ def test_an_unbound_pair_blocks(guest_arch: str, accelerator: str) -> None:
 
 def test_refusals_cover_the_unsupported_debug_cells() -> None:
     unsupported = [c for c in _debug_cells() if c.kind == "unsupported"]
-    assert len(unsupported) == 32
+    assert len(unsupported) == 48
     assert {c.operation for c in unsupported} == set(REFUSALS)
 
 

@@ -12,6 +12,7 @@ from kdive.mcp.auth import current_context
 from kdive.mcp.responses import ToolResponse
 from kdive.mcp.tools import _docmeta
 from kdive.mcp.tools.debug.operations.runtime import (
+    CapabilityRequirement,
     DebugRuntimeResolver,
     _EngineOp,
     _gdbmi_maturity,
@@ -20,7 +21,19 @@ from kdive.mcp.tools.debug.operations.runtime import (
 )
 from kdive.providers.ports.debug import GdbMiAttachment, GdbMiEngine
 from kdive.providers.shared.debug_common.gdbmi.commands.modules import MAX_MODULES
+from kdive.providers.shared.debug_common.gdbmi.policy.capabilities import DebugCapability
 from kdive.serialization import JsonValue
+
+_MODULE_REQUIREMENT = CapabilityRequirement(
+    capability=DebugCapability.NONLINEAR_MEMORY,
+    code="module_memory_unsupported",
+    detail=(
+        "the gdbstub of this target cannot read module memory; list modules with "
+        "introspect.run (helper 'modules') and read module data with introspect.script, "
+        "both on a drgn-live session"
+    ),
+    next_actions=("introspect.run", "introspect.script"),
+)
 
 
 def register(app: FastMCP, pool: AsyncConnectionPool, runtime: DebugRuntimeResolver) -> None:
@@ -88,10 +101,17 @@ def _register_debug_list_modules(
     ) -> ToolResponse:
         """List loaded kernel modules (name, base address, whether symbols are loaded).
 
-        Requires contributor.
+        Requires contributor. A ppc64le guest under KVM returns not_implemented with code
+        module_memory_unsupported; use introspect.run (helper 'modules') on a drgn-live
+        session there.
         """
         return await run_engine_op_with_resolver(
-            pool, current_context(), session_id, runtime, _list_modules_op(session_id)
+            pool,
+            current_context(),
+            session_id,
+            runtime,
+            _list_modules_op(session_id),
+            requires=_MODULE_REQUIREMENT,
         )
 
 
@@ -121,7 +141,9 @@ def _register_debug_load_module_symbols(
     ) -> ToolResponse:
         """Load one loaded module's symbols at its current base on a live DebugSession.
 
-        Requires contributor.
+        Requires contributor. A ppc64le guest under KVM returns not_implemented with code
+        module_memory_unsupported; read module data with introspect.script on a drgn-live
+        session there.
         """
         return await run_engine_op_with_resolver(
             pool,
@@ -134,4 +156,5 @@ def _register_debug_load_module_symbols(
                 module=module,
                 expected_base=None if expected_base is None else f"0x{expected_base:x}",
             ),
+            requires=_MODULE_REQUIREMENT,
         )

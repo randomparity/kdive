@@ -534,6 +534,30 @@ def test_watchpoint_refusal_arms_nothing(tool: str, monkeypatch: pytest.MonkeyPa
         _run_refusal(tool, _Debugger(_refusing_watch(arms=True)), monkeypatch)
 
 
+def _refusing_modules(code: str) -> dict[str, _Answer]:
+    return {
+        "debug.list_modules": lambda _args: _refused(code),
+        "debug.load_module_symbols": lambda _args: _refused(code),
+        "debug.read_memory": _ok("read", memory_hex=(10).to_bytes(8, "little").hex()),
+    }
+
+
+@pytest.mark.parametrize("tool", ["debug.list_modules", "debug.load_module_symbols"])
+def test_module_refusal_checks_the_code(tool: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    good = _Debugger(_refusing_modules("module_memory_unsupported"))
+    assert _run_refusal(tool, good, monkeypatch) == {
+        "error_category": "not_implemented",
+        "code": "module_memory_unsupported",
+        "memory_read": True,
+    }
+    called = {name for name, _ in good.calls}
+    assert "debug.read_memory" in called
+    assert called & {"debug.list_modules", "debug.load_module_symbols"} == {tool}
+    other = _Debugger(_refusing_modules("single_step_unsupported"))
+    with pytest.raises(AssertionError, match="refused with code"):
+        _run_refusal(tool, other, monkeypatch)
+
+
 @pytest.mark.parametrize(("kind", "ran"), [("functional", "body"), ("unsupported", "refusal")])
 def test_functional_routes_an_unsupported_cell_to_its_refusal(
     kind: str, ran: str, monkeypatch: pytest.MonkeyPatch
