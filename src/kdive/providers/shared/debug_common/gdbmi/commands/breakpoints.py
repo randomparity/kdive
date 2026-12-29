@@ -92,6 +92,29 @@ def _breakpoint_ref_from(host: _BreakpointHost, entry: dict[str, Any]) -> GdbBre
                 "addr": entry.get("addr") if isinstance(entry.get("addr"), str) else None,
                 "func": entry.get("func") if isinstance(entry.get("func"), str) else None,
                 "what": entry.get("what") if isinstance(entry.get("what"), str) else None,
+                "locations": _locations(entry),
             }
         )
     )
+
+
+def _locations(entry: dict[str, Any]) -> list[dict[str, str]] | None:
+    """The number, addr and func of each place in ``entry``; None when gdb lists no places."""
+    if "locations" not in entry:
+        return None
+    rows = entry["locations"]
+    if (
+        not isinstance(rows, list)
+        or not rows
+        or not all(isinstance(row, dict) and isinstance(row.get("number"), str) for row in rows)
+    ):
+        raise CategorizedError(
+            "gdb/MI breakpoint response has unusable locations; "
+            "inspect debugger state before retrying",
+            category=ErrorCategory.DEBUG_ATTACH_FAILURE,
+            details={"number": entry["number"]},
+        )
+    return [
+        {key: row[key] for key in ("number", "addr", "func") if isinstance(row.get(key), str)}
+        for row in rows
+    ]
