@@ -208,11 +208,15 @@ async def drain_execution(
 async def sweep_vmcore_retention(
     conn: AsyncConnection, store: VmcoreRetentionStore, days: int | None
 ) -> int:
-    if days is None:
-        return 0
+    """Delete the objects of captures that published no core and, given ``days``, of old pairs.
+
+    Without the baseline nothing is deleted: a write from before it could still arrive.
+    """
     async with conn.transaction(), conn.cursor() as cur:
         await cur.execute("SELECT 1 FROM vmcore_retention_baseline WHERE singleton")
         if await cur.fetchone() is None:
+            if days is None:
+                return 0
             raise CategorizedError(
                 "vmcore retention requires the verified offline rollout baseline",
                 category=ErrorCategory.CONFIGURATION_ERROR,
@@ -220,16 +224,19 @@ async def sweep_vmcore_retention(
         await cur.execute(
             "SELECT e.id,e.run_id FROM vmcore_capture_executions e "
             "JOIN runs r ON r.id=e.run_id JOIN investigations i ON i.id=r.investigation_id "
-            "WHERE (e.retry_at IS NULL OR e.retry_at<=now()) AND (e.state='retiring' OR "
+            "WHERE (e.retry_at IS NULL OR e.retry_at<=now()) "
+            "AND (%(days)s::int IS NOT NULL OR (e.published_at IS NULL AND NOT e.legacy "
+            "AND NOT EXISTS (SELECT 1 FROM artifacts a "
+            "WHERE a.object_key IN (e.raw_key,e.redacted_key)))) AND (e.state='retiring' OR "
             "(e.state='capturing' AND NOT EXISTS (SELECT 1 FROM effects c WHERE c.id=e.change_id "
             "AND c.closed_at IS NULL)) OR "
             "(e.state='published' AND r.state IN ('succeeded','failed','canceled') "
             "AND i.state IN ('closed','abandoned') "
-            "AND e.captured_at + %s * interval '1 day'<=now() "
+            "AND e.captured_at + %(days)s::int * interval '1 day'<=now() "
             "AND (r.vmcore_download_protected_until IS NULL "
             "OR r.vmcore_download_protected_until<=now()))) "
             "ORDER BY e.retry_at NULLS FIRST,e.created_at,e.id LIMIT 32",
-            (days,),
+            {"days": days},
         )
         candidates = await cur.fetchall()
     completed = 0
@@ -247,7 +254,8 @@ async def sweep_vmcore_retention(
                     "SELECT 1 FROM effects c WHERE c.id=e.change_id AND c.closed_at IS NULL)",
                     (execution_id,),
                 )
-            await retire_run_pair(conn, run_id, days)
+            if days is not None:
+                await retire_run_pair(conn, run_id, days)
             async with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute(
                     "SELECT id,run_id,job_id,job_attempt,method,raw_key,redacted_key,state,legacy,"

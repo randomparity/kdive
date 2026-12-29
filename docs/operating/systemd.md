@@ -154,8 +154,7 @@ reads that file after `kdive.env`. systemd reads it as root, so mode 0600 and ow
   name but another boot counts as a reboot of the first one.
 
 Compose, Helm, user units and hosts without the witness have no recorded starts. The services work
-there as before. When debugger calls that change a guest are recorded, such deployments will not be
-able to make them on real hosts.
+there as before, but gdb sessions are refused.
 
 ## User scope
 
