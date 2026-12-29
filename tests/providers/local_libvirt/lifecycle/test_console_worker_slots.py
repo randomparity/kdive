@@ -171,7 +171,8 @@ def _run_in_own_group(args: list[str], *, timeout: float) -> subprocess.Complete
     """Run ``args`` in its own process group and end the whole group when the time is up.
 
     A refused ``unshare --map-auto`` can exit and leave a child that keeps the output pipes
-    open. ``subprocess.run`` with a timeout ends the direct child only, so it would still wait.
+    open. ``subprocess.run`` with a timeout ends the direct child only and would leave that
+    child running.
     """
     with subprocess.Popen(
         args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, process_group=0
