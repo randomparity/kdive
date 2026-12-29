@@ -43,7 +43,8 @@ a gdb session by itself when
   reconciler ends the sessions afterwards. If the server is lost while gdb is attached, nobody knows how gdb
   left the guest. The guest is then refused with `debugger_result_unknown`, see [below](#recorded-calls).
   The same holds if the server restarts, also normally, after an install has ended the session: boot the guest,
-  or power it off with `control.power` if the install failed.
+  or power it off with `control.power` if the install failed. If nobody knows what the install did, only
+  `systems.reprovision` and `systems.teardown` are left.
 
 A `drgn-live` session still ends about two minutes after its start, even if it is in use. Calls to a session
 that has ended are refused with `not_live`. Start a new session then.
