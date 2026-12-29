@@ -2463,8 +2463,10 @@ class _Recorder:
     def __init__(self) -> None:
         self.stalls: list[DebuggerStalled] = []
 
-    async def __call__(self, session: Any, operation: Any, call: Any, entry_for: Any) -> Any:
-        del session, operation, entry_for
+    async def __call__(
+        self, session: Any, operation: Any, call: Any, request: Any, failed: Any
+    ) -> Any:
+        del session, operation, request, failed
         try:
             return await asyncio.to_thread(call)
         except DebuggerStalled as stall:

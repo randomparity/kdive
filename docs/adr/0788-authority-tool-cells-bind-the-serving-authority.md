@@ -85,3 +85,17 @@ that served it.
   144-145`, at `a0d041a85`). Stamping it there means changing the identity after it was judged.
   A cell that stops before the gate would also carry no observed value. Reading in `run_identity`
   costs one more SSH round trip per remote authority cell.
+
+### Amendment (2026-12-29): `ops.force_release` needs no authority (#4080)
+
+This replaces, for `ops.force_release` only, the first bullets of Context and Decision. The tool has
+no `role_overrides` entry any more. Its functional cells require `server`, `worker` and
+`reconciler`, and run on the ordinary fixed-worker lane. 24 cells keep the `authority` role: those of
+`runs.release_external_boot`, `ops.resolve_recovery_orphan` and
+`systems.resolve_external_boot_conflict`.
+
+The reason for the role was that the observed ordering exists only on an authority-owned System. The
+refusal while a teardown effect is held still exists only there. But
+[ADR-0902](0902-claim-begin-settle-and-recover-job-work.md) gives every System an ordering of its
+own: a forced release ends the lease at once, and the host slot stays occupied until the unfinished
+provider change has ended and the guest is gone. The cells now observe that ordering.

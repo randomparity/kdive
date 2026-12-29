@@ -86,7 +86,8 @@ class EffectResult(StrEnum):
 class Effect:
     """One recorded change; it holds its System while ``closed_at`` is ``None``.
 
-    Its owner is a job's claim and the worker that held it, or else ``service_run``.
+    Its owner is a job's claim and the worker that held it, or else ``service_run``. Only the change
+    of a debugger call names its session, and its caller if a user asked for it.
     """
 
     id: UUID
@@ -103,6 +104,9 @@ class Effect:
     closed_by: str | None
     local_endpoint: str | None
     service_run: UUID | None
+    requested_by: str | None
+    requested_agent_session: str | None
+    debug_session: UUID | None
 
     @property
     def call(self) -> RecordedChange:
@@ -489,6 +493,9 @@ async def begin_for_service(
     *,
     local_endpoint: str | None,
     credential: SecretStr,
+    requested_by: str | None = None,
+    requested_agent_session: str | None = None,
+    debug_session: UUID | None = None,
 ) -> Effect:
     """Save a change of the service run that ``credential`` names, before its provider call.
 
@@ -503,7 +510,7 @@ async def begin_for_service(
         await require_free(conn, system_id)
         effect = await _effect(
             conn,
-            "SELECT * FROM begin_service_effect(%s, %s, %s, %s, %s, %s)",
+            "SELECT * FROM begin_service_effect(%s, %s, %s, %s, %s, %s, %s, %s, %s)",
             (
                 change_id,
                 _digest(credential),
@@ -511,6 +518,9 @@ async def begin_for_service(
                 operation.value,
                 domain_name,
                 local_endpoint,
+                requested_by,
+                requested_agent_session,
+                debug_session,
             ),
         )
     if effect is None:

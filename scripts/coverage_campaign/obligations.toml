@@ -90,7 +90,7 @@ guest_observing = ["accounting.usage", "allocations.release", "reports.generate"
 "reports.generate" = "Download and parse the report; compare sections with seeded records and ledger totals."
 
 [groups.role_overrides]
-"allocations.release" = ["server", "worker", "reconciler", "authority"]
+"allocations.release" = ["server", "worker", "reconciler"]
 "allocations.wait" = ["server", "reconciler"]
 
 [[groups]]
@@ -127,9 +127,9 @@ execution = "service"
 
 [groups.role_overrides]
 "inventory.clear_override" = ["server", "reconciler"]
-"ops.reconcile_now" = ["server", "worker", "reconciler", "authority"]
+"ops.reconcile_now" = ["server", "worker", "reconciler"]
 "ops.set_queue_paused" = ["server", "worker"]
-"resources.drain" = ["server", "worker", "reconciler", "authority"]
+"resources.drain" = ["server", "worker", "reconciler"]
 
 [[groups]]
 owner = 3111
@@ -145,12 +145,8 @@ execution = "service"
 owner = 3112
 execution = "provider"
 [groups.tools]
-"ops.force_release" = "Observe terminal release only after protected provider effects are quiescent."
+"ops.force_release" = "Observe that a forced release ends the lease, and that the host slot returns only after the unfinished provider change has ended and the guest is gone."
 "ops.force_teardown" = "Verify forced teardown removes owned domain/storage and preserves unrelated resources."
-
-[groups.role_overrides]
-# ADR-0788: the observed ordering exists only on an authority-owned System.
-"ops.force_release" = ["server", "worker", "reconciler", "authority"]
 
 [[groups]]
 owner = 3112

@@ -74,10 +74,10 @@ from kdive.providers.shared.debug_common.gdbmi.policy.capabilities import (
     supports,
 )
 from kdive.providers.shared.debug_common.gdbmi.policy.debuginfo import close_attachment
-from kdive.security import audit
+from kdive.security.audit import record as save_entry
 from kdive.security.authz.context import RequestContext
 from kdive.serialization import JsonValue
-from kdive.services.debug.changes import AuditEntry, DebugChanges, GuestExecution, Leave
+from kdive.services.debug.changes import DebugChanges, DebugRequest, GuestExecution, Leave
 from kdive.services.effects import EffectOperation, SystemHeld
 from kdive.services.runs.guest_kernel import GUEST_UNKNOWN, KernelRefusal
 
@@ -126,12 +126,12 @@ class CapabilityRequirement:
     instead: Callable[[ToolResponse], _EngineOp] | None = None
 
 
-# The Debug-plane ops that write an audit_log row on success: state-mutating engine ops
+# The Debug-plane ops that write an audit_log row: state-mutating engine ops
 # (breakpoints/watchpoints/continue/interrupt/symbol-load, and the session-wide CPU selection of
 # ADR-0819) and the sensitive raw-memory read.
 # Bounded pure reads (list_*, read_registers, resolve_symbol, backtrace, read_frame,
 # disassemble) are not audited — the session attach/detach rows plus the per-session transcript
-# already attribute them.
+# already attribute them. If such a read attaches gdb, the attach is.
 _AUDITED_OPS: frozenset[str] = frozenset(
     {
         "debug.read_memory",
@@ -150,7 +150,9 @@ _AUDITED_OPS: frozenset[str] = frozenset(
 
 # The Debug-plane ops that change the guest, so each call is recorded as a change of its System. An
 # attach is recorded too, whichever op needs it. Symbols and the selected CPU exist only in gdb.
+_ATTACH = "debug.attach"
 _RECORDED_OPS: Mapping[str, EffectOperation] = {
+    _ATTACH: EffectOperation.DEBUG_ATTACH,
     "debug.set_breakpoint": EffectOperation.DEBUG_BREAKPOINT,
     "debug.clear_breakpoint": EffectOperation.DEBUG_BREAKPOINT,
     "debug.set_watchpoint": EffectOperation.DEBUG_WATCHPOINT,
@@ -221,11 +223,14 @@ class _Record(Protocol):
         session: DebugSession,
         operation: EffectOperation,
         call: Callable[[], T],
-        entry_for: Callable[[T], AuditEntry | None],
+        request: DebugRequest,
+        failed: Callable[[T], bool],
     ) -> T: ...
 
 
-type _LeaveGuest = Callable[[UUID, Callable[[Leave], None]], Awaitable[GuestExecution]]
+type _LeaveGuest = Callable[
+    [UUID, Callable[[Leave], None], RequestContext | None], Awaitable[GuestExecution]
+]
 
 
 def _cleanup_pending() -> CategorizedError:
@@ -292,27 +297,32 @@ class DebugEngineRuntime:
         with self._locks_guard:
             return self._locks.setdefault(session_id, asyncio.Lock())
 
-    async def end(self, session_id: str) -> GuestExecution | None:
+    async def end(
+        self, session_id: str, ctx: RequestContext | None = None
+    ) -> GuestExecution | None:
         """Let gdb leave the guest of a session, end gdb and remove its symbol files.
 
-        The caller holds the session's lock. Returns ``None`` if no gdb was attached.
+        The caller holds the session's lock, and ``ctx`` is the user whose call needs this, if any.
+        Returns ``None`` if no gdb was attached.
 
         Raises:
             SystemHeld: Another change holds the System, so gdb stays attached.
             CategorizedError: The change could not be saved, so gdb stays attached.
             ReapFailure: gdb has left the guest, and the rest is tried again by the sweep.
         """
-        return await _finish_task(asyncio.create_task(self._end(session_id)))
+        return await _finish_task(asyncio.create_task(self._end(session_id, ctx)))
 
-    async def _end(self, session_id: str) -> GuestExecution | None:
-        guest = await self._leave_guest(session_id)
+    async def _end(self, session_id: str, ctx: RequestContext | None) -> GuestExecution | None:
+        guest = await self._leave_guest(session_id, ctx)
         try:
             await asyncio.to_thread(self.reap, session_id)
         except Exception as exc:
             raise ReapFailure(guest) from exc
         return guest
 
-    async def _leave_guest(self, session_id: str) -> GuestExecution | None:
+    async def _leave_guest(
+        self, session_id: str, ctx: RequestContext | None
+    ) -> GuestExecution | None:
         if session_id in self._lost:
             return "unknown"
         attachment = self._registry.get(session_id)
@@ -330,7 +340,7 @@ class DebugEngineRuntime:
                 raise self._lose(session_id, exc, reached_guest=True) from exc
 
         if self._leave is not None:
-            return await self._leave(UUID(session_id), let_go)
+            return await self._leave(UUID(session_id), let_go, ctx)
         try:
             await asyncio.to_thread(let_go, Leave.RESUME)
         except DebuggerStalled:
@@ -391,20 +401,20 @@ class DebugEngineRuntime:
         self,
         session: DebugSession,
         op: _EngineOp,
+        ctx: RequestContext,
         *,
         while_running: bool = False,
-        change: EffectOperation | None = None,
-        entry: AuditEntry | None = None,
+        request: DebugRequest | None = None,
     ) -> ToolResponse:
-        """Attach if needed and run ``op``, which makes ``change`` if it changes the guest.
+        """Attach if needed and run ``op`` for the user ``ctx``.
 
-        ``entry`` is saved with the end of ``change`` if ``op`` succeeds.
+        ``request`` describes an ``op`` that changes the guest, which is recorded with its caller.
         """
         if self._closing:
             raise CategorizedError(
                 "debug runtime is shutting down", category=ErrorCategory.INFRASTRUCTURE_FAILURE
             )
-        task = asyncio.create_task(self._attach_and_run(session, op, while_running, change, entry))
+        task = asyncio.create_task(self._attach_and_run(session, op, ctx, while_running, request))
         self._active[task] = str(session.id)
         try:
             return await _finish_task(task)
@@ -415,9 +425,9 @@ class DebugEngineRuntime:
         self,
         session: DebugSession,
         op: _EngineOp,
+        ctx: RequestContext,
         while_running: bool,
-        change: EffectOperation | None,
-        entry: AuditEntry | None,
+        request: DebugRequest | None,
     ) -> ToolResponse:
         if str(session.id) in self._lost:
             raise CategorizedError(
@@ -429,10 +439,10 @@ class DebugEngineRuntime:
         attached = self._registry.get(str(session.id))
         reuse = attached is not None and not attached.cleanup_pending
         if not reuse:
-            await self._end_predecessors(session)
+            await self._end_predecessors(session, ctx)
         attachment = await self._call(
             session,
-            None if reuse else EffectOperation.DEBUG_ATTACH,
+            None if reuse else DebugRequest(ctx.principal, ctx.agent_session, _ATTACH, "attach"),
             lambda: self.attach_or_reuse(session),
             attaching=True,
         )
@@ -440,12 +450,12 @@ class DebugEngineRuntime:
             raise inferior_running()
         return await self._call(
             session,
-            change,
+            request,
             lambda: op(self._engine, attachment),
-            entry_for=lambda answer: entry if answer.error_category is None else None,
+            failed=lambda answer: answer.error_category is not None,
         )
 
-    async def _end_predecessors(self, session: DebugSession) -> None:
+    async def _end_predecessors(self, session: DebugSession, ctx: RequestContext) -> None:
         """Let the gdb of an ended session leave the port, which serves one connection at a time.
 
         Without this the attach would get no answer until the sweep has ended that gdb.
@@ -462,23 +472,24 @@ class DebugEngineRuntime:
                     raise _cleanup_pending()  # the sweep tries again
                 try:
                     async with self.lock_for(other):
-                        await self._end(other)
+                        await self._end(other, ctx)
                 except ReapFailure as exc:
                     raise _cleanup_pending() from exc
 
     async def _call[T](
         self,
         session: DebugSession,
-        change: EffectOperation | None,
+        request: DebugRequest | None,
         call: Callable[[], T],
         *,
         attaching: bool = False,
-        entry_for: Callable[[T], AuditEntry | None] = lambda _answer: None,
+        failed: Callable[[T], bool] = lambda _answer: False,
     ) -> T:
         watched = functools.partial(self._end_if_stalled, str(session.id), call, attaching)
-        if change is None or self._record is None:
+        if request is None or self._record is None:
             return await asyncio.to_thread(watched)
-        return await self._record(session, change, watched, entry_for)
+        operation = _RECORDED_OPS[request.tool]
+        return await self._record(session, operation, watched, request, failed)
 
     def _end_if_stalled[T](self, session_id: str, call: Callable[[], T], attaching: bool) -> T:
         """Make the blocking ``call``. If gdb does not answer, kill it and refuse later calls."""
@@ -842,10 +853,10 @@ async def _run_engine_op(
     per-session ``asyncio.Lock`` so a long `continue` never stalls the event loop and only one
     op ever attaches/drives a given engine (ADR-0034 §4a/§4b).
 
-    When ``audit`` is set and the op succeeds, one ``audit_log`` row attributes the op to the
-    caller against the session (ADR-0006). For an op that changes the guest, it is saved with the
-    end of the recorded change (ADR 0902). Any other audited op is refused its result if the row
-    cannot be saved. A gate failure or op error writes nothing.
+    When ``audit`` is set, one ``audit_log`` row attributes the op to the caller against the session
+    (ADR-0006). For an op that changes the guest, it is saved with the end of the recorded change
+    and names its result (ADR 0902). Any other audited op has a row only if it succeeds, and is
+    refused its result if the row cannot be saved. A gate failure writes nothing.
 
     When ``requires`` is set and the session's System lacks that capability, the refusal returns
     before the runtime lookup, so no gdb/MI command reaches the target (ADR-0712). With
@@ -871,10 +882,18 @@ async def _run_engine_op(
         if isinstance(resolved_runtime, ToolResponse):
             return resolved_runtime
         key = str(session.id)
-        entry = None if audit is None else functools.partial(_op_entry, ctx, session, audit)
-        change = None if audit is None else _RECORDED_OPS.get(audit.tool)
-        if not resolved_runtime.records_changes:
-            change = None
+        request = (
+            None
+            if audit is None
+            else DebugRequest(
+                ctx.principal, ctx.agent_session, audit.tool, audit.transition, audit.args
+            )
+        )
+        recorded = (
+            request is not None
+            and request.tool in _RECORDED_OPS
+            and resolved_runtime.records_changes
+        )
         async with resolved_runtime.lock_for(key):
             regated = await _live_session(pool, ctx, key)
             if isinstance(regated, ToolResponse):
@@ -883,19 +902,19 @@ async def _run_engine_op(
                 result = await resolved_runtime.run(
                     regated,
                     op,
+                    ctx,
                     while_running=while_running,
-                    change=change,
-                    entry=entry,
+                    request=request if recorded else None,
                 )
             except SystemHeld as exc:
                 held = await _live_session(pool, ctx, key)
                 return held if isinstance(held, ToolResponse) else _op_failure(session_id, exc)
             except CategorizedError as exc:
                 return _op_failure(session_id, exc)
-        if entry is not None and change is None and result.error_category is None:
+        if request is not None and not recorded and result.error_category is None:
             try:
                 async with pool.connection() as conn, conn.transaction():
-                    await entry(conn)
+                    await save_entry(conn, ctx, request.event(session))
             except psycopg.Error as exc:
                 _log.warning(
                     "an audit entry of session %s was not saved (%s)", key, type(exc).__name__
@@ -940,26 +959,4 @@ def _entry_not_saved() -> CategorizedError:
         "also attaches gdb, which halts the guest)",
         category=ErrorCategory.INFRASTRUCTURE_FAILURE,
         details={"reason": "audit_not_saved"},
-    )
-
-
-async def _op_entry(
-    ctx: RequestContext, session: DebugSession, op_audit: _OpAudit, conn: AsyncConnection
-) -> None:
-    """Append one audit_log row attributing ``op_audit`` to the caller against ``session``."""
-    await audit.record(
-        conn,
-        ctx,
-        audit.AuditEvent(
-            tool=op_audit.tool,
-            object_kind="debug_sessions",
-            object_id=session.id,
-            transition=op_audit.transition,
-            args={
-                "session_id": str(session.id),
-                "run_id": str(session.run_id),
-                **op_audit.args,
-            },
-            project=session.project,
-        ),
     )

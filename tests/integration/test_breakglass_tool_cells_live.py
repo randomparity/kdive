@@ -9,11 +9,14 @@ remote cell of every native architecture of ``ops.recover_stranded_activation``,
 cell provisions its provider's lane image in a fresh ``cov-<hex>`` project through
 :func:`~tests.integration.live_stack.tool_cells.on_lane_system`, tears it down as a platform admin
 outside that project, and proves the owned domain and disks gone while the provider's other
-domains and the lane's staged base stay. The other functional cells run on the installed
-authority lanes through :func:`~tests.integration.live_stack.authority_cells.run_authority_cell`
-(#3186): ``force_release`` and ``resolve_recovery_orphan`` run their #3185 fault arm, called by an
-outside platform admin through the cell's exposure; ``resolve_external_boot_conflict`` runs its
-conflict arm on the frame's own client. ``recover_stranded_activation`` runs
+domains and the lane's staged base stay. A functional ``force_release`` cell uses the same frame:
+it releases the Allocation during an unfinished provision and proves that the slot stays held
+until the guest is gone (:mod:`~tests.integration.live_stack.held_change`, #4080). The other
+functional cells run on the installed authority lanes through
+:func:`~tests.integration.live_stack.authority_cells.run_authority_cell` (#3186):
+``resolve_recovery_orphan`` runs its #3185 fault arm, called by an outside platform admin through
+the cell's exposure; ``resolve_external_boot_conflict`` runs its conflict arm on the frame's own
+client. ``recover_stranded_activation`` runs
 :func:`~tests.integration.live_stack.stranded_activation.recovered` on an authority frame that
 leaves its System on the worker (ADR-0816); the contract has no remote functional cell for it, as
 the recovery is local-libvirt only (#3859). A remote cell whose architecture is not the provider
@@ -50,6 +53,10 @@ from tests.integration.live_stack.authority_cells import (
 )
 from tests.integration.live_stack.authority_faults import ToolCall
 from tests.integration.live_stack.authority_lane import AuthoritySystem
+from tests.integration.live_stack.held_change import (
+    held_provision_release,
+    require_stoppable_workers,
+)
 from tests.integration.live_stack.image_smoke import staged_image
 from tests.integration.live_stack.remote_lifecycle import (
     observer,
@@ -122,7 +129,6 @@ async def _conflict_arm(
 
 
 _ARMS: dict[str, _Arm] = {
-    _RELEASE: authority_faults.held_teardown_release,
     "ops.resolve_recovery_orphan": authority_faults.quarantined_orphan,
     _CONFLICT: _conflict_arm,
     _STRANDED: stranded_activation.recovered,
@@ -242,6 +248,17 @@ async def _force_teardown(
     }
 
 
+async def _force_release(caller: HttpCaller, db_url: str, guest: Guest) -> dict[str, object]:
+    """Release the frame's Allocation as an outside platform admin, during a provider change."""
+    admin = _platform("platform_admin")
+    call = exposed(caller, caller.token(admin))
+    observed = await held_provision_release(guest, db_url, call, reason=_REASON)
+    scope = f"{guest.project}:{observed['allocation']}"
+    rows = await _audit_rows(db_url, admin.subject, _RELEASE, scope)
+    assert rows == 1, f"{rows} platform_audit_log rows for the forced release"
+    return {**observed, "platform_audit_rows": rows}
+
+
 async def _authority(
     run: CellRun, caller: HttpCaller, base_url: str, issuer: OidcIssuer, db_url: str
 ) -> None:
@@ -310,11 +327,15 @@ async def _scenario(run: CellRun, base_url: str, issuer: OidcIssuer, db_url: str
     caller = HttpCaller(cast(Exposure, run.cell.exposure), base_url, issuer)
     tool = run.cell.operation
     if run.cell.kind == "functional":
-        if tool != _TEARDOWN:
+        if tool == _TEARDOWN:
+            body = partial(_force_teardown, run, caller, db_url)
+        elif tool == _RELEASE:
+            require_stoppable_workers()
+            body = partial(_force_release, caller, db_url)
+        else:
             await _authority(run, caller, base_url, issuer, db_url)
             return
         project = f"cov-{secrets.token_hex(4)}"
-        body = partial(_force_teardown, run, caller, db_url)
         await on_lane_system(run, base_url, issuer, db_url, project=project, body=body)
         return
     target = await lane_target(run, base_url, issuer, db_url)

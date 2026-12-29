@@ -25,7 +25,7 @@ from kdive.processes.server import run_server
 from kdive.providers.ports.debug import GdbController, GdbMiAttachment, GdbMiEngine
 from kdive.security.secrets.secret_registry import SecretRegistry
 from tests.mcp.conftest import AUDIENCE, ISSUER, make_keypair
-from tests.mcp.debug.session_support import live_session
+from tests.mcp.debug.session_support import live_session, request_context
 
 _IDLE = "11111111-1111-4111-8111-111111111111"
 
@@ -58,7 +58,7 @@ def _serve(dsn: str, port: int, root: Path, events: Any, early: bool) -> None:
 
     async def make_call() -> None:
         async with runtime.lock_for(str(session.id)):
-            await runtime.run(session, call)
+            await runtime.run(session, call, request_context())
 
     @asynccontextmanager
     async def with_sessions(

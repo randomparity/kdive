@@ -39,7 +39,7 @@ def test_inactive_domain_has_no_live_host_dump(monkeypatch: pytest.MonkeyPatch) 
     connection = _Connection()
     monkeypatch.setattr(host_dump_capture.libvirt, "open", lambda _uri: connection)
 
-    assert host_dump_capture._real_host_dump_capture(uuid4()) is None
+    assert host_dump_capture._real_host_dump_capture(uuid4(), uuid4()) is None
     assert connection.closed is True
 
 
@@ -73,7 +73,7 @@ def spool_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def test_prepare_spool_precreates_worker_owned_core(spool_root: Path) -> None:
 
-    core = host_dump_capture._prepare_host_dump()
+    core = host_dump_capture._prepare_host_dump(uuid4())
     for path, mode in ((core.parent, 0o2710), (core, 0o660)):
         info = path.stat()
         assert (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == (
@@ -90,7 +90,7 @@ def test_prepare_spool_rejects_wrong_root_mode(spool_root: Path, mode: int) -> N
 
     spool_root.chmod(mode)
     with pytest.raises(CategorizedError) as error:
-        host_dump_capture._prepare_host_dump()
+        host_dump_capture._prepare_host_dump(uuid4())
     assert error.value.category == ErrorCategory.CONFIGURATION_ERROR
     assert list(spool_root.iterdir()) == []
 
@@ -111,7 +111,7 @@ def test_prepare_spool_rejects_outsider_acl_despite_safe_mode(
     os.setxattr(spool_root, attribute, acl)
     assert stat.S_IMODE(spool_root.stat().st_mode) == 0o3770
     with pytest.raises(CategorizedError, match="spool preparation"):
-        host_dump_capture._prepare_host_dump()
+        host_dump_capture._prepare_host_dump(uuid4())
     assert list(spool_root.iterdir()) == []
 
 
@@ -162,7 +162,7 @@ def test_prepare_spool_refuses_unsafe_setup(
 
         monkeypatch.setattr(os, "fstat", unsafe_stat)
     with pytest.raises(CategorizedError, match="rerun local host preparation"):
-        host_dump_capture._prepare_host_dump()
+        host_dump_capture._prepare_host_dump(uuid4())
 
 
 @pytest.mark.parametrize(
@@ -225,11 +225,11 @@ def test_active_capture_preserves_bytes_cleanup_and_connection(
         monkeypatch.setattr(host_dump_capture, "MAX_CORE_BYTES", 1)
     try:
         if expected_category is None:
-            core = host_dump_capture._real_host_dump_capture(system_id)
+            core = host_dump_capture._real_host_dump_capture(system_id, uuid4())
             assert core is not None and core.read_bytes() == b"vmcore"
         else:
             with pytest.raises(CategorizedError) as error:
-                host_dump_capture._real_host_dump_capture(system_id)
+                host_dump_capture._real_host_dump_capture(system_id, uuid4())
             assert error.value.category == expected_category
             if failure == "dump":
                 assert error.value.__cause__ is dump_fault
@@ -263,7 +263,7 @@ def test_prepare_spool_requires_configured_group(
 
     monkeypatch.setattr(grp, "getgrnam", group)
     with pytest.raises(CategorizedError):
-        host_dump_capture._prepare_host_dump()
+        host_dump_capture._prepare_host_dump(uuid4())
     assert list(spool_root.iterdir()) == []
 
 
@@ -287,7 +287,7 @@ def test_prepare_spool_rejects_wrong_created_authority(
 
     monkeypatch.setattr(os, "fstat", fstat)
     with pytest.raises(CategorizedError):
-        host_dump_capture._prepare_host_dump()
+        host_dump_capture._prepare_host_dump(uuid4())
     assert list(spool_root.iterdir()) == []
 
 
@@ -311,7 +311,7 @@ def test_prepare_spool_exclusively_creates_core(
 
     monkeypatch.setattr(os, "open", open_existing)
     with pytest.raises(CategorizedError):
-        host_dump_capture._prepare_host_dump()
+        host_dump_capture._prepare_host_dump(uuid4())
     assert observed == [b"existing"]
     assert list(spool_root.iterdir()) == []
 
@@ -351,7 +351,7 @@ def test_host_dump_close_control_cleans_undelivered_core(
     monkeypatch.setattr(libvirt, "open", lambda _uri: Connection())
     try:
         with pytest.raises(signal) as caught:
-            host_dump_capture._real_host_dump_capture(uuid4())
+            host_dump_capture._real_host_dump_capture(uuid4(), uuid4())
         assert caught.value is control
         assert list(spool_root.iterdir()) == []
         assert "private close diagnostic" not in caplog.text
@@ -384,3 +384,99 @@ def test_host_dump_provider_preserves_native_failure(
         assert caught.value.category is ErrorCategory.INFRASTRUCTURE_FAILURE
         assert caught.value.__cause__ is fault
     assert store.mock_calls == []
+
+
+def test_a_lost_reply_leaves_the_dump_to_the_cleanup(
+    spool_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """libvirt may still write the file, so the worker does not remove it."""
+    fault = libvirt_error(libvirt.VIR_ERR_INTERNAL_ERROR)
+    fault.err = (fault.err[0], libvirt.VIR_FROM_RPC, *fault.err[2:])
+
+    class Domain:
+        def isActive(self) -> bool:
+            return True
+
+        def coreDumpWithFormat(self, name: str, _format: int, _flags: int) -> None:
+            Path(name).write_bytes(b"part")
+            raise fault
+
+    connection = FakeLibvirtConn()
+    monkeypatch.setattr(connection, "lookupByName", lambda _name: Domain())
+    monkeypatch.setattr(libvirt, "open", lambda _uri: connection)
+    execution = uuid4()
+    with pytest.raises(CategorizedError):
+        host_dump_capture._real_host_dump_capture(uuid4(), execution)
+
+    spool = host_dump_capture.HostDumpSpool()
+    assert spool.executions() == [execution]
+    spool.remove(execution)
+    assert list(spool_root.iterdir()) == []
+    spool.remove(execution)  # already gone
+
+
+def test_the_cleanup_sees_only_directories_of_captures(
+    spool_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    own, linked, plain = uuid4(), uuid4(), uuid4()
+    host_dump_capture._prepare_host_dump(own)
+    target = spool_root.parent / "elsewhere"
+    target.mkdir()
+    (target / "vmcore").write_bytes(b"foreign")
+    (spool_root / f"capture-{linked.hex}").symlink_to(target, target_is_directory=True)
+    (spool_root / f"capture-{plain.hex}").write_bytes(b"foreign")
+    for name in ("other", f"capture-{own}", f"capture-{own.hex}.old"):
+        (spool_root / name).mkdir()
+    before = set(spool_root.iterdir())
+
+    spool = host_dump_capture.HostDumpSpool()
+    assert spool.executions() == [own]
+    for foreign in (linked, plain):
+        spool.remove(foreign)
+    with monkeypatch.context() as other_account:
+        other_account.setattr(os, "geteuid", lambda: os.getuid() + 1)
+        assert spool.executions() == []
+        spool.remove(own)
+    assert set(spool_root.iterdir()) == before
+    assert (target / "vmcore").read_bytes() == b"foreign"
+
+
+@pytest.mark.parametrize("foreign", ["file", "link", "directory"])
+def test_a_directory_with_something_foreign_is_left_whole(spool_root: Path, foreign: str) -> None:
+    execution = uuid4()
+    core = host_dump_capture._prepare_host_dump(execution)
+    target = spool_root.parent / "target"
+    target.write_bytes(b"foreign")
+    if foreign == "file":
+        (core.parent / "notes").write_bytes(b"foreign")
+    else:
+        core.unlink()
+        core.symlink_to(target) if foreign == "link" else core.mkdir()
+    before = set(core.parent.iterdir())
+
+    with pytest.raises(CategorizedError, match="no capture created"):
+        host_dump_capture.HostDumpSpool().remove(execution)
+    assert set(core.parent.iterdir()) == before
+    assert target.read_bytes() == b"foreign"
+
+
+@pytest.mark.parametrize("vanishes", ["vmcore", "directory"])
+def test_a_dump_that_vanishes_during_the_cleanup_is_a_success(
+    spool_root: Path, monkeypatch: pytest.MonkeyPatch, vanishes: str
+) -> None:
+    execution = uuid4()
+    core = host_dump_capture._prepare_host_dump(execution)
+    call, real = ("unlink", os.unlink) if vanishes == "vmcore" else ("rmdir", os.rmdir)
+
+    def someone_was_faster(name: str, *, dir_fd: int) -> None:
+        real(name, dir_fd=dir_fd)
+        real(name, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, call, someone_was_faster)
+    host_dump_capture.HostDumpSpool().remove(execution)
+    assert not core.exists()
+
+
+def test_a_host_without_the_directory_has_no_leftovers(spool_root: Path) -> None:
+    spool_root.rmdir()
+    assert host_dump_capture.HostDumpSpool().executions() == []

@@ -1,10 +1,10 @@
 """Functional authority tool cells on the authority System frame (#3186, ADR-0788).
 
 The run and break-glass carriers frame the functional cells of ``runs.release_external_boot``,
-``ops.force_release``, ``ops.resolve_recovery_orphan`` and
-``systems.resolve_external_boot_conflict`` through :func:`run_authority_cell`. Every cell runs its
-body inside :func:`~tests.integration.live_stack.authority_lane.on_authority_system`, uploading
-the bound ``longterm`` fixture, and calls the tool under test through the cell's exposure.
+``ops.resolve_recovery_orphan`` and ``systems.resolve_external_boot_conflict`` through
+:func:`run_authority_cell`. Every cell runs its body inside
+:func:`~tests.integration.live_stack.authority_lane.on_authority_system`, uploading the bound
+``longterm`` fixture, and calls the tool under test through the cell's exposure.
 """
 
 from __future__ import annotations

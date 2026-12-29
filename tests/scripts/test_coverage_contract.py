@@ -596,12 +596,11 @@ def test_operator_tools_follow_the_approved_split(inventory: Inventory) -> None:
         ("ops.recover_build_use", ("server", "worker")),
     }
     assert len([c for c in cells if c.owner == 3112]) == 136
-    # Operator option A (#3112, 2026-10-07), amended by ADR-0788 (#3186): force_teardown alone
-    # needs no authority; force_release's observed ordering is the authority's.
+    # ADR-0788 as amended (#4080): only the two resolve tools need the authority.
     base = ("server", "worker", "reconciler")
     roles = {(c.operation, c.roles) for c in glass if c.kind == "functional"}
     assert roles == {
-        ("ops.force_release", (*base, "authority")),
+        ("ops.force_release", base),
         ("ops.force_teardown", base),
         ("ops.resolve_recovery_orphan", (*base, "authority")),
         ("systems.resolve_external_boot_conflict", (*base, "authority")),
@@ -1023,7 +1022,7 @@ def test_guest_observing_tools_have_lane_functional_cells(inventory: Inventory) 
     assert (
         roles["accounting.usage"] == roles["reports.generate"] == ("server", "worker", "reconciler")
     )
-    assert roles["allocations.release"] == ("server", "worker", "reconciler", "authority")
+    assert roles["allocations.release"] == ("server", "worker", "reconciler")
     rejections = [c for c in cells if c.kind == "rejection"]
     assert {(c.host_arch, c.guest_arch, c.accelerator) for c in rejections} == {
         (None, None, "none")
@@ -1058,7 +1057,6 @@ def test_cli_exposure_validators_fail_closed(
 
 
 _AUTHORITY_CELL_TOOLS = {
-    "ops.force_release",
     "ops.resolve_recovery_orphan",
     "runs.release_external_boot",
     "systems.resolve_external_boot_conflict",
@@ -1067,7 +1065,7 @@ _SHA = "a" * 40
 
 
 def _authority_cells(inventory: Inventory) -> list[Cell]:
-    """The 32 x86_64 functional cells #3186 qualifies on the installed authority lanes."""
+    """The 24 x86_64 functional cells #3186 qualifies on the installed authority lanes."""
     return [
         c
         for c in build_contract(inventory=inventory).cells
@@ -1112,12 +1110,12 @@ def _authority_evidence(cell: Cell, roles: dict[str, str]) -> tuple[Context, Evi
 
 
 @pytest.mark.parametrize("fault", ["none", "authority-missing", "authority-stale", "missing"])
-def test_the_32_authority_cells_judge_the_serving_authority(
+def test_the_24_authority_cells_judge_the_serving_authority(
     inventory: Inventory, fault: str
 ) -> None:
-    # #3186 criteria 4 and 6: missing, stale or absent evidence cannot qualify any of the 32.
+    # #3186 criteria 4 and 6: missing, stale or absent evidence cannot qualify any of the 24.
     cells = _authority_cells(inventory)
-    assert len(cells) == 32
+    assert len(cells) == 24
     assert all("authority" in c.roles and c.node_id for c in cells)
     full = dict.fromkeys(("server", "worker", "reconciler", "authority"), _SHA)
     roles = {
@@ -1142,7 +1140,7 @@ def test_the_32_authority_cells_judge_the_serving_authority(
         "missing": "missing-result",
     }[fault]
     assert report.passed is (reason is None)
-    assert len(report.cells) == 32
+    assert len(report.cells) == 24
     for verdict in report.cells:
         assert verdict.qualified is (reason is None), verdict.reasons
         if reason is not None:

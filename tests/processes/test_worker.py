@@ -44,12 +44,18 @@ def test_run_worker_wires_runtime_registry_probe_and_worker(
     events: list[str] = []
     secret_registry = SecretRegistry()
     handler_registry = object()
+    spool = object()
 
     def dispose_spool(operation_id: object) -> bool:
         return True
 
     handler_assembly = SimpleNamespace(
-        resolver=object(),
+        resolver=SimpleNamespace(
+            runtimes=lambda: (
+                SimpleNamespace(capture_spool=None),
+                SimpleNamespace(capture_spool=spool),
+            )
+        ),
         object_stores=SimpleNamespace(store=None),
         capture_supervisor=SimpleNamespace(dispose_recovery_spool=dispose_spool),
     )
@@ -149,11 +155,23 @@ def test_run_worker_wires_runtime_registry_probe_and_worker(
 
         async def run(self, worker_stop: asyncio.Event) -> None:
             assert worker_stop is stop
+            await cleaning.wait()
             events.append("run")
 
     secret_registry_arg = secret_registry
     incarnation_credential_arg = incarnation_credential
     monkeypatch.setattr("kdive.jobs.worker.Worker", _Worker)
+    cleaning = asyncio.Event()
+
+    async def clean(cleaned_pool: object, spools: list[object]) -> None:
+        assert (cleaned_pool, spools) == (pool, [spool])
+        cleaning.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            events.append("cleanup-stopped")
+
+    monkeypatch.setattr("kdive.jobs.capture_spool.clean_capture_spools", clean)
 
     async def _runtime(**kwargs: object) -> None:
         assert kwargs["process"] == "worker"
@@ -180,12 +198,20 @@ def test_run_worker_wires_runtime_registry_probe_and_worker(
 
         monkeypatch.setattr("kdive.processes.worker.authenticate_worker_incarnation", authenticate)
         await body(pool, "heartbeat", probe)
+        assert events[-1] == "cleanup-stopped", "the pool closes next"
 
     monkeypatch.setattr("kdive.processes.worker.run_process_runtime", _runtime)
 
     asyncio.run(run_worker(secret_registry, _telemetry()))
 
-    assert events == ["authenticate", "store-admission", "recover", "init", "run"]
+    assert events == [
+        "authenticate",
+        "store-admission",
+        "recover",
+        "init",
+        "run",
+        "cleanup-stopped",
+    ]
     assert secret_registry.snapshot() == frozenset({"authority-delivered-credential"})
 
 

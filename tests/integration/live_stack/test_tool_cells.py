@@ -1116,8 +1116,9 @@ def test_declared_authority_fails_without_it(
 @pytest.mark.parametrize(
     ("tool", "provider", "reads"),
     [
-        ("ops.force_release", "remote-libvirt", True),
-        ("ops.force_release", "local-libvirt", False),
+        ("ops.resolve_recovery_orphan", "remote-libvirt", True),
+        ("ops.resolve_recovery_orphan", "local-libvirt", False),
+        ("ops.force_release", "remote-libvirt", False),
         ("ops.force_teardown", "remote-libvirt", False),
     ],
 )

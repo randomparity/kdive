@@ -80,8 +80,6 @@ def _fake_lanes(monkeypatch: pytest.MonkeyPatch, calls: list[str]) -> None:
     [
         ("runs.release_external_boot", "local-libvirt"),
         ("runs.release_external_boot", "remote-libvirt"),
-        ("ops.force_release", "local-libvirt"),
-        ("ops.force_release", "remote-libvirt"),
         ("ops.resolve_recovery_orphan", "local-libvirt"),
         ("ops.resolve_recovery_orphan", "remote-libvirt"),
         ("systems.resolve_external_boot_conflict", "local-libvirt"),
@@ -113,7 +111,9 @@ def test_an_unmoved_cell_frames_its_system_without_relocation(
 ) -> None:
     calls: list[str] = []
     _fake_lanes(monkeypatch, calls)
-    run = CellRun(_cell("ops.force_release", "local-libvirt"), EvidenceWriter(tmp_path))
+    run = CellRun(
+        _cell("ops.recover_stranded_activation", "local-libvirt"), EvidenceWriter(tmp_path)
+    )
 
     async def body(_system: AuthoritySystem, _tree: Path, _manifest: object) -> dict[str, object]:
         return {"effect": True}
@@ -156,11 +156,11 @@ def test_exposed_returns_error_envelopes_unchanged_after_discovery() -> None:
     refusal = ToolResponse(object_id="a", status="error", error_category="conflict")
     caller = _Caller(refusal)
     call = authority_cells.exposed(cast(Any, caller), "token")
-    assert asyncio.run(call("ops.force_release", {})) is refusal
+    assert asyncio.run(call("ops.resolve_recovery_orphan", {})) is refusal
     assert caller.discovered == [True]
     many = authority_cells.exposed(cast(Any, _Caller([refusal, refusal])), "token")
     with pytest.raises(AssertionError, match="2 envelopes"):
-        asyncio.run(many("ops.force_release", {}))
+        asyncio.run(many("ops.resolve_recovery_orphan", {}))
 
 
 def test_the_release_is_called_by_a_contributor_of_the_frame_project() -> None:
