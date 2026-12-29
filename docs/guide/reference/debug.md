@@ -112,9 +112,12 @@ Requires contributor.
 
 Detach the session and clean up its local GDB process/symbol files. Contributor.
 
-A guest left running by debug.continue with wait=False is halted first so the detach
-resumes it as usual, which can add up to 20 seconds; if that halt fails the reply
-still reports 'detached' and adds data.guest_execution='unknown'.
+If gdb was attached, it removes its breakpoints and watchpoints and lets the guest run, also
+a guest that it had halted. The guest of a paused System stays halted. A running guest is
+halted for a moment first, which can take up to 20 seconds. data.guest_execution
+says how the guest was left: 'running', 'halted' or 'unknown'. It is 'unknown' if gdb did
+not answer now or earlier, or if the guest was powered off, installed, booted or
+replaced, or was already in an unknown state.
 
 infrastructure_failure with reason=debug_cleanup_pending means the durable session may
 already be detached but local cleanup is incomplete. Retry debug.end_session after the
@@ -386,7 +389,8 @@ an unreachable or invalid target is reported then as a categorized attach failur
 
 Refused after a reprovision or an install of another Run, because the guest may no longer
 run the kernel that this Run booted; `data.reason` and the next action say what to do.
-After a debugger call with an unknown result it is refused with `debugger_result_unknown`.
+After a debugger call with an unknown result, or if the server was lost while gdb was
+attached, it is refused with `debugger_result_unknown`.
 A `gdbstub` session is refused on remote libvirt (`provider_change_not_recoverable`) and if
 the server does not run as a systemd service (`service_run_missing`).
 

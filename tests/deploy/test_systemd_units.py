@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from kdive.mcp.tools.debug.operations.runtime import _SHUTDOWN_S
 from kdive.processes.lifecycle.systemd.systemd_worker_lifecycle import (
     _REQUEST_SECONDS,
     _STOP_SECONDS,
@@ -87,6 +88,16 @@ def test_worker_stop_limit_is_finite_and_outlasts_the_default_boot_window(unit: 
     assert window is not None
     assert len(limits) == 1
     assert int(limits[0]) > int(window)  # plain seconds, so never "infinity"
+
+
+@pytest.mark.parametrize(
+    "unit", ("system/kdive-server", "system/kdive-live-server", "user/kdive-server")
+)
+def test_a_server_has_time_to_end_its_debug_sessions(unit: str) -> None:
+    lines = (SYSTEM.parent / f"{unit}.service").read_text(encoding="utf-8").splitlines()
+    assert "KillMode=mixed" in lines  # systemd would otherwise end gdb at the same time
+    (limit,) = [line.partition("=")[2] for line in lines if line.startswith("TimeoutStopSec=")]
+    assert int(limit) >= _SHUTDOWN_S + 20  # for the requests before and the records after
 
 
 def test_live_lifecycle_socket_accepts_two_root_control_connections() -> None:

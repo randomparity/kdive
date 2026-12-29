@@ -218,7 +218,8 @@ class _Debugger:
                 f"ses-{self.started}", "live", data=cast(Any, self.start_data)
             )
         if tool == "debug.end_session":
-            return ToolResponse.success(str(args["session_id"]), "detached")
+            left = {"guest_execution": "running"}
+            return ToolResponse.success(str(args["session_id"]), "detached", data=left)
         return self.answers[tool](args)
 
     async def call_tool(self, tool: str, /, **args: object) -> ToolResponse:
@@ -679,7 +680,7 @@ def test_interrupt_needs_a_clean_running_end(monkeypatch: pytest.MonkeyPatch) ->
             "debug.interrupt": _interrupted("interrupt", "signal-received"),
         }
     )
-    with pytest.raises(AssertionError, match="halt before detach failed"):
+    with pytest.raises(AssertionError, match="did not leave the guest running"):
         _run("debug.interrupt", _Unknown(answers), monkeypatch)
 
 

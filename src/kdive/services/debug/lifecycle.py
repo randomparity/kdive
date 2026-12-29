@@ -73,6 +73,8 @@ class AttachRequest:
     #: The boot whose outcome was checked before the transport was opened.
     checked_boot: SucceededBoot | None
     missing_debuginfo: dict[str, JsonValue] | None = None
+    #: The start of the server that the session belongs to, if it uses gdb.
+    service_run: UUID | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,6 +189,7 @@ async def insert_session_locked(
                 transport=request.transport,
                 transport_handle=str(handle),
                 worker_heartbeat_at=now,
+                service_run=request.service_run,
             ),
         )
         await audit.record(

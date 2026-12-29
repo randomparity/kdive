@@ -67,8 +67,8 @@ A failed `cycle` or `reset` is not repeated by itself, because the guest may hav
 job fails with `power_not_repeated`. Look at the console, then call `control.power` again if needed.
 If nobody can tell what the last install, boot, power action or SysRq command did, every action except
 `resume` is refused with `change_result_unknown`. Call `systems.reprovision` or `systems.teardown` then.
-After a debugger call with an unknown result, `off` is allowed too, because it ends the process that runs
-the guest. The other actions except `resume` are refused with `debugger_result_unknown`.
+After a debugger call with an unknown result, or if the server was lost while gdb was attached, `off` is
+allowed too, because it ends the process that runs the guest. The other actions except `resume` are refused with `debugger_result_unknown`.
 Remote-libvirt refuses every action except `resume` for now (`provider_change_not_recoverable`).
 
 ### When no crash was seen

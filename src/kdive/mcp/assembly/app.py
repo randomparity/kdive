@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -47,6 +48,7 @@ def build_app_from_assembly(
     meter: Meter | None = None,
     worker_death_verifier: WorkerDeathVerifier | None = None,
     service_credential: SecretStr | None = None,
+    stop: asyncio.Event | None = None,
 ) -> FastMCP:
     """Construct the FastMCP app and register every plane's tools.
 
@@ -64,6 +66,7 @@ def build_app_from_assembly(
             witness's durable exact-holder termination row (ADR-0722).
         service_credential: Names this start of the server as the owner of the changes that its
             debugger makes, or ``None`` where no witness recorded the start (ADR 0902).
+        stop: Set at the stop signal of the process, so that the debugger leaves the guests at once.
 
     Returns:
         The assembled FastMCP app.
@@ -76,7 +79,7 @@ def build_app_from_assembly(
 
     @asynccontextmanager
     async def debug_lifespan(_app: FastMCP) -> AsyncGenerator[dict[str, object]]:
-        async with runtime.lifespan(pool):
+        async with runtime.lifespan(pool, stop):
             yield {}
 
     app: FastMCP = FastMCP(
@@ -136,6 +139,7 @@ def build_app(
     meter: Meter | None = None,
     worker_death_verifier: WorkerDeathVerifier | None = None,
     service_credential: SecretStr | None = None,
+    stop: asyncio.Event | None = None,
 ) -> FastMCP:
     """Construct the production FastMCP app from environment-backed process assembly."""
     return build_app_from_assembly(
@@ -146,4 +150,5 @@ def build_app(
         meter=meter,
         worker_death_verifier=worker_death_verifier,
         service_credential=service_credential,
+        stop=stop,
     )
