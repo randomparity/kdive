@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Annotated
 
 from fastmcp import FastMCP
@@ -12,17 +14,21 @@ from pydantic import Field
 from kdive.mcp.auth import current_context
 from kdive.mcp.responses import ToolResponse
 from kdive.mcp.tools import _docmeta
+from kdive.mcp.tools.debug.operations.memory import OUTSIDE_LINEAR_MAP_REQUIREMENT
 from kdive.mcp.tools.debug.operations.runtime import (
+    CapabilityRequirement,
     DebugRuntimeResolver,
     _EngineOp,
     _gdbmi_maturity,
     run_engine_op_with_resolver,
 )
 from kdive.providers.ports.debug import GdbMiAttachment, GdbMiEngine
+from kdive.providers.shared.debug_common.gdbmi.commands.disassembly import MAX_INSTRUCTION_BYTES
 from kdive.providers.shared.debug_common.gdbmi.commands.stack import (
     MAX_FRAME_VARIABLES,
     MAX_VARIABLE_TEXT,
 )
+from kdive.providers.shared.debug_common.gdbmi.policy.capabilities import in_ppc64_linear_map
 from kdive.serialization import JsonValue
 
 
@@ -104,6 +110,41 @@ def _disassemble_op(
     return op
 
 
+def _disassemble_symbol_in_map_op(
+    session_id: str, symbol: str, instruction_count: int, refusal: ToolResponse
+) -> _EngineOp:
+    """Resolve ``symbol`` and disassemble only if the window gdb would read is in the map."""
+
+    def op(engine: GdbMiEngine, attachment: GdbMiAttachment) -> ToolResponse:
+        address = engine.resolve_symbol(attachment, symbol)
+        if not in_ppc64_linear_map(address, instruction_count * MAX_INSTRUCTION_BYTES):
+            return refusal
+        return _disassemble_op(session_id, None, address, instruction_count)(engine, attachment)
+
+    return op
+
+
+def _disassemble_requirement(
+    session_id: str, symbol: str | None, address: int | None, instruction_count: int
+) -> CapabilityRequirement | None:
+    """What a target that reads only the linear map refuses (ADR-0878).
+
+    A request naming both or neither target reads no memory: the engine rejects it.
+    """
+    if symbol is not None and address is None:
+        return replace(
+            OUTSIDE_LINEAR_MAP_REQUIREMENT,
+            instead=functools.partial(
+                _disassemble_symbol_in_map_op, session_id, symbol, instruction_count
+            ),
+        )
+    if symbol is not None or address is None:
+        return None
+    if in_ppc64_linear_map(address, instruction_count * MAX_INSTRUCTION_BYTES):
+        return None
+    return OUTSIDE_LINEAR_MAP_REQUIREMENT
+
+
 def _register_debug_backtrace(
     app: FastMCP, pool: AsyncConnectionPool, runtime: DebugRuntimeResolver
 ) -> None:
@@ -168,6 +209,10 @@ def _register_debug_read_frame(
         to {max_variables} variables return and each type and value is cut at {max_text}
         characters; data.truncated says whether anything was cut. gdb may follow an argument with
         a <name>@entry row holding its value at function entry.
+
+        Known limit on a ppc64le guest under KVM, read from the code and not observed: a value
+        that points to user memory can be wrong, because the gdbstub reads it as a physical
+        address.
         """
         return await run_engine_op_with_resolver(
             pool,
@@ -206,7 +251,11 @@ def _register_debug_disassemble(
         """Disassemble a bounded window around a symbol/address on a live DebugSession.
 
         The target must be stopped first (halt it with debug.interrupt or hit a breakpoint).
-        Requires contributor.
+        Requires contributor. A ppc64le guest under KVM disassembles only a window of
+        instruction_count * 16 bytes inside 0xc000000000000000 (included) to 0xc0003d0000000000
+        (excluded); any other returns not_implemented with code address_outside_linear_map. An
+        address there above the guest's RAM is not refused and reads physical address space,
+        which can be a device.
         """
         return await run_engine_op_with_resolver(
             pool,
@@ -214,4 +263,5 @@ def _register_debug_disassemble(
             session_id,
             runtime,
             _disassemble_op(session_id, symbol, address, instruction_count),
+            requires=_disassemble_requirement(session_id, symbol, address, instruction_count),
         )

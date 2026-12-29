@@ -121,14 +121,16 @@ can end the hold without a reboot of the host; the runbook "System held by a deb
 - `debug.select_thread` — choose the CPU that register and stack reads act on, or clear the choice.
 - `debug.read_registers` — read the CPU registers at the halt; `data.thread_id` names the CPU read.
 - `debug.read_memory` — read kernel memory at an address. A ppc64le guest under KVM reads only
-  ranges inside `0xc000000000000000` (included) to `0xc008000000000000` (excluded); any other range
+  ranges inside `0xc000000000000000` (included) to `0xc0003d0000000000` (excluded); any other range
   returns `not_implemented` with `address_outside_linear_map`. An address in that window above the
   guest's RAM is not refused and reads physical address space, which can be a device. Read other
   memory with `introspect.script` on a `drgn-live` session.
 - `debug.resolve_symbol` — resolve a symbol name to an address.
 - `debug.backtrace` — unwind the call stack at the halt; `data.thread_id` names the CPU walked.
-- `debug.read_frame` — read one stack frame with its arguments and locals.
-- `debug.disassemble` — disassemble instructions around an address.
+- `debug.read_frame` — read one stack frame with its arguments and locals. On a ppc64le guest
+  under KVM a value that points to user memory can be wrong (read from the code, not observed).
+- `debug.disassemble` — disassemble instructions around an address. A ppc64le guest under KVM has
+  the same range limit as `debug.read_memory` for the `instruction_count` * 16 bytes that gdb reads.
 
 `debug.resolve_symbol` yields an address; it does not evaluate member, array, or type-aware
 expressions. For typed reads such as a struct field, use `introspect.script` on a separate

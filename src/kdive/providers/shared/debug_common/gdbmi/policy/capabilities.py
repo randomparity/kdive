@@ -25,8 +25,9 @@ _UNSUPPORTED: dict[tuple[str, str], frozenset[DebugCapability]] = {
     ),
 }
 
-# The Book3S-64 linear map window; vmalloc, modules and I/O mappings start at its end.
-PPC64_LINEAR_MAP = range(0xC000_0000_0000_0000, 0xC008_0000_0000_0000)
+# The Book3S-64 linear map window. It ends where vmalloc starts on a hash-MMU kernel with 4K
+# pages, the lowest of the layouts; radix and 64K hash kernels start it at 0xc008000000000000.
+PPC64_LINEAR_MAP = range(0xC000_0000_0000_0000, 0xC000_3D00_0000_0000)
 
 
 def in_ppc64_linear_map(address: int, byte_count: int) -> bool:

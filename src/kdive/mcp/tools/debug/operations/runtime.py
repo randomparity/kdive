@@ -121,6 +121,9 @@ class CapabilityRequirement:
     detail: str
     next_actions: tuple[str, ...]
     data: Mapping[str, JsonValue] = field(default_factory=dict)
+    # For an op that learns only from gdb whether the refusal applies: without the capability,
+    # run this op instead, which gets the refusal to return.
+    instead: Callable[[ToolResponse], _EngineOp] | None = None
 
 
 # The Debug-plane ops that write an audit_log row on success: state-mutating engine ops
@@ -859,7 +862,9 @@ async def _run_engine_op(
         if requires is not None:
             refusal = await _capability_refusal(pool, session, requires)
             if refusal is not None:
-                return refusal
+                if requires.instead is None:
+                    return refusal
+                op = requires.instead(refusal)
         resolved_runtime = await runtime_for_session(session)
         if isinstance(resolved_runtime, ToolResponse):
             return resolved_runtime

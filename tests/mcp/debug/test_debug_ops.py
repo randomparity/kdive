@@ -2631,7 +2631,7 @@ def test_an_attach_that_fails_before_gdb_starts_loses_no_session(migrated_url: s
 # --- reads outside the ppc64le linear map (ADR-0878, #4062) ----------------------------------
 
 _LINEAR_START = 0xC000_0000_0000_0000
-_LINEAR_END = 0xC008_0000_0000_0000
+_LINEAR_END = 0xC000_3D00_0000_0000
 
 
 def _call_on(
@@ -2845,5 +2845,92 @@ def test_module_errors_keep_gdbs_reason_redacted_and_capped(
         assert len(gdb_reason) <= 300
         assert "/x/ext4.ko" not in gdb_reason
         assert (layout_error in gdb_reason) is (len(failing) == 2)
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize(
+    ("address", "instruction_count"),
+    [
+        (0x10000, 4),
+        (_LINEAR_START - 1, 4),
+        (_LINEAR_END - 63, 4),
+        (_LINEAR_END, 1),
+        (0xC008_0000_0041_0780, 4),
+        (2**64 - 8, 1),
+    ],
+)
+def test_disassemble_refuses_an_address_window_outside_the_linear_map(
+    address: int, instruction_count: int, migrated_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resp, attach, rows = _call_on(
+        migrated_url,
+        monkeypatch,
+        arch="ppc64le",
+        accel="kvm",
+        tool="debug.disassemble",
+        arguments={"address": address, "instruction_count": instruction_count},
+    )
+    assert resp.error_category == "not_implemented", resp
+    assert resp.data["code"] == "address_outside_linear_map"
+    assert (attach.calls, rows) == (0, [])
+
+
+@pytest.mark.parametrize(
+    ("arch", "accel", "address"),
+    [
+        ("ppc64le", "kvm", _LINEAR_START),
+        ("ppc64le", "kvm", _LINEAR_END - 64),
+        ("ppc64le", "tcg", 0x10000),
+        ("x86_64", "kvm", 0x10000),
+    ],
+)
+def test_disassemble_reaches_gdb_inside_the_map_and_on_other_platforms(
+    arch: str, accel: str, address: int, migrated_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _resp, attach, _rows = _call_on(
+        migrated_url,
+        monkeypatch,
+        arch=arch,
+        accel=accel,
+        tool="debug.disassemble",
+        arguments={"address": address, "instruction_count": 4},
+    )
+    assert attach.controller.written == [
+        f"-data-disassemble -s 0x{address:x} -e 0x{address + 64:x} -- 0"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("address", "inside"),
+    [(_LINEAR_START + 0x1000, True), (0x1000, False), (_LINEAR_END - 63, False)],
+)
+def test_disassemble_checks_where_a_symbol_resolves(
+    address: int, inside: bool, migrated_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _run() -> None:
+        async with open_pool(migrated_url) as pool:
+            session_id = await seed_live_session(
+                pool, state=DebugSessionState.LIVE, profile=live_profile("ppc64le"), accel="kvm"
+            )
+            payload = {"value": f"0x{address:x} <somewhere>"}
+            controller = _FakeMiController(
+                {
+                    "-data-evaluate-expression &somewhere": [
+                        {"type": "result", "message": "done", "payload": payload}
+                    ]
+                }
+            )
+            resp = await _call_registered_debug_tool(
+                pool,
+                _runtime(_CountingAttach(controller)),
+                tool="debug.disassemble",
+                arguments={"session_id": session_id, "symbol": "somewhere", "instruction_count": 4},
+                ctx=request_context(),
+                monkeypatch=monkeypatch,
+            )
+        reads = [c for c in controller.written if c.startswith("-data-disassemble")]
+        assert bool(reads) is inside, controller.written
+        assert (resp.data.get("code") == "address_outside_linear_map") is not inside, resp
 
     asyncio.run(_run())

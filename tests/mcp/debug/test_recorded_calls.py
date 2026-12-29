@@ -89,8 +89,8 @@ class _World:
         self.pool, self.session, self.client = pool, session, client
         self.resolver, self.owner = resolver, owner
 
-    async def call(self, tool: str) -> ToolResponse:
-        arguments = {"session_id": self.session, **_TOOLS[tool][0]}
+    async def call(self, tool: str, **extra: Any) -> ToolResponse:
+        arguments = {"session_id": self.session, **_TOOLS[tool][0], **extra}
         result = await self.client.call_tool(tool, arguments, raise_on_error=False)
         assert result.structured_content is not None, result
         return ToolResponse.model_validate(result.structured_content)
@@ -643,11 +643,14 @@ def test_a_new_session_waits_until_the_gdb_of_the_old_one_has_left(
 
 
 @pytest.mark.parametrize(
-    "tool", ["debug.list_modules", "debug.load_module_symbols", "debug.read_memory"]
+    "tool",
+    ["debug.list_modules", "debug.load_module_symbols", "debug.read_memory", "debug.disassemble"],
 )
 def test_a_platform_refusal_records_nothing(migrated_url: str, tool: str) -> None:
     async def drive(world: _World) -> None:
-        refused = await world.call(tool)
+        # The table's disassemble arguments name no target.
+        extra = {"address": 4096} if tool == "debug.disassemble" else {}
+        refused = await world.call(tool, **extra)
         assert refused.error_category == ErrorCategory.NOT_IMPLEMENTED.value, refused
         assert await world.changes() == []
         assert _entries(migrated_url) == []
