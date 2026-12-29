@@ -1,7 +1,8 @@
 """Every operation through a loss of its database sessions, and an outage of the witness (#3945).
 
-``test_converted.py`` has both for a provision and a teardown. The loss of the sessions during a
-call of the debugger is covered here only for the attach.
+``test_converted.py`` has both for a provision and a teardown. The loss of the sessions during
+``debug.continue`` and the debugger's other recorded calls after the attach is not covered yet; it
+waits for #4082.
 """
 
 from __future__ import annotations
