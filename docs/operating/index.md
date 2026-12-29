@@ -44,6 +44,7 @@ Step-by-step procedures for live runs and operational tasks.
 | [kdivectl](runbooks/kdivectl.md) | Operating the admin CLI |
 | [Build-use recovery](../guide/reference/ops.md#opsrecover_build_use) | Pin listing and recovery after durable worker termination |
 | [Diagnostic verification](runbooks/doctor-exit-criterion.md) | Seeded-fault evidence and the limits of doctor checks |
+| [System held by a debugger call](runbooks/held-debugger.md) | Ending a hold that stays after a gdb call was cut off, without a host reboot |
 | [Host slot held after its lease ended](runbooks/held-host-slot.md) | Finding and clearing a System that keeps a host slot after its Allocation ended |
 | [Host closed by a leaked domain](runbooks/leaked-domain.md) | Inspecting a libvirt domain that KDIVE does not remove, and opening its host again |
 | [KDIVE host ID](runbooks/host-id.md) | Installing the ID of a physical host, and the warnings about it |

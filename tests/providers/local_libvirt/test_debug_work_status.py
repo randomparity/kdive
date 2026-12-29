@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -307,7 +308,7 @@ def test_only_a_host_whose_processes_can_be_seen_proves_that_there_is_no_qemu(pr
     assert _ask(_port(_Monitor(), proc.root)) == _DONE
     container = _port(_Monitor(), proc.root, pid_namespace=lambda: "pid:[4026532999]")
     _assert_unproved(_ask(container), "container")
-    _unreadable(proc.root / "1" / "cmdline")
+    shutil.rmtree(proc.root / "1")  # as with the mount option hidepid=2, which hides others
     _assert_unproved(_ask(_port(_Monitor(), proc.root)), "could not be read")
 
 

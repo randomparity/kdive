@@ -46,8 +46,8 @@ halted. Use `out`, or a breakpoint and `debug.continue`, there. End the session 
 
 ## Recorded calls
 
-On fault-inject Systems each call that changes the guest is recorded: the attach, run control,
-breakpoints and watchpoints. Other providers do not record them yet. A recorded call can be refused:
+Each call that changes the guest is recorded: the attach, run control, breakpoints and watchpoints. The
+first call of a session attaches gdb, so it is recorded even if it only reads. A call can be refused:
 
 | `code` or `reason` | What happened | What to do |
 |---|---|---|
@@ -56,7 +56,19 @@ breakpoints and watchpoints. Other providers do not record them yet. A recorded 
 | `debugger_result_unknown` | The server was lost during an earlier call, and nobody can tell what that call did | `runs.boot` with `force=true`, `control.power` with `off`, `systems.reprovision` or `systems.teardown` |
 | `change_result_unknown` | Nobody can tell what an install, boot, power action or SysRq command did | `systems.reprovision` or `systems.teardown` |
 | `service_run_missing` | Nobody recorded the start of this server | The host operator must run it as a systemd service |
+| `provider_change_not_recoverable` | The provider is remote-libvirt | Not possible for now; `drgn-live` sessions work |
+| `transport_stall` | gdb did not answer in time and was ended | `debug.end_session`, then `debug.start_session` |
+| `debugger_lost` | gdb was ended after an earlier `transport_stall` | `debug.end_session`, then `debug.start_session` |
 | `change_not_saved` | The database did not confirm the record, so gdb was not called | Call again |
+
+After a `transport_stall` the System is held until KDIVE has proved that the virtual machine will not carry
+out the call later. That usually takes less than a second. The result of the call is then unknown, so
+the next session is refused with `debugger_result_unknown` until one of the actions in that row has
+completed. If gdb had not connected to the guest yet, nothing is unknown and a new session can start.
+
+If the System stays held (`system_held`), the virtual machine hangs or another debugger is attached to
+it. The message names the port. The host operator can
+[end the hold](../../operating/runbooks/held-debugger.md) without a reboot of the host.
 
 ## Breakpoints and watchpoints
 

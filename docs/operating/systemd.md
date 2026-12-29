@@ -99,8 +99,8 @@ the user unit).
 A recorded change to a guest that has no job belongs to one start of the server or reconciler
 ([ADR-0902](../adr/0902-claim-begin-settle-and-recover-job-work.md)).
 A root service, the *service witness*, records each start and its end in the database and gives the
-process a secret for that start. No operation needs this yet; debugger calls that change a guest
-will.
+process a secret for that start. The gdb debugger needs this: without the witness its calls are refused
+with `service_run_missing`.
 
 The [live-worker lifecycle installer](../../deploy/systemd/README.md#fixed-live-worker-lifecycle-contract)
 installs the witness and a drop-in for `kdive-server.service` and `kdive-reconciler.service`. If

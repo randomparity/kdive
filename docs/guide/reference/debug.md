@@ -79,8 +79,8 @@ breakpoint) is reported only by the next debug.interrupt or debug.continue with
 wait=True, which waits for that stop without resuming again; debug.continue with
 wait=False on a running guest returns 'running' again. Another call on the same session,
 debug.interrupt included, waits while a wait=True continue is in progress; use
-wait=False when you need to break in. A transport_stall failure leaves the guest's state
-unknown: call debug.interrupt again or debug.end_session. If gdb refuses the
+wait=False when you need to break in. A transport_stall failure ends gdb, and the
+guest's state is unknown: call debug.end_session. If gdb refuses the
 interrupt-back the call fails with debug_attach_failure code interrupt_refused; end the
 session.
 
@@ -149,8 +149,8 @@ names it); 'attach' when the guest was halted by gdb attaching to it on this ses
 first debug call; 'already_halted' when nothing was running. 'attach' and
 'already_halted' send nothing to the guest and return at once. The guest runs between
 calls only after debug.continue with wait=False. If a running guest reports no stop the
-call fails with infrastructure_failure code transport_stall after up to 20 seconds
-and the guest's state is unknown; call debug.interrupt again or debug.end_session. If
+call fails with infrastructure_failure code transport_stall after up to 20 seconds,
+gdb is ended and the guest's state is unknown; call debug.end_session. If
 gdb refuses the interrupt the call fails with debug_attach_failure code
 interrupt_refused; end the session.
 
@@ -385,6 +385,9 @@ an unreachable or invalid target is reported then as a categorized attach failur
 
 Refused after a reprovision or an install of another Run, because the guest may no longer
 run the kernel that this Run booted; `data.reason` and the next action say what to do.
+After a debugger call with an unknown result it is refused with `debugger_result_unknown`.
+A `gdbstub` session is refused on remote libvirt (`provider_change_not_recoverable`) and if
+the server does not run as a systemd service (`service_run_missing`).
 
 A `gdbstub` session on a System whose guest architecture differs from the worker host's
 (e.g. a ppc64le guest on an x86_64 host) needs a multiarch-capable gdb on the worker; a

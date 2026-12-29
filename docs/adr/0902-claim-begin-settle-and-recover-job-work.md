@@ -862,3 +862,55 @@ nobody recorded the start of the server, because nobody could then prove its end
 **Limits.** Detaching, ending a session and the cleanup of ended sessions are not recorded yet
 (#3989), and neither is opening the transport. Restoring a snapshot leaves no record (#3951), so it
 does not make a session outdated.
+
+### Amendment (2026-12-28): the debugger on local-libvirt (#3989)
+
+Local-libvirt now records its debugger calls by the rules of the amendment "debugger calls". This
+replaces its statements that only the fake provider does so, that the debugger of the other two works
+without a record, and that a provider with a real gdb must not record yet.
+
+**The end of gdb is not enough.** A command that gdb has sent lies in a socket of the host. A QEMU that
+is stopped, hangs or serves another debugger first reads it later, also after gdb is gone. This was
+measured with QEMU 11: a `continue` that waited in the socket started the guest, and an interrupt
+paused it. A QEMU that works read the last command within milliseconds. So a call that was cut off has
+ended only when both of these are proved, in this order:
+
+1. gdb is gone. The server ends it, or the service witness has recorded the end of the server and with
+   it that of all its processes.
+2. QEMU is done with the connection of gdb:
+   - No connection to the debugger port of the domain is open. The IPv4 and IPv6 tables of the network
+     namespace in which QEMU runs are read. The kernel lists a connection until QEMU closes it.
+   - QEMU then answers `query-status` twice, one question after the other, within five seconds. A
+     connection that was reset leaves the table before QEMU has noticed. The main loop of QEMU serves
+     the monitor and the debugger, so between the two answers it has also served the debugger. The
+     question changes nothing in the guest. libvirt passes it on and marks the domain as one whose
+     monitor was used by others.
+   - No connection was opened meanwhile, and the process is still the same one, by its PID and start.
+
+If the host has no QEMU process for the domain, the call has ended too, because nobody is left to carry
+it out. The state of the domain in libvirt is not used for this. What cannot be read proves nothing: a
+table, the processes of the host, or a server or reconciler that runs in a container and does not see
+them. A kernel without IPv6 has no table for it, which is no error.
+
+The result is then `unknown`, because nobody can tell what the call did. Such an answer counts only on
+the host, and in the boot, in which the call was made.
+
+**When gdb stops answering,** its later answer could be taken for the answer to the next command. So the
+server ends gdb and does not try again, not even an attach. If gdb had not yet tried to connect, the
+change is closed as `partial`. Otherwise it stays open until the second proof, which the server repeats
+every 30 seconds; when the server has ended, the reconciler goes on. The session takes no more calls,
+also after a read that stalled. They fail with `debugger_lost`, and the user starts a new session.
+
+**When QEMU does not finish,** the System stays held. Guessing would be worse, because the command could
+still reach the guest after other work has begun. A foreign debugger on the same port has this effect
+too, since its connection looks the same; the message names the port. The way out needs no reboot of
+the host: `virsh destroy` ends the QEMU process without its monitor. The hold then ends, and
+`runs.boot` with `force=true` starts the guest again.
+
+**Remote-libvirt** cannot give the second proof before #3934. `debug.start_session` with `gdbstub` and
+every debugger call are refused there with `provider_change_not_recoverable`, also reads, because the
+first call of a session attaches gdb. Sessions with `drgn-live` are not affected, and ending a session
+stays possible.
+
+**Limits.** Local-libvirt needs a server that runs as a systemd service, as the amendment "the systemd
+witness of the server and reconciler" describes. The limits about detaching and snapshots stay.

@@ -1,0 +1,47 @@
+# System held by a debugger call
+
+A gdb command that was cut off can still reach the virtual machine later: when it runs on after a hang,
+or when another debugger lets go of it. KDIVE therefore holds the System until it has proved that this
+cannot happen any more
+([ADR-0902](../../adr/0902-claim-begin-settle-and-recover-job-work.md), amendment "the debugger on
+local-libvirt"). Normally that takes less than a second. Use this runbook when the hold does not end.
+
+## Symptom
+
+Tools refuse the System with `system_held`, and `systems.get` shows a `data.recovery` whose `operation`
+begins with `debug_`. The log of the server or reconciler names the cause, with `stays held`:
+
+| The log says | What it means |
+|---|---|
+| `a debugger connection to port N is still open` | QEMU hangs, or somebody else has a debugger attached to it |
+| `QEMU does not answer its monitor` | QEMU hangs |
+| `the gdb process could not be ended` | The gdb of the server does not end |
+| `the state of QEMU could not be read`, `cannot see the processes of the host` | The server or reconciler may not read `/proc`, or runs in a container |
+| Nothing | The server that made the call has stopped, and nobody has recorded its end |
+
+## Clear it
+
+1. If the server has stopped, start it again on the same host. The start also records the missed end of
+   the old one; see [recorded starts and ends](../systemd.md#recorded-starts-and-ends).
+2. Look for a debugger that is not KDIVE's, with the port from the log. Run this as root on the host:
+
+   ```bash
+   ss -tnp state all "( sport = :N or dport = :N )"
+   ```
+
+   Close it. The hold ends within a minute.
+3. If QEMU hangs, end it. This loses the state of the guest, but not its disk. Use the libvirt that
+   `KDIVE_LIBVIRT_URI` names, and the domain name from `systems.get`:
+
+   ```bash
+   virsh --connect qemu:///system destroy DOMAIN
+   ```
+
+   This does not need the monitor of QEMU. The hold ends within a minute, because no QEMU is left that
+   could carry out the call.
+4. If the process of QEMU is still there afterwards, it waits in the kernel, usually for storage. Repair
+   that, or reboot the host.
+
+Then nobody knows what the call did to the guest. Start the guest again with `runs.boot` and
+`force=true`, or use `systems.reprovision` or `systems.teardown`. Debug sessions from before are
+outdated: end them and start new ones.
