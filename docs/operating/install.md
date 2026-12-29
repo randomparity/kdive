@@ -27,12 +27,16 @@ Upload a disposable probe file and give its SHA-256:
 aws s3api put-object --bucket "$bucket" --key "$probe_key" --body "$probe" \
   --checksum-sha256 "$(openssl dgst -sha256 -binary "$probe" | base64)"
 aws s3api head-object --bucket "$bucket" --key "$probe_key" --checksum-mode ENABLED
-aws s3api get-object --bucket "$bucket" --key "$probe_key" --version-id "$version_id" \
+```
+
+Set `version_id` to the `VersionId` that `put-object` returned, and read that exact version:
+
+```bash
+aws s3api get-object --version-id "$version_id" --bucket "$bucket" --key "$probe_key" \
   /tmp/kdive-version-probe
 ```
 
-`version_id` is the `VersionId` that `put-object` returned. Delete that exact version after the bytes
-compare equal. Do not start KDIVE until this exact-version read succeeds with the runtime identity.
+Delete that exact version after the bytes compare equal. Do not start KDIVE until this exact-version read succeeds with the runtime identity.
 
 `head-object` must print the same `ChecksumSHA256` as `put-object`. Uploads and vmcore captures are
 refused otherwise: a capture job fails with `vmcore_checksum_missing` and no core is published. After
