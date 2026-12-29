@@ -19,10 +19,11 @@ import contextlib
 import logging
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from types import MappingProxyType
 from typing import Any, Literal, Protocol, cast
+from uuid import UUID
 
 from psycopg import AsyncConnection
 from psycopg.errors import InsufficientPrivilege
@@ -36,6 +37,7 @@ from kdive.config.core_settings import (
     UPLOAD_TTL_SECONDS,
     VMCORE_RETENTION_DAYS,
 )
+from kdive.db import reconcile_requests
 from kdive.health.heartbeat import Heartbeat, tick_until_stop
 from kdive.observability.debug_session_telemetry import DebugSessionTelemetry
 from kdive.providers.core.resolver import ProviderResolver
@@ -225,6 +227,8 @@ _NULL_DEBUG_SESSION_TELEMETRY: DebugSessionTelemetry = DebugSessionTelemetry.dis
 _INVENTORY_PASS = InventoryReconcilePass()
 
 DEFAULT_INTERVAL = timedelta(seconds=30)
+#: How often an idle reconciler looks for a requested pass (ADR-0785 amendment).
+_REQUEST_POLL_SECONDS = 1.0
 DEFAULT_DEBUG_SESSION_STALE_AFTER = timedelta(minutes=2)
 # Fallback image publish-deadline grace when the config setting is unset (its declared
 # default is the same 3600s). A pending image row (or an orphan object with no row) is
@@ -274,7 +278,31 @@ class ReconcileFailure:
 
     repair_kind: str
     reason_code: Literal["database_permission_denied", "repair_failed"]
-    recovery: Literal["periodic_reconciler", "operator_inspection"]
+    recovery: Literal["operator_inspection"] = "operator_inspection"
+
+
+class UnreadableReport(ValueError):
+    """A stored report does not have the shape that this version writes."""
+
+
+_UNATTEMPTED_FIELDS = ("captures_budget_unattempted", "dump_volumes_budget_unattempted")
+_PAYLOAD_FIELDS = frozenset({"repair_counts", "failures", *_UNATTEMPTED_FIELDS})
+
+
+def _payload_count(value: object) -> int:
+    if type(value) is not int or value < 0:
+        raise UnreadableReport("a count is not a non-negative integer")
+    return value
+
+
+def _payload_failure(value: object) -> ReconcileFailure:
+    if not (isinstance(value, list) and len(value) == 2):
+        raise UnreadableReport("a failure is not a pair")
+    kind, reason = value
+    known = ("database_permission_denied", "repair_failed")
+    if kind not in ALL_REPAIR_KINDS or reason not in known:
+        raise UnreadableReport("a failure names an unknown repair or reason")
+    return ReconcileFailure(repair_kind=kind, reason_code=reason)
 
 
 @dataclass(frozen=True, slots=True)
@@ -359,6 +387,38 @@ class ReconcileReport:
             **report_counts,
         )
 
+    def to_payload(self) -> dict[str, object]:
+        """What a requested pass stores: counts and names from closed sets, nothing else."""
+        return {
+            # ``int``: the module-volume sweep counts with a bool.
+            "repair_counts": {kind: int(count) for kind, count in self.repair_counts.items()},
+            "failures": [[f.repair_kind, f.reason_code] for f in self.repair_failures],
+            **{name: getattr(self, name) for name in _UNATTEMPTED_FIELDS},
+        }
+
+    @classmethod
+    def from_payload(cls, data: object) -> ReconcileReport:
+        """Read a stored report, which the reader treats as untrusted data.
+
+        Raises:
+            UnreadableReport: The report does not have the shape of :meth:`to_payload`.
+        """
+        if not isinstance(data, dict) or set(data) != _PAYLOAD_FIELDS:
+            raise UnreadableReport("the report has other fields")
+        counts, failures = data["repair_counts"], data["failures"]
+        if not isinstance(counts, dict) or set(counts) != set(ALL_REPAIR_KINDS):
+            raise UnreadableReport("the report counts other repairs")
+        if not isinstance(failures, list):
+            raise UnreadableReport("the failures are not a list")
+        parsed = [_payload_failure(item) for item in failures]
+        report = cls.from_counts(
+            {kind: _payload_count(value) for kind, value in counts.items()},
+            [failure.repair_kind for failure in parsed],
+            repair_failures=parsed,
+        )
+        unattempted = {name: _payload_count(data[name]) for name in _UNATTEMPTED_FIELDS}
+        return replace(report, **unattempted)
+
     def lane_budget_unattempted(self) -> Mapping[str, int]:
         """Per-lane unattempted-candidate counts, keyed by the lanes' log names (telemetry)."""
         return {
@@ -413,8 +473,8 @@ class ReconcileConfig:
     #: under. A lane that spends it returns early with the candidate in flight completed; that is
     #: not a fault and is not counted, and the next pass re-derives the rest.
     lane_budget: timedelta = DEFAULT_LANE_BUDGET
-    #: Whether this pass stores the KDIVE host IDs that it reads (ADR-0903). An on-demand pass runs
-    #: in the server, where a local URI may mean another machine than the reconciler's.
+    #: Whether this pass stores the KDIVE host IDs that it reads (ADR-0903). Only the reconciler
+    #: process sets it: a local URI may mean another machine to any other caller.
     records_host_ids: bool = False
     #: How long a `crashed` System's crash investigation must show no activity before its
     #: still-`active` allocation is reclaimed (ADR-0480). The operator's brake on the one repair
@@ -1091,7 +1151,6 @@ async def _run_repair_plan(
                     reason_code="database_permission_denied"
                     if permission_denied
                     else "repair_failed",
-                    recovery="periodic_reconciler" if permission_denied else "operator_inspection",
                 )
             )
             continue
@@ -1119,13 +1178,18 @@ class Reconciler:
         self._external_boot_cursors: external_boot_repairs.RepairCursors = {}
         self._teardown_warnings = system_repairs.TeardownWarningHistory()
         self._system_repair_progress = system_repairs.SystemRepairProgress()
+        #: The requests that the last pass took; a row that stays open does not start another pass.
+        self._taken_requests: frozenset[UUID] = frozenset()
         self._heartbeat_tick = config.heartbeat_tick.total_seconds()
         self._telemetry = config.telemetry or ReconcilerTelemetry.disabled()
         self._fleet_telemetry = config.fleet_telemetry or FleetTelemetry.disabled()
 
     async def run_once(self) -> ReconcileReport:
-        """Run one reconciliation pass."""
-        return await reconcile_once(
+        """Run one reconciliation pass and answer the requests made before it started."""
+        await self._delete_old_requests()
+        requests = await self._open_requests()
+        self._taken_requests = frozenset(requests)
+        report = await reconcile_once(
             self._pool,
             self._reaper,
             config=self._config,
@@ -1133,6 +1197,43 @@ class Reconciler:
             teardown_warnings=self._teardown_warnings,
             stalled_teardown_progress=self._system_repair_progress,
         )
+        if requests:
+            await self._answer_requests(requests, report)
+        return report
+
+    async def _delete_old_requests(self) -> None:
+        try:
+            async with self._pool.connection() as conn:
+                await reconcile_requests.delete_old(conn)
+        except Exception:  # noqa: BLE001 - request upkeep must never stop the repair pass
+            _log.warning("reconciler: could not delete old pass requests", exc_info=True)
+
+    async def _open_requests(self) -> list[UUID]:
+        try:
+            async with self._pool.connection() as conn:
+                return await reconcile_requests.open_ids(conn)
+        except Exception:  # noqa: BLE001 - the periodic pass runs whether or not one was requested
+            _log.warning("reconciler: could not read pass requests", exc_info=True)
+            return []
+
+    async def _answer_requests(self, requests: list[UUID], report: ReconcileReport) -> None:
+        try:
+            async with self._pool.connection() as conn:
+                await reconcile_requests.finish(conn, requests, report.to_payload())
+        except Exception:  # noqa: BLE001 - the pass is done; the requests stay open for the next one
+            _log.warning("reconciler: could not store the report of a pass", exc_info=True)
+
+    async def _wait_for_next_pass(self, stop: asyncio.Event, interval: float) -> bool:
+        """Sleep until the next periodic pass is due; ``True`` when a request ends it early."""
+        due = time.monotonic() + interval
+        while True:
+            remaining = max(due - time.monotonic(), 0.0)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(stop.wait(), timeout=min(remaining, _REQUEST_POLL_SECONDS))
+            if stop.is_set() or time.monotonic() >= due:
+                return False
+            if set(await self._open_requests()) - self._taken_requests:
+                return True
 
     async def run(self, stop: asyncio.Event) -> None:
         """Loop :meth:`run_once` every ``interval``, surviving a transient pass error.
@@ -1199,5 +1300,5 @@ class Reconciler:
                     _log.exception("reconcile pass failed; continuing after %ss", interval)
             await self._refresh_fleet_snapshot()
             next_due = time.monotonic() + interval
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(stop.wait(), timeout=interval)
+            if await self._wait_for_next_pass(stop, interval):
+                next_due = time.monotonic()

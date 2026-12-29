@@ -113,9 +113,6 @@ def build_app_from_assembly(
         resolver=resolver,
         debug_runtime=runtime,
         secret_registry=composition.secret_registry,
-        reaper=composition.build_reconciler_reaper(),
-        dump_volume_reaper=composition.build_reconciler_dump_volume_reaper(),
-        capture_reapers=composition.build_reconciler_capture_reapers(),
         object_stores=stores,
         debug_session_telemetry=DebugSessionTelemetry(meter=effective_meter),
         worker_death_verifier=(

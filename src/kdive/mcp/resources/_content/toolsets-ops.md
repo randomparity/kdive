@@ -18,8 +18,10 @@ and confirmation requirements named by each tool schema.
 
 ## Reconcile and tune
 
-- `ops.reconcile_now` requests a platform reconciliation pass when observed state needs a fresh
-  repair attempt.
+- `ops.reconcile_now` asks the reconciler service for one pass when observed state needs a fresh
+  repair attempt, and waits up to 120 seconds for its result. It runs no repair itself, so it needs
+  a running reconciler of the server's version. `reconcile_pass_not_answered` means that no result
+  arrived in time; the pass may still run.
 - `ops.reconcile_systems` runs the system-specific reconciliation path; it requires
   `platform_admin` because it can repair durable state.
 - `ops.set_cost_class_coeff` changes a cost-class coefficient for a platform operator.

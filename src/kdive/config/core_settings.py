@@ -23,15 +23,12 @@ _WORKER = frozenset({"worker"})
 _RECONCILER = frozenset({"reconciler"})
 _LIFECYCLE_WITNESS = frozenset({"lifecycle-witness"})
 _DISCOVERY = frozenset({"worker", "reconciler"})
-# The upload-orphan sweep's two knobs are read by both processes (ADR-0455 §2, §8): the reconciler
-# runs the sweep on its loop, and the server runs a full `reconcile_once` on demand via
-# `ops.reconcile_now` — so a brake set on only one of them still lets the other delete. The TTL is
-# additionally *set* by the server at mint time and merely read by the reconciler. ``processes``
-# does not gate resolution — ``Registry.get`` reads the environment regardless — so declaring both
-# here buys two things: ``config validate`` checks a malformed value at startup instead of raising
-# from inside a repair on every pass, and the generated operator reference tells whoever provisions
-# each process's environment that it needs these variables.
-_UPLOAD_RECLAIM_READERS = frozenset({"server", "reconciler"})
+# The upload TTL has two readers (ADR-0455 §2, §8): the server sets a window with it at mint time
+# and the reconciler's orphan sweep reads it. ``processes`` does not gate resolution —
+# ``Registry.get`` reads the environment regardless — so declaring both buys two things: ``config
+# validate`` checks a malformed value at startup, and the generated operator reference tells whoever
+# provisions each process's environment that it needs the variable.
+_UPLOAD_TTL_READERS = frozenset({"server", "reconciler"})
 # Processes that read the on-disk provider fixture catalog: the worker/reconciler build paths
 # plus the server's fixtures.validate read (ADR-0120).
 _CATALOG_READERS = frozenset({"server", "worker", "reconciler"})
@@ -282,7 +279,7 @@ UPLOAD_TTL_SECONDS = Setting(
     # Read by the reconciler as well as *set* by the minting server: the orphan sweep's reclaim
     # threshold is stacked on top of it (ADR-0455 §2), so a reconciler provisioned without this
     # variable falls back to the default and reclaims a window's bytes in the pass that reaped them.
-    processes=_UPLOAD_RECLAIM_READERS,
+    processes=_UPLOAD_TTL_READERS,
     help="Presigned upload-URL TTL in seconds. Also read by the reconciler (ADR-0455).",
     suggest="a non-negative integer number of seconds, e.g. 86400",
 )
@@ -296,14 +293,13 @@ UPLOAD_ORPHAN_GRACE = Setting(
     parse=_nonnegative_int,
     default="86400",
     group="upload",
-    processes=_UPLOAD_RECLAIM_READERS,
+    processes=_RECONCILER,
     help=(
         "Grace window in seconds protecting an unreferenced object under an upload prefix from "
         "the reconciler's orphan sweep (ADR-0455). Measured from the object's store mtime and "
         "applied on top of KDIVE_UPLOAD_TTL_SECONDS, so an object is reclaimed only well after "
-        "the window it could have belonged to was reaped. Raise it to stall the sweep — on the "
-        "server as well as the reconciler, since ops.reconcile_now runs the sweep too. Takes "
-        "effect when the process restarts; config is snapshotted at startup."
+        "the window it could have belonged to was reaped. Raise it to stall the sweep. Takes "
+        "effect when the reconciler restarts; config is snapshotted at startup."
     ),
     suggest="a non-negative integer number of seconds, e.g. 86400",
 )
@@ -744,8 +740,7 @@ RECONCILER_LANE_BUDGET_SECONDS = Setting(
         "the remainder. Raise it, or the reconcile interval, when a backlog is not draining; the "
         "default is a third of the 30 s interval so both lanes still leave room for the rest of "
         "the repair catalog. "
-        "ops.reconcile_now's on-demand pass uses the compiled-in default, as it does for every "
-        "other reconciler knob."
+        "A pass that ops.reconcile_now requests uses it too."
     ),
     suggest="a positive integer number of seconds, e.g. 10",
 )

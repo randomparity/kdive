@@ -123,8 +123,8 @@ unknown, which is repeated only on request.
 
 To inspect the disk of a local-libvirt System:
 
-1. Stop the reconciler service, and let nobody call `ops.reconcile_now`, which does the same work once.
-   No lease expires and no request is promoted until the service runs again.
+1. Stop the reconciler service. No lease expires and no request is promoted until it runs again.
+   `ops.reconcile_now` needs the service, so a call then repairs nothing; the next pass answers it.
 2. Check with `jobs.list` that no teardown job of the System is queued or running. Cancel a queued one
    with `jobs.cancel`, as project `operator`, or as `admin` if the Allocation has ended. If it had
    ended, you must then tear the System down yourself later. If it was live, the reconciler does it

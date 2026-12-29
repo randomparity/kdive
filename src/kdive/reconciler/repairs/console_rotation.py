@@ -103,8 +103,7 @@ async def sweep_console_rotation(conn: AsyncConnection) -> int:
 async def delete_gone_console_cursors(conn: AsyncConnection) -> int:
     """Delete the saved positions of Systems that are gone, with the guest text in them.
 
-    A repair of its own, because ``ops.reconcile_now`` runs as the server role, which may queue
-    rotations but may not delete here.
+    A repair of its own, so that its failure and its count are apart from the rotations'.
     """
     async with conn.transaction():
         return (await conn.execute(_DELETE_GONE_CURSORS_SQL, ([*TERMINAL_SYSTEM_STATES],))).rowcount
