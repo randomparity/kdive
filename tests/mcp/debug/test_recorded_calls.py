@@ -6,6 +6,7 @@ import asyncio
 import threading
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, LiteralString
@@ -19,7 +20,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from kdive.domain.capacity.state import DebugSessionState
 from kdive.domain.catalog.resources import ResourceKind
-from kdive.domain.errors import ErrorCategory
+from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.mcp.responses import ToolResponse
 from kdive.mcp.tools.debug.operations import (
     breakpoints,
@@ -34,6 +35,7 @@ from kdive.mcp.tools.debug.operations import (
 )
 from kdive.mcp.tools.debug.operations.runtime import DebugRuntimeResolver
 from kdive.mcp.tools.debug.sessions.lifecycle import DebugSessionHandlers
+from kdive.mcp.tools.ops.audit.audit import ProjectAuditQuery, query_project
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.transport_reset import NullResetter
@@ -44,8 +46,10 @@ from kdive.providers.ports.debug import GdbMiAttachment
 from kdive.reconciler.repairs.allocations import sweep_expired_allocations
 from kdive.reconciler.repairs.debug_sessions import repair_dead_sessions
 from kdive.reconciler.repairs.effects import recover_unfinished_effects
+from kdive.security.authz.context import RequestContext
+from kdive.security.authz.rbac import Role, RoleDenied
 from kdive.security.secrets.secret_registry import SecretRegistry
-from kdive.services.debug.changes import DebugChanges
+from kdive.services.debug.changes import DebugChanges, _End
 from tests.mcp.debug.session_support import pool as open_pool
 from tests.mcp.debug.session_support import request_context, seed_live_session
 from tests.support.effects import BOOT_1, add_service_run, hold_system, release_hold
@@ -189,10 +193,11 @@ async def _losing_the_database(url: str) -> AsyncGenerator[None]:
 
 
 def _entries(url: str) -> list[tuple[Any, ...]]:
+    """Return the entries of the calls. An attach has its own, which is tested on its own."""
     with psycopg.connect(url) as conn:
         return conn.execute(
             "SELECT tool, principal, agent_session, project, object_kind, object_id::text, "
-            "transition, args_digest FROM audit_log ORDER BY ts"
+            "transition, args_digest FROM audit_log WHERE tool <> 'debug.attach' ORDER BY ts"
         ).fetchall()
 
 
@@ -241,25 +246,32 @@ def test_an_entry_that_can_never_be_saved_holds_the_system_until_the_server_ends
         await args[-1].execute("SELECT 1 / 0")  # the last argument is the connection
 
     async def drive(world: _World) -> None:
-        with patch.object(runtime, "_op_entry", refused):
+        await world.call("debug.list_threads")
+        with patch.object(_End, "save_entry", refused):
             assert (await world.call("debug.set_breakpoint")).error_category is None
-        changes = world.owner._changes
-        assert changes is not None
-        for tries in range(1, 4):
-            logged = [line for line in caplog.messages if "was not saved (DivisionByZero)" in line]
-            assert len(logged) == tries and "stays held" in logged[-1]
-            assert (await world.changes())[-1] == ("debug_breakpoint", None)
-            await changes.save_unsaved()
-        assert (await world.call("debug.interrupt")).data["reason"] == "system_held"
+            changes = world.owner._changes
+            assert changes is not None
+            for tries in range(1, 4):
+                logged = [
+                    line for line in caplog.messages if "was not saved (DivisionByZero)" in line
+                ]
+                assert len(logged) == tries and "stays held" in logged[-1]
+                assert (await world.changes())[-1] == ("debug_breakpoint", None)
+                await changes.save_unsaved()
+        held = await world.call("debug.interrupt")
+        assert held.data["reason"] == "system_held" and "user-1" not in held.model_dump_json()
 
         await _set(world, "SELECT record_service_end(id) FROM service_runs")
         boot = tmp_path / "boot_id"
         boot.write_text(BOOT_1)
-        async with world.pool.connection() as conn:
-            await recover_unfinished_effects(conn, world.resolver, boot_id_path=boot)
-        assert (await world.changes())[-1] == ("debug_breakpoint", "completed")
-        (entry,) = _entries(migrated_url)
-        assert entry[1] == "system:reconciler"
+        for _ in range(2):
+            async with world.pool.connection() as conn:
+                await recover_unfinished_effects(conn, world.resolver, boot_id_path=boot)
+            await changes.save_unsaved()
+        assert _callers(migrated_url)[1:] == [
+            ("debug_breakpoint", "completed", "user-1", "s", world.session)
+            + (["system:reconciler for user-1: held->recovered:completed"],)
+        ]
 
     _run(migrated_url, drive)
 
@@ -279,21 +291,135 @@ def test_a_call_that_changes_no_guest_gives_no_result_without_its_entry(
     _run(migrated_url, drive)
 
 
-def test_a_failed_call_leaves_no_entry(migrated_url: str) -> None:
+def _callers(url: str) -> list[tuple[Any, ...]]:
+    """Return each change of the debugger with its caller, its session and its audit entries."""
+    with psycopg.connect(url) as conn:
+        return conn.execute(
+            "SELECT operation, result, requested_by, requested_agent_session, debug_session::text, "
+            "ARRAY(SELECT concat(principal, ' for ' || on_behalf_of, ': ', transition) "
+            "FROM audit_log WHERE change_id = effects.id ORDER BY ts) "
+            "FROM effects WHERE operation LIKE 'debug_%' ORDER BY begun_at"
+        ).fetchall()
+
+
+def _member(name: str) -> RequestContext:
+    """Return another member of the project than the one who started the session."""
+    return replace(request_context(), principal=name, agent_session=f"{name}-agent")
+
+
+async def _call_as(world: _World, name: str, tool: str, call: Callable[[], ToolResponse]) -> Any:
+    return await runtime.run_engine_op_with_resolver(
+        world.pool,
+        _member(name),
+        world.session,
+        world.owner,
+        lambda _engine, _attachment: call(),
+        audit=runtime._op_audit(tool),
+    )
+
+
+@pytest.mark.parametrize(
+    ("error", "result", "transition"),
+    [
+        (None, "completed", "set_breakpoint:failed"),
+        ({}, "partial", "set_breakpoint:partial"),
+        ({"code": "transport_stall"}, "unknown", "set_breakpoint:unknown"),
+    ],
+)
+def test_a_call_that_fails_leaves_one_entry_with_its_caller_and_result(
+    migrated_url: str, error: dict[str, object] | None, result: str, transition: str
+) -> None:
     async def drive(world: _World) -> None:
         await world.call("debug.list_threads")
         failed = ToolResponse.failure(world.session, ErrorCategory.CONFIGURATION_ERROR)
-        answer = await runtime.run_engine_op_with_resolver(
-            world.pool,
-            request_context(),
-            world.session,
-            world.owner,
-            lambda _engine, _attachment: failed,
-            audit=runtime._op_audit("debug.set_breakpoint"),
+
+        def call() -> ToolResponse:
+            if error is None:
+                return failed
+            raise CategorizedError("no", category=ErrorCategory.DEBUG_ATTACH_FAILURE, details=error)
+
+        answer = await _call_as(world, "second", "debug.set_breakpoint", call)
+        assert answer.error_category is not None
+        await _save(world)
+        change = ("debug_breakpoint", result, "second", "second-agent", world.session)
+        assert _callers(migrated_url)[1:] == [(*change, [f"second: {transition}"])]
+        await _expect_the_usual_answer(world, transition)
+
+    _run(migrated_url, drive)
+
+
+async def _expect_the_usual_answer(world: _World, transition: str) -> None:
+    """Expect that who may read the entries, and what of them, is as for every other tool."""
+    query = ProjectAuditQuery(scope="project", project="proj", transition=transition)
+    for role in (Role.VIEWER, Role.OPERATOR):
+        with pytest.raises(RoleDenied):
+            await query_project(world.pool, request_context(role), request=query)
+    found = await query_project(world.pool, request_context(Role.ADMIN), request=query)
+    (item,) = found.items
+    assert set(item.data) == {
+        "ts",
+        "principal",
+        "agent_session",
+        "project",
+        "tool",
+        "object_kind",
+        "object_id",
+        "transition",
+    }
+
+
+def test_a_server_that_ends_during_a_call_leaves_the_caller_and_one_entry(
+    migrated_url: str, tmp_path: Path
+) -> None:
+    async def drive(world: _World) -> None:
+        await world.call("debug.list_threads")
+        entered, release = threading.Event(), threading.Event()
+
+        def slow() -> ToolResponse:
+            entered.set()
+            assert release.wait(30)
+            return ToolResponse.success(world.session, "done")
+
+        call = asyncio.create_task(_call_as(world, "second", "debug.set_breakpoint", slow))
+        change = ("second", "second-agent", world.session)
+        try:
+            assert await asyncio.to_thread(entered.wait, 10)
+            assert _callers(migrated_url)[1:] == [("debug_breakpoint", None, *change, [])]
+            await _set(world, "SELECT record_service_end(id) FROM service_runs")
+        finally:
+            release.set()
+        await call
+        boot = tmp_path / "boot_id"
+        boot.write_text(BOOT_1)
+        for _ in range(2):
+            async with world.pool.connection() as conn:
+                await recover_unfinished_effects(conn, world.resolver, boot_id_path=boot)
+            await _save(world)
+        entry = "system:reconciler for second: held->recovered:completed"
+        assert _callers(migrated_url)[1:] == [("debug_breakpoint", "completed", *change, [entry])]
+
+    _run(migrated_url, drive)
+
+
+def test_an_attach_and_a_detach_name_the_user_whose_call_caused_them(migrated_url: str) -> None:
+    async def drive(world: _World) -> None:
+        await _call_as(
+            world, "second", "debug.list_threads", lambda: ToolResponse.success("s", "live")
         )
-        assert answer is failed
-        assert (await world.changes())[-1] == ("debug_breakpoint", "completed")
-        assert _entries(migrated_url) == []
+        await _handlers(world).end_session(world.pool, _member("third"), world.session)
+        assert _callers(migrated_url) == [
+            ("debug_attach", "completed", "second", "second-agent", world.session)
+            + (["second: attach"],),
+            ("debug_detach", "completed", "third", "third-agent", world.session)
+            + (["third: detach"],),
+        ]
+        with psycopg.connect(migrated_url) as conn:
+            entries = conn.execute(
+                "SELECT principal, change_id IS NULL FROM audit_log "
+                "WHERE tool = 'debug.end_session' ORDER BY ts"
+            ).fetchall()
+        # The end of the session has its own entry, which is not about the guest.
+        assert sorted(entries) == [("third", False), ("third", True)]
 
     _run(migrated_url, drive)
 
@@ -493,6 +619,8 @@ def test_a_shutdown_ends_every_gdb_and_leaves_a_held_guest_alone(
         assert attachment.controller_exited
         detached = [] if held else [("debug_detach", "completed")]
         assert await world.changes() == [("debug_attach", "completed"), *detached]
+        by_nobody = [("debug_detach", "completed", None, None, world.session, [])]
+        assert _callers(migrated_url)[1:] == ([] if held else by_nobody)
 
     _run(migrated_url, drive)
 
@@ -535,6 +663,7 @@ def test_a_detached_session_is_ended_by_the_sweep_as_a_recorded_change(migrated_
             ("debug_attach", "completed"),
             ("debug_detach", "completed"),
         ]
+        assert _callers(migrated_url)[1][2:] == (None, None, world.session, [])
 
     _run(migrated_url, drive)
 
@@ -617,7 +746,7 @@ def test_a_new_session_waits_until_the_gdb_of_the_old_one_has_left(
         await world.call("debug.list_threads")
         old = _attachment(world)
         await _set(world, "UPDATE debug_sessions SET state = 'detached'")
-        world.session = (await _start(world)).object_id
+        ended, world.session = world.session, (await _start(world)).object_id
         if kill_fails:
             with patch.object(old.controller, "kill", side_effect=OSError):
                 for _ in range(2):
@@ -632,5 +761,7 @@ def test_a_new_session_waits_until_the_gdb_of_the_old_one_has_left(
             "debug_attach",
             "debug_breakpoint",
         ]
+        # The gdb of the old session left because of a call for the new one.
+        assert _callers(migrated_url)[1][2:] == ("user-1", "s", ended, ["user-1: detach"])
 
     _run(migrated_url, drive)

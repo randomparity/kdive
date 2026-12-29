@@ -132,6 +132,22 @@ async def call_again(world: Scene) -> ToolResponse:
     )
 
 
+async def expect_caller(world: Scene) -> None:
+    """Expect the caller and session of the last change, and one entry of the reconciler."""
+    ctx = request_context()
+    (session,) = await world.rows("SELECT id FROM debug_sessions")
+    change = (await world.rows("SELECT * FROM effects ORDER BY begun_at"))[-1]
+    assert (change["requested_by"], change["requested_agent_session"], change["debug_session"]) == (
+        ctx.principal,
+        ctx.agent_session,
+        session["id"],
+    )
+    entries = await world.rows(
+        "SELECT principal, on_behalf_of FROM audit_log WHERE change_id = %s", change["id"]
+    )
+    assert entries == [{"principal": "system:reconciler", "on_behalf_of": ctx.principal}]
+
+
 async def lose_server(world: Scene, call: EffectOperation, *, job: str = "queued") -> None:
     """End a call of a lost server so that nobody can tell what it did."""
     async with server_in(world, call) as server:
@@ -144,6 +160,7 @@ async def lose_server(world: Scene, call: EffectOperation, *, job: str = "queued
         await world.reboot()
         await world.reconcile()
     assert (await recorded(world))[-1] == (call.value, "unknown")
+    await expect_caller(world)
     refused = await call_again(world)
     assert refused.data["reason"] == "debugger_result_unknown"
     assert refused.suggested_next_actions[:2] == ["runs.boot", "control.power"]
