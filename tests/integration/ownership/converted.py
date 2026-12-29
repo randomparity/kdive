@@ -613,6 +613,7 @@ async def scene(
     max_attempts: int = queue.DEFAULT_MAX_ATTEMPTS,
     ssh_port: int | None = None,
     power: PowerAction = PowerAction.OFF,
+    capture: CaptureMethod = CaptureMethod.KDUMP,
 ) -> AsyncGenerator[Scene]:
     """Seed one System and enqueue its job."""
     manager = await asyncio.to_thread(SPAWN.Manager)
@@ -680,7 +681,7 @@ async def scene(
                 domains[domain_name(system)] = system
                 guests[domain_name(system)] = FakeGuest().crashed()
                 run = await seed_run(owner, system, run_state=RunState.SUCCEEDED)
-                response = await request_capture(pool, run)
+                response = await request_capture(pool, run, capture)
                 assert response.error_category is None, response
                 await owner.execute(
                     "UPDATE jobs SET max_attempts = %s WHERE id = %s",
@@ -732,12 +733,19 @@ def run_scene(
     max_attempts: int = 3,
     ssh_port: int | None = None,
     power: PowerAction = PowerAction.OFF,
+    capture: CaptureMethod = CaptureMethod.KDUMP,
 ) -> None:
     async def run() -> None:
         async with (
             asyncio.timeout(120),
             scene(
-                url, dsns, operation, max_attempts=max_attempts, ssh_port=ssh_port, power=power
+                url,
+                dsns,
+                operation,
+                max_attempts=max_attempts,
+                ssh_port=ssh_port,
+                power=power,
+                capture=capture,
             ) as world,
         ):
             await drive(world)
