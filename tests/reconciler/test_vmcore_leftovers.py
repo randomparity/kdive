@@ -335,6 +335,45 @@ def test_a_removal_that_was_cut_off_is_finished_later(
     _run(migrated_url, minio_store, check)
 
 
+@pytest.mark.parametrize("kind", ["capture", "tombstone"])
+@pytest.mark.parametrize("which", [0, 1], ids=["raw", "redacted"])
+def test_an_object_that_the_capture_did_not_write_stays(
+    migrated_url: str, minio_store: ObjectStore, kind: str, which: int
+) -> None:
+    """A core of another capture, or a tombstone with content. Other leftovers still go."""
+
+    async def check(world: _World) -> None:
+        execution, keys = await world.leftover()
+        key = keys[which]
+        ((version, _size, _kind),) = world.contents(keys)[which]
+        minio_store.delete_version(key, version)
+        owner = uuid4() if kind == "capture" else execution
+        written = minio_store.create_if_absent(
+            ConditionalArtifactWriteRequest(
+                key=key,
+                data=b"not-from-this-capture",
+                metadata={"vmcore-execution": str(owner), "vmcore-kind": kind},
+                sensitivity=_SENSITIVITIES[which],
+                retention_class="vmcore",
+            )
+        )
+        assert isinstance(written, StoredArtifact)
+        before = world.contents(keys)[which]
+        other, other_keys = await world.leftover()
+
+        for _ in range(2):
+            with pytest.raises(CategorizedError, match="retry pending"):
+                await world.sweep()
+
+            assert world.contents(keys)[which] == before
+            assert await world.row(
+                "SELECT state,retry_at>now() FROM vmcore_capture_executions WHERE id=%s", execution
+            ) == ("retiring", True)
+            await world.assert_only_tombstones(other, other_keys)
+
+    _run(migrated_url, minio_store, check)
+
+
 def test_a_published_pair_outlives_its_system(migrated_url: str, minio_store: ObjectStore) -> None:
     async def check(world: _World) -> None:
         before = world.contents(world.published_keys)
