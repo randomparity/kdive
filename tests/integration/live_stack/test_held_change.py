@@ -7,6 +7,7 @@ import signal
 import subprocess
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -257,11 +258,14 @@ def test_a_signal_continues_the_worker(
     number: signal.Signals,
     background: bool,
 ) -> None:
-    interrupt = signal.getsignal(signal.SIGINT)
-    request.addfinalizer(lambda: signal.signal(signal.SIGINT, interrupt))
-    if background:
-        signal.signal(signal.SIGINT, signal.SIG_IGN)
-    handlers = [signal.getsignal(guarded) for guarded in held_change._GUARDED]
+    # Known handlers, whatever an earlier test left behind.
+    start = {
+        signal.SIGINT: signal.SIG_IGN if background else signal.default_int_handler,
+        signal.SIGTERM: signal.SIG_DFL,
+        signal.SIGHUP: signal.SIG_DFL,
+    }
+    for guarded, handler in start.items():
+        request.addfinalizer(partial(signal.signal, guarded, signal.signal(guarded, handler)))
 
     async def interrupted(_tool: str, _args: object) -> ToolResponse:
         signal.raise_signal(number)
@@ -272,7 +276,7 @@ def test_a_signal_continues_the_worker(
     with pytest.raises(KeyboardInterrupt):
         _run(stack)
     assert stack.signals == ["stop", "continue"]
-    assert [signal.getsignal(guarded) for guarded in held_change._GUARDED] == handlers
+    assert {guarded: signal.getsignal(guarded) for guarded in start} == start
 
 
 def test_a_stop_that_reports_a_failure_is_still_followed_by_a_continue(
