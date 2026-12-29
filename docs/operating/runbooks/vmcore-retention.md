@@ -110,8 +110,10 @@ To remove them:
    follow no links:
 
    ```bash
-   sudo find /var/lib/kdive/host-dump -mindepth 2 -maxdepth 2 -path '*/capture-*/vmcore' -type f -print -delete
-   sudo find /var/lib/kdive/host-dump -mindepth 1 -maxdepth 1 -name 'capture-*' -type d -empty -print -delete
+   sudo find /var/lib/kdive/host-dump -mindepth 2 -maxdepth 2 -regextype posix-extended \
+     -regex '.*/capture-[0-9a-f]{32}/vmcore' -type f -print -delete
+   sudo find /var/lib/kdive/host-dump -mindepth 1 -maxdepth 1 -regextype posix-extended \
+     -regex '.*/capture-[0-9a-f]{32}' -type d -empty -print -delete
    ```
 
    KDIVE did not create what is still there. Inspect it before you remove it. Keep `host-dump` itself.
