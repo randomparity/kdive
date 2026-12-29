@@ -1742,27 +1742,27 @@ assembly as the cells above. The
 [design](../../workflow/specs/2026-10-14-operator-mutation-tool-cells-design.md) lists what each
 functional cell seeds, observes and restores.
 
-Run it on the installed local-authority lane: the `ops.reconcile_now` and `resources.drain`
-functional cells run inside the [authority-owned System frame](#authority-owned-system-frame-3184)
-and need its fixture-mode setup, and a lane with an installed authority records the authority's
-revision on every cell, so every role must run the candidate. Use the two bring-ups of the core
-cells (`KDIVE_WORKER_DEATH_VERIFIER=docker` for `recovery`) and, beside the catalog carrier's
-environment (`KDIVE_DATABASE_URL="$KDIVE_HARNESS_DATABASE_URL"`, an exported
-`KDIVE_SYSTEMS_TOML`, the staged lane image), set `LOCAL_AUTHORITY_LANE_CONFIG`.
+Run it on the ordinary fixed-worker lane; no cell needs an installed authority (#4080). The
+`ops.reconcile_now` and `resources.drain` functional cells provision the staged lane image in a
+fresh project and require that the tool leaves this System alone. A lane with an installed
+authority records the authority's revision on every cell, so every role must run the candidate.
+Use the two bring-ups of the core cells (`KDIVE_WORKER_DEATH_VERIFIER=docker` for `recovery`) and
+the catalog carrier's environment (`KDIVE_DATABASE_URL="$KDIVE_HARNESS_DATABASE_URL"`, an exported
+`KDIVE_SYSTEMS_TOML`, the staged lane image).
 `inventory.clear_override` needs one declared `[[fault_inject]]` or `[[remote_libvirt]]` host
 in that inventory: the cell detaches its cap, clears the entry and waits for the reconciler to
-restore the file's cap. The authority lane's fixture inventory already declares its
-`[[remote_libvirt]]` authority host, and the cell changes only that row's database values,
-never the remote host. On a lane without one, add a `[[fault_inject]]` entry (`name`, `vcpus`,
+restore the file's cap. The cell changes only that row's database values, never the host itself.
+On a lane without one, add a `[[fault_inject]]` entry (`name`, `vcpus`,
 `memory_mb`, `cost_class`): reconcile creates its row without composing the fault-inject
 provider. Adding a `[[remote_libvirt]]` entry instead enables the remote provider for the whole
-stack. Run one cell at a time on the lane, as for the frame.
+stack. Run one cell at a time on the lane.
 
 The `functional` cells of `ops.set_cost_class_coeff`, `ops.set_host_capacity`,
-`resources.deregister` and `resources.set_scheduling` place work on a `fault-inject` host that the
-cell registers, because a new host takes no work until the reconciler reads its
+`resources.deregister`, `resources.drain` and `resources.set_scheduling` place work on a
+`fault-inject` host that the cell registers, because a new host takes no work until the reconciler
+reads its
 [KDIVE host ID](host-id.md). Set `KDIVE_FAULT_INJECT=1` on the server and the reconciler; the
-fixed local workers do not take it, and these cells start no job. Without it these cells record
+fixed local workers do not take it, and these cells start no job on that host. Without it they record
 `blocked`, and the reason names the setting.
 
 Cells change shared state while they run and restore it before they finish: the queue pause,
@@ -2544,9 +2544,9 @@ x86_64 cells of `ops.force_release`, `ops.force_teardown`, `ops.resolve_recovery
 remote-libvirt cells on the provider lane of the
 [remote runbook](remote-live-stack.md#8-remote-system-tool-cells-3080). The
 [design](../../workflow/specs/2026-10-07-breakglass-tool-cells-design.md) lists what each cell
-compares. `ops.force_teardown` alone does not require the provider `authority` role
-([ADR-0788](../../adr/0788-authority-tool-cells-bind-the-serving-authority.md) amends the
-2026-10-07 operator decision for `ops.force_release`).
+compares. Only the two resolve tools require the provider `authority` role
+([ADR-0788](../../adr/0788-authority-tool-cells-bind-the-serving-authority.md), as amended by
+#4080).
 
 - An `ops.force_teardown` functional cell provisions the lane image in a fresh `cov-<hex>`
   project. A platform admin who holds no role in that project then tears it down through the
@@ -2554,7 +2554,22 @@ compares. `ops.force_teardown` alone does not require the provider `authority` r
   gone on the provider. It also proves the provider's other `kdive-` domains and the lane's
   staged base untouched, and one `platform_audit_log` row for the call. The frame then releases
   the allocation and proves capacity returned.
-- The `ops.force_release`, `ops.resolve_recovery_orphan` and
+- An `ops.force_release` functional cell uses the same frame (#4080). It starts
+  `systems.reprovision` and waits until the new guest runs and its provision is unfinished. It then
+  stops the worker process that makes this change (SIGSTOP), and the outside platform admin
+  releases the allocation. The allocation must read `released` at once. For at least one whole
+  reconciler pass the change must stay open, the guest must run, the host slot must stay in use and
+  no teardown may be queued. The cell then continues the worker. The change must complete, the
+  teardown must begin after it, and the slot must stay in use until the teardown has ended
+  ([ADR-0902](../../adr/0902-claim-begin-settle-and-recover-job-work.md)).
+  - The cell needs the fixed systemd workers and passwordless root for the worker hold. Without
+    them it records `blocked` before it changes anything.
+  - The cell continues the worker on a failure, a timeout, Ctrl-C, SIGTERM and SIGHUP, and before the
+    worker's lease ends. Ctrl-\ and Ctrl-Z act like Ctrl-C during the stop. Only a hard end of the
+    test process (SIGKILL) or its suspension with SIGSTOP can leave the worker stopped. No other
+    cell checks for this, so run an `ops.force_release` cell next: it records `blocked`, and its
+    reason names the unit and the command that continues it.
+- The `ops.resolve_recovery_orphan` and
   `systems.resolve_external_boot_conflict` functional cells run only on the installed authority
   lanes ([authority functional tool cells](#authority-functional-tool-cells-3186)). On the
   demo-up lane they stop `blocked`. A blocked remote cell first probes the provider host, so its
@@ -2604,11 +2619,12 @@ uv run python -m tests.integration.live_stack.evidence assemble \
 uv run python -m scripts.coverage_campaign qualify --inputs inputs.json --results results.json
 ```
 
-On the demo-up lane with an x86_64 host and provider, each configuration records 82 cells (4
-`success`, 64 `rejection` and 14 `blocked`): the 68 above plus the 14 x86_64
+On the demo-up lane with an x86_64 host and provider, each configuration should record 82 cells (8
+`success`, 64 `rejection` and 10 `blocked`): the 68 above plus the 14 x86_64
 `ops.recover_stranded_activation` cells. It skips the other configuration's 82 and every ppc64le
-remote cell. `qualify` then qualifies 136 of the 164 x86_64 cells and lists the 28 blocked cells,
-so it exits non-zero by design. `demo-down.sh --wipe --yes` clears the stack and the worker's
+remote cell. `qualify` then qualifies 144 of the 164 x86_64 cells and lists the 20 blocked cells,
+so it exits non-zero by design. These counts include the remote `ops.force_release` cells, which
+have not run yet (#3934). `demo-down.sh --wipe --yes` clears the stack and the worker's
 libvirt, but it does not reach the provider host. So before each wipe, including the one between
 the configurations, check the provider: `virsh list --all` there must show no `kdive-` domain,
 and the pool must hold no `kdive-` overlay volume. A cell killed mid-run can leave both. While
@@ -2901,7 +2917,7 @@ the frame test.
 
 ##### Authority functional tool cells (#3186)
 
-The 32 x86_64 functional cells of `runs.release_external_boot`, `ops.force_release`,
+The 24 x86_64 functional cells of `runs.release_external_boot`,
 `ops.resolve_recovery_orphan` and `systems.resolve_external_boot_conflict` (both
 configurations, both exposures, both providers) run in this frame through
 `tests/integration/live_stack/authority_cells.py`, from the ordinary carriers
@@ -2913,11 +2929,8 @@ configurations, both exposures, both providers) run in this frame through
   release job `succeeded`, the root-release completion evidence, the private cleanup receipt
   absent (local), the domain still defined, and the System's private rootfs entries (local) or
   pool volumes (remote) as they were before the activation.
-- `ops.force_release`: the held-teardown arm above, called by an outside platform admin through
-  the cell's exposure. After the refusal and the quiescent teardown it requires the allocation
-  read `released` and the capacity in use lower than while the effect was held.
-- `ops.resolve_recovery_orphan`: the recovery-orphan arm above, called the same way; remotely it
-  reads the remote module store's receipt. The
+- `ops.resolve_recovery_orphan`: the recovery-orphan arm above, called by an outside platform
+  admin through the cell's exposure; remotely it reads the remote module store's receipt. The
   tool admits a local row when its publishing authority is the server's fixed route; the server
   composes no local recovery-object port.
 - Remote `ops.resolve_recovery_orphan` runs the recovery-orphan arm and every
@@ -2946,10 +2959,10 @@ LOCAL_AUTHORITY_LANE_CONFIG=/protected/authority-lane.json \
 KDIVE_LIVE_VM_REMOTE_AUTHORITY_CONFIG=/protected/remote-authority.json \
   uv run python -m pytest -m live_stack -v -p no:randomly \
   tests/integration/test_run_tool_cells_live.py tests/integration/test_breakglass_tool_cells_live.py \
-  -k "functional and (release_external_boot or force_release or resolve_recovery_orphan or resolve_external_boot_conflict)"
+  -k "functional and (release_external_boot or resolve_recovery_orphan or resolve_external_boot_conflict)"
 ```
 
-Then assemble and qualify as for the other tool cells, and report every one of the 32 cells as
+Then assemble and qualify as for the other tool cells, and report every one of the 24 cells as
 qualified, `blocked`, `failure` or not-run.
 
 ### `live_vm` (native) — a real kernel on real silicon

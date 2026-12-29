@@ -4,13 +4,13 @@
 holds, framed by :func:`~tests.integration.live_stack.tool_cells.run_tool_cell` like #2812's
 read-only operator cells. Each functional body seeds what its tool needs through the API or the
 harness login's seeding writes (ADR-0769), observes the effect in the evidence database, the
-object store, the configured ``systems.toml`` or the authority daemon, and restores what it
+object store, the configured ``systems.toml`` or the worker's libvirt, and restores what it
 changed. Cell-owned runtime hosts are local-libvirt rows whose URI names the server's own
 listener; nothing is provisioned on them. A cell that places work uses a fault-inject host instead:
 the reconciler can read a KDIVE host ID only for that kind (ADR-0903, #4079).
-``ops.reconcile_now`` and ``resources.drain`` run inside the authority-owned System frame on an
-inner run, ``images.prune_expired`` inside the catalog System frame. The snapshot adds the platform
-rows a cell targets to the per-project one.
+``ops.reconcile_now`` and ``resources.drain`` run inside the ordinary lane System frame on an
+inner run (#4080), ``images.prune_expired`` inside the catalog System frame. The snapshot adds the
+platform rows a cell targets to the per-project one.
 ``docs/operating/runbooks/live-testing.md`` covers the lane and the run.
 """
 
@@ -48,11 +48,6 @@ from kdive.mcp.responses import ToolResponse
 from kdive.reconciler.loop import DEFAULT_INTERVAL
 from scripts.coverage_campaign.contract import Cell
 from scripts.coverage_campaign.evidence import Outcome
-from tests.integration.live_stack.authority_lane import (
-    AuthoritySystem,
-    authority_inventory,
-    on_authority_system,
-)
 from tests.integration.live_stack.catalog import (
     _cleaning,
     _operator,
@@ -62,6 +57,7 @@ from tests.integration.live_stack.catalog import (
     _uploading,
     _versions,
 )
+from tests.integration.live_stack.held_change import domain_active
 from tests.integration.live_stack.operator_cell_hosts import (
     require_composed,
     require_only_cordon_or_health,
@@ -73,10 +69,12 @@ from tests.integration.live_stack.tool_cells import (
     Boundary,
     Exposure,
     Grants,
+    Guest,
     HttpCaller,
     Rejection,
     boundary_of,
     lane_image,
+    on_lane_system,
     one,
     project_state,
     prove_functional,
@@ -958,7 +956,7 @@ async def _prune_body(
     }
 
 
-# -- authority-framed tools ---------------------------------------------------------------------
+# -- System-framed tools ------------------------------------------------------------------------
 
 _LIVE_ALLOCATIONS: LiteralString = (
     "SELECT id, state FROM allocations WHERE state = ANY(%s) ORDER BY id"
@@ -973,21 +971,20 @@ _SWEEPS: LiteralString = (
 )
 
 
-async def _system_held(db_url: str, system: AuthoritySystem) -> dict[str, object]:
-    """The authority System's database state and its domain on the authority daemon."""
+async def _system_held(db_url: str, system: Guest) -> dict[str, object]:
+    """The frame System's database state and its domain on the worker's libvirt."""
     row = await _one_row(
         db_url,
         "SELECT s.state, a.state AS allocation FROM systems s JOIN allocations a "
         "ON a.id = s.allocation_id WHERE s.id = %s",
         (system.system_id,),
     )
-    facts = (await asyncio.to_thread(authority_inventory, system.system_id)).system
     held = {
         "system": row["state"],
         "allocation": row["allocation"],
-        "domain_active": bool(facts and facts.active),
+        "domain_active": await asyncio.to_thread(domain_active, system),
     }
-    assert held["system"] == "ready" and held["domain_active"], f"authority System {held}"
+    assert held["system"] == "ready" and held["domain_active"], f"frame System {held}"
     return held
 
 
@@ -995,18 +992,18 @@ async def _framed(
     run: CellRun,
     caller: HttpCaller,
     db_url: str,
-    body: Callable[[AuthoritySystem], Awaitable[dict[str, object]]],
+    body: Callable[[Guest], Awaitable[dict[str, object]]],
 ) -> dict[str, object]:
-    """Run ``body`` on an authority-owned System on an inner run; keep its records as artifacts."""
+    """Run ``body`` on an ordinary lane System on an inner run; keep its records as artifacts."""
     inner = CellRun(run.cell, run.writer)
     seen: dict[str, object] = {}
 
-    async def observed(system: AuthoritySystem) -> dict[str, object]:
+    async def observed(system: Guest) -> dict[str, object]:
         seen.update(await body(system))
         return dict(seen)
 
     try:
-        await on_authority_system(
+        await on_lane_system(
             inner, caller.base_url, caller.issuer, db_url, project=_fresh(), body=observed
         )
     finally:
@@ -1050,7 +1047,7 @@ async def _reconcile_now_body(
 ) -> dict[str, object]:
     token, owned = caller.token(grants), []
 
-    async def body(system: AuthoritySystem) -> dict[str, object]:
+    async def body(system: Guest) -> dict[str, object]:
         project = _fresh()
         async with _hosts(caller, db_url) as hosts:
             host = (str((await hosts.add(project))["id"]), project)
@@ -1059,7 +1056,7 @@ async def _reconcile_now_body(
             observed = await _attributed(partial(_expire_once, caller, token, db_url, host))
             after = await _rows(db_url, _LIVE_ALLOCATIONS, (list(_LIVE),))
             assert after == live, "the pass moved a live allocation"
-            assert await _system_held(db_url, system) == held, "the authority System changed"
+            assert await _system_held(db_url, system) == held, "the frame System changed"
             owned.extend(hosts.owned())
         return {**observed, "retained": held, "live_retained": len(live)}
 
@@ -1071,16 +1068,23 @@ _ON_HOST: LiteralString = (
 )
 
 
+_LEASE_OF: LiteralString = (
+    "SELECT a.id, a.resource_id FROM allocations a JOIN systems s ON s.allocation_id = a.id "
+    "WHERE s.id = %s"
+)
+
+
 async def _drain_passive(
     caller: HttpCaller,
     token: str,
     hosts: _Hosts,
-    system: AuthoritySystem,
+    system: Guest,
     workload: str,
 ) -> dict[str, object]:
     """Passively drain the lane host carrying ``system``; uncordon it whatever happens."""
     db_url = hosts.db_url
-    lane_id = str((await _one_row(db_url, _ALLOCATION, (system.allocation_id,)))["resource_id"])
+    lease = await _one_row(db_url, _LEASE_OF, (system.system_id,))
+    lane_id = str(lease["resource_id"])
     on_lane = sorted(
         (str(r["id"]), str(r["state"]))
         for r in await _rows(db_url, _ON_HOST, (lane_id, list(_LIVE)))
@@ -1095,7 +1099,7 @@ async def _drain_passive(
         env = one(await caller.call("resources.drain", args, token, discover=True))
         listed = sorted((i.object_id, i.status) for i in env.items)
         assert env.status == "cordoned" and listed == on_lane, "drain listed other work"
-        assert system.allocation_id in dict(listed), "the System's allocation is not listed"
+        assert str(lease["id"]) in dict(listed), "the System's allocation is not listed"
         after = await _one_row(db_url, _HOST, (lane_id,))
         assert after["cordoned"] and after["status"] == before["status"], "drain changed health"
         assert await _system_held(db_url, system) == held, "a passive drain touched the System"
@@ -1109,10 +1113,10 @@ async def _drain_body(
 ) -> dict[str, object]:
     token, owned = caller.token(grants), []
 
-    async def body(system: AuthoritySystem) -> dict[str, object]:
+    async def body(system: Guest) -> dict[str, object]:
         workload = await _workload(db_url)
         async with _hosts(caller, db_url) as hosts:
-            host_id = str((await hosts.add(workload))["id"])
+            host_id = str((await hosts.add_open(workload))["id"])
             placed = await hosts.granted(workload, host_id)
             passive = await _drain_passive(caller, token, hosts, system, workload)
             args = {"resource_id": host_id, "mode": "force_release", "reason": _REASON}

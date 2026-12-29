@@ -85,7 +85,7 @@ OUTAGE_S = 75.0  # more than two 30 s heartbeat intervals
 READY_S = 120.0
 _POLL_S = 0.5
 _SAMPLE_S = 15.0
-_HOLD_PYTHON = "/usr/bin/python3"  # the interpreter set_exact_worker_hold runs under sudo
+HOLD_PYTHON = "/usr/bin/python3"  # the interpreter set_exact_worker_hold runs under sudo
 ComposeAction = Literal["stop", "start", "ps"]
 
 
@@ -360,10 +360,10 @@ def preconditions(base_url: str, *, postgres: bool) -> str | None:
     if "authority" in run_identity(base_url).deployed_roles:
         raise ScenarioStop(Outcome.BLOCKED, "an installed authority routes provision elsewhere")
     sudo = subprocess.run(  # noqa: S603,S607 - fixed argv  # nosec B603 B607
-        ["sudo", "-n", "-l", _HOLD_PYTHON], capture_output=True, timeout=30.0, check=False
+        ["sudo", "-n", "-l", HOLD_PYTHON], capture_output=True, timeout=30.0, check=False
     )
     if sudo.returncode != 0:
-        raise ScenarioStop(Outcome.BLOCKED, f"sudo -n may not run {_HOLD_PYTHON} (worker hold)")
+        raise ScenarioStop(Outcome.BLOCKED, f"sudo -n may not run {HOLD_PYTHON} (worker hold)")
     journal = subprocess.run(  # noqa: S603,S607 - fixed argv  # nosec B603 B607
         ["journalctl", "--no-pager", "-o", "cat", "-n", "1", "-u", "kdive-live-worker@*"],
         capture_output=True,
