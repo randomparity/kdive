@@ -7,7 +7,7 @@ attach is not covered yet; it waits for #4082.
 
 from __future__ import annotations
 
-from tests.integration.ownership.converted import Scene
+from tests.integration.ownership.converted import Scene, recorded
 from tests.integration.ownership.guests import Guests
 from tests.integration.ownership.interrupted import (
     ATTACH,
@@ -26,7 +26,6 @@ from tests.integration.ownership.interrupted import (
     install_refused,
     killed_during,
     open_change,
-    recorded,
     run_change,
     running,
 )

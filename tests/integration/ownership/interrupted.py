@@ -29,16 +29,13 @@ from tests.integration.conftest import request_context
 from tests.integration.ownership.converted import (
     Scene,
     kill_service,
+    recorded,
     run_scene,
     worker_process,
 )
 from tests.integration.ownership.current_install import first, request_boot
+from tests.integration.ownership.debugger import add_session, lose_server, server_in
 from tests.integration.ownership.guests import Guests
-from tests.integration.ownership.test_converted_debugger import (
-    _lose,
-    _server_in,
-    _session,
-)
 from tests.support.effects import add_service_run
 
 type Dsns = Callable[[str], str]
@@ -155,7 +152,7 @@ async def killed_during(
 ) -> AsyncGenerator[Callable[[], Awaitable[None]]]:
     """Kill the caller during ``change``, whose call goes on; yield the witness of its end."""
     if change.by_server:
-        async with _server_in(world, change.call) as server:
+        async with server_in(world, change.call) as server:
             server.kill()
             yield server.witness_end
         return
@@ -196,7 +193,7 @@ async def running(
 async def _attach_here(world: Scene) -> None:
     """Attach the debugger as a server does, and save the end as its periodic sweep does."""
     dsn = world.dsn("kdive_server")
-    session = await _session(world)
+    session = await add_session(world)
     _run, credential = await add_service_run(world.owner, "server")
     async with AsyncConnectionPool(dsn, min_size=1, max_size=1, open=False) as pool:
         async with pool.connection() as conn:  # as if this server had started the session
@@ -228,15 +225,10 @@ async def end_call(world: Scene, change: Change, guests: Guests) -> None:
 async def lose_result(world: Scene, change: Change) -> None:
     """End ``change`` so that nobody can tell what it did."""
     if change.by_server:
-        await _lose(world, change.call)
+        await lose_server(world, change.call)
     else:
         await world.lose_call()
     assert await recorded(world) == [*change.before, (change.call.value, "unknown")]
-
-
-async def recorded(world: Scene) -> list[tuple[str, str | None]]:
-    rows = await world.rows("SELECT operation, result FROM effects ORDER BY begun_at")
-    return [(row["operation"], row["result"]) for row in rows]
 
 
 async def install_refused(world: Scene) -> None:
