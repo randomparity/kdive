@@ -39,7 +39,6 @@ from kdive.diagnostics.contributions.multiarch_gdb import (
     PSERIES_FADUMP_ID,
 )
 from kdive.domain.accounting.cost import KCU_QUANTUM
-from kdive.domain.catalog.resources import HostBlock
 from kdive.domain.errors import ErrorCategory
 from kdive.inventory.loader import load_inventory_optional
 from kdive.inventory.model import InventoryDoc
@@ -62,6 +61,11 @@ from tests.integration.live_stack.catalog import (
     _rows,
     _uploading,
     _versions,
+)
+from tests.integration.live_stack.operator_cell_hosts import (
+    require_composed,
+    require_only_cordon_or_health,
+    until_open,
 )
 from tests.integration.live_stack.scenario import CellRun, ScenarioStop, on_catalog_system
 from tests.integration.live_stack.spine import seed_metering
@@ -293,29 +297,13 @@ class _Hosts:
         args["kind"] = "fault-inject"
         result = await self.caller.call("resources.register", args, self._admin(owner))
         assert isinstance(result, ToolResponse), "resources.register answered a list"
-        if result.data.get("kind") == "fault-inject" and "available" in result.data:
-            raise ScenarioStop(
-                Outcome.BLOCKED,
-                "the stack does not compose the fault-inject provider; set KDIVE_FAULT_INJECT=1 "
-                "on the server and the reconciler",
-            )
+        require_composed(result)
         self.ids.append(one(result).object_id)
         return await self._until_open(result.object_id)
 
     async def _until_open(self, host_id: str) -> dict[str, Any]:
-        deadline = time.monotonic() + _OPEN_DEADLINE_S
-        while (row := await _one_row(self.db_url, _HOST, (host_id,)))["host_block"] is not None:
-            if time.monotonic() >= deadline:
-                closed = (
-                    f"the new host still has host block {row['host_block']} "
-                    f"after {_OPEN_DEADLINE_S:.0f} s"
-                )
-                if row["host_block"] == HostBlock.NOT_READ:
-                    hint = "; set KDIVE_FAULT_INJECT=1 on the reconciler and see that it runs"
-                    raise ScenarioStop(Outcome.BLOCKED, closed + hint)
-                raise AssertionError(closed)
-            await asyncio.sleep(_POLL_S)
-        return row
+        read = partial(_one_row, self.db_url, _HOST, (host_id,))
+        return await until_open(read, _OPEN_DEADLINE_S, _POLL_S)
 
     async def place(self, project: str, host_id: str) -> ToolResponse:
         """The placement probe: request ``host_id`` in ``project``; a grant is tracked."""
@@ -335,9 +323,7 @@ class _Hosts:
         ``allocation_denied`` or ``quota_exceeded`` and fails this check. A host ID block gets the
         same answer (ADR-0903), so the row must show that the cordon or health is the only reason.
         """
-        row = await _one_row(self.db_url, _HOST, (host_id,))
-        assert row["host_block"] is None, f"host block {row['host_block']} refuses it, not a cordon"
-        assert row["cordoned"] or row["status"] != "available", "neither cordoned nor unavailable"
+        require_only_cordon_or_health(await _one_row(self.db_url, _HOST, (host_id,)))
         before = await _rows(self.db_url, _ALLOCATIONS_OF, (project,))
         result = await self.place(project, host_id)
         assert result.error_category == ErrorCategory.CONFIGURATION_ERROR.value, (
