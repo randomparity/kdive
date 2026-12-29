@@ -28,36 +28,31 @@ async def clean_capture_spools(
     *,
     interval_s: float = _INTERVAL_S,
 ) -> None:
-    """Remove leftovers now and then after each interval, until cancelled."""
+    """Remove leftovers at once and then after each interval, until cancelled."""
     while spools:
         for spool in spools:
             try:
                 await remove_ended_captures(pool, spool)
-            except Exception:  # noqa: BLE001 - the next pass tries again
-                _log.warning("the cleanup of lost vmcore dumps failed; trying again", exc_info=True)
+            except Exception as exc:  # noqa: BLE001 - the next pass tries again
+                _log.warning("the cleanup of lost vmcore dumps failed; trying again: %s", exc)
         await asyncio.sleep(interval_s)
 
 
-async def remove_ended_captures(pool: AsyncConnectionPool, spool: CaptureSpoolPort) -> int:
-    """Remove each dump whose capture is proved to have ended; return how many.
+async def remove_ended_captures(pool: AsyncConnectionPool, spool: CaptureSpoolPort) -> None:
+    """Remove each dump whose capture is proved to have ended.
 
     A capture has ended when its recorded change is closed. This worker closes the change of its own
     capture only after the provider call has returned, so it no longer reads the file then.
     """
-    removed = 0
     for execution_id in await _ended(pool, await _in_thread(spool.executions)):
         try:
             await _in_thread(functools.partial(spool.remove, execution_id))
-        except Exception:  # noqa: BLE001 - one dump must not keep the others
+        except Exception as exc:  # noqa: BLE001 - one dump must not keep the others
             _log.warning(
-                "the dump of lost capture %s was not removed; trying again",
-                execution_id,
-                exc_info=True,
+                "the dump of lost capture %s was not removed; trying again: %s", execution_id, exc
             )
-            continue
-        removed += 1
-        _log.info("removed the dump of lost capture %s", execution_id)
-    return removed
+        else:
+            _log.info("removed the dump of lost capture %s", execution_id)
 
 
 async def _ended(pool: AsyncConnectionPool, found: Collection[UUID]) -> list[UUID]:

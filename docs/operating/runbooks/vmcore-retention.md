@@ -99,16 +99,21 @@ So these leftovers stay, and an operator removes them:
 
 To remove them:
 
-1. Stop all workers of the host and keep them stopped until the last step.
+1. When the workers are idle, stop them from the checkout with
+   `scripts/live-stack/worker-lifecycle.sh stop`. Stop the workers of any other KDIVE installation on
+   this host too. Keep them all stopped until step 5.
 2. Reboot the host. This ends every dump that libvirt may still write.
-3. Check that no worker has started again, for example with
-   `systemctl list-units 'kdive-live-worker@*'`.
-4. List the directory as root: `ls -l /var/lib/kdive/host-dump`. Every directory whose name is `capture-`
-   and 32 hexadecimal digits is now a leftover. No capture can use it again. Look into each one, and
-   remove those that hold nothing or only the file `vmcore`. Do not remove `host-dump` itself.
-5. Start the workers.
+3. Check that no worker has started again: `systemctl list-units 'kdive-live-worker@*'`.
+4. Now no capture uses these files any more. Remove the dumps, then the empty directories. The commands
+   follow no links:
 
-If another KDIVE installation uses this host, stop its workers too.
+   ```bash
+   sudo find /var/lib/kdive/host-dump -mindepth 2 -maxdepth 2 -path '*/capture-*/vmcore' -type f -print -delete
+   sudo find /var/lib/kdive/host-dump -mindepth 1 -maxdepth 1 -name 'capture-*' -type d -empty -print -delete
+   ```
+
+   KDIVE did not create what is still there. Inspect it before you remove it. Keep `host-dump` itself.
+5. Start the workers as described in [After a host reboot](live-stack.md#after-a-host-reboot).
 
 ### What reads show
 

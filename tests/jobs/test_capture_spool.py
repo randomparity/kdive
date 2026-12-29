@@ -58,7 +58,10 @@ def test_a_failed_removal_is_reported_and_tried_again(caplog: pytest.LogCaptureF
 
     asyncio.run(drive())
     warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
-    assert warnings == [f"the dump of lost capture {stuck} was not removed; trying again"] * 2
+    assert (
+        warnings
+        == [f"the dump of lost capture {stuck} was not removed; trying again: disk error"] * 2
+    )
 
 
 def test_a_blocked_removal_delays_neither_the_loop_nor_the_exit() -> None:
