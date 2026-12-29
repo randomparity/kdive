@@ -52,6 +52,7 @@ from kdive.providers.ports.lifecycle import TransportHandleData
 from kdive.security.authz.rbac import Role
 from kdive.security.secrets.secret_registry import SecretRegistry
 from tests.adversarial.conftest import seed_allocation, seed_resource
+from tests.mcp.debug.session_support import fixed_runtimes
 from tests.mcp.systems_support import provider_resolver
 from tests.support.effects import save_install
 
@@ -107,7 +108,7 @@ class _TrackingConnector:
 def _handlers(connector: _TrackingConnector) -> debug_tools.DebugSessionHandlers:
     return debug_tools.DebugSessionHandlers.from_resolver(
         provider_resolver(connector=connector, profile_policy=_PROFILE_POLICY),
-        runtime_resolver=None,
+        runtime_resolver=fixed_runtimes(),
         secret_registry=SecretRegistry(),
     )
 

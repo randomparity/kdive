@@ -30,7 +30,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, cast
 from uuid import UUID
 from weakref import WeakValueDictionary
 
@@ -249,6 +249,42 @@ class ReapFailure(Exception):
         self.guest = guest
 
 
+# The engine calls that change nothing in the guest. Every other one needs a request to record it.
+_READS = frozenset(
+    {
+        "backtrace",
+        "disassemble",
+        "list_breakpoints",
+        "list_modules",
+        "list_threads",
+        "list_watchpoints",
+        "load_module_symbols",
+        "read_frame",
+        "read_memory",
+        "read_registers",
+        "read_thread_id",
+        "resolve_symbol",
+        "select_thread",
+    }
+)
+
+
+class _ReadsOnly:
+    """An engine that refuses each call that may change the guest, before gdb gets it."""
+
+    def __init__(self, engine: GdbMiEngine) -> None:
+        self._engine = engine
+
+    def __getattr__(self, name: str) -> object:
+        if name not in _READS:
+            raise CategorizedError(
+                "the debugger call was not made, because nothing asked to record what it changes",
+                category=ErrorCategory.INFRASTRUCTURE_FAILURE,
+                details={"reason": "change_not_recorded", "call": name},
+            )
+        return getattr(self._engine, name)
+
+
 class DebugEngineRuntime:
     """Process-scoped holder for the lazy gdb-MI engines + per-session locks (ADR-0034 §4a).
 
@@ -266,8 +302,8 @@ class DebugEngineRuntime:
         engine: GdbMiEngine,
         attach: AttachSeam,
         transcript_dir: Path | None = None,
-        record: _Record | None = None,
-        leave: _LeaveGuest | None = None,
+        record: _Record,
+        leave: _LeaveGuest,
     ) -> None:
         self._record = record
         self._leave = leave
@@ -288,10 +324,6 @@ class DebugEngineRuntime:
     @property
     def engine(self) -> GdbMiEngine:
         return self._engine
-
-    @property
-    def records_changes(self) -> bool:
-        return self._record is not None
 
     def lock_for(self, session_id: str) -> asyncio.Lock:
         with self._locks_guard:
@@ -339,13 +371,7 @@ class DebugEngineRuntime:
                 # Even after an answer: the guest may run with breakpoints, or stay halted.
                 raise self._lose(session_id, exc, reached_guest=True) from exc
 
-        if self._leave is not None:
-            return await self._leave(UUID(session_id), let_go, ctx)
-        try:
-            await asyncio.to_thread(let_go, Leave.RESUME)
-        except DebuggerStalled:
-            return "unknown"
-        return "running"
+        return await self._leave(UUID(session_id), let_go, ctx)
 
     def reap(self, session_id: str) -> None:
         """Kill the session's gdb and remove its symbol files (no-op if never attached).
@@ -363,12 +389,15 @@ class DebugEngineRuntime:
             close_attachment(attachment)
             self._registry.reap(session_id)
 
-    def attach_or_reuse(self, session: DebugSession) -> GdbMiAttachment:
-        session_id = str(session.id)
+    def _refuse_if_closing(self) -> None:
         if self._closing:
             raise CategorizedError(
                 "debug runtime is shutting down", category=ErrorCategory.INFRASTRUCTURE_FAILURE
             )
+
+    def attach_or_reuse(self, session: DebugSession) -> GdbMiAttachment:
+        session_id = str(session.id)
+        self._refuse_if_closing()
         existing = self._registry.get(session_id)
         if session_id in self._pending_roots or (existing is not None and existing.cleanup_pending):
             try:
@@ -410,10 +439,7 @@ class DebugEngineRuntime:
 
         ``request`` describes an ``op`` that changes the guest, which is recorded with its caller.
         """
-        if self._closing:
-            raise CategorizedError(
-                "debug runtime is shutting down", category=ErrorCategory.INFRASTRUCTURE_FAILURE
-            )
+        self._refuse_if_closing()
         task = asyncio.create_task(self._attach_and_run(session, op, ctx, while_running, request))
         self._active[task] = str(session.id)
         try:
@@ -436,22 +462,24 @@ class DebugEngineRuntime:
                 category=ErrorCategory.DEBUG_ATTACH_FAILURE,
                 details={"code": "debugger_lost"},
             )
-        attached = self._registry.get(str(session.id))
-        reuse = attached is not None and not attached.cleanup_pending
-        if not reuse:
+        attachment = self._registry.get(str(session.id))
+        if attachment is None or attachment.cleanup_pending:
             await self._end_predecessors(session, ctx)
-        attachment = await self._call(
-            session,
-            None if reuse else DebugRequest(ctx.principal, ctx.agent_session, _ATTACH, "attach"),
-            lambda: self.attach_or_reuse(session),
-            attaching=True,
-        )
+            attachment = await self._call(
+                session,
+                DebugRequest(ctx.principal, ctx.agent_session, _ATTACH, "attach"),
+                lambda: self.attach_or_reuse(session),
+                attaching=True,
+            )
+        else:
+            await asyncio.to_thread(self._refuse_if_closing)
         if attachment.execution == "running" and not while_running:
             raise inferior_running()
+        engine = cast(GdbMiEngine, _ReadsOnly(self._engine)) if request is None else self._engine
         return await self._call(
             session,
             request,
-            lambda: op(self._engine, attachment),
+            lambda: op(engine, attachment),
             failed=lambda answer: answer.error_category is not None,
         )
 
@@ -486,7 +514,7 @@ class DebugEngineRuntime:
         failed: Callable[[T], bool] = lambda _answer: False,
     ) -> T:
         watched = functools.partial(self._end_if_stalled, str(session.id), call, attaching)
-        if request is None or self._record is None:
+        if request is None:
             return await asyncio.to_thread(watched)
         operation = _RECORDED_OPS[request.tool]
         return await self._record(session, operation, watched, request, failed)
@@ -612,7 +640,7 @@ class DebugRuntimeResolver:
         self,
         resolver: ProviderResolver,
         *,
-        changes: DebugChanges | None = None,
+        changes: DebugChanges,
         transcript_dir: Path | None = None,
     ) -> None:
         self._resolver = resolver
@@ -657,22 +685,16 @@ class DebugRuntimeResolver:
                     engine=debug.engine,
                     attach=debug.attach_seam,
                     transcript_dir=self._transcript_dir,
-                    record=None
-                    if self._changes is None
-                    else functools.partial(self._changes.make, binding.runtime),
-                    leave=None
-                    if self._changes is None
-                    else functools.partial(self._changes.leave, binding.runtime),
+                    record=functools.partial(self._changes.make, binding.runtime),
+                    leave=functools.partial(self._changes.leave, binding.runtime),
                 )
                 self._runtimes[binding.cache_key] = runtime
             return runtime
 
     async def own_run(
         self, conn: AsyncConnection, runtime: ProviderRuntime
-    ) -> UUID | CategorizedError | None:
+    ) -> UUID | CategorizedError:
         """Return the start of this server that a new gdb session belongs to, or its refusal."""
-        if self._changes is None:
-            return None
         try:
             return await self._changes.own_run(conn, runtime)
         except CategorizedError as exc:
@@ -681,8 +703,7 @@ class DebugRuntimeResolver:
     async def sweep_once(self, pool: AsyncConnectionPool) -> None:
         with self._guard:
             runtimes = tuple(self._runtimes.values())
-        if self._changes is not None:
-            await self._changes.save_unsaved()
+        await self._changes.save_unsaved()
         for runtime in runtimes:
             await runtime.sweep_once(pool)
 
@@ -691,8 +712,7 @@ class DebugRuntimeResolver:
     ) -> None:
         await asyncio.gather(*(runtime.shut_down() for runtime in runtimes))
         await asyncio.wait((sweep,))
-        if self._changes is not None:
-            await self._changes.save_unsaved(shutdown=True)
+        await self._changes.save_unsaved(shutdown=True)
 
     @asynccontextmanager
     async def lifespan(
@@ -889,11 +909,7 @@ async def _run_engine_op(
                 ctx.principal, ctx.agent_session, audit.tool, audit.transition, audit.args
             )
         )
-        recorded = (
-            request is not None
-            and request.tool in _RECORDED_OPS
-            and resolved_runtime.records_changes
-        )
+        recorded = request is not None and request.tool in _RECORDED_OPS
         async with resolved_runtime.lock_for(key):
             regated = await _live_session(pool, ctx, key)
             if isinstance(regated, ToolResponse):

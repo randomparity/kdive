@@ -21,7 +21,12 @@ from kdive.mcp.tools.debug.operations.runtime import DebugEngineRuntime
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.ports.debug import GdbController, GdbMiAttachment, GdbMiEngine
 from kdive.providers.shared.debug_common.gdbmi.policy import debuginfo
-from tests.mcp.debug.session_support import live_session, request_context
+from tests.mcp.debug.session_support import (
+    idle_changes,
+    live_session,
+    request_context,
+    unrecorded_runtime,
+)
 
 
 def test_reap_kills_gdb_before_removing_staged_symbols(
@@ -41,7 +46,7 @@ def test_reap_kills_gdb_before_removing_staged_symbols(
         read_debuginfo_ref=lambda _: ArtifactReadRef("key", None), fetch_object=lambda _: b"symbols"
     )
     debuginfo.stage_and_attach(run_id="r", attach=attach, resolver=resolver)
-    runtime = DebugEngineRuntime(
+    runtime = unrecorded_runtime(
         engine=cast(GdbMiEngine, Mock()), attach=Mock(), transcript_dir=tmp_path
     )
     runtime._registry.register("session", attachment)
@@ -56,7 +61,7 @@ def _owned(tmp_path: Path) -> tuple[DebugEngineRuntime, GdbMiAttachment]:
     attachment = GdbMiAttachment(
         Mock(spec=GdbController), "127.0.0.1", 1, tmp_path / "transcript", staging_dir=root
     )
-    runtime = DebugEngineRuntime(
+    runtime = unrecorded_runtime(
         engine=cast(GdbMiEngine, Mock()),
         attach=Mock(return_value=attachment),
         transcript_dir=tmp_path,
@@ -74,7 +79,7 @@ async def _call(
 
 
 def _owner(runtime: DebugEngineRuntime) -> ops.DebugRuntimeResolver:
-    owner = ops.DebugRuntimeResolver(cast(ProviderResolver, Mock()))
+    owner = ops.DebugRuntimeResolver(cast(ProviderResolver, Mock()), changes=idle_changes())
     owner._runtimes[(ResourceKind.LOCAL_LIBVIRT, None)] = runtime
     return owner
 
@@ -105,7 +110,9 @@ def test_cached_debug_engine_does_not_reuse_operation_invocation(
         invocation=ProviderInvocation.synchronous(),
         engine=FaultEngine(seed=73, fault_rate={"provision": 0.0}, max_latency_s={}),
     )
-    owner = ops.DebugRuntimeResolver(ProviderResolver({ResourceKind.FAULT_INJECT: template}))
+    owner = ops.DebugRuntimeResolver(
+        ProviderResolver({ResourceKind.FAULT_INJECT: template}), changes=idle_changes()
+    )
     first = ProviderInvocation(identity=uuid4(), attempt=2, claim_number=2, origin="queued")
     invocations = (first, replace(first, attempt=3, claim_number=3))
     bindings = [
@@ -192,7 +199,7 @@ def test_owner_outage_and_pending_retry(tmp_path: Path) -> None:
 
 
 def test_shutdown_lets_gdb_leave_every_guest_at_the_same_time(tmp_path: Path) -> None:
-    owner = ops.DebugRuntimeResolver(cast(ProviderResolver, Mock()))
+    owner = ops.DebugRuntimeResolver(cast(ProviderResolver, Mock()), changes=idle_changes())
     together = threading.Barrier(2, timeout=30)
     attachments = []
     for number in ("1", "2"):
@@ -390,14 +397,15 @@ def test_repeated_live_cleanup_failure_is_typed(
 
 def test_a_failed_detach_survives_a_failed_cleanup(tmp_path: Path) -> None:
     runtime, attachment = _owned(tmp_path)
+    session = str(uuid4())
     cast(Mock, runtime.engine).detach.side_effect = OSError("synthetic detach")
     cast(Mock, attachment.controller).kill.side_effect = OSError("synthetic exit")
-    runtime._registry.register("session", attachment)
+    runtime._registry.register(session, attachment)
     with pytest.raises(ops.ReapFailure) as failure:
-        asyncio.run(runtime.end("session"))
+        asyncio.run(runtime.end(session))
     assert failure.value.guest == "unknown"
     assert attachment.staging_dir is not None and attachment.staging_dir.exists()
-    assert runtime._registry.get("session") is attachment
+    assert runtime._registry.get(session) is attachment
 
 
 def test_cancelled_caller_still_retrieves_the_task_error() -> None:

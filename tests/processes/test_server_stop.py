@@ -20,12 +20,16 @@ from fastmcp.server.auth.providers.jwt import JWTVerifier
 
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.mcp.responses import ToolResponse
-from kdive.mcp.tools.debug.operations.runtime import DebugEngineRuntime, DebugRuntimeResolver
+from kdive.mcp.tools.debug.operations.runtime import DebugRuntimeResolver
 from kdive.processes.server import run_server
 from kdive.providers.ports.debug import GdbController, GdbMiAttachment, GdbMiEngine
 from kdive.security.secrets.secret_registry import SecretRegistry
 from tests.mcp.conftest import AUDIENCE, ISSUER, make_keypair
-from tests.mcp.debug.session_support import live_session, request_context
+from tests.mcp.debug.session_support import (
+    live_session,
+    request_context,
+    unrecorded_runtime,
+)
 
 _IDLE = "11111111-1111-4111-8111-111111111111"
 
@@ -45,7 +49,7 @@ def _serve(dsn: str, port: int, root: Path, events: Any, early: bool) -> None:
         events.put("idle left" if attachment.rsp_host == _IDLE else "busy left")
 
     engine = cast(GdbMiEngine, Mock(detach=detach))
-    runtime = DebugEngineRuntime(engine=engine, attach=Mock(), transcript_dir=root)
+    runtime = unrecorded_runtime(engine=engine, attach=Mock(), transcript_dir=root)
     for name in (_IDLE, str(session.id)):
         runtime._registry.register(name, _attached(name, root))
     lifespan = DebugRuntimeResolver.lifespan
