@@ -106,6 +106,9 @@ RESUME_HOLD_BOUND_SEC = _MI_COMMAND_TIMEOUT_SEC + MAX_INTERACTIVE_WAIT_SEC + HAL
 # gdb's RSP read timeout (`set remotetimeout`): generous-but-finite so a slow/silent stub
 # yields a clean gdb-reported disconnect rather than an opaque hang.
 RSP_REMOTE_TIMEOUT_SEC = 30
+# How long gdb tries a port on which nothing listens. Its default is longer than the limit for one
+# command, so that a refused connection would look like a gdb that does not answer.
+_TCP_CONNECT_TIMEOUT_SEC = 5
 # Bounded retry for the RSP connect (`-target-select remote`): the connect is idempotent until
 # `^connected`, so retrying any connect error a fixed small number of times is sound.
 _CONNECT_RETRY_COUNT = 3
@@ -222,6 +225,9 @@ class GdbMiEngine(
                 if gdb_arch is not None:
                     self.execute_mi_command(attachment, f"-gdb-set architecture {gdb_arch}")
             self.execute_mi_command(attachment, f"-gdb-set remotetimeout {RSP_REMOTE_TIMEOUT_SEC}")
+            self.execute_mi_command(
+                attachment, f"-gdb-set tcp connect-timeout {_TCP_CONNECT_TIMEOUT_SEC}"
+            )
             self._connect_with_retry(attachment, host, port)
         except BaseException as exc:
             attachment.failed = not gdb_answered(exc)

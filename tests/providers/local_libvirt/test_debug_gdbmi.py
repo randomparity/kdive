@@ -3241,6 +3241,37 @@ def test_an_attach_that_gdb_does_not_answer_is_not_tried_again(tmp_path: Path, s
     assert failure.value.attachment is not None and failure.value.attachment.failed
 
 
+def test_gdb_reports_a_refused_port_before_the_limit_for_one_command(tmp_path: Path) -> None:
+    """Otherwise it would count as a gdb that does not answer, with an unknown result."""
+    connect = "-target-select remote 127.0.0.1:4242"
+    refused: list[dict[str, object]] = [
+        {"type": "result", "message": "error", "payload": {"msg": "Connection refused."}}
+    ]
+    controller = _FakeMiController(responses={connect: refused})
+    engine = GdbMiEngine(
+        controller_factory=lambda command: controller,
+        gdb_path_finder=lambda name: "/test/gdb",
+        host_arch_finder=lambda: "x86_64",
+        sleep=lambda seconds: None,
+    )
+    symbols = tmp_path / "vmlinux"
+    symbols.write_bytes(b"test symbols")
+    with pytest.raises(GdbMiAttachFailure) as failure:
+        engine.attach(
+            host="127.0.0.1",
+            port=4242,
+            vmlinux_path=symbols,
+            transcript_path=tmp_path / "transcript.jsonl",
+        )
+    before = controller.written[: controller.written.index(connect)]
+    limits = [c.split()[-1] for c in before if c.startswith("-gdb-set tcp connect-timeout ")]
+    assert len(limits) == 1 and int(limits[0]) < 10
+    assert controller.written.count(connect) == 3
+    assert failure.value.attachment is not None and not failure.value.attachment.failed
+    assert isinstance(failure.value.cause, CategorizedError)
+    assert "stalled" not in failure.value.cause.details
+
+
 def test_a_stall_in_the_module_commands_stays_a_stall(tmp_path: Path) -> None:
     """Otherwise the session would go on, and take the late answer for the next one."""
 
