@@ -74,87 +74,6 @@ def test_a_terminal_job_misses_the_window(state: str) -> None:
     assert not of.window_missed(of.JobRow("running", 1, _W1))
 
 
-# --- worker interruption ---------------------------------------------------------------
-
-_FINAL = of.JobRow("succeeded", 2, _W2)
-_GOOD = of.Interruption(
-    original=_claim(_W1, 1),
-    replacement=_claim(_W2, 2),
-    final=_FINAL,
-    after_resume=_FINAL,
-    system_state="ready",
-    domain_uuid_before=_UUID,
-    domain_uuid_after=_UUID,
-    domain_active_after=True,
-    overlay_present=True,
-    stale_journal=_line(f"job {_JOB} completed but was reclaimed; result dropped"),
-    job_id=_JOB,
-)
-
-
-def test_interruption_accepts_a_dropped_stale_result() -> None:
-    proof = of.interruption_verdict(_GOOD)
-    assert proof["stale_outcome"] == "dropped"
-    assert proof["replacement"] == {"worker": _W2, "attempt": 2}
-
-
-def test_interruption_accepts_a_stale_failure_that_changed_nothing() -> None:
-    journal = _line(f"job {_JOB} failed: provisioning_failure")
-    seen = replace(_GOOD, stale_journal=journal)
-    assert of.interruption_verdict(seen)["stale_outcome"] == "failed:provisioning_failure"
-
-
-@pytest.mark.parametrize(
-    ("seen", "reason"),
-    [
-        (replace(_GOOD, replacement=_claim(_W1, 2)), "own paused worker"),
-        (replace(_GOOD, replacement=_claim(_W2, 1)), "is not above"),
-        (
-            replace(
-                _GOOD, final=of.JobRow("failed", 2, _W2), after_resume=of.JobRow("failed", 2, _W2)
-            ),
-            "reclaimed job ended",
-        ),
-        (replace(_GOOD, after_resume=of.JobRow("succeeded", 2, _W1)), "changed the job row"),
-        (replace(_GOOD, system_state="failed"), "failed the System"),
-        (replace(_GOOD, system_state="provisioning"), "not ready"),
-        (replace(_GOOD, domain_uuid_after=None), "tore down"),
-        (replace(_GOOD, domain_uuid_after="00000000-0000-4000-8000-000000000000"), "UUID changed"),
-        (replace(_GOOD, domain_active_after=False), "stopped the reclaimed System's domain"),
-        (replace(_GOOD, overlay_present=False), "reclaimed the overlay"),
-        (replace(_GOOD, stale_journal=""), "logged no outcome"),
-        (
-            replace(
-                _GOOD,
-                stale_journal=_line(f"job {_OTHER} completed but was reclaimed; result dropped"),
-            ),
-            "logged no outcome",
-        ),
-        (
-            replace(_GOOD, stale_journal=_line(f"job {_OTHER} failed: provisioning_failure")),
-            "no outcome",
-        ),
-    ],
-    ids=[
-        "same-worker",
-        "same-attempt",
-        "job-failed",
-        "row-changed",
-        "system-failed",
-        "system-not-ready",
-        "domain-gone",
-        "domain-replaced",
-        "domain-stopped",
-        "overlay-gone",
-        "no-journal",
-        "other-job-dropped",
-        "other-job-failed",
-    ],
-)
-def test_interruption_refuses(seen: of.Interruption, reason: str) -> None:
-    assert reason in _refused(lambda: of.interruption_verdict(seen))
-
-
 # --- lost response ---------------------------------------------------------------------
 
 
@@ -415,7 +334,7 @@ async def _boundary(*_a: object, **_k: object) -> Any:
     raise _Boundary
 
 
-@pytest.mark.parametrize("scenario", ["worker_interruption", "lost_response", "backing_service"])
+@pytest.mark.parametrize("scenario", ["lost_response", "backing_service"])
 def test_scenario_bodies_provision_before_reaching_the_fault(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, scenario: str
 ) -> None:

@@ -1364,11 +1364,22 @@ provision's first boot, while the domain is running and attempt 1 still holds th
 lost-response replay runs while the provision job is running. Each cell proves its recovery outcome
 plus `no-duplicates`, `protected-state` and `cleanup`.
 
-- `worker-interruption` pauses the worker holding the job with `SIGSTOP`. It never restarts
-  the unit, because an out-of-band restart wedges the slot. After the 5-minute lease lapses,
-  another worker must take the job at a higher attempt and finish it. The paused worker is then
-  resumed, and its late result must leave the job row, the `ready` System, the domain and the
-  overlay unchanged.
+- `worker-interruption` has two steps on one System
+  ([ADR-0902](../../adr/0902-claim-begin-settle-and-recover-job-work.md)):
+  - A paused worker. The cell stops the worker of the provision with `SIGSTOP` until its 5-minute
+    lease has been over for 75 s. The job must keep its worker and its attempt, and its recorded
+    change must stay open, because a paused worker can still change the System. The worker then
+    continues and must finish the job at attempt 1.
+  - An ended worker. The cell takes the lock of the key script in the guest and calls
+    `systems.authorize_ssh_key`. It kills the worker's unit while this change is open, and
+    `worker-lifecycle.sh status` records the end of the worker. The reconciler must close the
+    change as `partial`. After the lease of the killed worker, another worker must add the key at
+    attempt 2, and the key must be in the file once. The cell then stops, recovers and starts the
+    worker fleet.
+
+  The second step proves the recovery of a change whose hold ends with its worker. It does not
+  prove the recovery of a provision: a killed local provision holds its System until the host
+  reboots (#3922). After each step the System must be `ready` on the same domain and overlay.
 - `lost-response` provisions with a fresh idempotency key. It reads the committed
   `idempotency_keys` row and drops the reply. It replays the key from a new session twice, once
   while the job runs and once after it finishes. Both replays must return the stored job and
@@ -1383,6 +1394,7 @@ Preconditions, checked before anything is allocated (each one missing blocks the
 
 - `KDIVE_WORKER_COUNT=2` or more running fixed worker slots;
 - passwordless `sudo -n /usr/bin/python3` for the worker hold;
+- for `worker-interruption`, passwordless `sudo -n systemctl` for the kill, and no stopped worker;
 - journal access (the `systemd-journal` group);
 - for `backing-service`, the docker group and the compose `postgres` service of this checkout's
   stack.
@@ -1409,10 +1421,10 @@ After the run, check all of the following:
 - every `/readyz` answers 200;
 - no `kdive-` domain the run added is still defined.
 
-A cell that stops mid-fault resumes the paused worker and restarts Postgres in its own
-`finally`. If the run itself is killed, send `SIGCONT` to the paused unit's main PID and run
-`docker compose start postgres` by hand before anything else. A wedged slot is recovered with
-`worker-lifecycle.sh recover` (see the live-stack runbook). The `remote-libvirt` cells
+A cell that stops mid-fault continues the paused worker, starts the worker fleet again and
+restarts Postgres by itself. If the run itself is killed, send `SIGCONT` to the paused unit's main
+PID and run `docker compose start postgres` by hand before anything else. After a killed worker,
+run `worker-lifecycle.sh stop`, `recover` and `start <count>`. The `remote-libvirt` cells
 are in the [remote runbook](remote-live-stack.md#11-remote-orchestration-fault-cells-3117).
 
 #### Core tool cells and server configurations (#2811)
@@ -2567,7 +2579,7 @@ compares. Only the two resolve tools require the provider `authority` role
   - The cell continues the worker on a failure, a timeout, Ctrl-C, SIGTERM and SIGHUP, and before the
     worker's lease ends. Ctrl-\ and Ctrl-Z act like Ctrl-C during the stop. Only a hard end of the
     test process (SIGKILL) or its suspension with SIGSTOP can leave the worker stopped. No other
-    cell checks for this, so run an `ops.force_release` cell next: it records `blocked`, and its
+    cell checks for this, so run its functional cell next: it records `blocked`, and its
     reason names the unit and the command that continues it.
 - The `ops.resolve_recovery_orphan` and
   `systems.resolve_external_boot_conflict` functional cells run only on the installed authority

@@ -12,8 +12,9 @@ import asyncio
 import signal
 import subprocess  # noqa: S404 - fixed argv, no shell  # nosec B404
 import time
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from typing import Any, LiteralString
 from uuid import UUID
@@ -98,12 +99,12 @@ def require_stoppable_workers() -> None:
 
 
 @contextmanager
-def stopped_worker(claim: RunningJobClaim) -> Generator[None]:
-    """Stop the process that holds ``claim``, and continue it on every way out but a hard kill.
+def undone(undo: Callable[[], object]) -> Generator[None]:
+    """Run the body and then ``undo``, on every way out but a hard kill.
 
-    Both signals are sent without an ``await``. So a cancellation, which is also what Ctrl-C and a
-    timeout become, cannot overtake the stop or skip the continue. The other guarded signals would
-    end or suspend the test at once; here they act like Ctrl-C.
+    ``undo`` has no ``await``, so a cancellation, which is also what Ctrl-C and a timeout become,
+    cannot skip it. The other guarded signals would end or suspend the test at once; here they act
+    like Ctrl-C.
     """
     before = {number: signal.getsignal(number) for number in _GUARDED}
     interrupt = before[signal.SIGINT]
@@ -112,16 +113,25 @@ def stopped_worker(claim: RunningJobClaim) -> Generator[None]:
     try:
         for number in _GUARDED:
             signal.signal(number, interrupt)
-        set_exact_worker_hold(claim, "stop")
         yield
     finally:
-        for number in _GUARDED:  # a second signal must not interrupt the continue
-            signal.signal(number, signal.SIG_IGN)
         try:
-            set_exact_worker_hold(claim, "continue")
+            for number in _GUARDED:  # a second signal must not interrupt the undoing
+                signal.signal(number, signal.SIG_IGN)
         finally:
-            for number, handler in before.items():
-                signal.signal(number, handler)
+            try:
+                undo()
+            finally:
+                for number, handler in before.items():
+                    signal.signal(number, handler)
+
+
+@contextmanager
+def stopped_worker(claim: RunningJobClaim) -> Generator[None]:
+    """Stop the process that holds ``claim``, and continue it at the end; see :func:`undone`."""
+    with undone(partial(set_exact_worker_hold, claim, "continue")):
+        set_exact_worker_hold(claim, "stop")
+        yield
 
 
 def watch_budget_s(claim: RunningJobClaim) -> float:

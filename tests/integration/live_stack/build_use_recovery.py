@@ -144,6 +144,43 @@ class Seams:
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
 
 
+async def worker_unit(seams: Seams, db_url: str, worker: str) -> str:
+    """The fixed systemd unit that runs ``worker``."""
+    found = await seams.rows(db_url, INCARNATION, (worker,))
+    unit = str(found[0]["authority_binding"]["unit"]) if found else ""
+    # The unit name reaches `sudo systemctl`: only the eight fixed worker units qualify.
+    assert _WORKER_UNIT.fullmatch(unit), f"holder {worker} has no worker unit"
+    return unit
+
+
+async def kill_worker(seams: Seams, unit: str) -> None:
+    """Kill every process of ``unit`` and wait until systemd has seen it end."""
+    seams.sudo("systemctl", "kill", "--signal=SIGKILL", unit)
+    deadline = time.monotonic() + _DEATH_DEADLINE_S
+    while (state := seams.active_state(unit)) not in {"failed", "inactive"}:
+        assert time.monotonic() < deadline, f"{unit} still {state} after SIGKILL"
+        await seams.sleep(0.2)
+
+
+def replaceable_slots(seams: Seams) -> int:
+    """How many slots are started; block if there is none or a unit cannot be killed."""
+    seams.sudo("systemctl", "--version")
+    slots = started_slots(seams.lifecycle("status"))
+    if not slots:
+        raise ScenarioStop(Outcome.BLOCKED, "no worker slot is started")
+    return slots
+
+
+def restart_fleet(seams: Seams, slots: int) -> None:
+    """Replace the fleet after a kill; only ``recover`` resets the ``failed`` unit's identity."""
+    try:
+        for operation in ("stop", "recover"):
+            seams.lifecycle(operation)
+    finally:
+        response = seams.lifecycle("start", str(slots))
+    assert started_slots(response) == slots, f"fleet restart: {response.model_dump_json()}"
+
+
 @dataclass
 class Stranded:
     """A pin whose holder is alive until :meth:`kill`."""
@@ -166,12 +203,8 @@ class Stranded:
 
     async def kill(self) -> dict[str, Any]:
         """Kill the holder and have the lifecycle witness publish its termination."""
-        self.seams.sudo("systemctl", "kill", "--signal=SIGKILL", self.unit)
         self.killed = True
-        deadline = time.monotonic() + _DEATH_DEADLINE_S
-        while (state := self.seams.active_state(self.unit)) not in {"failed", "inactive"}:
-            assert time.monotonic() < deadline, f"{self.unit} still {state} after SIGKILL"
-            await self.seams.sleep(0.2)
+        await kill_worker(self.seams, self.unit)
         await asyncio.to_thread(self.seams.lifecycle, "status")
         incarnation = await self.incarnation()
         assert incarnation["state"] == "terminated" and incarnation["outcome"], (
@@ -206,10 +239,7 @@ async def strand(
     """Leave a pin of the finished install ``job_id``, held by the live worker that ran it."""
     await seams.leave_pin(db_url, job_id)
     (pin,) = await seams.rows(db_url, PINS, ([investigation],))
-    incarnation = await seams.rows(db_url, INCARNATION, (pin["holder_worker_id"],))
-    unit = str(incarnation[0]["authority_binding"]["unit"]) if incarnation else ""
-    # The unit name reaches `sudo systemctl`: only the eight fixed worker units qualify.
-    assert _WORKER_UNIT.fullmatch(unit), f"holder {pin['holder_worker_id']} has no worker unit"
+    unit = await worker_unit(seams, db_url, pin["holder_worker_id"])
     return Stranded(db_url, project, pin, unit, seams)
 
 
@@ -239,10 +269,7 @@ async def restore(
             )
             await recover(stranded)
     finally:
-        for operation in ("stop", "recover"):
-            await asyncio.to_thread(seams.lifecycle, operation)
-        response = await asyncio.to_thread(seams.lifecycle, "start", str(slots))
-    assert started_slots(response) == slots, f"fleet restart: {response.model_dump_json()}"
+        await asyncio.to_thread(restart_fleet, seams, slots)
     left = await seams.rows(stranded.db_url, PINS, ([investigation],))
     assert not left, f"{len(left)} pin(s) left"
 
@@ -268,10 +295,7 @@ async def on_stranded_pin(
     """
     seams = seams or Seams()
     tree, manifest = _fixture()
-    seams.sudo("systemctl", "--version")
-    slots = started_slots(await asyncio.to_thread(seams.lifecycle, "status"))
-    if not slots:
-        raise ScenarioStop(Outcome.BLOCKED, "no started worker slot runs an install")
+    slots = await asyncio.to_thread(replaceable_slots, seams)
     frame = CellRun(run.cell, run.writer)
     lane = lane_for(run.cell)
 

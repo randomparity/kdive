@@ -722,7 +722,7 @@ the ppc64le build of the enterprise base, defined but not yet built or booted on
 cells](live-testing.md#local-orchestration-fault-cells-3117) against the enterprise remote base,
 with the observer access of section 7 (`REMOTE_PROVIDER_SSH`):
 
-- a worker pause;
+- a worker pause, and the end of a worker;
 - a lost provision response;
 - a Postgres outage.
 

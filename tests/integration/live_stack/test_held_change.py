@@ -76,8 +76,9 @@ class _Stack:
 
     def hold(self, claim: RunningJobClaim, action: str) -> str:
         assert claim == _CLAIM
-        ignored = signal.getsignal(signal.SIGTERM) is signal.SIG_IGN
-        assert ignored is (action == "continue"), f"SIGTERM ignored during {action}: {ignored}"
+        ignored = {number for number in _SIGNALS if signal.getsignal(number) is signal.SIG_IGN}
+        expected = set(_SIGNALS) if action == "continue" else set()
+        assert ignored == expected, f"ignored during {action}: {ignored}"
         self.signals.append(action)
         return "0" * 32
 
@@ -305,6 +306,21 @@ def test_a_stop_that_reports_a_failure_is_still_followed_by_a_continue(
     with pytest.raises(AssertionError, match="no answer"), held_change.stopped_worker(_CLAIM):
         raise RuntimeError("the body must not run")
     assert signals == ["stop", "continue"]
+
+
+def test_an_interrupt_before_the_undoing_does_not_skip_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    install, calls = signal.signal, list[str]()
+
+    def interrupted(number: signal.Signals, handler: Any) -> Any:
+        if handler is signal.SIG_IGN and not calls:
+            calls.append("interrupted")
+            raise KeyboardInterrupt
+        return install(number, handler)
+
+    monkeypatch.setattr(signal, "signal", interrupted)
+    with pytest.raises(KeyboardInterrupt), held_change.undone(lambda: calls.append("undone")):
+        pass
+    assert calls == ["interrupted", "undone"]
 
 
 def test_the_worker_is_continued_before_its_lease_ends() -> None:
