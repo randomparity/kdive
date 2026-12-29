@@ -70,9 +70,10 @@ object, between the two, and after both. It checks that only the attempt that wr
 
 Two modules run one test for all operations that keep the guest. `test_teardown_after_changes.py`
 requests a teardown, or a reprovision, after an interrupted change. It checks that nothing destroys
-the guest before both proofs, that it is destroyed once, and that the artifact of its Run remains.
-`test_lost_sessions_and_witness.py` ends every database session during the call, and restarts the
-host while the witness is out. `debug_continue` has no test for the loss of the sessions.
+the guest before both proofs, whichever comes first, that it is destroyed once, and that the
+artifact of its Run remains. `test_lost_sessions_and_witness.py` ends every database session during
+the call, and restarts the host while the witness is out. `debug_continue` has no test for the loss
+of the sessions.
 
 ## Observations for #3921
 

@@ -21,6 +21,7 @@ from tests.integration.ownership.interrupted import (
     Change,
     Dsns,
     each,
+    end_call,
     killed_during,
     open_change,
     recorded,
@@ -59,18 +60,19 @@ async def _goes_on(world: Scene, guests: Guests, change: Change, result: str = "
 def test_losing_every_database_session_during_the_call(
     migrated_url: str, authority_role_dsns: Dsns, guests: Guests, change: Change
 ) -> None:
-    """The caller's session and its locks are gone, but the record still holds the System."""
+    """The caller's sessions are gone, and its change stays open until the call ends."""
+    caller = "kdive_eba_server_" if change.by_server else "kdive_eba_worker_"
 
     async def drive(world: Scene) -> None:
-        async with running(world, change, guests) as end_call:
+        async with running(world, change, guests) as end:
             lost = await world.rows(
-                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                "SELECT usename, pg_terminate_backend(pid) AS ended FROM pg_stat_activity "
                 "WHERE datname = current_database() AND pid <> pg_backend_pid()"
             )
-            assert lost, "nobody had a session"
+            assert any(row["usename"].startswith(caller) and row["ended"] for row in lost), lost
             await world.held(job=change.job_state)
             await open_change(world, change)
-            end_call()
+            end()
         await _goes_on(world, guests, change)
 
     run_change(migrated_url, authority_role_dsns, guests, change, drive)
@@ -80,15 +82,14 @@ def test_losing_every_database_session_during_the_call(
 def test_a_reboot_during_a_witness_outage_keeps_the_hold(
     migrated_url: str, authority_role_dsns: Dsns, guests: Guests, change: Change
 ) -> None:
-    """The provider is done and its host has started again, but nobody has seen the caller end."""
+    """The provider is done and its host has started again, but nobody has seen the caller end.
+
+    The hold of a key change does not depend on the host, so its case shows only the outage.
+    """
 
     async def drive(world: Scene) -> None:
         async with killed_during(world, change, guests) as witness_end:
-            if change is KEY:
-                guests.unblock("script")
-                await guests.wait("ended")
-            else:
-                world.end_call()
+            await end_call(world, change, guests)
             await world.reboot()
             await world.reconcile()
             await world.held(job=change.job_state)

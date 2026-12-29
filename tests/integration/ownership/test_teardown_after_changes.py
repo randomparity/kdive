@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from uuid import UUID
 
+import pytest
+
 from kdive.artifacts.storage import ArtifactWriteRequest
 from kdive.domain.capacity.state import RunState
 from kdive.domain.catalog.artifacts import Sensitivity
@@ -28,6 +30,7 @@ from tests.integration.ownership.interrupted import (
     Change,
     Dsns,
     each,
+    end_call,
     killed_during,
     lose_result,
     open_change,
@@ -109,21 +112,32 @@ async def _removed_once(
     assert world.store.objects[saved["object_key"]] == _REPORT
 
 
+@pytest.mark.parametrize("first", ["caller", "call"])
 @each(RETAINED)
 def test_a_teardown_waits_for_both_proofs_of_the_change_before_it(
-    migrated_url: str, authority_role_dsns: Dsns, guests: Guests, change: Change
+    migrated_url: str, authority_role_dsns: Dsns, guests: Guests, change: Change, first: str
 ) -> None:
+    """Whether the ``first`` to end is the caller or its call, one proof is not enough.
+
+    The hold of a key change needs only the end of its caller.
+    """
+
     async def drive(world: Scene) -> None:
         run, slot = await _save_report(world), await Slot.of(world, queued=False)
         async with killed_during(world, change, guests) as witness_end:
             teardown = await world.request_teardown()
             await slot.end_lease()
             await _waits(world, slot, change, teardown)
-            await witness_end()
-            if not change.ends_with_its_worker:
+            if first == "call":
+                await end_call(world, change, guests)
                 await _waits(world, slot, change, teardown)
-                world.end_call()
-                await open_change(world, change)
+                await witness_end()
+            else:
+                await witness_end()
+                if not change.ends_with_its_worker:
+                    await _waits(world, slot, change, teardown)
+                    await end_call(world, change, guests)
+            await open_change(world, change)
             await world.reconcile()
             result = "partial" if change is KEY else "completed"
             then = [("install", "completed")] if change in _INSTALLS_FIRST else []

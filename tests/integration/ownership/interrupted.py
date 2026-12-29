@@ -191,6 +191,15 @@ async def _attach_here(world: Scene) -> None:
         await changes.save_unsaved()
 
 
+async def end_call(world: Scene, change: Change, guests: Guests) -> None:
+    """Let the call of a killed caller end, with nobody left to hear its result."""
+    if change is KEY:
+        guests.unblock("script")
+        await guests.wait("ended")
+    else:
+        world.end_call()
+
+
 async def lose_result(world: Scene, change: Change) -> None:
     """End ``change`` so that nobody can tell what it did."""
     if change.by_server:
