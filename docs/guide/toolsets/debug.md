@@ -95,9 +95,9 @@ of the call is then unknown, so the next session is refused with `debugger_resul
 the actions in that row has completed. After a read, or if gdb had not connected to the guest yet, nothing
 is unknown and a new session can start while this server runs. The guest stays halted until then if it was halted.
 
-If the System stays held (`system_held`), the virtual machine hangs or another debugger is attached to
-it. The message names the port. The host operator can end the hold without a reboot of the host; the
-runbook "System held by a debugger call" says how.
+If the System stays held (`system_held`), the virtual machine hangs, another debugger is attached to
+it (the message then names the port), or the database does not save the end of the call. The host operator
+can end the hold without a reboot of the host; the runbook "System held by a debugger call" says how.
 
 ## Breakpoints and watchpoints
 

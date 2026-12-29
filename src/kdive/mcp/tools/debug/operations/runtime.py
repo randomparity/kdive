@@ -928,8 +928,9 @@ async def _capability_refusal(
 
 def _entry_not_saved() -> CategorizedError:
     return CategorizedError(
-        "the call was made, but its audit entry could not be saved, so its result is withheld; the "
-        "call changed nothing in the guest and is safe to repeat",
+        "the call was made, but its audit entry could not be saved, so its result is withheld; "
+        "it is safe to repeat, because it only read from the guest (the first call of a session "
+        "also attaches gdb, which halts the guest)",
         category=ErrorCategory.INFRASTRUCTURE_FAILURE,
         details={"reason": "audit_not_saved"},
     )
