@@ -220,6 +220,14 @@ class _Record(Protocol):
 type _LeaveGuest = Callable[[UUID, Callable[[Leave], None]], Awaitable[GuestExecution]]
 
 
+def _cleanup_pending() -> CategorizedError:
+    return CategorizedError(
+        "debug attachment cleanup is pending",
+        category=ErrorCategory.INFRASTRUCTURE_FAILURE,
+        details={"reason": "debug_cleanup_pending"},
+    )
+
+
 class ReapFailure(Exception):
     """Local cleanup failed after gdb had left the guest in the state ``guest``."""
 
@@ -342,11 +350,7 @@ class DebugEngineRuntime:
             try:
                 self.reap(session_id)
             except Exception as exc:
-                raise CategorizedError(
-                    "debug attachment cleanup is pending",
-                    category=ErrorCategory.INFRASTRUCTURE_FAILURE,
-                    details={"reason": "debug_cleanup_pending"},
-                ) from exc
+                raise _cleanup_pending() from exc
             existing = None
         if existing is not None:
             return existing
@@ -365,11 +369,7 @@ class DebugEngineRuntime:
             else:
                 failure.attachment.cleanup_pending = True
                 self._registry.register(session_id, failure.attachment)
-            raise CategorizedError(
-                "debug attachment cleanup is pending",
-                category=ErrorCategory.INFRASTRUCTURE_FAILURE,
-                details={"reason": "debug_cleanup_pending"},
-            ) from failure
+            raise _cleanup_pending() from failure
         self._registry.register(session_id, attachment)
         return attachment
 
@@ -409,6 +409,8 @@ class DebugEngineRuntime:
             )
         attached = self._registry.get(str(session.id))
         reuse = attached is not None and not attached.cleanup_pending
+        if not reuse:
+            await self._end_predecessors(session)
         attachment = await self._call(
             session,
             None if reuse else EffectOperation.DEBUG_ATTACH,
@@ -418,6 +420,27 @@ class DebugEngineRuntime:
         if attachment.execution == "running" and not while_running:
             raise inferior_running()
         return await self._call(session, change, lambda: op(self._engine, attachment))
+
+    async def _end_predecessors(self, session: DebugSession) -> None:
+        """Let the gdb of an ended session leave the port, which serves one connection at a time.
+
+        Without this the attach would get no answer until the sweep has ended that gdb.
+        """
+        endpoint = TransportHandleData.decode(session.transport_handle or "")
+        for other in self._registry.ids():
+            attachment = self._registry.get(other)
+            if (
+                other != str(session.id)
+                and attachment is not None
+                and (attachment.rsp_host, attachment.rsp_port) == (endpoint.host, endpoint.port)
+            ):
+                if attachment.cleanup_pending:
+                    raise _cleanup_pending()  # the sweep tries again
+                try:
+                    async with self.lock_for(other):
+                        await self._end(other)
+                except ReapFailure as exc:
+                    raise _cleanup_pending() from exc
 
     async def _call[T](
         self,
@@ -615,19 +638,16 @@ class DebugRuntimeResolver:
                 self._runtimes[binding.cache_key] = runtime
             return runtime
 
-    def start_refusal(self, runtime: ProviderRuntime) -> CategorizedError | None:
-        """Return why no gdb session may be started, because its calls would be refused."""
+    async def own_run(
+        self, conn: AsyncConnection, runtime: ProviderRuntime
+    ) -> UUID | CategorizedError | None:
+        """Return the start of this server that a new gdb session belongs to, or its refusal."""
         if self._changes is None:
             return None
         try:
-            self._changes.require_recordable(runtime)
+            return await self._changes.own_run(conn, runtime)
         except CategorizedError as exc:
             return exc
-        return None
-
-    async def own_run(self, conn: AsyncConnection) -> UUID | None:
-        """Return the start of this server that new gdb sessions belong to."""
-        return None if self._changes is None else await self._changes.own_run(conn)
 
     async def sweep_once(self, pool: AsyncConnectionPool) -> None:
         with self._guard:

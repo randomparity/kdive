@@ -188,6 +188,10 @@ def _resolved_connector_for_run(
             )
         except CategorizedError as exc:
             return ToolResponse.failure_from_error(str(run.id), exc)
+        own_run = (
+            None if runtime_resolver is None else await runtime_resolver.own_run(conn, runtime)
+        )
+        refused = isinstance(own_run, CategorizedError)
         return _AttachResources(
             connector=runtime.connector,
             system_handle=runtime.system_handle,
@@ -195,12 +199,8 @@ def _resolved_connector_for_run(
             supported_debug_transports=runtime.support.debug_transports,
             provider=runtime.support.component_sources.provider,
             live_introspector=runtime.live_introspector,
-            gdb_refusal=(
-                None if runtime_resolver is None else runtime_resolver.start_refusal(runtime)
-            ),
-            service_run=(
-                None if runtime_resolver is None else await runtime_resolver.own_run(conn)
-            ),
+            gdb_refusal=own_run if refused else None,
+            service_run=None if refused else own_run,
         )
 
     return connector_for_run

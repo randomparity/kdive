@@ -289,6 +289,15 @@ def _handlers(world: _World) -> DebugSessionHandlers:
     )
 
 
+async def _start(world: _World, transport: str = "gdbstub") -> ToolResponse:
+    async with world.pool.connection() as conn:
+        row = await (await conn.execute("SELECT id FROM runs")).fetchone()
+    assert row is not None
+    return await _handlers(world).start_session(
+        world.pool, request_context(), run_id=str(row[0]), transport=transport
+    )
+
+
 async def _end(world: _World) -> ToolResponse:
     return await _handlers(world).end_session(world.pool, request_context(), world.session)
 
@@ -436,12 +445,7 @@ def test_only_a_new_gdb_session_belongs_to_the_start_of_the_server(
 ) -> None:
     async def drive(world: _World) -> None:
         await _end(world)
-        async with world.pool.connection() as conn:
-            row = await (await conn.execute("SELECT id FROM runs")).fetchone()
-        assert row is not None
-        started = await _handlers(world).start_session(
-            world.pool, request_context(), run_id=str(row[0]), transport=transport
-        )
+        started = await _start(world, transport)
         assert started.status == "live", started
         async with world.pool.connection() as conn:
             cursor = await conn.execute(
@@ -453,5 +457,36 @@ def test_only_a_new_gdb_session_belongs_to_the_start_of_the_server(
         if gdb:
             world.session = started.object_id
             assert (await world.call("debug.set_breakpoint")).error_category is None
+
+    _run(migrated_url, drive)
+
+
+@pytest.mark.parametrize("kill_fails", [False, True])
+def test_a_new_session_waits_until_the_gdb_of_the_old_one_has_left(
+    migrated_url: str, kill_fails: bool
+) -> None:
+    """The port serves one connection, so the attach would get no answer before."""
+
+    async def drive(world: _World) -> None:
+        await _end(world)  # the seeded session names a port that the fake does not use
+        world.session = (await _start(world)).object_id
+        await world.call("debug.list_threads")
+        old = _attachment(world)
+        await _set(world, "UPDATE debug_sessions SET state = 'detached'")
+        world.session = (await _start(world)).object_id
+        if kill_fails:
+            with patch.object(old.controller, "kill", side_effect=OSError):
+                for _ in range(2):
+                    refused = await world.call("debug.list_threads")
+                    assert refused.data["reason"] == "debug_cleanup_pending"
+            await world.owner.sweep_once(world.pool)
+        assert (await world.call("debug.set_breakpoint")).error_category is None
+        assert old.controller_exited and not _attachment(world).cleanup_pending
+        assert [operation for operation, _result in await world.changes()] == [
+            "debug_attach",
+            "debug_detach",
+            "debug_attach",
+            "debug_breakpoint",
+        ]
 
     _run(migrated_url, drive)

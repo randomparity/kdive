@@ -74,6 +74,7 @@ end of the session. The first call of a session attaches gdb, so it is recorded 
 | `debugger_result_unknown` | An earlier call was cut off, because gdb did not answer or the server was lost, and nobody can tell what it did | `runs.boot` with `force=true`, `control.power` with `off`, `systems.reprovision` or `systems.teardown` |
 | `change_result_unknown` | Nobody can tell what an install, boot, power action or SysRq command did | `systems.reprovision` or `systems.teardown` |
 | `service_run_missing` | Nobody recorded the start of this server | The host operator must run it as a systemd service |
+| `service_run_refused` | The database refuses the recorded start of this server | The host operator must check that the database login of the server has the role `kdive_server`, and restart the server |
 | `provider_change_not_recoverable` | The provider is remote-libvirt | Not possible for now; `drgn-live` sessions work |
 | `transport_stall` | gdb did not answer, or died, and was ended. If it dies while `debug.continue` waits, the error comes only at the end of the wait | `debug.end_session`, then `debug.start_session` |
 | `debugger_lost` | gdb was ended after an earlier `transport_stall` | `debug.end_session`, then `debug.start_session` |

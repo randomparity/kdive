@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Literal
@@ -94,7 +95,8 @@ class DebugChanges:
         record = self.require_recordable(runtime)
 
         async def check(conn: AsyncConnection, system_id: UUID) -> System:
-            return await _require_same_guest(conn, session.id, system_id, await self.own_run(conn))
+            own_run = await self.own_run(conn, runtime)
+            return await _require_same_guest(conn, session.id, system_id, own_run)
 
         effect = await self._begin(runtime, session.id, operation, check)
         assert effect is not None  # the check refuses, or returns the System
@@ -184,9 +186,25 @@ class DebugChanges:
         # At the same time, so that a lost database delays a shutdown by one timeout only.
         await asyncio.gather(*map(self._save, changes))
 
-    async def own_run(self, conn: AsyncConnection) -> UUID | None:
-        """Return this start of the server, or ``None`` where no witness recorded it."""
-        return None if self._credential is None else await own_service_run(conn, self._credential)
+    async def own_run(self, conn: AsyncConnection, runtime: ProviderRuntime) -> UUID:
+        """Return this start of the server, to which a new gdb session belongs.
+
+        Raises:
+            CategorizedError: The calls of such a session would be refused.
+        """
+        self.require_recordable(runtime)
+        assert self._credential is not None  # checked by the line above
+        run = None
+        with suppress(psycopg.errors.InsufficientPrivilege):
+            run = await own_service_run(conn, self._credential)
+        if run is None:
+            raise _refusal(
+                "the database refuses the recorded start of this server; ask the host operator to "
+                "check that the database login of the server has the role kdive_server, and to "
+                "restart the server",
+                "service_run_refused",
+            )
+        return run
 
     async def _begin(
         self,
@@ -293,14 +311,14 @@ def _end_of_stalled(stall: DebuggerStalled, runtime: ProviderRuntime, effect: Ef
 
 
 async def _require_same_guest(
-    conn: AsyncConnection, session_id: UUID, system_id: UUID, own_run: UUID | None
+    conn: AsyncConnection, session_id: UUID, system_id: UUID, own_run: UUID
 ) -> System:
     """Return the System if the session still belongs to its guest. The caller holds the lock."""
     await require_free(conn, system_id)
     session = await DEBUG_SESSIONS.get(conn, session_id)
     if session is None or session.state is not DebugSessionState.LIVE:
         raise _refusal("this debug session has ended", "not_live")
-    if own_run is None or session.service_run != own_run:
+    if session.service_run != own_run:
         raise _refusal(
             "the server was restarted after this session had started, and its gdb is gone; end "
             "it and start a new session",

@@ -163,6 +163,10 @@ async def _old(case: _Case) -> None:
     await case.owner.execute("UPDATE debug_sessions SET service_run = NULL")
 
 
+async def _own_run_ended(case: _Case) -> None:
+    await case.owner.execute("SELECT record_service_end(id) FROM service_runs")
+
+
 async def _no_run(case: _Case) -> None:
     case.changes._credential = None
 
@@ -187,6 +191,7 @@ async def _no_recording(case: _Case) -> None:
         (_unknown, "debugger_result_unknown"),
         (_other_run, "session_outdated"),
         (_old, "session_outdated"),
+        (_own_run_ended, "service_run_refused"),
         (_no_run, "service_run_missing"),
         (_no_recovery, "provider_change_not_recoverable"),
         (_no_recording, "provider_change_not_recoverable"),
@@ -607,5 +612,17 @@ def test_a_gdb_that_failed_to_leave_makes_the_guest_unknown(
         with pytest.raises(CategorizedError) as refused:
             await case.make()
         assert refused.value.details["reason"] == "debugger_result_unknown"
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_login_without_the_role_of_the_server_starts_no_session(
+    migrated_url: str, authority_role_dsns: Callable[[str], str]
+) -> None:
+    async def drive(case: _Case) -> None:
+        async with await connect(authority_role_dsns("kdive_reconciler")) as conn:
+            with pytest.raises(CategorizedError, match="the role kdive_server") as refused:
+                await case.changes.own_run(conn, case.runtime)
+        assert refused.value.details["code"] == "service_run_refused"
 
     _run(migrated_url, authority_role_dsns, drive)
