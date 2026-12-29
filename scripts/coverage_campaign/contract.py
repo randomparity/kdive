@@ -84,15 +84,20 @@ _PROVIDER_REFUSALS = {
     ),
 }
 # The gdbstub capability each tool's functional proof needs (ADR-0878). The list and clear proofs
-# need an armed watchpoint, so they need it although only debug.set_watchpoint refuses.
+# need an armed watchpoint, so they need it although only debug.set_watchpoint refuses. The module
+# tools walk module memory, which lies outside the linear map.
 DEBUG_NEEDS: dict[str, DebugCapability] = {
     "debug.advance": DebugCapability.SINGLE_STEP,
     "debug.clear_watchpoint": DebugCapability.HW_WATCHPOINT,
     "debug.list_watchpoints": DebugCapability.HW_WATCHPOINT,
     "debug.set_watchpoint": DebugCapability.HW_WATCHPOINT,
+    "debug.list_modules": DebugCapability.NONLINEAR_MEMORY,
+    "debug.load_module_symbols": DebugCapability.NONLINEAR_MEMORY,
 }
-# The product call that refuses a missing capability, and its not_implemented code (ADR-0712).
-REFUSAL_CODES: dict[DebugCapability, tuple[str, str]] = {
+# The product call that refuses a missing capability, and its not_implemented code (ADR-0712,
+# ADR-0878). None: each tool that needs the capability refuses itself.
+REFUSAL_CODES: dict[DebugCapability, tuple[str | None, str]] = {
+    DebugCapability.NONLINEAR_MEMORY: (None, "module_memory_unsupported"),
     DebugCapability.SINGLE_STEP: ("debug.advance", "single_step_unsupported"),
     DebugCapability.HW_WATCHPOINT: ("debug.set_watchpoint", "watchpoint_unsupported"),
 }
@@ -406,6 +411,8 @@ def system_accel(accelerator: str) -> str:
 def _debug_refusal(cell: Cell, need: DebugCapability) -> Cell:
     """``cell`` as the ADR-0712 refusal of a capability its gdbstub lacks (ADR-0878)."""
     tool, code = REFUSAL_CODES[need]
+    tool = tool or cell.operation
+    adr = "ADR-0878" if need is DebugCapability.NONLINEAR_MEMORY else "ADR-0712"
     return replace(
         cell,
         observation=(
@@ -415,7 +422,7 @@ def _debug_refusal(cell: Cell, need: DebugCapability) -> Cell:
         ),
         kind="unsupported",
         unsupported_reason=(
-            f"ADR-0712: the {cell.guest_arch} {cell.accelerator} gdbstub has no {need}; "
+            f"{adr}: the {cell.guest_arch} {cell.accelerator} gdbstub has no {need}; "
             f"{tool} refuses with not_implemented code {code}"
         ),
     )

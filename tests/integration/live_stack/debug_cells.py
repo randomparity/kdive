@@ -1229,7 +1229,8 @@ async def load_module_symbols_body(s: Session) -> dict[str, object]:
 
 def _refusal(s: Session) -> tuple[str, str]:
     """The call that refuses the capability the cell's tool needs, and its code (ADR-0712)."""
-    return REFUSAL_CODES[DEBUG_NEEDS[s.run.cell.operation]]
+    tool, code = REFUSAL_CODES[DEBUG_NEEDS[s.run.cell.operation]]
+    return tool or s.run.cell.operation, code
 
 
 async def advance_refused_body(s: Session) -> dict[str, object]:
@@ -1268,10 +1269,23 @@ async def watchpoint_refused_body(s: Session) -> dict[str, object]:
     return {**refused, "refused_call": tool, "listed": 0, "memory_read": True}
 
 
+async def module_refused_body(s: Session) -> dict[str, object]:
+    """The module tool refuses with its code, and the session still reads the linear map."""
+    tool, code = _refusal(s)
+    session_id = await s.start()
+    extra = {"module": MODULE} if tool == "debug.load_module_symbols" else {}
+    refused = require_refusal(await s.through(tool, session_id=session_id, **extra), code)
+    await s.word(session_id, WATCH)
+    await s.end(session_id)
+    return {**refused, "memory_read": True}
+
+
 REFUSALS: dict[str, Callable[[Session], Awaitable[dict[str, object]]]] = {
     "debug.advance": advance_refused_body,
     "debug.clear_watchpoint": watchpoint_refused_body,
+    "debug.list_modules": module_refused_body,
     "debug.list_watchpoints": watchpoint_refused_body,
+    "debug.load_module_symbols": module_refused_body,
     "debug.set_watchpoint": watchpoint_refused_body,
 }
 

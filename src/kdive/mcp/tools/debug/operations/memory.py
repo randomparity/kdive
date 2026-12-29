@@ -12,6 +12,7 @@ from kdive.mcp.auth import current_context
 from kdive.mcp.responses import ToolResponse
 from kdive.mcp.tools import _docmeta
 from kdive.mcp.tools.debug.operations.runtime import (
+    CapabilityRequirement,
     DebugRuntimeResolver,
     _EngineOp,
     _gdbmi_maturity,
@@ -20,6 +21,22 @@ from kdive.mcp.tools.debug.operations.runtime import (
 )
 from kdive.providers.ports.debug import GdbMiAttachment, GdbMiEngine
 from kdive.providers.shared.debug_common.gdbmi.core.engine import MAX_MEMORY_READ_BYTES
+from kdive.providers.shared.debug_common.gdbmi.policy.capabilities import (
+    DebugCapability,
+    in_ppc64_linear_map,
+)
+
+# Required only for a range outside the window; the gdbstub can read the rest (ADR-0878).
+_OUTSIDE_LINEAR_MAP_REQUIREMENT = CapabilityRequirement(
+    capability=DebugCapability.NONLINEAR_MEMORY,
+    code="address_outside_linear_map",
+    detail=(
+        "the gdbstub of this target reads only the kernel linear map, a range from "
+        "0xc000000000000000 up to but not including 0xc008000000000000; read other memory "
+        "with introspect.script on a drgn-live session"
+    ),
+    next_actions=("introspect.script", "debug.resolve_symbol"),
+)
 
 
 def register(app: FastMCP, pool: AsyncConnectionPool, runtime: DebugRuntimeResolver) -> None:
@@ -91,7 +108,11 @@ def _register_debug_read_memory(
         """Read raw memory bytes from a live DebugSession (bounded by byte_count). Contributor.
 
         The target must be stopped first (halt it with debug.interrupt or hit a breakpoint); a
-        running kernel has no stable memory image to read.
+        running kernel has no stable memory image to read. A ppc64le guest under KVM reads only
+        ranges inside 0xc000000000000000 (included) to 0xc008000000000000 (excluded); any other
+        range returns not_implemented with code address_outside_linear_map. An address there
+        above the guest's RAM is not refused and reads physical address space, which can be a
+        device. Use introspect.script on a drgn-live session for other memory.
         """
         return await run_engine_op_with_resolver(
             pool,
@@ -100,6 +121,9 @@ def _register_debug_read_memory(
             runtime,
             _read_memory_op(session_id, address, byte_count),
             audit=_op_audit("debug.read_memory", address=f"0x{address:x}", byte_count=byte_count),
+            requires=None
+            if in_ppc64_linear_map(address, byte_count)
+            else _OUTSIDE_LINEAR_MAP_REQUIREMENT,
         )
 
 

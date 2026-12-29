@@ -184,7 +184,9 @@ func when gdb reports it.
 
 List loaded kernel modules (name, base address, whether symbols are loaded).
 
-Requires contributor.
+Requires contributor. A ppc64le guest under KVM returns not_implemented with code
+module_memory_unsupported; use introspect.run (helper 'modules') on a drgn-live
+session there.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
@@ -243,7 +245,9 @@ List all watchpoints on a live DebugSession. Requires contributor.
 
 Load one loaded module's symbols at its current base on a live DebugSession.
 
-Requires contributor.
+Requires contributor. A ppc64le guest under KVM returns not_implemented with code
+module_memory_unsupported; read module data with introspect.script on a drgn-live
+session there.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
@@ -279,7 +283,11 @@ a <name>@entry row holding its value at function entry.
 Read raw memory bytes from a live DebugSession (bounded by byte_count). Contributor.
 
 The target must be stopped first (halt it with debug.interrupt or hit a breakpoint); a
-running kernel has no stable memory image to read.
+running kernel has no stable memory image to read. A ppc64le guest under KVM reads only
+ranges inside 0xc000000000000000 (included) to 0xc008000000000000 (excluded); any other
+range returns not_implemented with code address_outside_linear_map. An address there
+above the guest's RAM is not refused and reads physical address space, which can be a
+device. Use introspect.script on a drgn-live session for other memory.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|

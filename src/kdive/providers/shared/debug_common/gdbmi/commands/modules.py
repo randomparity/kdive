@@ -17,6 +17,7 @@ from kdive.providers.shared.debug_common.gdbmi.policy.debuginfo import (
 from kdive.security.secrets.redaction import Redactor
 
 MAX_MODULES = 512
+_MAX_GDB_REASON = 300
 _MODULE_BASE_FIELDS = ("mem[0].base", "core_layout.base")
 _MODULE_NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
 _BUILD_ID_BYTES = 20
@@ -190,22 +191,46 @@ def _module_base(
     if base_field:
         expr = f"((struct module *)0x{module_ptr:x})->{base_field}"
         return _module_eval_optional(host, attachment, expr), base_field
+    reasons: list[str] = []
     for candidate in _MODULE_BASE_FIELDS:
         expr = f"((struct module *)0x{module_ptr:x})->{candidate}"
-        base = _module_eval_optional(host, attachment, expr)
+        try:
+            value = evaluate_value(host.execute_mi_command(attachment, _eval_command(expr)))
+        except CategorizedError as exc:
+            _raise_unless_decode_failure(exc)
+            # Each field keeps its own reason: an unreadable address on one field must not
+            # be hidden by "no member" on a field this kernel's layout does not have.
+            reasons += [f"{candidate}: {msg}" for msg in [_gdb_message(exc)] if msg]
+            continue
+        base = _hex_from(value)
         if base is not None:
             return base, candidate
     raise CategorizedError(
         "gdb/MI could not read any known module base-address field",
         category=ErrorCategory.DEBUG_ATTACH_FAILURE,
-        details={"code": "module_decode_failed", "fields": list(_MODULE_BASE_FIELDS)},
+        details={
+            "code": "module_decode_failed",
+            "fields": list(_MODULE_BASE_FIELDS),
+            **_gdb_reason("; ".join(reasons)),
+        },
     )
 
 
-def _module_walk_error(exc: CategorizedError) -> CategorizedError:
+def _gdb_message(exc: CategorizedError) -> str | None:
+    """gdb's ``^error`` text, which the engine redacted when it raised ``exc``."""
     payload = exc.details.get("payload")
     msg = payload.get("msg") if isinstance(payload, dict) else None
-    if isinstance(msg, str) and _RUNNING_RE.search(msg):
+    return msg if isinstance(msg, str) else None
+
+
+def _gdb_reason(message: str | None) -> dict[str, object]:
+    """The ``gdb_reason`` detail for ``message``, capped; empty when gdb gave none."""
+    return {"gdb_reason": message[:_MAX_GDB_REASON]} if message else {}
+
+
+def _module_walk_error(exc: CategorizedError) -> CategorizedError:
+    msg = _gdb_message(exc)
+    if msg is not None and _RUNNING_RE.search(msg):
         return CategorizedError(
             "gdb/MI cannot read the module list while the inferior is running",
             category=ErrorCategory.DEBUG_ATTACH_FAILURE,
@@ -214,7 +239,7 @@ def _module_walk_error(exc: CategorizedError) -> CategorizedError:
     return CategorizedError(
         "gdb/MI could not read the kernel module list",
         category=ErrorCategory.DEBUG_ATTACH_FAILURE,
-        details={"code": "module_decode_failed"},
+        details={"code": "module_decode_failed", **_gdb_reason(msg)},
     )
 
 
@@ -307,7 +332,11 @@ def _add_symbol_file(
         raise CategorizedError(
             f"gdb/MI add-symbol-file failed for {module!r}",
             category=ErrorCategory.DEBUG_ATTACH_FAILURE,
-            details={"code": "add_symbol_failed", "module": module},
+            details={
+                "code": "add_symbol_failed",
+                "module": module,
+                **_gdb_reason(_gdb_message(exc)),
+            },
         ) from exc
 
 

@@ -120,7 +120,11 @@ can end the hold without a reboot of the host; the runbook "System held by a deb
 - `debug.list_threads` — list the guest CPUs (gdbstub threads) and which one reads use.
 - `debug.select_thread` — choose the CPU that register and stack reads act on, or clear the choice.
 - `debug.read_registers` — read the CPU registers at the halt; `data.thread_id` names the CPU read.
-- `debug.read_memory` — read kernel memory at an address.
+- `debug.read_memory` — read kernel memory at an address. A ppc64le guest under KVM reads only
+  ranges inside `0xc000000000000000` (included) to `0xc008000000000000` (excluded); any other range
+  returns `not_implemented` with `address_outside_linear_map`. An address in that window above the
+  guest's RAM is not refused and reads physical address space, which can be a device. Read other
+  memory with `introspect.script` on a `drgn-live` session.
 - `debug.resolve_symbol` — resolve a symbol name to an address.
 - `debug.backtrace` — unwind the call stack at the halt; `data.thread_id` names the CPU walked.
 - `debug.read_frame` — read one stack frame with its arguments and locals.
@@ -148,3 +152,7 @@ prerequisites: resource://kdive/docs/guide/toolsets/introspect.md.
 
 - `debug.list_modules` — list the loaded kernel modules and their base addresses.
 - `debug.load_module_symbols` — load a module's debug symbols so its frames resolve.
+
+A ppc64le guest under KVM refuses both with `not_implemented` and `module_memory_unsupported`,
+because its gdbstub cannot read module memory. List the modules there with `introspect.run`
+(helper `modules`), and read module data with `introspect.script`, both on a `drgn-live` session.
