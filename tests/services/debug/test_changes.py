@@ -7,6 +7,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from typing import Any
+from unittest.mock import Mock
 from uuid import UUID, uuid4
 
 import psycopg
@@ -20,6 +21,14 @@ from kdive.providers.core.runtime import DebugCapabilities, ProviderRuntime
 from kdive.providers.fault_inject.composition import build_runtime
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
+from kdive.providers.ports.debug import DebuggerStalled
+from kdive.providers.ports.work_status import (
+    ChangeTarget,
+    RecordedChange,
+    WorkAnswer,
+    WorkFound,
+    WorkState,
+)
 from kdive.services.debug import changes as debug_changes
 from kdive.services.debug.changes import DebugChanges
 from kdive.services.effects import EffectOperation, EffectResult, SystemHeld, is_held
@@ -37,6 +46,7 @@ class _Case:
     system: UUID
     session: UUID
     calls: int = 0
+    gdb_gone: bool = True
 
     async def make(self, call: Callable[[], Any] | None = None) -> Any:
         session = await DEBUG_SESSIONS.get(self.owner, self.session)
@@ -151,6 +161,13 @@ async def _no_recovery(case: _Case) -> None:
     case.runtime = replace(case.runtime, change_recovery=None, binding=None)
 
 
+async def _no_recording(case: _Case) -> None:
+    debug = case.runtime.debug
+    assert debug is not None
+    plain = DebugCapabilities(attach_seam=debug.attach_seam, engine=debug.engine)
+    case.runtime = replace(case.runtime, debug=plain, binding=None)
+
+
 @pytest.mark.parametrize(
     ("prepare", "code"),
     [
@@ -160,6 +177,7 @@ async def _no_recovery(case: _Case) -> None:
         (_unknown, "debugger_result_unknown"),
         (_no_run, "service_run_missing"),
         (_no_recovery, "provider_change_not_recoverable"),
+        (_no_recording, "provider_change_not_recoverable"),
     ],
 )
 def test_a_refused_call_is_neither_made_nor_saved(
@@ -311,23 +329,125 @@ def test_unsaved_ends_do_not_wait_for_each_other(
 
         monkeypatch.setattr(debug_changes, "settle_service_change", settle)
         for _ in range(3):
-            case.changes._unsaved[uuid4()] = (case.system, EffectResult.COMPLETED)
+            case.changes._unsaved[uuid4()] = debug_changes._End(case.system, EffectResult.COMPLETED)
         await case.changes.save_unsaved()
         assert not case.changes._unsaved
 
     _run(migrated_url, authority_role_dsns, drive)
 
 
-def test_a_provider_that_does_not_record_makes_the_call_as_before(
+def _stall(case: _Case, *, reached_guest: bool = True, gone: bool = True) -> DebuggerStalled:
+    cause = CategorizedError("no answer", category=ErrorCategory.INFRASTRUCTURE_FAILURE)
+    case.gdb_gone = gone
+    return DebuggerStalled(cause, reached_guest=reached_guest, end_gdb=lambda: case.gdb_gone)
+
+
+async def _make_stalled(case: _Case, **stall: Any) -> str:
+    """Make a call that gdb does not answer, and return what the caller is told."""
+
+    def call() -> None:
+        raise _stall(case, **stall)
+
+    with pytest.raises(CategorizedError) as raised:
+        await case.make(call)
+    assert raised.value.details["code"] == "transport_stall"
+    return str(raised.value)
+
+
+def test_a_stalled_call_is_closed_as_unknown_once_the_provider_is_done(
     migrated_url: str, authority_role_dsns: Callable[[str], str]
 ) -> None:
     async def drive(case: _Case) -> None:
-        debug = case.runtime.debug
-        assert debug is not None
-        plain = DebugCapabilities(attach_seam=debug.attach_seam, engine=debug.engine)
-        case.runtime = replace(case.runtime, debug=plain, binding=None)
-        case.changes._credential = None
+        assert "stays held" not in await _make_stalled(case)
+        assert await case.results() == [("debug_breakpoint", "unknown", "service")]
+        with pytest.raises(CategorizedError) as refused:
+            await case.make()
+        assert refused.value.details["reason"] == "debugger_result_unknown"
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_stalled_call_holds_its_system_until_the_provider_is_done(
+    migrated_url: str, authority_role_dsns: Callable[[str], str], caplog: pytest.LogCaptureFixture
+) -> None:
+    async def drive(case: _Case) -> None:
+        answers = [
+            WorkAnswer(WorkState.UNKNOWN, detail="port 5 is still open"),
+            WorkAnswer(WorkState.RUNNING),
+            WorkAnswer(WorkState.WRONG_TARGET),
+        ]
+        asked: list[tuple[RecordedChange, ChangeTarget]] = []
+
+        class Status:
+            def check_work(self, change: RecordedChange, target: ChangeTarget) -> WorkAnswer:
+                asked.append((change, target))
+                if answers:
+                    return answers.pop(0)
+                return WorkAnswer(WorkState.FINISHED, WorkFound.UNKNOWN)
+
+        case.runtime = replace(case.runtime, work_status=Status())
+        told = await _make_stalled(case)
+        assert "stays held" in told and "port 5 is still open" in told
+        assert await case.results() == [("debug_breakpoint", None, None)]
+        with pytest.raises(SystemHeld):
+            await case.make()
+
+        for _ in range(2):
+            await case.changes.save_unsaved()
+            assert await case.held()
+        await case.changes.save_unsaved(shutdown=True)  # the reconciler goes on from here
+        assert len(asked) == 3 and await case.held()
+
+        await case.changes.save_unsaved()
+        assert await case.results() == [("debug_breakpoint", "unknown", "service")]
+        assert len(set(asked)) == 1 and asked[0][1].system_id == case.system
+        assert asked[0][0].operation == "debug_breakpoint" and case.calls == 1
+        assert not case.changes._unsaved
+
+    _run(migrated_url, authority_role_dsns, drive)
+    assert "stays held" in caplog.text
+
+
+@pytest.mark.parametrize("reached_guest", [False, True])
+def test_a_gdb_that_cannot_be_ended_holds_its_system(
+    migrated_url: str, authority_role_dsns: Callable[[str], str], reached_guest: bool
+) -> None:
+    async def drive(case: _Case) -> None:
+        told = await _make_stalled(case, reached_guest=reached_guest, gone=False)
+        assert "gdb process could not be ended" in told
+        await case.changes.save_unsaved()
+        assert await case.held()
+        case.gdb_gone = True
+        await case.changes.save_unsaved()
+        result = "unknown" if reached_guest else "partial"
+        assert await case.results() == [("debug_breakpoint", result, "service")]
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_gdb_that_stalled_before_it_connected_needs_no_other_proof(
+    migrated_url: str, authority_role_dsns: Callable[[str], str]
+) -> None:
+    async def drive(case: _Case) -> None:
+        status = Mock(spec=["check_work"])
+        case.runtime = replace(case.runtime, work_status=status)
+        assert "stays held" not in await _make_stalled(case, reached_guest=False)
+        assert await case.results() == [("debug_breakpoint", "partial", "service")]
+        status.check_work.assert_not_called()
         assert await case.make() == "answer"
-        assert await case.results() == []
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_check_that_fails_proves_nothing_and_ends_neither_sweep_nor_shutdown(
+    migrated_url: str, authority_role_dsns: Callable[[str], str]
+) -> None:
+    async def drive(case: _Case) -> None:
+        status = Mock(spec=["check_work"])
+        status.check_work.side_effect = RuntimeError("surprise")
+        case.runtime = replace(case.runtime, work_status=status)
+        assert "the check failed (RuntimeError)" in await _make_stalled(case)
+        await case.changes.save_unsaved()
+        assert await case.held()
 
     _run(migrated_url, authority_role_dsns, drive)

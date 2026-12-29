@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import time
 
 from pygdbmi.constants import GdbTimeoutError
 
@@ -27,12 +28,25 @@ class PygdbmiController:  # pragma: no cover - live_vm
         self._controller = GdbController(command=command)
 
     def write(self, command: str, *, timeout_sec: float) -> list[dict[str, object]]:
+        """Return gdb's answer and the messages around it.
+
+        pygdbmi may return on a message that comes before the answer. The next command would then
+        take the late answer for its own.
+        """
+        deadline = time.monotonic() + timeout_sec
         try:
-            return self._controller.write(
+            records = self._controller.write(
                 command, timeout_sec=timeout_sec, raise_error_on_timeout=True
             )
+            while not any(record["type"] == "result" for record in records):
+                if (left := deadline - time.monotonic()) <= 0:
+                    raise timeout_error(command, timeout_sec)
+                records += self._controller.get_gdb_response(
+                    timeout_sec=left, raise_error_on_timeout=True
+                )
         except GdbTimeoutError as exc:
             raise timeout_error(command, timeout_sec) from exc
+        return records
 
     def read(self, *, timeout_sec: float) -> list[dict[str, object]]:
         return self.get_gdb_response(timeout_sec=timeout_sec, raise_error_on_timeout=False)
@@ -50,12 +64,18 @@ class PygdbmiController:  # pragma: no cover - live_vm
             return []
 
     def exit(self) -> None:
+        self._end(kill=False)
+
+    def kill(self) -> None:
+        self._end(kill=True)
+
+    def _end(self, *, kill: bool) -> None:
         process = self._controller.gdb_process
         if process is None:
             return
         try:
             if process.poll() is None:
-                process.terminate()
+                process.kill() if kill else process.terminate()
             try:
                 process.wait(timeout=2.0)
             except subprocess.TimeoutExpired:

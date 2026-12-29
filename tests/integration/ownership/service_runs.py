@@ -24,7 +24,7 @@ from kdive.services import effects
 from kdive.services.effects import EffectOperation, EffectResult
 from tests.integration.ownership.converted import Scene, _shared_inventory, kill_service
 from tests.integration.ownership.workers import SPAWN
-from tests.support.effects import add_service_run
+from tests.support.effects import BOOT_1, add_service_run
 
 LOCAL = "fault-inject://here"
 
@@ -96,12 +96,16 @@ class ServiceProcess:
 
 @asynccontextmanager
 async def service_process(
-    world: Scene, service: str, child_main: Callable[..., None] = _child, *extra: Any
+    world: Scene,
+    service: str,
+    child_main: Callable[..., None] = _child,
+    *extra: Any,
+    boot_id: str = BOOT_1,
 ) -> AsyncGenerator[ServiceProcess]:
-    """Start the service and wait until its call is running."""
+    """Start the service, on the boot that ``boot_id`` names, and wait until its call is running."""
     witness_dsn = world.dsn("kdive_lifecycle_witness")
     async with await psycopg.AsyncConnection.connect(witness_dsn, autocommit=True) as witness:
-        run, credential = await add_service_run(witness, service)
+        run, credential = await add_service_run(witness, service, boot_id=boot_id)
         child = SPAWN.Process(
             target=child_main,
             args=(

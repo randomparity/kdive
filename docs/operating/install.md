@@ -488,6 +488,16 @@ vmcore capture now starts only if KDIVE could later prove that an interrupted on
   failure. Now the job fails with `sysrq_not_repeated`, and the user calls it again if needed. The
   command holds its System only while it is sent, not while the output is read. If the worker or its
   connection to libvirt is lost while it is sent, the way out is the one for a boot.
+- **The gdb debugger needs a server that runs as a systemd service** with the
+  [service witness](systemd.md#recorded-starts-and-ends), in the first PID namespace of the host that
+  runs the guests. Otherwise its calls are refused with `service_run_missing`. `drgn-live` sessions do
+  not need this.
+- **gdb sessions are refused for every remote-libvirt System** with `provider_change_not_recoverable`.
+- **A debugger call holds its System while it runs.** If gdb does not answer, the server ends it, and the
+  session takes no more calls. After a call whose result is unknown, most tools refuse the guest with
+  `debugger_result_unknown` until `runs.boot` with `force=true`, `control.power` with `off`,
+  `systems.reprovision` or `systems.teardown` has completed. If the virtual machine hangs, the hold stays; see
+  [System held by a debugger call](runbooks/held-debugger.md).
 - **The server and the reconciler read the console logs of local guests.** If you set
   `KDIVE_LIBVIRT_CONSOLE_ROOT` for the worker, set it for them too, and let them read that directory.
 - **`runs.install` and `runs.boot` are refused for a `crashing` or `crashed` System**, with

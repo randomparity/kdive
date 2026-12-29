@@ -99,8 +99,8 @@ the user unit).
 A recorded change to a guest that has no job belongs to one start of the server or reconciler
 ([ADR-0902](../adr/0902-claim-begin-settle-and-recover-job-work.md)).
 A root service, the *service witness*, records each start and its end in the database and gives the
-process a secret for that start. No operation needs this yet; debugger calls that change a guest
-will.
+process a secret for that start. The gdb debugger needs this: without the witness its calls are refused
+with `service_run_missing`.
 
 The [live-worker lifecycle installer](../../deploy/systemd/README.md#fixed-live-worker-lifecycle-contract)
 installs the witness and a drop-in for `kdive-server.service` and `kdive-reconciler.service`. Start the
@@ -113,8 +113,9 @@ database as `kdive.env`. It needs systemd 254 and Linux 6.5 or later, and was te
 systemd 257 and 259. On an older kernel the start fails with `the service
 witness needs Linux 6.5 or later`.
 
-A start is recorded whatever database login the service uses. The changes that a service will record
-later need a login with the database role of that service, `kdive_server` or `kdive_reconciler`.
+A start is recorded whatever database login the service uses. The debugger calls that the server records
+need a login with its database role, `kdive_server`. Changes that the reconciler will record later need
+`kdive_reconciler`.
 `kdive.env` is shared. For separate logins, put each `KDIVE_DATABASE_URL` in the service's own file, `/etc/kdive/kdive-server.env` and `/etc/kdive/kdive-reconciler.env`. The drop-in
 reads that file after `kdive.env`. systemd reads it as root, so mode 0600 and owner `root` are enough.
 
@@ -149,8 +150,7 @@ reads that file after `kdive.env`. systemd reads it as root, so mode 0600 and ow
   name but another boot counts as a reboot of the first one.
 
 Compose, Helm, user units and hosts without the witness have no recorded starts. The services work
-there as before. When debugger calls that change a guest are recorded, such deployments will not be
-able to make them on real hosts.
+there as before, but gdb sessions are refused.
 
 ## User scope
 

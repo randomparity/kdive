@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, Protocol
 
 from pydantic import Field
 
+from kdive.domain.errors import CategorizedError
 from kdive.providers.ports._common import ProviderModel
 
 
@@ -198,6 +200,13 @@ class GdbController(Protocol):
         """
         ...
 
+    def kill(self) -> None:
+        """Like :meth:`exit`, but gdb can send nothing more.
+
+        A gdb that is asked to end detaches first, which resumes the guest.
+        """
+        ...
+
 
 # The guest's execution state as the engine last observed it (#3244). ``running`` means "not
 # known to be halted": it is set before any resume is written and cleared only by a stop.
@@ -229,6 +238,8 @@ class GdbMiAttachment:
     staging_dir: Path | None = None
     cleanup_pending: bool = False
     controller_exited: bool = False
+    #: gdb failed during a command, so it may only be killed.
+    failed: bool = False
 
 
 class GdbMiAttachFailure(Exception):
@@ -239,6 +250,38 @@ class GdbMiAttachFailure(Exception):
         self.attachment = attachment
         self.cause = cause
         self.staging_dir: Path | None = None
+
+
+def gdb_answered(error: BaseException) -> bool:
+    """Say whether this error of a gdb call leaves no command without an answer.
+
+    Not after a timeout, nor after an error that the engine did not expect: gdb may have died.
+    """
+    return (
+        isinstance(error, CategorizedError)
+        and error.details.get("code") != "transport_stall"
+        and "stalled" not in error.details
+    )
+
+
+class DebuggerStalled(CategorizedError):
+    """gdb did not answer a command, so its session takes no more calls.
+
+    A later answer could be taken for the answer to the next command. ``reached_guest`` is false if
+    gdb had not tried to connect yet. ``end_gdb`` kills gdb and says whether its process is gone; it
+    may be called again.
+    """
+
+    def __init__(
+        self, stall: CategorizedError, *, reached_guest: bool, end_gdb: Callable[[], bool]
+    ) -> None:
+        super().__init__(
+            f"{stall}; end this session and start a new one",
+            category=stall.category,
+            details={**stall.details, "code": "transport_stall"},
+        )
+        self.reached_guest = reached_guest
+        self.end_gdb = end_gdb
 
 
 class GdbMiEngine(Protocol):

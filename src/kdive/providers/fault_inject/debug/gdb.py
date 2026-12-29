@@ -48,6 +48,9 @@ class _SyntheticGdbController:
     def exit(self) -> None:
         return None
 
+    def kill(self) -> None:
+        return None
+
 
 def fault_inject_attach_seam(
     *, host: str, port: int, run_id: str, transcript_path: Path

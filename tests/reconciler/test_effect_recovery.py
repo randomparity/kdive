@@ -24,7 +24,14 @@ from kdive.providers.fault_inject.composition import build_runtime
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.providers.fault_inject.work import AcceptedWork, FaultInjectWork
 from kdive.providers.infra.reaping import NullReaper
-from kdive.providers.ports.work_status import RecordedChange, WorkFound
+from kdive.providers.ports.work_status import (
+    ChangeTarget,
+    RecordedChange,
+    WorkAnswer,
+    WorkFound,
+    WorkState,
+    WorkStatusPort,
+)
 from kdive.reconciler import loop
 from kdive.reconciler.repairs.effects import recover_unfinished_effects
 from kdive.services.effects import EffectOperation
@@ -63,6 +70,7 @@ class _Case:
     inventory: FaultInjectInventory = field(default_factory=FaultInjectInventory)
     accepted: dict[UUID, AcceptedWork] = field(default_factory=dict)
     presence: _Presence | None = None
+    status: WorkStatusPort | None = None
     # What the reconciler itself reaches, and the boot it runs in.
     endpoint: str = "qemu:///system"
     own_boot: str = BOOT_1
@@ -80,6 +88,8 @@ class _Case:
             work=FaultInjectWork(self.inventory, accepted=self.accepted),
             invocation=ProviderInvocation.synchronous(),
         )
+        if self.status is not None:
+            runtime = replace(runtime, work_status=self.status)
         # Unbound, like local-libvirt, so that resolving the System keeps the presence port.
         return replace(
             runtime,
@@ -276,6 +286,48 @@ def test_a_missing_domain_proves_nothing_when_another_daemon_was_asked(
             setattr(case, name, value)
 
     assert _recover(migrated_url, dsn, prepare) == (None, None)
+
+
+class _Status:
+    def __init__(self, answer: WorkAnswer) -> None:
+        self._answer = answer
+
+    def check_work(self, change: RecordedChange, target: ChangeTarget) -> WorkAnswer:
+        del change, target
+        return self._answer
+
+
+@pytest.mark.parametrize(
+    ("elsewhere", "expected"),
+    [
+        ({}, ("unknown", "recovery")),
+        ({"endpoint": "qemu:///session uid=1000"}, (None, None)),
+        ({"own_boot": "boot-of-another-host"}, (None, None)),
+    ],
+)
+def test_an_end_without_a_result_is_believed_only_on_the_host_of_the_call(
+    migrated_url: str, dsn: str, elsewhere: dict[str, str], expected: tuple[str | None, str | None]
+) -> None:
+    """Such an answer says only that nothing is running where it was asked."""
+
+    async def prepare(case: _Case) -> None:
+        await case.end_worker()
+        case.status = _Status(WorkAnswer(WorkState.FINISHED, WorkFound.UNKNOWN))
+        for name, value in elsewhere.items():
+            setattr(case, name, value)
+
+    assert _recover(migrated_url, dsn, prepare, operation="debug_continue") == expected
+
+
+def test_the_reason_why_nothing_is_proved_is_logged(
+    migrated_url: str, dsn: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def prepare(case: _Case) -> None:
+        await case.end_worker()
+        case.status = _Status(WorkAnswer(WorkState.UNKNOWN, detail="port 5 is still open"))
+
+    assert _recover(migrated_url, dsn, prepare, operation="debug_continue") == (None, None)
+    assert "stays held by its debug_continue: port 5 is still open" in caplog.text
 
 
 def test_a_target_that_cannot_be_reached_stays_held(

@@ -937,3 +937,64 @@ does so. #3934 must keep this.
 **Limits.** A digest proves that the object is what KDIVE sent. It does not prove that the dump is
 complete or correct. Cores that were published before migration 0231, and imported ones, have no saved
 digest. A reader opens the recorded version and does not compute the digest again.
+
+### Amendment (2026-12-28): the debugger on local-libvirt (#3989)
+
+Local-libvirt now records its debugger calls by the rules of the amendment "debugger calls". This
+replaces its statements that only the fake provider does so, that the debugger of the other two works
+without a record, and that a provider with a real gdb must not record yet.
+
+**The end of gdb is not enough.** A command that gdb has sent lies in a socket of the host. A QEMU that
+is stopped, hangs or serves another debugger first reads it later, also after gdb is gone. This was
+measured with QEMU 11: a `continue` that waited in the socket started the guest, and an interrupt
+paused it. A QEMU that works read the last command within milliseconds. So a call that was cut off has
+ended only when both of these are proved, in this order:
+
+1. gdb is gone. The server ends it, or the service witness has recorded the end of the server and with
+   it that of all its processes.
+2. QEMU is done with the connection of gdb:
+   - No connection to the debugger port of the domain is open. The IPv4 and IPv6 tables of the network
+     namespace in which QEMU runs are read. The kernel lists a connection until QEMU closes it.
+   - QEMU then answers `query-status` twice, one question after the other, within five seconds. A
+     connection that was reset leaves the table before QEMU has noticed. The main loop of QEMU serves
+     the monitor and the debugger, so between the two answers it has also served the debugger. The
+     question changes nothing in the guest. libvirt passes it on and marks the domain as one whose
+     monitor was used by others.
+   - No connection was opened meanwhile, and the process is still the same one, by its PID and start.
+
+If the host has no QEMU process for the domain, the call has ended too, because nobody is left to carry
+it out. The state of the domain in libvirt is not used for this. What cannot be read proves nothing: a
+table, the processes of the host, or a server or reconciler that runs in a container and does not see
+them. A kernel without IPv6 has no table for it, which is no error.
+
+The result is then `unknown`, because nobody can tell what the call did. Such an answer counts only on
+the host, and in the boot, in which the call was made.
+
+**When gdb does not answer a command,** because it hangs or has died, its command may still lie in the
+socket, and a late answer could be taken for the answer to the next command. So the server kills gdb and
+does not try again, not even an attach. It does not ask gdb to end, because gdb then detaches, and that
+resumes the guest. A guest that was halted therefore stays halted until a new session takes it over. If
+gdb had not yet tried to connect, the change is closed as `partial`. Otherwise it stays open until the
+second proof, which the server repeats every 30 seconds; when the server has ended, the reconciler goes
+on. The session takes no more calls. They fail with `debugger_lost`, and the user starts a new session.
+
+A read that is not answered ends gdb and the session in the same way. It is not a change, so it holds
+nothing, and its result is not `unknown`: what is left in the socket only reads.
+
+**When QEMU does not finish,** the System stays held. Guessing would be worse, because the command could
+still reach the guest after other work has begun. A foreign debugger on the same port has this effect
+too, since its connection looks the same; the message names the port. The way out needs no reboot of
+the host: `virsh destroy` ends the QEMU process without its monitor. The hold then ends, and
+`runs.boot` with `force=true` starts the guest again.
+
+**Remote-libvirt** cannot give the second proof before #3934. `debug.start_session` with `gdbstub` and
+every debugger call are refused there with `provider_change_not_recoverable`, also reads, because the
+first call of a session attaches gdb. Sessions with `drgn-live` are not affected, and ending a session
+stays possible.
+
+**Limits.** Local-libvirt needs a server that runs as a systemd service, as the amendment "the systemd
+witness of the server and reconciler" describes. The limits about detaching and snapshots stay. With
+`wait=false`, `debug.continue` returns when gdb has answered, and its change is closed then. A
+QEMU that hangs at that moment starts the guest later, or not at all. The session stays connected
+meanwhile. A later command of it either arrives after this one, or gets no answer and then ends the
+session; if it changes the guest, it holds the System too.

@@ -141,6 +141,14 @@ class Hold:
         }
 
     def _next_step(self) -> str:
+        if self.effect.operation.startswith("debug_") and not self.host_rebooted:
+            return (
+                "Wait for the call to finish. If the server that made it has stopped, ask the host "
+                "operator to start it again on the same host. If the hold remains, the virtual "
+                "machine may hang, or another debugger may be attached to it. Then ask the host "
+                "operator to end it by force, on libvirt with `virsh destroy`, and call runs.boot "
+                "with force=true when the hold is gone."
+            )
         if not self.worker_ended and self.effect.service_run is not None:
             return (
                 "Wait for the call to finish. If the server or reconciler that made it has "

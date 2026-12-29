@@ -90,7 +90,7 @@ class DebugCapabilities:
     attach_seam: AttachSeam
     engine: GdbMiEngine
     # Runs a recorded call so that ``check_work`` can answer about it later. Without one, the calls
-    # of this provider are not recorded yet (#3989).
+    # of this provider cannot be recorded yet, so they are refused (#3989, #3934).
     make_recorded: MakeRecorded | None = None
 
 

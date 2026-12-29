@@ -42,7 +42,9 @@ action say what to do. See `data.steps_outdated` in `runs.get`.
 
 A boot holds its System until its result is saved. If the result cannot be found out, the
 job fails with `change_result_unknown` and is not repeated: call `systems.reprovision` or
-`systems.teardown`. A canceled boot can be requested again when it no longer holds the
+`systems.teardown`. After a debugger call whose result is unknown
+(`debugger_result_unknown`), a boot is allowed; a Run that is already booted needs `force`.
+A canceled boot can be requested again when it no longer holds the
 System, except a boot through an external-boot authority.
 
 Remote-libvirt external boot requires an initrd with the build. Without one, this call
@@ -271,7 +273,9 @@ without a rebuild; `runs.get` reports the live variant as `data.installed_cmdlin
 If the guest was replaced or another Run installed its kernel since, a repeat installs this
 Run again. After an install, boot, power action or SysRq command whose result is unknown,
 it is refused with `reason: "change_result_unknown"` until `systems.reprovision` has
-replaced the guest.
+replaced the guest. After a debugger call whose result is unknown the reason is
+`debugger_result_unknown`, and `control.power` with `off` or `runs.boot` with `force=true`
+is a way out too.
 While the System has no guest, it is refused with `reason: "guest_not_ready"`; call it again
 when `systems.get` shows the System `ready`.
 

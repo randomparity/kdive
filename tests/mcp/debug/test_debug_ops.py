@@ -14,6 +14,7 @@ import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import Mock
 from uuid import UUID, uuid4
 
 import pytest
@@ -31,14 +32,20 @@ import kdive.mcp.tools.debug.operations.threads as ops_threads
 import kdive.mcp.tools.debug.operations.watchpoints as ops_watchpoints
 from kdive.domain.capacity.state import DebugSessionState
 from kdive.domain.catalog.resources import ResourceKind
+from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.mcp.auth import RequestContext
 from kdive.mcp.responses import ToolResponse
-from kdive.mcp.tools.debug.operations.runtime import DebugEngineRuntime, run_engine_op_with_runtime
+from kdive.mcp.tools.debug.operations.runtime import (
+    DebugEngineRuntime,
+    ReapFailure,
+    run_engine_op_with_runtime,
+)
 from kdive.mcp.tools.debug.sessions import lifecycle as debug_tools
 from kdive.providers.core.resolver import ProviderBinding, ProviderResolver
 from kdive.providers.core.runtime import DebugCapabilities, ProviderRuntime
-from kdive.providers.ports.debug import GdbMiAttachment
+from kdive.providers.ports.debug import DebuggerStalled, GdbMiAttachFailure, GdbMiAttachment
 from kdive.providers.shared.debug_common.gdbmi.core.engine import GdbMiEngine
+from kdive.providers.shared.debug_common.gdbmi.core.mi_controller import timeout_error
 from kdive.security import audit
 from kdive.security.authz.rbac import AuthorizationError, Role
 from kdive.security.secrets.secret_registry import SecretRegistry
@@ -80,6 +87,9 @@ class _FakeMiController:
 
     def exit(self) -> None:
         self.exited = True
+
+    def kill(self) -> None:
+        self.exit()
 
 
 class _CountingAttach:
@@ -2141,7 +2151,7 @@ def test_a_stalled_interrupt_names_its_recovery(migrated_url: str) -> None:
             )
         assert resp.error_category == "infrastructure_failure"
         assert resp.data["code"] == "transport_stall"
-        assert resp.suggested_next_actions == ["debug.interrupt", "debug.end_session"]
+        assert resp.suggested_next_actions == ["debug.end_session", "debug.start_session"]
 
     asyncio.run(_run())
 
@@ -2441,5 +2451,202 @@ def test_shutdown_interrupts_the_guest_unless_its_system_is_known_to_be_held(
             await resolver.sweep_once(pool, shutdown=True)
         assert controller.exited
         assert controller.written == ([] if condition == "held" else ["-exec-interrupt"])
+
+    asyncio.run(_run())
+
+
+# --- a gdb that does not answer (#3989) ------------------------------------------------------
+
+
+class _StuckController(_FakeMiController):
+    """A gdb that answers nothing after its attach and may resist being killed."""
+
+    def __init__(self, *, resists: int = 0, dead: bool = False) -> None:
+        super().__init__()
+        self.resists = resists
+        self.dead = dead
+        self.kills = 0
+
+    def write(self, command: str, *, timeout_sec: float) -> list[dict[str, object]]:
+        self.written.append(command)
+        raise BrokenPipeError if self.dead else timeout_error(command, timeout_sec)
+
+    def exit(self) -> None:
+        raise AssertionError("gdb would detach, which resumes the guest")
+
+    def kill(self) -> None:
+        self.kills += 1
+        if self.kills <= self.resists:
+            raise OSError("still there")
+        self.exited = True
+
+
+class _Recorder:
+    """Stands for ``DebugChanges``, which passes the error of the call on."""
+
+    def __init__(self) -> None:
+        self.stalls: list[DebuggerStalled] = []
+
+    async def __call__(self, session: Any, operation: Any, call: Any) -> Any:
+        del session, operation
+        try:
+            return await asyncio.to_thread(call)
+        except DebuggerStalled as stall:
+            self.stalls.append(stall)
+            raise
+
+
+async def _call(
+    pool: AsyncConnectionPool, runtime: DebugEngineRuntime, session: str, op: str, **kwargs: Any
+) -> ToolResponse:
+    return await run_engine_op_with_runtime(
+        pool,
+        request_context(),
+        session,
+        runtime,
+        _op_for(op, runtime, session, **kwargs),
+        while_running=op == "interrupt",
+        audit=debug_runtime._op_audit(f"debug.{op}"),
+    )
+
+
+@pytest.mark.parametrize("dead", [False, True], ids=["silent", "dead"])
+@pytest.mark.parametrize("op", ["interrupt", "read_memory"])
+def test_a_session_whose_gdb_stalled_takes_no_more_calls(
+    migrated_url: str, op: str, dead: bool
+) -> None:
+    async def _run() -> None:
+        async with open_pool(migrated_url) as pool:
+            session_id = await seed_live_session(pool, state=DebugSessionState.LIVE)
+            controller = _StuckController(dead=dead)
+            seam = _RunningAttach if op == "interrupt" else _CountingAttach
+            attach, recorder = seam(controller), _Recorder()
+            runtime = _runtime(attach)
+            runtime._record = recorder
+            stalled = await _call(pool, runtime, session_id, op, **_GUARDED_OPS.get(op, {}))
+            assert stalled.data["code"] == "transport_stall"
+            assert controller.exited and not runtime.owned_session_ids()
+            assert [stall.reached_guest for stall in recorder.stalls] == [True] * (
+                op == "interrupt"
+            )
+
+            written = list(controller.written)
+            for later in ("read_memory", "interrupt"):
+                refused = await _call(
+                    pool, runtime, session_id, later, **_GUARDED_OPS.get(later, {})
+                )
+                assert refused.data["code"] == "debugger_lost"
+                assert refused.suggested_next_actions == [
+                    "debug.end_session",
+                    "debug.start_session",
+                ]
+            assert attach.calls == 1 and controller.written == written
+            ended = await _session_handlers(runtime).end_session(
+                pool, request_context(), session_id
+            )
+            assert ended.status == "detached"
+
+    asyncio.run(_run())
+
+
+def test_a_gdb_that_resists_is_ended_without_a_halt(migrated_url: str) -> None:
+    async def _run() -> None:
+        async with open_pool(migrated_url) as pool:
+            session_id = await seed_live_session(pool, state=DebugSessionState.LIVE)
+            controller, recorder = _StuckController(resists=3), _Recorder()
+            runtime = _runtime(_RunningAttach(controller))
+            runtime._record = recorder
+            await _call(pool, runtime, session_id, "interrupt")
+            (stall,) = recorder.stalls
+            assert not stall.end_gdb() and runtime.owned_session_ids() == (session_id,)
+            with pytest.raises(ReapFailure):
+                await asyncio.to_thread(runtime.reap, session_id)
+            assert stall.end_gdb() and stall.end_gdb()
+            assert controller.kills == 4 and not runtime.owned_session_ids()
+            assert controller.written == ["-exec-interrupt"]
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize(
+    ("command", "reached_guest"),
+    [("-target-select remote 127.0.0.1:1234", True), ("-gdb-set confirm off", False)],
+)
+@pytest.mark.parametrize("cleaned", [True, False])
+def test_an_attach_that_stalls_says_whether_it_reached_the_guest(
+    migrated_url: str, command: str, reached_guest: bool, cleaned: bool
+) -> None:
+    async def _run() -> None:
+        async with open_pool(migrated_url) as pool:
+            session_id = await seed_live_session(pool, state=DebugSessionState.LIVE)
+            controller, recorder = _StuckController(), _Recorder()
+
+            def attach(**kwargs: Any) -> GdbMiAttachment:
+                attachment = _CountingAttach(controller)(**kwargs)
+                cause = CategorizedError(
+                    "no answer",
+                    category=ErrorCategory.DEBUG_ATTACH_FAILURE,
+                    details={"command": command, "stalled": True},
+                )
+                failure = GdbMiAttachFailure(attachment, cause)
+                attachment.failed = True  # as the engine does
+                if cleaned:
+                    raise cause from failure
+                raise failure
+
+            runtime = _runtime(attach)
+            runtime._record = recorder
+            resp = await _call(
+                pool, runtime, session_id, "read_memory", **_GUARDED_OPS["read_memory"]
+            )
+            assert resp.data["code"] == "transport_stall"
+            (stall,) = recorder.stalls
+            assert stall.reached_guest is reached_guest and stall.end_gdb()
+            assert controller.exited is not cleaned and not runtime.owned_session_ids()
+            resp = await _call(
+                pool, runtime, session_id, "read_memory", **_GUARDED_OPS["read_memory"]
+            )
+            assert resp.data["code"] == "debugger_lost"
+
+    asyncio.run(_run())
+
+
+def test_a_gdb_that_dies_during_a_wait_leaves_its_command_behind(migrated_url: str) -> None:
+    """The resume may still lie in the socket, so its change must not end as if gdb had answered."""
+
+    class Dying(_StuckController):
+        def write(self, command: str, *, timeout_sec: float) -> list[dict[str, object]]:
+            if command == "-exec-continue":
+                self.written.append(command)
+                return [{"type": "result", "message": "running"}]
+            return super().write(command, timeout_sec=timeout_sec)
+
+    async def _run() -> None:
+        async with open_pool(migrated_url) as pool:
+            session_id = await seed_live_session(pool, state=DebugSessionState.LIVE)
+            controller, recorder = Dying(dead=True), _Recorder()
+            runtime = _runtime(_CountingAttach(controller))
+            runtime._record = recorder
+            resp = await _call(pool, runtime, session_id, "continue", timeout_sec=1.0)
+            assert resp.data["code"] == "transport_stall"
+            assert controller.written == ["-exec-continue", "-exec-interrupt"]
+            assert [stall.reached_guest for stall in recorder.stalls] == [True]
+            assert controller.exited and not runtime.owned_session_ids()
+
+    asyncio.run(_run())
+
+
+def test_an_attach_that_fails_before_gdb_starts_loses_no_session(migrated_url: str) -> None:
+    async def _run() -> None:
+        async with open_pool(migrated_url) as pool:
+            session_id = await seed_live_session(pool, state=DebugSessionState.LIVE)
+            attach = Mock(side_effect=ConnectionError("the object store is away"))
+            runtime = _runtime(attach)
+            for _ in range(2):
+                with pytest.raises(ConnectionError):
+                    await _call(
+                        pool, runtime, session_id, "read_memory", **_GUARDED_OPS["read_memory"]
+                    )
+            assert attach.call_count == 2
 
     asyncio.run(_run())
