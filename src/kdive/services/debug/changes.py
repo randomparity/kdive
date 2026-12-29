@@ -185,7 +185,11 @@ class DebugChanges:
         if end is None or self._credential is None:
             return None
         if end.proof is not None:
-            if unproved := await asyncio.to_thread(end.proof):
+            try:
+                unproved = await asyncio.to_thread(end.proof)
+            except Exception as exc:  # noqa: BLE001 - it must stop neither the sweep nor a shutdown
+                unproved = f"the check failed ({type(exc).__name__})"
+            if unproved:
                 _log.warning(
                     "system %s stays held by debugger change %s: %s",
                     end.system_id,

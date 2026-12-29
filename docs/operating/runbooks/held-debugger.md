@@ -14,7 +14,9 @@ begins with `debug_`. The log of the server or reconciler names the cause, with 
 | The log says | What it means |
 |---|---|
 | `a debugger connection to port N is still open` | QEMU hangs, or somebody else has a debugger attached to it |
-| `QEMU does not answer its monitor` | QEMU hangs |
+| `QEMU, process N, does not answer its monitor` | QEMU hangs |
+| `QEMU process N is ending` | QEMU was ended, and the kernel has not finished with it yet |
+| `more than one process has the name of the domain`, `process N has the name of the domain, but no port`, `libvirt could not ask QEMU, process N` | A process with the arguments of this QEMU is there that does not belong to libvirt. Look at it, for example with `ps -fp N`, and end it |
 | `the gdb process could not be ended` | The gdb of the server does not end |
 | `the state of QEMU could not be read`, `cannot see the processes of the host` | The server or reconciler may not read `/proc`, or runs in a container |
 | Nothing | The server that made the call has stopped, and nobody has recorded its end |

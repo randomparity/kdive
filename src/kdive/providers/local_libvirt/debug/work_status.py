@@ -41,7 +41,7 @@ from kdive.providers.ports.work_status import (
 _PROC = Path("/proc")
 # The kernel gives the first PID namespace this fixed number. Another one may not show QEMU.
 _FIRST_PID_NAMESPACE = "pid:[4026531836]"
-_GDB_PORT = re.compile(rb"tcp:.*:(\d+)(?:,.*)?")
+_GDB_PORT = re.compile(rb"tcp:.*:(\d{1,5})(?:,.*)?")
 _OVER = {"06", "0A"}  # TIME_WAIT, which only the kernel still knows, and LISTEN
 _CLOSES_WITHIN_S = 2.0
 _ANSWERS_WITHIN_S = 5.0
@@ -114,7 +114,7 @@ class LocalLibvirtWorkStatus:
         if qemu is None:
             return
         self._require_closed(qemu)
-        self._require_answers(domain_name)
+        self._require_answers(domain_name, qemu.pid)
         self._require_closed(qemu)
         if self._find(domain_name) != qemu:
             raise _NotProved("QEMU ended or was started again during the check")
@@ -131,16 +131,20 @@ class LocalLibvirtWorkStatus:
             try:
                 arguments = (entry / "cmdline").read_bytes().split(b"\0")
                 if arguments == [b""] and (entry / "comm").read_bytes().startswith(b"qemu"):
-                    raise _NotProved("a QEMU process is ending")
+                    _require_dead(entry)
+                    continue
                 if not _runs(arguments, domain_name):
                     continue
-                stat = (entry / "stat").read_bytes()
+                fields = _stat(entry)
             except FileNotFoundError, ProcessLookupError:
                 continue  # it ended meanwhile
-            started = stat[stat.rindex(b")") + 2 :].split()[19]
-            found.append(_Qemu(int(entry.name), started, _gdb_port(arguments)))
+            port = _gdb_port(arguments)
+            if port is None:
+                raise _NotProved(f"process {entry.name} has the name of the domain, but no port")
+            found.append(_Qemu(int(entry.name), fields[19], port))
         if len(found) > 1:
-            raise _NotProved("more than one QEMU process has the name of this domain")
+            pids = ", ".join(str(qemu.pid) for qemu in found)
+            raise _NotProved(f"more than one process has the name of the domain: {pids}")
         return found[0] if found else None
 
     def _require_closed(self, qemu: _Qemu) -> None:
@@ -165,7 +169,7 @@ class LocalLibvirtWorkStatus:
                 return True
         return False
 
-    def _require_answers(self, domain_name: str) -> None:
+    def _require_answers(self, domain_name: str, pid: int) -> None:
         """Ask in a thread, because libvirt has no time limit for this question."""
         with self._guard:
             if domain_name in self._asking:
@@ -176,9 +180,9 @@ class LocalLibvirtWorkStatus:
         try:
             answered.result(self._answers_within_s)
         except TimeoutError:
-            raise _NotProved("QEMU does not answer its monitor") from None
+            raise _NotProved(f"QEMU, process {pid}, does not answer its monitor") from None
         except (libvirt.libvirtError, KeyError, ValueError) as exc:
-            raise _NotProved("libvirt could not ask QEMU how it is") from exc
+            raise _NotProved(f"libvirt could not ask QEMU, process {pid}, how it is") from exc
 
     def _ask(self, domain_name: str, answered: Future[None]) -> None:
         try:
@@ -210,8 +214,20 @@ def _runs(arguments: list[bytes], domain_name: str) -> bool:
     )
 
 
-def _gdb_port(arguments: list[bytes]) -> int:
+def _stat(entry: Path) -> list[bytes]:
+    """Return the fields from the state on. The name before them may contain anything."""
+    stat = (entry / "stat").read_bytes()
+    return stat[stat.rindex(b")") + 2 :].split()
+
+
+def _require_dead(entry: Path) -> None:
+    """Accept a process of which only its exit code is left. Its arguments are gone earlier."""
+    if _stat(entry)[0] != b"Z" or len(list((entry / "task").iterdir())) > 1:
+        raise _NotProved(f"QEMU process {entry.name} is ending")
+
+
+def _gdb_port(arguments: list[bytes]) -> int | None:
     for option, value in zip(arguments, arguments[1:], strict=False):
         if option == b"-gdb" and (match := _GDB_PORT.fullmatch(value)):
             return int(match[1])
-    raise _NotProved("the debugger port of QEMU is not known")
+    return None

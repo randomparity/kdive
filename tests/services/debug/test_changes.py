@@ -437,3 +437,17 @@ def test_a_gdb_that_stalled_before_it_connected_needs_no_other_proof(
         assert await case.make() == "answer"
 
     _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_check_that_fails_proves_nothing_and_ends_neither_sweep_nor_shutdown(
+    migrated_url: str, authority_role_dsns: Callable[[str], str]
+) -> None:
+    async def drive(case: _Case) -> None:
+        status = Mock(spec=["check_work"])
+        status.check_work.side_effect = RuntimeError("surprise")
+        case.runtime = replace(case.runtime, work_status=status)
+        assert "the check failed (RuntimeError)" in await _make_stalled(case)
+        await case.changes.save_unsaved()
+        assert await case.held()
+
+    _run(migrated_url, authority_role_dsns, drive)

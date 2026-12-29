@@ -211,14 +211,20 @@ class _Proc:
         self.add(1, ["/sbin/init"])
 
     def add(
-        self, pid: int, arguments: list[str], *, started: int = 100, comm: str = "init"
+        self,
+        pid: int,
+        arguments: list[str],
+        *,
+        started: int = 100,
+        comm: str = "init",
+        state: str = "S",
     ) -> Path:
         entry = self.root / str(pid)
         (entry / "net").mkdir(parents=True, exist_ok=True)
         (entry / "cmdline").write_bytes(b"".join(a.encode() + b"\0" for a in arguments))
         (entry / "comm").write_text(f"{comm}\n")
         # A name may contain anything, so the fields are counted from its last parenthesis.
-        fields = " ".join(["S", *["7"] * 18, str(started), "0"])
+        fields = " ".join([state, *["7"] * 18, str(started), "0"])
         (entry / "stat").write_text(f"{pid} (a ) b) {fields}\n")
         for table in ("tcp", "tcp6"):
             (entry / "net" / table).write_text(_HEADER)
@@ -316,17 +322,32 @@ def test_a_qemu_that_cannot_be_identified_proves_nothing(proc: _Proc) -> None:
     proc.add_qemu(60, name=f"{_NAME}-other", port=5)
     assert _ask(_port(_Monitor(), proc.root)) == _DONE
 
-    ending = proc.add(70, [], comm="qemu-system-x86")
-    _assert_unproved(_ask(_port(_Monitor(), proc.root)), "is ending")
-    (ending / "comm").write_text("kworker/0:1\n")
-
     proc.add_qemu(50)
     second = proc.add_qemu(51)
-    _assert_unproved(_ask(_port(_Monitor(), proc.root)), "more than one")
+    answer = _ask(_port(_Monitor(), proc.root))
+    _assert_unproved(answer, "more than one")
+    assert "50" in answer.detail and "51" in answer.detail
     (second / "cmdline").write_bytes(b"/bin/true\0")
 
-    proc.add(50, ["qemu-system-x86_64", "-name", f"guest={_NAME}"])
-    _assert_unproved(_ask(_port(_Monitor(), proc.root)), "port of QEMU is not known")
+    for port in ([], ["-gdb", "unix:/x"], ["-gdb", "tcp::" + "9" * 5000]):
+        proc.add(50, ["qemu-system-x86_64", "-name", f"guest={_NAME}", *port])
+        _assert_unproved(_ask(_port(_Monitor(), proc.root)), "process 50")
+
+
+@pytest.mark.parametrize(
+    ("state", "tasks", "dead"), [("Z", 1, True), ("Z", 2, False), ("D", 1, False)]
+)
+def test_an_ending_qemu_counts_until_only_its_exit_code_is_left(
+    proc: _Proc, state: str, tasks: int, dead: bool
+) -> None:
+    ending = proc.add(70, [], comm="qemu-system-x86", state=state)
+    for task in range(tasks):
+        (ending / "task" / str(70 + task)).mkdir(parents=True)
+    answer = _ask(_port(_Monitor(), proc.root))
+    if dead:
+        assert answer == _DONE
+    else:
+        _assert_unproved(answer, "QEMU process 70 is ending")
 
 
 @pytest.mark.parametrize("answer", ["{}", "no JSON", libvirt.libvirtError("lost")])
