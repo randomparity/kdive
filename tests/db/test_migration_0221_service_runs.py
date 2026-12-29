@@ -43,5 +43,6 @@ def test_open_and_closed_changes_stay_as_they_were(
     assert migrate.apply_migrations(pg_conn)[0] == "0221"
 
     after = pg_conn.execute("SELECT * FROM effects ORDER BY id").fetchall()
-    assert after == [(*row, None) for row in before] and len(after) == 6
+    new = (None,) * 4  # the run, and the caller of 0233
+    assert after == [(*row, *new) for row in before] and len(after) == 6
     assert pg_conn.execute(proofs).fetchall() == proved

@@ -46,9 +46,15 @@ async def _released(world: Scene, result: str, *, by: str, calls: int = 1) -> No
     (row,) = await world.rows("SELECT closed_by FROM effects")
     assert row["closed_by"] == by
     audits = await world.rows(
-        "SELECT tool, transition FROM audit_log WHERE principal = 'system:reconciler'"
+        "SELECT tool, transition, on_behalf_of, change_id = (SELECT id FROM effects) AS linked "
+        "FROM audit_log WHERE principal = 'system:reconciler'"
     )
-    recovered = {"tool": "debug.end_session", "transition": f"held->recovered:{result}"}
+    recovered = {
+        "tool": "debug.end_session",
+        "transition": f"held->recovered:{result}",
+        "on_behalf_of": None,  # as for a change from before 0233
+        "linked": True,
+    }
     assert audits == ([recovered] if by == "recovery" else [])
     claimed = await world.work()
     assert claimed is not None and claimed.id == world.job.id

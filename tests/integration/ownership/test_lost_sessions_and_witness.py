@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from kdive.services.effects import EffectOperation
 from tests.integration.conftest import request_context
 from tests.integration.ownership.converted import Scene, recorded
 from tests.integration.ownership.debugger import TOOLS
@@ -65,13 +66,31 @@ async def _goes_on(world: Scene, guests: Guests, change: Change, *, killed: bool
     assert await world.work() is None
 
 
-async def _audited_once(world: Scene, tool: str) -> None:
-    """Expect one entry for the debugger's call, with the user who made it (#4082)."""
-    (session,) = await world.rows("SELECT id FROM debug_sessions")
+async def _audited_once(world: Scene) -> None:
+    """Expect one entry for each change of the debugger, with the user who caused it (#4088)."""
+    tools = TOOLS | {
+        EffectOperation.DEBUG_ATTACH: "debug.attach",
+        EffectOperation.DEBUG_DETACH: "debug.end_session",
+    }
     entries = await world.rows(
-        "SELECT tool, principal FROM audit_log WHERE object_id = %s", session["id"]
+        "SELECT e.operation, a.tool, a.principal, a.object_id FROM effects e "
+        "LEFT JOIN audit_log a ON a.change_id = e.id "
+        "WHERE e.operation LIKE 'debug_%%' ORDER BY e.begun_at"
     )
-    assert entries == [{"tool": tool, "principal": request_context().principal}]
+    (session,) = await world.rows("SELECT id FROM debug_sessions")
+    named = {"principal": request_context().principal, "object_id": session["id"]}
+    changes = [operation for operation, _result in await recorded(world)]
+    assert entries == [
+        {"operation": operation, "tool": tools[EffectOperation(operation)], **named}
+        for operation in changes
+        if operation.startswith("debug_")
+    ]
+    others = await world.rows(
+        "SELECT tool FROM audit_log WHERE change_id IS NULL "
+        "AND object_id IN (SELECT id FROM debug_sessions)"
+    )
+    # Only the end of the session has another entry.
+    assert others == ([{"tool": "debug.end_session"}] if "debug_detach" in changes else [])
 
 
 @each([*RETAINED, *REPROVISION])
@@ -92,8 +111,8 @@ def test_losing_every_database_session_during_the_call(
             await world.held(job=change.job_state)
             await open_change(world, change)
             end()
-        if change.call in TOOLS:
-            await _audited_once(world, TOOLS[change.call])
+        if change.by_server:
+            await _audited_once(world)
         await _goes_on(world, guests, change, killed=False)
 
     run_change(migrated_url, authority_role_dsns, guests, change, drive)

@@ -1318,7 +1318,7 @@ def test_audit_insert_columns_and_defaults(
         "object_id",
         "transition",
         "args_digest",
-    }
+    } | ({"change_id", "on_behalf_of"} if role == "kdive_reconciler" else set())
     with psycopg.connect(role_dsn(role), autocommit=True) as runtime:
         row = runtime.execute(
             "INSERT INTO public.audit_log "

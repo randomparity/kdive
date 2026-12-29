@@ -647,7 +647,7 @@ async def _end_debug_session(
             runtime = resources.runtime
             async with runtime.lock_for(key):
                 try:
-                    guest = await runtime.end(key)
+                    guest = await runtime.end(key, ctx)
                 except Exception as exc:
                     guest = exc.guest if isinstance(exc, ReapFailure) else None
                     envelope = ToolResponse.failure(

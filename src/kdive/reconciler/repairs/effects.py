@@ -221,7 +221,8 @@ async def _close(conn: AsyncConnection, effect: Effect, result: EffectResult) ->
             await _fail_job(conn, effect, effect.job_id, run_id)
         system = await SYSTEMS.get(conn, effect.system_id)
         if system is not None:
-            await _audit(conn, system, effect.operation, f"held->recovered:{result.value}")
+            transition = f"held->recovered:{result.value}"
+            await _audit(conn, system, effect.operation, transition, effect)
     return True
 
 
@@ -444,18 +445,31 @@ async def _ended_job(
     return job if job and job["state"] in ended and not job["marked"] else None
 
 
-async def _audit(conn: AsyncConnection, system: System, operation: str, transition: str) -> None:
-    await audit.record_system(
+async def _audit(
+    conn: AsyncConnection,
+    system: System,
+    operation: str,
+    transition: str,
+    change: Effect | None = None,
+) -> None:
+    event = audit.AuditEvent(
+        tool=_AUDIT_TOOLS.get(operation, f"systems.{operation}"),
+        object_kind="systems",
+        object_id=system.id,
+        transition=transition,
+        args={"system_id": str(system.id)},
+        project=system.project,
+    )
+    if change is None or change.service_run is None:  # a job names its requester itself
+        await audit.record_system(conn, principal=SYSTEM_RECONCILER_PRINCIPAL, event=event)
+        return
+    await audit.record_change(
         conn,
         principal=SYSTEM_RECONCILER_PRINCIPAL,
-        event=audit.AuditEvent(
-            tool=_AUDIT_TOOLS.get(operation, f"systems.{operation}"),
-            object_kind="systems",
-            object_id=system.id,
-            transition=transition,
-            args={"system_id": str(system.id)},
-            project=system.project,
-        ),
+        agent_session=None,
+        event=event,
+        change_id=change.id,
+        on_behalf_of=change.requested_by,
     )
 
 
