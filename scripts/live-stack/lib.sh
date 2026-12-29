@@ -269,10 +269,7 @@ configured_worker_count() {
   # regex forbids a leading zero, so for two decimal strings more digits means strictly greater.
   #
   # Left unbounded this was not a cosmetic slip. The unwrapped string flowed on to the launch loop,
-  # whose `index <= count` ran zero times, and to `DAEMON_COUNT="$((2 + count))"`, which went
-  # negative and made the settle gate's `alive < DAEMON_COUNT` unreachable — so a stack with no
-  # workers at all reached the SURPLUS branch below and reported one for a condition that was not
-  # occurring.
+  # whose `index <= count` ran zero times, so a stack with no workers at all came up.
   ((${#count} <= ${#MAX_WORKER_COUNT} && count <= MAX_WORKER_COUNT)) || {
     echo "KDIVE_WORKER_COUNT=${count} is outside 1..${MAX_WORKER_COUNT}. A value past the ceiling —" >&2
     echo "or one so large it wraps bash's signed 64-bit arithmetic — is refused: each worker is a" >&2
@@ -283,7 +280,51 @@ configured_worker_count() {
   printf '%s' "$count"
 }
 
-# Restart ordinary host daemons and route every worker through the fixed lifecycle witness.
+# The server and reconciler run as system units, so that the service witness can record their starts
+# and ends. Members of kdive-live-control may start, stop and restart exactly these two.
+LIVE_UNITS=(kdive-live-server.service kdive-live-reconciler.service)
+LIVE_UNIT_LAUNCH_DIR=/run/kdive/live-stack
+
+# Succeeds only for the operator that they were installed for: the units run as that account.
+live_units_installed() {
+  systemctl cat --no-pager "${LIVE_UNITS[@]}" >/dev/null 2>&1 && [[ -O "$LIVE_UNIT_LAUNCH_DIR" ]]
+}
+
+require_live_units() {
+  live_units_installed && return
+  echo "this host lacks the units of the live server and reconciler, or they belong to another" >&2
+  echo "operator than $(id -un). Run deploy/systemd/install-live-worker-lifecycle.sh from this" >&2
+  echo "checkout again." >&2
+  return 1
+}
+
+manage_live_units() {
+  systemctl --no-ask-password "$1" "${LIVE_UNITS[@]}" && return
+  echo "could not $1 ${LIVE_UNITS[*]}; see systemctl status for each." >&2
+  echo "If access was denied: the operator must belong to kdive-live-control, and polkit must be" >&2
+  echo "installed (package polkitd on Debian and Ubuntu, polkit elsewhere)." >&2
+  return 1
+}
+
+# Write what the unit of $1 runs, with the environment of this shell and the database URL $2.
+# The file holds passwords, so only the operator can read it, and it is gone after a reboot.
+write_live_unit_launch() (
+  service="$1" log="${log_dir}/$1.log" mask="$(umask)"
+  # Each daemon gets its own database login only (#1929), and the witness socket from its unit.
+  unset KDIVE_HARNESS_DATABASE_URL KDIVE_MIGRATION_DATABASE_URL KDIVE_SERVER_DATABASE_URL \
+    KDIVE_WORKER_DATABASE_URL KDIVE_RECONCILER_DATABASE_URL KDIVE_LIFECYCLE_WITNESS_DATABASE_URL \
+    KDIVE_SERVICE_RUN_SOCKET
+  export KDIVE_DATABASE_URL="$2"
+  : >"$log" || exit 1
+  umask 077
+  {
+    export -p
+    printf 'umask %s\ncd -- %q || exit\n' "$mask" "$repo_root"
+    printf 'exec %q -m kdive %s >>%q 2>&1 </dev/null\n' "$py" "$service" "$log"
+  } >"${LIVE_UNIT_LAUNCH_DIR}/${service}"
+)
+
+# Restart the server and reconciler units and route every worker through the fixed lifecycle witness.
 # Assumes env.sh is sourced and compose backends are up. KDIVE_WORKER_COUNT stays within 1..8.
 restart_host_processes() {
   local worker_count
@@ -292,6 +333,7 @@ restart_host_processes() {
     echo "no venv python at ${py}; run 'just setup' first" >&2
     return 1
   }
+  require_live_units || return 1
   mkdir -p "$log_dir"
   # The witness owns the whole worker fleet, so bring-up asks it to sweep before starting anything:
   # `diagnostics` proves the control plane answers, then `stop` retires any retained slots so the
@@ -304,6 +346,8 @@ restart_host_processes() {
     return 1
   }
   "${repo_root}/scripts/live-stack/worker-lifecycle.sh" stop || return 1
+  manage_live_units stop || return 1
+  # Then those that no unit runs, such as the daemons of an older checkout.
   stop_daemons
   # Stopped our own daemons above; anything still on KDIVE_HTTP_PORT is foreign — fail loudly rather
   # than let the new server lose the bind race and die silently.
@@ -311,16 +355,10 @@ restart_host_processes() {
   local revision
   revision="$(git -C "$repo_root" rev-parse --short HEAD 2>/dev/null || echo '?')"
   echo "starting kdive host processes (${worker_count} lifecycle worker(s)) @ ${revision} ..."
-  KDIVE_DATABASE_URL="${KDIVE_SERVER_DATABASE_URL}" \
-    env -u KDIVE_HARNESS_DATABASE_URL -u KDIVE_MIGRATION_DATABASE_URL -u KDIVE_WORKER_DATABASE_URL \
-    -u KDIVE_RECONCILER_DATABASE_URL \
-    setsid nohup "$py" -m kdive server >"${log_dir}/server.log" 2>&1 </dev/null &
-  KDIVE_DATABASE_URL="${KDIVE_RECONCILER_DATABASE_URL}" \
-    env -u KDIVE_HARNESS_DATABASE_URL -u KDIVE_MIGRATION_DATABASE_URL -u KDIVE_SERVER_DATABASE_URL \
-    -u KDIVE_WORKER_DATABASE_URL \
-    setsid nohup "$py" -m kdive reconciler >"${log_dir}/reconciler.log" 2>&1 </dev/null &
+  write_live_unit_launch server "$KDIVE_SERVER_DATABASE_URL" || return 1
+  write_live_unit_launch reconciler "$KDIVE_RECONCILER_DATABASE_URL" || return 1
+  manage_live_units start || return 1
   "${repo_root}/scripts/live-stack/worker-lifecycle.sh" start "$worker_count"
-  DAEMON_COUNT=2
   wait_for_daemons_to_settle || return 1
   # Exact-fleet gate: status must report exactly the requested slots in the started phase, so a
   # slot the witness failed to activate fails bring-up instead of degrading to a silent shortfall.
@@ -328,30 +366,33 @@ restart_host_processes() {
     "${repo_root}/scripts/live-stack/worker-lifecycle.sh" status
 }
 
-# Host processes have no supervisor — unlike the systemd units and the compose/Helm surfaces,
-# nothing restarts them. So bring-up has to outlast their own startup budget before it can call
-# the stack up: each daemon waits up to POOL_OPEN_TIMEOUT_SECONDS for its first database
-# connection and exits if it cannot get one, plus a bounded pool teardown (ADR-0449, ~11s total).
-# The former flat `sleep 5` returned while a doomed daemon was still in the process table, so
-# stack-status.sh reported three healthy processes and stack-services.sh exited 0 for a stack that vanished seconds
-# later. The most reachable trigger is an unavailable role-specific database: that kills a daemon
-# outright instead of showing up as a not-ready /readyz.
+# systemd starts a daemon again when it exits with an error, so a unit that is active now proves
+# little: bring-up has to outlast the startup budget of a daemon before it can call the stack up.
+# Each waits up to POOL_OPEN_TIMEOUT_SECONDS for its first database connection and exits if it
+# cannot get one, plus a bounded pool teardown (ADR-0449, ~11s total). The most reachable trigger is
+# an unavailable role-specific database: that kills a daemon outright instead of showing up as a
+# not-ready /readyz.
 DAEMON_SETTLE_SECONDS=15
-# server + reconciler. Workers are systemd units gated by the lifecycle status check, not counted
-# in this host-wide total; restart_host_processes() keeps this at the ordinary two-daemon shape.
-DAEMON_COUNT=2
 
 wait_for_daemons_to_settle() {
-  local elapsed alive
+  local elapsed unit
+  local -A restarts
+  # Some versions of systemd still show the count of an earlier start.
+  for unit in "${LIVE_UNITS[@]}"; do
+    restarts[$unit]="$(systemctl show --property=NRestarts --value "$unit")"
+  done
   for ((elapsed = 0; elapsed < DAEMON_SETTLE_SECONDS; elapsed++)); do
     sleep 1
-    alive="$(daemon_pids | grep -c . || true)"
-    if ((alive < DAEMON_COUNT)); then
-      echo "kdive host processes exited during startup (${alive}/${DAEMON_COUNT} alive)" >&2
+    for unit in "${LIVE_UNITS[@]}"; do
+      systemctl is-active --quiet "$unit" &&
+        [[ "$(systemctl show --property=NRestarts --value "$unit")" == "${restarts[$unit]}" ]] &&
+        continue
+      echo "${unit} exited during startup; systemd keeps trying to start it" >&2
       echo "check ${log_dir}/*.log — 'no database connection within' means the backend was" >&2
-      echo "unreachable, or its credentials or database name are wrong" >&2
+      echo "unreachable, or its credentials or database name are wrong. For 'the service witness" >&2
+      echo "did not record this start' see docs/operating/systemd.md" >&2
       return 1
-    fi
+    done
   done
 }
 
