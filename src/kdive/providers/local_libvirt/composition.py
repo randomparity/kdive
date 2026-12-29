@@ -55,6 +55,10 @@ from kdive.providers.local_libvirt.debug.fault_inject import LocalLibvirtFaultIn
 from kdive.providers.local_libvirt.debug.gdbmi import default_attach_seam
 from kdive.providers.local_libvirt.debug.introspect import LocalLibvirtVmcoreIntrospect
 from kdive.providers.local_libvirt.debug.live_introspect import LocalLibvirtLiveIntrospect
+from kdive.providers.local_libvirt.debug.work_status import (
+    LocalLibvirtWorkStatus,
+    make_recorded,
+)
 from kdive.providers.local_libvirt.discovery import LocalLibvirtDiscovery
 from kdive.providers.local_libvirt.external_boot_authority import LocalExternalBootAuthorityAdapter
 from kdive.providers.local_libvirt.lifecycle.boot._artifact_staging import (
@@ -547,7 +551,9 @@ def build_runtime(
                 redactor_factory=lambda: Redactor(registry=secret_registry),
                 module_debuginfo_resolver=real_module_debuginfo_resolver(store),
             ),
+            make_recorded=make_recorded,
         ),
+        work_status=LocalLibvirtWorkStatus.from_env(),
         rootfs=RootfsCapabilities(
             validator=provisioner.validate_rootfs_ref,
             build_plane=LocalLibvirtRootfsBuildPlane.from_env(),

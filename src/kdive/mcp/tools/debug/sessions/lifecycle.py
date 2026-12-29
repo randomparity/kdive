@@ -129,6 +129,8 @@ class _AttachResources:
     provider: str
     live_introspector: LiveIntrospector
     system_handle: SystemHandleResolver
+    #: Why this System takes no gdb session now, whatever its state.
+    gdb_refusal: CategorizedError | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,7 +177,9 @@ type _AugmentAfterOpen = Callable[
 ]
 
 
-def _resolved_connector_for_run(resolver: ProviderResolver) -> _ConnectorForRun:
+def _resolved_connector_for_run(
+    resolver: ProviderResolver, runtime_resolver: DebugRuntimeResolver | None
+) -> _ConnectorForRun:
     async def connector_for_run(conn: AsyncConnection, run: Run) -> _AttachResources | ToolResponse:
         try:
             runtime = await resolver.runtime_for_run(
@@ -190,6 +194,9 @@ def _resolved_connector_for_run(resolver: ProviderResolver) -> _ConnectorForRun:
             supported_debug_transports=runtime.support.debug_transports,
             provider=runtime.support.component_sources.provider,
             live_introspector=runtime.live_introspector,
+            gdb_refusal=(
+                None if runtime_resolver is None else runtime_resolver.start_refusal(runtime)
+            ),
         )
 
     return connector_for_run
@@ -300,7 +307,7 @@ class DebugSessionHandlers:
         telemetry: DebugSessionTelemetry | None = None,
     ) -> DebugSessionHandlers:
         return cls(
-            connector_for_run=_resolved_connector_for_run(resolver),
+            connector_for_run=_resolved_connector_for_run(resolver, runtime_resolver),
             detach_resources=_resolved_detach_resources(resolver, runtime_resolver),
             insert_session_locked=insert_session_locked,
             secret_registry=secret_registry,
@@ -382,6 +389,8 @@ class DebugSessionHandlers:
                 provider=resources.provider,
                 supported=sorted(resources.supported_debug_transports),
             )
+        if transport == _GDBSTUB and resources.gdb_refusal is not None:
+            return ToolResponse.failure_from_error(str(run_id), resources.gdb_refusal)
         seeded = await self._seed_bootstrap_key(conn, system, transport, resources.profile_policy)
         if isinstance(seeded, ToolResponse):
             return seeded

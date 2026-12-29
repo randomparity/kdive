@@ -107,11 +107,14 @@ def _resolver(
     accepted: Any,
     *,
     delayed: bool,
+    stalls: bool = False,
     ssh_port: int | None = None,
     store: ObjectStore = UNCONFIGURED_OBJECT_STORE,
 ) -> ProviderResolver:
     inventory = _shared_inventory(domains, guests)
-    work = FaultInjectWork(inventory, accepted=accepted, delayed=delayed, store=store)
+    work = FaultInjectWork(
+        inventory, accepted=accepted, delayed=delayed, stalls=stalls, store=store
+    )
     runtime = build_runtime(
         inventory=inventory, work=work, invocation=ProviderInvocation.synchronous()
     )
@@ -278,11 +281,11 @@ class Scene:
             kill_service(child)
         return name
 
-    def end_call(self, *, steps: int | None = None) -> None:
+    def end_call(self, *, steps: int | None = None, lost: bool = False) -> None:
         inventory = _shared_inventory(self.domains, self.guests)
         (change,) = [work.change for work in self.accepted.values() if work.found is None]
         work = FaultInjectWork(inventory, accepted=self.accepted, store=self.store.port())
-        work.finish(change, steps=steps)
+        work.finish(change, steps=steps, lost=lost)
 
     async def request_key(self, principal: str = "user-1", *, key: str = AGENT_KEY) -> Job:
         """Ask for a key change, by default the first one again; return its job."""

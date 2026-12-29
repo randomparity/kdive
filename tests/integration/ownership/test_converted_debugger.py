@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
@@ -26,6 +27,7 @@ from kdive.mcp.tools.debug.operations.runtime import (
     run_engine_op_with_resolver,
 )
 from kdive.providers.ports.lifecycle import TransportHandleData
+from kdive.reconciler.repairs import effects as recovery
 from kdive.services.debug.changes import DebugChanges
 from kdive.services.effects import EffectOperation
 from tests.integration.conftest import request_context
@@ -78,6 +80,23 @@ def _child(
     os.setsid()  # as systemd does for a service, so that a kill also ends what it started
     resolver = _resolver(domains, guests, accepted, delayed=True)
     asyncio.run(_debug(dsn, SecretStr(credential), session, resolver, call))
+
+
+def _stalled_child(
+    dsn: str,
+    credential: str,
+    _system: UUID,
+    domains: Any,
+    guests: Any,
+    accepted: Any,
+    session: UUID,
+) -> None:
+    """A server whose gdb does not answer the attach, and which then runs on."""
+    os.setsid()
+    resolver = _resolver(domains, guests, accepted, delayed=False, stalls=True)
+    call = _debug(dsn, SecretStr(credential), session, resolver, EffectOperation.DEBUG_ATTACH)
+    assert asyncio.run(call).data["code"] == "transport_stall"
+    time.sleep(60)
 
 
 async def _session(world: Scene) -> UUID:
@@ -157,6 +176,30 @@ def test_a_killed_servers_call_holds_the_system_until_it_has_ended(
             assert (await _call_again(world)).status == "done"
             claimed = await world.work()
             assert claimed is not None and claimed.id == world.job.id
+
+    _drive(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_stalled_gdb_holds_the_system_until_the_provider_is_done(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    """The server answered its caller and ended before it could prove that the call is over."""
+
+    async def drive(world: Scene) -> None:
+        session = await _session(world)
+        # An end without a result is believed only in the boot of the call, so use the real ID.
+        here = recovery._BOOT_ID.read_text().strip()
+        async with service_process(
+            world, "server", _stalled_child, session, boot_id=here
+        ) as server:
+            server.kill()
+            await server.witness_end()
+            await world.reconcile()
+            await world.held(job="queued")
+            world.end_call(lost=True)
+            await world.reconcile()
+        assert await _operations(world) == [("debug_attach", "unknown")]
+        assert (await _call_again(world)).data["reason"] == "debugger_result_unknown"
 
     _drive(migrated_url, authority_role_dsns, drive)
 

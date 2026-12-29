@@ -19,6 +19,7 @@ from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.providers.fault_inject._common import StorePort
 from kdive.providers.fault_inject.guest import FakeGuest
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
+from kdive.providers.ports.debug import DebuggerStalled
 from kdive.providers.ports.lifecycle import InstallRequest
 from kdive.providers.ports.work_status import (
     ChangeTarget,
@@ -104,9 +105,11 @@ class FaultInjectWork:
 
     Work normally finishes inside the call. With ``delayed``, the call blocks for up to a minute
     until someone else calls :meth:`finish`, as libvirt runs a request whether or not its sender is
-    alive. To finish work after its worker process has died, share ``accepted`` and the inventory's
-    domains and guests between processes, for example as ``multiprocessing`` manager dicts. Whoever
-    finishes a capture writes its objects, so each instance that does so needs a ``store``.
+    alive. With ``stalls``, a debugger call is accepted and gdb then stops answering, so the call
+    fails while its work still runs. To finish work after its worker process has died, share
+    ``accepted`` and the inventory's domains and guests between processes, for example as
+    ``multiprocessing`` manager dicts. Whoever finishes a capture writes its objects, so each
+    instance that does so needs a ``store``.
     """
 
     def __init__(
@@ -115,12 +118,14 @@ class FaultInjectWork:
         *,
         accepted: MutableMapping[UUID, AcceptedWork] | None = None,
         delayed: bool = False,
+        stalls: bool = False,
         store: StorePort = UNCONFIGURED_OBJECT_STORE,
     ) -> None:
         self._inventory = inventory
         # Never dropped: up to about 1.5 KB a call, so 1,000 calls a day add under 2 MB.
         self._accepted = accepted if accepted is not None else {}
         self._delayed = delayed
+        self._stalls = stalls
         self._store = store
 
     def run(
@@ -162,11 +167,27 @@ class FaultInjectWork:
         self, change: RecordedChange, target: ChangeTarget, call: Callable[[], T]
     ) -> T:
         """Accept a debugger call, and make it once the work has finished."""
+        if self._stalls:
+            self._accepted[uuid4()] = AcceptedWork(
+                change, target.system_id, target.domain_name, ("debug",)
+            )
+            raise DebuggerStalled(
+                CategorizedError(
+                    "gdb did not answer", category=ErrorCategory.INFRASTRUCTURE_FAILURE
+                ),
+                reached_guest=True,
+                end_gdb=lambda: True,
+            )
         self.run(change, target.system_id, target.domain_name, ("debug",))
         return call()
 
-    def finish(self, change: RecordedChange, *, steps: int | None = None) -> None:
-        """End running work after its first ``steps`` steps, or after all; only one caller may."""
+    def finish(
+        self, change: RecordedChange, *, steps: int | None = None, lost: bool = False
+    ) -> None:
+        """End running work after its first ``steps`` steps, or after all; only one caller may.
+
+        If the result is ``lost``, the provider knows only that the work has ended.
+        """
         running = [
             (key, work)
             for key, work in list(self._accepted.items())
@@ -176,6 +197,8 @@ class FaultInjectWork:
             raise LookupError(f"no running fault-inject work for {change}")
         for key, work in running:
             self._end(key, len(work.steps) if steps is None else steps)
+            if lost:
+                self._accepted[key] = replace(self._accepted[key], found=WorkFound.UNKNOWN)
 
     def _end(self, key: UUID, count: int) -> None:
         work = self._accepted[key]

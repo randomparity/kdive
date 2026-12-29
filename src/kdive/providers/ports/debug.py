@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, Protocol
 
 from pydantic import Field
 
+from kdive.domain.errors import CategorizedError
 from kdive.providers.ports._common import ProviderModel
 
 
@@ -230,6 +232,26 @@ class GdbMiAttachFailure(Exception):
         self.attachment = attachment
         self.cause = cause
         self.staging_dir: Path | None = None
+
+
+class DebuggerStalled(CategorizedError):
+    """gdb did not answer in time, so its session takes no more calls.
+
+    A later answer could be taken for the answer to the next command. ``reached_guest`` is false if
+    gdb had not tried to connect yet. ``end_gdb`` ends gdb and says whether its process is gone; it
+    may be called again.
+    """
+
+    def __init__(
+        self, stall: CategorizedError, *, reached_guest: bool, end_gdb: Callable[[], bool]
+    ) -> None:
+        super().__init__(
+            f"{stall}; end this session and start a new one",
+            category=stall.category,
+            details={**stall.details, "code": "transport_stall"},
+        )
+        self.reached_guest = reached_guest
+        self.end_gdb = end_gdb
 
 
 class GdbMiEngine(Protocol):

@@ -240,6 +240,9 @@ class GdbMiEngine(
                 return
             except CategorizedError as exc:
                 last_exc = self._as_attach_failure(exc)
+                if "stalled" in last_exc.details:
+                    # gdb is still at it, so its answer would be taken for that of the next try.
+                    break
                 if attempt + 1 < _CONNECT_RETRY_COUNT:
                     self._sleep(_CONNECT_RETRY_BACKOFF_SEC)
         raise (
@@ -259,6 +262,8 @@ class GdbMiEngine(
         ):
             return exc
         details = {key: value for key, value in exc.details.items() if key != "code"}
+        if exc.details.get("code") == "transport_stall":
+            details["stalled"] = True
         return CategorizedError(
             str(exc), category=ErrorCategory.DEBUG_ATTACH_FAILURE, details=details
         )

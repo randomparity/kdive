@@ -52,8 +52,10 @@ from kdive.mcp.tools.debug.sessions.context import (
 from kdive.mcp.tools.debug.sessions.registry import GdbMiSessionRegistry
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderBinding, ProviderResolver
+from kdive.providers.core.runtime import ProviderRuntime
 from kdive.providers.ports.debug import (
     AttachSeam,
+    DebuggerStalled,
     GdbMiAttachFailure,
     GdbMiAttachment,
     GdbMiEngine,
@@ -81,10 +83,11 @@ _EngineOp = Callable[[GdbMiEngine, GdbMiAttachment], ToolResponse]
 _log = logging.getLogger(__name__)
 
 # Next actions for engine failures an agent recovers from without new input (#3244): a running
-# guest is halted or waited on; a stalled link is interrupted again or the session ended.
+# guest is halted or waited on; a session whose gdb stalled is ended.
 _RECOVERY_ACTIONS: dict[str, tuple[str, ...]] = {
     "inferior_running": ("debug.interrupt", "debug.continue"),
-    "transport_stall": ("debug.interrupt", "debug.end_session"),
+    "transport_stall": ("debug.end_session", "debug.start_session"),
+    "debugger_lost": ("debug.end_session", "debug.start_session"),
     "interrupt_refused": ("debug.end_session",),
     "session_outdated": ("debug.end_session", "debug.start_session"),
     "system_not_ready": ("systems.get", "debug.end_session"),
@@ -242,6 +245,8 @@ class DebugEngineRuntime:
         self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._closing = False
         self._pending_roots: dict[str, Path] = {}
+        # Sessions whose gdb stalled. They stay here, because a stall is rare and an ID is small.
+        self._lost: set[str] = set()
         self._active: set[asyncio.Task[ToolResponse]] = set()
         self._locks_guard = threading.Lock()
 
@@ -257,9 +262,9 @@ class DebugEngineRuntime:
         """Exit the session's gdb and remove its owned symbol root (no-op if never attached).
 
         A guest left running by a background continue is halted first, so gdb exits from a
-        halted target as on every other detach (#3244), unless ``halt`` is false. Returns False
-        only when that halt failed, leaving the guest's execution unknown; blocking, so call it
-        off the event loop.
+        halted target as on every other detach (#3244), unless ``halt`` is false or gdb stalled.
+        Returns False only when that halt failed, leaving the guest's execution unknown; blocking,
+        so call it off the event loop.
         A failed exit or attachment-root removal raises :class:`ReapFailure` and keeps the owner
         registered for a retry; a failed removal of a root-only pending owner raises its OSError.
         """
@@ -272,7 +277,7 @@ class DebugEngineRuntime:
         if attachment is None:
             return True
         halted = True
-        if halt and attachment.execution == "running":
+        if halt and attachment.execution == "running" and session_id not in self._lost:
             try:
                 self._engine.interrupt(attachment)
             except Exception:
@@ -354,6 +359,13 @@ class DebugEngineRuntime:
         while_running: bool,
         change: EffectOperation | None,
     ) -> ToolResponse:
+        if str(session.id) in self._lost:
+            raise CategorizedError(
+                "gdb stopped answering in this session and was ended, and its breakpoints are "
+                "lost; end this session and start a new one",
+                category=ErrorCategory.DEBUG_ATTACH_FAILURE,
+                details={"code": "debugger_lost"},
+            )
         attached = self._registry.get(str(session.id))
         reuse = attached is not None and not attached.cleanup_pending
         attachment = await self._call(
@@ -368,9 +380,46 @@ class DebugEngineRuntime:
     async def _call[T](
         self, session: DebugSession, change: EffectOperation | None, call: Callable[[], T]
     ) -> T:
+        watched = functools.partial(self._end_if_stalled, str(session.id), call)
         if change is None or self._record is None:
-            return await asyncio.to_thread(call)
-        return await self._record(session, change, call)
+            return await asyncio.to_thread(watched)
+        return await self._record(session, change, watched)
+
+    def _end_if_stalled[T](self, session_id: str, call: Callable[[], T]) -> T:
+        """Make the blocking ``call``. If gdb does not answer it, end gdb and refuse later calls."""
+        try:
+            return call()
+        except CategorizedError as exc:
+            cause = exc.__cause__.cause if isinstance(exc.__cause__, GdbMiAttachFailure) else exc
+            stall = cause if isinstance(cause, CategorizedError) else exc
+            attaching = "stalled" in stall.details
+            if not attaching and stall.details.get("code") != "transport_stall":
+                raise
+            self._lost.add(session_id)
+            end_gdb = functools.partial(self._end_gdb, session_id, self._registry.get(session_id))
+            end_gdb()
+            command = str(stall.details.get("command", ""))
+            raise DebuggerStalled(
+                stall,
+                reached_guest=not attaching or command.startswith("-target-select"),
+                end_gdb=end_gdb,
+            ) from exc
+
+    def _end_gdb(self, session_id: str, attachment: GdbMiAttachment | None) -> bool:
+        """End the gdb of a stalled session without a halt, and say whether it is gone.
+
+        The sweep leaves gdb alone while the System is held, so whoever holds it calls this again.
+        """
+        if attachment is None or attachment.controller_exited:
+            return True
+        try:
+            close_attachment(attachment)
+            self._registry.reap(session_id)
+        except Exception as exc:
+            _log.warning(
+                "debug session %s: its gdb was not cleaned up (%s)", session_id, type(exc).__name__
+            )
+        return attachment.controller_exited
 
     def owned_session_ids(self) -> tuple[str, ...]:
         """Snapshot attachment and pending-root ownership without exposing their containers."""
@@ -515,6 +564,16 @@ class DebugRuntimeResolver:
                 self._runtimes[binding.cache_key] = runtime
             return runtime
 
+    def start_refusal(self, runtime: ProviderRuntime) -> CategorizedError | None:
+        """Return why no gdb session may be started, because its calls would be refused."""
+        if self._changes is None:
+            return None
+        try:
+            self._changes.require_recordable(runtime)
+        except CategorizedError as exc:
+            return exc
+        return None
+
     def owned(self) -> tuple[tuple[DebugEngineRuntime, str], ...]:
         with self._guard:
             runtimes = tuple(self._runtimes.values())
@@ -524,7 +583,7 @@ class DebugRuntimeResolver:
         with self._guard:
             runtimes = tuple(self._runtimes.values())
         if self._changes is not None:
-            await self._changes.save_unsaved()
+            await self._changes.save_unsaved(shutdown=shutdown)
         held = None
         if shutdown:
             held = await _held_sessions(pool, [sid for _, sid in self.owned()])

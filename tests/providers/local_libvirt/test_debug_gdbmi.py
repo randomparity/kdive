@@ -44,6 +44,7 @@ from kdive.providers.shared.debug_common.gdbmi.core.engine import (
     parse_mi_records,
 )
 from kdive.providers.shared.debug_common.gdbmi.core.execution import ExecutionControl
+from kdive.providers.shared.debug_common.gdbmi.core.mi_controller import timeout_error
 from kdive.providers.shared.debug_common.gdbmi.core.mi_protocol import (
     disassembly_rows,
     evaluate_value,
@@ -3198,3 +3199,39 @@ def test_read_with_stale_selection_is_unknown_thread(tmp_path: Path) -> None:
             read()
         assert exc.value.details["code"] == "unknown_thread"
     assert attachment.selected_thread == "3"
+
+
+@pytest.mark.parametrize(
+    "silent", ["-target-select remote 127.0.0.1:4242", "-gdb-set remotetimeout 30"]
+)
+def test_an_attach_that_gdb_does_not_answer_is_not_tried_again(tmp_path: Path, silent: str) -> None:
+    """The answer to the first try would be taken for the answer to the second."""
+
+    class Silent(_FakeMiController):
+        def write(self, command: str, *, timeout_sec: float) -> list[dict[str, object]]:
+            records = super().write(command, timeout_sec=timeout_sec)
+            if command == silent:
+                raise timeout_error(command, timeout_sec)
+            return records
+
+    controller = Silent()
+    engine = GdbMiEngine(
+        controller_factory=lambda command: controller,
+        gdb_path_finder=lambda name: "/test/gdb",
+        host_arch_finder=lambda: "x86_64",
+        sleep=lambda seconds: None,
+    )
+    symbols = tmp_path / "vmlinux"
+    symbols.write_bytes(b"test symbols")
+    with pytest.raises(GdbMiAttachFailure) as failure:
+        engine.attach(
+            host="127.0.0.1",
+            port=4242,
+            vmlinux_path=symbols,
+            transcript_path=tmp_path / "transcript.jsonl",
+        )
+    cause = failure.value.cause
+    assert isinstance(cause, CategorizedError)
+    assert cause.category is ErrorCategory.DEBUG_ATTACH_FAILURE
+    assert cause.details["stalled"] is True and cause.details["command"] == silent
+    assert controller.written.count(silent) == 1 and controller.written[-1] == silent
