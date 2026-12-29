@@ -1598,10 +1598,10 @@ cell's own System is not other work.
   the worker's libvirt: the running and the saved XML, whether the domain runs, the identity of
   its disks, their backing files, the kernel and the initrd, and whether an install staging
   directory exists for the System. `KDIVE_INSTALL_STAGING` must name the workers' staging root.
-- A run that was killed, or that could not settle its install, can leave the queue paused. Find its
-  `install` job with `ops.jobs_list` and cancel it with `jobs.cancel` and a `contributor` token for
-  its `cov-<hex>` project. If there is no `install` job, there is nothing to cancel. Then call
-  `ops.set_queue_paused` with `paused=false` as `platform_operator`.
+- A run that was killed, or that could not settle its install, can leave the queue paused. As
+  `platform_operator`, find its `install` job with `ops.jobs_list`. Cancel it with `jobs.cancel` and
+  a `contributor` token for its `cov-<hex>` project. If there is no `install` job, there is nothing
+  to cancel. Then, as `platform_operator`, call `ops.set_queue_paused` with `paused=false`.
 
 #### Read-only operator tool cells (#2812)
 
