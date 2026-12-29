@@ -355,8 +355,9 @@ async def _entries(case: _Case) -> int:
     return len(await cursor.fetchall())
 
 
+@pytest.mark.parametrize("error", [psycopg.OperationalError, ValueError])
 def test_a_change_stays_open_as_long_as_its_audit_entry_is_not_saved(
-    migrated_url: str, authority_role_dsns: Callable[[str], str]
+    migrated_url: str, authority_role_dsns: Callable[[str], str], error: type[Exception]
 ) -> None:
     async def drive(case: _Case) -> None:
         broken = True
@@ -364,7 +365,7 @@ def test_a_change_stays_open_as_long_as_its_audit_entry_is_not_saved(
         async def entry(conn: psycopg.AsyncConnection) -> None:
             await _entry(conn)
             if broken:
-                raise psycopg.OperationalError("connection lost")
+                raise error("not saved")
 
         assert await _make_audited(case, entry) == "answer"
         assert await case.held() and await _entries(case) == 0

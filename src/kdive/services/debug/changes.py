@@ -296,10 +296,10 @@ class DebugChanges:
                 closed = await settle_service_change(
                     conn, change_id, end.system_id, end.result, credential=self._credential
                 )
-                # If it was closed before, the entry was saved with it and only the reply was lost.
+                # Not closed here: it was before, with its entry, or this start has ended.
                 if closed and end.entry is not None:
                     await end.entry(conn)
-        except (psycopg.Error, OSError) as exc:  # a timeout is an OSError
+        except Exception as exc:  # noqa: BLE001 - one change must not stop the sweep for the others
             _log.warning(
                 "the end of debugger change %s was not saved (%s); it is tried again, and system "
                 "%s stays held until then",

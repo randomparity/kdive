@@ -1074,4 +1074,4 @@ with `audit_not_saved`. The user calls again, and that call gets its own entry.
 
 **Limits.** As before, a call that ends with an error has no entry. If the server ends before it could save the
 end of a call, the entry is lost with it. The reconciler then closes the change and writes its own entry, which
-does not name the user.
+does not name the user. An entry that is saved late has the time at which it was saved, not that of the call.
