@@ -33,7 +33,7 @@ def _attached(session: str, root: Path) -> GdbMiAttachment:
     return GdbMiAttachment(Mock(spec=GdbController), session, 1, root / session)
 
 
-def _serve(dsn: str, port: int, root: Path, events: Any) -> None:
+def _serve(dsn: str, port: int, root: Path, events: Any, early: bool) -> None:
     """Run the server with two fake gdb sessions, one of them in a call."""
     os.environ |= {"KDIVE_DATABASE_URL": dsn, "KDIVE_HEALTH_BIND_ADDR": "127.0.0.1:0"}
     session = _session()
@@ -66,6 +66,9 @@ def _serve(dsn: str, port: int, root: Path, events: Any) -> None:
         with patch.object(runtime, "sweep_once", AsyncMock()):
             async with lifespan(owner, *args, **kwargs):
                 running = asyncio.create_task(make_call())
+                if early:
+                    await asyncio.sleep(0.5)  # until the call runs
+                    signal.raise_signal(signal.SIGTERM)
                 try:
                     yield
                 finally:
@@ -90,23 +93,23 @@ def _wait_until_it_serves(port: int) -> None:
             time.sleep(0.05)
 
 
-@pytest.mark.parametrize("serving", [True, False])
+@pytest.mark.parametrize("early", [False, True])
 def test_at_the_stop_signal_gdb_leaves_every_guest(
-    migrated_url: str, tmp_path: Path, serving: bool
+    migrated_url: str, tmp_path: Path, early: bool
 ) -> None:
     """Also at a signal that comes before the server serves, and at once for an unused session."""
     with socket.create_server(("127.0.0.1", 0)) as free:
         port = free.getsockname()[1]
     context = multiprocessing.get_context("spawn")
     events = context.Queue()
-    server = context.Process(target=_serve, args=(migrated_url, port, tmp_path, events))
+    server = context.Process(target=_serve, args=(migrated_url, port, tmp_path, events, early))
     server.start()
     try:
         assert events.get(timeout=60) == "in the call"
-        if serving:
+        if not early:
             _limited(lambda: _wait_until_it_serves(port))
-        assert server.pid is not None
-        os.kill(server.pid, signal.SIGTERM)
+            assert server.pid is not None
+            os.kill(server.pid, signal.SIGTERM)
         told = [events.get(timeout=20) for _ in range(4)]
         assert told == ["idle left", "call done", "busy left", "ended"]
         server.join(20)
