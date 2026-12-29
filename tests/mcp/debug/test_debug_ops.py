@@ -2807,6 +2807,12 @@ def test_module_errors_keep_gdbs_reason_redacted_and_capped(
 ) -> None:
     reason = f"Cannot access memory at address 0xc008000000410900 {_SECRET} " + "x" * 500
     responses = _module_walk_responses() | dict.fromkeys(failing, _gdb_error(reason))
+    layout_error = "There is no member named core_layout."
+    if len(failing) == 2:
+        # The second field fails for its own reason, which must not hide the first one.
+        responses[failing[1]] = _gdb_error(layout_error)
+        reason = reason[:200]
+        responses[failing[0]] = _gdb_error(reason)
     registry = SecretRegistry()
     registry.register(_SECRET, scope=None)
     info = ModuleDebuginfo(path=Path("/x/ext4.ko"), srcversion="SRC1", build_id=None)
@@ -2835,5 +2841,6 @@ def test_module_errors_keep_gdbs_reason_redacted_and_capped(
         assert "Cannot access memory at address 0xc008000000410900" in gdb_reason
         assert _SECRET not in gdb_reason
         assert len(gdb_reason) <= 300
+        assert (layout_error in gdb_reason) is (len(failing) == 2)
 
     asyncio.run(_run())
