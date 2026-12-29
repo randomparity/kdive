@@ -14,8 +14,10 @@ from kdive.processes.lifecycle.systemd.systemd_worker_contract import (
     SlotPhase,
     SlotResult,
 )
+from scripts.coverage_campaign.evidence import Outcome
 from tests.integration.live_stack import build_use_recovery as recovery
 from tests.integration.live_stack.build_use_recovery import Seams, Stranded
+from tests.integration.live_stack.scenario import ScenarioStop
 
 _UNIT = "kdive-live-worker@2.service"
 _HOLDER = "local:holder-2"
@@ -115,6 +117,28 @@ def _restore(host: _Host, *, killed: bool, recovers: bool = True) -> None:
     asyncio.run(
         recovery.restore(host.seams(), stranded, recover=recover, investigation="i1", slots=2)
     )
+
+
+@pytest.mark.parametrize(
+    ("phases", "slots"),
+    [
+        ((SlotPhase.STARTED, SlotPhase.STARTED), 2),
+        ((SlotPhase.STARTED, SlotPhase.TERMINATED), None),
+        ((SlotPhase.TERMINATED,), None),
+        ((), None),
+    ],
+)
+def test_a_fleet_that_is_not_all_started_blocks_the_cell(
+    monkeypatch: pytest.MonkeyPatch, phases: tuple[SlotPhase, ...], slots: int | None
+) -> None:
+    host = _Host(pins=[[]])
+    monkeypatch.setattr(host, "lifecycle", lambda *_argv: _response(*phases))
+    if slots is not None:
+        assert recovery.replaceable_slots(host.seams()) == slots
+        return
+    with pytest.raises(ScenarioStop, match="worker slots are started") as stop:
+        recovery.replaceable_slots(host.seams())
+    assert stop.value.outcome is Outcome.BLOCKED
 
 
 def test_restore_replaces_the_fleet_after_the_body_recovered_the_pin() -> None:

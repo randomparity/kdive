@@ -7,6 +7,7 @@ import pytest
 
 from kdive.domain.platform.arch_traits import SUPPORTED_ARCHES
 from kdive.mcp.tools.debug.operations.execution import _advance_requirement
+from kdive.mcp.tools.debug.operations.modules import _MODULE_REQUIREMENT
 from kdive.mcp.tools.debug.operations.watchpoints import _WATCHPOINT_REQUIREMENT
 from kdive.mcp.tools.lifecycle.vmcore.handlers import VMCORE_METHODS
 from kdive.providers.shared.debug_common.gdbmi.policy.capabilities import (
@@ -595,12 +596,11 @@ def test_operator_tools_follow_the_approved_split(inventory: Inventory) -> None:
         ("ops.recover_build_use", ("server", "worker")),
     }
     assert len([c for c in cells if c.owner == 3112]) == 136
-    # Operator option A (#3112, 2026-10-07), amended by ADR-0788 (#3186): force_teardown alone
-    # needs no authority; force_release's observed ordering is the authority's.
+    # ADR-0788 as amended (#4080): only the two resolve tools need the authority.
     base = ("server", "worker", "reconciler")
     roles = {(c.operation, c.roles) for c in glass if c.kind == "functional"}
     assert roles == {
-        ("ops.force_release", (*base, "authority")),
+        ("ops.force_release", base),
         ("ops.force_teardown", base),
         ("ops.resolve_recovery_orphan", (*base, "authority")),
         ("systems.resolve_external_boot_conflict", (*base, "authority")),
@@ -951,9 +951,11 @@ def test_debug_capability_cells_follow_the_policy(inventory: Inventory) -> None:
         refused = not supports(cell.guest_arch, system_accel(cell.accelerator), need)
         assert (cell.kind == "unsupported") is refused, cell.id
         tool, code = REFUSAL_CODES[need]
+        tool = tool or cell.operation
         if refused:
             assert cell.unsupported_reason is not None, cell.id
-            assert "ADR-0712" in cell.unsupported_reason, cell.id
+            adr = "ADR-0878" if need is DebugCapability.NONLINEAR_MEMORY else "ADR-0712"
+            assert adr in cell.unsupported_reason, cell.id
             assert f"{tool} refuses with not_implemented code {code}" in cell.unsupported_reason
         else:
             assert cell.kind == "functional" and cell.unsupported_reason is None, cell.id
@@ -961,7 +963,7 @@ def test_debug_capability_cells_follow_the_policy(inventory: Inventory) -> None:
     assert {(c.guest_arch, c.accelerator) for c in unsupported} == {("ppc64le", "kvm-hv")}
     assert Counter(c.operation for c in unsupported) == dict.fromkeys(DEBUG_NEEDS, 8)
     x86 = [c for c in cells if c.guest_arch == "x86_64"]
-    assert len(x86) == 32 and {c.kind for c in x86} == {"functional"}
+    assert len(x86) == 48 and {c.kind for c in x86} == {"functional"}
     # The tcg case (verified, not assumed): the policy refuses nothing under tcg, and the
     # contract binds no tcg debug cell.
     assert all(supports("ppc64le", "tcg", capability) for capability in DebugCapability)
@@ -980,6 +982,9 @@ def test_debug_needs_match_the_product_refusals() -> None:
         assert REFUSAL_CODES[step] == ("debug.advance", requirement.code)
     assert _advance_requirement("out") is None
     assert {DEBUG_NEEDS[t] for t in ("debug.list_watchpoints", "debug.clear_watchpoint")} == {watch}
+    for tool in ("debug.list_modules", "debug.load_module_symbols"):
+        assert DEBUG_NEEDS[tool] is _MODULE_REQUIREMENT.capability, tool
+    assert REFUSAL_CODES[_MODULE_REQUIREMENT.capability] == (None, _MODULE_REQUIREMENT.code)
 
 
 def test_system_accel_names_the_persisted_accelerator() -> None:
@@ -1017,7 +1022,7 @@ def test_guest_observing_tools_have_lane_functional_cells(inventory: Inventory) 
     assert (
         roles["accounting.usage"] == roles["reports.generate"] == ("server", "worker", "reconciler")
     )
-    assert roles["allocations.release"] == ("server", "worker", "reconciler", "authority")
+    assert roles["allocations.release"] == ("server", "worker", "reconciler")
     rejections = [c for c in cells if c.kind == "rejection"]
     assert {(c.host_arch, c.guest_arch, c.accelerator) for c in rejections} == {
         (None, None, "none")
@@ -1052,7 +1057,6 @@ def test_cli_exposure_validators_fail_closed(
 
 
 _AUTHORITY_CELL_TOOLS = {
-    "ops.force_release",
     "ops.resolve_recovery_orphan",
     "runs.release_external_boot",
     "systems.resolve_external_boot_conflict",
@@ -1061,7 +1065,7 @@ _SHA = "a" * 40
 
 
 def _authority_cells(inventory: Inventory) -> list[Cell]:
-    """The 32 x86_64 functional cells #3186 qualifies on the installed authority lanes."""
+    """The 24 x86_64 functional cells #3186 qualifies on the installed authority lanes."""
     return [
         c
         for c in build_contract(inventory=inventory).cells
@@ -1106,12 +1110,12 @@ def _authority_evidence(cell: Cell, roles: dict[str, str]) -> tuple[Context, Evi
 
 
 @pytest.mark.parametrize("fault", ["none", "authority-missing", "authority-stale", "missing"])
-def test_the_32_authority_cells_judge_the_serving_authority(
+def test_the_24_authority_cells_judge_the_serving_authority(
     inventory: Inventory, fault: str
 ) -> None:
-    # #3186 criteria 4 and 6: missing, stale or absent evidence cannot qualify any of the 32.
+    # #3186 criteria 4 and 6: missing, stale or absent evidence cannot qualify any of the 24.
     cells = _authority_cells(inventory)
-    assert len(cells) == 32
+    assert len(cells) == 24
     assert all("authority" in c.roles and c.node_id for c in cells)
     full = dict.fromkeys(("server", "worker", "reconciler", "authority"), _SHA)
     roles = {
@@ -1136,7 +1140,7 @@ def test_the_32_authority_cells_judge_the_serving_authority(
         "missing": "missing-result",
     }[fault]
     assert report.passed is (reason is None)
-    assert len(report.cells) == 32
+    assert len(report.cells) == 24
     for verdict in report.cells:
         assert verdict.qualified is (reason is None), verdict.reasons
         if reason is not None:

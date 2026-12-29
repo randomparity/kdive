@@ -1364,11 +1364,23 @@ provision's first boot, while the domain is running and attempt 1 still holds th
 lost-response replay runs while the provision job is running. Each cell proves its recovery outcome
 plus `no-duplicates`, `protected-state` and `cleanup`.
 
-- `worker-interruption` pauses the worker holding the job with `SIGSTOP`. It never restarts
-  the unit, because an out-of-band restart wedges the slot. After the 5-minute lease lapses,
-  another worker must take the job at a higher attempt and finish it. The paused worker is then
-  resumed, and its late result must leave the job row, the `ready` System, the domain and the
-  overlay unchanged.
+- `worker-interruption` has two steps on one System
+  ([ADR-0902](../../adr/0902-claim-begin-settle-and-recover-job-work.md)):
+  - A paused worker. The cell stops the worker of the provision with `SIGSTOP` until its 5-minute
+    lease has been over for 75 s. The job must keep its worker and its attempt, and its recorded
+    change must stay open, because a paused worker can still change the System. The worker then
+    continues and must finish the job at attempt 1.
+  - An ended worker. The cell takes the lock of the key script in the guest and calls
+    `systems.authorize_ssh_key`. It kills the worker's unit while this change is open, and
+    `worker-lifecycle.sh status` records the end of the worker. The reconciler must close the
+    change as `partial`. After the lease of the killed worker, another worker must add the key at
+    attempt 2, and the key must be in the file once. The cell then stops, recovers and starts the
+    worker fleet. The start takes the worker settings from the environment of the test, so run the
+    test in the environment of the bring-up.
+
+  The second step proves the recovery of a change whose hold ends with its worker. It does not
+  prove the recovery of a provision: a killed local provision holds its System until the host
+  reboots (#3922). After each step the System must be `ready` on the same domain and overlay.
 - `lost-response` provisions with a fresh idempotency key. It reads the committed
   `idempotency_keys` row and drops the reply. It replays the key from a new session twice, once
   while the job runs and once after it finishes. Both replays must return the stored job and
@@ -1381,8 +1393,10 @@ plus `no-duplicates`, `protected-state` and `cleanup`.
 
 Preconditions, checked before anything is allocated (each one missing blocks the cell):
 
-- `KDIVE_WORKER_COUNT=2` or more running fixed worker slots;
+- `KDIVE_WORKER_COUNT=2` or more running fixed worker slots, and for `worker-interruption` every
+  slot of the fleet started;
 - passwordless `sudo -n /usr/bin/python3` for the worker hold;
+- for `worker-interruption`, passwordless `sudo -n systemctl` for the kill, and no stopped worker;
 - journal access (the `systemd-journal` group);
 - for `backing-service`, the docker group and the compose `postgres` service of this checkout's
   stack.
@@ -1409,11 +1423,11 @@ After the run, check all of the following:
 - every `/readyz` answers 200;
 - no `kdive-` domain the run added is still defined.
 
-A cell that stops mid-fault resumes the paused worker and restarts Postgres in its own
-`finally`. If the run itself is killed, send `SIGCONT` to the paused unit's main PID and run
-`docker compose start postgres` by hand before anything else. A wedged slot is recovered with
-`worker-lifecycle.sh recover` (see the live-stack runbook). The `remote-libvirt` cells
-are in the [remote runbook](remote-live-stack.md#11-remote-orchestration-fault-cells-3117).
+A cell that stops mid-fault continues the paused worker, starts the worker fleet again and
+restarts Postgres by itself. If the run itself is killed, send `SIGCONT` to the paused unit's main
+PID and run `docker compose start postgres` by hand before anything else. After a killed worker,
+run `worker-lifecycle.sh stop`, `recover` and `start <count>` in the environment of the bring-up.
+The `remote-libvirt` cells are in the [remote runbook](remote-live-stack.md#11-remote-orchestration-fault-cells-3117).
 
 #### Core tool cells and server configurations (#2811)
 
@@ -1701,7 +1715,8 @@ Every cell restores the lane before its System teardown. A pin that is left is r
 tool, after its holder was killed. The fleet is replaced with `worker-lifecycle.sh stop`, `recover`
 and `start <the started slot count>`, and no pin may be left.
 
-Run these cells serially on an otherwise idle stack: the restart replaces every worker slot.
+Run these cells serially on an otherwise idle stack: the restart replaces every worker slot. Every
+slot of the fleet must be started before the run; if one is not, the cell stops `blocked`.
 
 ```sh
 uv run python -m pytest -m live_stack tests/integration/test_operator_tool_cells_live.py \
@@ -1742,27 +1757,27 @@ assembly as the cells above. The
 [design](../../workflow/specs/2026-10-14-operator-mutation-tool-cells-design.md) lists what each
 functional cell seeds, observes and restores.
 
-Run it on the installed local-authority lane: the `ops.reconcile_now` and `resources.drain`
-functional cells run inside the [authority-owned System frame](#authority-owned-system-frame-3184)
-and need its fixture-mode setup, and a lane with an installed authority records the authority's
-revision on every cell, so every role must run the candidate. Use the two bring-ups of the core
-cells (`KDIVE_WORKER_DEATH_VERIFIER=docker` for `recovery`) and, beside the catalog carrier's
-environment (`KDIVE_DATABASE_URL="$KDIVE_HARNESS_DATABASE_URL"`, an exported
-`KDIVE_SYSTEMS_TOML`, the staged lane image), set `LOCAL_AUTHORITY_LANE_CONFIG`.
+Run it on the ordinary fixed-worker lane; no cell needs an installed authority (#4080). The
+`ops.reconcile_now` and `resources.drain` functional cells provision the staged lane image in a
+fresh project and require that the tool leaves this System alone. A lane with an installed
+authority records the authority's revision on every cell, so every role must run the candidate.
+Use the two bring-ups of the core cells (`KDIVE_WORKER_DEATH_VERIFIER=docker` for `recovery`) and
+the catalog carrier's environment (`KDIVE_DATABASE_URL="$KDIVE_HARNESS_DATABASE_URL"`, an exported
+`KDIVE_SYSTEMS_TOML`, the staged lane image).
 `inventory.clear_override` needs one declared `[[fault_inject]]` or `[[remote_libvirt]]` host
 in that inventory: the cell detaches its cap, clears the entry and waits for the reconciler to
-restore the file's cap. The authority lane's fixture inventory already declares its
-`[[remote_libvirt]]` authority host, and the cell changes only that row's database values,
-never the remote host. On a lane without one, add a `[[fault_inject]]` entry (`name`, `vcpus`,
+restore the file's cap. The cell changes only that row's database values, never the host itself.
+On a lane without one, add a `[[fault_inject]]` entry (`name`, `vcpus`,
 `memory_mb`, `cost_class`): reconcile creates its row without composing the fault-inject
 provider. Adding a `[[remote_libvirt]]` entry instead enables the remote provider for the whole
-stack. Run one cell at a time on the lane, as for the frame.
+stack. Run one cell at a time on the lane.
 
 The `functional` cells of `ops.set_cost_class_coeff`, `ops.set_host_capacity`,
-`resources.deregister` and `resources.set_scheduling` place work on a `fault-inject` host that the
-cell registers, because a new host takes no work until the reconciler reads its
+`resources.deregister`, `resources.drain` and `resources.set_scheduling` place work on a
+`fault-inject` host that the cell registers, because a new host takes no work until the reconciler
+reads its
 [KDIVE host ID](host-id.md). Set `KDIVE_FAULT_INJECT=1` on the server and the reconciler; the
-fixed local workers do not take it, and these cells start no job. Without it these cells record
+fixed local workers do not take it, and these cells start no job on that host. Without it they record
 `blocked`, and the reason names the setting.
 
 Cells change shared state while they run and restore it before they finish: the queue pause,
@@ -2483,6 +2498,16 @@ with `single_step_unsupported` for the `into`, `over` and `instruction` modes of
 `watchpoint_unsupported` for `debug.set_watchpoint`, with no watchpoint listed and memory still
 readable. They record `unsupported`. Their rejection cells run.
 
+Under KVM the pseries gdbstub also translates each debug address as if guest address
+translation were off, so it cannot read module memory (#4062,
+[ADR-0878](../../adr/0878-ppc64le-kvm-debug-cells-are-unsupported.md)). The contract therefore
+binds the 16 ppc64le functional cells of `debug.list_modules` and `debug.load_module_symbols` as
+`unsupported` cells. Each one boots the fixture and proves the refusal through the cell's
+exposure: `not_implemented` with `module_memory_unsupported`, and a session that still reads
+kernel memory. `debug.read_memory` and `debug.disassemble` keep their functional cells, which
+read the linear map. Both refuse a range outside `0xc000000000000000` to `0xc0003d0000000000`
+with `address_outside_linear_map`.
+
 Last run (the 21-tool set, 440 cells, before #3690): candidate `e5215fc6d` (server, worker and
 reconciler at that SHA in both configurations), a disposable Fedora 44 x86_64 KVM lab guest with
 SELinux enforcing, the `longterm` fixture `v6.18.54` built on that host. Each configuration ran on
@@ -2544,9 +2569,9 @@ x86_64 cells of `ops.force_release`, `ops.force_teardown`, `ops.resolve_recovery
 remote-libvirt cells on the provider lane of the
 [remote runbook](remote-live-stack.md#8-remote-system-tool-cells-3080). The
 [design](../../workflow/specs/2026-10-07-breakglass-tool-cells-design.md) lists what each cell
-compares. `ops.force_teardown` alone does not require the provider `authority` role
-([ADR-0788](../../adr/0788-authority-tool-cells-bind-the-serving-authority.md) amends the
-2026-10-07 operator decision for `ops.force_release`).
+compares. Only the two resolve tools require the provider `authority` role
+([ADR-0788](../../adr/0788-authority-tool-cells-bind-the-serving-authority.md), as amended by
+#4080).
 
 - An `ops.force_teardown` functional cell provisions the lane image in a fresh `cov-<hex>`
   project. A platform admin who holds no role in that project then tears it down through the
@@ -2554,7 +2579,22 @@ compares. `ops.force_teardown` alone does not require the provider `authority` r
   gone on the provider. It also proves the provider's other `kdive-` domains and the lane's
   staged base untouched, and one `platform_audit_log` row for the call. The frame then releases
   the allocation and proves capacity returned.
-- The `ops.force_release`, `ops.resolve_recovery_orphan` and
+- An `ops.force_release` functional cell uses the same frame (#4080). It starts
+  `systems.reprovision` and waits until the new guest runs and its provision is unfinished. It then
+  stops the worker process that makes this change (SIGSTOP), and the outside platform admin
+  releases the allocation. The allocation must read `released` at once. For at least one whole
+  reconciler pass the change must stay open, the guest must run, the host slot must stay in use and
+  no teardown may be queued. The cell then continues the worker. The change must complete, the
+  teardown must begin after it, and the slot must stay in use until the teardown has ended
+  ([ADR-0902](../../adr/0902-claim-begin-settle-and-recover-job-work.md)).
+  - The cell needs the fixed systemd workers and passwordless root for the worker hold. Without
+    them it records `blocked` before it changes anything.
+  - The cell continues the worker on a failure, a timeout, Ctrl-C, SIGTERM and SIGHUP, and before the
+    worker's lease ends. Ctrl-\ and Ctrl-Z act like Ctrl-C during the stop. Only a hard end of the
+    test process (SIGKILL) or its suspension with SIGSTOP can leave the worker stopped. Then run a
+    functional `ops.force_release` cell: it records `blocked`, and its reason names the unit and
+    the command that continues it. Of the other cells, only `worker-interruption` checks for this.
+- The `ops.resolve_recovery_orphan` and
   `systems.resolve_external_boot_conflict` functional cells run only on the installed authority
   lanes ([authority functional tool cells](#authority-functional-tool-cells-3186)). On the
   demo-up lane they stop `blocked`. A blocked remote cell first probes the provider host, so its
@@ -2604,11 +2644,12 @@ uv run python -m tests.integration.live_stack.evidence assemble \
 uv run python -m scripts.coverage_campaign qualify --inputs inputs.json --results results.json
 ```
 
-On the demo-up lane with an x86_64 host and provider, each configuration records 82 cells (4
-`success`, 64 `rejection` and 14 `blocked`): the 68 above plus the 14 x86_64
+On the demo-up lane with an x86_64 host and provider, each configuration should record 82 cells (8
+`success`, 64 `rejection` and 10 `blocked`): the 68 above plus the 14 x86_64
 `ops.recover_stranded_activation` cells. It skips the other configuration's 82 and every ppc64le
-remote cell. `qualify` then qualifies 136 of the 164 x86_64 cells and lists the 28 blocked cells,
-so it exits non-zero by design. `demo-down.sh --wipe --yes` clears the stack and the worker's
+remote cell. `qualify` then qualifies 144 of the 164 x86_64 cells and lists the 20 blocked cells,
+so it exits non-zero by design. These counts include the remote `ops.force_release` cells, which
+have not run yet (#3934). `demo-down.sh --wipe --yes` clears the stack and the worker's
 libvirt, but it does not reach the provider host. So before each wipe, including the one between
 the configurations, check the provider: `virsh list --all` there must show no `kdive-` domain,
 and the pool must hold no `kdive-` overlay volume. A cell killed mid-run can leave both. While
@@ -2901,7 +2942,7 @@ the frame test.
 
 ##### Authority functional tool cells (#3186)
 
-The 32 x86_64 functional cells of `runs.release_external_boot`, `ops.force_release`,
+The 24 x86_64 functional cells of `runs.release_external_boot`,
 `ops.resolve_recovery_orphan` and `systems.resolve_external_boot_conflict` (both
 configurations, both exposures, both providers) run in this frame through
 `tests/integration/live_stack/authority_cells.py`, from the ordinary carriers
@@ -2913,11 +2954,8 @@ configurations, both exposures, both providers) run in this frame through
   release job `succeeded`, the root-release completion evidence, the private cleanup receipt
   absent (local), the domain still defined, and the System's private rootfs entries (local) or
   pool volumes (remote) as they were before the activation.
-- `ops.force_release`: the held-teardown arm above, called by an outside platform admin through
-  the cell's exposure. After the refusal and the quiescent teardown it requires the allocation
-  read `released` and the capacity in use lower than while the effect was held.
-- `ops.resolve_recovery_orphan`: the recovery-orphan arm above, called the same way; remotely it
-  reads the remote module store's receipt. The
+- `ops.resolve_recovery_orphan`: the recovery-orphan arm above, called by an outside platform
+  admin through the cell's exposure; remotely it reads the remote module store's receipt. The
   tool admits a local row when its publishing authority is the server's fixed route; the server
   composes no local recovery-object port.
 - Remote `ops.resolve_recovery_orphan` runs the recovery-orphan arm and every
@@ -2946,10 +2984,10 @@ LOCAL_AUTHORITY_LANE_CONFIG=/protected/authority-lane.json \
 KDIVE_LIVE_VM_REMOTE_AUTHORITY_CONFIG=/protected/remote-authority.json \
   uv run python -m pytest -m live_stack -v -p no:randomly \
   tests/integration/test_run_tool_cells_live.py tests/integration/test_breakglass_tool_cells_live.py \
-  -k "functional and (release_external_boot or force_release or resolve_recovery_orphan or resolve_external_boot_conflict)"
+  -k "functional and (release_external_boot or resolve_recovery_orphan or resolve_external_boot_conflict)"
 ```
 
-Then assemble and qualify as for the other tool cells, and report every one of the 32 cells as
+Then assemble and qualify as for the other tool cells, and report every one of the 24 cells as
 qualified, `blocked`, `failure` or not-run.
 
 ### `live_vm` (native) — a real kernel on real silicon

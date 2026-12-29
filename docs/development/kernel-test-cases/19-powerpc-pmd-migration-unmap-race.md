@@ -9,7 +9,7 @@
 - **Architecture**: ppc64le only (book3s64, radix or hash)
 - **Primary symptom**: `kernel BUG at arch/powerpc/mm/book3s64/pgtable.c` (Program Check, vector 700)
 - **VM suitability**: Medium. The `test_hmm` path is close to deterministic; the `move_pages` path is a race.
-- **KDIVE tools exercised**: `control.watch_for_crash`, `vmcore.fetch`, `postmortem.crash`, `introspect.from_vmcore`, `systems.snapshot`, `systems.restore`, `debug.load_module_symbols`
+- **KDIVE tools exercised**: `control.watch_for_crash`, `vmcore.fetch`, `postmortem.crash`, `introspect.from_vmcore`, `systems.snapshot`, `systems.restore`, `debug.load_module_symbols` (not on a KVM guest, which refuses it)
 
 ## Bug description
 

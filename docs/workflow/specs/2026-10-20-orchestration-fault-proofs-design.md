@@ -141,6 +141,8 @@ An expired bound records the cell as an incomplete failure.
 
 ### worker-interruption
 
+Replaced by [ADR-0902](../../adr/0902-claim-begin-settle-and-recover-job-work.md) (#4077): no worker takes a job from a paused worker.
+
 1. Provision with the default shape. Wait for `in_flight`.
 2. Pause the holder with `set_exact_worker_hold(claim, "stop")`.
 3. `wait_for_reclaimed_job` must observe a different worker claim a higher attempt after the

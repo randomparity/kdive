@@ -47,6 +47,7 @@ from kdive.providers.shared.debug_common.gdbmi.core.engine import GdbMiEngine
 from kdive.providers.shared.debug_common.gdbmi.core.mi_controller import timeout_error
 from kdive.security import audit
 from kdive.security.authz.rbac import AuthorizationError, Role
+from kdive.security.secrets.redaction import Redactor
 from kdive.security.secrets.secret_registry import SecretRegistry
 from tests.mcp.debug.session_support import (
     PROFILE_POLICY,
@@ -2627,3 +2628,329 @@ def test_an_attach_that_fails_before_gdb_starts_loses_no_session(migrated_url: s
             assert attach.call_count == 2
 
     asyncio.run(_run())
+
+
+# --- reads outside the ppc64le linear map (ADR-0878, #4062) ----------------------------------
+
+_LINEAR_START = 0xC000_0000_0000_0000
+_LINEAR_END = 0xC000_3D00_0000_0000
+
+
+def _call_on(
+    url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    arch: str,
+    accel: str | None,
+    tool: str,
+    arguments: dict[str, object],
+) -> tuple[ToolResponse, _CountingAttach, list[Any]]:
+    async def _run() -> tuple[ToolResponse, _CountingAttach, list[Any]]:
+        async with open_pool(url) as pool:
+            session_id = await seed_live_session(
+                pool, state=DebugSessionState.LIVE, profile=live_profile(arch), accel=accel
+            )
+            attach = _CountingAttach()
+            resp = await _call_registered_debug_tool(
+                pool,
+                _runtime(attach),
+                tool=tool,
+                arguments={"session_id": session_id, **arguments},
+                ctx=request_context(),
+                monkeypatch=monkeypatch,
+            )
+            return resp, attach, await _audit_rows(pool, session_id)
+
+    return asyncio.run(_run())
+
+
+@pytest.mark.parametrize("accel", ["kvm", None])
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [("debug.list_modules", {}), ("debug.load_module_symbols", {"module": "ext4"})],
+)
+def test_capability_refuses_module_tools_on_ppc64le_kvm(
+    tool: str,
+    arguments: dict[str, object],
+    accel: str | None,
+    migrated_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resp, attach, rows = _call_on(
+        migrated_url,
+        monkeypatch,
+        arch="ppc64le",
+        accel=accel,
+        tool=tool,
+        arguments=arguments,
+    )
+    assert resp.error_category == "not_implemented", resp
+    assert resp.data == {"code": "module_memory_unsupported", "arch": "ppc64le", "accel": accel}
+    assert resp.detail is not None and "introspect.run" in resp.detail
+    assert (attach.calls, rows) == (0, [])
+
+
+@pytest.mark.parametrize(
+    ("address", "byte_count"),
+    [
+        (0x10000, 8),
+        (_LINEAR_START - 1, 1),
+        (_LINEAR_START - 1, 2),
+        (_LINEAR_END - 8, 9),
+        (_LINEAR_END, 1),
+        (0xC008_0000_0041_0780, 8),
+        (2**64 - 4, 8),
+        (_LINEAR_START, 2**64),
+    ],
+)
+def test_read_memory_refuses_a_range_outside_the_linear_map(
+    address: int, byte_count: int, migrated_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resp, attach, rows = _call_on(
+        migrated_url,
+        monkeypatch,
+        arch="ppc64le",
+        accel="kvm",
+        tool="debug.read_memory",
+        arguments={"address": address, "byte_count": byte_count},
+    )
+    assert resp.error_category == "not_implemented", resp
+    assert resp.data == {
+        "code": "address_outside_linear_map",
+        "arch": "ppc64le",
+        "accel": "kvm",
+    }
+    assert resp.detail is not None and "introspect.script" in resp.detail
+    assert (attach.calls, rows) == (0, [])
+
+
+@pytest.mark.parametrize(
+    ("arch", "accel", "address", "byte_count"),
+    [
+        ("ppc64le", "kvm", _LINEAR_START, 8),
+        ("ppc64le", "kvm", _LINEAR_END - 1, 1),
+        ("ppc64le", "kvm", _LINEAR_END - 8, 8),
+        ("ppc64le", "tcg", 0x10000, 8),
+        ("x86_64", "kvm", 0x10000, 8),
+    ],
+)
+def test_read_memory_reaches_gdb_inside_the_map_and_on_other_platforms(
+    arch: str,
+    accel: str,
+    address: int,
+    byte_count: int,
+    migrated_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _resp, attach, _rows = _call_on(
+        migrated_url,
+        monkeypatch,
+        arch=arch,
+        accel=accel,
+        tool="debug.read_memory",
+        arguments={"address": address, "byte_count": byte_count},
+    )
+    assert attach.controller.written == [f"-data-read-memory-bytes 0x{address:x} {byte_count}"]
+
+
+def test_read_memory_of_no_bytes_stays_a_range_error(
+    migrated_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resp, attach, _rows = _call_on(
+        migrated_url,
+        monkeypatch,
+        arch="ppc64le",
+        accel="kvm",
+        tool="debug.read_memory",
+        arguments={"address": _LINEAR_START, "byte_count": 0},
+    )
+    assert resp.data["code"] == "bad_read_range", resp
+    assert attach.controller.written == []
+
+
+@pytest.mark.parametrize(("arch", "accel"), [("ppc64le", "tcg"), ("x86_64", "kvm")])
+def test_module_tools_still_list_on_other_platforms(
+    arch: str, accel: str, migrated_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _resp, attach, _rows = _call_on(
+        migrated_url,
+        monkeypatch,
+        arch=arch,
+        accel=accel,
+        tool="debug.list_modules",
+        arguments={},
+    )
+    assert attach.controller.written, "no gdb/MI command ran"
+
+
+def _gdb_error(msg: str) -> list[dict[str, object]]:
+    return [{"type": "result", "message": "error", "payload": {"msg": msg}}]
+
+
+_MODULE_EVAL = '-data-evaluate-expression "((struct module *)0x2000)->{}"'
+_ADD_SYMBOLS = '-interpreter-exec console "add-symbol-file /x/ext4.ko 0x2000"'
+_SECRET = "hunter2-module-secret"  # pragma: allowlist secret
+
+
+@pytest.mark.parametrize(
+    ("failing", "code"),
+    [
+        (
+            [_MODULE_EVAL.format("mem[0].base"), _MODULE_EVAL.format("core_layout.base")],
+            "module_decode_failed",
+        ),
+        (['-data-evaluate-expression "modules.next"'], "module_decode_failed"),
+        ([_ADD_SYMBOLS], "add_symbol_failed"),
+    ],
+    ids=["base-field", "walk", "add-symbol-file"],
+)
+def test_module_errors_keep_gdbs_reason_redacted_and_capped(
+    failing: list[str], code: str, migrated_url: str
+) -> None:
+    reason = f"Cannot access memory at address 0xc008000000410900 {_SECRET} /x/ext4.ko " + "x" * 500
+    if failing != [_ADD_SYMBOLS]:
+        reason = reason.replace("/x/ext4.ko ", "")
+    responses = _module_walk_responses() | dict.fromkeys(failing, _gdb_error(reason))
+    layout_error = "There is no member named core_layout."
+    if len(failing) == 2:
+        # The second field fails for its own reason, which must not hide the first one.
+        responses[failing[1]] = _gdb_error(layout_error)
+        reason = reason[:200]
+        responses[failing[0]] = _gdb_error(reason)
+    registry = SecretRegistry()
+    registry.register(_SECRET, scope=None)
+    info = ModuleDebuginfo(path=Path("/x/ext4.ko"), srcversion="SRC1", build_id=None)
+    runtime = DebugEngineRuntime(
+        engine=GdbMiEngine(
+            redactor=Redactor(registry=registry), module_debuginfo_resolver=lambda _a, _m: info
+        ),
+        attach=_CountingAttach(_FakeMiController(responses)),
+        transcript_dir=Path(tempfile.mkdtemp()),
+    )
+
+    async def _run() -> None:
+        async with open_pool(migrated_url) as pool:
+            session_id = await seed_live_session(pool, state=DebugSessionState.LIVE)
+            resp = await run_engine_op_with_runtime(
+                pool,
+                request_context(),
+                session_id,
+                runtime,
+                _op_for(
+                    "load_module_symbols", runtime, session_id, module="ext4", expected_base=None
+                ),
+            )
+        assert resp.data["code"] == code, resp
+        gdb_reason = cast(str, resp.data["gdb_reason"])
+        assert "Cannot access memory at address 0xc008000000410900" in gdb_reason
+        assert _SECRET not in gdb_reason
+        assert len(gdb_reason) <= 300
+        assert "/x/ext4.ko" not in gdb_reason
+        assert (layout_error in gdb_reason) is (len(failing) == 2)
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize(
+    ("address", "instruction_count"),
+    [
+        (0x10000, 4),
+        (_LINEAR_START - 1, 4),
+        (_LINEAR_END - 63, 4),
+        (_LINEAR_END, 1),
+        (0xC008_0000_0041_0780, 4),
+        (2**64 - 8, 1),
+    ],
+)
+def test_disassemble_refuses_an_address_window_outside_the_linear_map(
+    address: int, instruction_count: int, migrated_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resp, attach, rows = _call_on(
+        migrated_url,
+        monkeypatch,
+        arch="ppc64le",
+        accel="kvm",
+        tool="debug.disassemble",
+        arguments={"address": address, "instruction_count": instruction_count},
+    )
+    assert resp.error_category == "not_implemented", resp
+    assert resp.data["code"] == "address_outside_linear_map"
+    assert (attach.calls, rows) == (0, [])
+
+
+@pytest.mark.parametrize(
+    ("arch", "accel", "address"),
+    [
+        ("ppc64le", "kvm", _LINEAR_START),
+        ("ppc64le", "kvm", _LINEAR_END - 64),
+        ("ppc64le", "tcg", 0x10000),
+        ("x86_64", "kvm", 0x10000),
+    ],
+)
+def test_disassemble_reaches_gdb_inside_the_map_and_on_other_platforms(
+    arch: str, accel: str, address: int, migrated_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _resp, attach, _rows = _call_on(
+        migrated_url,
+        monkeypatch,
+        arch=arch,
+        accel=accel,
+        tool="debug.disassemble",
+        arguments={"address": address, "instruction_count": 4},
+    )
+    assert attach.controller.written == [
+        f"-data-disassemble -s 0x{address:x} -e 0x{address + 64:x} -- 0"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("address", "inside"),
+    [(_LINEAR_START + 0x1000, True), (0x1000, False), (_LINEAR_END - 63, False)],
+)
+def test_disassemble_checks_where_a_symbol_resolves(
+    address: int, inside: bool, migrated_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _run() -> None:
+        async with open_pool(migrated_url) as pool:
+            session_id = await seed_live_session(
+                pool, state=DebugSessionState.LIVE, profile=live_profile("ppc64le"), accel="kvm"
+            )
+            payload = {"value": f"0x{address:x} <somewhere>"}
+            controller = _FakeMiController(
+                {
+                    "-data-evaluate-expression &somewhere": [
+                        {"type": "result", "message": "done", "payload": payload}
+                    ]
+                }
+            )
+            resp = await _call_registered_debug_tool(
+                pool,
+                _runtime(_CountingAttach(controller)),
+                tool="debug.disassemble",
+                arguments={"session_id": session_id, "symbol": "somewhere", "instruction_count": 4},
+                ctx=request_context(),
+                monkeypatch=monkeypatch,
+            )
+        reads = [c for c in controller.written if c.startswith("-data-disassemble")]
+        assert bool(reads) is inside, controller.written
+        assert (resp.data.get("code") == "address_outside_linear_map") is not inside, resp
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize(
+    "target", [{}, {"symbol": "panic", "address": 0x1000}], ids=["neither", "both"]
+)
+def test_disassemble_without_one_target_reads_nothing_on_ppc64le_kvm(
+    target: dict[str, object], migrated_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resp, attach, _rows = _call_on(
+        migrated_url,
+        monkeypatch,
+        arch="ppc64le",
+        accel="kvm",
+        tool="debug.disassemble",
+        arguments=target,
+    )
+    assert resp.data["code"] == "bad_target", resp
+    assert attach.controller.written == []

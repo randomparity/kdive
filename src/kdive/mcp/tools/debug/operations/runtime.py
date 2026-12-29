@@ -121,6 +121,9 @@ class CapabilityRequirement:
     detail: str
     next_actions: tuple[str, ...]
     data: Mapping[str, JsonValue] = field(default_factory=dict)
+    # For an op that learns only from gdb whether the refusal applies: without the capability,
+    # run this op instead, which gets the refusal to return.
+    instead: Callable[[ToolResponse], _EngineOp] | None = None
 
 
 # The Debug-plane ops that write an audit_log row: state-mutating engine ops
@@ -856,7 +859,9 @@ async def _run_engine_op(
     refused its result if the row cannot be saved. A gate failure writes nothing.
 
     When ``requires`` is set and the session's System lacks that capability, the refusal returns
-    before the runtime lookup, so no gdb/MI command reaches the target (ADR-0712).
+    before the runtime lookup, so no gdb/MI command reaches the target (ADR-0712). With
+    ``requires.instead``, that op runs in place of ``op``: gdb attaches, and the op returns the
+    refusal itself when what gdb tells it calls for one.
 
     The session is re-gated after the lock is taken: an op queued behind ``end_session``'s reap
     gets the not-live refusal instead of attaching a new gdb to a detached session (#3244).
@@ -870,7 +875,9 @@ async def _run_engine_op(
         if requires is not None:
             refusal = await _capability_refusal(pool, session, requires)
             if refusal is not None:
-                return refusal
+                if requires.instead is None:
+                    return refusal
+                op = requires.instead(refusal)
         resolved_runtime = await runtime_for_session(session)
         if isinstance(resolved_runtime, ToolResponse):
             return resolved_runtime
