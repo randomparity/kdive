@@ -701,9 +701,10 @@ jobs:
           fi
           body_file="$(mktemp)"
           {
-            echo "The scheduled native live_vm job found that the lifecycle protocol installed on the"
-            echo "self-hosted runner does not match this checkout, or could not be probed. The job"
-            echo "stops before starting the stack, so the native suite did not exercise \`main\`."
+            echo "The scheduled native live_vm job found that the live-worker installation on the"
+            echo "self-hosted runner does not match this checkout, or could not be probed. The log of"
+            echo "the job says which part. The job stops before starting the stack, so the native"
+            echo "suite did not exercise \`main\`."
             echo
             echo "Run: ${RUN_URL}"
             echo

@@ -254,43 +254,17 @@ def _cmd_transcript(args: argparse.Namespace) -> int:
     return 0
 
 
-def _server_pids() -> list[int]:
-    """PIDs of the actual ``kdive server`` daemon (not the bash launcher wrapper)."""
-    out = subprocess.run(  # noqa: S603 - fixed pgrep argv  # nosec B603
-        [_required_executable("pgrep"), "-af", "kdive server"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    pids: list[int] = []
-    for line in out.stdout.splitlines():
-        pid, _, cmd = line.partition(" ")
-        if cmd.rstrip().endswith("-m kdive server") and ".venv/bin/python" in cmd:
-            pids.append(int(pid))
-    return pids
-
-
 def _cmd_reload(args: argparse.Namespace) -> int:
-    """Stop only the server daemon and relaunch it so a code change takes effect."""
+    """Restart only the server, with the environment of the last bring-up, to run changed code."""
     del args
-    py = REPO_ROOT / ".venv/bin/python"
-    log_dir = REPO_ROOT / ".live-stack-logs"
-    for pid in _server_pids():
-        print(f"  stopping server {pid}", file=sys.stderr)
-        subprocess.run(  # noqa: S603 - fixed kill argv; pid parsed as int  # nosec B603
-            [_required_executable("kill"), str(pid)], check=False
-        )
-    for _ in range(40):
-        if not _server_pids():
-            break
-        time.sleep(0.5)
-    log_dir.mkdir(exist_ok=True)
-    launch = (
-        f"cd {REPO_ROOT} && source scripts/live-stack/env.sh "
-        f"&& setsid nohup {py} -m kdive server >>{log_dir}/server.log 2>&1 </dev/null &"
-    )
-    subprocess.run(  # noqa: S603 - dev reload uses fixed bash argv and script  # nosec B603
-        [_required_executable("bash"), "-c", launch], check=True
+    subprocess.run(  # noqa: S603 - fixed systemctl argv  # nosec B603
+        [
+            _required_executable("systemctl"),
+            "--no-ask-password",
+            "restart",
+            "kdive-live-server.service",
+        ],
+        check=True,
     )
     for _ in range(40):
         time.sleep(0.5)
