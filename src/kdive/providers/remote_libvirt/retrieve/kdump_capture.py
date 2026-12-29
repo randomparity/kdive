@@ -226,7 +226,9 @@ class KdumpCapturer:
                 category=ErrorCategory.INFRASTRUCTURE_FAILURE,
                 details={"system_id": str(system_id), "key": raw_key},
             )
-        return StoredArtifact(raw_key, head.etag, Sensitivity.SENSITIVE, RETENTION, head.version_id)
+        return StoredArtifact(
+            raw_key, head.etag, Sensitivity.SENSITIVE, RETENTION, head.version_id, sha256
+        )
 
     def _default_agent_exec(self, timeout_s: float) -> GuestAgentExec:
         return GuestAgentExec(

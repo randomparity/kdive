@@ -95,6 +95,7 @@ class _SecretBearingRetriever:
             Sensitivity.SENSITIVE,
             "vmcore",
             version_id="test-version",
+            sha256_b64="raw-digest",
         )
         red = StoredArtifact(
             f"local/runs/{self._run_id}/vmcore-host_dump-{execution_id}-redacted",
@@ -102,6 +103,7 @@ class _SecretBearingRetriever:
             Sensitivity.REDACTED,
             "vmcore",
             version_id="test-version",
+            sha256_b64="redacted-digest",
         )
         return self._objects.record(
             CaptureOutput(raw=raw, redacted=red, vmcore_build_id="deadbeef", raw_size_bytes=512),

@@ -10,6 +10,8 @@ from kdive.domain.capture import CaptureMethod
 
 
 class CaptureOutput(NamedTuple):
+    """The stored pair. Each object carries the SHA-256 that was sent with it."""
+
     raw: StoredArtifact
     redacted: StoredArtifact
     vmcore_build_id: str

@@ -74,17 +74,38 @@ def test_no_migration_drops_a_recorded_operation(pg_conn: psycopg.Connection[Any
     assert {"diagnostic_sysrq", "capture_vmcore"} <= before
 
 
-def test_0229_changes_nothing_that_was_there(pg_conn: psycopg.Connection[Any]) -> None:
-    _migrate_through(pg_conn, "0228")
+@pytest.mark.parametrize(
+    ("version", "changed", "added"),
+    [
+        (
+            "0229",
+            set(),
+            {
+                "function protect_recorded_vmcores()",
+                "trigger vmcore_capture_executions protect_recorded_vmcores",
+            },
+        ),
+        (
+            "0231",
+            {"function protect_recorded_vmcores()"},
+            {
+                "column vmcore_capture_executions.raw_sha256",
+                "column vmcore_capture_executions.redacted_sha256",
+            },
+        ),
+    ],
+)
+def test_a_migration_changes_nothing_else(
+    pg_conn: psycopg.Connection[Any], version: str, changed: set[str], added: set[str]
+) -> None:
+    known = [found.version for found in migrate.discover_migrations()]
+    _migrate_through(pg_conn, known[known.index(version) - 1])
     before = dict(pg_conn.execute(_SCHEMA).fetchall())
-    assert _migrate_through(pg_conn, "0229") == ["0229"]
+    assert _migrate_through(pg_conn, version) == [version]
     after = dict(pg_conn.execute(_SCHEMA).fetchall())
 
-    assert {name: after.get(name) for name in before} == before
-    assert set(after) - set(before) == {
-        "function protect_recorded_vmcores()",
-        "trigger vmcore_capture_executions protect_recorded_vmcores",
-    }
+    assert {name for name in before if after.get(name) != before[name]} == changed
+    assert set(after) - set(before) == added
 
 
 def test_0230_changes_only_the_rules_for_recorded_operations(

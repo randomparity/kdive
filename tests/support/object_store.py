@@ -53,7 +53,12 @@ class CreateOnlyStore:
         if self.before_reply is not None:
             self.before_reply()
         return StoredArtifact(
-            request.key, "etag", request.sensitivity, request.retention_class, "v1"
+            request.key,
+            "etag",
+            request.sensitivity,
+            request.retention_class,
+            "v1",
+            request.digest(),
         )
 
     def put_artifact(self, request: ArtifactWriteRequest) -> StoredArtifact:
@@ -69,7 +74,9 @@ class CreateOnlyStore:
         request = self.requests[key]
         return HeadResult(
             len(self.objects[key]),
-            None,
+            request.digest()
+            if isinstance(request, ConditionalArtifactWriteRequest)
+            else request.sha256_b64,
             "etag",
             datetime.now(UTC),
             "v1",

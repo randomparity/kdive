@@ -274,7 +274,10 @@ class ObjectStore:
     def create_if_absent(
         self, request: artifact_types.ConditionalArtifactWriteRequest
     ) -> artifact_types.ConditionalCreateResult:
-        """Atomically create ``request.key``, or report that another writer won."""
+        """Atomically create ``request.key``, or report that another writer won.
+
+        The store refuses an object that does not match the digest of the request.
+        """
         metadata = {
             **request.metadata,
             "sensitivity": request.sensitivity.value,
@@ -286,8 +289,9 @@ class ObjectStore:
             "IfNoneMatch": "*",
             "Metadata": metadata,
         }
-        if request.sha256_b64 is not None:
-            kwargs["ChecksumSHA256"] = request.sha256_b64
+        digest = request.digest()
+        if digest is not None:
+            kwargs["ChecksumSHA256"] = digest
         try:
             body_context = (
                 request.data.open("rb")
@@ -313,6 +317,7 @@ class ObjectStore:
             request.sensitivity,
             request.retention_class,
             reply.required_nonempty_string("VersionId"),
+            digest,
         )
 
     def validate_conditional_create(self) -> None:
