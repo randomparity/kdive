@@ -729,6 +729,11 @@ async def cancel(world: Scene, role: Role = Role.ADMIN) -> None:
     assert response.status == "canceled", response.data
 
 
+async def recorded(world: Scene) -> list[tuple[str, str | None]]:
+    rows = await world.rows("SELECT operation, result FROM effects ORDER BY begun_at")
+    return [(row["operation"], row["result"]) for row in rows]
+
+
 def run_scene(
     url: str,
     dsns: Callable[[str], str],

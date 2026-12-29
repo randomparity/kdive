@@ -39,7 +39,7 @@ from kdive.services.allocation import promotion
 from kdive.store.objectstore import ObjectStore
 from tests.integration.conftest import open_pool, request_context
 from tests.integration.ownership.cases import competing, protected_artifact
-from tests.integration.ownership.converted import Scene
+from tests.integration.ownership.converted import Scene, recorded
 from tests.integration.ownership.evidence import ProtectedRun, protected, require_held
 from tests.integration.ownership.resources import Bucket
 from tests.integration.ownership.workers import SPAWN
@@ -308,8 +308,7 @@ class Metered:
         await self._totals()
         assert await self.system_state() == system
         assert not self.world.domains
-        rows = await self.world.rows("SELECT operation, result FROM effects ORDER BY begun_at")
-        assert [(row["operation"], row["result"]) for row in rows] == effects
+        assert await recorded(self.world) == effects
         assert len(self.world.accepted) == calls, "a call was repeated or never made"
         assert len(await self.jobs("provision")) == 1
         assert [job["state"] for job in await self.jobs("teardown")] == ["succeeded"]
