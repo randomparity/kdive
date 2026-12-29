@@ -68,7 +68,7 @@ cli = true
 "systems.list" = "Verify project/allocation/state/shape filters against seeded systems."
 
 [groups.role_overrides]
-"jobs.cancel" = ["server", "worker", "reconciler", "authority"]
+"jobs.cancel" = ["server", "worker", "reconciler"]
 "jobs.wait" = ["server", "worker"]
 
 [[groups]]
