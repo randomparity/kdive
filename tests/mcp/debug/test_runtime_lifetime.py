@@ -3,7 +3,6 @@
 import asyncio
 import threading
 from collections.abc import Callable
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
@@ -13,7 +12,6 @@ import pytest
 from psycopg_pool import AsyncConnectionPool
 
 from kdive.artifacts.catalog.read_model import ArtifactReadRef
-from kdive.domain.capacity.state import DebugSessionState
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.lifecycle.records import DebugSession
@@ -23,7 +21,7 @@ from kdive.mcp.tools.debug.operations.runtime import DebugEngineRuntime
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.ports.debug import GdbController, GdbMiAttachment, GdbMiEngine
 from kdive.providers.shared.debug_common.gdbmi.policy import debuginfo
-from tests.mcp.debug.session_support import request_context
+from tests.mcp.debug.session_support import live_session, request_context
 
 
 def test_reap_kills_gdb_before_removing_staged_symbols(
@@ -64,20 +62,6 @@ def _owned(tmp_path: Path) -> tuple[DebugEngineRuntime, GdbMiAttachment]:
         transcript_dir=tmp_path,
     )
     return runtime, attachment
-
-
-def _session() -> DebugSession:
-    return DebugSession(
-        id=UUID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
-        run_id=uuid4(),
-        state=DebugSessionState.LIVE,
-        transport="gdbstub",
-        transport_handle="gdbstub://127.0.0.1:1",
-        created_at=datetime.now(UTC),
-        updated_at=datetime.now(UTC),
-        principal="test",
-        project="test",
-    )
 
 
 async def _call(
@@ -237,7 +221,7 @@ def test_variant_identity_cancellation_and_waiters(
 ) -> None:
     async def check() -> None:
         runtime, attachment = _owned(tmp_path)
-        session = _session()
+        session = live_session()
         key = str(session.id)
         monkeypatch.setattr(ops, "_live_session", AsyncMock(return_value=session))
         entered, release = threading.Event(), threading.Event()
@@ -302,7 +286,7 @@ def test_a_long_sweep_does_not_delay_the_shutdown(
 def test_a_first_attach_does_not_wait_for_the_call_of_another_session(tmp_path: Path) -> None:
     async def check() -> None:
         runtime, attachment = _owned(tmp_path)
-        busy, new = _session(), _session()
+        busy, new = live_session(), live_session()
         busy.id = uuid4()
         used = GdbMiAttachment(Mock(spec=GdbController), "127.0.0.1", 2, tmp_path / "used")
         runtime._registry.register(str(busy.id), used)
@@ -355,7 +339,7 @@ def test_shutdown_drains_unpublished_first_attach(tmp_path: Path) -> None:
             return attachment
 
         runtime._attach = attach
-        session = _session()
+        session = live_session()
         owner = _owner(runtime)
         context = owner.lifespan(_pool(("live",)))
         await context.__aenter__()
@@ -388,7 +372,7 @@ def test_repeated_live_cleanup_failure_is_typed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     runtime, attachment = _owned(tmp_path)
-    session = _session()
+    session = live_session()
     assert attachment.staging_dir is not None
     runtime._pending_roots[str(session.id)] = attachment.staging_dir
     monkeypatch.setattr(ops.shutil, "rmtree", Mock(side_effect=OSError("synthetic")))
@@ -460,7 +444,7 @@ class _EngineLifecycleBoundary:
 def test_resolver_uses_engine_lifecycle_without_private_bookkeeping(tmp_path: Path) -> None:
     async def check() -> None:
         runtime, attachment = _owned(tmp_path)
-        session = _session()
+        session = live_session()
         runtime.attach_or_reuse(session)
         pending_id = str(uuid4())
         pending_root = tmp_path / "pending"
@@ -491,10 +475,10 @@ def test_engine_close_rejects_new_admission(tmp_path: Path, operation: str) -> N
         runtime.begin_close()
         with pytest.raises(CategorizedError) as caught:
             if operation == "attach":
-                runtime.attach_or_reuse(_session())
+                runtime.attach_or_reuse(live_session())
             else:
                 await runtime.run(
-                    _session(), lambda _engine, _attachment: ToolResponse.success("s", "live")
+                    live_session(), lambda _engine, _attachment: ToolResponse.success("s", "live")
                 )
         assert caught.value.category is ErrorCategory.INFRASTRUCTURE_FAILURE
         assert runtime.owned_session_ids() == ()
@@ -533,7 +517,7 @@ def test_shutdown_closes_all_engines_before_it_ends_a_session(
         )
         owner = _owner(first_boundary)
         owner._runtimes[(ResourceKind.REMOTE_LIBVIRT, "second")] = second_boundary
-        first_session, second_session = _session(), _session()
+        first_session, second_session = live_session(), live_session()
         second_session.id = uuid4()
         context = owner.lifespan(_pool(("live",)))
         await context.__aenter__()

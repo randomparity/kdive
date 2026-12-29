@@ -16,6 +16,7 @@ from typing import Any, cast
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from fastmcp.server.auth.providers.jwt import JWTVerifier
 
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.mcp.responses import ToolResponse
@@ -23,8 +24,8 @@ from kdive.mcp.tools.debug.operations.runtime import DebugEngineRuntime, DebugRu
 from kdive.processes.server import run_server
 from kdive.providers.ports.debug import GdbController, GdbMiAttachment, GdbMiEngine
 from kdive.security.secrets.secret_registry import SecretRegistry
-from tests.mcp.core.test_app import _verifier
-from tests.mcp.debug.test_runtime_lifetime import _session
+from tests.mcp.conftest import AUDIENCE, ISSUER, make_keypair
+from tests.mcp.debug.session_support import live_session
 
 _IDLE = "11111111-1111-4111-8111-111111111111"
 
@@ -36,7 +37,8 @@ def _attached(session: str, root: Path) -> GdbMiAttachment:
 def _serve(dsn: str, port: int, root: Path, events: Any, early: bool) -> None:
     """Run the server with two fake gdb sessions, one of them in a call."""
     os.environ |= {"KDIVE_DATABASE_URL": dsn, "KDIVE_HEALTH_BIND_ADDR": "127.0.0.1:0"}
-    session = _session()
+    session = live_session()
+    verifier = JWTVerifier(public_key=make_keypair().public_key, issuer=ISSUER, audience=AUDIENCE)
 
     def detach(attachment: GdbMiAttachment) -> None:
         time.sleep(1)  # without the handler of the server the process is dead by then
@@ -77,7 +79,7 @@ def _serve(dsn: str, port: int, root: Path, events: Any, early: bool) -> None:
     telemetry = Mock(scrape_reader=None)
     with (
         patch.object(DebugRuntimeResolver, "lifespan", with_sessions),
-        patch("kdive.mcp.assembly.app.build_verifier", _verifier),
+        patch("kdive.mcp.assembly.app.build_verifier", Mock(return_value=verifier)),
         patch("kdive.store.assembly.object_store_from_env", Mock()),
     ):
         asyncio.run(run_server("127.0.0.1", port, SecretRegistry(), telemetry, trace_enabled=False))
