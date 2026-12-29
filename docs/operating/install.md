@@ -21,10 +21,26 @@ plus `s3:GetObjectVersion`, `s3:GetBucketVersioning`, `s3:ListBucketVersions`, a
 S3 versioning response does not expose MinIO's prefix/folder exclusions, so the operator must
 verify that provider-specific policy separately for an external store.
 
-Upload a disposable probe, record the `VersionId` returned by `put-object`, then fetch that exact
-version with `aws s3api get-object --version-id "$version_id" --bucket "$bucket" --key
-"$probe_key" /tmp/kdive-version-probe`. Delete that exact version after the bytes compare equal.
-Do not start KDIVE until this exact-version read succeeds with the runtime identity.
+Upload a disposable probe file and give its SHA-256:
+
+```bash
+aws s3api put-object --bucket "$bucket" --key "$probe_key" --body "$probe" \
+  --checksum-sha256 "$(openssl dgst -sha256 -binary "$probe" | base64)"
+aws s3api head-object --bucket "$bucket" --key "$probe_key" --checksum-mode ENABLED
+```
+
+Set `version_id` to the `VersionId` that `put-object` returned, and read that exact version:
+
+```bash
+aws s3api get-object --version-id "$version_id" --bucket "$bucket" --key "$probe_key" \
+  /tmp/kdive-version-probe
+```
+
+Delete that exact version after the bytes compare equal. Do not start KDIVE until this exact-version read succeeds with the runtime identity.
+
+`head-object` must print the same `ChecksumSHA256` as `put-object`. Uploads and vmcore captures are
+refused otherwise: a capture job fails with `vmcore_checksum_missing` and no core is published. After
+the store is fixed, ask again with `vmcore.fetch` while the System is still `crashed`.
 
 KDIVE presigns object-store URLs with SigV4, which signs the `Host` header. Set
 `KDIVE_S3_ENDPOINT_URL` to the one address every consumer reaches: the server, workers, MCP
@@ -50,7 +66,7 @@ These procedures own stopping old workers, migration, credentials, and restart o
 substitute raw lifecycle commands or an old image for their evidence checks. The historical
 versioning and schema decisions remain in ADRs; they do not authorize a current upgrade.
 
-### Migrations 0210 and 0220 to 0228 need the old roles stopped first
+### Migrations 0210, 0220 to 0228 and 0231 need the old roles stopped first
 
 The release carrying migration 0210 (#3940) adds a column to the job table. Stop the server,
 reconciler and workers before migrating. An older worker would claim jobs and then drop them,
@@ -107,6 +123,12 @@ The migration fails a `capture_vmcore` job that was running or waited for anothe
 `capture_not_repeated`, because KDIVE cannot tell later whether its call has ended. If the System is
 still `crashed` after the upgrade, ask for the core again with `vmcore.fetch`, except on remote libvirt,
 where new captures are refused for now. Cores that were published stay as they are.
+
+The release carrying migration 0231 (#3943) needs the same stop. Let running captures finish first. From
+then on a worker saves the SHA-256 of both objects with each core, and the database refuses a core
+that an older worker publishes without them. Cores that were published before have no saved digest.
+The object store must return the SHA-256 of an object; see the
+[object-store preflight](#object-store-preflight).
 
 ### Hosts that share a database need different host names
 

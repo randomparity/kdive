@@ -1,4 +1,4 @@
-"""A worker may only record and publish the core of its own capture (#3943, migration 0229)."""
+"""A worker may only record and publish the core of its own capture (#3943, 0229 and 0231)."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from psycopg import sql
 from psycopg.types.json import Jsonb
 
 from kdive.artifacts.vmcore_retention import vmcore_keys
+from kdive.db import migrate
 from kdive.domain.capacity.state import SystemState
 from kdive.domain.capture import CaptureMethod
 from tests.reconciler.conftest import connect, seed_run, seed_system
@@ -21,13 +22,15 @@ from tests.support.effects import hold_system, release_hold
 INSERT = (
     "INSERT INTO vmcore_capture_executions "
     "(id, run_id, job_id, job_attempt, method, raw_key, redacted_key, change_id, state, legacy, "
-    "retry_at) "
+    "retry_at, raw_sha256, redacted_sha256) "
     "VALUES (%(id)s, %(run_id)s, %(job_id)s, %(job_attempt)s, %(method)s, %(raw_key)s, "
-    "%(redacted_key)s, %(change_id)s, %(state)s, %(legacy)s, %(retry_at)s)"
+    "%(redacted_key)s, %(change_id)s, %(state)s, %(legacy)s, %(retry_at)s, "
+    "%(raw_sha256)s, %(redacted_sha256)s)"
 )
 PUBLISH = (
     "UPDATE vmcore_capture_executions SET state = 'published', published_at = now(), "
-    "captured_at = now(), raw_version_id = 'v1', redacted_version_id = 'v2' "
+    "captured_at = now(), raw_version_id = 'v1', redacted_version_id = 'v2', "
+    "raw_sha256 = 'd1', redacted_sha256 = 'd2' "
 )
 
 
@@ -55,6 +58,8 @@ def _row(**values: Any) -> dict[str, Any]:
         "state": "capturing",
         "legacy": False,
         "retry_at": None,
+        "raw_sha256": None,
+        "redacted_sha256": None,
         **values,
     }
     raw, redacted = vmcore_keys("local", row["run_id"], CaptureMethod(row["method"]), row["id"])
@@ -97,6 +102,8 @@ def test_a_worker_records_and_publishes_its_capture_once(
         {"state": "retiring"},
         {"legacy": True},
         {"retry_at": "now"},
+        {"raw_sha256": "early"},
+        {"redacted_sha256": "early"},
         {"raw_key": "local/runs/other/raw", "redacted_key": "local/runs/other/raw-redacted"},
         {"redacted_key": "local/runs/other/vmcore-redacted"},
         "another run",
@@ -149,6 +156,8 @@ def test_a_worker_cannot_record_another_pair(
         "UPDATE vmcore_capture_executions SET raw_key = 'other' ",
         PUBLISH.replace("SET ", "SET raw_key = 'other', "),
         PUBLISH.replace("SET ", "SET change_id = NULL, "),
+        PUBLISH.replace("raw_sha256 = 'd1'", "raw_sha256 = NULL"),
+        PUBLISH.replace("redacted_sha256 = 'd2'", "redacted_sha256 = NULL"),
     ],
 )
 def test_a_worker_cannot_change_a_recorded_pair(
@@ -245,3 +254,49 @@ def test_the_owner_imports_an_older_pair(migrated_url: str) -> None:
                 await conn.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(owner)))
 
     asyncio.run(drive())
+
+
+def test_an_upgrade_to_0231_keeps_cores_and_a_running_capture(
+    pg_conn: psycopg.Connection[Any], postgres_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    older = [found for found in migrate.discover_migrations() if found.version < "0231"]
+    with monkeypatch.context() as patch:
+        patch.setattr(migrate, "discover_migrations", lambda *_: older)
+        migrate.apply_migrations(pg_conn)
+    insert = INSERT.replace(", raw_sha256, redacted_sha256", "")
+    insert = insert.replace(", %(raw_sha256)s, %(redacted_sha256)s", "")
+    publish = PUBLISH.replace(", raw_sha256 = 'd1', redacted_sha256 = 'd2'", "")
+    assert "sha256" not in insert + publish
+
+    async def seed() -> tuple[dict[str, Any], dict[str, Any]]:
+        async with await connect(postgres_url) as conn:
+            published, running = await _begun_capture(conn), await _begun_capture(conn)
+            for row in (published, running):
+                await conn.execute(insert, row)
+            await conn.execute(publish + "WHERE id = %(id)s", published)
+            await release_hold(conn, running["change_id"], result="completed")
+        return published, running
+
+    published, running = asyncio.run(seed())
+    assert "0231" in migrate.apply_migrations(pg_conn)
+
+    async def go_on() -> None:
+        async with await connect(postgres_url) as conn:
+            await conn.execute("SET SESSION AUTHORIZATION kdive_worker")
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                await conn.execute(publish + "WHERE id = %(id)s", running)
+            await conn.execute(PUBLISH + "WHERE id = %(id)s", running)
+            await conn.execute("SET SESSION AUTHORIZATION kdive_reconciler")
+            await conn.execute(
+                "UPDATE vmcore_capture_executions SET state = 'retiring' WHERE id = %(id)s",
+                published,
+            )
+            cursor = await conn.execute(
+                "SELECT id, state, raw_sha256, redacted_sha256 FROM vmcore_capture_executions"
+            )
+            assert set(await cursor.fetchall()) == {
+                (published["id"], "retiring", None, None),
+                (running["id"], "published", "d1", "d2"),
+            }
+
+    asyncio.run(go_on())

@@ -7,17 +7,22 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-from typing import cast
+from types import SimpleNamespace
+from typing import Any, cast
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
 from psycopg import AsyncConnection
 from pydantic import SecretStr
 
+from kdive.artifacts.storage import StoredArtifact
 from kdive.domain.errors import ErrorCategory
 from kdive.domain.operations.jobs import Job
 from kdive.jobs.handlers.runs.boot_console import BootConsole, SavedConsole
 from kdive.providers.ports.console import ConsoleSnapshotReadError, ConsoleSnapshotter
+from kdive.store.objectstore import ObjectStore
+from tests.store.conftest import minio_store as minio_store
 from tests.support.object_store import CreateOnlyStore
 
 
@@ -110,3 +115,43 @@ def test_a_later_text_replaces_an_earlier_one() -> None:
     console = _console(_Snapshotter(b"first", b"first and more"))
     assert asyncio.run(console.read()) == b"first"
     assert asyncio.run(console.read()) == b"first and more"
+
+
+class _BadLine:
+    """A store client that changes the text on its way to the store."""
+
+    def __init__(self, client: Any) -> None:
+        self._client = client
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._client, name)
+
+    def put_object(self, **request: Any) -> Any:
+        return self._client.put_object(**request | {"Body": b"other text"})
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+def test_the_store_refuses_a_text_that_was_damaged_on_its_way(
+    minio_store: ObjectStore, damaged: bool
+) -> None:
+    client = minio_store._client
+    store = ObjectStore(_BadLine(client) if damaged else client, minio_store._bucket)
+    console = _console(_Snapshotter(b"text"))
+    console.store = store
+    registered: list[StoredArtifact] = []
+
+    async def register(_console: BootConsole, stored: StoredArtifact) -> Any:
+        registered.append(stored)
+        return SimpleNamespace(id=console.run_id)
+
+    with patch.object(BootConsole, "_register", register):
+        saved = asyncio.run(console.read_and_save())
+
+    keys = minio_store.list_prefix(f"local/systems/{console.system_id}/")
+    if damaged:
+        assert (saved, registered, keys) == (None, [], [])
+        return
+    assert saved == SavedConsole(console.run_id, b"text")
+    assert [stored.key for stored in registered] == keys
+    head = minio_store.head(keys[0])
+    assert head is not None and head.checksum_sha256 == registered[0].sha256_b64 is not None

@@ -35,7 +35,7 @@ class WrittenObjects:
         stored, execution_id = recorded
         return HeadResult(
             size_bytes=1,
-            checksum_sha256=None,
+            checksum_sha256=stored.sha256_b64,
             etag=stored.etag,
             last_modified=STORE_MTIME,
             version_id=stored.version_id,
