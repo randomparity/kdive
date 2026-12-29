@@ -10,7 +10,7 @@ physical memory with no error. Decision:
 ## Scope
 
 One unit, no ownership change: the capability policy, the two module tools, `debug.read_memory`,
-the module walk's error, the coverage contract and its debug cells. `debug.disassemble`,
+the module tools' gdb errors, the coverage contract, its debug cells, and the tool and guide text. `debug.disassemble`,
 `debug.read_frame` and `debug.backtrace` are unchanged; the operator has not decided on them.
 
 ### Failure model
@@ -34,9 +34,12 @@ the module walk's error, the coverage contract and its debug cells. `debug.disas
    `0xc000000000000000 <= address` and `address + byte_count <= 0xc008000000000000`.
 3. A refused call sends no gdb command, records no change and writes no audit row, and its
    detail names another way to get the data.
-4. A module walk that gdb cannot read reports `data.gdb_reason`, redacted and capped.
-5. The four module-tool functional cells of local-libvirt ppc64le are `unsupported` and pass
-   only on that code.
+4. A failed gdb command of the module walk or of `add-symbol-file` reports `data.gdb_reason`,
+   redacted and at most 300 characters.
+5. The 16 ppc64le module-tool functional cells (four of them local-libvirt, `default`) are
+   `unsupported`, pass only on that code, and show that the session still works.
+6. The tool and guide text of the three tools names the refusal and, for `debug.read_memory`,
+   the residual.
 
 ## Validation
 
@@ -49,4 +52,5 @@ the module walk's error, the coverage contract and its debug cells. `debug.disas
 - Cell kind and refusal body (criterion 5): `Mode: focused-test`,
   `tests/scripts/test_coverage_contract.py` and
   `tests/integration/live_stack/test_debug_cells.py`; red: `functional`, or another code passes.
+- Text (criterion 6): `Mode: task-test-not-applicable`, prose with no structural consumer.
 - Native behavior: `Mode: task-test-not-applicable`, no ppc64le host is available here.

@@ -79,17 +79,22 @@ On a System the capability table gives no `nonlinear_memory` (ppc64le under KVM)
    whole range lies in `0xc000000000000000 <= range < 0xc008000000000000`.
 3. The refusal comes before any gdb command and any recorded change (ADR 0902).
 4. KDIVE writes no MSR or other guest register to make a read work.
-5. The functional cells of the two module tools are `unsupported`. Their refusing call is the
-   tool itself. `debug.read_memory` keeps its functional cell, which reads the linear map.
+5. The 16 ppc64le functional cells of the two module tools are `unsupported`, since the
+   contract asks the policy for every provider and configuration (decision 2). Their refusing
+   call is the tool itself, and a session that still works reads the linear map. `debug.read_memory` keeps its functional cell, which reads the linear map.
 
 Residual: the window is the architectural range, not the guest's RAM. An address in it above
-the RAM is not mapped by the kernel, and the gdbstub reads that physical address.
+the RAM is not mapped by the kernel, and the gdbstub reads that physical address, which may
+be a device register.
 
 A corrected QEMU alone would not lift the refusal: a CPU stopped in user mode would then refuse
 kernel addresses.
 
 Rejected for this amendment:
 
+- **Read through another CPU, or walk the page tables over the linear map.** verified: the
+  #4062 evidence shows the failure on a CPU stopped in kernel mode and in user mode. judgment:
+  cost, for a page-table walk in the gdb/MI layer.
 - **Read the kernel's `high_memory` as the upper bound.** judgment: cost. It needs a guest
   read and an engine operation for each call to close the residual above.
 - **Write the MSR through gdb to restore translation.** verified: in the #4062 evidence the
