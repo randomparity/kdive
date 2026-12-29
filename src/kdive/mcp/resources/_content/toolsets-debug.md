@@ -31,8 +31,8 @@ is benign: the early-boot handler has already consumed the option.
 - `debug.continue` — resume a halted kernel and wait for a stop event; with `wait=false` it
   returns `running` at once and leaves the kernel running between calls. While it runs, other
   debug tools refuse with `inferior_running` until `debug.interrupt` or `debug.continue`. If the
-  virtual machine hangs at that moment, the guest may start later; a following `debug.interrupt`
-  reaches it after the `debug.continue`.
+  virtual machine hangs at that moment, the guest may start later, or not at all. A `debug.interrupt`
+  that succeeds rules out a late start; one that gets no answer does not.
 - `debug.interrupt` — halt a running kernel to inspect it; `halted_by` says what halted it.
 - `debug.advance` — advance a stopped kernel by one step; `mode` picks the unit:
   - `into` — one source line, into called functions.

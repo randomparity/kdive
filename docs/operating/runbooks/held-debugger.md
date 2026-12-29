@@ -54,7 +54,9 @@ outdated: end them and start new ones.
 ## A guest that starts late
 
 `debug.continue` with `wait=false` holds the System only until gdb has sent the command. If QEMU hangs at
-that moment, the tool still answers `running`, but the guest starts only when QEMU works again. No hold
-and no message shows this. A later `debug.interrupt` of the same session reaches the guest after the
-`debug.continue`, so the guest cannot start again behind it. If the interrupt gets no answer either, it
-holds the System as described above.
+that moment, the tool still answers `running`, but the guest starts only when QEMU works again, or not at
+all. No hold and no message shows this. Call `debug.interrupt` in the same session to find out:
+
+- If it succeeds, the guest is halted, and the earlier `debug.continue` cannot start it any more.
+- If it gets no answer, the guest can still start when QEMU works again. The System is then held as
+  described above, and the result is unknown.
