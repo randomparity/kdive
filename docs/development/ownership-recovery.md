@@ -227,9 +227,9 @@ crashed for a capture cannot be reprovisioned.
 
 `test_lost_sessions_and_witness.py` ends every database session during the call, and restarts the
 host while the witness is out. It also covers both calls of a reprovision. After a loss of the
-sessions, each audited call of the debugger still has one audit entry. If a server is lost while its
-gdb is attached, the state of the guest is unknown, so an install that waited for the debugger is
-refused.
+sessions, each recorded kind of debugger call that writes an audit entry still has exactly one. If a
+server is lost while its gdb is attached, the state of the guest is unknown, so an install that waited
+for the debugger is refused.
 
 ## Metered capacity
 
