@@ -9,6 +9,7 @@ cell looks at it.
 from __future__ import annotations
 
 import asyncio
+import signal
 import subprocess  # noqa: S404 - fixed argv, no shell  # nosec B404
 import time
 from collections.abc import Generator
@@ -45,6 +46,7 @@ TOOL = "ops.force_release"
 OPEN_S = 900.0  # a reprovision can wait this long for a worker, an image and the first boot
 WATCH_S = 2 * DEFAULT_INTERVAL.total_seconds() + 15.0  # at least one whole reconciler pass
 LEASE_MARGIN_S = 90.0
+_GUARDED = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 _SAMPLE_S = 5.0
 _POLL_S = 0.5
 
@@ -97,16 +99,26 @@ def require_stoppable_workers() -> None:
 
 @contextmanager
 def stopped_worker(claim: RunningJobClaim) -> Generator[None]:
-    """Stop the process that holds ``claim``, and continue it on every way out.
+    """Stop the process that holds ``claim``, and continue it on every way out but SIGKILL.
 
     Both signals are sent without an ``await``. So a cancellation, which is also what Ctrl-C and a
-    timeout become, cannot overtake the stop or skip the continue.
+    timeout become, cannot overtake the stop or skip the continue. SIGTERM and SIGHUP would end the
+    test at once; here they act like Ctrl-C.
     """
+    before = {number: signal.getsignal(number) for number in _GUARDED}
     try:
+        for number in _GUARDED:
+            signal.signal(number, before[signal.SIGINT])
         set_exact_worker_hold(claim, "stop")
         yield
     finally:
-        set_exact_worker_hold(claim, "continue")
+        for number in _GUARDED:  # a second signal must not interrupt the continue
+            signal.signal(number, signal.SIG_IGN)
+        try:
+            set_exact_worker_hold(claim, "continue")
+        finally:
+            for number, handler in before.items():
+                signal.signal(number, handler)
 
 
 def watch_budget_s(claim: RunningJobClaim) -> float:
@@ -165,6 +177,23 @@ async def _assert_held(guest: Guest, db_url: str, known: int, in_use: int) -> di
     return lease
 
 
+async def _await_teardown(guest: Guest, db_url: str, known: int, in_use: int) -> int:
+    """Wait until the teardown has ended, with the slot in use until then; count the looks."""
+    deadline = time.monotonic() + OPEN_S
+    samples = 0
+    while True:
+        # The slot is read first: a teardown that ends between the two reads is not an early return.
+        used = await capacity_in_use(guest.op)
+        changes = await _rows(db_url, _CHANGES, guest.system_id)
+        if len(changes) > known + 2 and changes[known + 2]["closed_at"] is not None:
+            return samples
+        assert used == in_use, "the slot returned before the teardown ended"
+        if time.monotonic() >= deadline:
+            raise ScenarioStop(Outcome.FAILURE, f"no finished teardown was seen: {changes}")
+        samples += 1
+        await asyncio.sleep(_POLL_S)
+
+
 async def held_provision_release(
     guest: Guest, db_url: str, force_release: ToolCall, *, reason: str
 ) -> dict[str, object]:
@@ -203,6 +232,8 @@ async def held_provision_release(
                 await asyncio.sleep(_SAMPLE_S)
     stopped_s = round(time.monotonic() - started, 1)
 
+    waited = await _await_teardown(guest, db_url, known, in_use)
+    assert waited, "the teardown ended before the slot was read"
     await drain_job(op, "reprovision", job_id)
     await await_system_state(op, "forced release", system_id, "torn_down")
     provision, teardown = (await _rows(db_url, _CHANGES, system_id))[known + 1 :]
@@ -218,6 +249,7 @@ async def held_provision_release(
         "allocation_while_held": "released",
         "in_use": [in_use, after],
         "samples_while_held": samples,
+        "samples_until_teardown": waited,
         "worker_stopped_s": stopped_s,
         "system": "torn_down",
     }

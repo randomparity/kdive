@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import signal
 import subprocess
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -46,12 +47,17 @@ class _Stack:
             "teardowns": 0,
         }
         self.in_use, self.active = 3, True
+        self.reads = 0  # since the worker runs again
         self.on_release: Callable[[], None] = lambda: None
+        self.on_provision_end: Callable[[], None] = lambda: None
+        self.on_teardown_end: Callable[[], None] = lambda: None
         self.release_status = "released"
 
     async def rows(self, _db: str, query: str, _system: str) -> list[dict[str, Any]]:
         if query is held_change._LEASE:
             return [dict(self.lease)]
+        if self.signals == ["stop", "continue"]:
+            self.advance()
         return [dict(change) for change in self.changes]
 
     async def reprovision(self, *_a: object, **_k: object) -> ToolResponse:
@@ -71,11 +77,16 @@ class _Stack:
         self.signals.append(action)
         return "0" * 32
 
-    async def torn_down(self, *_a: object, **_k: object) -> None:
-        assert self.signals == ["stop", "continue"]
-        self.changes[2] |= {"result": "completed", "closed_at": _NOW + timedelta(seconds=5)}
-        self.changes.append(_change("teardown", 6, 7))
-        self.in_use, self.active = self.in_use - 1, False
+    def advance(self) -> None:
+        """End the provision at the first read, and the teardown at the third."""
+        self.reads += 1
+        if self.reads == 1:
+            self.changes[2] |= {"result": "completed", "closed_at": _NOW + timedelta(seconds=5)}
+            self.on_provision_end()
+        elif self.reads == 3:
+            self.changes.append(_change("teardown", 6, 7))
+            self.in_use, self.active = self.in_use - 1, False
+            self.on_teardown_end()
 
     async def capacity(self, _op: object) -> int:
         return self.in_use
@@ -96,14 +107,14 @@ def stack(monkeypatch: pytest.MonkeyPatch) -> _Stack:
         "scalar": fake.reprovision,
         "set_exact_worker_hold": fake.hold,
         "capacity_in_use": fake.capacity,
-        "await_system_state": fake.torn_down,
+        "await_system_state": nothing,
         "domain_active": lambda _guest: fake.active,
         "domain_disks": lambda _xml: ["/disk"],
         "require_direct": nothing,
         "drain_job": nothing,
         "running_job_claim": claim,
         "WATCH_S": 0.3,
-        "OPEN_S": 0.05,
+        "OPEN_S": 0.5,
         "_SAMPLE_S": 0.01,
         "_POLL_S": 0.01,
     }.items():
@@ -127,6 +138,7 @@ def test_the_slot_returns_only_after_the_change_and_the_teardown(stack: _Stack) 
     observed, guest = _run(stack)
     assert observed["in_use"] == [3, 2] and observed["allocation"] == "lease-1"
     assert cast(int, observed["samples_while_held"]) > 1
+    assert observed["samples_until_teardown"] == 2
     assert guest.owned == ["/disk"]
     assert stack.signals == ["stop", "continue"]
 
@@ -161,24 +173,28 @@ def test_an_early_effect_fails_and_continues_the_worker(
     ],
 )
 def test_the_teardown_must_follow_the_change(
-    stack: _Stack, monkeypatch: pytest.MonkeyPatch, last: dict[str, object], message: str
+    stack: _Stack, last: dict[str, object], message: str
 ) -> None:
-    async def torn_down(*_a: object, **_k: object) -> None:
-        await stack.torn_down()
-        stack.changes[3] |= last
-
-    monkeypatch.setattr(held_change, "await_system_state", torn_down)
+    stack.on_teardown_end = lambda: stack.changes[3].update(last)
     with pytest.raises(AssertionError, match=message):
         _run(stack)
 
 
-def test_a_slot_that_never_returns_fails(stack: _Stack, monkeypatch: pytest.MonkeyPatch) -> None:
-    async def torn_down(*_a: object, **_k: object) -> None:
-        await stack.torn_down()
-        stack.in_use = 3
-
-    monkeypatch.setattr(held_change, "await_system_state", torn_down)
+def test_a_slot_that_never_returns_fails(stack: _Stack) -> None:
+    stack.on_teardown_end = lambda: setattr(stack, "in_use", 3)
     with pytest.raises(AssertionError, match="3 slots in use after the teardown, not 2"):
+        _run(stack)
+
+
+def test_a_slot_that_returns_with_the_change_fails(stack: _Stack) -> None:
+    stack.on_provision_end = lambda: setattr(stack, "in_use", 2)
+    with pytest.raises(AssertionError, match="the slot returned before the teardown ended"):
+        _run(stack)
+
+
+def test_a_teardown_that_never_ends_fails(stack: _Stack) -> None:
+    stack.on_provision_end = lambda: setattr(stack, "reads", 3)
+    with pytest.raises(ScenarioStop, match="no finished teardown was seen"):
         _run(stack)
 
 
@@ -218,6 +234,24 @@ def test_a_timeout_or_a_cancellation_continues_the_worker(
     with pytest.raises(TimeoutError if end == "timeout" else asyncio.CancelledError):
         _run(stack)
     assert stack.signals == ["stop", "continue"]
+
+
+@pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
+def test_a_signal_continues_the_worker(
+    stack: _Stack, monkeypatch: pytest.MonkeyPatch, number: signal.Signals
+) -> None:
+    handlers = [signal.getsignal(guarded) for guarded in held_change._GUARDED]
+
+    async def interrupted(_tool: str, _args: object) -> ToolResponse:
+        signal.raise_signal(number)
+        await asyncio.sleep(30)
+        raise AssertionError("the signal was ignored")
+
+    monkeypatch.setattr(stack, "release", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        _run(stack)
+    assert stack.signals == ["stop", "continue"]
+    assert [signal.getsignal(guarded) for guarded in held_change._GUARDED] == handlers
 
 
 def test_a_stop_that_reports_a_failure_is_still_followed_by_a_continue(

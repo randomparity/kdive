@@ -1758,10 +1758,11 @@ provider. Adding a `[[remote_libvirt]]` entry instead enables the remote provide
 stack. Run one cell at a time on the lane.
 
 The `functional` cells of `ops.set_cost_class_coeff`, `ops.set_host_capacity`,
-`resources.deregister`, `resources.drain` and `resources.set_scheduling` place work on a `fault-inject` host that the
-cell registers, because a new host takes no work until the reconciler reads its
+`resources.deregister`, `resources.drain` and `resources.set_scheduling` place work on a
+`fault-inject` host that the cell registers, because a new host takes no work until the reconciler
+reads its
 [KDIVE host ID](host-id.md). Set `KDIVE_FAULT_INJECT=1` on the server and the reconciler; the
-fixed local workers do not take it, and these cells start no job. Without it these cells record
+fixed local workers do not take it, and these cells start no job on that host. Without it they record
 `blocked`, and the reason names the setting.
 
 Cells change shared state while they run and restore it before they finish: the queue pause,
@@ -2559,13 +2560,14 @@ compares. Only the two resolve tools require the provider `authority` role
   releases the allocation. The allocation must read `released` at once. For at least one whole
   reconciler pass the change must stay open, the guest must run, the host slot must stay in use and
   no teardown may be queued. The cell then continues the worker. The change must complete, the
-  teardown must begin after it, and only then may the slot be free
+  teardown must begin after it, and the slot must stay in use until the teardown has ended
   ([ADR-0902](../../adr/0902-claim-begin-settle-and-recover-job-work.md)).
   - The cell needs the fixed systemd workers and passwordless root for the worker hold. Without
     them it records `blocked` before it changes anything.
-  - The cell continues the worker on a failure, a timeout and Ctrl-C, and before the worker's lease
-    ends. Only a killed test process (SIGKILL) can leave the worker stopped. The next run then
-    records `blocked`; its reason names the unit and the command that continues it.
+  - The cell continues the worker on a failure, a timeout, Ctrl-C, SIGTERM and SIGHUP, and before the
+    worker's lease ends. Only SIGKILL can leave the worker stopped. No other cell checks for this, so
+    run an `ops.force_release` cell next: it records `blocked`, and its reason names the unit and the
+    command that continues it.
 - The `ops.resolve_recovery_orphan` and
   `systems.resolve_external_boot_conflict` functional cells run only on the installed authority
   lanes ([authority functional tool cells](#authority-functional-tool-cells-3186)). On the
