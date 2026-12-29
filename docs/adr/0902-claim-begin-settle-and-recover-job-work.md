@@ -1072,6 +1072,12 @@ leaves during the call does not lose the entry either.
 loading the symbols of a module. If its entry cannot be saved, the answer of gdb is withheld and the call fails
 with `audit_not_saved`. The user calls again, and that call gets its own entry.
 
-**Limits.** As before, a call that ends with an error has no entry. If the server ends before it could save the
-end of a call, the entry is lost with it. The reconciler then closes the change and writes its own entry, which
-does not name the user. An entry that is saved late has the time at which it was saved, not that of the call.
+**An entry that can never be saved** keeps the change open and its System held. Each try, every 30 seconds,
+leaves a warning in the log. The hold ends when the entry can be saved, or when the server has ended: the
+reconciler then closes the change.
+
+**Limits.** As before, a call that ends with an error has no entry, also if its result is partial or unknown and
+it may have changed the guest. The record of the change does not name the user either. The table
+`tool_invocation` usually has the user, the tool and the time of such a call, but not its session or System, and
+its rows can be missing. If the server ends before it could save the end of a call, the entry is lost with it.
+The reconciler then closes the change and writes its own entry, which does not name the user. An entry that is saved late has the time at which it was saved, not that of the call.
