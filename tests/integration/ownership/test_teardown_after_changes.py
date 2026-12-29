@@ -32,6 +32,7 @@ from tests.integration.ownership.interrupted import (
     Dsns,
     each,
     end_call,
+    expire_lease,
     killed_during,
     lose_result,
     open_change,
@@ -159,7 +160,7 @@ def test_a_teardown_removes_a_guest_in_an_unknown_state(
         await lose_result(world, change)
         teardown = await world.request_teardown()
         await slot.end_lease()
-        await world.lease_expired()
+        await expire_lease(world)
         await _removed_once(world, slot, change, "unknown", teardown, run, then=[], job="failed")
 
     run_change(migrated_url, authority_role_dsns, guests, change, drive)

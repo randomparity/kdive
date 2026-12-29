@@ -136,6 +136,18 @@ def run_change(url: str, dsns: Dsns, guests: Guests, change: Change, drive: Driv
     )
 
 
+async def expire_lease(world: Scene) -> None:
+    """End the lease of a killed worker now; nobody is left to renew it, so waiting shows no more.
+
+    The job of a server's change was not claimed and has no lease.
+    """
+    await world.owner.execute(
+        "UPDATE jobs SET lease_expires_at = clock_timestamp() - interval '1 second' "
+        "WHERE id = %s AND lease_expires_at IS NOT NULL",
+        (world.job.id,),
+    )
+
+
 @asynccontextmanager
 async def killed_during(
     world: Scene, change: Change, guests: Guests
@@ -154,7 +166,7 @@ async def killed_during(
             kill_service(child)
     else:
         name = await world.kill_worker_during_the_call(change.reached_in_a_reprovision)
-    await world.lease_expired()
+    await expire_lease(world)
     yield partial(world.witness_end, name)
 
 
