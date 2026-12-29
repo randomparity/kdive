@@ -8,8 +8,9 @@ local-libvirt"). Normally that takes less than a second. Use this runbook when t
 
 ## Symptom
 
-Tools refuse the System with `system_held`, and `systems.get` shows a `data.recovery` whose `operation`
-begins with `debug_`. The log of the server or reconciler names the cause, with `stays held`:
+Tools refuse the System with `system_held` and a `data.recovery` whose `operation` begins with `debug_`.
+`systems.get` shows the same `data.recovery` when the server has ended or the call is older than five
+minutes. The log of the server or reconciler names the cause, with `stays held`:
 
 | The log says | What it means |
 |---|---|
@@ -25,7 +26,8 @@ begins with `debug_`. The log of the server or reconciler names the cause, with 
 ## Clear it
 
 1. If the server has stopped, start it again on the same host. The start also records the missed end of
-   the old one; see [recorded starts and ends](../systemd.md#recorded-starts-and-ends).
+   the old one; see [recorded starts and ends](../systemd.md#recorded-starts-and-ends). If QEMU hangs, the
+   start can take a minute longer, because systemd first waits for the old gdb.
 2. Look for a debugger that is not KDIVE's, with the port from the log. Run this as root on the host:
 
    ```bash
@@ -48,3 +50,11 @@ begins with `debug_`. The log of the server or reconciler names the cause, with 
 Then nobody knows what the call did to the guest. Start the guest again with `runs.boot` and
 `force=true`, or use `systems.reprovision` or `systems.teardown`. Debug sessions from before are
 outdated: end them and start new ones.
+
+## A guest that starts late
+
+`debug.continue` with `wait=false` holds the System only until gdb has sent the command. If QEMU hangs at
+that moment, the tool still answers `running`, but the guest starts only when QEMU works again. No hold
+and no message shows this. A later `debug.interrupt` of the same session reaches the guest after the
+`debug.continue`, so the guest cannot start again behind it. If the interrupt gets no answer either, it
+holds the System as described above.
