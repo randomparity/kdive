@@ -76,7 +76,8 @@ end of the session. The first call of a session attaches gdb, so it is recorded 
 
 The audit log names the user of each recorded call that a user made, also if the call fails. The `transition` of its entry then
 ends with `:failed`, `:partial`, `:unknown` or `:nothing`. If the server is lost during a call, the entry is
-written later by `system:reconciler`.
+written later by `system:reconciler`, and `audit.query` does not show the user. The host operator can find
+them; the runbook "System held by a debugger call" says how.
 
 A call can be refused:
 

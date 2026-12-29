@@ -443,6 +443,17 @@ def test_only_a_member_of_the_project_is_named_as_the_caller_of_a_detach(
     _run(migrated_url, authority_role_dsns, drive)
 
 
+def test_the_entry_of_an_earlier_detach_does_not_say_who_ended_the_session(
+    migrated_url: str, authority_role_dsns: Callable[[str], str]
+) -> None:
+    async def drive(case: _Case) -> None:
+        for name in ("user-1", "second"):
+            await _leave(case, ctx=replace(request_context(), principal=name))
+        assert [entry[0] for entry in await _entries(case)] == ["user-1", "second"]
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
 def test_unsaved_ends_do_not_wait_for_each_other(
     migrated_url: str,
     authority_role_dsns: Callable[[str], str],

@@ -1100,7 +1100,7 @@ comes later, or a call for a new session on the same port. These users need not 
 session. If the caller cannot be saved, the call is not made.
 
 **A gdb that the server ends by itself has no caller**: at a normal stop or in the sweep, if no user has ended
-its session. The debug session is saved, and the server writes no audit entry. A detach also has no caller
+its session with `debug.end_session`. The debug session is saved, and the server writes no audit entry. A detach also has no caller
 if only a user of another project needs the port.
 
 **Each closed change that has a caller has one audit entry**, saved in the transaction that closes the
@@ -1116,8 +1116,9 @@ otherwise `:failed` (gdb carried out the call and the tool answered with an erro
 every change of a service that it closes, also without a caller.
 
 **Who may read this.** No tool shows the new columns. `audit.query` keeps its rules: admins of the project and
-platform auditors now also see the callers of failed calls, attaches and detaches. An operator asks the database; the
-runbook "System held by a debugger call" says how.
+platform auditors now also see the callers of failed calls, attaches and detaches. For an entry of the
+reconciler it does not show the caller. An operator asks the database; the runbook "System held by a debugger
+call" says how.
 
 **Upgrade.** Migration 0233 adds columns that may be empty, and earlier rows stay without a caller. The server,
 the workers and the reconciler are stopped first. The database refuses the change of an older server, which
