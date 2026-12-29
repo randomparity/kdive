@@ -178,10 +178,15 @@ def _run_in_own_group(args: list[str], *, timeout: float) -> subprocess.Complete
     ) as process:
         try:
             stdout, stderr = process.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired as expired:
+        except BaseException as error:
+            # Also on Ctrl-C: the terminal does not signal another process group.
             os.killpg(process.pid, signal.SIGKILL)
+            if not isinstance(error, subprocess.TimeoutExpired):
+                raise
             output, errors = process.communicate()
-            raise subprocess.TimeoutExpired(args, timeout, output, errors) from expired
+            timed_out = subprocess.TimeoutExpired(args, timeout, output, errors)
+            timed_out.add_note(f"output before the group was ended:\n{output}{errors}")
+            raise timed_out from error
     return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
 
 
