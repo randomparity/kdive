@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 _ROOT = Path(__file__).resolve().parents[2]
+_SHARDS = ("mcp-db", "stack-scripts", "other")
 
 
 def _command(tmp_path: Path, recipe: list[str]) -> subprocess.CompletedProcess[str]:
@@ -44,16 +45,27 @@ def _arguments(tmp_path: Path, recipe: list[str]) -> list[str]:
 def test_shards_preserve_gate_flags_and_partition_new_paths(tmp_path: Path) -> None:
     whole = _arguments(tmp_path, ["test"])
     selections = []
-    for name in ("mcp-db", "other"):
+    for name in _SHARDS:
         shard = _arguments(tmp_path, ["test-shard", name])
         assert shard[: len(whole)] == whole
         selections.append(shard[len(whole) :])
 
     suite = tmp_path / "suite"
-    for path in ("db", "mcp", "providers", "new_family", ""):
+    paths = (
+        "db",
+        "mcp",
+        "scripts",
+        "integration/live_stack",
+        "integration/new_tier",
+        "integration",
+        "providers",
+        "new_family",
+        "",
+    )
+    for path in paths:
         directory = suite / "tests" / path
         directory.mkdir(parents=True, exist_ok=True)
-        (directory / f"test_{path or 'top'}.py").write_text(
+        (directory / f"test_{path.replace('/', '_') or 'top'}.py").write_text(
             "import pytest\ndef test_ordinary(): pass\n"
             "@pytest.mark.live_vm\ndef test_live(): pass\n"
             "@pytest.mark.live_stack\ndef test_stack(): pass\n"
@@ -77,12 +89,14 @@ def test_shards_preserve_gate_flags_and_partition_new_paths(tmp_path: Path) -> N
         }
 
     all_tests = collect(["tests"])
-    first, second = (collect(paths) for paths in selections)
-    assert len(all_tests) == 5
-    assert not first & second
-    assert first | second == all_tests
-    assert any("new_family" in node for node in second)
-    assert any("test_top.py" in node for node in second)
+    collected = [collect(selection) for selection in selections]
+    assert len(all_tests) == len(paths)
+    assert all(collected)
+    assert sum(map(len, collected)) == len(all_tests)
+    assert set().union(*collected) == all_tests
+    other = collected[_SHARDS.index("other")]
+    for name in ("test_new_family.py", "test_integration_new_tier.py", "test_top.py"):
+        assert any(name in node for node in other)
 
 
 def test_unknown_shard_fails_before_pytest(tmp_path: Path) -> None:
