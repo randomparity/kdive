@@ -437,7 +437,10 @@ def test_capture(
         retriever = Retriever(minio_store, trace, migrated_url, pause=pause, prepaused=prepaused)
         resolver = provider_resolver(retriever=retriever)
         registry = HandlerRegistry()
-        vmcore.register_handlers(registry, resolver=resolver, artifact_store=minio_store)
+        # Replayed at its own revision (see README.md), where the handler took no credential.
+        vmcore.register_handlers(  # ty: ignore[missing-argument]
+            registry, resolver=resolver, artifact_store=minio_store
+        )
         async with AsyncConnectionPool(migrated_url, min_size=2, max_size=12) as pool:
             system = await seed_crashed_system(pool)
             run_id = await seed_run_on_system(pool, system, debuginfo_ref=None, build_id=None)

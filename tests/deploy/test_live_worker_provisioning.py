@@ -2028,6 +2028,16 @@ def test_installer_and_ansible_install_the_same_fixed_files() -> None:
         "kdive-live-worker@.service",
         "kdive-live-worker-lifecycle.socket",
         "kdive-live-worker-lifecycle@.service",
+        "kdive-service-witness",
+        "kdive-service-run-end",
+        "kdive-service-witness.socket",
+        "kdive-service-witness@.service",
+        "kdive-service-run.conf",
+        "50-service-run.conf",
+        "kdive-live-server.service",
+        "kdive-live-reconciler.service",
+        "50-kdive-live-stack.rules",
+        "/run/kdive/live-stack 0700",
         "libvirtd-live.conf",
         "live-worker-libvirt.env",
         "live-worker-lifecycle.conf",
@@ -2038,6 +2048,113 @@ def test_installer_and_ansible_install_the_same_fixed_files() -> None:
     for destination in ("/usr/local/libexec/", "/etc/systemd/system/", "/etc/kdive/"):
         assert destination in installer
         assert destination in tasks
+
+
+_LIVE_DROP_IN = "kdive-live-reconciler.service.d/50-service-run.conf"
+_GENERIC_DROP_IN = "/kdive-reconciler.service.d/50-service-run.conf"
+
+
+@pytest.mark.parametrize(
+    ("failing", "generic_units", "succeeds", "bound"),
+    [
+        ("uv", True, False, ()),
+        ("import", True, False, ()),
+        ("socket", True, False, ()),
+        ("check", True, False, (_LIVE_DROP_IN,)),
+        ("check", False, True, (_LIVE_DROP_IN,)),  # a new demo host has no database yet
+        (None, True, True, (_LIVE_DROP_IN, _GENERIC_DROP_IN)),
+        (None, False, True, (_LIVE_DROP_IN, _GENERIC_DROP_IN)),
+    ],
+)
+def test_the_services_are_bound_to_the_witness_last(
+    tmp_path: Path, failing: str | None, generic_units: bool, succeeds: bool, bound: tuple[str, ...]
+) -> None:
+    """With the drop-in a service needs the witness, so nothing may fail after it is written."""
+
+    def program(path: Path, script: str) -> str:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"#!/bin/bash\n{script}\n")
+        path.chmod(0o755)
+        return shlex.quote(str(path))
+
+    runtime, log = tmp_path / "runtime", tmp_path / "log"
+    no_import = 'case "$*" in *service_witness*) exit 1;; esac' if failing == "import" else ""
+    program(runtime / ".venv/bin/python", no_import)
+    uv = program(tmp_path / "uv", f"exit {int(failing == 'uv')}")
+    check = program(
+        tmp_path / "run-end",
+        f'echo "check $* at $KDIVE_SERVICE_RUN_SOCKET" >>{log}; exit {int(failing == "check")}',
+    )
+    # Run what the installer does from its first unit file on, without touching this host.
+    first = "for helper in kdive-service-witness"
+    steps = first + _text(INSTALLER).partition(first)[2]
+    steps = steps.replace("/opt/kdive-live-worker-lifecycle", str(runtime))
+    steps = steps.replace("/usr/local/libexec/kdive-service-run-end --check", f"{check} --check")
+    prelude = f"""
+set -euo pipefail
+source_root={ROOT} operator=someone operator_uid=1 libvirt_group_gid=1 state_root=/s witness_dsn=d
+_libvirt_config=c _libvirt_uri=u _libvirt_socket=s _libvirt_pid=p _libvirt_daemon=d
+_libvirt_tuple_action=keep uv_bin={uv}
+note() {{ echo "$*" >>{log}; }}
+install() {{ note "install $*"; [[ "$*" != */dev/stdin* ]] || cat >>{log}; }}
+systemctl() {{
+  note "systemctl $*"
+  case "$*" in
+  "cat --no-pager "*) {str(generic_units).lower()} ;;
+  "cat "*) return 141 ;;  # what a pager does to it under sudo
+  *witness.socket) {str(failing != "socket").lower()} ;;
+  esac
+}}
+mktemp() {{ command mktemp {shlex.quote(str(tmp_path / "t.XXXXXX"))}; }}
+for name in chown git _harden_runtime_tree _link_system_guestfs_binding _lock_libvirt_runtime \\
+  _reconcile_libvirt_tuple _restore_libvirt_runtime _prepare_source_link; do
+  eval "$name() {{ :; }}"
+done
+"""
+    result = subprocess.run(
+        ["/bin/bash", "-c", prelude + steps], capture_output=True, text=True, check=False
+    )
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert (result.returncode == 0) is succeeds, result.stderr
+    assert "User=someone" in lines
+    assert not [line for line in lines if "@OPERATOR@" in line]
+    written = [
+        name for name in (_LIVE_DROP_IN, _GENERIC_DROP_IN) if any(name in line for line in lines)
+    ]
+    assert tuple(written) == bound
+    if failing == "check":
+        assert ("were not changed" in result.stderr) is generic_units
+    if succeeds:
+        asked = lines.index("check --check at /run/kdive/service-witness.sock")
+        assert lines.index("systemctl enable --now kdive-service-witness.socket") < asked
+        last_file = max(i for i, line in enumerate(lines) if "50-service-run.conf" in line)
+        assert "systemctl daemon-reload" in lines[last_file:]
+
+
+def test_the_runner_role_binds_the_services_to_the_witness_last() -> None:
+    tasks = {task["name"]: task for task in yaml.safe_load(_text(MAIN_TASKS))}
+    order = [
+        "Install the root-only lifecycle witness credential",
+        "Install KDIVE into the lifecycle witness venv",
+        "Enable the live-worker lifecycle control socket",
+        "Enable the service witness socket",
+        "Verify that the service witness can run",
+        "Create the drop-in directories of the live server and reconciler units",
+        "Let the live server and reconciler units record their starts and ends",
+        "Load the units of the live server and reconciler",
+    ]
+    assert [name for name in tasks if name in order] == order
+    check = tasks["Verify that the service witness can run"]
+    assert set(check) == {"name", "ansible.builtin.command", "changed_when"}, "a failure must stop"
+    # The whole command: "creates" or "removes" would skip the check on some hosts.
+    assert check["ansible.builtin.command"] == {
+        "argv": [
+            "/opt/kdive-live-worker-lifecycle/.venv/bin/python",
+            "-I",
+            "-c",
+            "import kdive.processes.lifecycle.systemd.service_witness",
+        ]
+    }
 
 
 def test_installer_and_ansible_pin_equivalent_authority_modes() -> None:

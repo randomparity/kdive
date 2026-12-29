@@ -797,7 +797,7 @@ GENERATED_VERBS: tuple[GeneratedVerb, ...] = (
         tool="control.force_crash",
         read_only=False,
         destructive=True,
-        help="Request a deliberate panic through the provider; advance ready->crashing->crashed.",
+        help="Crash the guest once through its provider; advance ready->crashing->crashed.",
         unwrap_request=False,
         flags=(
             GeneratedFlag(
@@ -1028,7 +1028,7 @@ GENERATED_VERBS: tuple[GeneratedVerb, ...] = (
                 name="--number",
                 dest="number",
                 required=True,
-                help="Breakpoint number to clear (from debug.list_breakpoints).",
+                help="Breakpoint number to clear: a row's number from debug.list_breakpoints, not the number of one of its locations.",
                 arg_type="str",
                 action=None,
                 choices=(),

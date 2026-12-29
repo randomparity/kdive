@@ -303,7 +303,7 @@ async def _fetch_vmcore(
                 if capability is not None:
                     return _kdump_capability_refusal(run_id, capability=capability)
 
-            dedup_key = f"{run_id}:capture_vmcore:{capture_method.value}"
+            dedup_key = f"{uid}:capture_vmcore:{capture_method.value}"
 
             async def _enqueue() -> ToolResponse:
                 # Inside the closure, so `keyed_mutation`'s replay lookup runs first and only a
@@ -343,7 +343,7 @@ async def _fetch_vmcore(
                 job = await queue.enqueue(
                     conn,
                     JobKind.CAPTURE_VMCORE,
-                    CaptureVmcorePayload(run_id=run_id, method=capture_method),
+                    CaptureVmcorePayload(run_id=str(uid), method=capture_method),
                     job_authorizing(ctx, run.project),
                     dedup_key,
                 )
@@ -402,6 +402,7 @@ async def _postmortem_crash(
                         partial(
                             crash.run_crash_postmortem,
                             vmcore_ref=resolved.vmcore_ref,
+                            vmcore_version_id=resolved.vmcore_version_id,
                             debuginfo_ref=resolved.debuginfo_ref,
                             debuginfo_version_id=resolved.debuginfo_version_id,
                             expected_build_id=resolved.build_id,

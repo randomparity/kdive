@@ -10,12 +10,21 @@ import signal
 from collections.abc import Callable, Generator
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, replace
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 from uuid import UUID, uuid4
 
+from kdive.artifacts.storage import (
+    ConditionalArtifactWriteRequest,
+    ConditionalCreateConflict,
+    ConditionalCreateResult,
+    StoredArtifact,
+)
+from kdive.artifacts.vmcore_retention import vmcore_keys
+from kdive.domain.capture import CaptureMethod
 from kdive.domain.operations.jobs import PowerAction
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.runtime import ProviderRuntime
+from kdive.providers.fault_inject._common import TENANT, fake_core
 from kdive.providers.fault_inject.composition import build_runtime
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
@@ -25,6 +34,7 @@ from kdive.providers.ports.lifecycle import InstallRequest
 from kdive.providers.ports.work_status import ChangeTarget, RecordedChange, WorkFound
 
 _SPAWN = mp.get_context("spawn")
+_RUN, _EXECUTION = UUID(int=1), UUID(int=2)
 
 
 class WorkCase(Protocol):
@@ -45,7 +55,7 @@ class WorkCase(Protocol):
     def give_name_to_another_system(self) -> None: ...
 
     def guests(self) -> object:
-        """Return the provider's guests, read without using the port."""
+        """Return the provider's guests and stored cores, read without using the port."""
         ...
 
     def left(self, found: WorkFound) -> object:
@@ -66,6 +76,20 @@ class _Shared:
     domains: Any
     guests: Any
     accepted: Any
+    cores: Any
+
+
+@dataclass(frozen=True, slots=True)
+class _Store:
+    """The one store call that a capture makes, on a dict that outlasts the worker."""
+
+    cores: Any
+
+    def create_if_absent(self, request: ConditionalArtifactWriteRequest) -> ConditionalCreateResult:
+        if request.key in self.cores:
+            return ConditionalCreateConflict(request.key)
+        self.cores[request.key] = request.data
+        return StoredArtifact(request.key, "e", request.sensitivity, request.retention_class, "v")
 
 
 def _fake_runtime(
@@ -73,7 +97,8 @@ def _fake_runtime(
 ) -> tuple[ProviderRuntime, FaultInjectInventory, FaultInjectWork]:
     inventory = FaultInjectInventory()
     inventory._domains, inventory._guests = shared.domains, shared.guests
-    work = FaultInjectWork(inventory, accepted=shared.accepted, delayed=True)
+    store = cast(Any, _Store(shared.cores))
+    work = FaultInjectWork(inventory, accepted=shared.accepted, delayed=True, store=store)
     return build_runtime(inventory=inventory, work=work, invocation=invocation), inventory, work
 
 
@@ -91,6 +116,10 @@ def _fake_worker(shared: _Shared, change: RecordedChange, target: ChangeTarget) 
             runtime.booter.boot(target.system_id)
         case "power_cycle":
             runtime.controller.power(target.domain_name, PowerAction.CYCLE)
+        case "capture_vmcore":
+            runtime.retriever.capture(
+                target.system_id, _RUN, CaptureMethod.KDUMP, execution_id=_EXECUTION
+            )
         case _:
             # Two steps, because the fake's own provision has one and cannot end part way.
             work.run(change, target.system_id, target.domain_name, ("destroy", "create"))
@@ -132,11 +161,13 @@ class _FakeCase:
         self._inventory.record(uuid4(), self.target.domain_name)
 
     def guests(self) -> object:
-        return self._inventory.owned_domains(), self._inventory.guest(self.target.domain_name)
+        guest = self._inventory.guest(self.target.domain_name)
+        return self._inventory.owned_domains(), guest, dict(self._shared.cores)
 
     def left(self, found: WorkFound) -> object:
         owned, guest = [OwnedDomain(self.target.domain_name, self.target.system_id)], self._before
         kernel, new = _kernel(self.target), guest.generation + 1
+        cores: dict[str, bytes] = {}
         match self.change.operation, found:
             case _, WorkFound.NOTHING:
                 pass
@@ -144,6 +175,11 @@ class _FakeCase:
                 guest = replace(guest, staged=kernel)
             case "install", _:
                 guest = replace(guest, staged=kernel, installed=kernel)
+            case "capture_vmcore", _:
+                keys = vmcore_keys(TENANT, _RUN, CaptureMethod.KDUMP, _EXECUTION)
+                count = 1 if found is WorkFound.PARTIAL else 2
+                core = fake_core(self.target.system_id, guest.generation)
+                cores = dict.fromkeys(keys[:count], core)
             case "power_cycle", WorkFound.PARTIAL:
                 guest = replace(guest, power=None)
             case ("boot" | "power_cycle") as operation, _:
@@ -158,16 +194,19 @@ class _FakeCase:
                 owned, guest = [], replace(guest, power=None, gone=True)
             case _:
                 guest = replace(guest, generation=new, power=new)
-        return owned, guest
+        return owned, guest, cores
 
 
 def _fake(operation: str) -> WorkBinding:
     @contextmanager
     def opened() -> Generator[WorkCase]:
         with _SPAWN.Manager() as manager:
-            yield _FakeCase(_Shared(manager.dict(), manager.dict(), manager.dict()), operation)
+            yield _FakeCase(_Shared(*(manager.dict() for _ in range(4))), operation)
 
     return WorkBinding(f"fault-inject-{operation}", opened)
 
 
-BINDINGS = tuple(_fake(operation) for operation in ("provision", "install", "boot", "power_cycle"))
+BINDINGS = tuple(
+    _fake(operation)
+    for operation in ("provision", "install", "boot", "power_cycle", "capture_vmcore")
+)

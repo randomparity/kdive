@@ -20,6 +20,8 @@ from kdive.domain.catalog.resources import ResourceKind
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.fault_inject.composition import build_runtime
+from kdive.providers.fault_inject.guest import FakeGuest
+from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from kdive.providers.infra.reaping import DumpVolume, HostDomains, OrphanedCapture, OwnedDomain
 from kdive.reconciler.cleanup.provider_resources.capture_reaping import reap_orphaned_captures
@@ -31,6 +33,7 @@ from kdive.reconciler.cleanup.provider_resources.provider_domain_reaping import 
 )
 from kdive.reconciler.repairs import debug_sessions, systems
 from kdive.reconciler.repairs.effects import settle_systems_of_ended_jobs
+from kdive.reconciler.repairs.guest_crashes import find_guest_crashes
 from tests.reconciler import capture_reaping_support as captures
 from tests.reconciler.conftest import (
     FakeReaper,
@@ -42,7 +45,7 @@ from tests.reconciler.conftest import (
     seed_system,
 )
 from tests.reconciler.recovery_support import seed_reprovision_job
-from tests.support.effects import hold_system, release_hold
+from tests.support.effects import hold_system, release_hold, save_crash_request
 from tests.support.object_store import INERT_OBJECT_STORE
 from tests.support.open_hosts import accepted_id
 
@@ -163,9 +166,19 @@ async def _capture(conn: _Conn) -> tuple[UUID, _Repair]:
     return system, repair
 
 
+async def _crashing(conn: _Conn) -> tuple[UUID, _Repair]:
+    system = await seed_system(conn, system_state=SystemState.CRASHING)
+    inventory = FaultInjectInventory()
+    inventory.change_guest(f"kdive-{system}", FakeGuest.crashed)
+    await save_crash_request(conn, system, "0:0")
+    runtime = build_runtime(inventory=inventory, invocation=ProviderInvocation.synchronous())
+    resolver = ProviderResolver({ResourceKind.LOCAL_LIBVIRT: runtime})
+    return system, lambda c: find_guest_crashes(c, resolver)
+
+
 _LANES: dict[str, _Seed] = {
     "tearing_down": _stalled(SystemState.TEARING_DOWN, systems.repair_stalled_tearing_down_systems),
-    "crashing": _stalled(SystemState.CRASHING, systems.repair_stalled_crashing_systems),
+    "crashing": _crashing,
     "restoring": _stalled(SystemState.RESTORING, systems.repair_stalled_restoring_systems),
     "reprovisioning": _reprovision,
     "snapshot": _snapshot,

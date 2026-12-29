@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import functools
 from collections.abc import Awaitable, Callable
-from typing import Literal, NamedTuple
+from typing import NamedTuple
 from uuid import UUID
 
 from psycopg import AsyncConnection
@@ -21,15 +21,15 @@ from kdive.db.repositories import SYSTEMS
 from kdive.domain.capacity.state import SystemState
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.lifecycle.records import System
-from kdive.domain.lifecycle.rules import TERMINAL_SYSTEM_STATES
 from kdive.domain.operations.jobs import Job, JobKind, PowerAction
 from kdive.jobs.context import context_from_job as job_context_from_job
 from kdive.jobs.context import invocation_from_job
 from kdive.jobs.failures import describe_failure, failure_category
 from kdive.jobs.handlers.change_guard import require_recoverable
+from kdive.jobs.handlers.control.force_crash import force_crash_handler
 from kdive.jobs.handlers.recorded import complete_job, fail_job, save_end
 from kdive.jobs.models import Finalized, HandlerRegistry
-from kdive.jobs.payloads import PowerPayload, SystemPayload, load_payload
+from kdive.jobs.payloads import PowerPayload, load_payload
 from kdive.jobs.provider_context import set_provider_kind, take_provider_kind
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderBinding, ProviderResolver
@@ -37,7 +37,6 @@ from kdive.providers.core.runtime import ChangeRecovery, SystemHandleResolver
 from kdive.providers.ports.lifecycle import Controller
 from kdive.security import audit
 from kdive.security.secrets.secret_registry import SecretRegistry
-from kdive.services.debug.detach import detach_audit_event, detach_system_debug_sessions
 from kdive.services.effects import (
     Effect,
     EffectOperation,
@@ -322,133 +321,6 @@ async def _resume_handler(
     return str(system_id)
 
 
-_CrashAction = Literal["done", "finalize", "crash"]
-
-
-async def _force_crash_precheck(conn: AsyncConnection, system_id: UUID) -> _CrashAction:
-    """Classify a force_crash without transitioning, under the SYSTEM lock (ADR-0325).
-
-    ``crash`` is the first attempt (READY): the caller resolves the controller, enters CRASHING,
-    then fires the NMI. ``finalize`` is a retry whose CRASHING marker is already set: finalize
-    only, no controller and no NMI (the marker means "NMI already dispatched"; re-firing into a
-    mid-kdump guest can corrupt the dump). ``done`` is terminal, already CRASHED, or fenced for
-    teardown: nothing to do.
-    """
-    async with conn.transaction(), advisory_xact_lock(conn, LockScope.SYSTEM, system_id):
-        system = await SYSTEMS.get(conn, system_id)
-        if system is None:
-            raise CategorizedError(
-                "force_crash target system is gone",
-                category=ErrorCategory.INFRASTRUCTURE_FAILURE,
-                details={"system_id": str(system_id)},
-            )
-        if system.state in {
-            *TERMINAL_SYSTEM_STATES,
-            SystemState.CRASHED,
-            SystemState.TEARING_DOWN,
-        }:
-            return "done"
-        if system.state is SystemState.CRASHING:
-            return "finalize"
-        if system.state is SystemState.READY:
-            return "crash"
-        raise CategorizedError(
-            "force_crash requires a READY system",
-            category=ErrorCategory.CONFIGURATION_ERROR,
-            details={"system_id": str(system_id), "current_status": system.state.value},
-            terminal=True,
-        )
-
-
-async def _enter_crashing(
-    conn: AsyncConnection, system_id: UUID, system_handle: SystemHandleResolver
-) -> _ControlTarget | None:
-    """Commit READY -> CRASHING under the lock, the last DB write before the NMI (ADR-0325).
-
-    Returns ``None`` if the state moved out of READY between the precheck and here (a raced
-    teardown), so the caller skips the NMI.
-    """
-    async with conn.transaction(), advisory_xact_lock(conn, LockScope.SYSTEM, system_id):
-        system = await SYSTEMS.get(conn, system_id)
-        if system is None or system.state is not SystemState.READY:
-            return None
-        await require_free(conn, system_id)
-        target = _ControlTarget(system_handle(system.id, system.domain_name), system.project)
-        await SYSTEMS.update_state(conn, system_id, SystemState.CRASHING)
-        return target
-
-
-async def force_crash_handler(
-    conn: AsyncConnection,
-    job: Job,
-    *,
-    resolver: ProviderResolver,
-) -> str | None:
-    """Crash the guest and drive System ready->crashing->crashed + DebugSession live->detached.
-
-    The CRASHING marker is committed under the SYSTEM lock before the unlocked NMI so the power
-    path's non-READY guard refuses the System for the whole NMI-to-CRASHED window (ADR-0325). A
-    retry whose marker is already set finalizes without re-firing the NMI; an NMI-call raise
-    propagates (the worker requeues) and is resolved evidence-first on retry / by the reconciler.
-    """
-    system_id = UUID(load_payload(job, SystemPayload).system_id)
-    action = await _force_crash_precheck(conn, system_id)
-    if action == "done":
-        return str(system_id)
-    if action == "finalize":
-        await _finalize_force_crash(conn, job, system_id)
-        return str(system_id)
-    # First attempt: resolve the controller while still READY (a failure here leaves READY),
-    # then commit CRASHING as the last DB write before the NMI.
-    control, system_handle = await _control_ports(
-        conn, system_id, resolver, invocation=invocation_from_job(job)
-    )
-    target = await _enter_crashing(conn, system_id, system_handle)
-    if target is None:
-        return str(system_id)  # raced out of READY; nothing physical to do
-    await asyncio.to_thread(control.force_crash, target.domain_name)
-    await _finalize_force_crash(conn, job, system_id)
-    return str(system_id)
-
-
-async def _finalize_force_crash(conn: AsyncConnection, job: Job, system_id: UUID) -> None:
-    async with conn.transaction(), advisory_xact_lock(conn, LockScope.SYSTEM, system_id):
-        system = await SYSTEMS.get(conn, system_id)
-        if system is None:
-            raise CategorizedError(
-                "force_crash target system is gone",
-                category=ErrorCategory.INFRASTRUCTURE_FAILURE,
-                details={"system_id": str(system_id)},
-            )
-        if system.state in TERMINAL_SYSTEM_STATES:
-            return
-        if system.state is SystemState.CRASHING:
-            await SYSTEMS.update_state(conn, system_id, SystemState.CRASHED)
-            await audit.record(
-                conn,
-                job_context_from_job(job, system.project),
-                audit.AuditEvent(
-                    tool="control.force_crash",
-                    object_kind="systems",
-                    object_id=system_id,
-                    transition="crashing->crashed",
-                    args={"system_id": str(system_id)},
-                    project=system.project,
-                ),
-            )
-        await detach_sessions(conn, job, system)
-
-
-async def detach_sessions(conn: AsyncConnection, job: Job, system: System) -> None:
-    """Drive every non-terminal DebugSession of ``system`` to detached (audited under the job)."""
-    for session_id, old_state in await detach_system_debug_sessions(conn, system):
-        await audit.record(
-            conn,
-            job_context_from_job(job, system.project),
-            detach_audit_event(system, session_id, old_state),
-        )
-
-
 def register_handlers(
     registry: HandlerRegistry,
     *,
@@ -469,5 +341,11 @@ def register_handlers(
     )
     registry.register(
         JobKind.FORCE_CRASH,
-        lambda conn, job: force_crash_handler(conn, job, resolver=resolver),
+        lambda conn, job: force_crash_handler(
+            conn,
+            job,
+            resolver=resolver,
+            secret_registry=secret_registry,
+            incarnation_credential=incarnation_credential,
+        ),
     )

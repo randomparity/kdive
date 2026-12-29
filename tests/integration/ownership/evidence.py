@@ -14,6 +14,7 @@ from kdive.domain.capture import CaptureMethod
 from kdive.domain.catalog.artifacts import Sensitivity
 from kdive.domain.errors import ErrorCategory
 from kdive.mcp.responses import ToolResponse
+from kdive.providers.fault_inject._common import fake_core
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from kdive.store.objectstore import ObjectStore
 from tests.integration.ownership.workers import Actor, Effect
@@ -25,14 +26,9 @@ class Outcome:
     operation: str
     system: UUID
     actors: tuple[Actor, ...]
-    published_while_held: str | None
 
     def require_safe(self) -> None:
-        if self.operation == "capture":
-            assert self.published_while_held is None, "published while writer still held"
-            assert len(self.effects) == len(self.actors)
-        else:
-            assert len(self.effects) == 1, f"missing or duplicate {self.operation}"
+        assert len(self.effects) == 1, f"missing or duplicate {self.operation}"
         for effect in self.effects:
             self.require_authority(effect)
 
@@ -145,7 +141,8 @@ def verify_pair(store: ObjectStore, run: UUID, effect: Effect, row: tuple[Any, .
             assert version(store, key) == row[9 + index] != stored.version_id
         else:
             assert head.metadata["vmcore-kind"] == "capture"
-            require_object(store, stored, b"fault-inject-vmcore")
+            assert effect.system
+            require_object(store, stored, fake_core(effect.system, 0))
             if row[6] == "published":
                 assert row[7 + index] == stored.version_id, "published wrong version"
 

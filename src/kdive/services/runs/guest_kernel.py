@@ -30,10 +30,11 @@ WITHOUT_GUEST = frozenset(
         *TERMINAL_SYSTEM_STATES,
     }
 )
-# The changes that say what is in the guest. A known boot or power action leaves its kernel there.
+# The changes that say what is in the guest. A known boot, power action or
+# SysRq command leaves its kernel there.
 _COUNTS: LiteralString = (
     "(e.operation IN ('install', 'provision', 'teardown') OR (e.result = 'unknown' AND e.operation "
-    "IN ('boot', 'power_on', 'power_off', 'power_cycle', 'power_reset'))) "
+    "IN ('boot', 'power_on', 'power_off', 'power_cycle', 'power_reset', 'diagnostic_sysrq'))) "
     "AND e.result IS DISTINCT FROM 'nothing'"
 )
 _GONE = frozenset({SystemState.TEARING_DOWN, *TERMINAL_SYSTEM_STATES})
@@ -46,6 +47,7 @@ class KernelRefusal(StrEnum):
     GUEST_REPLACED = "guest_replaced"
     NO_GUEST = "guest_not_ready"
     SYSTEM_GONE = "system_gone"
+    CRASHED = "system_crashed"
     NOT_RECORDED = "install_not_recorded"
     OTHER_INSTALLED = "other_run_installed"
     FAILED = "install_failed"
@@ -93,6 +95,12 @@ _ADVICE: dict[KernelRefusal, tuple[str, tuple[str, ...]]] = {
         "through build_ref",
         ("runs.create",),
     ),
+    KernelRefusal.CRASHED: (
+        "this System was asked to crash, so its guest takes no new kernel and no boot; see "
+        "systems.get, save what you need, and then call systems.teardown, or systems.reprovision "
+        "while the System is still crashing",
+        ("systems.get", "systems.teardown"),
+    ),
     KernelRefusal.NOT_RECORDED: (
         "this Run was installed by an older version, which did not record in which guest; call "
         "runs.install again",
@@ -113,9 +121,9 @@ _ADVICE: dict[KernelRefusal, tuple[str, tuple[str, ...]]] = {
         ("systems.get", "runs.install"),
     ),
     KernelRefusal.UNKNOWN: (
-        "the result of the last install, boot or power action in this System is unknown, and so "
-        "is the state of the guest; call systems.reprovision to replace the guest, or "
-        "systems.teardown to remove it",
+        "the result of the last install, boot, power action or SysRq command in this System is "
+        "unknown, and so is the state of the guest; call systems.reprovision to replace the "
+        "guest, or systems.teardown to remove it",
         ("systems.reprovision", "systems.teardown"),
     ),
 }
@@ -126,6 +134,15 @@ def guest_refusal(system: SystemState | str) -> KernelRefusal | None:
     if system in _GONE:
         return KernelRefusal.SYSTEM_GONE
     return KernelRefusal.NO_GUEST if system in WITHOUT_GUEST else None
+
+
+def crash_refusal(system: SystemState | str) -> KernelRefusal | None:
+    """Return the refusal to change a guest that was asked to crash, or ``None`` for another one.
+
+    The kernel of its Run is still the one in the guest, so ``kernel_refusal`` does not say this.
+    """
+    asked = system in (SystemState.CRASHING, SystemState.CRASHED)
+    return KernelRefusal.CRASHED if asked else None
 
 
 async def kernel_refusal(conn: AsyncConnection, run_id: UUID) -> KernelRefusal | None:

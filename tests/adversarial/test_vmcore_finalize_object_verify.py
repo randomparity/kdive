@@ -26,8 +26,7 @@ from kdive.artifacts.storage import (
     VersionBatch,
     VersionPage,
 )
-from kdive.artifacts.vmcore_retention import capture_metadata, published_vmcore
-from kdive.db.repositories import RUNS
+from kdive.artifacts.vmcore_retention import capture_metadata
 from kdive.domain.capture import CaptureMethod
 from kdive.domain.catalog.artifacts import Sensitivity
 from kdive.domain.errors import CategorizedError, ErrorCategory
@@ -39,7 +38,10 @@ from kdive.providers.ports.retrieve import CaptureOutput
 from kdive.reconciler.cleanup.uploads.upload_orphans import repair_leaked_upload_objects
 from tests.mcp._seed import seed_crashed_system, seed_run_on_system
 from tests.mcp.systems_support import provider_resolver
-from tests.support.worker_fence import dequeue_as_current_worker
+from tests.support.worker_fence import (
+    dequeue_as_current_worker,
+    run_claimed,
+)
 
 _AUTH = Authorizing(principal="alice", agent_session="s", project="proj")
 _METHOD = CaptureMethod.HOST_DUMP
@@ -62,7 +64,7 @@ class _VerifyStore:
     """A store over ``key -> (etag, age)``, satisfying the finalize verify *and* the sweep's port.
 
     One fake serves both because the crossing test needs both: the real ADR-0455 sweep deletes
-    through it, and ``finalize_capture`` then heads through it. ``age`` fixes ``last_modified`` at
+    through it, and ``capture_handler`` then heads through it. ``age`` fixes ``last_modified`` at
     ``now - age`` so a test can put a key past the sweep's grace.
     """
 
@@ -358,7 +360,8 @@ def test_a_capture_whose_peer_version_survives_can_finalize(migrated_url: str) -
 
             retriever = _FakeRetriever(run_id)
             async with pool.connection() as conn:
-                result = await vmcore_plane.capture_handler(
+                result = await run_claimed(
+                    vmcore_plane.capture_handler,
                     conn,
                     await _claim(conn, job),
                     resolver=provider_resolver(retriever=retriever),
@@ -387,7 +390,8 @@ def test_an_object_replaced_since_the_capture_commits_no_row(migrated_url: str) 
 
             async with pool.connection() as conn:
                 with pytest.raises(CategorizedError) as caught:
-                    await vmcore_plane.capture_handler(
+                    await run_claimed(
+                        vmcore_plane.capture_handler,
                         conn,
                         await _claim(conn, job),
                         resolver=provider_resolver(retriever=_FakeRetriever(run_id)),
@@ -417,7 +421,8 @@ def test_the_redacted_sibling_is_verified_too(migrated_url: str) -> None:
 
             async with pool.connection() as conn:
                 with pytest.raises(CategorizedError) as caught:
-                    await vmcore_plane.capture_handler(
+                    await run_claimed(
+                        vmcore_plane.capture_handler,
                         conn,
                         await _claim(conn, job),
                         resolver=provider_resolver(retriever=_FakeRetriever(run_id)),
@@ -441,7 +446,8 @@ def test_a_capture_whose_objects_are_intact_still_commits(migrated_url: str) -> 
             store = _VerifyStore(_stored_capture(run_id))
 
             async with pool.connection() as conn:
-                ref = await vmcore_plane.capture_handler(
+                ref = await run_claimed(
+                    vmcore_plane.capture_handler,
                     conn,
                     await _claim(conn, job),
                     resolver=provider_resolver(retriever=_FakeRetriever(run_id)),
@@ -462,9 +468,7 @@ def test_the_idempotent_replay_needs_no_verify(migrated_url: str) -> None:
     and — worse — would make a replay fail on an object whose row already exists, which is the
     orphan sweep's own fence and not this handler's business.
 
-    This arm is the ``precheck_run`` short-circuit, which returns before ``finalize_capture`` is
-    entered at all; :func:`test_finalize_s_own_replay_arm_verifies_nothing_either` covers the
-    in-transaction one, which is the arm a verify placed at the top of the function would break.
+    The replay is a second job of the Run, because a job that published its pair has ended.
     """
 
     async def _run() -> None:
@@ -473,62 +477,33 @@ def test_the_idempotent_replay_needs_no_verify(migrated_url: str) -> None:
             store = _VerifyStore(_stored_capture(run_id))
             resolver = provider_resolver(retriever=_FakeRetriever(run_id))
             async with pool.connection() as conn:
-                first = await vmcore_plane.capture_handler(
-                    conn, await _claim(conn, job), resolver=resolver, artifact_store=store
+                first = await run_claimed(
+                    vmcore_plane.capture_handler,
+                    conn,
+                    await _claim(conn, job),
+                    resolver=resolver,
+                    artifact_store=store,
                 )
             store.headed_keys.clear()
             # Simulate out-of-band loss: the object is gone while the row still references it.
             store.remove_object_for_test(_raw_key(run_id))
             async with pool.connection() as conn:
-                replay = await vmcore_plane.capture_handler(
-                    conn, await _claim(conn, job), resolver=resolver, artifact_store=store
+                again = await queue.enqueue(
+                    conn,
+                    JobKind.CAPTURE_VMCORE,
+                    CaptureVmcorePayload(run_id=run_id, method=_METHOD),
+                    _AUTH,
+                    "a second job of the Run",
+                )
+                replay = await run_claimed(
+                    vmcore_plane.capture_handler,
+                    conn,
+                    await _claim(conn, again),
+                    resolver=resolver,
+                    artifact_store=store,
                 )
             assert replay == first
             assert store.headed_keys == []
-            assert await _artifact_count(pool, run_id) == 2
-
-    asyncio.run(_run())
-
-
-def test_finalize_s_own_replay_arm_verifies_nothing_either(migrated_url: str) -> None:
-    """``finalize_capture``'s in-transaction replay must not stat the object either.
-
-    Driven directly rather than through ``capture_handler``, because the handler's second call
-    short-circuits in ``precheck_run`` and never enters this function — so the test above cannot
-    reach this arm, and cannot see a verify hoisted to the top of ``finalize_capture`` or added to
-    the ``existing is not None`` branch. Both would raise here, on a Run whose rows are already
-    committed and whose object is genuinely gone: a state the orphan sweep cannot create (a
-    committed ``artifacts`` row is its own fence) and which this handler must replay, not fail.
-    """
-
-    async def _run() -> None:
-        async with _pool(migrated_url) as pool:
-            run_id, job = await _seeded_capture_job(pool)
-            store = _VerifyStore(_stored_capture(run_id))
-            async with pool.connection() as conn:
-                expected = await vmcore_plane.capture_handler(
-                    conn,
-                    await _claim(conn, job),
-                    resolver=provider_resolver(retriever=_FakeRetriever(run_id)),
-                    artifact_store=store,
-                )
-            empty = _VerifyStore({})  # nothing at all is in the bucket any more
-            async with pool.connection() as conn:
-                run = await RUNS.get(conn, UUID(run_id))
-                assert run is not None
-                execution = await published_vmcore(conn, run.id)
-                assert execution is not None
-                replay = await vmcore_plane.finalize_capture(
-                    conn,
-                    await _claim(conn, job),
-                    run,
-                    _METHOD,
-                    _capture_output(run_id),
-                    artifact_store=empty,
-                    execution=execution,
-                )
-            assert replay == expected
-            assert empty.headed_keys == []
             assert await _artifact_count(pool, run_id) == 2
 
     asyncio.run(_run())

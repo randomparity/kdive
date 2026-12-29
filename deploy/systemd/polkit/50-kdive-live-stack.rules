@@ -1,0 +1,14 @@
+// The operators of the live stack may start, stop and restart its two services without a password.
+polkit.addRule(function (action, subject) {
+  var units = ["kdive-live-server.service", "kdive-live-reconciler.service"];
+  var verbs = ["start", "stop", "restart"];
+  if (
+    action.id == "org.freedesktop.systemd1.manage-units" &&
+    units.indexOf(action.lookup("unit")) >= 0 &&
+    verbs.indexOf(action.lookup("verb")) >= 0 &&
+    subject.isInGroup("kdive-live-control")
+  ) {
+    return polkit.Result.YES;
+  }
+  return polkit.Result.NOT_HANDLED;
+});

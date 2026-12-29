@@ -1,0 +1,30 @@
+#!/usr/bin/python3 -I
+"""Ask the service witness to record that this start of the unit has ended (ExecStopPost).
+
+With --check, ask only whether the witness could record: its installer does that.
+"""
+
+import json
+import os
+import socket
+import sys
+
+# Longer than the witness tries. The next start of the unit makes up for an end that is missed.
+_SECONDS = 20.0
+
+_CHECK = sys.argv[1:] == ["--check"]
+
+try:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(_SECONDS)
+        connection.connect(os.environ["KDIVE_SERVICE_RUN_SOCKET"])
+        connection.sendall(b"check\n" if _CHECK else b"end\n")
+        with connection.makefile("rb") as lines:
+            problem = json.loads(lines.readline(4096)).get("error")
+except (OSError, ValueError) as exc:
+    # Usual while the host shuts down: systemd then starts no witness.
+    problem = f"no usable reply ({type(exc).__name__})"
+if problem and _CHECK:
+    sys.exit(f"the service witness cannot record the starts of services: {problem}")
+if problem:
+    sys.exit(f"the end of this service run was not recorded yet: {problem}")

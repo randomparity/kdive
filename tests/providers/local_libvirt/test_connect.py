@@ -406,7 +406,7 @@ def test_real_ssh_connect_raises_when_connection_fails(
 
     monkeypatch.setattr(connect_mod.socket, "create_connection", fail_connect)
     with pytest.raises(OSError, match="connection refused"):
-        connect_mod._real_ssh_connect("127.0.0.1", 2222)
+        connect_mod.real_ssh_connect("127.0.0.1", 2222)
 
 
 def test_real_ssh_connect_raises_when_recv_fails(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -416,7 +416,7 @@ def test_real_ssh_connect_raises_when_recv_fails(monkeypatch: pytest.MonkeyPatch
         lambda _addr, *, timeout: _FailingSshSocket(),
     )
     with pytest.raises(OSError, match="recv failed"):
-        connect_mod._real_ssh_connect("127.0.0.1", 2222)
+        connect_mod.real_ssh_connect("127.0.0.1", 2222)
 
 
 def test_open_ssh_transport_real_probe_connection_refused_is_transport_failure(
@@ -431,7 +431,7 @@ def test_open_ssh_transport_real_probe_connection_refused_is_transport_failure(
     connector = LocalLibvirtConnect(
         resolve_endpoint=lambda _system: ("127.0.0.1", 1234),
         resolve_ssh_endpoint=lambda _system: ("127.0.0.1", 2222),
-        ssh_connect=connect_mod._real_ssh_connect,
+        ssh_connect=connect_mod.real_ssh_connect,
     )
 
     with pytest.raises(CategorizedError) as exc:
@@ -450,7 +450,7 @@ def test_real_ssh_connect_true_when_peer_sends_ssh_banner(
         "create_connection",
         lambda _addr, *, timeout: _FakeSshSocket([b"SSH-2.0-OpenSSH_9.6\r\n"]),
     )
-    assert connect_mod._real_ssh_connect("127.0.0.1", 2222) is True
+    assert connect_mod.real_ssh_connect("127.0.0.1", 2222) is True
 
 
 def test_real_ssh_connect_false_when_peer_is_not_ssh(
@@ -461,7 +461,7 @@ def test_real_ssh_connect_false_when_peer_is_not_ssh(
         "create_connection",
         lambda _addr, *, timeout: _FakeSshSocket([b"220 smtp ready\r\n"]),
     )
-    assert connect_mod._real_ssh_connect("127.0.0.1", 2222) is False
+    assert connect_mod.real_ssh_connect("127.0.0.1", 2222) is False
 
 
 def test_real_ssh_connect_false_when_peer_sends_no_banner(
@@ -471,7 +471,7 @@ def test_real_ssh_connect_false_when_peer_sends_no_banner(
     monkeypatch.setattr(
         connect_mod.socket, "create_connection", lambda _addr, *, timeout: _FakeSshSocket([])
     )
-    assert connect_mod._real_ssh_connect("127.0.0.1", 2222) is False
+    assert connect_mod.real_ssh_connect("127.0.0.1", 2222) is False
 
 
 def _ssh_xml(port: int) -> str:

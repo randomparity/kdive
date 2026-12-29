@@ -35,6 +35,9 @@ PROVED_ON_FAKE: Mapping[JobKind, frozenset[FakeCase]] = {
     JobKind.INSTALL: frozenset(FakeCase),
     JobKind.BOOT: frozenset(FakeCase),
     JobKind.POWER: frozenset(FakeCase),  # each case for each action except resume
+    JobKind.FORCE_CRASH: frozenset(FakeCase),
+    JobKind.DIAGNOSTIC_SYSRQ: frozenset(FakeCase),
+    JobKind.CAPTURE_VMCORE: frozenset(FakeCase),
 }
 
 
@@ -94,6 +97,16 @@ def provider_cannot_recover(kind: ResourceKind, operation: JobKind) -> Categoriz
         "provider_change_not_recoverable",
         "its provider runs on another host and cannot yet report whether an interrupted "
         "change has ended",
+    )
+
+
+def crash_not_observable(kind: ResourceKind) -> CategorizedError:
+    """The refusal for a provider whose runtime has no ``guest_crash``."""
+    return _refusal(
+        kind,
+        JobKind.FORCE_CRASH,
+        "crash_not_observable",
+        "its provider cannot yet report whether the guest crashed",
     )
 
 

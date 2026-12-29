@@ -23,6 +23,7 @@ from kdive.jobs.worker import Worker, WorkerConfig
 from kdive.mcp.tools.lifecycle.vmcore.handlers import VmcoreHandlers
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
+from kdive.providers.fault_inject._common import fake_core
 from kdive.providers.fault_inject.composition import build_runtime
 from kdive.providers.fault_inject.faulting.engine import FaultPlane
 from kdive.providers.ports.retrieve import CaptureOutput
@@ -81,7 +82,7 @@ async def execute(
     assert budget == queue.DEFAULT_MAX_ATTEMPTS and budget > 1, (
         "ordinary capture retry budget changed"
     )
-    registry = HandlerRegistry()
+    registry, secrets = HandlerRegistry(), SecretRegistry()
     live: list[tuple[object, ...]] = []
 
     async def capture(conn, claimed):
@@ -95,7 +96,12 @@ async def execute(
         assert row
         live.append(row)
         return await vmcore.capture_handler(
-            conn, claimed, resolver=resolver, artifact_store=probe.store
+            conn,
+            claimed,
+            resolver=resolver,
+            artifact_store=probe.store,
+            secret_registry=secrets,
+            incarnation_credential=credential,
         )
 
     registry.register(JobKind.CAPTURE_VMCORE, capture)
@@ -104,7 +110,7 @@ async def execute(
         registry,
         worker_id=worker_id,
         incarnation_credential=credential,
-        secret_registry=SecretRegistry(),
+        secret_registry=secrets,
         config=WorkerConfig(
             lease=timedelta(seconds=10), heartbeat_interval=timedelta(milliseconds=100)
         ),
@@ -184,7 +190,8 @@ async def published_pair(pool: AsyncConnectionPool, probe: Probe, run: UUID, job
     operation, arguments = probe.delegates.calls[0]
     assert operation == "capture" and arguments[1:3] == (run, CaptureMethod.KDUMP)
     output = probe.delegates.results[0]
-    assert isinstance(output, CaptureOutput)
+    system = arguments[0]
+    assert isinstance(output, CaptureOutput) and isinstance(system, UUID)
     async with pool.connection() as conn:
         execution = await (
             await conn.execute(
@@ -216,7 +223,7 @@ async def published_pair(pool: AsyncConnectionPool, probe: Probe, run: UUID, job
         (output.raw, output.redacted), (Sensitivity.SENSITIVE, Sensitivity.REDACTED), strict=True
     ):
         assert stored.sensitivity == sensitivity
-        require_object(probe.store, stored, b"fault-inject-vmcore")
+        require_object(probe.store, stored, fake_core(system, 0))
         head = probe.store.head(stored.key)
         assert head and head.metadata["vmcore-execution"] == str(execution[0])
         assert head.metadata["vmcore-kind"] == "capture"

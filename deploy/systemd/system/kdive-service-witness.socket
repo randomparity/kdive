@@ -1,0 +1,16 @@
+[Unit]
+Description=KDIVE service witness socket
+
+[Socket]
+ListenStream=/run/kdive/service-witness.sock
+SocketUser=root
+# No account belongs to this group. The drop-in kdive-service-run.conf adds it to the units.
+SocketGroup=kdive-service-run
+SocketMode=0660
+DirectoryMode=0755
+Accept=yes
+MaxConnections=8
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

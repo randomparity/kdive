@@ -328,6 +328,10 @@
     systemd-analyze verify /etc/systemd/system/kdive-live-worker@.service
     /etc/systemd/system/kdive-live-worker-lifecycle.socket
     /etc/systemd/system/kdive-live-worker-lifecycle@.service
+    /etc/systemd/system/kdive-service-witness.socket
+    /etc/systemd/system/kdive-service-witness@.service
+    /etc/systemd/system/kdive-live-server.service
+    /etc/systemd/system/kdive-live-reconciler.service
   changed_when: false
 
 - name: Verify existing worker provider path remains usable after authority endpoint

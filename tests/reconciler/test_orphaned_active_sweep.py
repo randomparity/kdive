@@ -111,13 +111,19 @@ async def _seed_job(
     kind: str = "capture_vmcore",
     principal: str = "alice",
 ) -> UUID:
-    """Insert a job naming ``system_id`` in ``payload``, with ``updated_at = now() - age``."""
+    """Insert a job for ``system_id``, with ``updated_at = now() - age``.
+
+    A capture names its System only through its Run, as ``vmcore.fetch`` saves it.
+    """
+    payload = {"system_id": str(system_id)}
+    if kind == "capture_vmcore":
+        payload = {"run_id": str(await seed_run(conn, system_id)), "method": "kdump"}
     cur = await conn.execute(
         "INSERT INTO jobs (kind, payload, state, max_attempts, authorizing, dedup_key) "
         "VALUES (%s, %s, %s, 3, %s, %s) RETURNING id",
         (
             kind,
-            Jsonb({"system_id": str(system_id)}),
+            Jsonb(payload),
             state,
             Jsonb({"principal": principal, "agent_session": None, "project": "proj"}),
             f"{system_id}:{kind}:{uuid4()}",
@@ -323,7 +329,7 @@ def test_active_with_provisioning_system_preserved(migrated_url: str) -> None:
 
 def test_active_with_crashing_system_preserved(migrated_url: str) -> None:
     # `crashing` is mid-force_crash and unconditionally live: no idle window applies, however
-    # long the row has sat. `repair_stalled_crashing_systems` is what resolves a stuck one.
+    # long the row has sat. Reprovision or teardown ends one whose crash is never seen.
     async def _run() -> None:
         async with await connect(migrated_url) as seed:
             alloc_id = await _seed_active_alloc(

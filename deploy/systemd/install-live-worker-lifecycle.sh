@@ -337,6 +337,8 @@ _install_libvirt_runtime_tmpfiles() {
 d /run/kdive 0755 root root -
 d /run/kdive/live-libvirt 0750 ${operator} ${libvirt_group} -
 d /run/kdive/live-libvirt/libvirt 0750 ${operator} ${libvirt_group} -
+# The environment and commands of the live server and reconciler, which hold passwords.
+d /run/kdive/live-stack 0700 ${operator} root -
 TMPFILES
   install -o root -g root -m 0644 "$tmpfiles_temp" "$conf"
   unlink "$tmpfiles_temp"
@@ -837,6 +839,7 @@ trap cleanup EXIT
 
 getent group "$control_group" >/dev/null || groupadd --system "$control_group"
 getent group "$libvirt_group" >/dev/null || groupadd --system "$libvirt_group"
+getent group kdive-service-run >/dev/null || groupadd --system kdive-service-run
 getent group kvm >/dev/null || {
   echo "the required host KVM group is missing" >&2
   exit 1
@@ -884,11 +887,25 @@ install -o root -g root -m 0755 \
 install -o root -g root -m 0755 \
   "$source_root/deploy/systemd/bin/kdive-live-worker-lifecycle" \
   /usr/local/libexec/kdive-live-worker-lifecycle
+for helper in kdive-service-witness kdive-service-run-end; do
+  install -o root -g root -m 0755 "$source_root/deploy/systemd/bin/$helper" \
+    "/usr/local/libexec/$helper"
+done
 for unit in kdive-live-worker@.service kdive-live-worker-lifecycle.socket \
-  kdive-live-worker-lifecycle@.service; do
+  kdive-live-worker-lifecycle@.service kdive-service-witness.socket \
+  kdive-service-witness@.service; do
   install -o root -g root -m 0644 "$source_root/deploy/systemd/system/$unit" \
     "/etc/systemd/system/$unit"
 done
+for unit in kdive-live-server.service kdive-live-reconciler.service; do
+  sed "s/@OPERATOR@/$operator/" "$source_root/deploy/systemd/system/$unit" |
+    install -o root -g root -m 0644 /dev/stdin "/etc/systemd/system/$unit"
+done
+# The polkit package owns the mode of an existing directory.
+[[ -d /etc/polkit-1/rules.d ]] || install -d -o root -g root -m 0755 /etc/polkit-1/rules.d
+install -o root -g root -m 0644 \
+  "$source_root/deploy/systemd/polkit/50-kdive-live-stack.rules" \
+  /etc/polkit-1/rules.d/50-kdive-live-stack.rules
 
 install -o root -g root -m 0644 "$source_root/deploy/systemd/$_libvirt_config" \
   "/etc/kdive/$_libvirt_config"
@@ -1002,4 +1019,38 @@ if ! systemctl enable --now kdive-live-worker-lifecycle.socket; then
   echo "could not enable the live-worker lifecycle socket" >&2
   systemctl status --no-pager --full kdive-live-worker-lifecycle.socket >&2 || :
   exit 1
+fi
+if ! systemctl enable --now kdive-service-witness.socket; then
+  echo "could not enable the service witness socket" >&2
+  systemctl status --no-pager --full kdive-service-witness.socket >&2 || :
+  exit 1
+fi
+
+# Last: with the drop-in, a service needs the witness to start. The live stack starts its database
+# itself, but the generic services run already, so for them the witness must first prove that it can
+# record. Without --no-pager, `systemctl cat` fails under sudo on some hosts.
+_install_service_run_drop_ins() {
+  local unit
+  for unit in "$@"; do
+    install -d -o root -g root -m 0755 "/etc/systemd/system/$unit.d"
+    install -o root -g root -m 0644 "$source_root/deploy/systemd/system/kdive-service-run.conf" \
+      "/etc/systemd/system/$unit.d/50-service-run.conf"
+  done
+  systemctl daemon-reload
+}
+"$manifest_python" -I -c 'import kdive.processes.lifecycle.systemd.service_witness'
+_install_service_run_drop_ins kdive-live-server.service kdive-live-reconciler.service
+if KDIVE_SERVICE_RUN_SOCKET=/run/kdive/service-witness.sock \
+  /usr/local/libexec/kdive-service-run-end --check; then
+  _install_service_run_drop_ins kdive-server.service kdive-reconciler.service
+elif systemctl cat --no-pager kdive-server.service >/dev/null 2>&1 ||
+  systemctl cat --no-pager kdive-reconciler.service >/dev/null 2>&1; then
+  echo "kdive-server and kdive-reconciler were not changed. Correct the cause above, which" \
+    "docs/operating/systemd.md explains, and run this installer again." >&2
+  exit 1
+else
+  echo "If the database is not ready yet, that is normal. Otherwise correct the cause above, which" \
+    "docs/operating/systemd.md explains: until the witness can record, kdive-live-server and" \
+    "kdive-live-reconciler do not start. If this host will run kdive-server or kdive-reconciler," \
+    "run this installer again when the database is ready." >&2
 fi

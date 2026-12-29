@@ -24,11 +24,14 @@ from kdive.db.remote_module_attempt_obligations import (
 )
 from kdive.db.repositories import JOBS
 from kdive.domain.capacity.state import RunState
+from kdive.domain.capture import CaptureMethod
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.operations.jobs import Job, JobKind, PowerAction
+from kdive.domain.operations.sysrq import SysRqCommand
 from kdive.jobs import queue
 from kdive.jobs.handlers import systems
-from kdive.jobs.handlers.control import control
+from kdive.jobs.handlers.artifacts import vmcore
+from kdive.jobs.handlers.control import control, diagnostic_sysrq
 from kdive.jobs.handlers.external_boot.operations import ExternalBootOperations
 from kdive.jobs.handlers.runs import registrar as runs
 from kdive.jobs.models import HandlerRegistry
@@ -41,15 +44,20 @@ from kdive.jobs.payloads import (
 from kdive.jobs.worker import DEFAULT_WORKER_CONFIG, Worker, WorkerConfig
 from kdive.mcp.responses import ToolResponse
 from kdive.mcp.tools import jobs as jobs_tools
-from kdive.mcp.tools.lifecycle.control.registrar import power_system
+from kdive.mcp.tools.lifecycle.control.registrar import (
+    diagnostic_sysrq_system,
+    force_crash_system,
+    power_system,
+)
 from kdive.mcp.tools.lifecycle.runs.steps import install_run
 from kdive.mcp.tools.lifecycle.systems import admin, ssh_access
+from kdive.mcp.tools.lifecycle.vmcore.handlers import VmcoreHandlers
 from kdive.mcp.tools.ops.security import breakglass
 from kdive.profiles.provisioning import ProvisioningProfile, profile_digest
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.fault_inject.composition import build_runtime
-from kdive.providers.fault_inject.guest import BootScript
+from kdive.providers.fault_inject.guest import BootScript, FakeGuest
 from kdive.providers.fault_inject.inventory import FaultInjectInventory, FaultInjectReaper
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from kdive.providers.fault_inject.work import FaultInjectWork
@@ -58,6 +66,7 @@ from kdive.security.authz.rbac import PlatformRole, Role
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.security.secrets.system_bootstrap_key import ensure_system_bootstrap_key
 from kdive.services.effects import EffectOperation
+from kdive.store.assembly import UNCONFIGURED_OBJECT_STORE
 from kdive.store.objectstore import ObjectStore
 from tests.integration.conftest import open_pool, request_context
 from tests.integration.ownership.resources import seed_system
@@ -93,10 +102,16 @@ def _shared_inventory(domains: Any, guests: Any) -> FaultInjectInventory:
 
 
 def _resolver(
-    domains: Any, guests: Any, accepted: Any, *, delayed: bool, ssh_port: int | None = None
+    domains: Any,
+    guests: Any,
+    accepted: Any,
+    *,
+    delayed: bool,
+    ssh_port: int | None = None,
+    store: ObjectStore = UNCONFIGURED_OBJECT_STORE,
 ) -> ProviderResolver:
     inventory = _shared_inventory(domains, guests)
-    work = FaultInjectWork(inventory, accepted=accepted, delayed=delayed)
+    work = FaultInjectWork(inventory, accepted=accepted, delayed=delayed, store=store)
     runtime = build_runtime(
         inventory=inventory, work=work, invocation=ProviderInvocation.synchronous()
     )
@@ -141,6 +156,20 @@ async def run_worker(
     )
     control.register_handlers(
         registry, resolver=resolver, secret_registry=secrets, incarnation_credential=credential
+    )
+    diagnostic_sysrq.register_handlers(
+        registry,
+        resolver=resolver,
+        secret_registry=secrets,
+        artifact_store=store,
+        incarnation_credential=credential,
+    )
+    vmcore.register_handlers(
+        registry,
+        resolver=resolver,
+        artifact_store=store,
+        secret_registry=secrets,
+        incarnation_credential=credential,
     )
     async with AsyncConnectionPool(
         dsn, min_size=0, max_size=8, open=False, check=AsyncConnectionPool.check_connection
@@ -190,7 +219,12 @@ class Scene:
 
     def resolver(self, *, delayed: bool = False) -> ProviderResolver:
         return _resolver(
-            self.domains, self.guests, self.accepted, delayed=delayed, ssh_port=self.ssh_port
+            self.domains,
+            self.guests,
+            self.accepted,
+            delayed=delayed,
+            ssh_port=self.ssh_port,
+            store=self.store.port(),
         )
 
     def script_boot(self, script: BootScript) -> None:
@@ -247,7 +281,8 @@ class Scene:
     def end_call(self, *, steps: int | None = None) -> None:
         inventory = _shared_inventory(self.domains, self.guests)
         (change,) = [work.change for work in self.accepted.values() if work.found is None]
-        FaultInjectWork(inventory, accepted=self.accepted).finish(change, steps=steps)
+        work = FaultInjectWork(inventory, accepted=self.accepted, store=self.store.port())
+        work.finish(change, steps=steps)
 
     async def request_key(self, principal: str = "user-1", *, key: str = AGENT_KEY) -> Job:
         """Ask for a key change, by default the first one again; return its job."""
@@ -379,6 +414,9 @@ class Scene:
             JobKind.INSTALL: "ready",
             JobKind.BOOT: "ready",
             JobKind.POWER: "ready",
+            JobKind.FORCE_CRASH: "crashing",
+            JobKind.DIAGNOSTIC_SYSRQ: "ready",
+            JobKind.CAPTURE_VMCORE: "crashed",
         }[self.operation]
         effects = await self.rows("SELECT result, closed_at FROM effects ORDER BY begun_at")
         assert [effect["closed_at"] is None for effect in effects].count(True) == 1
@@ -489,6 +527,45 @@ async def request_power(
     return await power_system(pool, ctx, system_id=str(system), action=action.value, **options)
 
 
+async def request_crash(
+    pool: AsyncConnectionPool, system: UUID, resolver: ProviderResolver, **options: Any
+) -> ToolResponse:
+    """Ask for a forced crash as an administrator does."""
+    ctx = request_context(Role.ADMIN)
+    return await force_crash_system(pool, ctx, system_id=str(system), resolver=resolver, **options)
+
+
+async def request_sysrq(
+    pool: AsyncConnectionPool,
+    system: UUID,
+    resolver: ProviderResolver,
+    command: SysRqCommand = SysRqCommand.SHOW_MEMORY,
+) -> ToolResponse:
+    """Ask for the output of a diagnostic SysRq command as a contributor does."""
+    ctx = request_context(Role.CONTRIBUTOR)
+    return await diagnostic_sysrq_system(
+        pool, ctx, system_id=str(system), command=command.value, resolver=resolver
+    )
+
+
+async def request_capture(
+    pool: AsyncConnectionPool, run: UUID, method: CaptureMethod = CaptureMethod.KDUMP
+) -> ToolResponse:
+    """Ask for the vmcore of the Run's System as a contributor does."""
+    handlers = VmcoreHandlers(_resolver({}, {}, {}, delayed=False), SecretRegistry())
+    ctx = request_context(Role.CONTRIBUTOR)
+    return await handlers.fetch_vmcore(pool, ctx, run_id=str(run), method=method)
+
+
+async def allow_crash(owner: psycopg.AsyncConnection, system: UUID) -> None:
+    """Let the profile of the System opt in to forced crashes."""
+    await owner.execute(
+        "UPDATE systems SET provisioning_profile = jsonb_set(provisioning_profile, "
+        "'{provider,fault-inject,destructive_ops}', '[\"force_crash\"]') WHERE id = %s",
+        (system,),
+    )
+
+
 async def add_device(owner: psycopg.AsyncConnection, system: UUID) -> None:
     await owner.execute(
         "INSERT INTO system_devices (system_id, kind, state) VALUES (%s, 'nic', 'attached')",
@@ -564,6 +641,36 @@ async def scene(
                 await owner.execute("UPDATE systems SET state = 'ready' WHERE id = %s", (system,))
                 await add_device(owner, system)
                 response = await request_power(pool, system, power)
+                assert response.error_category is None, response
+                await owner.execute(
+                    "UPDATE jobs SET max_attempts = %s WHERE id = %s",
+                    (max_attempts, response.object_id),
+                )
+                job = await JOBS.get(owner, UUID(response.object_id))
+            elif operation is JobKind.DIAGNOSTIC_SYSRQ:
+                domains[domain_name(system)] = system
+                await owner.execute("UPDATE systems SET state = 'ready' WHERE id = %s", (system,))
+                resolver = _resolver(domains, guests, {}, delayed=False)
+                response = await request_sysrq(pool, system, resolver)
+                assert response.error_category is None, response
+                job = await JOBS.get(owner, UUID(response.object_id))
+            elif operation is JobKind.FORCE_CRASH:
+                domains[domain_name(system)] = system
+                await owner.execute("UPDATE systems SET state = 'ready' WHERE id = %s", (system,))
+                await allow_crash(owner, system)
+                resolver = _resolver(domains, guests, {}, delayed=False)
+                response = await request_crash(pool, system, resolver)
+                assert response.error_category is None, response
+                await owner.execute(
+                    "UPDATE jobs SET max_attempts = %s WHERE id = %s",
+                    (max_attempts, response.object_id),
+                )
+                job = await JOBS.get(owner, UUID(response.object_id))
+            elif operation is JobKind.CAPTURE_VMCORE:
+                domains[domain_name(system)] = system
+                guests[domain_name(system)] = FakeGuest().crashed()
+                run = await seed_run(owner, system, run_state=RunState.SUCCEEDED)
+                response = await request_capture(pool, run)
                 assert response.error_category is None, response
                 await owner.execute(
                     "UPDATE jobs SET max_attempts = %s WHERE id = %s",

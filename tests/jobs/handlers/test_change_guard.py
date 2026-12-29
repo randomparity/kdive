@@ -12,21 +12,25 @@ from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 
 from kdive.domain.capacity.state import RunState, SystemState
+from kdive.domain.capture import CaptureMethod
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import JobKind
 from kdive.jobs.handlers import change_guard, systems
+from kdive.jobs.handlers.artifacts import vmcore
 from kdive.jobs.handlers.change_guard import PROVED_ON_FAKE, FakeCase
-from kdive.jobs.handlers.control import control
+from kdive.jobs.handlers.control import control, diagnostic_sysrq
 from kdive.jobs.handlers.runs import boot, install
 from kdive.jobs.payloads import (
     ActivePayloadModel,
     AuthorizeSshKeyPayload,
     Authorizing,
     BootPayload,
+    CaptureVmcorePayload,
     InstallPayload,
     PowerPayload,
     ReprovisionPayload,
+    SysRqPayload,
     SystemPayload,
     TeardownPayload,
 )
@@ -58,10 +62,22 @@ _JOBS: dict[JobKind, tuple[SystemState, Callable[..., ActivePayloadModel], dict[
     JobKind.INSTALL: (SystemState.READY, InstallPayload, {}),
     JobKind.BOOT: (SystemState.READY, BootPayload, {}),
     JobKind.POWER: (SystemState.READY, PowerPayload, {"action": "off"}),
+    JobKind.FORCE_CRASH: (SystemState.READY, SystemPayload, {}),
+    JobKind.DIAGNOSTIC_SYSRQ: (SystemState.READY, SysRqPayload, {"command": "show_memory"}),
+    JobKind.CAPTURE_VMCORE: (
+        SystemState.CRASHED,
+        CaptureVmcorePayload,
+        {"method": CaptureMethod.KDUMP},
+    ),
 }
 
-_OF_A_RUN = {JobKind.INSTALL: install, JobKind.BOOT: boot}
-_MODULES = {**_OF_A_RUN, JobKind.POWER: control}
+_OF_A_RUN = {JobKind.INSTALL: install, JobKind.BOOT: boot, JobKind.CAPTURE_VMCORE: vmcore}
+_MODULES = {
+    **_OF_A_RUN,
+    JobKind.POWER: control,
+    JobKind.FORCE_CRASH: control,
+    JobKind.DIAGNOSTIC_SYSRQ: diagnostic_sysrq,
+}
 
 
 class _NoProvider(FaultInjectInventory):
@@ -119,8 +135,14 @@ def _refusal(
                     "authority_binding = authority_binding - 'boot_id'"
                 )
             module = _MODULES.get(operation, systems)
-            handler: Callable[..., Any] = getattr(module, f"{operation.value}_handler")
-            stores = operation in (JobKind.TEARDOWN, JobKind.BOOT)
+            name = operation.value.removesuffix("_vmcore")
+            handler: Callable[..., Any] = getattr(module, f"{name}_handler")
+            stores = operation in (
+                JobKind.TEARDOWN,
+                JobKind.BOOT,
+                JobKind.DIAGNOSTIC_SYSRQ,
+                JobKind.CAPTURE_VMCORE,
+            )
             ports = {"artifact_store": object()} if stores else {}
             resolver = ProviderResolver({kind: _runtime(recovery)})
             with pytest.raises(CategorizedError) as refused:

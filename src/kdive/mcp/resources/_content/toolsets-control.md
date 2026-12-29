@@ -21,15 +21,17 @@ or omitting the Run does not bypass the restriction.
 
 ## Crash and diagnostic evidence
 
-- **`control.force_crash`** requests a deliberate panic through the provider and advances
-  KDIVE's crash state. It does not capture a vmcore or prove that the guest produced one.
+- **`control.force_crash`** crashes the guest through the provider. Its job succeeds, and the System
+  becomes CRASHED, only when the provider saw the crash. It does not capture a vmcore or prove that
+  the guest produced one. If no crash was seen, see [below](#when-no-crash-was-seen).
   Wait for its job, check System state and console evidence, then use `vmcore.fetch` when
   the System is CRASHED. Wait for capture success before analysis. See
   resource://kdive/docs/guide/toolsets/postmortem.md.
 - **`control.diagnostic_sysrq`** sends an allowed diagnostic command and collects console
-  output. Local-libvirt and remote-libvirt support it. On job success, `refs.result` is
-  the redacted console artifact ID; read it with `artifacts.get`. Guest configuration can
-  reject the command or prevent output, so inspect failures rather than assuming a dump.
+  output. Local-libvirt supports it; remote-libvirt refuses it for now. On job success,
+  `refs.result` is the redacted console artifact ID; read it with `artifacts.get`. Guest
+  configuration can reject the command or prevent output, so inspect failures rather than assuming
+  a dump. See [below](#when-a-sysrq-command-fails).
 - **`control.watch_for_crash`** observes console signatures while your workload runs.
   After its job succeeds, parse the `refs.result` JSON for `fired`, `not_fired` or
   `boot_ended`; a match can be a non-fatal diagnostic. The watch does not mark the System
@@ -63,9 +65,76 @@ On libvirt, `cycle` only asks the guest to reboot, and a hung guest can ignore i
 
 A failed `cycle` or `reset` is not repeated by itself, because the guest may have restarted. Its
 job fails with `power_not_repeated`. Look at the console, then call `control.power` again if needed.
-If nobody can tell what the last install, boot or power action did, every action except `resume` is
-refused with `change_result_unknown`. Call `systems.reprovision` or `systems.teardown` then.
+If nobody can tell what the last install, boot, power action or SysRq command did, every action except
+`resume` is refused with `change_result_unknown`. Call `systems.reprovision` or `systems.teardown` then.
 Remote-libvirt refuses every action except `resume` for now (`provider_change_not_recoverable`).
+
+### When no crash was seen
+
+A second request could damage a dump. So KDIVE sends one only if the first did not reach the guest
+and it sees no sign of a crash. After the request it
+looks for the crash for 60 seconds. If it sees none, the job fails and the System stays CRASHING:
+
+| `reason` of the job | Meaning |
+|---|---|
+| `crash_not_observed` | No crash was seen. The guest may have ignored the request, or the crash takes longer |
+| `crash_unknown` | The provider cannot tell |
+| `crash_check_failed` | The provider could not be asked |
+| `crash_not_repeated` | The request did not reach the guest, and KDIVE did not ask again, because the guest may have crashed by itself. After an upgrade: nobody knows whether it reached the guest. Read the message of the job |
+
+The job also fails, with `system_not_ready`, if the System is torn down while it waits.
+
+KDIVE goes on looking, so check `systems.get` again after a few minutes. Read the console before you give
+up. `systems.reprovision` and `systems.teardown` are the ways out, and **both destroy all evidence in
+the guest**, including a dump that is still being written.
+
+`control.force_crash` is refused with `guest_not_running` if the guest is off or has stopped. A guest
+that crashed by itself can still count as running. It is not refused, but a crash from before the request
+does not count, so the System stays CRASHING. If the guest no longer answers, read its console first.
+
+It is refused with `crash_not_observable` if the provider cannot see a crash, as remote-libvirt for now. On
+local-libvirt the serial console must have kernel messages with a time, so the kernel needs
+`CONFIG_PRINTK_TIME=y` or the boot argument `printk.time=1`.
+
+Local-libvirt needs the panic, or the start of the kernel that saves the dump, on the serial console. A
+guest that ignores the NMI, for example without `kernel.unknown_nmi_panic=1`, does not crash. A root user
+in the guest can make a running guest look crashed, so CRASHED is no proof against a hostile guest.
+
+A guest with one virtual CPU whose SSH server did not answer before the request, and that saves no dump,
+is not seen to crash. Give it a second CPU if you need the crash.
+
+A guest with several virtual CPUs can be called CRASHED although it still runs, if all of this is true:
+its SSH server did not answer before the request, a root user in the guest wrote a panic line to the
+kernel log after the request, and one program keeps one CPU busy while the others are idle.
+
+If the host rotates the console log between the request and the crash, KDIVE may not see the crash. The
+System then stays CRASHING, and `systems.reprovision` or `systems.teardown` is the way out.
+
+### When a SysRq command fails
+
+KDIVE sends each command only once, because the guest may have run it. The output counts only from the
+line with which the kernel names the command, for example `sysrq: Show Memory`.
+
+| `reason` of the job | Meaning | What to do |
+|---|---|---|
+| `sysrq_not_repeated` | The call failed, an earlier attempt did not save the output, or the console names the command more than once | Read the message and the console, correct the cause, then call again if needed. On ppc64le this includes a guest that did not answer the call |
+| `no_console_output` | The kernel did not name the command on the console within about ten seconds | Check the kernel configuration that the error names |
+| `sysrq_disabled` | `kernel.sysrq` in the guest forbids the command | Allow it in the guest |
+| `system_changed_state` | Something else changed the System while the output was read | Check `systems.get`, then call again |
+| `sysrq_in_progress` | Another SysRq command was still being read for a minute | Wait for its job, then call again |
+| `change_result_unknown` | Nobody can tell whether the guest got the command | `systems.reprovision` or `systems.teardown` |
+| `provider_change_not_recoverable` | The provider is remote-libvirt | Not possible for now |
+
+After a command that was canceled, that failed with `no_console_output`, or whose call failed on
+ppc64le with `sysrq_not_repeated`, the output of the next identical command may belong to the earlier
+one, because the guest can answer late. Read the console before you send the command again. If it does
+not show the earlier answer, that answer can still arrive. The same holds for `show_locks` and
+`show_backtrace_all_cpus`: a kernel without them prints the same help for both.
+
+The output can contain other console text that the guest printed at the same time. A root user in the
+guest can print the same line, so the output is no proof against a hostile guest.
+
+### Other states
 
 For a CRASHED System, capture evidence before teardown. For other states,
 inspect `systems.get` and the failed job's recovery guidance. Reinstalling and booting is not

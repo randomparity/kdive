@@ -55,7 +55,10 @@ from tests.integration._seed import (
 from tests.integration.conftest import open_pool, request_context
 from tests.mcp.json_data import data_str
 from tests.mcp.systems_support import provider_resolver
-from tests.support.worker_fence import dequeue_as_current_worker
+from tests.support.worker_fence import (
+    dequeue_as_current_worker,
+    run_claimed,
+)
 
 _AUTH = Authorizing(principal="user-1", agent_session="sess-1", project="proj")
 
@@ -76,7 +79,7 @@ class _SecretBearingRetriever:
         self.calls = 0
 
     def head(self, key: str) -> HeadResult | None:
-        """The bucket side of this double: what ``finalize_capture`` verifies (ADR-0497)."""
+        """The bucket side of this double: what ``capture_handler`` verifies (ADR-0497)."""
         return self._objects.head(key)
 
     def capture(
@@ -116,6 +119,7 @@ class _SecretBearingCrash:
         self,
         *,
         vmcore_ref: str,
+        vmcore_version_id: str,
         debuginfo_ref: str,
         debuginfo_version_id: str | None = None,
         expected_build_id: str,
@@ -190,8 +194,9 @@ def test_force_crash_allowed_when_all_gate_checks_present(migrated_url: str) -> 
             assert resp.status == "queued"
             async with pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute(
-                    "SELECT count(*) AS n FROM jobs WHERE dedup_key = %s",
-                    (f"{sys_id}:force_crash",),
+                    "SELECT count(*) AS n FROM jobs WHERE kind = 'force_crash' "
+                    "AND payload->>'system_id' = %s",
+                    (sys_id,),
                 )
                 row = await cur.fetchone()
             assert row is not None and row["n"] == 1
@@ -229,7 +234,8 @@ def test_planted_secret_is_redacted(migrated_url: str) -> None:
             job = await _enqueue_capture(pool, run_id)
             capture_double = _SecretBearingRetriever(run_id)
             async with pool.connection() as conn:
-                await vmcore_plane.capture_handler(
+                await run_claimed(
+                    vmcore_plane.capture_handler,
                     conn,
                     job,
                     resolver=provider_resolver(retriever=capture_double),
@@ -267,7 +273,8 @@ def test_raw_vmcore_is_sensitive_and_unreachable(migrated_url: str) -> None:
             job = await _enqueue_capture(pool, run_id)
             capture_double = _SecretBearingRetriever(run_id)
             async with pool.connection() as conn:
-                core_id = await vmcore_plane.capture_handler(
+                core_id = await run_claimed(
+                    vmcore_plane.capture_handler,
                     conn,
                     job,
                     resolver=provider_resolver(retriever=capture_double),

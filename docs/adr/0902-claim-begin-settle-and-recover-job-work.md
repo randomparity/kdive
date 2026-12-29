@@ -571,3 +571,253 @@ so a power action can begin while one of them runs. Restoring a snapshot is not 
 The server, the workers and the reconciler are stopped before the upgrade to this version. Migration
 0225 fails the `cycle` and `reset` jobs that were running or waited for another attempt, with
 `power_not_repeated`. An `on` or `off` is tried again.
+
+### Amendment (2026-12-27): the systemd witness of the server and reconciler (#3989)
+
+Under systemd, each start of the server and the reconciler now has a service run:
+
+- **A root witness gives the secret.** The service asks for it over a Unix socket when it starts. The
+  kernel names the caller, and systemd must name it as the main process of one of the two system
+  units. The start is recorded before the answer, and each start gets one answer. The secret is in no
+  file, environment or log. The ID of the run is systemd's ID of that start. The process turns
+  off core dumps before it asks.
+- **The unit reports its own end**, in `ExecStopPost`. The witness records it only if no other
+  process of the unit is left.
+- **A missed end is made up for.** The witness keeps a list of open runs that only root can read. The
+  next start of the unit ends the runs on it, for example after a power loss or when the database
+  was down. A run stays open while one of its processes is left.
+- **A start that cannot be recorded fails**, and systemd tries again without a limit.
+- **A lost client cannot block the end for good.** A service limits its own transactions that lock its
+  run: the database drops them after ten idle seconds.
+- **A running call is not shown as stalled** in its first five minutes. A service has no lease that
+  would tell a slow call from a stuck one.
+
+The records show what the services did. They are not evidence against code that already runs as the
+service account.
+
+Services in Compose and Helm, user units, and hosts without the witness work as before and have no
+service run. They may not change a guest without a job once such changes must be recorded.
+
+**Considered and rejected**
+
+- **A root command in `ExecStartPre` that writes the secret to a file.** judgment: it would need
+  root for something the socket already does.
+- **The worker lifecycle socket.** judgment: it serves one operator and changes workers, while this
+  one serves the two services and only records.
+
+### Amendment (2026-12-28): forced crash (#3989)
+
+A forced crash is a recorded change of its System and follows the rules above. This replaces the limit
+of the amendment "power actions" that it is not recorded.
+
+**A call that returned does not prove a crash.** The guest can ignore the request. Before, KDIVE called
+the System `crashed` when the provider call returned, and also when the job failed, was canceled or ran
+out of attempts. Now a System becomes `crashed` only when its provider has seen the crash.
+
+**How the crash is seen.** The optional port `guest_crash` reads and never changes the guest. Before
+the call it returns a mark, which names where the guest is. Afterwards it answers whether the guest
+crashed after that mark: `crashed`, `not_seen` or `unknown`. A provider without the port cannot crash a
+guest: the tool and the worker refuse with `crash_not_observable`. A guest that is off or has already
+stopped is refused with `guest_not_running`, because it could not crash again. A local guest that has
+crashed by itself and that libvirt still calls running is not refused. Its job then finds no crash after
+the mark, and the System stays `crashing`.
+
+**Two parts.** The recorded change covers only the provider call. One transaction saves the change, the
+mark in `guest_crashes`, and the step from `ready` to `crashing`. When the call has returned, the change
+is closed, also after a failure. Then the job asks once a second, for 60 seconds, without holding the
+System. When the crash is seen, one transaction saves `seen_at`, moves the System to `crashed`, detaches
+the debug sessions, writes the audit entries and ends the job.
+
+| What the job saw | How it ends |
+|---|---|
+| The crash | It succeeds, also if the call itself failed |
+| No crash in time | It fails with `crash_not_observed` |
+| The provider cannot tell | It fails with `crash_unknown` |
+| The question itself failed | It fails with `crash_check_failed` |
+| The System was torn down or failed meanwhile | It fails with `system_not_ready` |
+
+**Not repeated.** A second request could damage a dump that is being written. The call is made again only
+if the earlier one is proved to have changed nothing, and only if the provider then answers `not_seen`
+for the first mark, which stays. Otherwise the guest may have crashed by itself, so the job does not call
+again. It looks for the crash and, if it sees none, fails with `crash_not_repeated`. A new request after an
+ended job is a new job, so the audit entries name its own requester.
+
+**After the job** the reconciler goes on asking for each System that is `crashing`, has no open change
+and no waiting or running crash job. So a crash that comes late, or after the job was canceled, still
+counts. A crash between the mark and the call counts too: the guest is crashed, whoever caused it. One
+before the mark does not. One pass asks for five Systems at most, because an answer can take some
+seconds.
+
+**The way out of `crashing`** without a seen crash is `systems.reprovision` or `systems.teardown`. Both
+lose the evidence in the guest. Reprovision is refused with `crash_in_progress` while a crash job waits
+or runs, also for a System that is still `ready`: the job would crash the new guest. So the state change `crashing` to `reprovisioning` is new. This replaces the recovery to
+`crashed` of [ADR-0325](0325-force-crash-crashing-state.md).
+
+**Installs and boots** are refused with `system_crashed` while the System is `crashing` or `crashed`. An
+install by a provider-host authority has its own rules and is not refused here.
+
+**After an unknown result** the call may still reach the guest, so a crash is asked for as above. No
+forced crash is accepted while the result of the last install, boot or power action is unknown.
+
+**Local libvirt** counts a guest as crashed only if two signs agree. The first is in the console text
+after the mark: the panic of the kernel, or the start of the kernel that saves the dump. This text alone
+never counts, because a program in the guest can write it. A second sign, read from outside, must agree.
+This protects against mistakes, not against a hostile root user in the guest, who can forge both signs:
+
+| Second sign | When it is used |
+|---|---|
+| libvirt says that the guest shut down, or stopped or ended by a panic | Always |
+| The SSH server of the guest does not answer any more, twice in a row | If it answered at the mark |
+| One virtual CPU spins and all others stand still for 3 seconds, as after a panic without a dump | If SSH did not answer at the mark, and only with the panic text. Never for a guest with one virtual CPU |
+
+The last sign is the weakest: one busy program in an otherwise idle guest looks the same. So a guest
+that still runs is called `crashed` if SSH did not answer at the mark, a root user in the guest wrote a
+panic line to the kernel log after the mark, and one program keeps one CPU busy. The sign stays, because
+without it a guest without SSH and without a dump would never be seen to crash. In a guest with
+one CPU it would mean only that the guest is busy. If such a guest shows crash text, runs on and had no SSH
+at the mark, the answer is `unknown`. It stays `crashing` until libvirt says that it stopped.
+
+A guest whose SSH server does not answer and that saves a dump is seen when it has shut down. That can
+take longer than the job waits. A guest that restarts after its dump is seen only if KDIVE asks while the
+dump is saved. The console must have a kernel message with a time from the current boot, because only
+such messages count. Otherwise the guest is refused with `crash_not_observable`. The server and the
+reconciler read the console log too, so they need the console directory of the worker. If the host
+rotates the log between the mark and the crash, the crash may not be seen. The `pvpanic` device of `debug.preserve_on_crash` is not enough: the Fedora
+44 image did not report its panic through it, because libvirt kept the state "running".
+
+**Remote libvirt** has no port yet, so it refuses a forced crash (#3934). A new vmcore capture there needs
+a `crashed` System, so it is not possible for now either.
+
+**Limits.** A diagnostic SysRq command and debug sessions are not recorded yet (#3989), nor is the
+capture of a dump (#3943). A System that was `crashed` before the upgrade has no row in `guest_crashes`.
+
+The server, the workers and the reconciler are stopped before the upgrade to this version. Migration
+0226 fails the crash jobs that were running or waited for another attempt, with `crash_not_repeated`. A
+System that is `crashing` at that time has no mark. It is never called `crashed` and needs one of the
+ways out.
+
+### Amendment (2026-12-28): diagnostic SysRq commands (#3989)
+
+A diagnostic SysRq command is a recorded change of its System and follows the rules above. This replaces
+the limits of the amendments "power actions" and "forced crash" that it is not recorded. The command
+only asks the kernel for a report, but it is input for the guest, and a lost request may still arrive
+later.
+
+**Two parts.** The recorded change covers only the provider call. The console is read before the call,
+while the System is held, and its length is the mark. When the call has returned, the change is closed.
+The output is then read without holding the System, so a teardown does not wait for it. One transaction
+saves the artifact, its audit entry and the end of the job, and only if the job still has its claim, the
+System is `ready` and no other recorded change of it began after the command. A new SSH key does not
+count. Otherwise the stored object is deleted, and the job fails with `system_changed_state`.
+
+**Whose output it is.** Before, any new console text counted as the output. Now it begins at the line
+with which the kernel names the command, and only after the mark. Without such a line the job fails with
+`no_console_output`. So output from before a request is never saved for it. For the same reason a
+command waits while the output of another command of the System is being read, for a minute at most, and
+then fails with `sysrq_in_progress`. If the console names the command more than once after the mark, or
+redaction changed one of these lines, it is not certain where the output begins. Nothing is saved then,
+and the job fails with `sysrq_not_repeated`. The text before that line is redacted together with the output, so
+that a secret across the mark is found, and is then dropped. Other text that the guest prints during
+the report stays in it. The locks and the backtraces of all CPUs can be missing in a kernel. It
+then prints its SysRq help instead, which counts as the output, as before.
+
+**Not repeated.** The command is sent again only if the earlier attempt is proved to have changed
+nothing. Otherwise the job fails with `sysrq_not_repeated`. This includes a worker that is lost while it
+reads the output: the command succeeded, but its output is not saved. The user calls the tool again.
+
+**After an unknown result** the guest may still receive the command, so its state counts as unknown, as
+after a power action. Installs, boots, power actions, forced crashes, debug sessions and further SysRq
+commands are refused with `change_result_unknown`, and `systems.reprovision` or `systems.teardown` is
+the way out. No command is sent while a teardown waits or after the allocation has ended.
+
+**The request is audited too**, as for a power action.
+
+**Remote libvirt** refuses the command with `provider_change_not_recoverable` until a lost request on
+another host can be proved to have ended (#3934). So the remote part of
+[ADR-0433](0433-remote-libvirt-sysrq-and-crash-watch.md) for this tool is not usable for now. The
+crash watch only reads and is not affected.
+
+**Limits.** Debug sessions are not recorded yet (#3989). A guest can answer after the job of a command has
+ended, for example a job that was canceled or that failed with `no_console_output`. If a second request for the
+same command follows, or for the other one of the two that a kernel can lack, and only the late answer comes in time, it is saved for the second request. Nothing
+in the text of the kernel tells the two apart. If a worker is lost after it stored the object, the object
+has no row and stays until the reconciler removes it after the System is gone. A root user in the guest can print the line
+that names a command. If the host rotates the console log while the output is read, the job can fail with
+`no_console_output`, or the output can be incomplete.
+
+The server, the workers and the reconciler are stopped before the upgrade to this version. Migration
+0227 fails the SysRq jobs that were running or waited for another attempt, with `sysrq_not_repeated`.
+
+### Amendment (2026-12-28): capturing a vmcore (#3943)
+
+`capture_vmcore` records its change before the provider call, by the rules above. This replaces "nor is
+the capture of a dump (#3943)" in the limits of the forced crash. While the change is open, no other
+recorded change of the System begins, so none starts or removes the guest while its dump is read.
+`systems.teardown` is still accepted and waits. Work by a provider-host authority has its own rules.
+
+A capture can now wait long for that proof. So a waiting capture job keeps the allocation of its
+`crashed` System, which is otherwise released after 30 minutes without activity. The lease of the
+allocation still ends as usual, and the capture is then not tried again.
+
+**Before the call** the job takes the locks of the System and the Run and looks again. If a core of the
+Run was published meanwhile, the job returns that one. If the System is no longer `crashed`, or a
+teardown waits, the job fails and nothing was captured. Otherwise one transaction saves the change and
+the row in `vmcore_capture_executions` that names the two objects. The row names its change.
+
+**After the call** the job checks both objects in the store without holding a lock. Then one transaction
+closes the change, publishes the pair, writes the audit entry and ends the job. So a core is published
+only by the attempt that wrote it, and only while that attempt still owns its job.
+
+**Which crash.** The core always belongs to the crash that the user asked about, because a System
+crashes at most once: no state leads from `crashed` back to a running guest, and only a seen crash makes a
+System `crashed`. A unique index allows one seen crash for each System. A System that was `crashed`
+before migration 0226 has no row in `guest_crashes` and can be captured too.
+
+**Repeated, up to three attempts in all.** An attempt that failed is tried again, as before. After a lost
+call the next attempt waits until the earlier call is proved to have ended. That is safe, although a
+capture is more than a read:
+
+| Method on local libvirt | What the call does to the guest | A second call |
+|---|---|---|
+| `kdump`, `fadump` | Waits up to 120 seconds for the guest to shut down after its dump, then powers it off. Reads the dump from the disk of the stopped guest | Finds the guest off and reads the same disk |
+| `host_dump` | libvirt writes the memory of the guest to a file on the host | Writes the memory again. If the host was restarted, the memory is gone and the job fails |
+
+Each attempt writes two new objects and never over those of an earlier one. The power-off can cut a dump
+that needs more than 120 seconds. That was so before, and a second call does not make it worse, because
+the guest is already off.
+
+**After an unknown result** the job is therefore not failed, unlike an install or a power action. The
+System is free again, stays `crashed`, and the job runs again if it has attempts left.
+
+**Cancel** does not stop a call that has begun. The System stays held until the call has ended, and the
+core is not published.
+
+**What an unfinished attempt leaves.** Its row stays `capturing`. The retention sweep takes such a pair
+for a leftover as soon as its change is closed. Before, the lease of the job decided, and a call can
+outlast that. The sweep still needs a verified baseline and a retention time.
+
+**Recorded cores are protected against wrong writes by a worker.** A trigger lets a worker add only the
+pair of an open capture whose job runs, under the names that belong to it. The worker can publish that
+pair once, when the capture has completed and before its job ends. The trigger allows no other change.
+The handler checks in the same transaction that the attempt still owns its job. The server and the
+reconciler retire cores as before, and the owner of the database imports old ones.
+
+**Providers.** Local libvirt needs workers that run as host services, as for the other recorded changes.
+Remote libvirt has no recovery port yet, so a new capture there is refused until #3934.
+
+**Limits.** The content of a core is not compared with a digest when it is published (#3943). A capture
+whose job has ended without a core is not started again by a new `vmcore.fetch` (#3943).
+
+The server, the workers and the reconciler are stopped before the upgrade to this version. Migration
+0228 fails the capture jobs that were running or waited for another attempt, with
+`capture_not_repeated`, because nothing recorded whether their call has ended. A job that had not begun
+runs as usual.
+
+### Amendment (2026-12-28): the live stack has the witness too (#3989)
+
+The server and reconciler of the live stack now run in two system units of their own
+([ADR-0574](0574-systemd-supervises-host-worker-incarnations.md)), and the witness knows these as well.
+
+The installer binds the generic units to the witness only after the witness has proved that it can
+record: that the kernel can name a caller, that the login works, and that it may record a start. On a
+host without that proof the services stay as they are.

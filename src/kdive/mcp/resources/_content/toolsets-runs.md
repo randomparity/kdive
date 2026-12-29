@@ -61,10 +61,12 @@ fails. `runs.get` still shows the old `data.steps`, and adds `data.steps_outdate
 | `other_run_installed` | Another Run installed its kernel later | `runs.install` |
 | `install_failed` | A later install failed and may have left parts of its kernel | `runs.install` |
 | `install_unfinished` | A later install has not finished | `systems.get`, then `runs.install` |
-| `change_result_unknown` | Nobody can tell what the last install, boot or power action did | `systems.reprovision` or `systems.teardown` |
+| `change_result_unknown` | Nobody can tell what the last install, boot, power action or SysRq command did | `systems.reprovision` or `systems.teardown` |
+| `system_crashed` | The System was asked to crash | `systems.get`, then `systems.teardown`, or `systems.reprovision` while it is still crashing |
 | `install_not_recorded` | An older KDIVE version made the install | `runs.install` |
 
-`runs.install` is refused with `guest_not_ready` or `system_gone` too, and then changes nothing.
+`runs.install` is refused with `guest_not_ready`, `system_gone` or `system_crashed` too, and then
+changes nothing.
 
 Boot the Run again after the new install. `debug.start_session` is refused with the same reasons,
 also while the guest still runs the older kernel. So finish debugging a Run before you install

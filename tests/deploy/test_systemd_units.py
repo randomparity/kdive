@@ -6,6 +6,7 @@ assertions run everywhere and lock in the backend-retry contract (ADR-0114 §4).
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -152,3 +153,71 @@ def test_external_boot_authority_unit_is_isolated_and_supervised() -> None:
     assert "service-credential:" in text
     assert "remote-module-preparations" not in text
     assert "sentinel" not in text
+
+
+def _directives(path: Path) -> list[str]:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    return [line for line in lines if line and not line.startswith("#")]
+
+
+def test_service_runs_are_recorded_by_the_witness_and_the_unit_itself() -> None:
+    drop_in = _directives(SYSTEM / "kdive-service-run.conf")
+    witness_socket = _directives(SYSTEM / "kdive-service-witness.socket")
+    path = "/run/kdive/service-witness.sock"
+    assert f"ListenStream={path}" in witness_socket
+    assert f"Environment=KDIVE_SERVICE_RUN_SOCKET={path}" in drop_in
+    # Only these units hold the group, so no local account can take up the connections.
+    assert {"SocketGroup=kdive-service-run", "SocketMode=0660"} <= set(witness_socket)
+    assert "SupplementaryGroups=kdive-service-run" in drop_in
+    assert {"StartLimitIntervalSec=0", "RestartSteps=4", "RestartMaxDelaySec=30"} <= set(drop_in)
+    assert "EnvironmentFile=-/etc/kdive/%N.env" in drop_in  # each service has its own login
+    # Without "+": this command needs no root.
+    assert "ExecStopPost=-/usr/local/libexec/kdive-service-run-end" in drop_in
+
+
+@pytest.mark.parametrize("service", ["server", "reconciler"])
+def test_the_live_units_run_the_launch_file_as_the_operator(service: str) -> None:
+    unit = _directives(SYSTEM / f"kdive-live-{service}.service")
+    launch = f"/run/kdive/live-stack/{service}"
+    assert {
+        "User=@OPERATOR@",
+        "Type=exec",  # a start fails when the program cannot be run
+        f"ExecStart=/bin/bash {launch}",
+        f"AssertPathExists={launch}",
+        "Restart=on-failure",
+        "RestartSec=5",
+    } <= set(unit)
+    # The launch file is gone after a reboot, so a start at boot could only fail.
+    assert "[Install]" not in unit
+
+
+def test_the_polkit_rule_names_two_units_and_three_actions() -> None:
+    """The hosted lifecycle proof asks a real polkit; this pins what the rule lists."""
+    rule = (SYSTEM.parent / "polkit/50-kdive-live-stack.rules").read_text(encoding="utf-8")
+    lists = [re.findall(r'"([^"]+)"', found) for found in re.findall(r"\[(.*?)\]", rule)]
+    assert lists == [
+        ["kdive-live-server.service", "kdive-live-reconciler.service"],
+        ["start", "stop", "restart"],
+    ]
+    assert re.findall(r'== "([^"]+)"', rule) == ["org.freedesktop.systemd1.manage-units"]
+    assert re.findall(r'isInGroup\("([^"]+)"\)', rule) == ["kdive-live-control"]
+    assert rule.count("polkit.Result.YES") == 1
+    assert "||" not in rule
+
+
+def test_the_service_witness_takes_nothing_from_an_environment_file() -> None:
+    unit = _directives(SYSTEM / "kdive-service-witness@.service")
+    assert not [line for line in unit if line.startswith(("Environment", "PassEnvironment"))]
+    assert {
+        "User=root",
+        "StandardInput=socket",
+        "StandardOutput=journal",
+        "ExecStart=/usr/local/libexec/kdive-service-witness",
+        "StateDirectory=kdive-service-witness",
+        "StateDirectoryMode=0700",
+        "RuntimeMaxSec=60",
+        "NoNewPrivileges=yes",
+        "CapabilityBoundingSet=",
+        # "yes" would close /root, and the database client then cannot use TLS.
+        "ProtectHome=tmpfs",
+    } <= set(unit)

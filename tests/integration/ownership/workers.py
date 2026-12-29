@@ -66,7 +66,6 @@ class Shared:
     receipts: Any
     reached: Any
     stopped: Any  # one item: the lease deadline that the last renewal set
-    resume: Any
 
     @classmethod
     def create(cls, manager: SyncManager) -> Shared:
@@ -76,7 +75,6 @@ class Shared:
             manager.list(),
             manager.Event(),
             manager.Queue(),
-            manager.Event(),
         )
 
 
@@ -88,14 +86,6 @@ class Attempt:
     lane: str
     shared: Shared
     point: str | None
-
-    def hold(self, point: str) -> None:
-        if self.point != point:
-            return
-        self.shared.receipts.append(("held", point))
-        self.shared.reached.set()
-        assert self.shared.resume.wait(90), f"unreleased {point} barrier"
-        self.shared.receipts.append(("resumed", point))
 
     def observe(
         self,
@@ -161,7 +151,13 @@ async def dispatch(run: Attempt) -> None:
             credential=credential,
         ),
     )
-    vmcore.register_handlers(registry, resolver=resolver, artifact_store=store)
+    vmcore.register_handlers(
+        registry,
+        resolver=resolver,
+        artifact_store=store,
+        secret_registry=secrets,
+        incarnation_credential=credential,
+    )
     async with AsyncConnectionPool(run.url, min_size=2, max_size=6, open=False) as pool:
         async with pool.connection() as conn:
             await register_worker(conn, run.actor.worker)
@@ -197,7 +193,6 @@ def run_worker(run: Attempt) -> None:
     ) -> CaptureOutput:
         output = capture(provider, system, run_id, method, execution_id=execution_id)
         run.observe("capture", system, str(execution_id), (output.raw, output.redacted))
-        run.hold("after-write")
         return output
 
     async def renew(conn: Any, job: UUID, **kwargs: Any) -> bool:
@@ -270,10 +265,3 @@ def stopped_lease(run: Attempt, *, timeout: float) -> datetime:
         return run.shared.stopped.get(timeout=timeout)
     except Empty:
         raise AssertionError("renewal did not stop") from None
-
-
-def interrupt(run: Attempt) -> datetime:
-    assert run.shared.reached.wait(35), f"missed {run.point} barrier"
-    deadline = stopped_lease(run, timeout=10)
-    assert list(run.shared.receipts) == [("held", run.point), ("stopped", run.actor.job, 1)]
-    return deadline

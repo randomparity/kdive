@@ -257,6 +257,7 @@ def register_all_handlers(registry: HandlerRegistry, assembly: WorkerHandlerAsse
         registry,
         resolver=assembly.resolver,
         secret_registry=assembly.secret_registry,
+        incarnation_credential=assembly.incarnation_credential,
         artifact_store=assembly.object_stores.store,
     )
 
@@ -276,6 +277,8 @@ def register_all_handlers(registry: HandlerRegistry, assembly: WorkerHandlerAsse
         registry,
         resolver=assembly.resolver,
         artifact_store=assembly.object_stores.store,
+        secret_registry=assembly.secret_registry,
+        incarnation_credential=assembly.incarnation_credential,
         telemetry=CaptureTelemetry(meter=metrics.get_meter("kdive.worker")),
     )
     image_build.register_handlers(

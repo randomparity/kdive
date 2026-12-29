@@ -15,6 +15,7 @@ from kdive.providers.infra import reaping
 from kdive.providers.ports import (
     console,
     fault_injection,
+    guest_crash,
     lifecycle,
     retrieve,
     running_kernel,
@@ -25,6 +26,7 @@ _SRC = Path(__file__).parents[2] / "src/kdive"
 _PORT_MODULES = (
     console,
     fault_injection,
+    guest_crash,
     lifecycle,
     retrieve,
     running_kernel,
@@ -43,8 +45,8 @@ def _names(text: str) -> set[str]:
 
 
 _READS = _names(
-    "captured_size fetch from_vmcore is_attached list_dump_volumes list_owned "
-    "mark_boot_window read_resolved_cpu read_state read_window recorded_ssh_endpoint "
+    "captured_size crashed_since fetch from_vmcore is_attached list_dump_volumes list_owned "
+    "mark mark_boot_window read_resolved_cpu read_state read_window recorded_ssh_endpoint "
     "run_crash_postmortem running_kernel snapshot write_remediation"
 )
 _CHANGES = _names(
@@ -62,8 +64,9 @@ _OTHER_RECEIVERS = _names(
 _CHECKED = {
     "jobs/capture_operations/recovery.py": "_recover_identified",
     "jobs/handlers/artifacts/vmcore.py": "capture_handler",
-    "jobs/handlers/control/control.py": "_resume_handler power_handler force_crash_handler",
-    "jobs/handlers/control/diagnostic_sysrq.py": "diagnostic_sysrq_handler",
+    "jobs/handlers/control/control.py": "_resume_handler power_handler",
+    "jobs/handlers/control/force_crash.py": "_call",
+    "jobs/handlers/control/diagnostic_sysrq.py": "_call",
     "jobs/handlers/devices.py": "_drive_plug _drive_unplug",
     "jobs/handlers/runs/boot.py": "_run_boot_and_capture_outcome",
     "jobs/handlers/runs/install.py": "install_handler",

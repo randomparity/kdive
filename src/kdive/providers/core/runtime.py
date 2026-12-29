@@ -32,6 +32,7 @@ from kdive.providers.ports.external_boot import (
     ExternalBootRecoveryObjectPorts,
 )
 from kdive.providers.ports.fault_injection import FaultInjectionInspector
+from kdive.providers.ports.guest_crash import GuestCrashPort
 from kdive.providers.ports.handles import SystemHandle
 from kdive.providers.ports.lifecycle import (
     Booter,
@@ -249,6 +250,8 @@ class ProviderRuntime:
     work_status: WorkStatusPort | None = None
     # Says which kernel a guest runs. Without it that is unknown, and a boot is not checked.
     running_kernel: RunningKernelPort | None = None
+    # Says whether a guest crashed. Without it none may be crashed, as nobody could confirm it.
+    guest_crash: GuestCrashPort | None = None
     # Absent where an interrupted change could never be proved finished, so none may start (#3940).
     change_recovery: ChangeRecovery | None = None
 

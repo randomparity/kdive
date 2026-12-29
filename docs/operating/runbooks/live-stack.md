@@ -6,10 +6,11 @@ The suite drives the full kdive spine over the real MCP HTTP transport against a
 [ADR-0042](../../adr/0042-live-stack-e2e-mcp-http.md) for the original decision and
 [the live-testing map](live-testing.md) for the test tiers and prerequisites.
 
-The `server` and `reconciler` run as ordinary operator-owned host processes. Workers run in the
+The `server` and `reconciler` run as the operator, in the units `kdive-live-server.service` and
+`kdive-live-reconciler.service`. Workers run in the
 fixed `kdive-live-worker@1..8.service` units through the installed lifecycle socket. All use the
 `docker-compose.yml` backends, so qemu disk-image and kernel-tree paths resolve on the libvirt
-host. The supported worker path has no direct-process fallback (ADR-0574).
+host. Nothing runs without its unit (ADR-0574).
 
 For the **remote** `qemu+tls://` variant — driving the spine against a host the worker tier does
 not share a filesystem with — see [remote-live-stack.md](remote-live-stack.md); it reuses this
@@ -44,6 +45,10 @@ workers on the host so they can access KVM and libvirt.
     -i deploy/ansible/inventory/hosts.yml --limit <runner> \
     -e "live_vm_repo_version=$(git rev-parse HEAD)"
   ```
+
+  If the runner already takes jobs, add `-e github_runner_service_enabled=true`. Without it the play
+  stops the service of the runner and disables it. Run the play while no job runs. It fetches the
+  revision from GitHub, so push it first.
 
   A disposable hosted runner uses `deploy/systemd/install-live-worker-lifecycle.sh` after `uv
   sync`, passing the witness-member DSN only on standard input. That installer is the hosted-only
@@ -300,9 +305,22 @@ From a source checkout, run the convenience wrapper:
 scripts/live-stack/stack-services.sh
 ```
 
-Systemd retains each exact worker invocation, while server and reconciler remain ordinary host
-processes. Each process waits up to ten seconds at start for its first database connection and
-exits if it cannot get one, so `stack-services.sh` waits past that budget and fails if either ordinary daemon
+Systemd retains each exact worker invocation. The server and reconciler run as you, from this
+checkout and with the environment of the shell that ran `stack-services.sh`. That environment lies in
+`/run/kdive/live-stack` until `stack-down.sh` or a reboot; only you can read it. After a reboot, run
+`stack-services.sh` again.
+
+You may start, stop and restart these two units without a password, for example
+`systemctl restart kdive-live-server`. A restart uses the same environment again. This needs
+membership in `kdive-live-control` and polkit (package `polkitd` on Debian and Ubuntu, `polkit`
+elsewhere). systemd also starts a daemon again when it exits with an error, and
+[records each start](../systemd.md#recorded-starts-and-ends).
+
+If `stack-services.sh` says that the units are missing, the host was prepared for an older checkout:
+run the installer or the playbook from [Prerequisites](#prerequisites) again.
+
+Each process waits up to ten seconds at start for its first database connection and
+exits if it cannot get one, so `stack-services.sh` waits past that budget and fails if either daemon
 exits or the requested worker slots do not report `started`. If it fails, read
 `.live-stack-logs/*.log` for server/reconciler and run
 `scripts/live-stack/worker-lifecycle.sh diagnostics` for the retained worker invocations:
@@ -387,9 +405,9 @@ worker is still busy it returns `code=deadline_exceeded`, names the unit, and le
 running; wait for the job to finish and run the same command again. That request has already sent
 its stop signal, and `TimeoutStopSec` does not apply to it.
 
-Kill a worker only if it never exits. Killing it during a provision, teardown, install, boot
-or power action leaves that System held: libvirt may still be running the request, so no other job
-may change the System.
+Kill a worker only if it never exits. Killing it during a provision, teardown, install, boot,
+power action, forced crash, SysRq command or vmcore capture leaves that System held: libvirt may
+still be running the request, so no other job may change the System.
 After `sudo systemctl kill --signal=SIGKILL kdive-live-worker@N.service`:
 
 1. Run `scripts/live-stack/worker-lifecycle.sh recover`. It records that the worker ended. Other
@@ -500,10 +518,11 @@ the Prerequisites above before retrying. A third string,
 environment rather than at the installed runner, so run `uv sync` here first.
 
 Run on its own, `scripts/live-stack/worker-lifecycle.sh compatibility` tells the messages apart
-by exit status: the two `reprovision the runner` messages exit 3, the status
+by exit status: the `reprovision the runner` messages exit 3, the status
 `.github/workflows/live.yml` uses to file its scheduled drift issue, and
 `checkout lifecycle compatibility probe failed` exits 1. `recover` and the other operations that
-run the same check report all three as exit 1.
+run the same check report these three as exit 1. `compatibility` also exits 3, with a message of its
+own, if the units of the live server and reconciler are missing or belong to another account.
 
 Recovery also reads the database through functions this checkout's migrations create, and
 in this procedure `stack-services.sh`, which also applies them, runs only after `recover`. After an

@@ -17,6 +17,7 @@ from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
+from pydantic import SecretStr
 
 from kdive.artifacts.storage import HeadResult, StoredArtifact
 from kdive.db.repositories import IMAGE_CATALOG
@@ -49,7 +50,10 @@ from tests.mcp._seed import seed_crashed_system, seed_run_on_system
 from tests.mcp.json_data import data_str
 from tests.mcp.systems_support import provider_resolver
 from tests.services.external_boot.conftest import seed_activation
-from tests.support.worker_fence import dequeue_as_current_worker
+from tests.support.worker_fence import (
+    dequeue_as_current_worker,
+    run_claimed,
+)
 
 _AUTH = Authorizing(principal="u", agent_session="s", project="proj")
 _TEST_CAPTURE_METHODS = frozenset({CaptureMethod.HOST_DUMP})
@@ -133,7 +137,7 @@ def _capture_output(run_id: str, method: CaptureMethod, execution_id: UUID) -> C
 class _FakeRetriever:
     """Records capture calls; returns a canned CaptureOutput or raises a planted error.
 
-    Doubles as the ``CaptureObjectStore`` ``finalize_capture`` verifies through (ADR-0497), so the
+    Doubles as the ``CaptureObjectStore`` ``capture_handler`` verifies through (ADR-0497), so the
     objects it claims to have written are the objects the handler finds — which is what a real
     provider plus its bucket does, and keeps the keys and etags in one place.
     """
@@ -188,6 +192,7 @@ class _FakeCrash:
         self,
         *,
         vmcore_ref: str,
+        vmcore_version_id: str,
         debuginfo_ref: str,
         debuginfo_version_id: str | None = None,
         expected_build_id: str,
@@ -224,6 +229,7 @@ class _TruncatingCrash:
         self,
         *,
         vmcore_ref: str,
+        vmcore_version_id: str,
         debuginfo_ref: str,
         debuginfo_version_id: str | None = None,
         expected_build_id: str,
@@ -246,6 +252,7 @@ class _RaisingCrash:
         self,
         *,
         vmcore_ref: str,
+        vmcore_version_id: str,
         debuginfo_ref: str,
         debuginfo_version_id: str | None = None,
         expected_build_id: str,
@@ -1076,6 +1083,22 @@ def test_fetch_records_method_in_dedup_key(migrated_url: str) -> None:
     asyncio.run(_run())
 
 
+def test_another_spelling_of_the_run_id_gives_the_same_job(migrated_url: str) -> None:
+    """The worker may only capture for the Run that its job names, which SQL compares as text."""
+
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            _system, run_id = await _crashed_run(pool)
+            for spelling in (run_id.upper(), run_id):
+                resp = await _fetch_vmcore(pool, _ctx(), run_id=spelling, method="host_dump")
+                assert resp.status == "queued"
+            async with pool.connection() as conn:
+                rows = await (await conn.execute("SELECT payload->>'run_id' FROM jobs")).fetchall()
+        assert rows == [(run_id,)]
+
+    asyncio.run(_run())
+
+
 def test_fetch_vmcore_unbound_run_is_config_error(migrated_url: str) -> None:
     # A Run not bound to a System (run.system_id is None) has no capture target, so vmcore.fetch
     # fails closed with a configuration_error (run_unbound) and enqueues no job (ADR-0244).
@@ -1160,7 +1183,8 @@ def test_capture_handler_stores_rows_and_returns_redacted_artifact_id(migrated_u
             job = await _enqueue_capture(pool, run_id)
             retriever = _FakeRetriever(run_id)
             async with pool.connection() as conn:
-                ref = await vmcore_plane.capture_handler(
+                ref = await run_claimed(
+                    vmcore_plane.capture_handler,
                     conn,
                     job,
                     resolver=provider_resolver(retriever=retriever),
@@ -1191,7 +1215,8 @@ def test_capture_handler_plumbs_method_to_retriever(migrated_url: str) -> None:
             job = await _enqueue_capture(pool, run_id, method="host_dump")
             retriever = _FakeRetriever(run_id)
             async with pool.connection() as conn:
-                await vmcore_plane.capture_handler(
+                await run_claimed(
+                    vmcore_plane.capture_handler,
                     conn,
                     job,
                     resolver=provider_resolver(retriever=retriever),
@@ -1215,7 +1240,8 @@ def test_capture_handler_idempotent_replay_returns_redacted_artifact_id(
             job = await _enqueue_capture(pool, run_id)
             async with pool.connection() as conn:
                 replay = _NoCaptureRetriever()
-                ref = await vmcore_plane.capture_handler(
+                ref = await run_claimed(
+                    vmcore_plane.capture_handler,
                     conn,
                     job,
                     resolver=provider_resolver(retriever=replay),
@@ -1252,7 +1278,8 @@ def test_capture_handler_replay_without_redacted_row_returns_no_ref(migrated_url
             job = await _enqueue_capture(pool, run_id)
             async with pool.connection() as conn:
                 replay = _NoCaptureRetriever()
-                ref = await vmcore_plane.capture_handler(
+                ref = await run_claimed(
+                    vmcore_plane.capture_handler,
                     conn,
                     job,
                     resolver=provider_resolver(retriever=replay),
@@ -1284,7 +1311,8 @@ def test_capture_handler_rejects_different_method(migrated_url: str) -> None:
             async with pool.connection() as conn:
                 with pytest.raises(CategorizedError) as exc:
                     replay = _NoCaptureRetriever()
-                    await vmcore_plane.capture_handler(
+                    await run_claimed(
+                        vmcore_plane.capture_handler,
                         conn,
                         job,
                         resolver=provider_resolver(retriever=replay),
@@ -1307,7 +1335,8 @@ def test_capture_handler_no_core_raises_readiness(migrated_url: str) -> None:
             retriever = _FakeRetriever(run_id, raises=err)
             async with pool.connection() as conn:
                 with pytest.raises(CategorizedError) as exc:
-                    await vmcore_plane.capture_handler(
+                    await run_claimed(
+                        vmcore_plane.capture_handler,
                         conn,
                         job,
                         resolver=provider_resolver(retriever=retriever),
@@ -1327,7 +1356,8 @@ def test_capture_handler_missing_run_is_infra_failure(migrated_url: str) -> None
             async with pool.connection() as conn:
                 with pytest.raises(CategorizedError) as exc:
                     ghost_capture = _FakeRetriever(ghost)
-                    await vmcore_plane.capture_handler(
+                    await run_claimed(
+                        vmcore_plane.capture_handler,
                         conn,
                         job,
                         resolver=provider_resolver(retriever=ghost_capture),
@@ -1351,7 +1381,8 @@ def test_terminal_capture_job_carries_the_redacted_artifact_id(migrated_url: str
             job = await _enqueue_capture(pool, run_id)
             async with pool.connection() as conn:
                 capture_double = _FakeRetriever(run_id)
-                ref = await vmcore_plane.capture_handler(
+                ref = await run_claimed(
+                    vmcore_plane.capture_handler,
                     conn,
                     job,
                     resolver=provider_resolver(retriever=capture_double),
@@ -1379,7 +1410,8 @@ def test_viewer_reads_the_captured_core_through_the_job_reference(migrated_url: 
             job = await _enqueue_capture(pool, run_id)
             async with pool.connection() as conn:
                 capture_double = _FakeRetriever(run_id)
-                ref = await vmcore_plane.capture_handler(
+                ref = await run_claimed(
+                    vmcore_plane.capture_handler,
                     conn,
                     job,
                     resolver=provider_resolver(retriever=capture_double),
@@ -1412,7 +1444,8 @@ def test_runs_get_surfaces_the_captured_core_for_a_viewer(migrated_url: str) -> 
             job = await _enqueue_capture(pool, run_id)
             async with pool.connection() as conn:
                 capture_double = _FakeRetriever(run_id)
-                ref = await vmcore_plane.capture_handler(
+                ref = await run_claimed(
+                    vmcore_plane.capture_handler,
                     conn,
                     job,
                     resolver=provider_resolver(retriever=capture_double),
@@ -1473,7 +1506,8 @@ async def _crashed_with_built_run(pool: AsyncConnectionPool) -> str:
     job = await _enqueue_capture(pool, run_id)
     async with pool.connection() as conn:
         capture_double = _FakeRetriever(run_id)
-        await vmcore_plane.capture_handler(
+        await run_claimed(
+            vmcore_plane.capture_handler,
             conn,
             job,
             resolver=provider_resolver(retriever=capture_double),
@@ -1700,7 +1734,8 @@ def test_no_raw_vmcore_key_in_any_read_response(migrated_url: str) -> None:
             job = await _enqueue_capture(pool, run_id)
             capture_double = _FakeRetriever(run_id)
             async with pool.connection() as conn:
-                core_id = await vmcore_plane.capture_handler(
+                core_id = await run_claimed(
+                    vmcore_plane.capture_handler,
                     conn,
                     job,
                     resolver=provider_resolver(retriever=capture_double),
@@ -1768,7 +1803,8 @@ def test_capture_handler_emits_telemetry_on_success(migrated_url: str) -> None:
             job = await _enqueue_capture(pool, run_id)
             retriever = _FakeRetriever(run_id)
             async with pool.connection() as conn:
-                await vmcore_plane.capture_handler(
+                await run_claimed(
+                    vmcore_plane.capture_handler,
                     conn,
                     job,
                     resolver=provider_resolver(retriever=retriever),
@@ -1801,7 +1837,8 @@ def test_capture_handler_emits_error_telemetry_no_bytes(migrated_url: str) -> No
             retriever = _FakeRetriever(run_id, raises=err)
             async with pool.connection() as conn:
                 with pytest.raises(CategorizedError):
-                    await vmcore_plane.capture_handler(
+                    await run_claimed(
+                        vmcore_plane.capture_handler,
                         conn,
                         job,
                         resolver=provider_resolver(retriever=retriever),
@@ -1827,6 +1864,8 @@ def test_register_handlers_binds_capture_vmcore() -> None:
         registry,
         resolver=provider_resolver(retriever=capture_double),
         artifact_store=capture_double,
+        secret_registry=SecretRegistry(),
+        incarnation_credential=SecretStr("x"),
     )
     assert registry.get(JobKind.CAPTURE_VMCORE) is not None
 

@@ -64,6 +64,10 @@ _WAIVERS: dict[str, str] = {
         "the stranded observation serves local-libvirt, where #3138 and ADR-0752's inventory "
         "declaration live; a remote stranded System stays stranded (ADR-0816 amendment, #3574)."
     ),
+    "port:guest_crash": (
+        "a forced crash is refused on remote-libvirt until #3934 gives it a read-only check that "
+        "says whether the guest crashed."
+    ),
     "port:fault_injection": (
         "the read-only fault-injection inspector reads guest debugfs over the loopback SSH forward "
         "local-libvirt renders on every domain; remote-libvirt guest-agent allowed_programs is "
@@ -379,7 +383,6 @@ _FAKE_WAIVERS: dict[str, str] = {
     "support.supports_traffic_capture": _DEFERRED_0_6,
     "support.introspection:live-script": _DEFERRED_0_6,
     "support.capture_methods:fadump": _DEFERRED_0_6,
-    "support.supports_diagnostic_sysrq": _RETAINED_UNMODELLED,
     "port:domain_presence": _RETAINED_UNMODELLED,
     "port:discovery_registrar": _HOST_SPECIFIC,
     "port:bootstrap_key.customizer": _HOST_SPECIFIC,

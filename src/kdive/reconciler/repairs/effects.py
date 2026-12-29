@@ -65,6 +65,9 @@ _AUDIT_TOOLS = {
     "power_off": "control.power",
     "power_cycle": "control.power",
     "power_reset": "control.power",
+    "force_crash": "control.force_crash",
+    "diagnostic_sysrq": "control.diagnostic_sysrq",
+    "capture_vmcore": "vmcore.fetch",
 }
 _BUILDS = {
     SystemState.PROVISIONING: JobKind.PROVISION,
@@ -87,6 +90,10 @@ _UNKNOWN_ADVICE = {
     EffectOperation.POWER_OFF: _UNKNOWN_POWER_ADVICE,
     EffectOperation.POWER_CYCLE: _UNKNOWN_POWER_ADVICE,
     EffectOperation.POWER_RESET: _UNKNOWN_POWER_ADVICE,
+    EffectOperation.FORCE_CRASH: "the System becomes crashed if a crash is seen; otherwise "
+    "systems.reprovision or systems.teardown removes the guest and all evidence on it",
+    EffectOperation.DIAGNOSTIC_SYSRQ: "the guest may have run the command; call "
+    "systems.reprovision to replace it, or systems.teardown to remove it",
 }
 _UNKNOWN_REPLACEMENT_ADVICE = (
     "recovery fails the System and queues no teardown; call systems.teardown to remove it"
@@ -175,7 +182,11 @@ def _inspect(runtime: ProviderRuntime, hold: Hold, same_daemon: bool) -> EffectR
 
 
 async def _close(conn: AsyncConnection, effect: Effect, result: EffectResult) -> bool:
-    """Close the change. If it was a job's and its result is unknown, also fail the job."""
+    """Close the change. If it was a job's and its result is unknown, also fail the job.
+
+    A capture is the exception: the next attempt writes other objects, and it changes nothing of the
+    crash that it reads (ADR 0902, amendment of 2026-12-28).
+    """
     run_id = await _installed_run(conn, effect)
     async with locked_target(conn, effect.system_id, run_id):
         await conn.execute("SELECT 1 FROM jobs WHERE id = %s FOR UPDATE", (effect.job_id,))
@@ -188,7 +199,11 @@ async def _close(conn: AsyncConnection, effect: Effect, result: EffectResult) ->
             return False
         if result in (EffectResult.COMPLETED, EffectResult.PARTIAL):  # the provider said so
             await save_lost_devices(conn, effect)
-        if result is EffectResult.UNKNOWN and effect.job_id is not None:
+        if (
+            result is EffectResult.UNKNOWN
+            and effect.job_id is not None
+            and effect.operation != EffectOperation.CAPTURE_VMCORE
+        ):
             await _fail_job(conn, effect, effect.job_id, run_id)
         system = await SYSTEMS.get(conn, effect.system_id)
         if system is not None:

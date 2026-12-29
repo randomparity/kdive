@@ -22,10 +22,13 @@ import kdive.config as config
 from kdive.artifacts.downloads import BEING_REMOVED, DownloadLink, DownloadStore, grant_download
 from kdive.artifacts.storage import FetchedArtifact, HeadResult
 from kdive.artifacts.vmcore_retention import (
+    VMCORE_VERSION_GONE,
     await_vmcore_io,
     protect_vmcore_url,
+    published_vmcore,
     require_vmcore_available,
     vmcore_retention_view,
+    vmcore_version_gone,
 )
 from kdive.config.core_settings import (
     ARTIFACT_DOWNLOAD_TTL_SECONDS,
@@ -156,8 +159,10 @@ class ArtifactsGetRequest(ToolPayload):
 
 
 class _SearchStore(DownloadStore, Protocol):
-    def head(self, key: str) -> HeadResult | None: ...
-    def get_artifact(self, key: str, etag: str | None) -> FetchedArtifact: ...
+    def head(self, key: str, *, version_id: str | None = None) -> HeadResult | None: ...
+    def get_artifact(
+        self, key: str, etag: str | None, *, version_id: str | None = None
+    ) -> FetchedArtifact: ...
 
 
 class _AuthorizedArtifact(NamedTuple):
@@ -355,10 +360,21 @@ async def artifacts_get(
                     (UUID(request.artifact_id), run.id),
                 )
                 row = await cur.fetchone()
-            if row is None or row[0] != authorized.key:
+            execution = await published_vmcore(conn, run.id)
+            if (
+                row is None
+                or execution is None
+                or not (row[0] == authorized.key == execution.redacted_key)
+            ):
                 return _not_found(request.artifact_id)
             response = await _render_artifact_get(
-                pool, ctx, authorized, request, store_factory, conn=conn
+                pool,
+                ctx,
+                authorized,
+                request,
+                store_factory,
+                conn=conn,
+                vmcore_version_id=execution.redacted_version_id,
             )
         return response
     except CategorizedError as exc:
@@ -366,7 +382,7 @@ async def artifacts_get(
             request.artifact_id,
             exc,
             suggested_next_actions=["runs.get"]
-            if exc.details.get("reason") == "vmcore_retired"
+            if exc.details.get("reason") in {"vmcore_retired", VMCORE_VERSION_GONE}
             else None,
         )
     except psycopg.Error:
@@ -387,6 +403,7 @@ async def _render_artifact_get(
     store_factory: Callable[[], _SearchStore],
     *,
     conn: AsyncConnection | None = None,
+    vmcore_version_id: str | None = None,
 ) -> ToolResponse:
     terms: tuple[str, ...] | None = None
     if request.find is not None:
@@ -395,7 +412,9 @@ async def _render_artifact_get(
         except ArtifactSearchInputError:
             return _config_error(request.artifact_id, data={"reason": "bad_search_input"})
     refs: dict[str, str] = {"object": authorized.key}
-    loaded = await _load_redacted_plaintext(authorized.key, store_factory, conn=conn)
+    loaded = await _load_redacted_plaintext(
+        authorized.key, store_factory, conn=conn, vmcore_version_id=vmcore_version_id
+    )
     if loaded.drift:
         return _config_error(request.artifact_id)
     data = (
@@ -496,6 +515,7 @@ async def _load_redacted_plaintext(
     store_factory: Callable[[], _SearchStore],
     *,
     conn: AsyncConnection | None = None,
+    vmcore_version_id: str | None = None,
 ) -> _LoadedBody:
     """Fetch the redacted object and return its plaintext and version.
 
@@ -507,6 +527,11 @@ async def _load_redacted_plaintext(
     is strictly metadata-driven; the object key is never inspected. Inflation is bounded by
     construction (only the console-part path writes gzip, at <= 64 KiB plaintext per part), so a
     decompression bomb is out of the threat model.
+
+    ``vmcore_version_id`` is the version that a vmcore was published with; only that one is read.
+
+    Raises:
+        CategorizedError: that recorded version is gone (:func:`vmcore_version_gone`).
     """
 
     async def read_io[T](operation: Callable[[], T]) -> T:
@@ -519,8 +544,10 @@ async def _load_redacted_plaintext(
     except CategorizedError:
         return _LoadedBody(None, None, {"content_unavailable": "store_error"}, False)
     try:
-        head = await read_io(partial(store.head, key))
+        head = await read_io(partial(store.head, key, version_id=vmcore_version_id))
         if head is None:
+            if vmcore_version_id is not None:
+                raise vmcore_version_gone()
             return _LoadedBody(None, None, {"content_unavailable": "store_error"}, False)
         # The redaction gate, enforced before a link is signed so it covers every size.
         if head.sensitivity is not Sensitivity.REDACTED:
@@ -533,8 +560,12 @@ async def _load_redacted_plaintext(
                 False,
                 head.version_id,
             )
-        fetched = await read_io(partial(store.get_artifact, key, head.etag))
-    except CategorizedError:
+        fetched = await read_io(
+            partial(store.get_artifact, key, head.etag, version_id=vmcore_version_id)
+        )
+    except CategorizedError as exc:
+        if vmcore_version_id is not None and exc.category is ErrorCategory.STALE_HANDLE:
+            raise vmcore_version_gone() from exc
         return _LoadedBody(None, None, {"content_unavailable": "store_error"}, False)
     if fetched.sensitivity is not Sensitivity.REDACTED:
         return _LoadedBody(None, None, None, True)

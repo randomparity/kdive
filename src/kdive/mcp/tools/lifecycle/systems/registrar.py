@@ -357,11 +357,12 @@ def _register_systems_get(
         Absent means unknown (provider unregistered or profile unreadable); ``[]`` means known
         empty. Unlike ``resources.describe``'s provider-wide set, this is the per-System view.
 
-        ``data.recovery`` appears when a change to the System did not finish and its worker is no
-        longer at work on it. Until that is settled, other changes are refused or wait.
+        ``data.recovery`` appears when a change to the System did not finish and nobody seems
+        to be at work on it any more. Until that is settled, other changes are refused or wait.
         ``last_confirmed_step`` is the last step on record for the change.
-        ``missing_evidence`` lists what must still be proved: ``worker_ended`` (its worker is
-        finished or dead) and ``provider_idle`` (the provider can no longer act on it).
+        ``missing_evidence`` lists what must still be proved: ``worker_ended`` or
+        ``service_ended`` (the worker or service that made it is finished or dead) and
+        ``provider_idle`` (the provider can no longer act on it).
         ``next_step`` says what to do.
 
         ``data.external_boot_conflict`` appears only for a caller holding admin on the System's
@@ -630,6 +631,11 @@ def _register_systems_reprovision(
         rebuilt guest's first boot writes its readiness marker to the console — minutes on KVM,
         longer on an emulated arch. A guest that crashes or never writes it ends `failed` with
         `provisioning_failure`.
+
+        A `crashing` System is accepted too, once its `control.force_crash` job has ended. **This
+        destroys all evidence in the old guest**, including a dump that is still being written, so
+        read the console first. Until the job has ended the call is refused with `conflict`
+        (`reason: crash_in_progress`). A `crashed` System cannot be reprovisioned.
 
         A `ready` System whose teardown job is queued or running is refused with `conflict`
         (`reason: teardown_in_progress`) and left unchanged. The teardown normally ends the

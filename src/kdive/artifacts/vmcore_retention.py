@@ -24,6 +24,8 @@ from kdive.domain.capture import CaptureMethod
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.serialization import JsonValue
 
+VMCORE_VERSION_GONE = "vmcore_version_gone"
+
 
 def vmcore_keys(
     tenant: str, run_id: UUID, method: CaptureMethod, execution_id: UUID
@@ -84,6 +86,32 @@ async def published_vmcore(conn: AsyncConnection, run_id: UUID) -> VmcoreExecuti
     return VmcoreExecution(**row)
 
 
+def vmcore_version_gone() -> CategorizedError:
+    """The recorded version of a published vmcore is not in the store; no other one replaces it."""
+    return CategorizedError(
+        "the recorded version of this vmcore is no longer in the object store, and no other "
+        "version is read in its place",
+        category=ErrorCategory.STALE_HANDLE,
+        details={"reason": VMCORE_VERSION_GONE},
+    )
+
+
+def read_recorded_vmcore(
+    fetch_version: Callable[[str, str], bytes], key: str, version_id: str
+) -> bytes:
+    """Read the core that a capture recorded, never another version of its key.
+
+    Raises:
+        CategorizedError: the version is gone (:func:`vmcore_version_gone`), or the store failed.
+    """
+    try:
+        return fetch_version(key, version_id)
+    except CategorizedError as exc:
+        if exc.category is ErrorCategory.STALE_HANDLE:
+            raise vmcore_version_gone() from exc
+        raise
+
+
 async def require_vmcore_available(conn: AsyncConnection, run_id: UUID) -> None:
     async with conn.cursor() as cur:
         await cur.execute("SELECT vmcore_retired_at FROM runs WHERE id = %s", (run_id,))
@@ -98,40 +126,35 @@ async def require_vmcore_available(conn: AsyncConnection, run_id: UUID) -> None:
         )
 
 
-async def require_current_capture(conn: AsyncConnection, job_id: UUID, attempt: int) -> None:
-    async with conn.cursor() as cur:
-        await cur.execute(
-            "SELECT attempt, state, lease_expires_at > clock_timestamp() FROM jobs WHERE id = %s",
-            (job_id,),
-        )
-        row = await cur.fetchone()
-    if row is None or row != (attempt, "running", True):
-        raise CategorizedError(
-            "vmcore capture attempt no longer owns publication",
-            category=ErrorCategory.INFRASTRUCTURE_FAILURE,
-            details={"reason": "vmcore_attempt_expired"},
-        )
-
-
 async def journal_vmcore(
     conn: AsyncConnection,
     *,
+    change_id: UUID,
     run_id: UUID,
     job_id: UUID,
     attempt: int,
     method: CaptureMethod,
     tenant: str,
 ) -> VmcoreExecution:
+    """Save where the capture ``change_id`` writes, in the transaction that began it."""
     await require_vmcore_available(conn, run_id)
-    await require_current_capture(conn, job_id, attempt)
     execution_id = uuid4()
     raw_key, redacted_key = vmcore_keys(tenant, run_id, method, execution_id)
     async with conn.cursor() as cur:
         await cur.execute(
             "INSERT INTO vmcore_capture_executions "
-            "(id,run_id,job_id,job_attempt,method,raw_key,redacted_key) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s)",
-            (execution_id, run_id, job_id, attempt, method.value, raw_key, redacted_key),
+            "(id,change_id,run_id,job_id,job_attempt,method,raw_key,redacted_key) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+            (
+                execution_id,
+                change_id,
+                run_id,
+                job_id,
+                attempt,
+                method.value,
+                raw_key,
+                redacted_key,
+            ),
         )
     return VmcoreExecution(
         execution_id,
@@ -154,10 +177,8 @@ async def publish_vmcore(
     raw: StoredArtifact,
     redacted: StoredArtifact,
 ) -> None:
+    """Publish the pair. The caller's transaction closes its change, which checks the claim."""
     await require_vmcore_available(conn, execution.run_id)
-    if execution.job_id is None or execution.job_attempt is None:
-        raise RuntimeError("a legacy execution cannot publish from a worker")
-    await require_current_capture(conn, execution.job_id, execution.job_attempt)
     if raw.key != execution.raw_key or redacted.key != execution.redacted_key:
         raise CategorizedError(
             "provider returned a vmcore outside its journaled destinations",

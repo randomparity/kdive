@@ -33,6 +33,7 @@ from defusedxml.ElementTree import ParseError, fromstring
 import kdive.config as config
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import PowerAction
+from kdive.domain.operations.sysrq import MAY_LACK_HANDLER, SYSRQ_HEADERS, SYSRQ_HELP
 from kdive.domain.platform.arch_traits import arch_traits
 from kdive.providers.infra.libvirt_event_loop import ensure_libvirt_event_loop
 from kdive.providers.local_libvirt.lifecycle.power import clean_shutdown_bound_s, power_off
@@ -61,19 +62,8 @@ _SYSRQ_HOLDTIME_MS = 100
 
 # hvc console SysRq (ADR-0880): ``^O`` then the trigger on the kernel console.
 _HVC_SYSRQ_PREFIX = b"\x0f"
-# Lower-case header text the kernel prints for each trigger (drivers/tty/sysrq.c action_msg).
-_SYSRQ_ACK_TEXT: dict[str, bytes] = {
-    "t": b"show state",
-    "w": b"show blocked state",
-    "m": b"show memory",
-    "d": b"show locks held",
-    "p": b"show regs",
-    "l": b"show backtrace of all active cpus",
-    "q": b"show clockevent devices & pending hrtimers (no others)",
-}
-# The kernel.sysrq refusal (ADR-0292) and the help line for a key with no handler.
+# The kernel.sysrq refusal (ADR-0292).
 _SYSRQ_DISABLED = b"This sysrq operation is disabled."
-_SYSRQ_HELP = b"sysrq: help : loglevel(0-9)"
 # QEMU reads pty input only after its 1000 ms connect poll finds the stream open, so the
 # acknowledgement normally arrives about one second after the send.
 _CONSOLE_ACK_BOUND_S = 5.0
@@ -322,11 +312,10 @@ class LocalLibvirtControl:
         The bytes read are scanned for the acknowledgement text only; none is kept past the
         marker-length tail, logged, or returned.
         """
-        header = b"sysrq: " + _SYSRQ_ACK_TEXT[trigger]
+        header = b"sysrq: " + SYSRQ_HEADERS[trigger].lower()
         markers = [header + b"\n", header + b"\r"]
-        # Linux omits these handlers without CONFIG_LOCKDEP and CONFIG_SMP respectively.
-        if trigger in {"d", "l"}:
-            markers.append(_SYSRQ_HELP)
+        if trigger in MAY_LACK_HANDLER:
+            markers.append(SYSRQ_HELP.lower())
         keep = max(len(marker) for marker in (*markers, _SYSRQ_DISABLED)) - 1
         deadline = self._clock() + _CONSOLE_ACK_BOUND_S
         tail = b""

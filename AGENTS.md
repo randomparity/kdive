@@ -33,7 +33,7 @@ run the same recipes locally rather than reinventing the underlying command:
 | `uv run python -m pytest tests/mcp/lifecycle/test_allocations_tools.py::test_request_under_cap_grants -q` | example single database-backed test, including disposable Postgres startup | ~4 s |
 | `just test-changed` | tests mapped from branch and working-tree changes; unmappable changes fall back to the full suite | Selection-dependent |
 | `just test-lf` | cached last failures; an empty/stale cache can run the full suite | Selection-dependent |
-| `just test-shard mcp-db` / `just test-shard other` | CI partitions: `tests/mcp` + `tests/db`, or the remaining tests; same exclusions and parallelism as `just test` | — |
+| `just test-shard mcp-db` / `just test-shard stack-scripts` / `just test-shard other` | CI partitions: `tests/mcp` + `tests/db`, `tests/integration/live_stack` + `tests/scripts`, or the remaining tests; same exclusions and parallelism as `just test` | — |
 | `just test-verbose` | same selection as `just test` with full error output (`-vv --tb=long`); optional path arguments scope the run, and passing any argument makes it serial | — |
 | `just test-live` | the native `live_vm` suite (needs a KVM/libvirt host + kdump guest image); declares the `throwaway`, `provisioned` and `debug-stepping` env families up front, and fails loud naming the tier rather than exiting 0 when no proof actually ran | — |
 | `just test-live-tcg` | the emulated foreign-arch (`live_vm_tcg`) tier: the four ppc64le proofs; needs the foreign qemu emulator + a running stack, and fails loud naming the tier rather than exiting 0 when no proof actually ran | — |
@@ -105,7 +105,7 @@ For the timed unit-test file without Docker, use
 For a single database-backed test (requires Docker):
 `uv run python -m pytest tests/mcp/lifecycle/test_allocations_tools.py::test_request_under_cap_grants -q`.
 
-CI partitions the ordinary suite into `mcp-db` and `other` with `just test-shard`;
+CI partitions the ordinary suite into `mcp-db`, `stack-scripts` and `other` with `just test-shard`;
 local `just test` and `just ci` run the whole selection. The required CI check also
 includes a separate Compose volume-persistence proof that `just ci` does not run.
 See [the contributor gate guide](CONTRIBUTING.md#pull-request-gate).
@@ -221,9 +221,9 @@ backends step ahead of it. `just stack-backends` is that same script stopped ear
 (`--stage backends`): Postgres, SeaweedFS, and the mock OIDC issuer up, the one-shot
 `seaweedfs-init` run to completion (bucket + versioning), and migrations applied. It is **not**
 a running stack. `scripts/live-stack/stack-services.sh` is what starts libvirt and the app tier — `server`
-and `reconciler` as ordinary operator-owned host processes, workers in the fixed
-`kdive-live-worker@1..8.service` units through the installed lifecycle socket, with no
-direct-process fallback (ADR-0574). That host contract is installed by the `live_vm_host` Ansible
+and `reconciler` as the operator in `kdive-live-server.service` and `kdive-live-reconciler.service`,
+workers in the fixed `kdive-live-worker@1..8.service` units through the installed lifecycle socket,
+with no direct-process fallback (ADR-0574). That host contract is installed by the `live_vm_host` Ansible
 role or `deploy/systemd/install-live-worker-lifecycle.sh`, not by the recipes above.
 
 `just compose-up` is a different deployment, not a shortcut to the one the live suites need:
@@ -376,10 +376,11 @@ Agents working here use these declarations (adept reads them as `CONTRACT_SEAMS`
 - **Reference implementation:** `providers/fault_inject/`, the assembled fake. Its guards are
   `tests/providers/test_capability_parity.py` and the provider-neutral suites under
   `tests/providers/contract/`; `scripts/check_fake_moves_with_contract.py` runs in `just ci`.
-  The fake reports on provision, teardown, install, boot, power (not resume), forced crash and
-  diagnostic SysRq, including work that outlives its worker (`FaultInjectWork`). It answers unknown
-  for operations that it does not record. A test reads the kernels, the power and the boot
-  generation of a fake guest, and scripts its boots, through `FaultInjectInventory`.
+  The fake reports on provision, teardown, install, boot, power (not resume), forced crash,
+  diagnostic SysRq and vmcore capture, including work that outlives its worker (`FaultInjectWork`).
+  It answers unknown for operations that it does not record. Its cores name their System,
+  boot and crash. A test reads the kernels, the power and the boot generation of a fake guest, and
+  scripts its boots, through `FaultInjectInventory`.
 
 Rules, in priority order. They outrank finishing the current issue's surface.
 

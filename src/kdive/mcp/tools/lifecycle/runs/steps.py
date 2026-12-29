@@ -60,7 +60,12 @@ from kdive.services.external_boot.routing import (
     authority_reservation_geometry,
 )
 from kdive.services.runs.build_catalog import resolve_build, resolve_build_expiry
-from kdive.services.runs.guest_kernel import KernelRefusal, guest_refusal, kernel_refusal
+from kdive.services.runs.guest_kernel import (
+    KernelRefusal,
+    crash_refusal,
+    guest_refusal,
+    kernel_refusal,
+)
 from kdive.services.runs.steps import (
     build_baked_cmdline_extra,
     install_method_for,
@@ -358,8 +363,12 @@ async def _restage_and_enqueue_install(
                 return _external_boot_denial(str(run.id), exc, ctx)
             # The job would fail, and with it the Run, which could then not be installed again.
             system = await SYSTEMS.get(conn, system_id)
-            if system is not None and (no_guest := guest_refusal(system.state)) is not None:
-                return _kernel_refusal(str(run.id), no_guest)
+            if system is not None:
+                no_guest = guest_refusal(system.state)
+                if no_guest is None and authority_instance is None:
+                    no_guest = crash_refusal(system.state)
+                if no_guest is not None:
+                    return _kernel_refusal(str(run.id), no_guest)
         if refusal is KernelRefusal.UNKNOWN:
             return _kernel_refusal(str(run.id), refusal)
         root_spec = None
@@ -886,6 +895,9 @@ async def _enqueue_step(
             prior = await _in_flight_job(conn, run.id, step)
             if prior is not None:  # it waits for that install, and then decides again
                 return run_job_envelope(prior, run.id, replayed=True)
+        system = await SYSTEMS.get(conn, system_id)
+        if system is not None:
+            refusal = crash_refusal(system.state) or refusal
         if refusal is not None:
             return _kernel_refusal(str(run.id), refusal)
         progress = await step_progress(conn, run.id)

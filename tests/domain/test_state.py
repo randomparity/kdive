@@ -83,6 +83,7 @@ LEGAL: dict[type[StrEnum], dict[StrEnum, set[StrEnum]]] = {
         SystemState.PAUSED: {SystemState.READY, SystemState.TEARING_DOWN, SystemState.FAILED},
         SystemState.CRASHING: {
             SystemState.CRASHED,
+            SystemState.REPROVISIONING,
             SystemState.FAILED,
             SystemState.TEARING_DOWN,
         },
@@ -250,7 +251,8 @@ def test_force_crash_edge_is_legal_teardown_skip_is_not() -> None:
 def test_system_crashing_edges() -> None:
     assert can_transition(SystemState.CRASHING, SystemState.FAILED)
     assert can_transition(SystemState.CRASHING, SystemState.TEARING_DOWN)
-    # crashing cannot go back to ready (evidence-first; recovery is to crashed).
+    # Only a new guest leads back to ready, as the old one may have crashed (#3989).
+    assert can_transition(SystemState.CRASHING, SystemState.REPROVISIONING)
     assert not can_transition(SystemState.CRASHING, SystemState.READY)
 
 

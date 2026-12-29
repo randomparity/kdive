@@ -153,6 +153,9 @@ def test_every_operation_claims_every_case() -> None:
         JobKind.INSTALL,
         JobKind.BOOT,
         JobKind.POWER,
+        JobKind.FORCE_CRASH,
+        JobKind.DIAGNOSTIC_SYSRQ,
+        JobKind.CAPTURE_VMCORE,
     )
     assert dict(PROVED_ON_FAKE) == {kind: frozenset(FakeCase) for kind in recorded}
 

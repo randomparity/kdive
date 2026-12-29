@@ -72,6 +72,7 @@ from kdive.services.systems.authority_owned import (
     authority_system_binding,
     enqueue_preactivation_teardown,
 )
+from kdive.services.systems.guest_crash import active_crash_job
 from kdive.services.systems.teardown import (
     TeardownRoutingDenied,
     route_external_boot_teardown,
@@ -282,8 +283,17 @@ async def _reprovision_in_lock(
         )
     except ExternalBootDenied as exc:
         return _external_boot_denial(str(system_id), exc, ctx)
-    if system.state is not SystemState.READY:
+    # A `crashing` System is accepted: if nobody saw the crash, replacing the guest is the way on.
+    if system.state not in (SystemState.READY, SystemState.CRASHING):
         return _config_error(str(system_id), data={"current_status": system.state.value})
+    if await active_crash_job(conn, system_id) is not None:  # it would crash the new guest
+        return ToolResponse.failure(
+            str(system_id),
+            ErrorCategory.CONFLICT,
+            detail="the forced crash of this System has not finished; wait for its job",
+            suggested_next_actions=["systems.get", "jobs.list"],
+            data={"reason": "crash_in_progress"},
+        )
     if change_recovery is None:
         # The worker would refuse too, but only after the System had left `ready` (#3941).
         exc = provider_cannot_recover(profile.provider.kind, JobKind.REPROVISION)
@@ -397,7 +407,7 @@ async def _admit_reprovision(
     digest: str,
     dedup_key: str,
 ) -> ToolResponse:
-    """Transition ready->reprovisioning, write the new profile, enqueue the keyed job."""
+    """Transition to reprovisioning, write the new profile, enqueue the keyed job."""
     await SYSTEMS.update_state(conn, system.id, SystemState.REPROVISIONING)
     await conn.execute(
         "UPDATE systems SET provisioning_profile = %s WHERE id = %s",
@@ -416,7 +426,7 @@ async def _admit_reprovision(
             tool="systems.reprovision",
             object_kind="systems",
             object_id=system.id,
-            transition="ready->reprovisioning",
+            transition=f"{system.state.value}->reprovisioning",
             args={"system_id": str(system.id), "profile_digest": digest},
             project=system.project,
         ),

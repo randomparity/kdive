@@ -33,6 +33,12 @@
 | `KDIVE_SERVER_URL` | — | `http://127.0.0.1:8080/mcp` | no | MCP server URL kdivectl connects to. |
 | `KDIVE_TOKEN` | — | — | no | secret (ref only) |
 
+## core
+
+| Variable | Processes | Default | Required | Value |
+|----------|-----------|---------|----------|-------|
+| `KDIVE_SERVICE_RUN_SOCKET` | reconciler, server | — | no | Unix socket of the service witness, which records each start of the server and reconciler (ADR-0902). The systemd drop-in sets it; do not set it by hand. If it is set and the start cannot be recorded, the process exits and systemd starts it again. If it is unset, as in containers and user units, starts are not recorded. |
+
 ## database
 
 | Variable | Processes | Default | Required | Value |
@@ -150,7 +156,7 @@
 |----------|-----------|---------|----------|-------|
 | `KDIVE_LIBVIRT_ALLOCATION_CAP` | reconciler, worker | `1` | no | Per-host concurrent-Allocation cap. |
 | `KDIVE_LIBVIRT_BOOT_WINDOW_S` | reconciler, server, worker | `900` | no | Native-KVM base window (seconds) for the regular boot readiness poll — the window within which the guest must emit the kdive-ready marker after domain start. Defaults to 900 s (15 min), which accommodates kdump.service arming (the kdive-ready marker orders After=kdump.service) on slow hosts such as POWER9 and large first-dracut builds. Foreign (TCG-emulated) guests scale this by tcg_deadline_multiplier(accel) (ADR-0341). The window is a ceiling, not a fixed wait — boot returns the instant the marker appears. It also bounds the local-libvirt provision/reprovision first-boot wait (ADR-0680). The server also snapshots local external-boot readiness and recovery deadlines from this base window at request admission (ADR-0684). |
-| `KDIVE_LIBVIRT_CONSOLE_ROOT` | worker | `/var/lib/kdive/console` | no | Fixed local root containing per-System console logs for this worker process. |
+| `KDIVE_LIBVIRT_CONSOLE_ROOT` | reconciler, server, worker | `/var/lib/kdive/console` | no | Local root of the console logs, one for each System. The server and the reconciler read the logs of the worker, to see whether a guest crashed, so all need the same value. |
 | `KDIVE_LIBVIRT_CUSTOMIZATION_BOOT_WINDOW_S` | reconciler, worker | `1800` | no | Native-KVM base window (seconds) for the customization boot's completion poll. 30 minutes. Foreign (TCG-emulated) guests scale this by tcg_deadline_multiplier(accel) (ADR-0341). This is a provisional default absorbing mirror/network fetch variance; a live-proof measurement will re-pin it. |
 | `KDIVE_LIBVIRT_EXTERNAL_BOOT_CAPACITY_BYTES` | worker | — | no | Per-activation external-boot materialization ceiling in bytes (ADR-0602). |
 | `KDIVE_LIBVIRT_RECOVERY_ROOT` | worker | — | no | Provider-owned root holding one local external-boot recovery point per activation (ADR-0586), and staging one activation's boot payloads beneath <system_id>/<run_id>/ — a kernel, an initrd and a module tarball per concurrent activation — so size it for those, not for JSON evidence alone. Those payload directories are created on demand and are not reclaimed yet (#2212). Must be an existing owner-only directory — mode 0700, owned by the running worker account — which the recovery stores re-check on every open. Two conditions the stores cannot check for themselves and provisioning must supply: every ancestor directory of this path must be owned by root or by the worker account and must not be group- or world-writable, because the per-open checks constrain only the final component; and the worker process umask must not clear an owner bit (0700 and 0077 are fine, 0177 is not), because a masked mkdir yields a directory that fails the mode-0700 check it was just created to satisfy. This is a PER-SLOT value, not a host-wide one: each fixed live-worker slot has its own root, so it belongs in that slot's environment and never in the shared /etc/kdive/kdive.env, where it would fail the startup preflight of every process that cannot own it. It has no default: an unset root is rejected by name rather than silently assumed, and leaving it unset keeps the dormant external-boot path off. |

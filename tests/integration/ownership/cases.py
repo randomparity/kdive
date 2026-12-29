@@ -1,13 +1,12 @@
 """Drive the handoffs with a live queue and committed observations."""
 
 import asyncio
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Literal
 from uuid import UUID, uuid4
 
-from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
 
 from kdive.artifacts.catalog.registration import register_artifact_row
@@ -50,8 +49,6 @@ from tests.integration.ownership.workers import (
     Attempt,
     Shared,
     finish,
-    interrupt,
-    lease,
     running,
 )
 from tests.mcp._seed import seed_run_on_system
@@ -61,7 +58,6 @@ AUTH = Authorizing(principal="user-1", agent_session="s", project="proj")
 OPERATIONS = {
     "provision": "create",
     "capture": "capture",
-    "after-write": "capture",
     "teardown": "destroy",
 }
 
@@ -142,26 +138,6 @@ class Case:
     system: UUID
     capture_run: UUID | None = None
     protected_run: ProtectedRun | None = None
-    published_while_held: str | None = None
-
-    async def held(self) -> None:
-        shared = self.run.shared
-        domain = domain_name(self.system)
-        assert dict(shared.domains) == {domain: self.system}
-        async with self.pool.connection() as conn:
-            state = await (
-                await conn.execute(
-                    "SELECT s.state,a.state,s.domain_name FROM systems s JOIN allocations a "
-                    "ON a.id=s.allocation_id WHERE s.id=%s",
-                    (self.system,),
-                )
-            ).fetchone()
-        assert state == ("crashed", "granted", domain)
-        assert len(shared.history) == 1
-        assert self.capture_run
-        await captures(
-            self.pool, self.store, self.capture_run, tuple(shared.history), states=["capturing"]
-        )
 
     async def final(self, outcome: Outcome) -> None:
         winner = outcome.actors[-1]
@@ -183,28 +159,14 @@ class Case:
 
     async def published(self, outcome: Outcome, result: str) -> None:
         assert self.capture_run
-        effects = outcome.effects
-        states = ["capturing"] * (len(outcome.actors) - 1) + ["published"]
-        assert [e.actor for e in effects] == list(outcome.actors)
-        pair = await captures(self.pool, self.store, self.capture_run, effects, states=states)
-        assert pair and result == pair
-        async with self.pool.connection() as conn:
-            await self.require_winner(conn)
-            assert await sweep_vmcore_retention(conn, self.store, 30) == len(outcome.actors) - 1
-            await self.require_winner(conn)
-        states = ["retired"] * (len(outcome.actors) - 1) + ["published"]
-        assert (
-            await captures(self.pool, self.store, self.capture_run, effects, states=states) == pair
-        )
-
-    async def require_winner(self, conn: AsyncConnection) -> None:
-        run = await (
-            await conn.execute(
-                "SELECT state,system_id,vmcore_retired_at FROM runs WHERE id=%s",
-                (self.capture_run,),
+        assert [e.actor for e in outcome.effects] == list(outcome.actors)
+        for _ in range(2):  # retention must not touch it
+            pair = await captures(
+                self.pool, self.store, self.capture_run, outcome.effects, states=["published"]
             )
-        ).fetchone()
-        assert run == ("succeeded", self.system, None), "winning Run unavailable"
+            assert pair and result == pair
+            async with self.pool.connection() as conn:
+                assert await sweep_vmcore_retention(conn, self.store, 30) == 0
 
 
 async def protected_artifact(
@@ -235,7 +197,6 @@ async def setup(
     pool: AsyncConnectionPool, url: str, bucket: Bucket, shared: Shared, point: str
 ) -> Case:
     operation = OPERATIONS[point]
-    selected = None if point in ("provision", "capture", "teardown") else point
     store = bucket.open()
     protected_run = None
     capture_run = None
@@ -283,69 +244,31 @@ async def setup(
                 f"{system}:provision",
             )
     actor = Actor(job.id, f"a-{uuid4()}", 1)
-    run = Attempt(url, bucket, actor, job.dispatch_lane, shared, selected)
+    run = Attempt(url, bucket, actor, job.dispatch_lane, shared, None)
     return Case(pool, store, run, operation, system, capture_run, protected_run)
 
 
-async def handoff(case: Case, child: Any, *, loss: bool) -> Actor:
-    run = case.run
-    deadline = interrupt(run)
-    await case.held()
-    if loss:
-        finish(child, kill=True)
-    lease(run, expire=deadline)
-    successor = Actor(run.actor.job, f"b-{uuid4()}", 2)
-    with running(replace(run, actor=successor, point=None)) as other:
-        finish(other)
-    before = settlement(run.url, successor, case.system)
-    if not loss:
-        assert child.is_alive() and not run.shared.resume.is_set()
-        assert case.capture_run
-        pair = await captures(
-            case.pool,
-            case.store,
-            case.capture_run,
-            tuple(run.shared.history),
-            states=["capturing", "published"],
-        )
-        assert pair and pair == before[4]
-        case.published_while_held = pair
-        run.shared.resume.set()
-        finish(child)
-        assert ("resumed", run.point) in list(run.shared.receipts)
-        assert settlement(run.url, successor, case.system) == before
-    return successor
-
-
-def experiment(url: str, bucket: Bucket, point: str, *, loss: bool = False) -> Outcome:
+def experiment(url: str, bucket: Bucket, point: str) -> Outcome:
     async def drive(shared: Shared) -> Outcome:
         async with open_pool(url) as pool:
             case = await setup(pool, url, bucket, shared, point)
             run = case.run
             actors = (run.actor,)
             with running(run) as child:
-                if run.point:
-                    actors += (await handoff(case, child, loss=loss),)
-                else:
-                    finish(child)
+                finish(child)
             acks = [r for r in shared.receipts if r[0] == "ack"]
-            assert acks == [("ack", actors[-1], True)], "unexpected settlement"
+            assert acks == [("ack", run.actor, True)], "unexpected settlement"
             outcome = Outcome(
                 tuple(shared.history),
                 case.operation,
                 case.system,
                 actors,
-                case.published_while_held,
             )
             await case.final(outcome)
             return outcome
 
     with SPAWN.Manager() as manager:
-        shared = Shared.create(manager)
-        try:
-            return asyncio.run(drive(shared))
-        finally:
-            shared.resume.set()
+        return asyncio.run(drive(Shared.create(manager)))
 
 
 def check_stop(url: str) -> tuple[ToolResponse, ToolResponse, UUID]:
