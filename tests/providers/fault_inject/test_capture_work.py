@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from base64 import b64encode
 from collections.abc import Callable, MutableMapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from hashlib import sha256
 from typing import Any
 from unittest.mock import patch
 from uuid import UUID, uuid4
@@ -64,7 +66,12 @@ class _Store:
         if self.fail_after is not None and len(self.objects) > self.fail_after:
             raise CategorizedError("reply lost", category=ErrorCategory.INFRASTRUCTURE_FAILURE)
         return StoredArtifact(
-            request.key, "etag", request.sensitivity, request.retention_class, "v1"
+            request.key,
+            "etag",
+            request.sensitivity,
+            request.retention_class,
+            "v1",
+            request.digest(),
         )
 
 
@@ -90,6 +97,9 @@ class _Lab:
         output = self.call(method, execution)
         assert self.store.objects[output.redacted.key] == self.store.objects[output.raw.key]
         assert output.raw_size_bytes == len(self.store.objects[output.raw.key])
+        for stored in (output.raw, output.redacted):
+            digest = sha256(self.store.objects[stored.key]).digest()
+            assert stored.sha256_b64 == b64encode(digest).decode()
         return self.store.objects[output.raw.key]
 
     def call(self, method: CaptureMethod = _KDUMP, execution: UUID | None = None) -> CaptureOutput:

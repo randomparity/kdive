@@ -3,24 +3,33 @@
 from __future__ import annotations
 
 import asyncio
+from base64 import b64encode
 from collections.abc import Awaitable, Callable
+from hashlib import sha256
 from typing import Any
 from unittest.mock import patch
+from uuid import UUID
 
 import psycopg
 import pytest
 
+from kdive.db.repositories import ARTIFACTS
 from kdive.domain.capture import CaptureMethod
+from kdive.domain.catalog.artifacts import Artifact, Sensitivity
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import JobKind, dispatch_lane_for_kind
 from kdive.jobs.handlers.artifacts import vmcore
 from kdive.jobs.handlers.change_guard import PROVED_ON_FAKE, FakeCase
+from kdive.mcp.responses import ToolResponse
+from kdive.mcp.tools import jobs as jobs_tools
 from kdive.providers.fault_inject import work
 from kdive.providers.fault_inject._common import fake_core
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from kdive.providers.fault_inject.retrieve import FaultInjectRetrieve
 from kdive.reconciler.cleanup.artifacts.vmcore_retention import sweep_vmcore_retention
+from kdive.security.authz.rbac import Role
 from kdive.store.objectstore import ObjectStore
+from tests.integration.conftest import request_context
 from tests.integration.ownership.converted import Scene, cancel, request_capture, run_scene
 from tests.store.conftest import minio_store as minio_store
 
@@ -151,6 +160,13 @@ def test_an_undisturbed_capture(migrated_url: str, authority_role_dsns: _Dsns) -
             world.job.id,
         )
         assert row["same"]
+        (saved,) = await world.rows(
+            "SELECT raw_key, redacted_key, raw_sha256, redacted_sha256 "
+            "FROM vmcore_capture_executions"
+        )
+        for kind in ("raw", "redacted"):
+            stored = sha256(world.store.objects[saved[f"{kind}_key"]]).digest()
+            assert saved[f"{kind}_sha256"] == b64encode(stored).decode()
         assert await world.rows("SELECT 1 FROM object_write_leases") == []
 
     _run(migrated_url, authority_role_dsns, drive)
@@ -222,6 +238,168 @@ def test_a_failed_capture_frees_the_system_and_may_be_repeated(
         await _expect(world, job="queued", results=["partial"], published=False)
         assert await world.work() is not None
         await _expect(world, job="succeeded", results=["partial", "completed"], published=True)
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+@pytest.mark.parametrize("failing", ["artifact", "audit"])
+def test_a_core_is_published_completely_or_not_at_all(
+    migrated_url: str, authority_role_dsns: _Dsns, failing: str
+) -> None:
+    """The second artifact row, or the audit after both rows, cannot be saved."""
+
+    async def drive(world: Scene) -> None:
+        insert, failed = ARTIFACTS.insert, psycopg.errors.DeadlockDetected("deadlock detected")
+
+        async def insert_raw_only(conn: psycopg.AsyncConnection, row: Artifact) -> Artifact:
+            if row.sensitivity is Sensitivity.REDACTED:
+                raise failed
+            return await insert(conn, row)
+
+        with (
+            patch.object(type(ARTIFACTS), "insert", lambda _self, *args: insert_raw_only(*args))
+            if failing == "artifact"
+            else patch.object(vmcore.audit, "record", side_effect=failed)
+        ):
+            assert await world.work() is not None
+        assert len(world.store.objects) == 2
+        await _expect(world, job="queued", results=["completed"], published=False)
+        assert await world.work() is not None
+        await _expect(world, job="succeeded", results=["completed", "completed"], published=True)
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+async def _someone_waits(world: Scene) -> None:
+    """Wait until a session of this test's database waits for the lock of another one."""
+    async with asyncio.timeout(30):
+        while not await world.rows(
+            "SELECT 1 FROM pg_stat_activity "
+            "WHERE datname = current_database() AND wait_event_type = 'Lock'"
+        ):
+            await asyncio.sleep(0.01)
+
+
+async def _ask_to_cancel(world: Scene) -> ToolResponse:
+    ctx = request_context(Role.ADMIN)
+    return await jobs_tools.cancel_job(world.pool, ctx, str(world.job.id))
+
+
+def test_a_cancel_before_the_publication_bars_it(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    """Both objects are stored. The cancel has the job's row, and the publication waits for it."""
+
+    async def drive(world: Scene) -> None:
+        lock_job, save_end, locked = jobs_tools._locked_job_state, vmcore.save_end, asyncio.Event()
+
+        async def lock_first(*args: Any) -> Any:
+            state = await lock_job(*args)
+            locked.set()
+            await _someone_waits(world)
+            return state
+
+        async with asyncio.TaskGroup() as tasks:
+
+            async def publish_second(*args: Any, **kwargs: Any) -> Any:
+                assert len(world.store.objects) == 2
+                canceled.append(tasks.create_task(_ask_to_cancel(world)))
+                async with asyncio.timeout(30):
+                    await locked.wait()
+                return await save_end(*args, **kwargs)
+
+            canceled: list[asyncio.Task[ToolResponse]] = []
+            with (
+                patch.object(jobs_tools, "_locked_job_state", lock_first),
+                patch.object(vmcore, "save_end", publish_second),
+            ):
+                assert await world.work() is not None
+        assert [task.result().status for task in canceled] == ["canceled"]
+        await _expect(world, job="canceled", results=["completed"], published=False)
+        assert await world.work() is None, "a canceled capture was repeated"
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_cancel_during_the_publication_comes_too_late(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        complete = vmcore.complete_job
+        canceled: list[asyncio.Task[ToolResponse]] = []
+
+        async with asyncio.TaskGroup() as tasks:
+
+            async def cancel_meanwhile(*args: Any, **kwargs: Any) -> Any:
+                canceled.append(tasks.create_task(_ask_to_cancel(world)))
+                await _someone_waits(world)
+                return await complete(*args, **kwargs)
+
+            with patch.object(vmcore, "complete_job", cancel_meanwhile):
+                assert await world.work() is not None
+        (answer,) = [task.result() for task in canceled]
+        assert (answer.status, answer.data["current_status"]) == ("error", "succeeded")
+        await _expect(world, job="succeeded", results=["completed"], published=True)
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_claim_lost_before_the_publication_bars_it(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        save_end = vmcore.save_end
+
+        async def publish_late(*args: Any, **kwargs: Any) -> Any:
+            assert len(world.store.objects) == 2
+            await world.lease_expired()
+            await world.held()
+            return await save_end(*args, **kwargs)
+
+        with patch.object(vmcore, "save_end", publish_late):
+            assert await world.work(renew=False) is not None
+        await _expect(world, job="running", results=["completed"], published=False)
+        await _repeated(world, "completed")
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_claim_that_runs_out_during_the_publication_is_not_taken_over(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        complete = vmcore.complete_job
+
+        async def outlive_the_lease(*args: Any, **kwargs: Any) -> Any:
+            await world.lease_expired()
+            assert await world.work() is None, "another worker took the job"
+            return await complete(*args, **kwargs)
+
+        with patch.object(vmcore, "complete_job", outlive_the_lease):
+            assert await world.work(renew=False) is not None
+        await _expect(world, job="succeeded", results=["completed"], published=True)
+        assert await world.work() is None
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_failed_kdump_is_never_replaced_by_another_method(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        asked: list[CaptureMethod] = []
+
+        def no_core(_self: object, _system: UUID, _run: UUID, method: CaptureMethod, **_: UUID):
+            asked.append(method)
+            raise CategorizedError("no core", category=ErrorCategory.READINESS_FAILURE)
+
+        with patch.object(FaultInjectRetrieve, "capture", no_core):
+            while await world.work() is not None:
+                pass
+        assert asked == [CaptureMethod.KDUMP] * 3
+        await _expect(world, job="failed", results=["partial"] * 3, published=False)
+        jobs = await world.rows("SELECT payload->>'method' AS method FROM jobs")
+        assert jobs == [{"method": "kdump"}]
 
     _run(migrated_url, authority_role_dsns, drive)
 

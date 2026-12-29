@@ -34,6 +34,7 @@ from kdive.providers.core.runtime import (
     BootstrapKeyCapabilities,
     ChangeRecovery,
     ConsoleCapabilities,
+    DebugCapabilities,
     ProviderRuntime,
     ProviderSupport,
     RootfsCapabilities,
@@ -57,6 +58,7 @@ from kdive.providers.ports.lifecycle import (
     IntrospectionMode,
 )
 from kdive.providers.ports.traffic import TrafficCaptureOperationPorts
+from kdive.providers.ports.work_status import WorkStatusPort
 from kdive.providers.shared.runtime_paths import libvirt_system_handle
 from kdive.security.authz.rbac import Role
 from kdive.security.secrets.secret_registry import SecretRegistry
@@ -205,6 +207,8 @@ def provider_resolver(
     hotplugger: object | None = None,
     forced_unplug_devices: frozenset[HotplugDeviceKind] = frozenset(),
     guest_crash: GuestCrashPort | None = AlwaysCrashed(),  # noqa: B008 - it has no state
+    debug: DebugCapabilities | None = None,
+    work_status: WorkStatusPort | None = None,
 ) -> ProviderResolver:
     """Return a local-libvirt resolver with optional fake runtime ports.
 
@@ -276,6 +280,8 @@ def provider_resolver(
         ),
         change_recovery=TEST_CHANGE_RECOVERY,
         guest_crash=guest_crash,
+        debug=debug,
+        work_status=work_status,
         rootfs=RootfsCapabilities(validator=lambda _: None),
         platform_root_cmdline=platform_root_cmdline,
         bootstrap_key=(
