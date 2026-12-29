@@ -162,6 +162,7 @@ def test_disabled_telemetry_is_noop(migrated_url: str) -> None:
         ("running", "power_cycle", "completed", True),
         ("running", "power_cycle", "unknown", True),
         ("running", "teardown", "completed", True),
+        ("running", "install", "completed", True),
         ("running", "power_cycle", "nothing", False),
         ("running", "debug_continue", "completed", False),
     ],

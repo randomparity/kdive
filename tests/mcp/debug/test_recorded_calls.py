@@ -407,6 +407,11 @@ def test_the_end_of_the_lease_ends_a_forgotten_session(migrated_url: str) -> Non
         await world.call("debug.list_threads")
         attachment = _attachment(world)
         await _set(world, "UPDATE debug_sessions SET created_at = now() - interval '3 hours'")
+        await _set(
+            world,
+            "UPDATE effects SET begun_at = begun_at - interval '4 hours', "
+            "closed_at = closed_at - interval '4 hours' WHERE operation = 'install'",
+        )
 
         async def reconcile() -> None:
             async with world.pool.connection() as conn:

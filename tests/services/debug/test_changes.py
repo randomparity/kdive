@@ -217,7 +217,7 @@ def test_a_refused_call_is_neither_made_nor_saved(
 
 @pytest.mark.parametrize(
     "operation",
-    ["provision", "teardown", "boot", "force_crash"]
+    ["provision", "teardown", "install", "boot", "force_crash"]
     + ["power_on", "power_off", "power_cycle", "power_reset"],
 )
 @pytest.mark.parametrize("result", ["completed", "partial", "nothing"])
@@ -252,7 +252,7 @@ def test_a_restart_that_was_running_when_the_session_started_makes_it_outdated(
     _run(migrated_url, authority_role_dsns, drive)
 
 
-@pytest.mark.parametrize("operation", ["install", "authorize_ssh_key", "diagnostic_sysrq"])
+@pytest.mark.parametrize("operation", ["authorize_ssh_key", "diagnostic_sysrq"])
 def test_a_change_that_leaves_the_guest_running_keeps_the_session(
     migrated_url: str, authority_role_dsns: Callable[[str], str], operation: str
 ) -> None:
@@ -525,6 +525,10 @@ async def _booted(case: _Case) -> None:
     await _after(case, "boot", "completed")
 
 
+async def _installed(case: _Case) -> None:
+    await _after(case, "install", "completed")
+
+
 @pytest.mark.parametrize(
     ("prepare", "how"),
     [
@@ -541,6 +545,7 @@ async def _booted(case: _Case) -> None:
         (_lease_ended, Leave.UNTOUCHED),
         (_powered_off, Leave.UNTOUCHED),
         (_booted, Leave.UNTOUCHED),
+        (_installed, Leave.UNTOUCHED),
         (_unknown, Leave.UNTOUCHED),
     ],
 )

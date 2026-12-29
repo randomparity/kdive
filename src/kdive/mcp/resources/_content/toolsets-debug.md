@@ -29,13 +29,14 @@ is benign: the early-boot handler has already consumed the option.
 At the end of a gdb session its breakpoints and watchpoints are removed and the guest runs on, also if
 gdb had halted it. The guest of a paused System stays halted. `guest_execution` in the reply says how the
 guest was left: `running`, `halted`, or `unknown` if gdb did not answer now or earlier, or if the
-guest was powered off, booted or replaced, or was already in an unknown state.
+guest was powered off, installed, booted or replaced, or was already in an unknown state.
 
 A gdb session has no time limit. **A session that you forget keeps its guest halted**, so end it when you
 are done. Any contributor of the project can do that; `debug.list_sessions` lists the sessions. KDIVE ends
 a gdb session by itself when
 
 - the lease of the System ends or the System is torn down or reprovisioned,
+- a kernel is installed in the System with `runs.install`,
 - the guest is booted, powered on or off, power-cycled, reset or crashed by KDIVE, or
 - the server stops or restarts. At a normal stop gdb leaves each guest as at `debug.end_session`, and the
   reconciler ends the sessions afterwards.
@@ -71,7 +72,7 @@ end of the session. The first call of a session attaches gdb, so it is recorded 
 | `code` or `reason` | What happened | What to do |
 |---|---|---|
 | `not_live` | The session has ended | `debug.start_session` |
-| `session_outdated` | The guest was restarted, crashed or replaced after the session had started, or the server was restarted | `debug.end_session`, then `debug.start_session` |
+| `session_outdated` | A kernel was installed, or the guest was restarted, crashed or replaced, after the session had started, or the server was restarted | `debug.end_session`, then `debug.start_session` |
 | `system_not_ready` | The System is not ready or paused, or is about to be torn down | `systems.get` |
 | `debugger_result_unknown` | An earlier call was cut off, because gdb did not answer or the server was lost, and nobody can tell what it did | `runs.boot` with `force=true`, `control.power` with `off`, `systems.reprovision` or `systems.teardown` |
 | `change_result_unknown` | Nobody can tell what an install, boot, power action or SysRq command did | `systems.reprovision` or `systems.teardown` |

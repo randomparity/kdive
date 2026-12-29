@@ -1022,7 +1022,10 @@ is read under its lock:
 |---|---|
 | In use, or crashed | It detaches, and the guest runs |
 | Paused | It interrupts a running guest and is killed. The guest stays halted, as a paused one must |
-| Being restored, replaced or torn down, without a lease, powered off or booted since, or with an unknown result | It is killed and sends nothing, and nothing is recorded |
+| Being restored, replaced or torn down, without a lease, powered off, installed or booted since, or with an unknown result | It is killed and sends nothing, and nothing is recorded |
+
+An install counts because it powers the guest off to write modules into its disk. After one that writes none,
+the guest runs on, or stays halted if gdb had halted it, until the Run is booted.
 
 If gdb does not answer, it is killed and the result is `unknown`, as for every debugger call. A held System
 or a change that could not be saved leaves gdb attached; the server tries again every 30 seconds.

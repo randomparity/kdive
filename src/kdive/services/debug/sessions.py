@@ -32,8 +32,9 @@ RESTARTED_SQL: LiteralString = (
     "WHERE r.id = d.run_id AND e.closed_at > d.created_at AND e.operation = ANY(%(restarts)s) "
     "AND e.result IS DISTINCT FROM 'nothing')"
 )
-# These end the process that ran the guest, and gdb's connection with it.
-ENDS_PROCESS: tuple[str, ...] = ("provision", "teardown", "boot", "power_off")
+# These end the process that ran the guest, and gdb's connection with it. An install does so if it
+# writes modules into the disk; its record does not say whether it did.
+ENDS_PROCESS: tuple[str, ...] = ("provision", "teardown", "install", "boot", "power_off")
 # After any of these the session is no longer about the guest that it was started for.
 RESTARTS_GUEST: tuple[str, ...] = (
     *ENDS_PROCESS,

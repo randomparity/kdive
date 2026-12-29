@@ -334,8 +334,8 @@ async def _require_same_guest(
         raise unknown.error()
     if await restarted_since(conn, session_id, RESTARTS_GUEST):
         raise _refusal(
-            "the guest was restarted, crashed or replaced after this session had started; end it "
-            "and start a new session",
+            "a kernel was installed, or the guest was restarted, crashed or replaced, after this "
+            "session had started; end it and start a new session",
             "session_outdated",
         )
     return system
