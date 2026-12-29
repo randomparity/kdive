@@ -658,7 +658,9 @@ offer_accepted() {
 
 # Run a command with the right sudo flavor for the mode. Interactive => plain `sudo` (a password
 # prompt is desired when a human just consented); `-y`/non-TTY => `sudo -n` (never block). A
-# credential pre-flight separates an escalation failure from a package failure. Returns 77 when
+# credential pre-flight separates an escalation failure from a package failure. Interactively,
+# `sudo -v` runs only if `sudo -n true` fails: by default `-v` asks for a password unless every
+# sudoers entry of the user is NOPASSWD, even when the command itself needs none. Returns 77 when
 # escalation is unavailable so the caller can skip with a message instead of hanging.
 run_privileged() {
   ((EUID == 0)) && {
@@ -676,7 +678,7 @@ run_privileged() {
     }
     sudo -n "$@"
   else
-    sudo -v || {
+    sudo -n true 2>/dev/null || sudo -v || {
       printf "  sudo authentication failed; re-run as root to install: %s\n" "$*" >&2
       return 77
     }

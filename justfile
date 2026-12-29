@@ -173,7 +173,7 @@ _TEST_XDIST := _TEST_WORKERS + ' --dist worksteal'
 # collects parametrized tests in the same order. It defaults to 0 but is overridable: the
 # weekly test-ordering workflow sets the run number as a concrete seed, records it in the
 # log and job summary, and surfaces order-dependent assertions reproducibly with
-# `PYTHONHASHSEED=<seed> just test` (#2065). That workflow also runs `test-collect-order`
+# `PYTHONHASHSEED=<seed> just test-shard <shard>` (#2065). That workflow also runs `test-collect-order`
 # under the fixed seeds 1 and 2, directly detecting parametrization backed by an unsorted
 # set from the resulting ordered node-id diff (#2072).
 #
@@ -196,15 +196,20 @@ test *ARGS:
 
 
 # CI partitions the ordinary suite by path; local test/ci still run every selected test.
-# New test paths belong to other automatically. Both shards retain the gate's marker exclusion,
+# New test paths belong to other automatically. Every shard retains the gate's marker exclusion,
 # parallelism, hash seed and failure output. Each invocation owns its own test backends.
+# stack-scripts takes about half of the time that is left after mcp-db (#4053).
 test-shard shard:
     #!/usr/bin/env bash
     set -euo pipefail
     case '{{shard}}' in
       mcp-db) paths=(tests/mcp tests/db) ;;
-      other) paths=(tests --ignore=tests/mcp --ignore=tests/db) ;;
-      *) echo 'expected shard: mcp-db or other' >&2; exit 2 ;;
+      stack-scripts) paths=(tests/integration/live_stack tests/scripts) ;;
+      other)
+        paths=(tests --ignore=tests/mcp --ignore=tests/db
+          --ignore=tests/integration/live_stack --ignore=tests/scripts)
+        ;;
+      *) echo 'expected shard: mcp-db, stack-scripts or other' >&2; exit 2 ;;
     esac
     PYTHONHASHSEED="${PYTHONHASHSEED:-0}" uv run python -m pytest -m "{{_TEST_MARKERS}}" {{_TEST_XDIST}} -q --tb=short "${paths[@]}"
 
