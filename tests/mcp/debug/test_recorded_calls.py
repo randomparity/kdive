@@ -424,6 +424,15 @@ def test_an_attach_and_a_detach_name_the_user_whose_call_caused_them(migrated_ur
     _run(migrated_url, drive)
 
 
+def test_an_audited_read_that_fails_leaves_no_entry(migrated_url: str) -> None:
+    async def drive(world: _World) -> None:
+        failed = ToolResponse.failure(world.session, ErrorCategory.CONFIGURATION_ERROR)
+        assert await _call_as(world, "second", "debug.read_memory", lambda: failed) is failed
+        assert _entries(migrated_url) == []
+
+    _run(migrated_url, drive)
+
+
 def test_a_call_that_is_refused_because_the_guest_runs_records_nothing(migrated_url: str) -> None:
     async def drive(world: _World) -> None:
         await world.call("debug.list_threads")
