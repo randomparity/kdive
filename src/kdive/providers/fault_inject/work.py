@@ -85,6 +85,7 @@ class AcceptedWork:
     text: bytes = b""  # what "write" writes
     core: CoreUpload | None = None  # what a capture stores; None if there is no core
     stored: tuple[StoredArtifact, ...] = ()
+    dump: bool = False  # the capture's dump file is on the host
     conflict: bool = False  # another object was at the destination
     unclear: bool = False  # the store failed, and the object may be there or not
     found: WorkFound | None = None
@@ -139,12 +140,22 @@ class FaultInjectWork:
         *,
         text: bytes = b"",
         core: CoreUpload | None = None,
+        dump: bool = False,
         failure: ErrorCategory = ErrorCategory.INFRASTRUCTURE_FAILURE,
     ) -> AcceptedWork:
         """Accept a call and return once it has finished; raise if it did not complete."""
         key = uuid4()
         self._accepted[key] = AcceptedWork(
-            change, system_id, domain_name, steps, host, kernel, text, core, failure=failure
+            change,
+            system_id,
+            domain_name,
+            steps,
+            host,
+            kernel,
+            text,
+            core,
+            dump=dump and core is not None,
+            failure=failure,
         )
         if not self._delayed:
             self._end(key, len(steps))
@@ -162,6 +173,16 @@ class FaultInjectWork:
                 category=work.failure,
             )
         return work
+
+    def executions(self) -> list[UUID]:
+        """Answer ``CaptureSpoolPort``: the captures whose dump file is still there."""
+        works = list(self._accepted.values())
+        return [work.core.execution_id for work in works if work.dump and work.core is not None]
+
+    def remove(self, execution_id: UUID) -> None:
+        for key, work in list(self._accepted.items()):
+            if work.core is not None and work.core.execution_id == execution_id:
+                self._accepted[key] = replace(work, dump=False)
 
     def make_recorded[T](
         self, change: RecordedChange, target: ChangeTarget, call: Callable[[], T]

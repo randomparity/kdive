@@ -107,7 +107,7 @@ def test_run_worker_wires_heartbeat_readiness_and_telemetry(
 
     monkeypatch.setattr("kdive.jobs.assembly.build_handler_registry", _registry)
     assembly = SimpleNamespace(
-        resolver=object(),
+        resolver=SimpleNamespace(runtimes=lambda: ()),
         object_stores=SimpleNamespace(store=object()),
         capture_supervisor=SimpleNamespace(dispose_recovery_spool=lambda operation_id: True),
     )

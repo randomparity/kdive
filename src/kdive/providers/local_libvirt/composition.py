@@ -117,6 +117,7 @@ from kdive.providers.local_libvirt.reaping import (
     LibvirtInfraReaper,
     LocalLibvirtCaptureReaper,
 )
+from kdive.providers.local_libvirt.retrieve.host_dump_capture import HostDumpSpool
 from kdive.providers.local_libvirt.retrieve.provider import LocalLibvirtRetrieve
 from kdive.providers.local_libvirt.rootfs_build import LocalLibvirtRootfsBuildPlane
 from kdive.providers.local_libvirt.settings import (
@@ -513,6 +514,7 @@ def build_runtime(
         external_boot=external_boot,
         external_boot_preparation=external_boot,
         external_boot_recovery_objects=external_boot,
+        capture_spool=HostDumpSpool(),
         change_recovery=build_change_recovery(config.require(LIBVIRT_URI)),
         domain_presence=LibvirtDomainPresence(lambda: libvirt.open(config.require(LIBVIRT_URI))),
         # ADR-0208: advertise the core-producing capture methods local can actually fetch a vmcore

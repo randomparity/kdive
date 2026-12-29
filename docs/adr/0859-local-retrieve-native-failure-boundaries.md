@@ -40,3 +40,9 @@ this does not guarantee immediate handle release or deletion on a broken filesys
   not invalidate completed bytes; preserve the result and log bounded cleanup evidence.
 - **Add another runtime service or generic runner.** judgment: guestfs already coordinates local
   retrieve domains and supplies host-dump helpers; one three-caller boundary suffices.
+
+### Amendment (2026-12-29): a dump whose end is not known stays (#4074)
+
+One undelivered-spool failure no longer removes the file at once: a lost connection to libvirt during
+the dump. libvirt may still write the file. The worker removes it later, as the amendment on dump
+files of lost captures in [ADR 0902](0902-claim-begin-settle-and-recover-job-work.md) says.

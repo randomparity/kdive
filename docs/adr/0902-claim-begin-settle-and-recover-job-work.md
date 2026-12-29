@@ -1086,3 +1086,33 @@ it may have changed the guest. The record of the change does not name the user e
 its rows can be missing. If the server ends before it could save the end of a call, the entry is lost with it.
 The reconciler then closes the change and writes its own entry, which does not name the user. An
 entry that is saved late has the time at which it was saved, not that of the call.
+
+### Amendment (2026-12-29): dump files of lost captures (#4074)
+
+This adds to the amendment on capturing a vmcore what happens to the file that `host_dump` writes on
+the host. Before, a capture that lost its worker left that file there forever.
+
+- **When.** The file is removed once the recorded change of its capture is closed. So it stays while
+  the provider may still write it, by the two proofs above. A worker closes the change of its own
+  capture only after its provider call has returned, and then it no longer reads the file. That also
+  holds after a cancel or a lost claim.
+- **Which.** The directory is named after the ID in `vmcore_capture_executions`, which is saved with
+  the change before the call. A directory without such a row is left alone, and so is a link or
+  anything that a capture did not create.
+- **Who.** The worker, when it starts and then every minute, because it created the file. A failure is
+  logged and tried again. It holds up neither the jobs nor the end of the worker.
+- **A lost reply.** If a worker loses its connection to libvirt during the dump, it no longer removes
+  the file at once, because libvirt may still write it. The same cleanup removes it later.
+
+The rule is the same for every provider. A provider only lists and removes its files, through an
+optional port. Remote libvirt keeps its dumps in volumes and gets this with #3934.
+
+**Limits.** Files from before this version, files that the database does not name, and files of a slot
+without a worker stay. The
+[retention runbook](../operating/runbooks/vmcore-retention.md#dump-files-on-the-host) says how to
+remove them.
+
+**Considered and rejected**
+
+- **Remove them in the reconciler.** judgment: it may run on another host, and it did not create them.
+- **Queue a job.** verified: a job can be given to a dispatch lane, not to one worker slot.

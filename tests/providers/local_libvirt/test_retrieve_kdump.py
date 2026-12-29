@@ -175,7 +175,7 @@ def _kdump_capture_via_reader(reader: _FakeReader, spool: Path) -> None:
         read_vmcore_build_id=lambda _d: pytest.fail("build-id seam used on a no-core path"),
         read_vmcore_build_id_from_file=lambda _p: pytest.fail("build-id seam used"),
         extract_redacted_from_file=lambda _p: pytest.fail("redaction seam used"),
-        host_dump_capture=lambda _s: pytest.fail("host_dump seam used on the kdump path"),
+        host_dump_capture=lambda *_: pytest.fail("host_dump seam used on the kdump path"),
         secret_registry=SecretRegistry(),
     )
     retriever.capture(_SYS, _RUN, CaptureMethod.KDUMP, execution_id=uuid4())

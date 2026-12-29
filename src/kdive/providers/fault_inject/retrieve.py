@@ -57,18 +57,26 @@ class FaultInjectRetrieve:
             data = fake_core(system_id, guest.generation)
         no_core = guest.gone or (method is CaptureMethod.HOST_DUMP and guest.power is None)
         keys = vmcore_keys(TENANT, run_id, method, execution_id)
-        done = self._work.run(
-            RecordedChange(
-                self._invocation.identity, self._invocation.claim_number, "capture_vmcore"
-            ),
-            system_id,
-            name,
-            ("write_raw", "write_redacted"),
-            core=None if no_core else CoreUpload(execution_id, *keys, data),
-            failure=ErrorCategory.READINESS_FAILURE
-            if no_core
-            else ErrorCategory.INFRASTRUCTURE_FAILURE,
-        )
+        try:
+            done = self._work.run(
+                RecordedChange(
+                    self._invocation.identity, self._invocation.claim_number, "capture_vmcore"
+                ),
+                system_id,
+                name,
+                ("write_raw", "write_redacted"),
+                dump=method is CaptureMethod.HOST_DUMP,
+                core=None if no_core else CoreUpload(execution_id, *keys, data),
+                failure=ErrorCategory.READINESS_FAILURE
+                if no_core
+                else ErrorCategory.INFRASTRUCTURE_FAILURE,
+            )
+        except TimeoutError:
+            raise  # The reply is lost, so the provider may still write the dump.
+        except Exception:
+            self._work.remove(execution_id)
+            raise
+        self._work.remove(execution_id)
         raw, redacted = done.stored
         return CaptureOutput(
             raw=raw,

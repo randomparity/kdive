@@ -21,6 +21,7 @@ from kdive.profiles.provider_policy import ProfilePolicy
 from kdive.profiles.provisioning import RootfsSource
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.ports.authority import AuthorityCapability
+from kdive.providers.ports.capture_spool import CaptureSpoolPort
 from kdive.providers.ports.console import ConsoleReader, ConsoleSnapshotter
 from kdive.providers.ports.debug import (
     AttachSeam,
@@ -263,6 +264,8 @@ class ProviderRuntime:
     guest_crash: GuestCrashPort | None = None
     # Absent where an interrupted change could never be proved finished, so none may start (#3940).
     change_recovery: ChangeRecovery | None = None
+    # Dump files that a lost capture leaves on the worker's host. None if captures leave none there.
+    capture_spool: CaptureSpoolPort | None = None
 
     def __post_init__(self) -> None:
         if (self.support.supports_diagnostic_sysrq or self.support.supports_crash_watch) and (
