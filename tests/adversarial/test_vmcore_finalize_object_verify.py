@@ -439,9 +439,9 @@ def test_the_redacted_sibling_is_verified_too(migrated_url: str) -> None:
     asyncio.run(_run())
 
 
-@pytest.mark.parametrize("key_of", [_raw_key, _redacted_key])
+@pytest.mark.parametrize(("name", "key_of"), [("raw", _raw_key), ("redacted", _redacted_key)])
 def test_an_object_with_another_digest_commits_no_row(
-    migrated_url: str, key_of: Callable[[str], str]
+    migrated_url: str, name: str, key_of: Callable[[str], str]
 ) -> None:
     async def _run() -> None:
         async with _pool(migrated_url) as pool:
@@ -450,7 +450,7 @@ def test_an_object_with_another_digest_commits_no_row(
             store.wrong_digest[key_of(run_id)] = "digest-of-some-other-bytes"
 
             async with pool.connection() as conn:
-                with pytest.raises(CategorizedError) as caught:
+                with pytest.raises(CategorizedError, match=f"its {name} object") as caught:
                     await run_claimed(
                         vmcore_plane.capture_handler,
                         conn,
@@ -458,7 +458,7 @@ def test_an_object_with_another_digest_commits_no_row(
                         resolver=provider_resolver(retriever=_FakeRetriever(run_id)),
                         artifact_store=store,
                     )
-            assert caught.value.details["object_key"] == key_of(run_id)
+            assert caught.value.details == {"reason": "vmcore_checksum_mismatch"}
             assert await _artifact_count(pool, run_id) == 0
 
     asyncio.run(_run())
@@ -498,7 +498,7 @@ def test_an_object_that_a_provider_returns_without_a_digest_commits_no_row(
         async with _pool(migrated_url) as pool:
             run_id, job = await _seeded_capture_job(pool)
             async with pool.connection() as conn:
-                with pytest.raises(CategorizedError, match="without its SHA-256"):
+                with pytest.raises(CategorizedError, match="without its SHA-256") as caught:
                     await run_claimed(
                         vmcore_plane.capture_handler,
                         conn,
@@ -506,6 +506,7 @@ def test_an_object_that_a_provider_returns_without_a_digest_commits_no_row(
                         resolver=provider_resolver(retriever=_NoDigest(run_id)),
                         artifact_store=_VerifyStore(_stored_capture(run_id)),
                     )
+            assert caught.value.terminal, "the provider would return the same again"
             assert await _artifact_count(pool, run_id) == 0
 
     asyncio.run(_run())

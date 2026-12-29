@@ -22,10 +22,10 @@ from tests.support.effects import hold_system, release_hold
 INSERT = (
     "INSERT INTO vmcore_capture_executions "
     "(id, run_id, job_id, job_attempt, method, raw_key, redacted_key, change_id, state, legacy, "
-    "retry_at, raw_sha256) "
+    "retry_at, raw_sha256, redacted_sha256) "
     "VALUES (%(id)s, %(run_id)s, %(job_id)s, %(job_attempt)s, %(method)s, %(raw_key)s, "
     "%(redacted_key)s, %(change_id)s, %(state)s, %(legacy)s, %(retry_at)s, "
-    "%(raw_sha256)s)"
+    "%(raw_sha256)s, %(redacted_sha256)s)"
 )
 PUBLISH = (
     "UPDATE vmcore_capture_executions SET state = 'published', published_at = now(), "
@@ -59,6 +59,7 @@ def _row(**values: Any) -> dict[str, Any]:
         "legacy": False,
         "retry_at": None,
         "raw_sha256": None,
+        "redacted_sha256": None,
         **values,
     }
     raw, redacted = vmcore_keys("local", row["run_id"], CaptureMethod(row["method"]), row["id"])
@@ -102,6 +103,7 @@ def test_a_worker_records_and_publishes_its_capture_once(
         {"legacy": True},
         {"retry_at": "now"},
         {"raw_sha256": "early"},
+        {"redacted_sha256": "early"},
         {"raw_key": "local/runs/other/raw", "redacted_key": "local/runs/other/raw-redacted"},
         {"redacted_key": "local/runs/other/vmcore-redacted"},
         "another run",
@@ -261,7 +263,8 @@ def test_an_upgrade_to_0231_keeps_cores_and_a_running_capture(
     with monkeypatch.context() as patch:
         patch.setattr(migrate, "discover_migrations", lambda *_: older)
         migrate.apply_migrations(pg_conn)
-    insert = INSERT.replace(", raw_sha256", "").replace(", %(raw_sha256)s", "")
+    insert = INSERT.replace(", raw_sha256, redacted_sha256", "")
+    insert = insert.replace(", %(raw_sha256)s, %(redacted_sha256)s", "")
     publish = PUBLISH.replace(", raw_sha256 = 'd1', redacted_sha256 = 'd2'", "")
     assert "sha256" not in insert + publish
 

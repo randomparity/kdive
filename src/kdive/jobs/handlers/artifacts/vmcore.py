@@ -284,13 +284,13 @@ def _require_stored(
             raise CategorizedError(
                 "provider returned a vmcore object without its SHA-256",
                 category=ErrorCategory.INFRASTRUCTURE_FAILURE,
+                terminal=True,
             )
         head = store.head(stored.key)
         if (
             head is None
             or head.version_id != stored.version_id
             or head.etag != stored.etag
-            or head.checksum_sha256 not in (None, stored.sha256_b64)
             or head.metadata.get("vmcore-execution") != str(execution.id)
             or head.metadata.get("vmcore-kind") != "capture"
             or head.sensitivity != stored.sensitivity
@@ -312,6 +312,13 @@ def _require_stored(
                 category=ErrorCategory.CONFIGURATION_ERROR,
                 details={"reason": "vmcore_checksum_missing"},
                 terminal=True,
+            )
+        if head.checksum_sha256 != stored.sha256_b64:
+            raise CategorizedError(
+                "the vmcore was not published, because the object store reports another SHA-256 "
+                f"for its {name} object than KDIVE sent",
+                category=ErrorCategory.INFRASTRUCTURE_FAILURE,
+                details={"reason": "vmcore_checksum_mismatch"},
             )
 
 

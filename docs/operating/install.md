@@ -21,17 +21,22 @@ plus `s3:GetObjectVersion`, `s3:GetBucketVersioning`, `s3:ListBucketVersions`, a
 S3 versioning response does not expose MinIO's prefix/folder exclusions, so the operator must
 verify that provider-specific policy separately for an external store.
 
-Upload a disposable probe, record the `VersionId` returned by `put-object`, then fetch that exact
-version with `aws s3api get-object --version-id "$version_id" --bucket "$bucket" --key
-"$probe_key" /tmp/kdive-version-probe`. Delete that exact version after the bytes compare equal.
-Do not start KDIVE until this exact-version read succeeds with the runtime identity.
+Upload a disposable probe file and give its SHA-256:
 
-The store must also keep the SHA-256 of an object and return it. Uploads and vmcore captures are refused
-otherwise. Write the probe with `--checksum-sha256 "$(openssl dgst -sha256 -binary "$probe" | base64)"`,
-then check that `aws s3api head-object --checksum-mode ENABLED --bucket "$bucket" --key "$probe_key"`
-prints the same value as `ChecksumSHA256`. If it prints none, a capture job fails with
-`vmcore_checksum_missing` and no core is published. After the store is fixed, ask again with
-`vmcore.fetch` while the System is still `crashed`.
+```bash
+aws s3api put-object --bucket "$bucket" --key "$probe_key" --body "$probe" \
+  --checksum-sha256 "$(openssl dgst -sha256 -binary "$probe" | base64)"
+aws s3api head-object --bucket "$bucket" --key "$probe_key" --checksum-mode ENABLED
+aws s3api get-object --bucket "$bucket" --key "$probe_key" --version-id "$version_id" \
+  /tmp/kdive-version-probe
+```
+
+`version_id` is the `VersionId` that `put-object` returned. Delete that exact version after the bytes
+compare equal. Do not start KDIVE until this exact-version read succeeds with the runtime identity.
+
+`head-object` must print the same `ChecksumSHA256` as `put-object`. Uploads and vmcore captures are
+refused otherwise: a capture job fails with `vmcore_checksum_missing` and no core is published. After
+the store is fixed, ask again with `vmcore.fetch` while the System is still `crashed`.
 
 KDIVE presigns object-store URLs with SigV4, which signs the `Host` header. Set
 `KDIVE_S3_ENDPOINT_URL` to the one address every consumer reaches: the server, workers, MCP
