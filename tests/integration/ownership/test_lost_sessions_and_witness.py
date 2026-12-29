@@ -1,8 +1,8 @@
-"""Every operation through a loss of its database sessions, and an outage of the witness (#3945).
+"""Recorded operations through a loss of all database sessions, and a witness outage (#3945).
 
-``test_converted.py`` has both for a provision and a teardown. The loss of the sessions during
-``debug.continue`` and the debugger's other recorded calls after the attach is not covered yet; it
-waits for #4082.
+``test_converted.py`` has both for a provision and a teardown. ``debug_detach`` is not covered yet.
+The loss of the sessions during ``debug.continue`` and the debugger's other recorded calls after the
+attach is not covered yet; it waits for #4082.
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ from tests.integration.ownership.interrupted import (
     Dsns,
     each,
     end_call,
+    install_refused,
     killed_during,
     open_change,
     recorded,
@@ -56,11 +57,12 @@ async def _goes_on(world: Scene, guests: Guests, change: Change, *, killed: bool
     else:
         # The scene of a boot forgets the call of the install before it.
         assert len(world.accepted) == len(done) - (change is BOOT), "a call was not recorded"
-    (job,) = await world.rows("SELECT state, failure_context FROM jobs WHERE id = %s", world.job.id)
+    (job,) = await world.rows("SELECT state FROM jobs WHERE id = %s", world.job.id)
     # Nobody read the output of the SysRq command, and it is not sent twice.
-    assert job["state"] == ("failed" if change is SYSRQ or gdb_lost else "succeeded")
     if gdb_lost:
-        assert job["failure_context"]["failure_detail_reason"] == "debugger_result_unknown"
+        await install_refused(world)
+    else:
+        assert job["state"] == ("failed" if change is SYSRQ else "succeeded")
     assert await world.work() is None
 
 

@@ -23,6 +23,7 @@ from tests.integration.ownership.interrupted import (
     BOOT,
     CAPTURE,
     CRASH,
+    DEBUGGER,
     INSTALL,
     KEY,
     POWER,
@@ -32,6 +33,7 @@ from tests.integration.ownership.interrupted import (
     each,
     end_call,
     expire_lease,
+    install_refused,
     killed_during,
     lose_result,
     open_change,
@@ -138,10 +140,13 @@ def test_a_teardown_waits_for_both_proofs_of_the_change_before_it(
             await open_change(world, change)
             await world.reconcile()
             result = "partial" if change is KEY else "completed"
-            # A failed install ends its Run, so ADR 0902 lets it be repeated before the teardown.
+            # ADR 0902 does not make an install give way to a waiting teardown, because a failed
+            # install ends its Run.
             then = [("install", "completed")] if change is INSTALL else []
             job = "succeeded" if then or change in _KNOWN_BY_ITS_CALL else "failed"
             await _removed_once(world, slot, change, result, teardown, run, then=then, job=job)
+            if change in DEBUGGER:
+                await install_refused(world)
 
     run_change(migrated_url, authority_role_dsns, guests, change, drive)
 

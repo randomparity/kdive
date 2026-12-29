@@ -239,6 +239,13 @@ async def recorded(world: Scene) -> list[tuple[str, str | None]]:
     return [(row["operation"], row["result"]) for row in rows]
 
 
+async def install_refused(world: Scene) -> None:
+    """Expect that the waiting install failed because gdb was lost with its server."""
+    (job,) = await world.rows("SELECT state, failure_context FROM jobs WHERE id = %s", world.job.id)
+    assert job["state"] == "failed"
+    assert job["failure_context"]["failure_detail_reason"] == "debugger_result_unknown"
+
+
 async def open_change(world: Scene, change: Change) -> None:
     """Expect that ``change`` is the only unfinished one."""
     assert await recorded(world) == [*change.before, (change.call.value, None)]

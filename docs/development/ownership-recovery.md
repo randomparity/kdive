@@ -74,13 +74,13 @@ nothing destroys the guest before both proofs, whichever comes first; an SSH key
 the end of its worker. It also requests a teardown or a reprovision after a change with an unknown
 result, which an SSH key change never has. The guest is destroyed once, and the artifact of its Run
 remains. `test_current_install.py` has the reprovision after an install and a boot, and a System that
-crashed for a capture cannot be reprovisioned. If a server is lost while its gdb is attached, the
-state of the guest is unknown, so an install that waited for the debugger is refused.
+crashed for a capture cannot be reprovisioned.
 
 `test_lost_sessions_and_witness.py` ends every database session during the call, and restarts the
-host while the witness is out. It also covers both calls of a reprovision. The loss of all sessions
-during `debug.continue`, or another recorded call of the debugger after the attach, is not covered
-yet and waits for #4082.
+host while the witness is out. It also covers both calls of a reprovision. If a server is lost while
+its gdb is attached, the state of the guest is unknown, so an install that waited for the debugger is
+refused. The loss of all sessions during `debug.continue`, or another recorded call of the debugger
+after the attach, is not covered yet and waits for #4082.
 
 ## Metered capacity
 
