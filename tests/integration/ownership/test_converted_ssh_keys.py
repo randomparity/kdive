@@ -278,6 +278,25 @@ def test_no_key_is_added_to_a_system_that_is_leaving(run: _Run, guests: Guests, 
     run(drive)
 
 
+def test_no_key_is_added_to_a_guest_in_an_unknown_state(run: _Run, guests: Guests) -> None:
+    async def drive(world: Scene) -> None:
+        change, _worker = await hold_system(world.owner, world.system, operation="power_cycle")
+        await release_hold(world.owner, change, result="unknown")
+        refused = await world.ask_for_key(f"{AGENT_KEY}-2")
+        assert refused.data["reason"] == "change_result_unknown"
+        assert refused.suggested_next_actions == ["systems.reprovision", "systems.teardown"]
+        assert await world.work() is not None
+        (job,) = await world.rows(
+            "SELECT state, failure_context->>'failure_detail_reason' AS reason "
+            "FROM jobs WHERE id = %s",
+            world.job.id,
+        )
+        assert job == {"state": "failed", "reason": "change_result_unknown"}
+        assert guests.count("calls") == 0
+
+    run(drive)
+
+
 def _changed_after_the_probe(change: Callable[[], Awaitable[None]]) -> Any:
     """Run ``change`` after the handler has looked at the System and before it saves its change."""
     original = ssh_authorize.load_system_bootstrap_private_key

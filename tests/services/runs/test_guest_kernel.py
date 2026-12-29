@@ -7,6 +7,7 @@ import asyncio
 import psycopg
 import pytest
 
+from kdive.services.effects import EffectOperation
 from kdive.services.runs.guest_kernel import KernelRefusal, guest_unknown, kernel_refusal
 from tests.reconciler.conftest import seed_run, seed_system
 from tests.support.effects import hold_system, release_hold, save_install
@@ -51,5 +52,53 @@ def test_only_an_unknown_result_puts_the_install_in_doubt(
             expected = KernelRefusal.UNKNOWN if result == "unknown" else None
             assert await kernel_refusal(conn, run) is expected
             assert await guest_unknown(conn, system) is expected
+
+    asyncio.run(drive())
+
+
+_DEBUGGER = [operation.value for operation in EffectOperation if operation.startswith("debug_")]
+_UNKNOWN, _DEBUG = KernelRefusal.UNKNOWN, KernelRefusal.UNKNOWN_DEBUGGER
+
+
+@pytest.mark.parametrize(
+    ("changes", "refusal", "when_the_process_ends"),
+    [
+        *(([(operation, "unknown")], _DEBUG, None) for operation in _DEBUGGER),
+        ([("debug_step", "partial")], None, None),
+        # Only a finished power-off or boot has ended the process.
+        ([("debug_step", "unknown"), ("power_off", "completed")], None, None),
+        ([("debug_step", "unknown"), ("boot", "completed")], None, None),
+        ([("debug_step", "unknown"), ("power_off", "partial")], _DEBUG, None),
+        ([("debug_step", "unknown"), ("boot", "partial")], _DEBUG, None),
+        ([("debug_step", "unknown"), ("power_on", "completed")], _DEBUG, None),
+        ([("debug_step", "unknown"), ("power_cycle", "completed")], _DEBUG, None),
+        ([("debug_step", "unknown"), ("power_reset", "completed")], _DEBUG, None),
+        ([("power_off", "completed"), ("debug_step", "unknown")], _DEBUG, None),
+        # With both kinds the stricter rule counts, in either order.
+        ([("debug_step", "unknown"), ("power_off", "unknown")], _UNKNOWN, _UNKNOWN),
+        ([("power_reset", "unknown"), ("debug_step", "unknown")], _UNKNOWN, _UNKNOWN),
+        ([("power_reset", "unknown"), ("power_off", "completed")], _UNKNOWN, _UNKNOWN),
+    ],
+)
+def test_an_unknown_debugger_call_counts_until_the_process_of_the_guest_has_ended(
+    migrated_url: str,
+    changes: list[tuple[str, str]],
+    refusal: KernelRefusal | None,
+    when_the_process_ends: KernelRefusal | None,
+) -> None:
+    async def drive() -> None:
+        async with await psycopg.AsyncConnection.connect(migrated_url, autocommit=True) as conn:
+            system = await seed_system(conn)
+            await save_install(conn, run := await seed_run(conn, system))
+            for operation, result in changes:
+                change, _ = await hold_system(conn, system, operation=operation)
+                await release_hold(conn, change, result=result)
+            assert await kernel_refusal(conn, run) is refusal
+            assert await guest_unknown(conn, system) is refusal
+            for answer in (
+                await kernel_refusal(conn, run, ends_process=True),
+                await guest_unknown(conn, system, ends_process=True),
+            ):
+                assert answer is when_the_process_ends
 
     asyncio.run(drive())
