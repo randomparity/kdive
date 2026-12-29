@@ -61,7 +61,7 @@ def test_a_host_with_another_block_fails_the_cell(monkeypatch: pytest.MonkeyPatc
 
 def test_a_server_without_the_provider_blocks_the_cell_and_names_the_setting() -> None:
     async def refuse(*_: object) -> ToolResponse:
-        data = {"kind": "fault-inject", "available": "local-libvirt"}
+        data: dict[str, Any] = {"kind": "fault-inject", "available": ["local-libvirt"]}
         return ToolResponse.failure("host", ErrorCategory.CONFIGURATION_ERROR, data=data)
 
     caller = SimpleNamespace(base_url="http://127.0.0.1:8000", token=str, call=refuse)
