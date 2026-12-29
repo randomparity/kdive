@@ -1,8 +1,8 @@
 """A guest is removed once, and its slot reused, only after an interrupted change (#3945).
 
 #3933 asks for a teardown after each retained operation of cases 3 to 8. Snapshots, devices,
-traffic capture, drgn-live and ``resume`` record nothing yet (#3951), nor does the debugger's
-detach (#3989).
+traffic capture, drgn-live and ``resume`` record nothing yet (#3951). The end of a debug session is
+not covered yet.
 """
 
 from __future__ import annotations
@@ -23,7 +23,6 @@ from tests.integration.ownership.interrupted import (
     BOOT,
     CAPTURE,
     CRASH,
-    DEBUGGER,
     INSTALL,
     KEY,
     POWER,
@@ -43,9 +42,6 @@ from tests.integration.ownership.test_slot_return import Slot
 from tests.reconciler.conftest import seed_run
 
 _REPORT = b"what the Run saved"
-# A failed install ends its Run, so ADR 0902 lets an install go before a waiting teardown. It is
-# made again after its own interrupted call. In the scenes of the debugger it was requested first.
-_INSTALLS_FIRST = [INSTALL, *DEBUGGER]
 # The end of these calls is all that their job needs, so it succeeds.
 _KNOWN_BY_ITS_CALL = [*POWER, CRASH]
 
@@ -142,7 +138,8 @@ def test_a_teardown_waits_for_both_proofs_of_the_change_before_it(
             await open_change(world, change)
             await world.reconcile()
             result = "partial" if change is KEY else "completed"
-            then = [("install", "completed")] if change in _INSTALLS_FIRST else []
+            # A failed install ends its Run, so ADR 0902 lets it be repeated before the teardown.
+            then = [("install", "completed")] if change is INSTALL else []
             job = "succeeded" if then or change in _KNOWN_BY_ITS_CALL else "failed"
             await _removed_once(world, slot, change, result, teardown, run, then=then, job=job)
 

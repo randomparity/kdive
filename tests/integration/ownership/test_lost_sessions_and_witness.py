@@ -33,8 +33,13 @@ from tests.integration.ownership.interrupted import (
 _TEARDOWN = REPROVISION[0]
 
 
-async def _goes_on(world: Scene, guests: Guests, change: Change, result: str = "completed") -> None:
-    """Expect that the hold is over, and that the next worker does only what is still needed."""
+async def _goes_on(world: Scene, guests: Guests, change: Change, *, killed: bool) -> None:
+    """Expect that the hold is over, and that the next worker does only what is still needed.
+
+    ``killed`` says that the caller is gone, and not only its database sessions.
+    """
+    result = "partial" if killed and change is KEY else "completed"
+    gdb_lost = killed and change in DEBUGGER
     done = [*change.before, (change.call.value, result)]
     assert await recorded(world) == done
     assert await world.work() is not None, "the job was not released"
@@ -43,7 +48,7 @@ async def _goes_on(world: Scene, guests: Guests, change: Change, result: str = "
         done.append((change.call.value, "completed"))
     elif change is _TEARDOWN:
         done.append(("provision", "completed"))
-    elif change in DEBUGGER:
+    elif change in DEBUGGER and not gdb_lost:
         done.append(("install", "completed"))  # it waited for the debugger
     assert await recorded(world) == done
     if change is KEY:
@@ -51,9 +56,11 @@ async def _goes_on(world: Scene, guests: Guests, change: Change, result: str = "
     else:
         # The scene of a boot forgets the call of the install before it.
         assert len(world.accepted) == len(done) - (change is BOOT), "a call was not recorded"
-    (job,) = await world.rows("SELECT state FROM jobs WHERE id = %s", world.job.id)
+    (job,) = await world.rows("SELECT state, failure_context FROM jobs WHERE id = %s", world.job.id)
     # Nobody read the output of the SysRq command, and it is not sent twice.
-    assert job["state"] == ("failed" if change is SYSRQ else "succeeded")
+    assert job["state"] == ("failed" if change is SYSRQ or gdb_lost else "succeeded")
+    if gdb_lost:
+        assert job["failure_context"]["failure_detail_reason"] == "debugger_result_unknown"
     assert await world.work() is None
 
 
@@ -75,7 +82,7 @@ def test_losing_every_database_session_during_the_call(
             await world.held(job=change.job_state)
             await open_change(world, change)
             end()
-        await _goes_on(world, guests, change)
+        await _goes_on(world, guests, change, killed=False)
 
     run_change(migrated_url, authority_role_dsns, guests, change, drive)
 
@@ -98,6 +105,6 @@ def test_a_reboot_during_a_witness_outage_keeps_the_hold(
             await open_change(world, change)
             await witness_end()
             await world.reconcile()
-            await _goes_on(world, guests, change, "partial" if change is KEY else "completed")
+            await _goes_on(world, guests, change, killed=True)
 
     run_change(migrated_url, authority_role_dsns, guests, change, drive)
