@@ -6,9 +6,11 @@ read-only operator cells. Each functional body seeds what its tool needs through
 harness login's seeding writes (ADR-0769), observes the effect in the evidence database, the
 object store, the configured ``systems.toml`` or the authority daemon, and restores what it
 changed. Cell-owned runtime hosts are local-libvirt rows whose URI names the server's own
-listener; nothing is provisioned on them. ``ops.reconcile_now`` and ``resources.drain`` run inside
-the authority-owned System frame on an inner run, ``images.prune_expired`` inside the catalog
-System frame. The snapshot adds the platform rows a cell targets to the per-project one.
+listener; nothing is provisioned on them. A cell that places work uses a fault-inject host instead:
+the reconciler can read a KDIVE host ID only for that kind (ADR-0903, #4079).
+``ops.reconcile_now`` and ``resources.drain`` run inside the authority-owned System frame on an
+inner run, ``images.prune_expired`` inside the catalog System frame. The snapshot adds the platform
+rows a cell targets to the per-project one.
 ``docs/operating/runbooks/live-testing.md`` covers the lane and the run.
 """
 
@@ -37,6 +39,7 @@ from kdive.diagnostics.contributions.multiarch_gdb import (
     PSERIES_FADUMP_ID,
 )
 from kdive.domain.accounting.cost import KCU_QUANTUM
+from kdive.domain.catalog.resources import HostBlock
 from kdive.domain.errors import ErrorCategory
 from kdive.inventory.loader import load_inventory_optional
 from kdive.inventory.model import InventoryDoc
@@ -118,6 +121,7 @@ _ATTEMPTS = 3
 _INTERVAL_S = DEFAULT_INTERVAL.total_seconds()
 _POLL_S = 2.0
 _CLAIM_DEADLINE_S = 120.0
+_OPEN_DEADLINE_S = 3 * _INTERVAL_S  # the reconciler reads a new host's ID in its next pass
 _HOST_CAPS = {"vcpus": 2, "memory_mb": 2048}
 _PROBE = {"vcpus": 1, "memory_gb": 1, "disk_gb": 1}
 _LIVE = ("granted", "active", "releasing")
@@ -281,6 +285,38 @@ class _Hosts:
         self.ids.append(env.object_id)
         return await _one_row(self.db_url, _HOST, (env.object_id,))
 
+    async def add_open(self, owner: str, *, cost_class: str | None = None) -> dict[str, Any]:
+        """Register a fault-inject host owned by ``owner``; return its row once it takes work."""
+        cost_class = cost_class or await _lane_cost_class(self.db_url)
+        args = _host_args(self.caller.base_url, owner, cost_class)
+        del args["host_uri"]  # the fault-inject kind takes none
+        args["kind"] = "fault-inject"
+        result = await self.caller.call("resources.register", args, self._admin(owner))
+        assert isinstance(result, ToolResponse), "resources.register answered a list"
+        if result.data.get("kind") == "fault-inject" and "available" in result.data:
+            raise ScenarioStop(
+                Outcome.BLOCKED,
+                "the stack does not compose the fault-inject provider; set KDIVE_FAULT_INJECT=1 "
+                "on the server, worker and reconciler",
+            )
+        self.ids.append(one(result).object_id)
+        return await self._until_open(result.object_id)
+
+    async def _until_open(self, host_id: str) -> dict[str, Any]:
+        deadline = time.monotonic() + _OPEN_DEADLINE_S
+        while (row := await _one_row(self.db_url, _HOST, (host_id,)))["host_block"] is not None:
+            if time.monotonic() >= deadline:
+                closed = (
+                    f"the new host still has host block {row['host_block']} "
+                    f"after {_OPEN_DEADLINE_S:.0f} s"
+                )
+                if row["host_block"] == HostBlock.NOT_READ:
+                    hint = "; set KDIVE_FAULT_INJECT=1 on the reconciler and see that it runs"
+                    raise ScenarioStop(Outcome.BLOCKED, closed + hint)
+                raise AssertionError(closed)
+            await asyncio.sleep(_POLL_S)
+        return row
+
     async def place(self, project: str, host_id: str) -> ToolResponse:
         """The placement probe: request ``host_id`` in ``project``; a grant is tracked."""
         token = self.caller.token(Grants(f"{project}-placer", (project,), {project: "contributor"}))
@@ -296,8 +332,12 @@ class _Hosts:
 
         An explicit host that is cordoned (or not ``available``) yields no placement candidate,
         which admission answers ``configuration_error``; a capacity, budget or quota denial is
-        ``allocation_denied`` or ``quota_exceeded`` and fails this check.
+        ``allocation_denied`` or ``quota_exceeded`` and fails this check. A host ID block gets the
+        same answer (ADR-0903), so the row must show that the cordon or health is the only reason.
         """
+        row = await _one_row(self.db_url, _HOST, (host_id,))
+        assert row["host_block"] is None, f"host block {row['host_block']} refuses it, not a cordon"
+        assert row["cordoned"] or row["status"] != "available", "neither cordoned nor unavailable"
         before = await _rows(self.db_url, _ALLOCATIONS_OF, (project,))
         result = await self.place(project, host_id)
         assert result.error_category == ErrorCategory.CONFIGURATION_ERROR.value, (
@@ -445,7 +485,7 @@ async def _deregister_body(caller: HttpCaller, grants: Grants, *, db_url: str) -
     workload = await _workload(db_url)
     token = caller.token(grants)
     async with _hosts(caller, db_url) as hosts:
-        idle, busy = await hosts.add(workload), await hosts.add(workload)
+        idle, busy = await hosts.add_open(workload), await hosts.add_open(workload)
         held = await hosts.granted(workload, str(busy["id"]))
         refused = await caller.call(
             "resources.deregister", {"resource_id": str(busy["id"])}, token, discover=True
@@ -512,7 +552,7 @@ async def _set_scheduling_body(
     workload = await _workload(db_url)
     token = caller.token(grants)
     async with _hosts(caller, db_url) as hosts:
-        host_id = str((await hosts.add(workload))["id"])
+        host_id = str((await hosts.add_open(workload))["id"])
         args = {"resource_id": host_id, "state": "cordoned"}
         one(await caller.call("resources.set_scheduling", args, token, discover=True))
         row = await _one_row(db_url, _HOST, (host_id,))
@@ -533,7 +573,7 @@ async def _set_capacity_body(
     workload = await _workload(db_url)
     token = caller.token(grants)
     async with _hosts(caller, db_url) as hosts:
-        host_id = str((await hosts.add(workload))["id"])
+        host_id = str((await hosts.add_open(workload))["id"])
         first = await hosts.granted(workload, host_id)
         denial: dict[str, object] = {}
         for cap in (1, 2):
@@ -584,7 +624,7 @@ async def _set_coeff_body(caller: HttpCaller, grants: Grants, *, db_url: str) ->
         actor.call, "ops.set_cost_class_coeff", restore, actor.token(_restorer(grants))
     )
     async with _restoring(put_back, "the coefficient"), _hosts(caller, db_url) as hosts:
-        host_id = str((await hosts.add(workload, cost_class=COST_CLASS))["id"])
+        host_id = str((await hosts.add_open(workload, cost_class=COST_CLASS))["id"])
         for coeff in (1, 2):
             args = {"cost_class": COST_CLASS, "coeff": str(coeff)}
             env = one(
