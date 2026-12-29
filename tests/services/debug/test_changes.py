@@ -29,9 +29,11 @@ from kdive.providers.ports.work_status import (
     WorkFound,
     WorkState,
 )
+from kdive.security import audit
 from kdive.services.debug import changes as debug_changes
 from kdive.services.debug.changes import DebugChanges, Leave
 from kdive.services.effects import EffectOperation, EffectResult, SystemHeld, is_held
+from tests.mcp.debug.session_support import request_context
 from tests.reconciler.conftest import connect, seed_debug_session, seed_run, seed_system
 from tests.support.effects import add_service_run, hold_system, release_hold
 
@@ -331,6 +333,62 @@ def test_an_end_that_was_not_saved_is_saved_later(
         await case.changes.save_unsaved()
         assert await case.results() == [("debug_breakpoint", "completed", "service")]
         assert case.calls == 1 and not case.changes._unsaved
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+async def _entry(conn: psycopg.AsyncConnection) -> None:
+    event = audit.AuditEvent("debug.set_breakpoint", "debug_sessions", uuid4(), "set", {}, "proj")
+    await audit.record(conn, request_context(), event)
+
+
+async def _make_audited(case: _Case, entry: debug_changes.AuditEntry = _entry) -> str:
+    session = await DEBUG_SESSIONS.get(case.owner, case.session)
+    assert session is not None
+    return await case.changes.make(
+        case.runtime, session, BREAKPOINT, lambda: "answer", lambda _answer: entry
+    )
+
+
+async def _entries(case: _Case) -> int:
+    cursor = await case.owner.execute("SELECT 1 FROM audit_log")
+    return len(await cursor.fetchall())
+
+
+def test_a_change_stays_open_as_long_as_its_audit_entry_is_not_saved(
+    migrated_url: str, authority_role_dsns: Callable[[str], str]
+) -> None:
+    async def drive(case: _Case) -> None:
+        broken = True
+
+        async def entry(conn: psycopg.AsyncConnection) -> None:
+            await _entry(conn)
+            if broken:
+                raise psycopg.OperationalError("connection lost")
+
+        assert await _make_audited(case, entry) == "answer"
+        assert await case.held() and await _entries(case) == 0
+        broken = False
+        await case.changes.save_unsaved()
+        assert not await case.held() and await _entries(case) == 1
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_lost_reply_to_the_end_does_not_repeat_the_audit_entry(
+    migrated_url: str, authority_role_dsns: Callable[[str], str]
+) -> None:
+    async def drive(case: _Case) -> None:
+        async def saved_but_lost(conn: psycopg.AsyncConnection) -> None:
+            await _entry(conn)
+            await conn.execute("COMMIT")
+            raise psycopg.OperationalError("connection lost")
+
+        assert await _make_audited(case, saved_but_lost) == "answer"
+        assert case.changes._unsaved and await _entries(case) == 1
+        await case.changes.save_unsaved()
+        assert not case.changes._unsaved and await _entries(case) == 1
+        assert await case.results() == [("debug_breakpoint", "completed", "service")]
 
     _run(migrated_url, authority_role_dsns, drive)
 

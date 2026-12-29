@@ -87,6 +87,7 @@ end of the session. The first call of a session attaches gdb, so it is recorded 
 | `transport_stall` | gdb did not answer, or died, and was ended. If it dies while `debug.continue` waits, the error comes only at the end of the wait | `debug.end_session`, then `debug.start_session` |
 | `debugger_lost` | gdb was ended after an earlier `transport_stall` | `debug.end_session`, then `debug.start_session` |
 | `change_not_saved` | The database did not confirm the record, so gdb was not called | Call again |
+| `audit_not_saved` | The audit entry of a call that changes no guest could not be saved, so its answer is withheld | Call again |
 
 After a `transport_stall` of a call that changes the guest, the System is held until KDIVE has proved that
 the virtual machine will not carry out the call later. That usually takes less than a second. The result

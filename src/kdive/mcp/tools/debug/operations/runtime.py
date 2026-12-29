@@ -34,6 +34,7 @@ from typing import Protocol
 from uuid import UUID
 from weakref import WeakValueDictionary
 
+import psycopg
 from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
 
@@ -76,7 +77,7 @@ from kdive.providers.shared.debug_common.gdbmi.policy.debuginfo import close_att
 from kdive.security import audit
 from kdive.security.authz.context import RequestContext
 from kdive.serialization import JsonValue
-from kdive.services.debug.changes import DebugChanges, GuestExecution, Leave
+from kdive.services.debug.changes import AuditEntry, DebugChanges, GuestExecution, Leave
 from kdive.services.effects import EffectOperation, SystemHeld
 from kdive.services.runs.guest_kernel import GUEST_UNKNOWN, KernelRefusal
 
@@ -213,7 +214,11 @@ async def _finish_task[T](task: asyncio.Future[T]) -> T:
 
 class _Record(Protocol):
     async def __call__[T](
-        self, session: DebugSession, operation: EffectOperation, call: Callable[[], T]
+        self,
+        session: DebugSession,
+        operation: EffectOperation,
+        call: Callable[[], T],
+        entry_for: Callable[[T], AuditEntry | None],
     ) -> T: ...
 
 
@@ -275,6 +280,10 @@ class DebugEngineRuntime:
     @property
     def engine(self) -> GdbMiEngine:
         return self._engine
+
+    @property
+    def records_changes(self) -> bool:
+        return self._record is not None
 
     def lock_for(self, session_id: str) -> asyncio.Lock:
         with self._locks_guard:
@@ -382,13 +391,17 @@ class DebugEngineRuntime:
         *,
         while_running: bool = False,
         change: EffectOperation | None = None,
+        entry: AuditEntry | None = None,
     ) -> ToolResponse:
-        """Attach if needed and run ``op``, which makes ``change`` if it changes the guest."""
+        """Attach if needed and run ``op``, which makes ``change`` if it changes the guest.
+
+        ``entry`` is saved with the end of ``change`` if ``op`` succeeds.
+        """
         if self._closing:
             raise CategorizedError(
                 "debug runtime is shutting down", category=ErrorCategory.INFRASTRUCTURE_FAILURE
             )
-        task = asyncio.create_task(self._attach_and_run(session, op, while_running, change))
+        task = asyncio.create_task(self._attach_and_run(session, op, while_running, change, entry))
         self._active[task] = str(session.id)
         try:
             return await _finish_task(task)
@@ -401,6 +414,7 @@ class DebugEngineRuntime:
         op: _EngineOp,
         while_running: bool,
         change: EffectOperation | None,
+        entry: AuditEntry | None,
     ) -> ToolResponse:
         if str(session.id) in self._lost:
             raise CategorizedError(
@@ -421,7 +435,12 @@ class DebugEngineRuntime:
         )
         if attachment.execution == "running" and not while_running:
             raise inferior_running()
-        return await self._call(session, change, lambda: op(self._engine, attachment))
+        return await self._call(
+            session,
+            change,
+            lambda: op(self._engine, attachment),
+            entry_for=lambda answer: entry if answer.error_category is None else None,
+        )
 
     async def _end_predecessors(self, session: DebugSession) -> None:
         """Let the gdb of an ended session leave the port, which serves one connection at a time.
@@ -451,11 +470,12 @@ class DebugEngineRuntime:
         call: Callable[[], T],
         *,
         attaching: bool = False,
+        entry_for: Callable[[T], AuditEntry | None] = lambda _answer: None,
     ) -> T:
         watched = functools.partial(self._end_if_stalled, str(session.id), call, attaching)
         if change is None or self._record is None:
             return await asyncio.to_thread(watched)
-        return await self._record(session, change, watched)
+        return await self._record(session, change, watched, entry_for)
 
     def _end_if_stalled[T](self, session_id: str, call: Callable[[], T], attaching: bool) -> T:
         """Make the blocking ``call``. If gdb does not answer, kill it and refuse later calls."""
@@ -820,9 +840,9 @@ async def _run_engine_op(
     op ever attaches/drives a given engine (ADR-0034 §4a/§4b).
 
     When ``audit`` is set and the op succeeds, one ``audit_log`` row attributes the op to the
-    caller against the session (ADR-0006). The op already ran (an external engine call cannot be
-    rolled back), so this is a post-hoc attribution written after the engine lock is released; a
-    gate failure or op error returns before it, writing nothing.
+    caller against the session (ADR-0006). For an op that changes the guest, it is saved with the
+    end of the recorded change (ADR 0902). Any other audited op is refused its result if the row
+    cannot be saved. A gate failure or op error writes nothing.
 
     When ``requires`` is set and the session's System lacks that capability, the refusal returns
     before the runtime lookup, so no gdb/MI command reaches the target (ADR-0712).
@@ -844,6 +864,10 @@ async def _run_engine_op(
         if isinstance(resolved_runtime, ToolResponse):
             return resolved_runtime
         key = str(session.id)
+        entry = None if audit is None else functools.partial(_op_entry, ctx, session, audit)
+        change = None if audit is None else _RECORDED_OPS.get(audit.tool)
+        if not resolved_runtime.records_changes:
+            change = None
         async with resolved_runtime.lock_for(key):
             regated = await _live_session(pool, ctx, key)
             if isinstance(regated, ToolResponse):
@@ -853,15 +877,23 @@ async def _run_engine_op(
                     regated,
                     op,
                     while_running=while_running,
-                    change=None if audit is None else _RECORDED_OPS.get(audit.tool),
+                    change=change,
+                    entry=entry,
                 )
             except SystemHeld as exc:
                 held = await _live_session(pool, ctx, key)
                 return held if isinstance(held, ToolResponse) else _op_failure(session_id, exc)
             except CategorizedError as exc:
                 return _op_failure(session_id, exc)
-        if audit is not None and result.error_category is None:
-            await _record_op_audit(pool, ctx, session, audit)
+        if entry is not None and change is None and result.error_category is None:
+            try:
+                async with pool.connection() as conn, conn.transaction():
+                    await entry(conn)
+            except psycopg.Error as exc:
+                _log.warning(
+                    "an audit entry of session %s was not saved (%s)", key, type(exc).__name__
+                )
+                return _op_failure(session_id, _entry_not_saved())
         return result
 
 
@@ -894,24 +926,31 @@ async def _capability_refusal(
     )
 
 
-async def _record_op_audit(
-    pool: AsyncConnectionPool, ctx: RequestContext, session: DebugSession, op_audit: _OpAudit
+def _entry_not_saved() -> CategorizedError:
+    return CategorizedError(
+        "the audit entry of this call could not be saved, so its result is withheld; try again",
+        category=ErrorCategory.INFRASTRUCTURE_FAILURE,
+        details={"reason": "audit_not_saved"},
+    )
+
+
+async def _op_entry(
+    ctx: RequestContext, session: DebugSession, op_audit: _OpAudit, conn: AsyncConnection
 ) -> None:
     """Append one audit_log row attributing ``op_audit`` to the caller against ``session``."""
-    async with pool.connection() as conn, conn.transaction():
-        await audit.record(
-            conn,
-            ctx,
-            audit.AuditEvent(
-                tool=op_audit.tool,
-                object_kind="debug_sessions",
-                object_id=session.id,
-                transition=op_audit.transition,
-                args={
-                    "session_id": str(session.id),
-                    "run_id": str(session.run_id),
-                    **op_audit.args,
-                },
-                project=session.project,
-            ),
-        )
+    await audit.record(
+        conn,
+        ctx,
+        audit.AuditEvent(
+            tool=op_audit.tool,
+            object_kind="debug_sessions",
+            object_id=session.id,
+            transition=op_audit.transition,
+            args={
+                "session_id": str(session.id),
+                "run_id": str(session.run_id),
+                **op_audit.args,
+            },
+            project=session.project,
+        ),
+    )

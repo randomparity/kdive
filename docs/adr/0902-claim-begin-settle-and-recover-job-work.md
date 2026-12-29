@@ -1056,3 +1056,22 @@ this one, which recorded no `debug_detach`.
 gdb cannot detach, and the result is `unknown`. It counts also for a guest that was powered on since;
 `control.power` with `off` settles that. Opening the transport is not recorded: it only looks up the address
 of the port. `drgn-live` sessions leave no process and no record.
+
+### Amendment (2026-12-29): the audit entry of a debugger call (#4082)
+
+The audit entry of a debugger call was written after its change was closed, in a transaction of its own. A
+server that lost its database connections in between never wrote it, and the caller got a raw database error.
+
+**A call that changes the guest** has its entry saved in the transaction that closes its change. The entry
+names the user who made the call. If the transaction fails, both are saved later, as described under
+"debugger calls" above, and the System stays held until then. The caller gets the answer of gdb. If only the
+reply of the database was lost, the change is found closed, and no second entry is written. A caller that
+leaves during the call does not lose the entry either.
+
+**An audited call that changes no guest** has no recorded change: reading memory, selecting a thread and
+loading the symbols of a module. If its entry cannot be saved, the answer of gdb is withheld and the call fails
+with `audit_not_saved`. The user calls again, and that call gets its own entry.
+
+**Limits.** As before, a call that ends with an error has no entry. If the server ends before it could save the
+end of a call, the entry is lost with it. The reconciler then closes the change and writes its own entry, which
+does not name the user.

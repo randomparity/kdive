@@ -12,12 +12,14 @@ from typing import Any, LiteralString
 from unittest.mock import patch
 from uuid import UUID
 
+import psycopg
 import pytest
 from fastmcp import Client, FastMCP
 from psycopg_pool import AsyncConnectionPool
 
 from kdive.domain.capacity.state import DebugSessionState
 from kdive.domain.catalog.resources import ResourceKind
+from kdive.domain.errors import ErrorCategory
 from kdive.mcp.responses import ToolResponse
 from kdive.mcp.tools.debug.operations import (
     breakpoints,
@@ -162,6 +164,102 @@ def test_a_tool_records_what_it_changes(migrated_url: str, tool: str) -> None:
     _run(migrated_url, drive)
 
 
+_AUDITED = [tool for tool in _TOOLS if runtime._op_audit(tool) is not None]
+
+
+@asynccontextmanager
+async def _losing_the_database(url: str) -> AsyncGenerator[None]:
+    """End all database sessions of the server as soon as gdb has carried out a call."""
+    call = runtime.DebugEngineRuntime._end_if_stalled
+
+    def losing(self: Any, session: str, op: Any, attaching: bool) -> Any:
+        answer = call(self, session, op, attaching)
+        if attaching:
+            return answer
+        with psycopg.connect(url) as conn:
+            conn.execute(
+                "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity "
+                "WHERE datname = current_database() AND pid <> pg_backend_pid()"
+            )
+        return answer
+
+    with patch.object(runtime.DebugEngineRuntime, "_end_if_stalled", losing):
+        yield
+
+
+def _entries(url: str) -> list[tuple[Any, ...]]:
+    with psycopg.connect(url) as conn:
+        return conn.execute("SELECT tool, principal, project FROM audit_log").fetchall()
+
+
+async def _save(world: _World) -> None:
+    """Sweep until the pool has replaced its dead connections and nothing is left to save."""
+    changes = world.owner._changes
+    assert changes is not None
+    for _ in range(8):
+        await changes.save_unsaved()
+    assert not changes._unsaved
+
+
+@pytest.mark.parametrize("tool", _AUDITED)
+def test_an_audited_call_leaves_one_entry(migrated_url: str, tool: str) -> None:
+    async def drive(world: _World) -> None:
+        assert (await world.call(tool)).error_category is None
+        await _save(world)
+        assert _entries(migrated_url) == [(tool, "user-1", "proj")]
+
+    _run(migrated_url, drive)
+
+
+@pytest.mark.parametrize("tool", [tool for tool in _AUDITED if _TOOLS[tool][1] is not None])
+def test_a_lost_database_does_not_lose_the_entry_of_a_change(migrated_url: str, tool: str) -> None:
+    async def drive(world: _World) -> None:
+        await world.call("debug.list_threads")
+        async with _losing_the_database(migrated_url):
+            answer = await world.call(tool)
+        assert answer.error_category is None, answer
+        assert _entries(migrated_url) == []
+        await _save(world)
+        assert (await world.changes())[-1] == (_TOOLS[tool][1], "completed")
+        assert _entries(migrated_url) == [(tool, "user-1", "proj")]
+
+    _run(migrated_url, drive)
+
+
+@pytest.mark.parametrize("tool", [tool for tool in _AUDITED if _TOOLS[tool][1] is None])
+def test_a_call_that_changes_no_guest_gives_no_result_without_its_entry(
+    migrated_url: str, tool: str
+) -> None:
+    async def drive(world: _World) -> None:
+        await world.call("debug.list_threads")
+        async with _losing_the_database(migrated_url):
+            answer = await world.call(tool)
+        assert answer.error_category == ErrorCategory.INFRASTRUCTURE_FAILURE.value
+        assert answer.data == {"reason": "audit_not_saved"}
+        assert _entries(migrated_url) == []
+
+    _run(migrated_url, drive)
+
+
+def test_a_failed_call_leaves_no_entry(migrated_url: str) -> None:
+    async def drive(world: _World) -> None:
+        await world.call("debug.list_threads")
+        failed = ToolResponse.failure(world.session, ErrorCategory.CONFIGURATION_ERROR)
+        answer = await runtime.run_engine_op_with_resolver(
+            world.pool,
+            request_context(),
+            world.session,
+            world.owner,
+            lambda _engine, _attachment: failed,
+            audit=runtime._op_audit("debug.set_breakpoint"),
+        )
+        assert answer is failed
+        assert (await world.changes())[-1] == ("debug_breakpoint", "completed")
+        assert _entries(migrated_url) == []
+
+    _run(migrated_url, drive)
+
+
 def test_a_call_that_is_refused_because_the_guest_runs_records_nothing(migrated_url: str) -> None:
     async def drive(world: _World) -> None:
         await world.call("debug.list_threads")
@@ -228,6 +326,7 @@ def test_a_caller_that_leaves_does_not_end_the_change_early(migrated_url: str) -
         with pytest.raises(asyncio.CancelledError):
             await call
         assert (await world.changes())[-1] == ("debug_breakpoint", "completed")
+        assert _entries(migrated_url) == [("debug.set_breakpoint", "user-1", "proj")]
 
     _run(migrated_url, drive)
 
