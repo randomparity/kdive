@@ -87,11 +87,15 @@ nothing until the save is committed. Unless the worker is lost or late, it also 
 being saved. If no provider call was ever made for the System, there is nothing to wait for, and the
 slot is free without a teardown.
 
+`test_metered_hosts.py` changes something else during the cleanup: a queued request is canceled, the
+host's cap changes, or the machine moves or is replaced. A slot that a higher cap adds is granted
+during the cleanup, and in some of these tests nobody else asks.
+
 `metered.py` computes the expected charge from the saved interval and the saved rate, without the
 product's pricing code. A stop that the product never reaches fails the test after 30 seconds.
 
 An unknown result, a host reboot and an outage of the witness are tested without a bill, in
-`test_slot_return.py`, `test_effect_recovery.py` and `test_converted.py`.
+`test_slot_return.py`, `tests/reconciler/test_effect_recovery.py` and `test_converted.py`.
 
 ## Observations for #3921
 

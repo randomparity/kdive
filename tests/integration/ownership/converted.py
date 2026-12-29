@@ -219,6 +219,7 @@ class Scene:
     ssh_port: int | None = None
     names: list[str] = field(default_factory=list)
     store: CreateOnlyStore = field(default_factory=CreateOnlyStore)
+    swept: ObjectStore | None = None  # what the reconciler cleans; nothing unless it is set
 
     def resolver(self, *, delayed: bool = False) -> ProviderResolver:
         return _resolver(
@@ -353,12 +354,13 @@ class Scene:
         inventory.place(domain_name(self.system), "ownership")
         if seen is not None:
             seen(inventory)
+        stores = {} if self.swept is None else {"upload_store": self.swept}
         async with AsyncConnectionPool(self.dsn("kdive_reconciler"), min_size=1) as pool:
             report = await reconcile_once(
                 pool,
                 FaultInjectReaper(inventory),
                 config=make_reconcile_config(
-                    provider_resolver=resolver, records_host_ids=seen is not None
+                    provider_resolver=resolver, records_host_ids=seen is not None, **stores
                 ),
             )
         assert report.failures == ()
