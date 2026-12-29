@@ -64,7 +64,8 @@ class Leave(StrEnum):
 class DebugRequest:
     """What a user asked for, as the audit entry of the call names it."""
 
-    ctx: RequestContext
+    principal: str
+    agent_session: str | None
     tool: str
     transition: str
     args: Mapping[str, object] = field(default_factory=dict)
@@ -87,6 +88,9 @@ class _Call:
 
     session: DebugSession
     request: DebugRequest | None
+
+
+type _Checked = tuple[System, DebugRequest | None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,8 +116,8 @@ class _End:
             outcome = "failed" if self.failed else ""
         await audit.record_change(
             conn,
-            principal=request.ctx.principal,
-            agent_session=request.ctx.agent_session,
+            principal=request.principal,
+            agent_session=request.agent_session,
             event=request.event(self.of.session, outcome),
             change_id=change_id,
         )
@@ -151,11 +155,11 @@ class DebugChanges:
         """
         record = self.require_recordable(runtime)
 
-        async def check(conn: AsyncConnection, system_id: UUID) -> System:
+        async def check(conn: AsyncConnection, system_id: UUID) -> _Checked:
             own_run = await self.own_run(conn, runtime)
-            return await _require_same_guest(conn, session.id, system_id, own_run)
+            return await _require_same_guest(conn, session.id, system_id, own_run), request
 
-        begun = await self._begin(runtime, session.id, operation, check, request)
+        begun = await self._begin(runtime, session.id, operation, check)
         assert begun is not None  # the check refuses, or returns the System
         return await self._call(record, runtime, *begun, call, failed)
 
@@ -168,7 +172,8 @@ class DebugChanges:
     ) -> GuestExecution:
         """Let gdb leave the guest of a session by the blocking ``let_go``, as a recorded change.
 
-        ``ctx`` is the user whose call causes this, or ``None`` if the server does it by itself.
+        The change names the user who ended the session. If nobody did, it names ``ctx``, whose call
+        needs this, or no one if the server does it by itself.
 
         Nothing is recorded, and ``let_go`` is not called, where the guest is to stay untouched. The
         caller then kills gdb, which sends nothing.
@@ -179,17 +184,18 @@ class DebugChanges:
         """
         record, how = self.require_recordable(runtime), Leave.UNTOUCHED
 
-        async def check(conn: AsyncConnection, system_id: UUID) -> System | None:
+        async def check(conn: AsyncConnection, system_id: UUID) -> _Checked | None:
             nonlocal how
             await require_free(conn, system_id)
             system = await SYSTEMS.get(conn, system_id)
             how = Leave.UNTOUCHED if system is None else await _leave(conn, session_id, system)
-            return None if how is Leave.UNTOUCHED else system
+            if system is None or how is Leave.UNTOUCHED:
+                return None
+            return system, await _detach_request(conn, session_id, system, ctx)
 
-        request = None if ctx is None else DebugRequest(ctx, "debug.end_session", "detach")
         operation = EffectOperation.DEBUG_DETACH
         try:
-            begun = await self._begin(runtime, session_id, operation, check, request)
+            begun = await self._begin(runtime, session_id, operation, check)
             if begun is None:
                 return "unknown"
             await self._call(record, runtime, *begun, lambda: let_go(how))
@@ -283,8 +289,7 @@ class DebugChanges:
         runtime: ProviderRuntime,
         session_id: UUID,
         operation: EffectOperation,
-        check: Callable[[AsyncConnection, UUID], Awaitable[System | None]],
-        request: DebugRequest | None,
+        check: Callable[[AsyncConnection, UUID], Awaitable[_Checked | None]],
     ) -> tuple[Effect, _Call] | None:
         """Save the change if ``check`` returns the System, which it reads under the lock."""
         credential, recovery = self._credential, runtime.change_recovery
@@ -297,16 +302,15 @@ class DebugChanges:
                 system_id = None if run is None else run.system_id
                 if session is None or system_id is None:
                     raise _refusal("the System of this session is gone", "system_gone")
-                if request is not None and session.project not in request.ctx.projects:
-                    request = None  # gdb of another project's session is in the way of this user
-                of, ctx = _Call(session, request), None if request is None else request.ctx
                 async with (
                     conn.transaction(),
                     advisory_xact_lock(conn, LockScope.SYSTEM, system_id),
                 ):
-                    system = await check(conn, system_id)
-                    if system is None:
+                    checked = await check(conn, system_id)
+                    if checked is None:
                         return None
+                    system, request = checked
+                    of = _Call(session, request)
                     effect = await begin_for_service(
                         conn,
                         change_id,
@@ -315,8 +319,10 @@ class DebugChanges:
                         operation,
                         local_endpoint=recovery.local_endpoint,
                         credential=credential,
-                        requested_by=None if ctx is None else ctx.principal,
-                        requested_agent_session=None if ctx is None else ctx.agent_session,
+                        requested_by=None if request is None else request.principal,
+                        requested_agent_session=(
+                            None if request is None else request.agent_session
+                        ),
                         debug_session=session_id,
                     )
                     return effect, of
@@ -428,6 +434,29 @@ async def _require_same_guest(
             "session_outdated",
         )
     return system
+
+
+async def _detach_request(
+    conn: AsyncConnection, session_id: UUID, system: System, ctx: RequestContext | None
+) -> DebugRequest | None:
+    """Return who ended the session, from its audit entry, or else the user whose call needs it.
+
+    The sweep can be faster than the call of the user who ended the session.
+    """
+    cursor = await conn.execute(
+        "SELECT principal, agent_session FROM audit_log "
+        "WHERE tool = 'debug.end_session' AND object_kind = 'debug_sessions' AND object_id = %s "
+        "AND change_id IS NULL ORDER BY ts LIMIT 1",
+        (session_id,),
+    )
+    user: tuple[str, str | None] | None = await cursor.fetchone()
+    # A user whose session needs the port of another project's gdb is not named in that project.
+    if user is None and ctx is not None and system.project in ctx.projects:
+        user = ctx.principal, ctx.agent_session
+    if user is None:
+        return None
+    principal, agent_session = user
+    return DebugRequest(principal, agent_session, "debug.end_session", "detach")
 
 
 async def _leave(conn: AsyncConnection, session_id: UUID, system: System) -> Leave:

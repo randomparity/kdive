@@ -136,7 +136,7 @@ The object store must return the SHA-256 of an object; see the
 
 The release carrying migration 0233 (#4088) needs the same stop: stop the server, the workers and the
 reconciler. It adds the caller of a debugger call to the table of recorded changes. An older server that
-still runs makes no debugger call any more and answers `change_not_saved`, and an older server,
+still runs makes no debugger call that changes the guest and answers `change_not_saved`, and an older server,
 reconciler or worker fails when it reads a whole row of that table. Changes that were recorded before
 have no caller.
 

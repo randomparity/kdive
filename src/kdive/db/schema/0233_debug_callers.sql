@@ -13,6 +13,9 @@ ALTER TABLE public.effects
 ALTER TABLE public.audit_log
     ADD COLUMN change_id uuid,
     ADD COLUMN on_behalf_of text;
+-- The detach of gdb asks who ended its session.
+CREATE INDEX audit_log_debug_session_end_idx ON public.audit_log (object_id)
+    WHERE tool = 'debug.end_session';
 GRANT INSERT (change_id, on_behalf_of) ON TABLE public.audit_log TO kdive_reconciler;
 
 -- As in 0221, with the caller. A server that does not name one is older than this schema.

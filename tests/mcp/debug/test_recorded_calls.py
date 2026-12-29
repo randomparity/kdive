@@ -34,7 +34,6 @@ from kdive.mcp.tools.debug.operations import (
     watchpoints,
 )
 from kdive.mcp.tools.debug.operations.runtime import DebugRuntimeResolver
-from kdive.mcp.tools.debug.sessions import lifecycle
 from kdive.mcp.tools.debug.sessions.lifecycle import DebugSessionHandlers
 from kdive.mcp.tools.ops.audit.audit import ProjectAuditQuery, query_project
 from kdive.providers.core.invocation import ProviderInvocation
@@ -44,12 +43,14 @@ from kdive.providers.fault_inject.composition import build_runtime
 from kdive.providers.fault_inject.debug.gdb import FaultInjectDebugEngine
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.providers.ports.debug import GdbMiAttachment
+from kdive.providers.ports.lifecycle import TransportHandleData
 from kdive.reconciler.repairs.allocations import sweep_expired_allocations
 from kdive.reconciler.repairs.debug_sessions import repair_dead_sessions
 from kdive.reconciler.repairs.effects import recover_unfinished_effects
 from kdive.security.authz.context import RequestContext
 from kdive.security.authz.rbac import Role, RoleDenied
 from kdive.security.secrets.secret_registry import SecretRegistry
+from kdive.services.debug import lifecycle as debug_lifecycle
 from kdive.services.debug.changes import DebugChanges, _End
 from tests.mcp.debug.session_support import pool as open_pool
 from tests.mcp.debug.session_support import request_context, seed_live_session
@@ -420,17 +421,41 @@ def test_a_sweep_that_comes_first_names_the_user_who_ended_the_session(migrated_
         await sweep
         detach = ("debug_detach", "completed", "second", "second-agent", world.session)
         assert _callers(migrated_url)[1:] == [(*detach, ["second: detach"])]
-        assert not engine._ended_by
 
     _run(migrated_url, drive)
 
 
-def test_a_refused_end_does_not_name_its_user_later(migrated_url: str) -> None:
+def test_only_the_first_user_who_ends_a_session_is_named(migrated_url: str) -> None:
     async def drive(world: _World) -> None:
         await world.call("debug.list_threads")
-        refused = ToolResponse.failure(world.session, ErrorCategory.CONFIGURATION_ERROR)
-        with patch.object(lifecycle, "_detach_locked", return_value=refused):
-            assert (await _end(world)).error_category is not None
+        (engine,) = world.owner._runtimes.values()
+        with patch.object(engine, "end", side_effect=OSError):  # gdb stays for now
+            for name in ("second", "third"):
+                await _handlers(world).end_session(world.pool, _member(name), world.session)
+        ended, world.session = world.session, (await _start(world)).object_id
+        attachment = engine._registry.get(ended)
+        assert attachment is not None
+        port = TransportHandleData(
+            kind="gdbstub", host=attachment.rsp_host, port=attachment.rsp_port
+        )
+        async with world.pool.connection() as conn:
+            query = "UPDATE debug_sessions SET transport_handle = %s WHERE state = 'live'"
+            await conn.execute(query, (port.encode(),))
+        await world.call("debug.list_threads")
+        detach = ("debug_detach", "completed", "second", "second-agent", ended)
+        assert _callers(migrated_url)[1] == (*detach, ["second: detach"])
+
+    _run(migrated_url, drive)
+
+
+def test_an_end_that_fails_does_not_name_its_user_later(migrated_url: str) -> None:
+    async def drive(world: _World) -> None:
+        await world.call("debug.list_threads")
+        with (
+            patch.object(debug_lifecycle.audit, "record", side_effect=OSError),
+            pytest.raises(OSError),
+        ):
+            await _end(world)
         await _set(world, "UPDATE debug_sessions SET state = 'detached'")
         await world.owner.sweep_once(world.pool)
         assert _callers(migrated_url)[1][2:] == (None, None, world.session, [])

@@ -38,7 +38,7 @@ from tests.reconciler.conftest import connect, seed_debug_session, seed_run, see
 from tests.support.effects import add_service_run, hold_system, release_hold
 
 BREAKPOINT = EffectOperation.DEBUG_BREAKPOINT
-REQUEST = DebugRequest(request_context(), "debug.set_breakpoint", "set_breakpoint")
+REQUEST = DebugRequest("user-1", "s", "debug.set_breakpoint", "set_breakpoint")
 
 
 @dataclass
