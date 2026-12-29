@@ -87,7 +87,7 @@ async def resources_list(args: argparse.Namespace) -> int:
     envelope = await _fetch("resources.list", {"request": request} if request else {})
     emit(
         envelope,
-        lambda: render(collection_rows(envelope), columns=["id", "kind", "host"]),
+        lambda: render(collection_rows(envelope), columns=["id", "kind", "state"]),
         as_json=args.json,
     )
     return exit_code_for_envelope(envelope)
@@ -111,11 +111,8 @@ async def images_get(args: argparse.Namespace) -> int:
 
 async def allocations_list(args: argparse.Namespace) -> int:
     envelope = await _fetch("allocations.list", {"request": list_request(args, "project", "state")})
-    emit(
-        envelope,
-        lambda: render(collection_rows(envelope), columns=["id", "project", "system", "state"]),
-        as_json=args.json,
-    )
+    columns = ["id", "project", "resource_id", "state"]
+    emit(envelope, lambda: render(collection_rows(envelope), columns=columns), as_json=args.json)
     return exit_code_for_envelope(envelope)
 
 
@@ -246,7 +243,8 @@ async def inventory_show(args: argparse.Namespace) -> int:
     tools, so ``--project`` goes there rather than at the top level of the payload.
     """
     request = {"request": _payload(args, "project")}
-    return await _list("inventory.list", args, ["key", "backend", "status"], request)
+    columns = ["kind", "id", "project", "principal", "state", "resource_id"]
+    return await _list("inventory.list", args, columns, request)
 
 
 _GRANTED_SET_SCOPE = "granted-set"

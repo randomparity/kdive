@@ -10,6 +10,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+from datetime import UTC, datetime
+from uuid import UUID
 
 import pytest
 
@@ -17,6 +19,13 @@ import kdive.cli.commands.reads as reads
 from kdive.cli.__main__ import build_parser
 from kdive.cli.commands._generated_verbs import GENERATED_VERBS
 from kdive.cli.commands.registry import HANDLER_OVERRIDES
+from kdive.domain.capacity.state import AllocationState, ResourceStatus
+from kdive.domain.catalog.resources import Resource, ResourceKind
+from kdive.domain.lifecycle.records import Allocation
+from kdive.mcp.tools._resource_envelopes import resource_envelope
+from kdive.mcp.tools.lifecycle.allocations.common import envelope_for_allocation
+from kdive.mcp.tools.ops.inventory import inventory
+from kdive.security.authz.context import RequestContext
 
 
 class _FakeResult:
@@ -73,15 +82,26 @@ def _json_args(**kwargs: object) -> argparse.Namespace:
 
 
 def test_resources_list_flattens_items_and_renders(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
-    client = _install_session(
-        monkeypatch,
-        _collection([_item("r1", "ok", {"kind": "local-libvirt", "host": "qemu:///system"})]),
+    now = datetime.now(UTC)
+    resource = Resource(
+        id=UUID(int=1),
+        created_at=now,
+        updated_at=now,
+        kind=ResourceKind.LOCAL_LIBVIRT,
+        capabilities={},
+        pool="default",
+        cost_class="standard",
+        status=ResourceStatus.AVAILABLE,
+        host_uri="qemu:///system",
     )
+    item = resource_envelope(resource, next_actions=[]).model_dump(mode="json")
+    client = _install_session(monkeypatch, _collection([item]))
     code = asyncio.run(reads.resources_list(_args(kind=None)))
     assert code == 0
     assert client.calls == [("resources.list", {})]
-    out = capsys.readouterr().out
-    assert "r1" in out and "local-libvirt" in out and "qemu:///system" in out
+    header, *_, row = capsys.readouterr().out.splitlines()
+    assert header.split() == ["id", "kind", "state"]
+    assert row.split() == [str(resource.id), "local-libvirt", "available"]
 
 
 def test_resources_list_passes_kind_filter(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
@@ -105,14 +125,24 @@ def test_resources_list_uses_the_untouched_parser_namespace_for_request_reshapin
 def test_list_verb_id_comes_from_object_id_and_state_from_status(
     monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
-    _install_session(
-        monkeypatch,
-        _collection([_item("al-1", "active", {"project": "p", "system": "s"})]),
+    now = datetime.now(UTC)
+    allocation = Allocation(
+        id=UUID(int=2),
+        created_at=now,
+        updated_at=now,
+        principal="alice",
+        project="proj-a",
+        resource_id=UUID(int=1),
+        state=AllocationState.GRANTED,
     )
-    asyncio.run(reads.allocations_list(_args(project="p")))
-    out = capsys.readouterr().out
-    # id <- object_id, state <- status, project/system <- data.
-    assert "al-1" in out and "active" in out and "p" in out and "s" in out
+    ctx = RequestContext(principal="alice", agent_session="s", projects=("proj-a",))
+    item = envelope_for_allocation(allocation, ctx).model_dump(mode="json")
+    _install_session(monkeypatch, _collection([item]))
+    asyncio.run(reads.allocations_list(_args(project="proj-a")))
+    header, *_, row = capsys.readouterr().out.splitlines()
+    assert header.split() == ["id", "project", "resource_id", "state"]
+    # id <- object_id, state <- status, project/resource_id <- data.
+    assert row.split() == [str(allocation.id), "proj-a", str(allocation.resource_id), "granted"]
 
 
 def test_allocations_list_requires_project_in_payload(
@@ -189,15 +219,40 @@ def test_ledger_get_requires_exactly_one_target(
     assert "--project" in capsys.readouterr().err
 
 
-def test_inventory_show_lists_rows(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
-    client = _install_session(
-        monkeypatch,
-        _collection([_item("k1", "ok", {"key": "k1", "backend": "minio", "status": "ready"})]),
-    )
+def test_inventory_show_prints_the_fields_of_the_rows_the_tool_returns(
+    monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    allocation: dict[str, object] = {
+        "id": "al-1",
+        "resource_id": "res-1",
+        "project": "proj-a",
+        "principal": "alice",
+        "state": "granted",
+        "lease_expiry": None,
+    }
+    system: dict[str, object] = {
+        "id": "sys-1",
+        "allocation_id": "al-1",
+        "resource_id": "res-1",
+        "resource_kind": "local-libvirt",
+        "project": "proj-b",
+        "principal": "bob",
+        "state": "ready",
+        "domain_name": "kdive-sys-1",
+    }
+    # The tool's own response builder, so that the rows cannot drift from the real shape.
+    response = inventory._response([allocation], [system], 10)
+    client = _install_session(monkeypatch, response.model_dump(mode="json"))
+
     asyncio.run(reads.inventory_show(_args(project=None)))
+
     assert client.calls == [("inventory.list", {"request": {}})]
-    out = capsys.readouterr().out
-    assert "minio" in out and "ready" in out
+    header, *rows = capsys.readouterr().out.splitlines()
+    assert header.split() == ["kind", "id", "project", "principal", "state", "resource_id"]
+    assert [row.split() for row in rows[-2:]] == [
+        ["allocation", "al-1", "proj-a", "alice", "granted", "res-1"],
+        ["system", "sys-1", "proj-b", "bob", "ready", "res-1"],
+    ]
 
 
 def _data_envelope(data: dict) -> dict:
