@@ -40,18 +40,20 @@ its meaning: the number of rows. The engine, its row set and its projection are 
   `tests/integration/live_stack/debug_cells.py` at bb5e6c41e asserts `breakpoints` in the answer
   and fails on its absence (#2813).
 
-### Amendment (2026-12-29): a row with several locations lists each location
+### Amendment (2026-12-29): a row with several locations lists each location (#4061)
 
 This is an amendment because the decision to list one row per gdb table entry stands. It
-overrides two claims: the consequence that "per-location detail is not listed", and the rejection
-of per-location rows on the ground that `vfs_read` and `vfs_write` have a single location.
+overrides three claims: the decision that the engine's projection is unchanged, the consequence
+that "per-location detail is not listed", and the rejection of per-location rows on the ground
+that `vfs_read` and `vfs_write` have a single location.
 
 gdb 17.1 on a ppc64le host resolved each of those two functions in a 6.18 kernel to two locations.
 The answer then had `addr` `<MULTIPLE>` and no `func`, so a client could not see where the
 breakpoint was, and both `debug.list_breakpoints` functional cells failed.
 
-A row now also carries `locations` when gdb lists them: one object per location with `number`,
-`addr` and `func`. `addr` stays `<MULTIPLE>` and `func` stays absent on that row. `count` still
+A row now also carries `locations` when gdb lists them: one object per location with `number` and
+`addr`, and `func` when gdb reports it. `debug.clear_breakpoint` still takes only a row's number.
+`addr` stays `<MULTIPLE>` and `func` stays absent on that row. `count` still
 counts rows, not locations. A row with one location is unchanged. A `locations` field without
 usable rows is a `debug_attach_failure`. The live cell checks the function and address of every
 location. The original location expression is still not listed.

@@ -773,6 +773,27 @@ def test_list_breakpoints_checks_every_location(
         _run("debug.list_breakpoints", debugger, monkeypatch)
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"func": BREAK_AT},
+        {"addr": _RIP},
+        {"locations": [{"number": "1.1", "func": BREAK_AT, "addr": _RIP}] * 2},
+        {"locations": [{"number": "9.1", "func": BREAK_AT, "addr": _RIP}]},
+    ],
+    ids=["row-func", "row-addr", "repeated-location", "foreign-location"],
+)
+def test_list_breakpoints_needs_a_consistent_multiple_location_row(
+    change: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listed = _two_locations((BREAK_AT, _RIP))
+    rows = cast(list[dict[str, Any]], listed.data["breakpoints"])
+    rows[0].update(change)
+    debugger = _list_breakpoints(listed, _listing(_VFS_WRITE))
+    with pytest.raises(AssertionError, match="breakpoint 1 is"):
+        _run("debug.list_breakpoints", debugger, monkeypatch)
+
+
 def test_list_breakpoints_needs_the_address_inside_the_function(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

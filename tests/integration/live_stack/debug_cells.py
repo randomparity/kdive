@@ -911,6 +911,14 @@ def _require_breakpoints(s: Session, env: ToolResponse, expected: dict[str, str]
         # gdb can resolve one function to several places; then each place carries func and addr.
         places = row.get("locations", [row])
         assert isinstance(places, list) and places, f"breakpoint {number} is {row}"
+        if "locations" in row:
+            numbered = [place.get("number") for place in places if isinstance(place, dict)]
+            assert numbered == [f"{number}.{i}" for i in range(1, len(places) + 1)], (
+                f"breakpoint {number} is {row}"
+            )
+            assert (row.get("addr"), row.get("func")) == ("<MULTIPLE>", None), (
+                f"breakpoint {number} is {row}"
+            )
         for place in places:
             assert isinstance(place, dict), f"breakpoint {number} is {row}"
             assert place.get("func") == func, f"breakpoint {number} is {row}"
