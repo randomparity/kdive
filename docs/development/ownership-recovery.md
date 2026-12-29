@@ -72,9 +72,9 @@ Two modules run their tests over the recorded operations that keep the guest, ex
 `test_teardown_after_changes.py` requests a teardown during an interrupted change. It checks that
 nothing destroys the guest before both proofs, whichever comes first; an SSH key change needs only
 the end of its worker. It also requests a teardown or a reprovision after a change with an unknown
-result, which an SSH key change never has. `test_current_install.py` has the reprovision after an
-install and a boot, and a System that crashed for a capture cannot be reprovisioned. The guest is
-destroyed once, and the artifact of its Run remains.
+result, which an SSH key change never has. The guest is destroyed once, and the artifact of its Run
+remains. `test_current_install.py` has the reprovision after an install and a boot, and a System that
+crashed for a capture cannot be reprovisioned.
 
 `test_lost_sessions_and_witness.py` ends every database session during the call, and restarts the
 host while the witness is out. It also covers both calls of a reprovision. The loss of all sessions
