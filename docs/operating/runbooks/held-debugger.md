@@ -19,6 +19,7 @@ minutes. The log of the server or reconciler names the cause, with `stays held`:
 | `QEMU process N is ending` | A QEMU was ended, and the kernel has not finished with it yet. It can be any QEMU of the host, because an ending process no longer shows its name. Look at it with `ps -fp N`, and repair what it waits for |
 | `libvirt could not ask QEMU, process N` | Usually libvirt is down or busy. Check it with `virsh --connect URI domstate DOMAIN`, and repair it or wait. If libvirt does not know the domain or calls it `shut off`, process N does not belong to it: see the next row |
 | `more than one process has the name of the domain`, `process N has the name of the domain, but no port` | A process with the arguments of this QEMU is there that does not belong to libvirt. Look at it, for example with `ps -fp N`, and end it |
+| `the end of debugger change … was not saved` | The database did not save the end of the call or its audit entry. The server tries again every 30 seconds. Repair the database: the word in brackets names its error. The steps below about QEMU do not help |
 | `the gdb process could not be ended` | The gdb of the server does not end |
 | `the state of QEMU could not be read`, `cannot see the processes of the host` | The server or reconciler may not read `/proc`, or runs in a container |
 | Nothing | The server that made the call has stopped, and nobody has recorded its end |
