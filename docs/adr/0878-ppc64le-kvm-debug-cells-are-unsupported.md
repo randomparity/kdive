@@ -63,3 +63,34 @@ not qualify. The #3883 producer held them as `blocked`.
   calls with a documented refusal, and the `unsupported` kind exists to prove one.
 - **Mark only `debug.set_watchpoint` and `debug.advance` unsupported.** judgment: the list and
   clear proofs need an armed watchpoint, so they cannot record `success` either.
+
+## Amendment (2026-12-29, #4062): module reads and reads outside the linear map
+
+With KVM on ppc64, the QEMU gdbstub (6.1.0 and later releases) translates each debug address
+as if guest address translation were off. A linear-map address (`0xc000...`) reads correctly,
+a module or vmalloc address (`0xc008...`) fails, and a low address returns physical memory
+with no error. TCG is not affected. The evidence is in #4062.
+
+On a System the capability table gives no `nonlinear_memory` (ppc64le under KVM):
+
+1. `debug.list_modules` and `debug.load_module_symbols` refuse with `not_implemented`,
+   `module_memory_unsupported`.
+2. `debug.read_memory` refuses with `not_implemented`, `address_outside_linear_map`, unless the
+   whole range lies in `0xc000000000000000 <= range < 0xc008000000000000`.
+3. The refusal comes before any gdb command and any recorded change (ADR 0902).
+4. KDIVE writes no MSR or other guest register to make a read work.
+5. The functional cells of the two module tools are `unsupported`. Their refusing call is the
+   tool itself. `debug.read_memory` keeps its functional cell, which reads the linear map.
+
+Residual: the window is the architectural range, not the guest's RAM. An address in it above
+the RAM is not mapped by the kernel, and the gdbstub reads that physical address.
+
+A corrected QEMU alone would not lift the refusal: a CPU stopped in user mode would then refuse
+kernel addresses.
+
+Rejected for this amendment:
+
+- **Read the kernel's `high_memory` as the upper bound.** judgment: cost. It needs a guest
+  read and an engine operation for each call to close the residual above.
+- **Write the MSR through gdb to restore translation.** verified: in the #4062 evidence the
+  write made the read work on that CPU only, and it changes guest registers.
