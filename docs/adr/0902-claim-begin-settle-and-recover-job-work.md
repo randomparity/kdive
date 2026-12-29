@@ -1086,3 +1086,42 @@ it may have changed the guest. The record of the change does not name the user e
 its rows can be missing. If the server ends before it could save the end of a call, the entry is lost with it.
 The reconciler then closes the change and writes its own entry, which does not name the user. An
 entry that is saved late has the time at which it was saved, not that of the call.
+
+### Amendment (2026-12-29): the caller of a debugger call (#4088)
+
+This replaces the limits of the amendment above about calls without an entry and without a caller.
+
+**The caller is saved before the call.** The row of the change in `effects` has the principal and the agent
+session whose tool call causes it, and the debug session. They come from the verified login, never from the
+arguments of a tool. An attach is caused by the first call that needs gdb, also if that call only reads. A
+detach is caused by `debug.end_session`, or by a call for a new session if the gdb of an ended one still uses
+the port. These users need not be the one who started the session. If the caller cannot be saved, the call is
+not made.
+
+**A gdb that the server ends by itself has no caller**: at a normal stop, and in the sweep after its session
+has ended. The debug session is saved, and the server writes no audit entry. A detach also has no caller
+if the user is not a member of the project of the ended session.
+
+**Each closed change that has a caller has one audit entry**, saved in the transaction that closes the
+change. Only one transaction can close it, so repeated saves and passes of the reconciler add none. The
+entry comes at the close and not at the end of the call, because the result is not final before. It names the
+caller, the change (`change_id`) and the result: a success has the same `transition` as before, and
+otherwise `:failed` (gdb carried out the call and the tool answered with an error), `:partial`, `:unknown` or
+`:nothing` (recorded, but not made) is added. An attach has the tool `debug.attach`, and a detach
+`debug.end_session` with `detach`. The end of the session itself keeps its own entry, which has no `change_id`.
+
+**The reconciler stays the principal** of an entry about a debugger change that it closes. The entry has the
+`change_id`, and `on_behalf_of` names the caller, so that it does not depend on another row. It has the entry of
+every change of a service that it closes, also without a caller.
+
+**Who may read this.** No tool shows the new columns. `audit.query` keeps its rules: admins of the project and
+platform auditors now also see the callers of failed calls, attaches and detaches. An operator asks the database; the
+runbook "System held by a debugger call" says how.
+
+**Upgrade.** Migration 0233 adds columns that may be empty, and earlier rows stay without a caller. The server,
+the workers and the reconciler are stopped first. The database refuses the change of an older server, which
+then does not call gdb. The new IDs are no foreign keys, so that a record neither keeps a session from being
+removed nor loses its ID. Changes of jobs have none of this: the job names who asked for it.
+
+**Limits.** An entry has the time at which the change was closed, not that of the call; `begun_at` of the
+change has that.

@@ -242,8 +242,8 @@ def test_a_lost_database_does_not_lose_the_entry_of_a_change(migrated_url: str, 
 def test_an_entry_that_can_never_be_saved_holds_the_system_until_the_server_ends(
     migrated_url: str, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    async def refused(*args: Any) -> None:
-        await args[-1].execute("SELECT 1 / 0")  # the last argument is the connection
+    async def refused(_end: _End, conn: psycopg.AsyncConnection, _change: UUID) -> None:
+        await conn.execute("SELECT 1 / 0")
 
     async def drive(world: _World) -> None:
         await world.call("debug.list_threads")

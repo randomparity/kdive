@@ -66,7 +66,7 @@ These procedures own stopping old workers, migration, credentials, and restart o
 substitute raw lifecycle commands or an old image for their evidence checks. The historical
 versioning and schema decisions remain in ADRs; they do not authorize a current upgrade.
 
-### Migrations 0210, 0220 to 0228, 0230 and 0231 need the old roles stopped first
+### Migrations 0210, 0220 to 0228, 0230, 0231 and 0233 need the old roles stopped first
 
 The release carrying migration 0210 (#3940) adds a column to the job table. Stop the server,
 reconciler and workers before migrating. An older worker would claim jobs and then drop them,
@@ -133,6 +133,12 @@ then on a worker saves the SHA-256 of both objects with each core, and the datab
 that an older worker publishes without them. Cores that were published before have no saved digest.
 The object store must return the SHA-256 of an object; see the
 [object-store preflight](#object-store-preflight).
+
+The release carrying migration 0233 (#4088) needs the same stop: stop the server, the workers and the
+reconciler. It adds the caller of a debugger call to the table of recorded changes. An older server that
+still runs makes no debugger call any more and answers `change_not_saved`, and an older server,
+reconciler or worker fails when it reads a whole row of that table. Changes that were recorded before
+have no caller.
 
 ### Hosts that share a database need different host names
 
