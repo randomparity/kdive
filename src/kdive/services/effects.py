@@ -38,8 +38,7 @@ HELD_DETAIL = "an earlier change to this System has not been confirmed as finish
 class EffectOperation(StrEnum):
     """The recorded operations, named after the provider port method or the job that runs them.
 
-    Only a service run makes those of the debugger, and only jobs make the others. No service
-    records a ``DEBUG_DETACH`` yet (#3989).
+    Only a service run makes those of the debugger, and only jobs make the others.
     """
 
     PROVISION = "provision"

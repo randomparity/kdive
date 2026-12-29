@@ -1004,13 +1004,14 @@ or a change that could not be saved leaves gdb attached; the server tries again 
 
 **When the server gets the stop signal,** it refuses new debugger calls and lets every gdb leave its guest,
 all at the same time. It has 60 seconds for that, counted from the signal; a session with a running call
-waits for this call within them. So the server handles the signal itself: uvicorn would raise it again when
-it has served, and that would end the process. The server units use `KillMode=mixed`, because systemd would
+waits for this call within them, and a `debug.continue` with a long wait can use them up. So the server
+handles the signal itself: uvicorn would raise it again when it has served, and that would end the process. The server units use `KillMode=mixed`, because systemd would
 otherwise end every gdb at once, and `TimeoutStopSec=90`. On a held System, or if the change cannot be
 saved, gdb is killed and the guest stays as it is. What is not done in time is ended by systemd: a halted
 guest then stays halted, a running one can keep breakpoints, and an open change holds the System until its
 end is proved. The reconciler ends the sessions once it is recorded that the start has ended.
 
 **Limits.** If the virtual machine has ended without KDIVE, for example because the guest powered itself off,
-gdb cannot detach, and the result is `unknown`. `control.power` with `off` settles that. Opening the transport is not recorded: it only looks up the address of the port. `drgn-live` sessions leave no
-process and no record.
+gdb cannot detach, and the result is `unknown`. It counts also for a guest that was powered on since;
+`control.power` with `off` settles that. Opening the transport is not recorded: it only looks up the address
+of the port. `drgn-live` sessions leave no process and no record.
