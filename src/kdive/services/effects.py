@@ -38,8 +38,8 @@ HELD_DETAIL = "an earlier change to this System has not been confirmed as finish
 class EffectOperation(StrEnum):
     """The recorded operations, named after the provider port method or the job that runs them.
 
-    Only a service run makes a ``DEBUG_DETACH``, and only jobs make the others. No service records
-    one before debugger calls are converted (#3989).
+    Only a service run makes those of the debugger, and only jobs make the others. No service
+    records a ``DEBUG_DETACH`` yet (#3989).
     """
 
     PROVISION = "provision"
@@ -54,6 +54,12 @@ class EffectOperation(StrEnum):
     FORCE_CRASH = "force_crash"
     DIAGNOSTIC_SYSRQ = "diagnostic_sysrq"
     CAPTURE_VMCORE = "capture_vmcore"
+    DEBUG_ATTACH = "debug_attach"
+    DEBUG_CONTINUE = "debug_continue"
+    DEBUG_INTERRUPT = "debug_interrupt"
+    DEBUG_STEP = "debug_step"
+    DEBUG_BREAKPOINT = "debug_breakpoint"
+    DEBUG_WATCHPOINT = "debug_watchpoint"
     DEBUG_DETACH = "debug_detach"
 
 
@@ -503,6 +509,29 @@ async def begin_for_service(
     if effect is None:
         raise ServiceRunRefused
     return effect
+
+
+async def settle_service_change(
+    conn: AsyncConnection,
+    change_id: UUID,
+    system_id: UUID,
+    result: EffectResult,
+    *,
+    credential: SecretStr,
+) -> bool:
+    """Close a change of the run by its ID, which is all that is known when a reply was lost.
+
+    Returns ``False`` if it was never saved or is already closed. The lock waits for a transaction
+    that the database is still committing.
+    """
+    async with conn.transaction(), advisory_xact_lock(conn, LockScope.SYSTEM, system_id):
+        await _limit_idle_time(conn)
+        row = await _one(
+            conn,
+            "SELECT record_service_effect_return(%s, %s, %s)",
+            (change_id, _digest(credential), result.value),
+        )
+        return row[0]
 
 
 async def _limit_idle_time(conn: AsyncConnection) -> None:

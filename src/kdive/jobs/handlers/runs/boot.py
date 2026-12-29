@@ -243,7 +243,7 @@ async def _begin(
         await require_free(conn, system.id)
         current = await SYSTEMS.get(conn, system.id)
         crashed = None if current is None else crash_refusal(current.state)
-        refusal = crashed or await kernel_refusal(conn, run.id)
+        refusal = crashed or await kernel_refusal(conn, run.id, ends_process=True)
         if refusal is not None:
             raise refusal.error()
         progress = await step_progress(conn, run.id)

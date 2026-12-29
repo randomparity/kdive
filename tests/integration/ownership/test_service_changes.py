@@ -168,7 +168,7 @@ def test_a_service_and_recovery_do_not_both_finish_a_change(
             await connect(world.dsn("kdive_reconciler")) as reconciler,
         ):
             change = await begin(server, world.system, credential)
-            work.run(change.call, world.system, change.domain_name, ("detach",))
+            work.run(change.call, world.system, change.domain_name, ("debug",))
             assert await effects.record_return(server, change, None, credential=credential)
             await _held(world)
 
