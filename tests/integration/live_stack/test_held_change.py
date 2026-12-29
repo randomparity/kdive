@@ -183,6 +183,18 @@ def test_the_teardown_must_follow_the_change(
         _run(stack)
 
 
+def test_the_change_must_complete(stack: _Stack) -> None:
+    stack.on_provision_end = lambda: stack.changes[2].update(result="partial")
+    with pytest.raises(AssertionError, match="'provision', 'result': 'partial'"):
+        _run(stack)
+
+
+def test_a_guest_that_still_runs_fails(stack: _Stack) -> None:
+    stack.on_teardown_end = lambda: setattr(stack, "active", True)
+    with pytest.raises(AssertionError, match="the guest is still running"):
+        _run(stack)
+
+
 def test_a_slot_that_never_returns_fails(stack: _Stack) -> None:
     stack.on_teardown_end = lambda: setattr(stack, "in_use", 3)
     with pytest.raises(AssertionError, match="3 slots in use after the teardown, not 2"):
@@ -250,7 +262,7 @@ def test_a_timeout_or_a_cancellation_continues_the_worker(
 
 
 @pytest.mark.parametrize("background", [False, True])
-@pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
+@pytest.mark.parametrize("number", held_change._GUARDED)
 def test_a_signal_continues_the_worker(
     stack: _Stack,
     monkeypatch: pytest.MonkeyPatch,
@@ -259,11 +271,8 @@ def test_a_signal_continues_the_worker(
     background: bool,
 ) -> None:
     # Known handlers, whatever an earlier test left behind.
-    start = {
-        signal.SIGINT: signal.SIG_IGN if background else signal.default_int_handler,
-        signal.SIGTERM: signal.SIG_DFL,
-        signal.SIGHUP: signal.SIG_DFL,
-    }
+    start: dict[signal.Signals, Any] = dict.fromkeys(held_change._GUARDED, signal.SIG_DFL)
+    start[signal.SIGINT] = signal.SIG_IGN if background else signal.default_int_handler
     for guarded, handler in start.items():
         request.addfinalizer(partial(signal.signal, guarded, signal.signal(guarded, handler)))
 

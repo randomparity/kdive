@@ -2565,9 +2565,10 @@ compares. Only the two resolve tools require the provider `authority` role
   - The cell needs the fixed systemd workers and passwordless root for the worker hold. Without
     them it records `blocked` before it changes anything.
   - The cell continues the worker on a failure, a timeout, Ctrl-C, SIGTERM and SIGHUP, and before the
-    worker's lease ends. Only SIGKILL can leave the worker stopped. No other cell checks for this, so
-    run an `ops.force_release` cell next: it records `blocked`, and its reason names the unit and the
-    command that continues it.
+    worker's lease ends. Ctrl-\ and Ctrl-Z act like Ctrl-C during the stop. Only a hard end of the
+    test process (SIGKILL) or its suspension with SIGSTOP can leave the worker stopped. No other
+    cell checks for this, so run an `ops.force_release` cell next: it records `blocked`, and its
+    reason names the unit and the command that continues it.
 - The `ops.resolve_recovery_orphan` and
   `systems.resolve_external_boot_conflict` functional cells run only on the installed authority
   lanes ([authority functional tool cells](#authority-functional-tool-cells-3186)). On the
@@ -2618,11 +2619,12 @@ uv run python -m tests.integration.live_stack.evidence assemble \
 uv run python -m scripts.coverage_campaign qualify --inputs inputs.json --results results.json
 ```
 
-On the demo-up lane with an x86_64 host and provider, each configuration records 82 cells (4
-`success`, 64 `rejection` and 14 `blocked`): the 68 above plus the 14 x86_64
+On the demo-up lane with an x86_64 host and provider, each configuration should record 82 cells (8
+`success`, 64 `rejection` and 10 `blocked`): the 68 above plus the 14 x86_64
 `ops.recover_stranded_activation` cells. It skips the other configuration's 82 and every ppc64le
-remote cell. `qualify` then qualifies 136 of the 164 x86_64 cells and lists the 28 blocked cells,
-so it exits non-zero by design. `demo-down.sh --wipe --yes` clears the stack and the worker's
+remote cell. `qualify` then qualifies 144 of the 164 x86_64 cells and lists the 20 blocked cells,
+so it exits non-zero by design. These counts include the remote `ops.force_release` cells, which
+have not run yet (#3934). `demo-down.sh --wipe --yes` clears the stack and the worker's
 libvirt, but it does not reach the provider host. So before each wipe, including the one between
 the configurations, check the provider: `virsh list --all` there must show no `kdive-` domain,
 and the pool must hold no `kdive-` overlay volume. A cell killed mid-run can leave both. While

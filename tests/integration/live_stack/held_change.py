@@ -46,7 +46,7 @@ TOOL = "ops.force_release"
 OPEN_S = 900.0  # a reprovision can wait this long for a worker, an image and the first boot
 WATCH_S = 2 * DEFAULT_INTERVAL.total_seconds() + 15.0  # at least one whole reconciler pass
 LEASE_MARGIN_S = 90.0
-_GUARDED = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+_GUARDED = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT, signal.SIGTSTP)
 _SAMPLE_S = 5.0
 _POLL_S = 0.5
 
@@ -99,11 +99,11 @@ def require_stoppable_workers() -> None:
 
 @contextmanager
 def stopped_worker(claim: RunningJobClaim) -> Generator[None]:
-    """Stop the process that holds ``claim``, and continue it on every way out but SIGKILL.
+    """Stop the process that holds ``claim``, and continue it on every way out but a hard kill.
 
     Both signals are sent without an ``await``. So a cancellation, which is also what Ctrl-C and a
-    timeout become, cannot overtake the stop or skip the continue. SIGTERM and SIGHUP would end the
-    test at once; here they act like Ctrl-C.
+    timeout become, cannot overtake the stop or skip the continue. The other guarded signals would
+    end or suspend the test at once; here they act like Ctrl-C.
     """
     before = {number: signal.getsignal(number) for number in _GUARDED}
     interrupt = before[signal.SIGINT]
