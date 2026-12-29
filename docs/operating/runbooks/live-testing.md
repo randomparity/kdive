@@ -1720,8 +1720,9 @@ stack. Run one cell at a time on the lane, as for the frame.
 The `functional` cells of `ops.set_cost_class_coeff`, `ops.set_host_capacity`,
 `resources.deregister` and `resources.set_scheduling` place work on a `fault-inject` host that the
 cell registers, because a new host takes no work until the reconciler reads its
-[KDIVE host ID](host-id.md). Set `KDIVE_FAULT_INJECT=1` on the server, worker and reconciler.
-Without it these cells record `blocked`, and the reason names the setting.
+[KDIVE host ID](host-id.md). Set `KDIVE_FAULT_INJECT=1` on the server and the reconciler; the
+fixed local workers do not take it, and these cells start no job. Without it these cells record
+`blocked`, and the reason names the setting.
 
 Cells change shared state while they run and restore it before they finish: the queue pause,
 the lane host's cordon (`resources.drain`), the declared host's cap, and the coefficient of the

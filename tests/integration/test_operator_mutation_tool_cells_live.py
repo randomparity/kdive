@@ -297,7 +297,7 @@ class _Hosts:
             raise ScenarioStop(
                 Outcome.BLOCKED,
                 "the stack does not compose the fault-inject provider; set KDIVE_FAULT_INJECT=1 "
-                "on the server, worker and reconciler",
+                "on the server and the reconciler",
             )
         self.ids.append(one(result).object_id)
         return await self._until_open(result.object_id)
