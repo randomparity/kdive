@@ -90,7 +90,7 @@ guest_observing = ["accounting.usage", "allocations.release", "reports.generate"
 "reports.generate" = "Download and parse the report; compare sections with seeded records and ledger totals."
 
 [groups.role_overrides]
-"allocations.release" = ["server", "worker", "reconciler", "authority"]
+"allocations.release" = ["server", "worker", "reconciler"]
 "allocations.wait" = ["server", "reconciler"]
 
 [[groups]]

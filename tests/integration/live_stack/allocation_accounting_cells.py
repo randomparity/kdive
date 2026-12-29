@@ -872,7 +872,6 @@ async def _release_body(c: HttpCaller, g: Grants, *, db: str, guest: Guest) -> d
         "teardown_job": job,
         "system": "torn_down",
         "allocation": "released",
-        "authority_role": "installed-revision-only",
     }
 
 
