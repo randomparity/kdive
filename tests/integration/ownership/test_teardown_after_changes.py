@@ -16,7 +16,7 @@ from kdive.domain.capacity.state import RunState
 from kdive.domain.catalog.artifacts import Sensitivity
 from kdive.domain.operations.jobs import JobKind, dispatch_lane_for_kind
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
-from tests.integration.ownership.converted import Scene
+from tests.integration.ownership.converted import Scene, recorded
 from tests.integration.ownership.current_install import job_row, request_reprovision
 from tests.integration.ownership.guests import Guests
 from tests.integration.ownership.interrupted import (
@@ -37,7 +37,6 @@ from tests.integration.ownership.interrupted import (
     killed_during,
     lose_result,
     open_change,
-    recorded,
     run_change,
 )
 from tests.integration.ownership.test_slot_return import Slot
