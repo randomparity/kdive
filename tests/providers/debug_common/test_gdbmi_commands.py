@@ -176,6 +176,72 @@ def test_breakpoint_list_projects_breakpoint_rows() -> None:
     assert host.commands == ["-break-list"]
 
 
+def test_breakpoint_list_keeps_each_location_of_a_multiple_location_row() -> None:
+    # gdb 17.1 on ppc64le resolves vfs_read to two places in the function.
+    host = _CommandHost()
+    host.responses["-break-list"] = _done(
+        {
+            "BreakpointTable": {
+                "body": [
+                    {
+                        "number": "1",
+                        "type": "breakpoint",
+                        "addr": "<MULTIPLE>",
+                        "locations": [
+                            {"number": "1.1", "addr": "0xc0000000006b0fc8", "func": "vfs_read"},
+                            {"number": "1.2", "addr": "0xc0000000006b1020", "func": "vfs_read"},
+                        ],
+                    }
+                ]
+            }
+        }
+    )
+
+    (ref,) = host.list_breakpoints(_attachment())
+
+    assert ref.model_dump(exclude_none=True) == {
+        "number": "1",
+        "type": "breakpoint",
+        "addr": "<MULTIPLE>",
+        "locations": [
+            {"number": "1.1", "addr": "0xc0000000006b0fc8", "func": "vfs_read"},
+            {"number": "1.2", "addr": "0xc0000000006b1020", "func": "vfs_read"},
+        ],
+    }
+
+
+def test_breakpoint_list_redacts_each_location_and_omits_an_unknown_function() -> None:
+    host = _CommandHost()
+    host._redactor_value = Redactor(secret_values=["private_target"], registry=SecretRegistry())
+    locations = [
+        {"number": "1.1", "addr": "0x10", "func": "private_target"},
+        {"number": "1.2", "addr": "0x20", "at": "<vfs_read+8>"},
+    ]
+    row = {"number": "1", "type": "breakpoint", "addr": "<MULTIPLE>", "locations": locations}
+    host.responses["-break-list"] = _done({"BreakpointTable": {"body": [row]}})
+
+    (ref,) = host.list_breakpoints(_attachment())
+
+    assert ref.model_dump(exclude_none=True)["locations"] == [
+        {"number": "1.1", "addr": "0x10", "func": "[REDACTED]"},
+        {"number": "1.2", "addr": "0x20"},
+    ]
+
+
+@pytest.mark.parametrize(
+    "locations", ["1.1", [], ["1.1"], [{"addr": "0x10"}]], ids=["text", "empty", "row", "number"]
+)
+def test_breakpoint_list_rejects_multiple_locations_without_usable_rows(locations: object) -> None:
+    host = _CommandHost()
+    row = {"number": "1", "type": "breakpoint", "addr": "<MULTIPLE>", "locations": locations}
+    host.responses["-break-list"] = _done({"BreakpointTable": {"body": [row]}})
+
+    with pytest.raises(CategorizedError, match="locations") as exc:
+        host.list_breakpoints(_attachment())
+
+    assert exc.value.category is ErrorCategory.DEBUG_ATTACH_FAILURE
+
+
 @pytest.mark.parametrize(("location", "code"), [("panic()", "bad_location"), ("", "bad_location")])
 def test_breakpoint_rejects_invalid_locations(location: str, code: str) -> None:
     host = _CommandHost()

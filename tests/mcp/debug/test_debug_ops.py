@@ -1289,6 +1289,16 @@ def test_list_breakpoints_lists_rows(migrated_url: str) -> None:
         "func": "panic",
     }
     watchpoint_row = {"number": "2", "type": "hw watchpoint", "what": "*(char(*)[8])0x1000"}
+    multiple_row = {
+        "number": "3",
+        "type": "breakpoint",
+        "addr": "<MULTIPLE>",
+        "locations": [
+            {"number": "3.1", "addr": "0xc0000000006b0fc8", "func": "vfs_read"},
+            {"number": "3.2", "addr": "0xc0000000006b1020", "func": "vfs_read"},
+        ],
+    }
+    rows = [breakpoint_row, watchpoint_row, multiple_row]
 
     async def _run() -> None:
         async with open_pool(migrated_url) as pool:
@@ -1300,9 +1310,7 @@ def test_list_breakpoints_lists_rows(migrated_url: str) -> None:
                             "type": "result",
                             "message": "done",
                             "payload": {
-                                "BreakpointTable": {
-                                    "body": [{"bkpt": breakpoint_row}, {"bkpt": watchpoint_row}]
-                                }
+                                "BreakpointTable": {"body": [{"bkpt": row} for row in rows]}
                             },
                         }
                     ]
@@ -1317,7 +1325,7 @@ def test_list_breakpoints_lists_rows(migrated_url: str) -> None:
                 _op_for("list_breakpoints", runtime, session_id),
             )
         assert resp.status == "listed"
-        assert resp.data == {"count": 2, "breakpoints": [breakpoint_row, watchpoint_row]}
+        assert resp.data == {"count": 3, "breakpoints": rows}
 
     asyncio.run(_run())
 

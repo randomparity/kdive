@@ -3,7 +3,7 @@
 ADR-0577's `--tb=short` trade is "escalate or re-run to get full detail" — except in the
 weekly ordering job, where `PYTHONHASHSEED: random` once drew a per-process seed CPython
 never records. The job now records one concrete per-run seed before running assertions, so
-`PYTHONHASHSEED=<seed> just test` reproduces a red run (#2065).
+`PYTHONHASHSEED=<seed> just test-shard <shard>` reproduces a red run (#2065).
 
 Sharing that seed across xdist workers removed the old accidental collection-mismatch abort.
 The companion `just test-collect-order` recipe replaces it directly: collect the shared
@@ -26,8 +26,8 @@ _WORKFLOW = _ROOT / ".github" / "workflows" / "test-ordering.yml"
 #: exposes it, so a run under it cannot be reproduced.
 _UNRECORDABLE_SEED = "random"
 
-#: The `just test` invocation, however it is spelled inside a longer `run:` line.
-_JUST_TEST = re.compile(r"(?:^|[^\w-])just test(?:\s|$)")
+#: The `just test-shard` invocation, however it is spelled inside a longer `run:` line.
+_JUST_TEST = re.compile(r"(?:^|[^\w-])just test-shard(?:\s|$)")
 
 #: The seed as the *expanded* shell variable — `$PYTHONHASHSEED` or `${PYTHONHASHSEED}`.
 #: A record step must write this, not a literal: a hard-coded value satisfies a plain
@@ -104,7 +104,7 @@ def _job_steps(job: object) -> list[object]:
 
 
 def _ordering_job() -> dict[str, object]:
-    """The job whose steps run `just test` — the ordering job, however it is named."""
+    """The job whose steps run `just test-shard` — the ordering job, however it is named."""
     for job in _jobs().values():
         if not isinstance(job, dict):
             continue
@@ -114,22 +114,22 @@ def _ordering_job() -> dict[str, object]:
             run = step.get("run")
             if isinstance(run, str) and _JUST_TEST.search(run):
                 return {str(key): value for key, value in job.items()}
-    raise AssertionError("no job in test-ordering.yml runs `just test`")
+    raise AssertionError("no job in test-ordering.yml runs `just test-shard`")
 
 
 def _test_step(job: dict[str, object]) -> dict[str, object]:
-    """The step of the ordering job that runs `just test`."""
+    """The step of the ordering job that runs `just test-shard`."""
     for step in _job_steps(job):
         if not isinstance(step, dict):
             continue
         run = step.get("run")
         if isinstance(run, str) and _JUST_TEST.search(run):
             return {str(key): value for key, value in step.items()}
-    raise AssertionError("no step in the ordering job runs `just test`")
+    raise AssertionError("no step in the ordering job runs `just test-shard`")
 
 
 def _effective_seed(job: object, step: object) -> object | None:
-    """The PYTHONHASHSEED the step's `just test` inherits: step env beats job env."""
+    """The PYTHONHASHSEED the step's `just test-shard` inherits: step env beats job env."""
     step_env = step.get("env") if isinstance(step, dict) else None
     if isinstance(step_env, dict) and "PYTHONHASHSEED" in step_env:
         return step_env.get("PYTHONHASHSEED")
@@ -144,7 +144,7 @@ def test_the_ordering_job_runs_with_a_recordable_seed() -> None:
     job = _ordering_job()
     seed = _effective_seed(job, _test_step(job))
     assert seed is not None, (
-        "the `just test` step sets no PYTHONHASHSEED, so the recipe's default of 0 runs "
+        "the `just test-shard` step sets no PYTHONHASHSEED, so the recipe's default of 0 runs "
         "and the weekly job no longer exercises an unpinned order"
     )
     assert str(seed) != _UNRECORDABLE_SEED, (
@@ -162,7 +162,7 @@ def test_the_seed_changes_with_the_run() -> None:
     """
     job = _ordering_job()
     seed = _effective_seed(job, _test_step(job))
-    assert seed is not None, "the `just test` step sets no PYTHONHASHSEED at all"
+    assert seed is not None, "the `just test-shard` step sets no PYTHONHASHSEED at all"
     assert "github.run_number" in str(seed), (
         f"the seed {seed!r} does not derive from the run, so consecutive weekly runs "
         "share one order and mask every order-dependent test that order happens to pass"
@@ -189,7 +189,7 @@ def test_the_seed_is_recorded_before_the_suite_runs() -> None:
             and _RECORDING_VERB.search(run)
         ):
             record_index = index
-    assert test_index is not None, "no step in the ordering job runs `just test`"
+    assert test_index is not None, "no step in the ordering job runs `just test-shard`"
     assert record_index is not None, (
         "no step writes the expanded PYTHONHASHSEED to the step log and the job summary, "
         "so a red run cannot tell the reader which seed to reproduce (#2065). A literal "
