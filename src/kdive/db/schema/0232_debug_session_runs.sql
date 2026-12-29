@@ -15,7 +15,8 @@ AS $$
     SELECT public.lock_service_run(p_credential_hash)
 $$;
 
--- Whether the witness recorded the end of the run, and with it that of all its processes.
+-- Whether the witness recorded the end of the run, and with it that of all its processes. The worker
+-- asks too, because it must not change a guest whose gdb was lost with its server.
 CREATE FUNCTION public.service_run_ended(p_run_id uuid) RETURNS boolean
 LANGUAGE sql
 STABLE
@@ -29,4 +30,5 @@ $$;
 
 REVOKE ALL ON FUNCTION public.own_service_run(bytea), public.service_run_ended(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.own_service_run(bytea) TO kdive_server;
-GRANT EXECUTE ON FUNCTION public.service_run_ended(uuid) TO kdive_server, kdive_reconciler;
+GRANT EXECUTE ON FUNCTION public.service_run_ended(uuid)
+    TO kdive_server, kdive_worker, kdive_reconciler;

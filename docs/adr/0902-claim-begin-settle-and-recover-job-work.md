@@ -1036,9 +1036,17 @@ waits for this call within them, and a `debug.continue` with a long wait can use
 at once can also delay the other sessions, because all share the worker threads of the server. The server
 handles the signal itself: uvicorn would raise it again when it has served, and that would end the process. The server units use `KillMode=mixed`, because systemd would
 otherwise end every gdb at once, and `TimeoutStopSec=90`. On a held System, or if the change cannot be
-saved, gdb is killed and the guest stays as it is. What is not done in time is ended by systemd: a halted
-guest then stays halted, a running one can keep breakpoints, and an open change holds the System until its
-end is proved. The reconciler ends the sessions once it is recorded that the start has ended.
+saved, gdb is killed and the guest stays as it is. What is not done in time is ended by systemd, and an open
+change holds the System until its end is proved. The reconciler ends the sessions once it is recorded that
+the start has ended.
+
+**When the server is lost while gdb is attached,** the guest counts as after a debugger call with an unknown
+result: only a boot, a power-off, a reprovision and a teardown are allowed. Nobody records how such a gdb
+leaves. On a real host a halted guest ran on, and a running one kept a breakpoint and halted when it
+reached it. The rule follows from the records: a completed `debug_attach` counts as `unknown` when the start of the server
+that made it has ended without a later `debug_detach`. So it also holds for a gdb that a stop had to kill,
+for one that was killed earlier because it did not answer a read, and for a session of the version before
+this one, which recorded no `debug_detach`.
 
 **Limits.** If the virtual machine has ended without KDIVE, for example because the guest powered itself off,
 gdb cannot detach, and the result is `unknown`. It counts also for a guest that was powered on since;

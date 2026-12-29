@@ -10,7 +10,7 @@ import pytest
 from kdive.services.effects import EffectOperation
 from kdive.services.runs.guest_kernel import KernelRefusal, guest_unknown, kernel_refusal
 from tests.reconciler.conftest import seed_run, seed_system
-from tests.support.effects import hold_system, release_hold, save_install
+from tests.support.effects import end_owner, hold_system, release_hold, save_install
 
 
 def test_the_install_of_an_authority_system_always_counts(migrated_url: str) -> None:
@@ -100,5 +100,55 @@ def test_an_unknown_debugger_call_counts_until_the_process_of_the_guest_has_ende
                 await guest_unknown(conn, system, ends_process=True),
             ):
                 assert answer is when_the_process_ends
+
+    asyncio.run(drive())
+
+
+@pytest.mark.parametrize(
+    ("changes", "refusal"),
+    [
+        ([], _DEBUG),
+        ([("debug_continue", "completed")], _DEBUG),
+        ([("debug_detach", "completed")], None),
+        ([("debug_detach", "nothing")], _DEBUG),
+        ([("debug_detach", "completed"), ("debug_attach", "completed")], _DEBUG),
+        ([("power_off", "completed")], None),
+        ([("boot", "completed")], None),
+        ([("power_reset", "completed")], _DEBUG),
+        ([("power_reset", "unknown")], _UNKNOWN),
+    ],
+)
+@pytest.mark.parametrize("lost", [True, False])
+def test_a_gdb_that_was_lost_with_its_server_leaves_the_guest_unknown(
+    migrated_url: str, changes: list[tuple[str, str]], refusal: KernelRefusal | None, lost: bool
+) -> None:
+    async def drive() -> None:
+        async with await psycopg.AsyncConnection.connect(migrated_url, autocommit=True) as conn:
+            system, other = await seed_system(conn), await seed_system(conn)
+            await save_install(conn, run := await seed_run(conn, system))
+            attach, server = await hold_system(conn, system, operation="debug_attach")
+            await release_hold(conn, attach, result="completed")
+            for operation, result in changes:
+                change, _ = await hold_system(conn, system, operation=operation)
+                await release_hold(conn, change, result=result)
+            await conn.execute(
+                "UPDATE effects SET service_run = %s WHERE service_run IS NOT NULL", (server,)
+            )
+            # The end of another gdb says nothing about this one.
+            change, _ = await hold_system(conn, other, operation="debug_detach")
+            await release_hold(conn, change, result="completed")
+            await conn.execute(
+                "UPDATE effects SET service_run = %s WHERE id = %s", (server, change)
+            )
+            change, stranger = await hold_system(conn, system, operation="debug_detach")
+            await release_hold(conn, change, result="completed")
+            await end_owner(conn, stranger)
+            if lost:
+                await end_owner(conn, server)
+            expected = None if refusal is _DEBUG and not lost else refusal
+            assert await kernel_refusal(conn, run) is expected
+            assert await guest_unknown(conn, system) is expected
+            if expected is _DEBUG:
+                assert await guest_unknown(conn, system, ends_process=True) is None
 
     asyncio.run(drive())

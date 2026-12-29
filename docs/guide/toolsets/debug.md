@@ -39,7 +39,8 @@ a gdb session by itself when
 - a kernel is installed in the System with `runs.install`,
 - the guest is booted, powered on or off, power-cycled, reset or crashed by KDIVE, or
 - the server stops or restarts. At a normal stop gdb leaves each guest as at `debug.end_session`, and the
-  reconciler ends the sessions afterwards.
+  reconciler ends the sessions afterwards. If the server is lost while gdb is attached, nobody knows how gdb
+  left the guest. The guest is then refused with `debugger_result_unknown`, see [below](#recorded-calls).
 
 A `drgn-live` session still ends about two minutes after its start, even if it is in use. Calls to a session
 that has ended are refused with `not_live`. Start a new session then.
@@ -74,7 +75,7 @@ end of the session. The first call of a session attaches gdb, so it is recorded 
 | `not_live` | The session has ended | `debug.start_session` |
 | `session_outdated` | A kernel was installed, or the guest was restarted, crashed or replaced, after the session had started, or the server was restarted | `debug.end_session`, then `debug.start_session` |
 | `system_not_ready` | The System is not ready or paused, or is about to be torn down | `systems.get` |
-| `debugger_result_unknown` | An earlier call was cut off, because gdb did not answer or the server was lost, and nobody can tell what it did | `runs.boot` with `force=true`, `control.power` with `off`, `systems.reprovision` or `systems.teardown` |
+| `debugger_result_unknown` | An earlier call was cut off because gdb did not answer, or the server was lost while gdb was attached, and nobody can tell what happened to the guest | `runs.boot` with `force=true`, `control.power` with `off`, `systems.reprovision` or `systems.teardown` |
 | `change_result_unknown` | Nobody can tell what an install, boot, power action or SysRq command did | `systems.reprovision` or `systems.teardown` |
 | `service_run_missing` | Nobody recorded the start of this server | The host operator must run it as a systemd service |
 | `service_run_refused` | The database refuses the recorded start of this server | The host operator must check that the database login of the server has the role `kdive_server`, and restart the server |
@@ -87,7 +88,7 @@ After a `transport_stall` of a call that changes the guest, the System is held u
 the virtual machine will not carry out the call later. That usually takes less than a second. The result
 of the call is then unknown, so the next session is refused with `debugger_result_unknown` until one of
 the actions in that row has completed. After a read, or if gdb had not connected to the guest yet, nothing
-is unknown and a new session can start. The guest stays halted until then if it was halted.
+is unknown and a new session can start while this server runs. The guest stays halted until then if it was halted.
 
 If the System stays held (`system_held`), the virtual machine hangs or another debugger is attached to
 it. The message names the port. The host operator can end the hold without a reboot of the host; the

@@ -31,13 +31,24 @@ WITHOUT_GUEST = frozenset(
         *TERMINAL_SYSTEM_STATES,
     }
 )
+# The gdb of a server start that ended without letting go of the guest. Nobody recorded how it left:
+# a halted guest may run now, and a running one may still have breakpoints.
+_GDB_LOST: LiteralString = (
+    "(e.operation = 'debug_attach' AND e.result = 'completed' "
+    "AND service_run_ended(e.service_run) AND NOT EXISTS ("
+    "SELECT 1 FROM effects gone WHERE gone.system_id = e.system_id "
+    "AND gone.service_run = e.service_run AND gone.begun_at > e.begun_at "
+    "AND gone.operation = 'debug_detach' AND gone.result IS DISTINCT FROM 'nothing'))"
+)
+_RESULT: LiteralString = f"CASE WHEN {_GDB_LOST} THEN 'unknown' ELSE e.result END AS result"
 # The changes that say what is in the guest. A known boot, power action, SysRq command or debugger
 # call leaves its kernel there. An unknown debugger call counts until the process that ran the guest
 # has ended. Only a power-off and a boot end it: a cycle, a reset and a power-on may keep it.
 _COUNTS: LiteralString = (
     "(e.operation IN ('install', 'provision', 'teardown') OR (e.result = 'unknown' AND e.operation "
     "IN ('boot', 'power_on', 'power_off', 'power_cycle', 'power_reset', 'diagnostic_sysrq')) "
-    "OR (e.result = 'unknown' AND starts_with(e.operation, 'debug_') AND NOT EXISTS ("
+    "OR (((e.result = 'unknown' AND starts_with(e.operation, 'debug_')) "
+    f"OR {_GDB_LOST}) AND NOT EXISTS ("
     "SELECT 1 FROM effects later WHERE later.system_id = e.system_id "
     "AND later.begun_at > e.begun_at AND later.operation IN ('power_off', 'boot') "
     "AND later.result = 'completed'))) "
@@ -134,9 +145,10 @@ _ADVICE: dict[KernelRefusal, tuple[str, tuple[str, ...]]] = {
         ("systems.reprovision", "systems.teardown"),
     ),
     KernelRefusal.UNKNOWN_DEBUGGER: (
-        "the result of a debugger call in this System is unknown, and so is the state of the "
-        "guest; call runs.boot with force=true or control.power with action off, which both end "
-        "the process that runs the guest, or call systems.reprovision or systems.teardown",
+        "the result of a debugger call in this System is unknown, or the server was lost while gdb "
+        "was attached to it, and so the state of the guest is unknown; call runs.boot with "
+        "force=true or control.power with action off, which both end the process that runs the "
+        "guest, or call systems.reprovision or systems.teardown",
         ("runs.boot", "control.power", "systems.reprovision", "systems.teardown"),
     ),
 }
@@ -182,7 +194,7 @@ async def kernel_refusal(
         if run is None or run["for_authority"]:
             return None
         await cur.execute(
-            "SELECT e.operation, e.result, j.payload->>'run_id' = %s AS own "
+            f"SELECT e.operation, {_RESULT}, j.payload->>'run_id' = %s AS own "
             "FROM effects e LEFT JOIN jobs j ON j.id = e.job_id "
             "WHERE e.system_id = (SELECT system_id FROM runs WHERE id = %s) "
             f"AND {_COUNTS} ORDER BY e.begun_at, e.id",
@@ -202,12 +214,14 @@ async def guest_unknown(
 ) -> KernelRefusal | None:
     """Return the refusal for a System whose guest an unknown change left in an unknown state.
 
+    A guest whose gdb was lost with its server counts as one after an unknown debugger call.
+
     ``ends_process`` says that the caller ends the process that runs the guest, and with it whatever
     an unknown debugger call left there. After other unknown changes it is refused like the rest.
     """
     async with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
-            f"SELECT e.operation, e.result FROM effects e WHERE e.system_id = %s AND {_COUNTS} "
+            f"SELECT e.operation, {_RESULT} FROM effects e WHERE e.system_id = %s AND {_COUNTS} "
             "ORDER BY e.begun_at, e.id",
             (system_id,),
         )

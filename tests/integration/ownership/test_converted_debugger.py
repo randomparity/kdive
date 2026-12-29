@@ -172,7 +172,14 @@ def test_a_killed_servers_call_holds_the_system_until_it_has_ended(
     steps: int | None,
     result: str,
 ) -> None:
-    """The call outlives its server, so other work waits for both proofs and then goes on."""
+    """The call outlives its server, so other work waits for both proofs.
+
+    It then goes on only if no gdb was attached any more when the server was lost.
+    """
+    gdb_gone = (call, result) in (
+        (EffectOperation.DEBUG_ATTACH, "nothing"),
+        (EffectOperation.DEBUG_DETACH, "completed"),
+    )
 
     async def drive(world: Scene) -> None:
         async with _server_in(world, call) as server:
@@ -190,9 +197,15 @@ def test_a_killed_servers_call_holds_the_system_until_it_has_ended(
             await world.held(job="queued")
             await world.reconcile()
             assert await _operations(world) == [*_before(call), (call.value, result)]
-            assert (await _call_again(world)).status == "done"
+            again = await _call_again(world)
             claimed = await world.work()
             assert claimed is not None and claimed.id == world.job.id
+            (job,) = await world.rows("SELECT state FROM jobs WHERE id = %s", world.job.id)
+            if gdb_gone:
+                assert (again.status, job["state"]) == ("done", "succeeded")
+            else:
+                assert again.data["reason"] == "debugger_result_unknown"
+                assert job["state"] == "failed"
 
     _drive(migrated_url, authority_role_dsns, drive)
 
