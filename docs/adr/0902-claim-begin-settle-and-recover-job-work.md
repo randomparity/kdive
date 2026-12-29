@@ -821,3 +821,27 @@ The server and reconciler of the live stack now run in two system units of their
 The installer binds the generic units to the witness only after the witness has proved that it can
 record: that the kernel can name a caller, that the login works, and that it may record a start. On a
 host without that proof the services stay as they are.
+
+### Amendment (2026-12-28): asking for a vmcore again (#3943)
+
+This replaces the limit above that a capture whose job has ended without a core is not started again.
+
+A new `vmcore.fetch` for the same Run and method restarts a job that failed or was canceled. This also
+covers the jobs that migration 0228 failed. The job keeps its ID and gets its full number of attempts
+again. A job that succeeded, waits or runs is returned as it is.
+
+- **Not while the earlier call may still run.** The System is held until that call is proved to have
+  ended, and the request is refused with `system_held`.
+- **Only the same crash.** The System must still be `crashed`. The worker checks this again under the
+  System lock before it calls the provider. No state leads from `crashed` back to a running guest.
+- **Never a second core.** The core is published in the transaction that completes its job. A failed or
+  canceled job therefore has none. Before migration 0228 a core could be published shortly before its
+  job ended; a restart then returns that core and calls no provider. Otherwise the new attempt writes
+  two new objects, and those of a lost attempt remain leftovers for the retention sweep.
+- **Two callers** who ask at the same time restart the job once and get the same job.
+- **A repeated idempotency key** returns its old answer and restarts nothing.
+- **Each request that queues the job is audited** with its user, the Run and the method, in the
+  transaction that queues the job. A restarted job, as every job that is queued again, keeps its
+  first requester, and the audit entry of the published core names that one.
+
+A different method is a different job, as before.

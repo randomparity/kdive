@@ -19,8 +19,11 @@ Omitting method resolves it from the System profile; a profile with no supported
 method needs an explicit choice. Kdump/fadump admission rejects known-negative kernel
 and rootfs capability evidence; uncertainty can pass and is not proof of readiness.
 Returns a capture_vmcore job handle: poll jobs.wait and require terminal success.
-The same Run/method reuses its job, including terminal results; a new idempotency key
-does not force recapture. Follow the existing job's failure guidance.
+The same Run/method reuses its job. A succeeded or unfinished job is returned as it is; a
+new idempotency key does not force recapture. A failed or canceled job is started again
+while the System is still CRASHED, so follow its failure guidance first. The restart is
+refused with reason system_held until the earlier call has ended. A repeated idempotency
+key returns its old answer. Another method is another job.
 
 A fresh capture's completed job exposes the redacted artifact ID in refs.result;
 runs.get exposes it as refs.vmcore for non-failed Runs. For failed Runs, use the job
