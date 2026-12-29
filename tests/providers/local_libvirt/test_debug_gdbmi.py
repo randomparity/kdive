@@ -3235,3 +3235,26 @@ def test_an_attach_that_gdb_does_not_answer_is_not_tried_again(tmp_path: Path, s
     assert cause.category is ErrorCategory.DEBUG_ATTACH_FAILURE
     assert cause.details["stalled"] is True and cause.details["command"] == silent
     assert controller.written.count(silent) == 1 and controller.written[-1] == silent
+
+
+def test_a_stall_in_the_module_commands_stays_a_stall(tmp_path: Path) -> None:
+    """Otherwise the session would go on, and take the late answer for the next one."""
+
+    class Silent(_FakeMiController):
+        silent = ""
+
+        def write(self, command: str, *, timeout_sec: float) -> list[dict[str, object]]:
+            if self.silent in command:
+                raise timeout_error(command, timeout_sec)
+            return super().write(command, timeout_sec=timeout_sec)
+
+    responses = _two_module_responses()
+    responses[_srcversion_cmd("0x2000")] = _eval('"SRC123"')
+    controller = Silent(responses=responses)
+    engine = _engine_with_resolver(ModuleDebuginfo(Path("/x/ext4.ko"), "SRC123", None))
+    for silent in ("-data-evaluate-expression", "add-symbol-file"):
+        controller.silent = silent
+        with pytest.raises(CategorizedError) as exc:
+            _load(engine, _attachment(controller, tmp_path), "ext4")
+        assert exc.value.details["code"] == "transport_stall"
+        assert silent in str(exc.value.details["command"])

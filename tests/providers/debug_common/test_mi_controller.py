@@ -94,6 +94,52 @@ def test_write_maps_pygdbmi_timeout_to_categorized_error() -> None:
     assert exc_info.value.details["timeout_seconds"] == 0.25
 
 
+class _ChattyGdbController(_FakeGdbController):
+    """Sends a message before its answer, which is what remains of ``then``, if anything."""
+
+    def __init__(self, then: list[list[dict[str, object]]], *, forever: bool = False) -> None:
+        super().__init__()
+        self.then, self.forever = then, forever
+
+    def write(
+        self, command: str, *, timeout_sec: float, raise_error_on_timeout: bool = True
+    ) -> list[dict[str, object]]:
+        super().write(
+            command, timeout_sec=timeout_sec, raise_error_on_timeout=raise_error_on_timeout
+        )
+        return [_EARLY]
+
+    def get_gdb_response(
+        self, *, timeout_sec: float, raise_error_on_timeout: bool = True
+    ) -> list[dict[str, object]]:
+        from pygdbmi.constants import GdbTimeoutError
+
+        assert 0 < timeout_sec <= 5.0 and raise_error_on_timeout
+        if self.forever:
+            return [_EARLY]
+        if not self.then:
+            raise GdbTimeoutError("silent")
+        return self.then.pop(0)
+
+
+_EARLY: dict[str, object] = {"type": "console", "message": None}
+_ANSWER: dict[str, object] = {"type": "result", "message": "done"}
+
+
+def test_write_waits_for_the_answer_after_other_messages() -> None:
+    """The next command would take a late answer for its own (#3989)."""
+    fake = _ChattyGdbController([[_EARLY], [_ANSWER]])
+    assert _controller(fake).write("-x", timeout_sec=5.0) == [_EARLY, _EARLY, _ANSWER]
+
+
+@pytest.mark.parametrize("forever", [False, True])
+def test_messages_without_an_answer_are_a_timeout(forever: bool) -> None:
+    fake = _ChattyGdbController([], forever=forever)
+    with pytest.raises(CategorizedError) as exc_info:
+        _controller(fake).write("-x", timeout_sec=0.05)
+    assert exc_info.value.details["code"] == "transport_stall"
+
+
 def test_read_uses_non_raising_poll() -> None:
     fake = _FakeGdbController()
     controller = _controller(fake)

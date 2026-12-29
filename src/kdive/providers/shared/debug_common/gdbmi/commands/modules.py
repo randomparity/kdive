@@ -144,6 +144,7 @@ def _module_eval_required(host: _ModuleHost, attachment: GdbMiAttachment, expr: 
     try:
         value = evaluate_value(host.execute_mi_command(attachment, _eval_command(expr)))
     except CategorizedError as exc:
+        _raise_unless_decode_failure(exc)
         raise _module_walk_error(exc) from exc
     addr = _hex_from(value)
     if addr is None:
@@ -302,6 +303,7 @@ def _add_symbol_file(
     try:
         host.execute_mi_command(attachment, command)
     except CategorizedError as exc:
+        _raise_unless_decode_failure(exc)
         raise CategorizedError(
             f"gdb/MI add-symbol-file failed for {module!r}",
             category=ErrorCategory.DEBUG_ATTACH_FAILURE,
