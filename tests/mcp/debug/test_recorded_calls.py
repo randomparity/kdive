@@ -6,6 +6,7 @@ import asyncio
 import threading
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, LiteralString
 from unittest.mock import patch
@@ -33,18 +34,22 @@ from kdive.mcp.tools.debug.operations.runtime import DebugRuntimeResolver
 from kdive.mcp.tools.debug.sessions.lifecycle import DebugSessionHandlers
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
+from kdive.providers.core.transport_reset import NullResetter
 from kdive.providers.fault_inject.composition import build_runtime
 from kdive.providers.fault_inject.debug.gdb import FaultInjectDebugEngine
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.providers.ports.debug import GdbMiAttachment
+from kdive.reconciler.repairs.allocations import sweep_expired_allocations
+from kdive.reconciler.repairs.debug_sessions import repair_dead_sessions
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.services.debug.changes import DebugChanges
 from tests.mcp.debug.session_support import pool as open_pool
 from tests.mcp.debug.session_support import request_context, seed_live_session
-from tests.support.effects import add_service_run, hold_system
+from tests.support.effects import add_service_run, hold_system, release_hold
 
 _MODULES = (breakpoints, execution, memory, modules, stack, threads, watchpoints)
 _GUEST = "guest_execution"
+_KIND = (ResourceKind.FAULT_INJECT, None)
 # Every debug tool of a session, and what it records once gdb is attached.
 _TOOLS: dict[str, tuple[dict[str, Any], str | None]] = {
     "debug.set_breakpoint": ({"location": "panic"}, "debug_breakpoint"),
@@ -379,5 +384,44 @@ def test_a_detached_session_is_ended_by_the_sweep_as_a_recorded_change(migrated_
             ("debug_attach", "completed"),
             ("debug_detach", "completed"),
         ]
+
+    _run(migrated_url, drive)
+
+
+def test_the_end_of_the_lease_ends_a_forgotten_session(migrated_url: str) -> None:
+    """The guest is destroyed then, so gdb is killed and sends nothing to it."""
+
+    async def drive(world: _World) -> None:
+        await world.call("debug.list_threads")
+        attachment = _attachment(world)
+        await _set(world, "UPDATE debug_sessions SET created_at = now() - interval '3 hours'")
+
+        async def reconcile() -> None:
+            async with world.pool.connection() as conn:
+                await conn.set_autocommit(True)
+                await sweep_expired_allocations(conn)
+                await repair_dead_sessions(conn, timedelta(minutes=2), NullResetter())
+                await conn.set_autocommit(False)
+            await world.owner.sweep_once(world.pool)
+
+        await reconcile()
+        assert not attachment.controller_exited
+        await _set(world, "UPDATE allocations SET lease_expiry = now() - interval '1 second'")
+        await reconcile()
+        async with world.pool.connection() as conn:
+            row = await (
+                await conn.execute(
+                    "SELECT s.id, a.state FROM systems s JOIN allocations a ON a.id = allocation_id"
+                )
+            ).fetchone()
+            assert row is not None and row[1] == "expired"
+            # The worker tears the System down, as for every System without a lease.
+            change, _worker = await hold_system(conn, UUID(str(row[0])))
+            await release_hold(conn, change, result="completed")
+            await conn.execute("UPDATE systems SET state = 'torn_down'")
+        await reconcile()
+        assert attachment.controller_exited and not world.owner._runtimes[_KIND].owned_session_ids()
+        assert await world.changes() == [("debug_attach", "completed")]
+        assert (await world.call("debug.list_threads")).data["code"] == "not_live"
 
     _run(migrated_url, drive)

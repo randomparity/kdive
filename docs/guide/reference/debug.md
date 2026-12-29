@@ -112,9 +112,11 @@ Requires contributor.
 
 Detach the session and clean up its local GDB process/symbol files. Contributor.
 
-A guest left running by debug.continue with wait=False is halted first so the detach
-resumes it as usual, which can add up to 20 seconds; if that halt fails the reply
-still reports 'detached' and adds data.guest_execution='unknown'.
+If gdb was attached, it removes its breakpoints and watchpoints and lets the guest run, also
+a guest that it had halted. The guest of a paused System stays halted. A running guest is
+halted for a moment first, which can take up to 20 seconds. data.guest_execution
+says how the guest was left: 'running', 'halted' or 'unknown'. It is 'unknown' if gdb did
+not answer and was killed, or if the guest is being replaced.
 
 infrastructure_failure with reason=debug_cleanup_pending means the durable session may
 already be detached but local cleanup is incomplete. Retry debug.end_session after the

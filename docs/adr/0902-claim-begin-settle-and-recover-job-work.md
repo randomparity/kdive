@@ -938,3 +938,40 @@ witness of the server and reconciler" describes. The limits about detaching and 
 QEMU that hangs at that moment starts the guest later, or not at all. The session stays connected
 meanwhile. A later command of it either arrives after this one, or gets no answer and then ends the
 session; if it changes the guest, it holds the System too.
+
+### Amendment (2026-12-28): the end of a debug session (#3989)
+
+Until now a session was ended two minutes after its start, even while it was in use, because its
+heartbeat was written only once. At its end gdb was asked to exit, which resumed the guest without a
+record. This replaces the statements of the two amendments above that detaching, ending a session and
+the cleanup of ended sessions are not recorded.
+
+**A gdb session belongs to one start of the server.** The gdb process is a child of that start and ends
+with it. `debug_sessions.service_run` names the start. The reconciler ends a gdb session when that start
+has ended, when the guest was restarted or replaced, or when it names no start, because it is from before
+the upgrade. Its age does not matter. A `drgn-live` session has no process on the server between calls and
+keeps the two-minute rule.
+
+**How gdb leaves.** Only `-target-detach` is used: it removes breakpoints and watchpoints and resumes the
+guest. A running guest is interrupted first. This is the recorded change `debug_detach`, with the same
+checks, holds and proofs as any debugger call. Then gdb is killed. It is never asked to exit, because it
+would detach on its own, and nobody would know whether it had. What happens depends on the System, which
+is read under its lock:
+
+| The System | What gdb does |
+|---|---|
+| In use, or crashed | It detaches, and the guest runs |
+| Paused | It interrupts a running guest and is killed. The guest stays halted, as a paused one must |
+| Being restored, replaced or torn down, without a lease, powered off or booted since, or with an unknown result | It is killed and sends nothing, and nothing is recorded |
+
+If gdb does not answer, it is killed and the result is `unknown`, as for every debugger call. A held System
+or a change that could not be saved leaves gdb attached; the server tries again every 30 seconds.
+
+**When the server stops,** it ends all sessions at the same time, and has 60 seconds for that. A call that
+is running is waited for within this time. The server units use `KillMode=mixed`, because systemd would
+otherwise end every gdb at once, and `TimeoutStopSec=90`. On a held System gdb is killed. What is not done
+in time is ended by systemd: a halted guest then stays halted, a running one can keep breakpoints, and an
+open change holds the System until its end is proved.
+
+**Limits.** Opening the transport is not recorded: it only looks up the address of the port. `drgn-live` sessions leave no
+process and no record.

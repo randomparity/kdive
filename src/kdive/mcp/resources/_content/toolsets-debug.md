@@ -26,9 +26,20 @@ is benign: the early-boot handler has already consumed the option.
 - `debug.list_sessions` — list the debug sessions you can see.
 - `debug.end_session` — detach and end a session when done.
 
-KDIVE ends every session, also a `drgn-live` one, about two minutes after its start, even if it is in
-use. For a gdb session this happens only between calls: gdb detaches, its breakpoints are gone, and a
-halted guest runs on. Later calls are refused, because the session has ended. Start a new session then.
+At the end of a gdb session its breakpoints and watchpoints are removed and the guest runs on, also if
+gdb had halted it. The guest of a paused System stays halted. `guest_execution` in the reply says how the
+guest was left: `running`, `halted`, or `unknown` if gdb did not answer or the guest is being replaced.
+
+A gdb session has no time limit. **A session that you forget keeps its guest halted**, so end it when you
+are done. Any contributor of the project can do that; `debug.list_sessions` lists the sessions. KDIVE ends
+a gdb session by itself when
+
+- the lease of the System ends or the System is torn down or reprovisioned,
+- the guest is booted, power-cycled, reset or crashed by KDIVE, or
+- the server stops or restarts. At a normal stop it ends each session as `debug.end_session` does.
+
+A `drgn-live` session still ends about two minutes after its start, even if it is in use. Calls to a session
+that has ended are refused with `not_live`. Start a new session then.
 
 ## Run control
 
@@ -52,12 +63,13 @@ halted. Use `out`, or a breakpoint and `debug.continue`, there. End the session 
 
 ## Recorded calls
 
-Each call that changes the guest is recorded: the attach, run control, breakpoints and watchpoints. The
-first call of a session attaches gdb, so it is recorded even if it only reads. A call can be refused:
+Each call that changes the guest is recorded: the attach, run control, breakpoints, watchpoints and the
+end of the session. The first call of a session attaches gdb, so it is recorded even if it only reads. A call can be refused:
 
 | `code` or `reason` | What happened | What to do |
 |---|---|---|
-| `session_outdated` | The guest was restarted, crashed or replaced after the session had started | `debug.end_session`, then `debug.start_session` |
+| `not_live` | The session has ended | `debug.start_session` |
+| `session_outdated` | The guest was restarted, crashed or replaced after the session had started, or the server was restarted | `debug.end_session`, then `debug.start_session` |
 | `system_not_ready` | The System is not ready or paused, or is about to be torn down | `systems.get` |
 | `debugger_result_unknown` | An earlier call was cut off, because gdb did not answer or the server was lost, and nobody can tell what it did | `runs.boot` with `force=true`, `control.power` with `off`, `systems.reprovision` or `systems.teardown` |
 | `change_result_unknown` | Nobody can tell what an install, boot, power action or SysRq command did | `systems.reprovision` or `systems.teardown` |
