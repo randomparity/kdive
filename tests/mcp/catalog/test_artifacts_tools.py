@@ -17,6 +17,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from kdive.artifacts.downloads import begin_removal
 from kdive.artifacts.storage import FetchedArtifact, HeadResult
+from kdive.artifacts.vmcore_retention import CLOCK_ALLOWANCE
 from kdive.domain.catalog.artifacts import Sensitivity
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.mcp.assembly.app import build_app
@@ -1134,7 +1135,8 @@ def test_run_vmcore_reads_protect_urls_and_reject_retired_ids(
                 ).fetchone()
                 assert row is not None
                 assert "download_uri" in response.refs
-                assert row[0].isoformat() == response.data["download_expires_at"]
+                protected_until = row[0] - CLOCK_ALLOWANCE
+                assert protected_until.isoformat() == response.data["download_expires_at"]
                 if not large:
                     assert response.data["content"] == "evidence"
                 await conn.execute("UPDATE runs SET vmcore_retired_at=now() WHERE id=%s", (run_id,))
