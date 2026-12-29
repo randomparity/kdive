@@ -822,6 +822,7 @@ credential_temp=""
 config_temp=""
 revision_temp=""
 uri_temp=""
+unit_temp=""
 manifest_temp=""
 
 cleanup() {
@@ -832,6 +833,7 @@ cleanup() {
   [[ -z $config_temp || ! -e $config_temp ]] || unlink "$config_temp"
   [[ -z $revision_temp || ! -e $revision_temp ]] || unlink "$revision_temp"
   [[ -z $uri_temp || ! -e $uri_temp ]] || unlink "$uri_temp"
+  [[ -z $unit_temp || ! -e $unit_temp ]] || unlink "$unit_temp"
   [[ -z $manifest_temp || ! -e $manifest_temp ]] || unlink "$manifest_temp"
   _cleanup_source_link
 }
@@ -898,8 +900,12 @@ for unit in kdive-live-worker@.service kdive-live-worker-lifecycle.socket \
     "/etc/systemd/system/$unit"
 done
 for unit in kdive-live-server.service kdive-live-reconciler.service; do
-  sed "s/@OPERATOR@/$operator/" "$source_root/deploy/systemd/system/$unit" |
-    install -o root -g root -m 0644 /dev/stdin "/etc/systemd/system/$unit"
+  # Not through /dev/stdin: uutils install refuses it when the destination exists.
+  unit_temp="$(mktemp /etc/kdive/.live-worker-unit.XXXXXX)"
+  sed "s/@OPERATOR@/$operator/" "$source_root/deploy/systemd/system/$unit" >"$unit_temp"
+  install -o root -g root -m 0644 "$unit_temp" "/etc/systemd/system/$unit"
+  unlink "$unit_temp"
+  unit_temp=""
 done
 # The polkit package owns the mode of an existing directory.
 [[ -d /etc/polkit-1/rules.d ]] || install -d -o root -g root -m 0755 /etc/polkit-1/rules.d

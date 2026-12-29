@@ -61,6 +61,7 @@ from kdive.services.external_boot.routing import (
 )
 from kdive.services.runs.build_catalog import resolve_build, resolve_build_expiry
 from kdive.services.runs.guest_kernel import (
+    GUEST_UNKNOWN,
     KernelRefusal,
     crash_refusal,
     guest_refusal,
@@ -369,7 +370,7 @@ async def _restage_and_enqueue_install(
                     no_guest = crash_refusal(system.state)
                 if no_guest is not None:
                     return _kernel_refusal(str(run.id), no_guest)
-        if refusal is KernelRefusal.UNKNOWN:
+        if refusal in GUEST_UNKNOWN:
             return _kernel_refusal(str(run.id), refusal)
         root_spec = None
         if settled is None and authority_instance is not None:
@@ -513,7 +514,7 @@ async def boot_run(
             if run.system_id is None:
                 return _not_bound(run_id)
             if not await _has_succeeded_step(conn, uid, "install"):
-                refusal = await kernel_refusal(conn, uid)
+                refusal = await kernel_refusal(conn, uid, ends_process=True)
                 return _kernel_refusal(run_id, refusal or KernelRefusal.INSTALL_FIRST)
             if resolver is not None:
                 try:
@@ -890,7 +891,10 @@ async def _enqueue_step(
                 )
             except ExternalBootDenied as exc:
                 return _external_boot_denial(str(run.id), exc, ctx)
-        refusal = await kernel_refusal(conn, run.id)
+        progress = await step_progress(conn, run.id)
+        # Without `force`, a Run that is booted already gets its old job back and nothing is booted.
+        boots = force or progress.boot != RUN_STEP_SUCCEEDED
+        refusal = await kernel_refusal(conn, run.id, ends_process=boots)
         if refusal is KernelRefusal.UNFINISHED:
             prior = await _in_flight_job(conn, run.id, step)
             if prior is not None:  # it waits for that install, and then decides again
@@ -900,7 +904,6 @@ async def _enqueue_step(
             refusal = crash_refusal(system.state) or refusal
         if refusal is not None:
             return _kernel_refusal(str(run.id), refusal)
-        progress = await step_progress(conn, run.id)
         if progress.boot == RUN_STEP_RUNNING and (
             force or await _in_flight_job(conn, run.id, step) is None
         ):

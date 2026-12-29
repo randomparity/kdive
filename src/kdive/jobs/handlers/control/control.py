@@ -214,7 +214,7 @@ async def _begin_power(
                 details={"reason": "system_not_ready"},
                 terminal=True,
             )
-        refusal = await guest_unknown(conn, system.id)
+        refusal = await guest_unknown(conn, system.id, ends_process=action is PowerAction.OFF)
         if refusal is not None:
             raise refusal.error()
         if last is not None and action not in _REPEATABLE:

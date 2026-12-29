@@ -60,6 +60,12 @@ _UNSETTLED_LIMIT = 100
 _AUDIT_TOOLS = {
     "install": "runs.install",
     "boot": "runs.boot",
+    "debug_attach": "debug.attach",
+    "debug_continue": "debug.continue",
+    "debug_interrupt": "debug.interrupt",
+    "debug_step": "debug.advance",
+    "debug_breakpoint": "debug.breakpoint",
+    "debug_watchpoint": "debug.watchpoint",
     "debug_detach": "debug.end_session",
     "power_on": "control.power",
     "power_off": "control.power",

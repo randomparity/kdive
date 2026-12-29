@@ -77,12 +77,21 @@ def _unconfigured_component_sources() -> ComponentSourceCapabilities:
     return ComponentSourceCapabilities(provider="unconfigured", accepted_component_sources={})
 
 
+class MakeRecorded(Protocol):
+    def __call__[T](
+        self, change: RecordedChange, target: ChangeTarget, call: Callable[[], T]
+    ) -> T: ...
+
+
 @dataclass(frozen=True, slots=True)
 class DebugCapabilities:
     """Optional live-debug capability group for providers that support gdb/MI."""
 
     attach_seam: AttachSeam
     engine: GdbMiEngine
+    # Runs a recorded call so that ``check_work`` can answer about it later. Without one, the calls
+    # of this provider are not recorded yet (#3989).
+    make_recorded: MakeRecorded | None = None
 
 
 @dataclass(frozen=True, slots=True)
