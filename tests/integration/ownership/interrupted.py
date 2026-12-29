@@ -90,8 +90,15 @@ CAPTURE = Change(EffectOperation.CAPTURE_VMCORE, JobKind.CAPTURE_VMCORE)
 ATTACH = Change(EffectOperation.DEBUG_ATTACH, JobKind.INSTALL)
 DEBUGGER = [
     ATTACH,
-    Change(
-        EffectOperation.DEBUG_CONTINUE, JobKind.INSTALL, before=(("debug_attach", "completed"),)
+    *(
+        Change(call, JobKind.INSTALL, before=(("debug_attach", "completed"),))
+        for call in (
+            EffectOperation.DEBUG_CONTINUE,
+            EffectOperation.DEBUG_INTERRUPT,
+            EffectOperation.DEBUG_STEP,
+            EffectOperation.DEBUG_BREAKPOINT,
+            EffectOperation.DEBUG_WATCHPOINT,
+        )
     ),
 ]
 REPROVISION = [

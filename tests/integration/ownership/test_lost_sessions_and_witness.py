@@ -1,7 +1,7 @@
 """Every operation through a loss of its database sessions, and an outage of the witness (#3945).
 
-``test_converted.py`` has both for a provision and a teardown. The loss of the sessions during
-``debug_continue`` is not covered here.
+``test_converted.py`` has both for a provision and a teardown. The loss of the sessions during a
+call of the debugger is covered here only for the attach.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ from tests.integration.ownership.interrupted import (
     running,
 )
 
-_TEARDOWN, _PROVISION = REPROVISION
+_TEARDOWN = REPROVISION[0]
 
 
 async def _goes_on(world: Scene, guests: Guests, change: Change, result: str = "completed") -> None:
@@ -70,6 +70,7 @@ def test_losing_every_database_session_during_the_call(
                 "WHERE datname = current_database() AND pid <> pg_backend_pid()"
             )
             assert any(row["usename"].startswith(caller) and row["ended"] for row in lost), lost
+            await world.reconcile()
             await world.held(job=change.job_state)
             await open_change(world, change)
             end()

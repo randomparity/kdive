@@ -68,12 +68,14 @@ that the build is kept for as long as the hold.
 `test_converted_capture.py` runs the cases for a vmcore capture, and cuts the call before its first
 object, between the two, and after both. It checks that only the attempt that wrote a pair publishes it.
 
-Two modules run one test for all operations that keep the guest. `test_teardown_after_changes.py`
-requests a teardown, or a reprovision, after an interrupted change. It checks that nothing destroys
-the guest before both proofs, whichever comes first, that it is destroyed once, and that the
-artifact of its Run remains. `test_lost_sessions_and_witness.py` ends every database session during
-the call, and restarts the host while the witness is out. `debug_continue` has no test for the loss
-of the sessions.
+Two modules run one test for all recorded operations that keep the guest, except `debug_detach`.
+`test_teardown_after_changes.py` requests a teardown during an interrupted change. It checks that
+nothing destroys the guest before both proofs, whichever comes first; an SSH key change needs only
+the end of its worker. It also requests a teardown or a reprovision after a change with an unknown
+result. The guest is destroyed once, and the artifact of its Run remains.
+`test_lost_sessions_and_witness.py` ends every database session during the call, and restarts the
+host while the witness is out. Of the debugger's calls, only the attach has a test for the loss of
+the sessions.
 
 ## Observations for #3921
 

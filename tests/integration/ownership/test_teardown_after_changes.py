@@ -1,7 +1,8 @@
 """A guest is removed once, and its slot reused, only after an interrupted change (#3945).
 
 #3933 asks for a teardown after each retained operation of cases 3 to 8. Snapshots, devices,
-traffic capture, drgn-live and ``resume`` record nothing yet (#3951).
+traffic capture, drgn-live and ``resume`` record nothing yet (#3951), nor does the debugger's
+detach (#3989).
 """
 
 from __future__ import annotations
