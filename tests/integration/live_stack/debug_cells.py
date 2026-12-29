@@ -907,12 +907,24 @@ def _require_breakpoints(s: Session, env: ToolResponse, expected: dict[str, str]
     )
     for number, func in expected.items():
         row = seen[number]
-        assert (row.get("type"), row.get("func")) == ("breakpoint", func), (
-            f"breakpoint {number} is {row}"
-        )
-        assert s.truth.within(func, hex_value(row.get("addr"))), (
-            f"breakpoint {number} is not in {func}"
-        )
+        assert row.get("type") == "breakpoint", f"breakpoint {number} is {row}"
+        # gdb can resolve one function to several places; then each place carries func and addr.
+        places = row.get("locations", [row])
+        assert isinstance(places, list) and places, f"breakpoint {number} is {row}"
+        if "locations" in row:
+            numbered = [place.get("number") for place in places if isinstance(place, dict)]
+            assert numbered == [f"{number}.{i}" for i in range(1, len(places) + 1)], (
+                f"breakpoint {number} is {row}"
+            )
+            assert (row.get("addr"), row.get("func")) == ("<MULTIPLE>", None), (
+                f"breakpoint {number} is {row}"
+            )
+        for place in places:
+            assert isinstance(place, dict), f"breakpoint {number} is {row}"
+            assert place.get("func") == func, f"breakpoint {number} is {row}"
+            assert s.truth.within(func, hex_value(place.get("addr"))), (
+                f"breakpoint {number} is not in {func}"
+            )
 
 
 async def set_watchpoint_body(s: Session) -> dict[str, object]:

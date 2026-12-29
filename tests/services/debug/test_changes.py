@@ -1,0 +1,333 @@
+"""Saving a debugger call before it is made, and closing it after it (#3989)."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, replace
+from typing import Any
+from uuid import UUID, uuid4
+
+import psycopg
+import pytest
+from psycopg_pool import AsyncConnectionPool
+
+from kdive.db.repositories import DEBUG_SESSIONS
+from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.providers.core.invocation import ProviderInvocation
+from kdive.providers.core.runtime import DebugCapabilities, ProviderRuntime
+from kdive.providers.fault_inject.composition import build_runtime
+from kdive.providers.fault_inject.inventory import FaultInjectInventory
+from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
+from kdive.services.debug import changes as debug_changes
+from kdive.services.debug.changes import DebugChanges
+from kdive.services.effects import EffectOperation, EffectResult, SystemHeld, is_held
+from tests.reconciler.conftest import connect, seed_debug_session, seed_run, seed_system
+from tests.support.effects import add_service_run, hold_system, release_hold
+
+BREAKPOINT = EffectOperation.DEBUG_BREAKPOINT
+
+
+@dataclass
+class _Case:
+    owner: psycopg.AsyncConnection
+    changes: DebugChanges
+    runtime: ProviderRuntime
+    system: UUID
+    session: UUID
+    calls: int = 0
+
+    async def make(self, call: Callable[[], Any] | None = None) -> Any:
+        session = await DEBUG_SESSIONS.get(self.owner, self.session)
+        assert session is not None
+
+        def count() -> Any:
+            self.calls += 1
+            return "answer" if call is None else call()
+
+        return await self.changes.make(self.runtime, session, BREAKPOINT, count)
+
+    async def results(self) -> list[tuple[Any, ...]]:
+        cursor = await self.owner.execute(
+            "SELECT operation, result, closed_by FROM effects ORDER BY begun_at"
+        )
+        return await cursor.fetchall()
+
+    async def held(self) -> bool:
+        return await is_held(self.owner, self.system)
+
+
+@asynccontextmanager
+async def _case(url: str, dsn: str) -> AsyncGenerator[_Case]:
+    async with (
+        asyncio.timeout(60),
+        await connect(url) as owner,
+        AsyncConnectionPool(dsn, min_size=1, max_size=4, open=False) as pool,
+    ):
+        system = await seed_system(owner)
+        session = await seed_debug_session(owner, await seed_run(owner, system))
+        await owner.execute("UPDATE debug_sessions SET created_at = clock_timestamp()")
+        inventory = FaultInjectInventory()
+        inventory.record(system, domain_name(system))
+        _run, credential = await add_service_run(owner, "server")
+        runtime = build_runtime(inventory=inventory, invocation=ProviderInvocation.synchronous())
+        yield _Case(owner, DebugChanges(pool, credential), runtime, system, session)
+
+
+def _run(url: str, dsns: Callable[[str], str], drive: Callable[[_Case], Awaitable[None]]) -> None:
+    async def run() -> None:
+        async with _case(url, dsns("kdive_server")) as case:
+            await drive(case)
+
+    asyncio.run(run())
+
+
+def test_a_call_holds_its_system_only_while_it_runs(
+    migrated_url: str, authority_role_dsns: Callable[[str], str]
+) -> None:
+    async def drive(case: _Case) -> None:
+        def look() -> bool:
+            with psycopg.connect(migrated_url) as conn:
+                row = conn.execute("SELECT closed_at IS NULL FROM effects").fetchone()
+                assert row is not None
+                return row[0]
+
+        assert await case.make(look) is True
+        assert not await case.held()
+        assert await case.results() == [("debug_breakpoint", "completed", "service")]
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_an_error_of_the_debugger_closes_the_change_as_partial(
+    migrated_url: str, authority_role_dsns: Callable[[str], str]
+) -> None:
+    async def drive(case: _Case) -> None:
+        stall = CategorizedError("no answer", category=ErrorCategory.INFRASTRUCTURE_FAILURE)
+
+        def fail() -> None:
+            raise stall
+
+        with pytest.raises(CategorizedError) as raised:
+            await case.make(fail)
+        assert raised.value is stall
+        assert await case.results() == [("debug_breakpoint", "partial", "service")]
+        assert await case.make() == "answer"  # the state of the guest does not count as unknown
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+async def _detached(case: _Case) -> None:
+    await case.owner.execute("UPDATE debug_sessions SET state = 'detached'")
+
+
+async def _crashing(case: _Case) -> None:
+    await case.owner.execute("UPDATE systems SET state = 'crashing'")
+
+
+async def _leaving(case: _Case) -> None:
+    await case.owner.execute(
+        "INSERT INTO jobs (kind, state, max_attempts, authorizing, dedup_key) "
+        "VALUES ('teardown', 'queued', 1, '{}', %s)",
+        (f"{case.system}:teardown",),
+    )
+
+
+async def _after(case: _Case, operation: str, result: str) -> None:
+    change, _owner = await hold_system(case.owner, case.system, operation=operation)
+    await release_hold(case.owner, change, result=result)
+
+
+async def _unknown(case: _Case) -> None:
+    await _after(case, "debug_continue", "unknown")
+
+
+async def _no_run(case: _Case) -> None:
+    case.changes._credential = None
+
+
+async def _no_recovery(case: _Case) -> None:
+    case.runtime = replace(case.runtime, change_recovery=None, binding=None)
+
+
+@pytest.mark.parametrize(
+    ("prepare", "code"),
+    [
+        (_detached, "not_live"),
+        (_crashing, "system_not_ready"),
+        (_leaving, "system_not_ready"),
+        (_unknown, "debugger_result_unknown"),
+        (_no_run, "service_run_missing"),
+        (_no_recovery, "provider_change_not_recoverable"),
+    ],
+)
+def test_a_refused_call_is_neither_made_nor_saved(
+    migrated_url: str,
+    authority_role_dsns: Callable[[str], str],
+    prepare: Callable[[_Case], Awaitable[None]],
+    code: str,
+) -> None:
+    async def drive(case: _Case) -> None:
+        await prepare(case)
+        before = await case.results()
+        with pytest.raises(CategorizedError) as refused:
+            await case.make()
+        details = refused.value.details
+        assert details.get("code", details.get("reason")) == code
+        assert case.calls == 0 and await case.results() == before
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+@pytest.mark.parametrize(
+    "operation",
+    ["provision", "teardown", "boot", "force_crash"]
+    + ["power_on", "power_off", "power_cycle", "power_reset"],
+)
+@pytest.mark.parametrize("result", ["completed", "partial", "nothing"])
+def test_a_session_ends_with_the_guest_that_it_was_started_for(
+    migrated_url: str, authority_role_dsns: Callable[[str], str], operation: str, result: str
+) -> None:
+    async def drive(case: _Case) -> None:
+        await _after(case, operation, result)
+        if result == "nothing":
+            assert await case.make() == "answer"
+            return
+        with pytest.raises(CategorizedError) as refused:
+            await case.make()
+        assert refused.value.details["code"] == "session_outdated"
+        await case.owner.execute("UPDATE debug_sessions SET created_at = clock_timestamp()")
+        assert await case.make() == "answer"  # as a session that was started since
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_restart_that_was_running_when_the_session_started_makes_it_outdated(
+    migrated_url: str, authority_role_dsns: Callable[[str], str]
+) -> None:
+    async def drive(case: _Case) -> None:
+        change, _owner = await hold_system(case.owner, case.system, operation="power_reset")
+        await case.owner.execute("UPDATE debug_sessions SET created_at = clock_timestamp()")
+        await release_hold(case.owner, change, result="completed")
+        with pytest.raises(CategorizedError) as refused:
+            await case.make()
+        assert refused.value.details["code"] == "session_outdated"
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+@pytest.mark.parametrize("operation", ["install", "authorize_ssh_key", "diagnostic_sysrq"])
+def test_a_change_that_leaves_the_guest_running_keeps_the_session(
+    migrated_url: str, authority_role_dsns: Callable[[str], str], operation: str
+) -> None:
+    async def drive(case: _Case) -> None:
+        await _after(case, operation, "completed")
+        assert await case.make() == "answer"
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_held_system_refuses_the_call(
+    migrated_url: str, authority_role_dsns: Callable[[str], str]
+) -> None:
+    async def drive(case: _Case) -> None:
+        await hold_system(case.owner, case.system)
+        with pytest.raises(SystemHeld):
+            await case.make()
+        assert case.calls == 0
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_a_lost_reply_to_the_save_makes_no_call_and_leaves_no_hold(
+    migrated_url: str,
+    authority_role_dsns: Callable[[str], str],
+    monkeypatch: pytest.MonkeyPatch,
+    saved: bool,
+) -> None:
+    async def drive(case: _Case) -> None:
+        begin = debug_changes.begin_for_service
+
+        async def lose(conn: psycopg.AsyncConnection, *args: Any, **kwargs: Any) -> Any:
+            if saved:
+                await begin(conn, *args, **kwargs)
+                await conn.execute("COMMIT")
+            raise psycopg.OperationalError("connection lost")
+
+        monkeypatch.setattr(debug_changes, "begin_for_service", lose)
+        with pytest.raises(CategorizedError) as failed:
+            await case.make()
+        assert failed.value.details["reason"] == "change_not_saved"
+        assert case.calls == 0
+        expected = [("debug_breakpoint", "nothing", "service")] if saved else []
+        assert await case.results() == expected and not await case.held()
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_an_end_that_was_not_saved_is_saved_later(
+    migrated_url: str,
+    authority_role_dsns: Callable[[str], str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def drive(case: _Case) -> None:
+        settle, broken = debug_changes.settle_service_change, True
+
+        async def fail(*args: Any, **kwargs: Any) -> bool:
+            if broken:
+                raise psycopg.OperationalError("connection lost")
+            return await settle(*args, **kwargs)
+
+        monkeypatch.setattr(debug_changes, "settle_service_change", fail)
+        assert await case.make() == "answer"
+        await case.changes.save_unsaved()
+        assert await case.held()
+        with pytest.raises(SystemHeld):
+            await case.make()
+
+        broken = False
+        await case.changes.save_unsaved()
+        assert await case.results() == [("debug_breakpoint", "completed", "service")]
+        assert case.calls == 1 and not case.changes._unsaved
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_unsaved_ends_do_not_wait_for_each_other(
+    migrated_url: str,
+    authority_role_dsns: Callable[[str], str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """So a lost database delays the shutdown of a server only once."""
+
+    async def drive(case: _Case) -> None:
+        together = asyncio.Barrier(3)
+
+        async def settle(*_args: Any, **_kwargs: Any) -> bool:
+            async with together:
+                return True
+
+        monkeypatch.setattr(debug_changes, "settle_service_change", settle)
+        for _ in range(3):
+            case.changes._unsaved[uuid4()] = (case.system, EffectResult.COMPLETED)
+        await case.changes.save_unsaved()
+        assert not case.changes._unsaved
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_provider_that_does_not_record_makes_the_call_as_before(
+    migrated_url: str, authority_role_dsns: Callable[[str], str]
+) -> None:
+    async def drive(case: _Case) -> None:
+        debug = case.runtime.debug
+        assert debug is not None
+        plain = DebugCapabilities(attach_seam=debug.attach_seam, engine=debug.engine)
+        case.runtime = replace(case.runtime, debug=plain, binding=None)
+        case.changes._credential = None
+        assert await case.make() == "answer"
+        assert await case.results() == []
+
+    _run(migrated_url, authority_role_dsns, drive)

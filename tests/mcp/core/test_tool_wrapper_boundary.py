@@ -54,7 +54,7 @@ from tests.mcp.systems_support import (
     upload_profile,
 )
 from tests.providers.local_libvirt.fakes import FakeLibvirtConn
-from tests.support.effects import save_install
+from tests.support.effects import add_service_run, save_install
 from tests.support.open_hosts import open_hosts
 
 _DT = datetime(2026, 1, 1, tzinfo=UTC)
@@ -430,10 +430,13 @@ def test_debug_ops_resolve_fault_inject_runtime_through_fastmcp(
             process = ProcessAssembly(
                 ObjectStoreAssembly(cast(ObjectStore, object())), provider_composition
             )
+            async with pool.connection() as conn:
+                _run_id, credential = await add_service_run(conn, "server")
             app = build_app_from_assembly(
                 pool,
                 verifier=_verifier(),
                 process_assembly=process,
+                service_credential=credential,
             )
             async with Client(app) as client:
                 session = await _call_tool(

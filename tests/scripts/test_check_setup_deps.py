@@ -519,10 +519,56 @@ def test_interactive_accept_uses_plain_sudo(tmp_path: Path) -> None:
     os.close(worker)
     proc.communicate(timeout=30)  # drains pipes concurrently (no deadlock)
     os.close(controller)
-    logged = sudolog.read_text()
-    assert "sudo -v" in logged  # interactive credential preflight is plain sudo -v
-    assert "sudo -n" not in logged  # never the non-interactive flavor at a TTY
+    logged = sudolog.read_text().splitlines()
+    assert "sudo apt-get update" in logged  # the command itself is never run with -n at a TTY
+    assert "sudo -v" not in logged  # this stub needs no password, so none is asked for (#4054)
     assert "installed" in log.read_text()
+
+
+@pytest.mark.parametrize(
+    ("without_password", "password_accepted", "status", "calls"),
+    [
+        (True, False, 0, ["-n true", "install-it"]),
+        (False, True, 0, ["-n true", "-v", "install-it"]),
+        (False, False, 77, ["-n true", "-v"]),
+    ],
+    ids=["no-password-needed", "password-accepted", "authentication-failed"],
+)
+@skip_if_root
+def test_interactive_escalation_asks_for_a_password_only_when_sudo_needs_one(
+    tmp_path: Path, without_password: bool, password_accepted: bool, status: int, calls: list[str]
+) -> None:
+    b = _bin(tmp_path)
+    log = tmp_path / "sudo.log"
+    _stub(
+        b,
+        "sudo",
+        "#!/bin/sh\n"
+        f'echo "$*" >> "{log}"\n'
+        'case "$*" in\n'
+        f'  "-n true") exit {0 if without_password else 1} ;;\n'
+        f"  -v) exit {0 if password_accepted else 1} ;;\n"
+        "esac\n"
+        "exit 0",
+    )
+    assert BASH is not None
+    # The function alone: the whole script would need a distro and a TTY to reach it.
+    harness = (
+        'source <(sed -n "/^run_privileged()/,/^}/p" "$1")\n'
+        'command_exists() { command -v "$1" >/dev/null; }\n'
+        "ASSUME_YES=0\n"
+        "run_privileged install-it\n"
+    )
+    result = subprocess.run(
+        [BASH, "-c", harness, "bash", str(SCRIPT)],
+        env={"PATH": f"{b}{os.pathsep}{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == status, result.stderr
+    assert log.read_text().splitlines() == calls
+    assert ("sudo authentication failed" in result.stderr) == (status == 77)
 
 
 def test_report_only_output_unchanged(tmp_path: Path) -> None:

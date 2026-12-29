@@ -15,7 +15,7 @@ import socket
 import subprocess
 import sys
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from hashlib import sha256
 from pathlib import Path
 from typing import Any, cast
@@ -24,6 +24,7 @@ from uuid import UUID, uuid4
 import psycopg
 import pytest
 from psycopg.conninfo import make_conninfo
+from pydantic import SecretStr
 
 from kdive.config.core_settings import SERVICE_RUN_SOCKET
 from kdive.domain.errors import CategorizedError, ErrorCategory
@@ -194,6 +195,32 @@ def test_each_service_asks_for_its_run_before_it_does_anything(
             asyncio.run(server.run_server("", 0, registry, telemetry, trace_enabled=False))
         else:
             asyncio.run(reconciler.run_reconciler(registry, telemetry))
+
+
+def test_the_server_gives_its_debugger_the_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Built(Exception):
+        pass
+
+    secret = SecretStr("secret")
+
+    async def ask(_registry: SecretRegistry) -> SecretStr:
+        return secret
+
+    async def runtime(*, body: Callable[..., Awaitable[None]], **_: Any) -> None:
+        await body(None, None, None)
+
+    def build(_pool: Any, *, service_credential: SecretStr | None = None, **_: Any) -> None:
+        assert service_credential is secret
+        raise Built
+
+    monkeypatch.setattr(server, "request_service_run", ask)
+    monkeypatch.setattr(server, "create_pool", lambda: None)
+    monkeypatch.setattr(server, "run_process_runtime", runtime)
+    monkeypatch.setattr("kdive.mcp.assembly.app.build_app", build)
+    with pytest.raises(Built):
+        asyncio.run(
+            server.run_server("", 0, SecretRegistry(), cast(Any, None), trace_enabled=False)
+        )
 
 
 def test_the_secret_is_given_only_once_for_each_start(systemd: FakeSystemd) -> None:

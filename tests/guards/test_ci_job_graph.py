@@ -13,6 +13,8 @@ import yaml
 
 _ROOT = Path(__file__).resolve().parents[2]
 _WORKFLOW = _ROOT / ".github/workflows/ci.yml"
+_ORDERING_WORKFLOW = _ROOT / ".github/workflows/test-ordering.yml"
+_SHARD_MATRIX = {"fail-fast": False, "matrix": {"shard": ["mcp-db", "stack-scripts", "other"]}}
 _WORK_JOBS = {"checks", "tests", "ansible", "compose-volumes"}
 _RESULTS = ("CHECKS_RESULT", "TESTS_RESULT", "ANSIBLE_RESULT", "COMPOSE_RESULT")
 
@@ -209,10 +211,27 @@ def test_ansible_timings_preserve_failure_and_stop_later_harnesses(
         assert re.search(rf"^{re.escape(harness)}: \d+\.\d+ seconds$", completed.stderr, re.M)
 
 
-def test_pytest_matrix_runs_both_shards_without_cancelling_a_sibling() -> None:
+def test_pytest_matrix_runs_every_shard_without_cancelling_a_sibling() -> None:
     job = _jobs()["tests"]
-    assert job["strategy"] == {"fail-fast": False, "matrix": {"shard": ["mcp-db", "other"]}}
+    assert job["strategy"] == _SHARD_MATRIX
     assert "matrix.shard" in job["name"]
     step = next(step for step in job["steps"] if step["name"] == "Test")
     assert step["env"]["PYTEST_SHARD"] == "${{ matrix.shard }}"
     assert step["run"] == 'just test-shard "$PYTEST_SHARD"'
+
+
+def test_weekly_ordering_runs_every_shard_with_one_seed_and_one_collection_check() -> None:
+    jobs = yaml.safe_load(_ORDERING_WORKFLOW.read_text())["jobs"]
+    assert list(jobs) == ["test-run-seed"]
+    job = jobs["test-run-seed"]
+    assert job["strategy"] == _SHARD_MATRIX
+    # Job-wide and independent of the matrix, so every part gets the same seed.
+    assert job["env"] == {"PYTHONHASHSEED": "${{ github.run_number }}"}
+    steps = {step["name"]: step for step in job["steps"]}
+    test = steps["Test (per-run hash seed)"]
+    assert test["env"] == {"KDIVE_REQUIRE_DOCKER": "1", "PYTEST_SHARD": "${{ matrix.shard }}"}
+    assert test["run"] == 'just test-shard "$PYTEST_SHARD"'
+    assert not test.get("if")
+    collect = steps["Collection order is hash-seed-independent"]
+    assert collect["run"] == "just test-collect-order"
+    assert collect["if"] == "matrix.shard == 'mcp-db'"

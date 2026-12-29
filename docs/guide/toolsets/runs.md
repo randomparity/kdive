@@ -62,6 +62,7 @@ fails. `runs.get` still shows the old `data.steps`, and adds `data.steps_outdate
 | `install_failed` | A later install failed and may have left parts of its kernel | `runs.install` |
 | `install_unfinished` | A later install has not finished | `systems.get`, then `runs.install` |
 | `change_result_unknown` | Nobody can tell what the last install, boot, power action or SysRq command did | `systems.reprovision` or `systems.teardown` |
+| `debugger_result_unknown` | Nobody can tell what a debugger call did to the guest | `runs.boot` with `force=true`, `control.power` with `off`, `systems.reprovision` or `systems.teardown` |
 | `system_crashed` | The System was asked to crash | `systems.get`, then `systems.teardown`, or `systems.reprovision` while it is still crashing |
 | `install_not_recorded` | An older KDIVE version made the install | `runs.install` |
 
