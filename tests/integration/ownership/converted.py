@@ -219,6 +219,11 @@ class Scene:
     ssh_port: int | None = None
     names: list[str] = field(default_factory=list)
     store: CreateOnlyStore = field(default_factory=CreateOnlyStore)
+    bucket: ObjectStore | None = None
+
+    def object_store(self) -> ObjectStore:
+        """Return the store of the workers: ``bucket``, which the reconciler cleans too, if set."""
+        return self.store.port() if self.bucket is None else self.bucket
 
     def resolver(self, *, delayed: bool = False) -> ProviderResolver:
         return _resolver(
@@ -227,7 +232,7 @@ class Scene:
             self.accepted,
             delayed=delayed,
             ssh_port=self.ssh_port,
-            store=self.store.port(),
+            store=self.object_store(),
         )
 
     def script_boot(self, script: BootScript) -> None:
@@ -253,13 +258,13 @@ class Scene:
             resolver,
         )
         if renew:
-            return await run_worker(*args, DEFAULT_WORKER_CONFIG, self.store.port())
+            return await run_worker(*args, DEFAULT_WORKER_CONFIG, self.object_store())
 
         async def lost(*_args: Any, **_kwargs: Any) -> bool:
             return False
 
         with patch.object(queue, "heartbeat", lost):
-            return await run_worker(*args, SHORT_LEASE, self.store.port())
+            return await run_worker(*args, SHORT_LEASE, self.object_store())
 
     async def called(self) -> None:
         """Wait until the provider has accepted a call that is still running."""
@@ -284,7 +289,7 @@ class Scene:
     def end_call(self, *, steps: int | None = None, lost: bool = False) -> None:
         inventory = _shared_inventory(self.domains, self.guests)
         (change,) = [work.change for work in self.accepted.values() if work.found is None]
-        work = FaultInjectWork(inventory, accepted=self.accepted, store=self.store.port())
+        work = FaultInjectWork(inventory, accepted=self.accepted, store=self.object_store())
         work.finish(change, steps=steps, lost=lost)
 
     async def request_key(self, principal: str = "user-1", *, key: str = AGENT_KEY) -> Job:
@@ -353,12 +358,13 @@ class Scene:
         inventory.place(domain_name(self.system), "ownership")
         if seen is not None:
             seen(inventory)
+        stores = {} if self.bucket is None else {"upload_store": self.bucket}
         async with AsyncConnectionPool(self.dsn("kdive_reconciler"), min_size=1) as pool:
             report = await reconcile_once(
                 pool,
                 FaultInjectReaper(inventory),
                 config=make_reconcile_config(
-                    provider_resolver=resolver, records_host_ids=seen is not None
+                    provider_resolver=resolver, records_host_ids=seen is not None, **stores
                 ),
             )
         assert report.failures == ()

@@ -390,6 +390,7 @@ def test_losing_every_database_session_during_the_call(
                 "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
                 "WHERE datname = current_database() AND pid <> pg_backend_pid()"
             )
+            await world.reconcile()
             await world.held()
             world.end_call()
         assert await world.work() is not None
