@@ -104,6 +104,14 @@ class GdbDisassembly(ProviderModel):
     truncated: bool = False
 
 
+class GdbBreakpointLocation(ProviderModel):
+    """One place of a breakpoint that gdb resolved to several places."""
+
+    number: str
+    addr: str | None = None
+    func: str | None = None
+
+
 class GdbBreakpointRef(ProviderModel):
     """One gdb/MI breakpoint reference."""
 
@@ -113,6 +121,7 @@ class GdbBreakpointRef(ProviderModel):
     func: str | None = None
     what: str | None = None
     enabled: bool | None = None
+    locations: list[GdbBreakpointLocation] | None = None
 
 
 class GdbWatchpointRef(ProviderModel):
