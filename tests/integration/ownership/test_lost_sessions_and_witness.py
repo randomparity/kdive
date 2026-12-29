@@ -1,8 +1,8 @@
 """Recorded operations through a loss of all database sessions, and a witness outage (#3945).
 
-``test_converted.py`` has both for a provision and a teardown. ``debug_detach`` is not covered yet.
-The loss of the sessions during ``debug.continue`` and the debugger's other recorded calls after the
-attach is not covered yet; it waits for #4082.
+``test_converted.py`` has both for a provision and a teardown. The loss of the sessions
+during ``debug.continue`` and the debugger's other recorded calls between the attach and the detach
+is not covered yet; it waits for #4082.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from tests.integration.ownership.interrupted import (
     BOOT,
     CAPTURE,
     DEBUGGER,
+    DETACH,
     INSTALL,
     KEY,
     REPROVISION,
@@ -48,7 +49,7 @@ async def _goes_on(world: Scene, guests: Guests, change: Change, *, killed: bool
         done.append((change.call.value, "completed"))
     elif change is _TEARDOWN:
         done.append(("provision", "completed"))
-    elif change in DEBUGGER and not gdb_lost:
+    elif change is DETACH or (change in DEBUGGER and not gdb_lost):
         done.append(("install", "completed"))  # it waited for the debugger
     assert await recorded(world) == done
     if change is KEY:

@@ -1,8 +1,7 @@
 """A guest is removed once, and its slot reused, only after an interrupted change (#3945).
 
 #3933 asks for a teardown after each retained operation of cases 3 to 8. Snapshots, devices,
-traffic capture, drgn-live and ``resume`` record nothing yet (#3951). The end of a debug session is
-not covered yet.
+traffic capture, drgn-live and ``resume`` record nothing yet (#3951).
 """
 
 from __future__ import annotations
@@ -24,6 +23,7 @@ from tests.integration.ownership.interrupted import (
     CAPTURE,
     CRASH,
     DEBUGGER,
+    DETACH,
     INSTALL,
     KEY,
     POWER,
@@ -141,7 +141,7 @@ def test_a_teardown_waits_for_both_proofs_of_the_change_before_it(
             result = "partial" if change is KEY else "completed"
             # ADR 0902 does not make an install give way to a waiting teardown, because a failed
             # install ends its Run.
-            then = [("install", "completed")] if change is INSTALL else []
+            then = [("install", "completed")] if change in (INSTALL, DETACH) else []
             job = "succeeded" if then or change in _KNOWN_BY_ITS_CALL else "failed"
             await _removed_once(world, slot, change, result, teardown, run, then=then, job=job)
             if change in DEBUGGER:

@@ -68,7 +68,7 @@ that the build is kept for as long as the hold.
 `test_converted_capture.py` runs the cases for a vmcore capture, and cuts the call before its first
 object, between the two, and after both. It checks that only the attempt that wrote a pair publishes it.
 
-Two modules run their tests over the recorded operations that keep the guest, except `debug_detach`.
+Two modules run their tests over the recorded operations that keep the guest.
 `test_teardown_after_changes.py` requests a teardown during an interrupted change. It checks that
 nothing destroys the guest before both proofs, whichever comes first; an SSH key change needs only
 the end of its worker. It also requests a teardown or a reprovision after a change with an unknown
@@ -80,7 +80,7 @@ crashed for a capture cannot be reprovisioned.
 host while the witness is out. It also covers both calls of a reprovision. If a server is lost while
 its gdb is attached, the state of the guest is unknown, so an install that waited for the debugger is
 refused. The loss of all sessions during `debug.continue`, or another recorded call of the debugger
-after the attach, is not covered yet and waits for #4082.
+between the attach and the detach, is not covered yet and waits for #4082.
 
 ## Metered capacity
 
