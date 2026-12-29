@@ -68,6 +68,22 @@ that the build is kept for as long as the hold.
 `test_converted_capture.py` runs the cases for a vmcore capture, and cuts the call before its first
 object, between the two, and after both. It checks that only the attempt that wrote a pair publishes it.
 
+## Metered capacity
+
+`test_slot_return.py` checks the slot of a seeded Allocation. `test_metered_cleanup.py`,
+`test_metered_provision.py` and `test_metered_hosts.py` check one that came through normal admission
+and is billed (#3944). The lease ends with one final charge, and the project's quota with it. The slot
+does not while a guest may be left: another project asks before the destroy and after it, and gets
+nothing until the save is committed. Unless the worker is lost or late, it also asks while the end is
+being saved. If no provider call was ever made for the System, there is nothing to wait for, and the
+slot is free without a teardown.
+
+`metered.py` computes the expected charge from the saved interval and the saved rate, without the
+product's pricing code. A stop that the product never reaches fails the test after 30 seconds.
+
+An unknown result, a host reboot and an outage of the witness are tested without a bill, in
+`test_slot_return.py`, `test_effect_recovery.py` and `test_converted.py`.
+
 ## Observations for #3921
 
 The table below records historical failures at the named revision. All are fixed, so `reproduce.py`
