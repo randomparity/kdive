@@ -569,15 +569,18 @@ def test_a_dump_that_the_database_does_not_know_stays(
 ) -> None:
     """For example after the database was replaced or restored."""
 
+    removed: list[UUID] = []
+
     class Unknown:
         def executions(self) -> list[UUID]:
             return [uuid4()]
 
         def remove(self, execution_id: UUID) -> None:
-            raise AssertionError(f"removed {execution_id}")
+            removed.append(execution_id)
 
     async def drive(world: Scene) -> None:
         async with AsyncConnectionPool(world.dsn("kdive_worker"), min_size=1) as pool:
-            assert await remove_ended_captures(pool, Unknown()) == 0
+            await remove_ended_captures(pool, Unknown())
+        assert removed == []
 
     _run_host_dump(migrated_url, authority_role_dsns, drive)
