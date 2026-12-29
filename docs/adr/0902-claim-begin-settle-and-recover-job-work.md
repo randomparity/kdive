@@ -1026,7 +1026,9 @@ is read under its lock:
 
 An install counts because it powers the guest off to write modules into its disk. After one that writes none,
 or that failed before it, the guest stays halted if gdb had halted it. If it ran, it runs on and can keep
-its breakpoints, and it halts when it reaches one. The boot that has to follow an install ends that.
+its breakpoints, and it halts when it reaches one. The boot that has to follow an install ends that. If the
+server stops or restarts before that boot, also normally, such a gdb counts as lost, as described below. After an
+install that failed no boot is possible, so `control.power` with `off` is the way out.
 
 If gdb does not answer, it is killed and the result is `unknown`, as for every debugger call. A held System
 or a change that could not be saved leaves gdb attached; the server tries again every 30 seconds.
