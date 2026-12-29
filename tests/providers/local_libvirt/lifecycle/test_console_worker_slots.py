@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import pwd
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -166,22 +167,38 @@ def test_slot_accounts_match_those_of_the_worker_lifecycle() -> None:
     assert set(systemd_worker_inventory._SLOT_ACCOUNTS) == runtime_paths.WORKER_SLOT_ACCOUNTS
 
 
+def _run_in_own_group(args: list[str], *, timeout: float) -> subprocess.CompletedProcess[str]:
+    """Run ``args`` in its own process group and end the whole group when the time is up.
+
+    A refused ``unshare --map-auto`` can exit and leave a child that keeps the output pipes
+    open. ``subprocess.run`` with a timeout ends the direct child only, so it would still wait.
+    """
+    with subprocess.Popen(
+        args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, process_group=0
+    ) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired as expired:
+            os.killpg(process.pid, signal.SIGKILL)
+            output, errors = process.communicate()
+            raise subprocess.TimeoutExpired(args, timeout, output, errors) from expired
+    return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
+
+
 def test_real_users_share_a_console_log(tmp_path: Path) -> None:
     become_another_user = ["setpriv", "--reuid=1", "--regid=1", "--clear-groups", "true"]
     try:
-        probe = subprocess.run(
-            [*_NAMESPACE, *become_another_user], capture_output=True, text=True, check=False
-        )
+        probe = _run_in_own_group([*_NAMESPACE, *become_another_user], timeout=10)
     except FileNotFoundError:
         pytest.skip("unshare is not installed")
+    except subprocess.TimeoutExpired as expired:
+        pytest.skip(f"the user namespace probe did not end: {expired} {expired.stderr}")
     if probe.returncode != 0:
         pytest.skip(f"this host gives no user namespace with several users: {probe.stderr.strip()}")
 
-    result = subprocess.run(
+    result = _run_in_own_group(
         [*_NAMESPACE, sys.executable, "-m", console_worker_slots_script.__name__, str(tmp_path)],
-        capture_output=True,
-        text=True,
-        check=False,
+        timeout=60,
     )
 
     assert result.returncode == 0, result.stdout + result.stderr
