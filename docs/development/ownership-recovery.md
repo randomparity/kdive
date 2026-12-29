@@ -77,9 +77,10 @@ remains. `test_current_install.py` has the reprovision after an install and a bo
 crashed for a capture cannot be reprovisioned.
 
 `test_lost_sessions_and_witness.py` ends every database session during the call, and restarts the
-host while the witness is out. It also covers both calls of a reprovision. The loss of all sessions
-during `debug.continue`, or another recorded call of the debugger after the attach, is not covered
-yet and waits for #4082.
+host while the witness is out. It also covers both calls of a reprovision. If a server is lost while
+its gdb is attached, the state of the guest is unknown, so an install that waited for the debugger is
+refused. The loss of all sessions during `debug.continue`, or another recorded call of the debugger
+after the attach, is not covered yet and waits for #4082.
 
 ## Metered capacity
 

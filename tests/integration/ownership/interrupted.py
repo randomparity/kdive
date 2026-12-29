@@ -24,7 +24,7 @@ from kdive.mcp.tools.debug.operations.runtime import (
     run_engine_op_with_resolver,
 )
 from kdive.services.debug.changes import DebugChanges
-from kdive.services.effects import EffectOperation
+from kdive.services.effects import EffectOperation, own_service_run
 from tests.integration.conftest import request_context
 from tests.integration.ownership.converted import (
     Scene,
@@ -86,7 +86,8 @@ POWER = [
 CRASH = Change(EffectOperation.FORCE_CRASH, JobKind.FORCE_CRASH)
 SYSRQ = Change(EffectOperation.DIAGNOSTIC_SYSRQ, JobKind.DIAGNOSTIC_SYSRQ)
 CAPTURE = Change(EffectOperation.CAPTURE_VMCORE, JobKind.CAPTURE_VMCORE)
-# In these scenes an install waits for the end of the debugger's call.
+# In these scenes an install waits for the end of the debugger's call. If the server was lost with
+# its gdb attached, the state of the guest is unknown and the install is refused.
 ATTACH = Change(EffectOperation.DEBUG_ATTACH, JobKind.INSTALL)
 DEBUGGER = [
     ATTACH,
@@ -198,6 +199,11 @@ async def _attach_here(world: Scene) -> None:
     session = await _session(world)
     _run, credential = await add_service_run(world.owner, "server")
     async with AsyncConnectionPool(dsn, min_size=1, max_size=1, open=False) as pool:
+        async with pool.connection() as conn:  # as if this server had started the session
+            await conn.execute(
+                "UPDATE debug_sessions SET service_run = %s WHERE id = %s",
+                (await own_service_run(conn, credential), session),
+            )
         changes = DebugChanges(pool, credential)
         answer = await run_engine_op_with_resolver(
             pool,
@@ -231,6 +237,13 @@ async def lose_result(world: Scene, change: Change) -> None:
 async def recorded(world: Scene) -> list[tuple[str, str | None]]:
     rows = await world.rows("SELECT operation, result FROM effects ORDER BY begun_at")
     return [(row["operation"], row["result"]) for row in rows]
+
+
+async def install_refused(world: Scene) -> None:
+    """Expect that the waiting install failed because gdb was lost with its server."""
+    (job,) = await world.rows("SELECT state, failure_context FROM jobs WHERE id = %s", world.job.id)
+    assert job["state"] == "failed"
+    assert job["failure_context"]["failure_detail_reason"] == "debugger_result_unknown"
 
 
 async def open_change(world: Scene, change: Change) -> None:

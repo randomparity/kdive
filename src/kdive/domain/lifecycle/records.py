@@ -283,6 +283,8 @@ class DebugSession(DomainModel, Attribution):
     transport: str
     transport_handle: str | None = None
     worker_heartbeat_at: datetime | None = None
+    #: The start of the server whose gdb the session uses. ``None`` for another transport.
+    service_run: UUID | None = None
 
 
 class SystemShape(DomainBase):

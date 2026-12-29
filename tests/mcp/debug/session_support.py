@@ -103,6 +103,21 @@ def request_context(
     return RequestContext(principal="user-1", agent_session="s", projects=projects, roles=roles)
 
 
+def live_session() -> DebugSession:
+    """Build a live gdbstub session that is in no database."""
+    return DebugSession(
+        id=UUID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
+        run_id=uuid4(),
+        state=DebugSessionState.LIVE,
+        transport="gdbstub",
+        transport_handle="gdbstub://127.0.0.1:1",
+        created_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
+        principal="test",
+        project="test",
+    )
+
+
 @asynccontextmanager
 async def pool(url: str) -> AsyncGenerator[AsyncConnectionPool]:
     """Open and close the debug-test connection pool."""

@@ -804,7 +804,7 @@ async def interrupt_body(s: Session) -> dict[str, object]:
     ended = await s.op("debug.end_session", session_id=session_id)
     s.sessions.remove(session_id)
     assert ended.status == "detached", f"the session ended {ended.status}"
-    assert "guest_execution" not in ended.data, "the halt before detach failed"
+    assert ended.data["guest_execution"] == "running", "gdb did not leave the guest running"
     assert await answers_again(s.endpoint), "the guest did not answer after a running end"
     return {
         "halted_by": halted_by,

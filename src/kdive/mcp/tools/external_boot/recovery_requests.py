@@ -431,7 +431,7 @@ async def _release_locked(
                 object_id,
                 reason="debug_session_active",
                 detail="a debug session is attaching to or live on this System",
-                next_actions=["debug.detach", "runs.get"],
+                next_actions=["debug.end_session", "runs.get"],
                 data=_bounded_ids("session_ids", session_ids),
             )
         if resolver is None:

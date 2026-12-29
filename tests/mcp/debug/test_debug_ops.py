@@ -37,7 +37,6 @@ from kdive.mcp.auth import RequestContext
 from kdive.mcp.responses import ToolResponse
 from kdive.mcp.tools.debug.operations.runtime import (
     DebugEngineRuntime,
-    ReapFailure,
     run_engine_op_with_runtime,
 )
 from kdive.mcp.tools.debug.sessions import lifecycle as debug_tools
@@ -85,11 +84,8 @@ class _FakeMiController:
         del timeout_sec, raise_error_on_timeout
         return []
 
-    def exit(self) -> None:
-        self.exited = True
-
     def kill(self) -> None:
-        self.exit()
+        self.exited = True
 
 
 class _CountingAttach:
@@ -1934,12 +1930,13 @@ def test_end_session_preserves_or_retries_cleanup(
                     ),
                 )
             else:
-                controller.exit.side_effect = [OSError("synthetic"), None]
+                controller.write.return_value = [{"type": "result", "message": "done"}]
+                controller.kill.side_effect = [OSError("synthetic"), None]
             handlers = _session_handlers(runtime)
             result = await handlers.end_session(pool, request_context(), sid.upper())
             assert root.exists() and runtime._registry.get(sid) is attachment
             if denied:
-                controller.exit.assert_not_called()
+                controller.kill.assert_not_called()
             else:
                 assert result.data["reason"] == "debug_cleanup_pending"
                 assert result.suggested_next_actions == ["debug.end_session", "debug.get_session"]
@@ -1962,7 +1959,7 @@ def test_end_session_reports_a_failed_halt_with_pending_cleanup(
         async with open_pool(migrated_url) as pool:
             sid = await seed_live_session(pool, state=DebugSessionState.LIVE)
             controller = Mock(spec=GdbController)
-            controller.exit.side_effect = OSError("synthetic exit")
+            controller.kill.side_effect = OSError("synthetic kill")
             attachment = GdbMiAttachment(controller, "127.0.0.1", 1, tmp_path / "transcript")
             attachment.execution = "running"
             engine = GdbMiEngine()
@@ -2293,14 +2290,14 @@ async def _end_running_session(
     return resp, attach
 
 
-def test_end_session_halts_a_running_guest_before_gdb_exits(migrated_url: str) -> None:
+def test_end_session_halts_a_running_guest_before_gdb_leaves_it(migrated_url: str) -> None:
     async def _run() -> None:
         async with open_pool(migrated_url) as pool:
             controller = _ThreadRecordingController(_INTERRUPT_STOPS)
             resp, attach = await _end_running_session(pool, controller)
         assert resp.status == "detached"
-        assert "guest_execution" not in resp.data
-        assert attach.controller.written == ["-exec-interrupt"]
+        assert resp.data["guest_execution"] == "running"
+        assert attach.controller.written == ["-exec-interrupt", "-target-detach"]
         assert attach.controller.exited is True
         assert controller.threads and threading.main_thread().name not in controller.threads
 
@@ -2332,7 +2329,8 @@ def test_end_session_of_a_halted_guest_sends_no_interrupt(migrated_url: str) -> 
                 _op_for("list_breakpoints", runtime, session_id),
             )
             resp = await _session_handlers(runtime).end_session(pool, request_context(), session_id)
-        assert resp.status == "detached" and "guest_execution" not in resp.data
+        assert resp.status == "detached" and resp.data["guest_execution"] == "running"
+        assert attach.controller.written[-1] == "-target-detach"
         assert "-exec-interrupt" not in attach.controller.written
 
     asyncio.run(_run())
@@ -2409,7 +2407,8 @@ def test_end_session_leaves_a_held_systems_guest_alone(
                 await release_hold(conn, effect)
             ended = await handlers.end_session(pool, request_context(), session_id)
             assert ended.status == "detached"
-            assert controller.written == ["-exec-interrupt"] and controller.exited
+            assert controller.written == ["-exec-interrupt", "-target-detach"]
+            assert controller.exited
 
     asyncio.run(_run())
 
@@ -2428,29 +2427,8 @@ def test_the_cleanup_sweep_waits_for_a_held_system(migrated_url: str, pending: b
             async with pool.connection() as conn:
                 await release_hold(conn, effect)
             await runtime.sweep_once(pool)
-            assert controller.written == ["-exec-interrupt"] and controller.exited
-
-    asyncio.run(_run())
-
-
-@pytest.mark.parametrize("condition", ["free", "held", "unreadable"])
-def test_shutdown_interrupts_the_guest_unless_its_system_is_known_to_be_held(
-    migrated_url: str, condition: str
-) -> None:
-    async def _run() -> None:
-        async with open_pool(migrated_url) as pool:
-            session_id, runtime, controller, _ = await _running_session(
-                pool, DebugSessionState.LIVE
-            )
-            if condition == "held":
-                await _hold_session_system(pool, session_id)
-            if condition == "unreadable":
-                await pool.close()
-            resolver = debug_runtime.DebugRuntimeResolver(cast(ProviderResolver, object()))
-            resolver._runtimes[(ResourceKind.LOCAL_LIBVIRT, None)] = runtime
-            await resolver.sweep_once(pool, shutdown=True)
-        assert controller.exited
-        assert controller.written == ([] if condition == "held" else ["-exec-interrupt"])
+            left = [] if pending else ["-exec-interrupt", "-target-detach"]
+            assert controller.written == left and controller.exited
 
     asyncio.run(_run())
 
@@ -2470,9 +2448,6 @@ class _StuckController(_FakeMiController):
     def write(self, command: str, *, timeout_sec: float) -> list[dict[str, object]]:
         self.written.append(command)
         raise BrokenPipeError if self.dead else timeout_error(command, timeout_sec)
-
-    def exit(self) -> None:
-        raise AssertionError("gdb would detach, which resumes the guest")
 
     def kill(self) -> None:
         self.kills += 1
@@ -2544,7 +2519,7 @@ def test_a_session_whose_gdb_stalled_takes_no_more_calls(
             ended = await _session_handlers(runtime).end_session(
                 pool, request_context(), session_id
             )
-            assert ended.status == "detached"
+            assert ended.status == "detached" and ended.data["guest_execution"] == "unknown"
 
     asyncio.run(_run())
 
@@ -2559,7 +2534,7 @@ def test_a_gdb_that_resists_is_ended_without_a_halt(migrated_url: str) -> None:
             await _call(pool, runtime, session_id, "interrupt")
             (stall,) = recorder.stalls
             assert not stall.end_gdb() and runtime.owned_session_ids() == (session_id,)
-            with pytest.raises(ReapFailure):
+            with pytest.raises(OSError, match="still there"):
                 await asyncio.to_thread(runtime.reap, session_id)
             assert stall.end_gdb() and stall.end_gdb()
             assert controller.kills == 4 and not runtime.owned_session_ids()

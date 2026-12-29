@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import subprocess
 import time
 
 from pygdbmi.constants import GdbTimeoutError
@@ -63,24 +62,14 @@ class PygdbmiController:  # pragma: no cover - live_vm
                 raise timeout_error("get_gdb_response", timeout_sec) from exc
             return []
 
-    def exit(self) -> None:
-        self._end(kill=False)
-
     def kill(self) -> None:
-        self._end(kill=True)
-
-    def _end(self, *, kill: bool) -> None:
         process = self._controller.gdb_process
         if process is None:
             return
         try:
             if process.poll() is None:
-                process.kill() if kill else process.terminate()
-            try:
-                process.wait(timeout=2.0)
-            except subprocess.TimeoutExpired:
                 process.kill()
-                process.wait(timeout=2.0)
+            process.wait(timeout=2.0)
             self._controller.gdb_process = None
             for stream in (process.stdin, process.stdout, process.stderr):
                 if stream is not None:

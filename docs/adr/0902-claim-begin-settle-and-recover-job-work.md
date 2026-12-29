@@ -998,3 +998,61 @@ witness of the server and reconciler" describes. The limits about detaching and 
 QEMU that hangs at that moment starts the guest later, or not at all. The session stays connected
 meanwhile. A later command of it either arrives after this one, or gets no answer and then ends the
 session; if it changes the guest, it holds the System too.
+
+### Amendment (2026-12-28): the end of a debug session (#3989)
+
+Until now a session was ended two minutes after its start, even while it was in use, because its
+heartbeat was written only once. At its end gdb was asked to exit, which resumed the guest without a
+record. This replaces the statements of the two amendments above that detaching, ending a session and
+the cleanup of ended sessions are not recorded.
+
+**A gdb session belongs to one start of the server.** The gdb process is a child of that start and ends
+with it. `debug_sessions.service_run` names the start. The reconciler ends a gdb session when that start
+has ended, when the guest was restarted, replaced or removed, or when it names no start, because it is from before
+the upgrade. Its age does not matter. A `drgn-live` session has no process on the server between calls and
+keeps the two-minute rule.
+
+**How gdb leaves.** Only `-target-detach` is used: it removes breakpoints and watchpoints and resumes the
+guest. A running guest is interrupted first. This is the recorded change `debug_detach`, with the same
+checks, holds and proofs as any debugger call. Then gdb is killed. It is never asked to exit, because it
+would detach on its own, and nobody would know whether it had. What happens depends on the System, which
+is read under its lock:
+
+| The System | What gdb does |
+|---|---|
+| In use, or crashed | It detaches, and the guest runs |
+| Paused | It interrupts a running guest and is killed. The guest stays halted, as a paused one must |
+| Being restored, replaced or torn down, without a lease, powered off, installed or booted since, or with an unknown result | It is killed and sends nothing, and nothing is recorded |
+
+An install counts because it powers the guest off to write modules into its disk. After one that writes none,
+or that failed before it, the guest stays halted if gdb had halted it. If it ran, it runs on and can keep
+its breakpoints, and it halts when it reaches one. The boot that has to follow an install ends that. If the
+server stops or restarts before that boot, also normally, such a gdb counts as lost, as described below. After an
+install that failed no boot is possible, so `control.power` with `off` is the way out. After one with an
+unknown result only a reprovision and a teardown are, as after every such install.
+
+If gdb does not answer, it is killed and the result is `unknown`, as for every debugger call. A held System
+or a change that could not be saved leaves gdb attached; the server tries again every 30 seconds.
+
+**When the server gets the stop signal,** it refuses new debugger calls and lets every gdb leave its guest,
+all at the same time. It has 60 seconds for that, counted from the signal; a session with a running call
+waits for this call within them, and a `debug.continue` with a long wait can use them up. Many such calls
+at once can also delay the other sessions, because all share the worker threads of the server. The server
+handles the signal itself: uvicorn would raise it again when it has served, and that would end the process. The server units use `KillMode=mixed`, because systemd would
+otherwise end every gdb at once, and `TimeoutStopSec=90`. On a held System, or if the change cannot be
+saved, gdb is killed and the guest stays as it is. What is not done in time is ended by systemd, and an open
+change holds the System until its end is proved. The reconciler ends the sessions once it is recorded that
+the start has ended.
+
+**When the server is lost while gdb is attached,** the guest counts as after a debugger call with an unknown
+result: only a boot, a power-off, a reprovision and a teardown are allowed. Nobody records how such a gdb
+leaves. On a real host a halted guest ran on, and a running one kept a breakpoint and halted when it
+reached it. The rule follows from the records: a completed `debug_attach` counts as `unknown` when the start of the server
+that made it has ended without a later `debug_detach`. A later install does not settle it. So it also holds for a gdb that a stop had to kill,
+for one that was killed earlier because it did not answer a read, and for a session of the version before
+this one, which recorded no `debug_detach`.
+
+**Limits.** If the virtual machine has ended without KDIVE, for example because the guest powered itself off,
+gdb cannot detach, and the result is `unknown`. It counts also for a guest that was powered on since;
+`control.power` with `off` settles that. Opening the transport is not recorded: it only looks up the address
+of the port. `drgn-live` sessions leave no process and no record.
