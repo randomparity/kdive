@@ -181,6 +181,7 @@ def test_capture_two_phase_happy_path(tmp_path: Path) -> None:
 
     assert out.vmcore_build_id == "deadbeef"
     assert out.raw.etag == "etag-raw"
+    assert out.raw.sha256_b64 == _SHA
     assert out.raw.sensitivity is Sensitivity.SENSITIVE
     assert out.raw.key.endswith("/vmcore-kdump-00000000-0000-0000-0000-000000000001")
     assert out.redacted.key.endswith("/vmcore-kdump-00000000-0000-0000-0000-000000000001-redacted")

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+from base64 import b64encode
 from collections.abc import Awaitable, Callable
+from hashlib import sha256
 from typing import Any
 from unittest.mock import patch
 
@@ -151,6 +153,13 @@ def test_an_undisturbed_capture(migrated_url: str, authority_role_dsns: _Dsns) -
             world.job.id,
         )
         assert row["same"]
+        (saved,) = await world.rows(
+            "SELECT raw_key, redacted_key, raw_sha256, redacted_sha256 "
+            "FROM vmcore_capture_executions"
+        )
+        for kind in ("raw", "redacted"):
+            stored = sha256(world.store.objects[saved[f"{kind}_key"]]).digest()
+            assert saved[f"{kind}_sha256"] == b64encode(stored).decode()
         assert await world.rows("SELECT 1 FROM object_write_leases") == []
 
     _run(migrated_url, authority_role_dsns, drive)

@@ -4,6 +4,7 @@ import asyncio
 import base64
 import hashlib
 import http.client
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID, uuid4
 
@@ -16,6 +17,7 @@ from kdive.artifacts.storage import (
     StoredArtifact,
 )
 from kdive.domain.catalog.artifacts import Sensitivity
+from kdive.domain.errors import CategorizedError
 from kdive.reconciler.cleanup.artifacts.vmcore_retention import sweep_vmcore_retention
 from kdive.store.objectstore import ObjectStore
 from tests.mcp._seed import seed_crashed_system, seed_run_on_system
@@ -242,3 +244,29 @@ def test_vmcore_destination_requires_authentication(
         connection.close()
         for version in minio_store.capture_exact_versions(key, 10).targets:
             minio_store.delete_version(key, version.version_id)
+
+
+@pytest.mark.parametrize("given", [None, "right", "wrong"])
+def test_the_store_checks_and_reports_the_digest_of_a_core(
+    minio_store: ObjectStore, tmp_path: Path, given: str | None
+) -> None:
+    """``None`` is an object in memory; the others are files, whose digest the caller gives."""
+    core, digest = b"core", base64.b64encode(hashlib.sha256(b"core").digest()).decode("ascii")
+    (tmp_path / "core").write_bytes(core if given != "wrong" else b"cut")
+    request = ConditionalArtifactWriteRequest(
+        key=f"integration/vmcore-digest/{uuid4()}",
+        data=core if given is None else tmp_path / "core",
+        metadata={},
+        sensitivity=Sensitivity.SENSITIVE,
+        retention_class="vmcore",
+        sha256_b64=None if given is None else digest,
+    )
+    if given == "wrong":
+        with pytest.raises(CategorizedError, match="BadDigest"):
+            minio_store.create_if_absent(request)
+        assert minio_store.head(request.key) is None
+        return
+    stored = minio_store.create_if_absent(request)
+    assert isinstance(stored, StoredArtifact) and stored.sha256_b64 == digest
+    head = minio_store.head(request.key)
+    assert head is not None and head.checksum_sha256 == digest

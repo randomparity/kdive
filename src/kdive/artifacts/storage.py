@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from base64 import b64encode
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from hashlib import sha256
 from pathlib import Path
 from types import MappingProxyType
 from typing import IO, NamedTuple
@@ -76,13 +78,17 @@ def chunk_key(prefix: str, name: str, part_number: int) -> str:
 
 
 class StoredArtifact(NamedTuple):
-    """A put result: the row's ``key``/``etag`` plus the class written to the object."""
+    """A put result: the row's ``key``/``etag`` plus the class written to the object.
+
+    ``sha256_b64`` is the digest that a conditional create sent with the object, if it had one.
+    """
 
     key: str
     etag: str
     sensitivity: Sensitivity
     retention_class: str
     version_id: str
+    sha256_b64: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,6 +136,12 @@ class ConditionalArtifactWriteRequest:
     sensitivity: Sensitivity
     retention_class: str
     sha256_b64: str | None = None
+
+    def digest(self) -> str | None:
+        """The base64 SHA-256 of ``data``. For a file it is known only if the caller gave it."""
+        if self.sha256_b64 is None and isinstance(self.data, bytes):
+            return b64encode(sha256(self.data).digest()).decode("ascii")
+        return self.sha256_b64
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

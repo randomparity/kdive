@@ -912,3 +912,28 @@ artifact. The protection is still the one of
 
 The amendment on capturing a vmcore says that the sweep of unfinished pairs needs a retention time. That
 no longer holds: it needs only the verified baseline.
+
+### Amendment (2026-12-28): digests of a vmcore (#3943)
+
+This replaces the limit of the amendment on capturing a vmcore that the content of a core is not
+compared with a digest when it is published.
+
+- **When a capture writes an object,** it sends the SHA-256 of the bytes that it has in hand. The store
+  refuses the object if other bytes arrive.
+- **Before it publishes the pair,** the handler compares that digest with the one that the store
+  reports for the object, next to the version, the etag, the mark of the attempt and the sensitivity. If
+  one differs, the pair is not published. A store that reports no digest is refused, as it is for
+  uploads, and the capture is not tried again.
+- **The digests are saved** with the versions, in the transaction that publishes the pair. The trigger
+  on the table lets a worker save them only then, and refuses a pair without them.
+
+Every conditional write of bytes that are in memory now sends their SHA-256, for example a saved boot
+console or a tombstone. For a file, the caller gives it.
+
+**Providers.** A provider that uploads an object from its host or guest through a signed link must
+return the digest that it signed. Without it no core is published. The kdump upload of remote libvirt
+does so. #3934 must keep this.
+
+**Limits.** A digest proves that the object is what KDIVE sent. It does not prove that the dump is
+complete or correct. Cores that were published before migration 0231, and imported ones, have no saved
+digest. A reader opens the recorded version and does not compute the digest again.
