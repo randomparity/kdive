@@ -70,6 +70,8 @@ Limits of local-libvirt:
   Teardown removes the staging ones; an operator removes the others.
 - Do not start an install while a snapshot or a restore is running.
 - After a restore, boot the Run again before you rely on its results.
+- Before a boot of a running guest, KDIVE checks the ownership of its running definition, not of the
+  stored one that the power cycle starts.
 
 An install counts only for the guest that it was made in, and only until another Run installs its
 kernel in the same System. After that `runs.boot` is refused, and a boot that was already queued

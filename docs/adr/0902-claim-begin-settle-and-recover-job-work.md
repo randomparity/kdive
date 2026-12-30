@@ -1175,4 +1175,6 @@ flushed with its directory before the install can be saved.
 **Limits**, accepted without an owner. An interrupted install or boot holds its System until the host
 reboots. A boot that times out is repeated without a look at the guest. Modules, SSH and the
 checksums of installed files are not verified. A killed worker leaves temporary files. Snapshot jobs
-are not recorded changes, and a restore does not mark the installed Run as outdated.
+are not recorded changes, and a restore does not mark the installed Run as outdated. For a running
+guest, the ownership check before a boot reads the running definition, not the stored one that the
+power cycle starts.
