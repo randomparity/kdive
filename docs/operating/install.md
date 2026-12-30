@@ -521,6 +521,9 @@ vmcore capture now starts only if KDIVE could later prove that an interrupted on
   [System held by a debugger call](runbooks/held-debugger.md).
 - **The server and the reconciler read the console logs of local guests.** If you set
   `KDIVE_LIBVIRT_CONSOLE_ROOT` for the worker, set it for them too, and let them read that directory.
+- **The server and the reconciler check whose a local guest is before they use it.** If you set
+  `KDIVE_LIBVIRT_ROOTFS_ROOT` for the worker, set it for them too; with another value they refuse
+  every local guest.
 - **`runs.install` and `runs.boot` are refused for a `crashing` or `crashed` System**, with
   `system_crashed`. They would destroy the evidence.
 
