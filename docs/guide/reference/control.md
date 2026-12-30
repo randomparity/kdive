@@ -24,6 +24,9 @@ An unbound Run, non-READY System, or unsupported provider is refused before enqu
 Filter hygiene is checked before enqueue; invalid BPF syntax can instead fail the job
 when the worker validates it before starting capture.
 
+Traffic capture is switched off in 0.6.0; needs a redesign before it returns.
+Every call is refused `capability_unsupported`.
+
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `capture_filter` | string (nullable) | no | Optional pcap-filter(7)/tcpdump BPF expression applied after capture (e.g. 'tcp port 80'); the interface is fixed by the platform. Omit to keep every captured packet. |

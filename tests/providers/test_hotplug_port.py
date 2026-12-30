@@ -51,7 +51,7 @@ def test_runtime_rejects_advertised_hotplug_without_port() -> None:
 
 
 def test_runtime_keeps_a_hotplug_port_without_advertised_kinds() -> None:
-    # A switched-off feature keeps its port so that clean-up still works (ADR-0883).
+    # A switched-off feature keeps its port so that clean-up still works.
     port = cast(DeviceHotplugger, object())
 
     assert replace(_bare_runtime(), device_hotplug=port).device_hotplug is port

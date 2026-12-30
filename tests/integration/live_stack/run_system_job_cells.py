@@ -503,7 +503,7 @@ def _switched_off(system_row: Mapping[str, Any]) -> frozenset[Feature]:
 
 
 def _expected_capture_methods(system_row: Mapping[str, Any]) -> list[str]:
-    """The provider set narrowed by guest architecture (ADR-0757) and the table (ADR-0883)."""
+    """The provider set narrowed by guest architecture (ADR-0757) and the table."""
     arch = str(system_row["provisioning_profile"]["arch"])
     off = _switched_off(system_row)
     return sorted(

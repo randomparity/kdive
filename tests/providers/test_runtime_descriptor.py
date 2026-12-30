@@ -70,7 +70,7 @@ def test_runtime_rejects_advertised_traffic_capture_without_capturer() -> None:
 
 @pytest.mark.parametrize("port_name", ["snapshot", "traffic_capturer"])
 def test_runtime_keeps_a_port_without_its_capability(port_name: str) -> None:
-    # A switched-off feature keeps its port so that clean-up still works (ADR-0883).
+    # A switched-off feature keeps its port so that clean-up still works.
     port = cast(Any, object())
 
     runtime = replace(_unconfigured_runtime(), **{port_name: port})

@@ -1045,7 +1045,9 @@ def _register_control_capture_traffic(
         An unbound Run, non-READY System, or unsupported provider is refused before enqueue.
         Filter hygiene is checked before enqueue; invalid BPF syntax can instead fail the job
         when the worker validates it before starting capture.
-        """
+
+        Traffic capture is switched off in 0.6.0; needs a redesign before it returns.
+        Every call is refused `capability_unsupported`."""
         return await capture_traffic_system(
             pool,
             current_context(),

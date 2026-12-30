@@ -1,4 +1,4 @@
-"""``tools.invoke`` refuses a switched-off feature like the direct tool does (ADR-0883)."""
+"""``tools.invoke`` refuses a switched-off feature like the direct tool does."""
 
 from __future__ import annotations
 

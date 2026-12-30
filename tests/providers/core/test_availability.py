@@ -1,4 +1,4 @@
-"""The table of what 0.6.0 does not ship, and how a runtime is narrowed by it (ADR-0883)."""
+"""The table of what 0.6.0 does not ship, and how a runtime is narrowed by it."""
 
 from __future__ import annotations
 

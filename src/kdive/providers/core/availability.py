@@ -1,4 +1,4 @@
-"""What 0.6.0 does not ship, keyed by provider kind and guest architecture (ADR-0883).
+"""What 0.6.0 does not ship, keyed by provider kind and guest architecture.
 
 The code of a switched-off feature stays, so its ports remain wired for clean-up. The provider
 resolver narrows what a runtime advertises, and a path that does not read that support asks

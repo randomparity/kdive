@@ -40,6 +40,10 @@ or omitting the Run does not bypass the restriction.
 
 ## Packet capture
 
+Traffic capture is switched off in 0.6.0; needs a redesign before it returns.
+`control.capture_traffic` is refused `capability_unsupported` on every provider and guest
+architecture. The rest of this section describes the retained tool.
+
 `control.capture_traffic` takes a Run bound to a READY, capture-capable System. Local-libvirt
 captures its SSH-forward netdev; remote-libvirt captures the first aliased guest interface.
 Neither selects every interface on a multi-interface guest. Run the traffic-producing

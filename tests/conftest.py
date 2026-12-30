@@ -418,5 +418,5 @@ def resource_routed_to_server_authority(monkeypatch: pytest.MonkeyPatch) -> None
 
 @pytest.fixture
 def switched_off_features_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Run the retained code of the features that 0.6.0 switches off (ADR-0883)."""
+    """Run the retained code of the features that 0.6.0 switches off."""
     monkeypatch.setattr("kdive.providers.core.availability._SWITCHED_OFF", {})

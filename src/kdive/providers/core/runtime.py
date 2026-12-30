@@ -199,7 +199,7 @@ class ChangeRecovery:
 def _require_port_for_capability(
     *, advertised: bool, port: object | None, capability_name: str, port_name: str
 ) -> None:
-    # A port may stay wired without its capability, so that clean-up still works (ADR-0883).
+    # A port may stay wired without its capability, so that clean-up still works.
     if advertised and port is None:
         raise ValueError(f"{capability_name} requires {port_name} to be configured")
 

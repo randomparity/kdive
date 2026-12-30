@@ -69,7 +69,7 @@ class ProviderBinding:
     switched_off: frozenset[Feature] = frozenset()
 
     def require_on(self, feature: Feature) -> None:
-        """Refuse a switched-off ``feature`` before any effect (ADR-0883).
+        """Refuse a switched-off ``feature`` before any effect.
 
         Raises:
             CategorizedError: ``CONFIGURATION_ERROR``, terminal for a job.

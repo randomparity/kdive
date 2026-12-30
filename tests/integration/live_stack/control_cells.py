@@ -273,7 +273,7 @@ async def _download(s: Session, artifact_id: str) -> bytes:
 async def capture_body(s: Session, _db_url: str) -> dict[str, object]:
     """A capture holds the guest's synthetic UDP flow; the domain keeps no capture filter.
 
-    While traffic capture is switched off (ADR-0883), the call is refused and attaches nothing.
+    While traffic capture is switched off, the call is refused and attaches nothing.
     """
     if Feature.TRAFFIC_CAPTURE in switched_off(ResourceKind(s.guest.lane.provider), None):
         env = await s.exposed(run_id=s.run_id, duration_s=_CAPTURE_S)
