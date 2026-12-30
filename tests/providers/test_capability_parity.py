@@ -79,7 +79,7 @@ _WAIVERS: dict[str, str] = {
     ),
     "port:running_kernel": (
         "remote-libvirt cannot yet say which kernel a guest runs, so its boot is judged by "
-        "readiness alone; the port belongs to #3934."
+        "readiness alone; the port belongs to #4119."
     ),
     "port:fault_injection": (
         "the read-only fault-injection inspector reads guest debugfs over the loopback SSH forward "
