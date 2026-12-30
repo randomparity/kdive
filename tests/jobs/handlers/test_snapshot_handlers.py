@@ -877,7 +877,8 @@ def test_queued_snapshot_jobs_are_refused_for_a_ppc64le_system(
                         await globals()[handler_name](conn, job, resolver=resolver)
                     assert refused.value.details["reason"] == "capability_unsupported"
                     assert refused.value.terminal
-                    assert await _sys_state(conn, sid) is state
+                    # Nothing was reverted, so a refused restore gives the System back.
+                    assert await _sys_state(conn, sid) is SystemState.READY
             called = snapshotter.created + snapshotter.reverted + snapshotter.deleted
             assert len(called) == (1 if arch == "x86_64" else 0)
         finally:
