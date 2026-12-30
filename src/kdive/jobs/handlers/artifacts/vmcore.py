@@ -176,6 +176,11 @@ async def capture_handler(
     if (feature := CAPTURE_METHOD_FEATURES.get(method)) is not None:
         binding.require_on(feature)
     recovery = await require_recoverable(conn, binding, job.kind, credential=incarnation_credential)
+    # Read before the call: a database session lost during it must not fail the capture. Neither
+    # value changes while the System is crashed.
+    crash_begun = await crash_begun_at(conn, system.id)
+    async with conn.transaction():
+        build = await existing_build_result(conn, run.id)
     # Each lease needs a transaction of its own, so that the sweeps see it before the call.
     await hold_write_lease(conn, RUN_UPLOAD_OWNER, run.id, job.id)
     if method is CaptureMethod.HOST_DUMP:
@@ -192,8 +197,8 @@ async def capture_handler(
             binding.runtime.retriever.capture, system.id, run.id, method, execution_id=execution.id
         )
         await asyncio.to_thread(_require_stored, artifact_store, execution, output)
-        await _require_this_crash(conn, system.id, output)
-        await _require_this_kernel(conn, run.id, output)
+        _require_this_crash(crash_begun, output)
+        _require_this_kernel(build.build_id if build else None, output)
     except Exception as exc:
         record("error", seconds=time.perf_counter() - started)
         if recovery.reply_lost(exc):
@@ -334,16 +339,13 @@ def _utc(moment: datetime) -> str:
     return moment.astimezone(UTC).isoformat(timespec="milliseconds")
 
 
-async def _require_this_crash(
-    conn: AsyncConnection, system_id: UUID, output: CaptureOutput
-) -> None:
+def _require_this_crash(begun: datetime | None, output: CaptureOutput) -> None:
     """Refuse a core that the guest disk held before the forced crash (ADR 0902).
 
     A core without a time was made by the call itself, or its provider cannot tell.
     """
     if output.core_written_at is None:
         return
-    begun = await crash_begun_at(conn, system_id)
     if begun is not None and output.core_written_at >= begun.timestamp():
         return
     written = _utc(datetime.fromtimestamp(output.core_written_at, UTC))
@@ -364,13 +366,11 @@ async def _require_this_crash(
     )
 
 
-async def _require_this_kernel(conn: AsyncConnection, run_id: UUID, output: CaptureOutput) -> None:
+def _require_this_kernel(recorded: str | None, output: CaptureOutput) -> None:
     """Refuse a core of another kernel build than the Run recorded (ADR 0902).
 
     A core is published when either build ID is unknown, because it may be the only one.
     """
-    build = await existing_build_result(conn, run_id)
-    recorded = build.build_id if build else None
     if not recorded or not output.vmcore_build_id or recorded == output.vmcore_build_id:
         return
     raise CategorizedError(
