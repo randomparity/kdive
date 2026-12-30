@@ -242,7 +242,7 @@ def test_a_core_that_cannot_be_of_this_crash_is_refused(
         assert await _failure_reason(world) == "vmcore_older_than_crash"
         message = await _failure_message(world)
         assert "still on the guest disk" in message
-        assert "provision a new System" in message
+        assert ("provision a new System" in message) == (why == "older")
         written = world.guests[domain_name(world.system)].dumped_at
         assert datetime.fromtimestamp(written, UTC).isoformat(timespec="milliseconds") in message
         for row in await world.rows(

@@ -1194,10 +1194,13 @@ running guest off, and lost the crash kernel's memory if the dump was not finish
 forced power-off of [ADR 0217](0217-local-kdump-wait-for-completion.md). A guest that never turns itself off
 gives no core until someone else turns it off.
 
-**Debian and Ubuntu images** restart after a dump (kdump-tools), so their local kdump capture fails this
-way until the guest is turned off. KDIVE gives no new way into a `crashed` System, because SSH access,
-power actions and SysRq need a `ready` one; a key authorized before the crash still works, and the host
-operator can turn the guest off. The postmortem guide gives the steps. The image fix is #4121.
+**A guest that stays on.** KDIVE gives no new way into a `crashed` System, because SSH access, power
+actions and SysRq need a `ready` one; a key authorized before the crash still works after the guest
+has started again, and the host operator can turn the guest off. The postmortem guide gives the steps.
+
+**Debian and Ubuntu images** (kdump-tools) give no local kdump core, before this change and after it: the
+dump is saved as `dump.<time>` and the capture reads only `vmcore`. They also restart after the dump. The
+image fix is #4121. This rests on the source of kdump-tools 1.8.1 and 1.10.7 and was not run on a guest.
 
 **Limits.** A guest whose clock was changed, or a database on a host with another clock, can cause a right
 core to be refused or an old one to be accepted. A root user in the guest can forge a core or its time.

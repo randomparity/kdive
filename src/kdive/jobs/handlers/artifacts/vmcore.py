@@ -344,16 +344,17 @@ async def _require_this_crash(
     if begun is not None and output.core_written_at >= begun.timestamp():
         return
     written = _utc(datetime.fromtimestamp(output.core_written_at, UTC))
-    crash = (
-        "no forced crash of this System is recorded"
-        if begun is None
-        else f"the forced crash of this System began at {_utc(begun)}"
-    )
+    crash, next_step = "no forced crash of this System is recorded", ""
+    if begun is not None:
+        crash = f"the forced crash of this System began at {_utc(begun)}"
+        next_step = (
+            ". If the clocks agree, this crash left no core: provision a new System and "
+            "reproduce it"
+        )
     raise CategorizedError(
         f"the vmcore was not published: the newest complete core on the guest was written at "
         f"{written}, and {crash} (UTC). The dump of that crash may have failed, or the clock of "
-        "the guest differs from the host's. The core is still on the guest disk. If the clocks "
-        "agree, this crash left no core: provision a new System and reproduce it",
+        f"the guest differs from the host's. The core is still on the guest disk{next_step}",
         category=ErrorCategory.CONFIGURATION_ERROR,
         details={"reason": "vmcore_older_than_crash"},
         terminal=True,
