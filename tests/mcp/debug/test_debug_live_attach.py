@@ -28,6 +28,7 @@ from tests.live_vm import require_live_vm_bzimage
 from tests.mcp.debug.live_support import render_panicking_domain
 from tests.mcp.debug.session_support import (
     PROFILE_POLICY,
+    fixed_runtimes,
     granted_allocation,
     live_profile,
     pool,
@@ -81,7 +82,7 @@ def test_live_vm_start_session_attaches_to_halted_early_boot_crash(  # pragma: n
                     profile_policy=PROFILE_POLICY,
                     supported_debug_transports=frozenset({"gdbstub"}),
                 ),
-                runtime_resolver=None,
+                runtime_resolver=fixed_runtimes(),
                 secret_registry=SecretRegistry(),
             )
             resp = await handlers.start_session(

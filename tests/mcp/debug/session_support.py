@@ -2,17 +2,25 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import os
-from collections.abc import AsyncGenerator
+import tempfile
+import weakref
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, cast
+from unittest.mock import Mock
 from uuid import UUID, uuid4
 
 import pytest
+from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
+from pydantic import SecretStr
 
 from kdive.db.repositories import ALLOCATIONS, DEBUG_SESSIONS, INVESTIGATIONS, RUNS, SYSTEMS
 from kdive.domain.capacity.state import (
@@ -26,13 +34,20 @@ from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.lifecycle.records import Allocation, DebugSession, Investigation, Run, System
 from kdive.domain.platform.arch_traits import arch_traits
 from kdive.mcp.auth import RequestContext
+from kdive.mcp.tools.debug.operations.runtime import DebugEngineRuntime, DebugRuntimeResolver
+from kdive.providers.core.invocation import ProviderInvocation
+from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.resource_registration import register_discovered_resource
+from kdive.providers.fault_inject.composition import build_runtime
+from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.providers.local_libvirt.discovery import LocalLibvirtDiscovery
 from kdive.providers.local_libvirt.profile_policy import LocalLibvirtProfilePolicy
+from kdive.providers.ports.debug import AttachSeam, DebuggerStalled, GdbMiEngine
 from kdive.providers.ports.lifecycle import TransportHandleData, TransportHandleKind
 from kdive.security.authz.rbac import Role
+from kdive.services.debug.changes import DebugChanges, GuestExecution, Leave
 from tests.providers.local_libvirt.fakes import FakeLibvirtConn
-from tests.support.effects import save_install
+from tests.support.effects import add_service_run, save_install
 
 FIXED_TIME = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -284,3 +299,98 @@ async def seed_live_session(
     )
     run_id = await seed_run(pool, system_id)
     return await seed_session(pool, run_id, state)
+
+
+async def _call_unrecorded[T](
+    session: DebugSession,
+    operation: object,
+    call: Callable[[], T],
+    request: object,
+    failed: object,
+) -> T:
+    del session, operation, request, failed
+    return await asyncio.to_thread(call)
+
+
+async def _leave_unrecorded(
+    _session_id: UUID, let_go: Callable[[Leave], None], _ctx: object
+) -> GuestExecution:
+    try:
+        await asyncio.to_thread(let_go, Leave.RESUME)
+    except DebuggerStalled:
+        return "unknown"
+    return "running"
+
+
+def unrecorded_runtime(
+    *, engine: GdbMiEngine, attach: AttachSeam, transcript_dir: Path
+) -> DebugEngineRuntime:
+    """Build a runtime that makes each change of the guest without saving it.
+
+    It is for tests of the runtime itself. ``recorded_server`` saves the changes as the server does.
+    """
+    return DebugEngineRuntime(
+        engine=engine,
+        attach=attach,
+        transcript_dir=transcript_dir,
+        record=_call_unrecorded,
+        leave=_leave_unrecorded,
+    )
+
+
+def idle_changes() -> DebugChanges:
+    """Build a recorder for a test that changes no guest. It has no database."""
+    return DebugChanges(cast(AsyncConnectionPool, Mock()), SecretStr("credential"))
+
+
+class _FixedRuntimes:
+    def __init__(self, runtime: DebugEngineRuntime) -> None:
+        self._runtime = runtime
+
+    async def runtime_for_session(self, _pool: object, _session_id: object) -> DebugEngineRuntime:
+        return self._runtime
+
+    def runtime_for_binding(self, _binding: object, *, object_id: str) -> DebugEngineRuntime:
+        del object_id
+        return self._runtime
+
+    async def own_run(self, conn: AsyncConnection, _runtime: object) -> UUID:
+        return (await add_service_run(conn, "server"))[0]
+
+
+def fixed_runtimes(runtime: DebugEngineRuntime | None = None) -> DebugRuntimeResolver:
+    """Build a resolver that gives ``runtime``, or one without gdb, to every session."""
+    if runtime is None:
+        runtime = unrecorded_runtime(engine=Mock(), attach=Mock(), transcript_dir=Path())
+    return cast(DebugRuntimeResolver, _FixedRuntimes(runtime))
+
+
+async def recorded_server(
+    pool: AsyncConnectionPool, **debug: Any
+) -> tuple[ProviderResolver, DebugRuntimeResolver]:
+    """Move the seeded session to the fake provider and to a recorded server, which saves changes.
+
+    ``debug`` replaces parts of the fake debugger, such as its ``engine``. Transcripts go to a
+    temporary directory, which is removed with ``pool``.
+    """
+    async with pool.connection() as conn:
+        run, credential = await add_service_run(conn, "server")
+        await conn.execute("UPDATE debug_sessions SET service_run = %s", (run,))
+        # The seeded allocation is not in use yet, which a debug session never sees.
+        await conn.execute("UPDATE allocations SET state = 'active'")
+        await conn.execute("UPDATE resources SET kind = 'fault-inject'")
+        cursor = await conn.execute("SELECT id, domain_name FROM systems")
+        row = await cursor.fetchone()
+    assert row is not None
+    inventory = FaultInjectInventory()
+    inventory.record(row[0], row[1])
+    provider = build_runtime(inventory=inventory, invocation=ProviderInvocation.synchronous())
+    assert provider.debug is not None
+    provider = replace(provider, debug=replace(provider.debug, **debug))
+    resolver = ProviderResolver({ResourceKind.FAULT_INJECT: provider})
+    transcripts = tempfile.TemporaryDirectory()
+    weakref.finalize(pool, transcripts.cleanup)
+    changes = DebugChanges(pool, credential)
+    return resolver, DebugRuntimeResolver(
+        resolver, changes=changes, transcript_dir=Path(transcripts.name)
+    )

@@ -36,12 +36,9 @@ from kdive.mcp.tools.debug.operations import (
 from kdive.mcp.tools.debug.operations.runtime import DebugRuntimeResolver
 from kdive.mcp.tools.debug.sessions.lifecycle import DebugSessionHandlers
 from kdive.mcp.tools.ops.audit.audit import ProjectAuditQuery, query_project
-from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.transport_reset import NullResetter
-from kdive.providers.fault_inject.composition import build_runtime
 from kdive.providers.fault_inject.debug.gdb import FaultInjectDebugEngine
-from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.providers.ports.debug import GdbMiAttachment
 from kdive.providers.ports.lifecycle import TransportHandleData
 from kdive.reconciler.repairs.allocations import sweep_expired_allocations
@@ -52,9 +49,14 @@ from kdive.security.authz.rbac import Role, RoleDenied
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.services.debug import lifecycle as debug_lifecycle
 from kdive.services.debug.changes import DebugChanges, _End
-from tests.mcp.debug.session_support import live_profile, request_context, seed_live_session
+from tests.mcp.debug.session_support import (
+    live_profile,
+    recorded_server,
+    request_context,
+    seed_live_session,
+)
 from tests.mcp.debug.session_support import pool as open_pool
-from tests.support.effects import BOOT_1, add_service_run, hold_system, release_hold
+from tests.support.effects import BOOT_1, hold_system, release_hold
 
 _MODULES = (breakpoints, execution, memory, modules, stack, threads, watchpoints)
 _GUEST = "guest_execution"
@@ -114,23 +116,7 @@ async def _world(url: str, profile: dict[str, Any] | None = None) -> AsyncGenera
         session = await seed_live_session(
             pool, state=DebugSessionState.LIVE, profile=profile, accel="kvm"
         )
-        async with pool.connection() as conn:
-            run, credential = await add_service_run(conn, "server")
-            await conn.execute("UPDATE debug_sessions SET service_run = %s", (run,))
-            # The seeded allocation is not in use yet, which a debug session never sees.
-            await conn.execute("UPDATE allocations SET state = 'active'")
-            await conn.execute("UPDATE resources SET kind = 'fault-inject'")
-            cursor = await conn.execute("SELECT id, domain_name FROM systems")
-            row = await cursor.fetchone()
-        assert row is not None
-        inventory = FaultInjectInventory()
-        inventory.record(row[0], row[1])
-        provider = build_runtime(inventory=inventory, invocation=ProviderInvocation.synchronous())
-        resolver = ProviderResolver({ResourceKind.FAULT_INJECT: provider})
-        owner = DebugRuntimeResolver(
-            resolver,
-            changes=DebugChanges(pool, credential),
-        )
+        resolver, owner = await recorded_server(pool)
         app: FastMCP = FastMCP(name="t")
         registrar.register(app, pool, owner)
         async with Client(app) as client:
@@ -177,6 +163,34 @@ def test_a_tool_records_what_it_changes(migrated_url: str, tool: str) -> None:
     _run(migrated_url, drive)
 
 
+@pytest.mark.parametrize("tool", [tool for tool, (_, change) in _TOOLS.items() if change])
+def test_a_change_that_nothing_asked_to_record_is_refused_before_gdb(
+    migrated_url: str, tool: str
+) -> None:
+    async def drive(world: _World) -> None:
+        assert (await world.call("debug.list_threads")).error_category is None
+        name = tool.removeprefix("debug.")
+        name = {"continue": "continue_", "advance": "step"}.get(name, name)
+        with (
+            patch.object(FaultInjectDebugEngine, name, autospec=True) as gdb,
+            patch.object(runtime, "_AUDITED_OPS", runtime._AUDITED_OPS - {tool}),
+        ):
+            refused = await world.call(tool)
+        assert refused.error_category == ErrorCategory.INFRASTRUCTURE_FAILURE.value, refused
+        assert refused.data["reason"] == "change_not_recorded"
+        gdb.assert_not_called()
+        assert await world.changes() == [("debug_attach", "completed")]
+        assert _entries(migrated_url) == []
+
+        assert (await world.call(tool)).error_category is None
+        assert await world.changes() == [
+            ("debug_attach", "completed"),
+            (_TOOLS[tool][1], "completed"),
+        ]
+
+    _run(migrated_url, drive)
+
+
 _AUDITED = [tool for tool in _TOOLS if runtime._op_audit(tool) is not None]
 
 
@@ -212,7 +226,6 @@ def _entries(url: str) -> list[tuple[Any, ...]]:
 async def _save(world: _World) -> None:
     """Sweep until the pool has replaced its dead connections and nothing is left to save."""
     changes = world.owner._changes
-    assert changes is not None
     for _ in range(8):
         await changes.save_unsaved()
     assert not changes._unsaved
@@ -258,7 +271,6 @@ def test_an_entry_that_can_never_be_saved_holds_the_system_until_the_server_ends
         with patch.object(_End, "save_entry", refused):
             assert (await world.call("debug.set_breakpoint")).error_category is None
             changes = world.owner._changes
-            assert changes is not None
             for tries in range(1, 4):
                 logged = [
                     line for line in caplog.messages if "was not saved (DivisionByZero)" in line

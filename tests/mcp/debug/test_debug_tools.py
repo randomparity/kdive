@@ -66,6 +66,7 @@ from tests.mcp.debug.session_support import (
     FIXED_TIME,
     PROFILE,
     PROFILE_POLICY,
+    fixed_runtimes,
     granted_allocation,
     request_context,
     seed_run,
@@ -128,15 +129,6 @@ class _UnexpectedRaisingCloseConnector(_FakeConnector):
         raise RuntimeError("close blew up unexpectedly")
 
 
-class _FixedDebugRuntimeResolver:
-    def __init__(self, runtime: Any) -> None:
-        self._runtime = runtime
-
-    def runtime_for_binding(self, binding: Any, *, object_id: str) -> Any:
-        del binding, object_id
-        return self._runtime
-
-
 def _handlers(
     connector: _FakeConnector,
     *,
@@ -146,14 +138,13 @@ def _handlers(
     live_introspector: Any | None = None,
 ) -> debug_tools.DebugSessionHandlers:
     registry = secret_registry if secret_registry is not None else SecretRegistry()
-    runtime_resolver = None if runtime is None else _FixedDebugRuntimeResolver(runtime)
     return debug_tools.DebugSessionHandlers.from_resolver(
         provider_resolver(
             connector=connector,
             profile_policy=profile_policy,
             live_introspector=live_introspector,
         ),
-        runtime_resolver=cast(Any, runtime_resolver),
+        runtime_resolver=fixed_runtimes(runtime),
         secret_registry=registry,
     )
 
@@ -309,7 +300,7 @@ def test_start_session_unsupported_transport_is_capability_unsupported(migrated_
                     profile_policy=PROFILE_POLICY,
                     supported_debug_transports=frozenset(),
                 ),
-                runtime_resolver=None,
+                runtime_resolver=fixed_runtimes(),
                 secret_registry=SecretRegistry(),
             )
             before = await _session_count(pool)
@@ -347,7 +338,7 @@ def test_start_session_admits_gdbstub_but_rejects_drgn_live_on_gdbstub_only_prov
                     profile_policy=PROFILE_POLICY,
                     supported_debug_transports=frozenset({"gdbstub"}),
                 ),
-                runtime_resolver=None,
+                runtime_resolver=fixed_runtimes(),
                 secret_registry=SecretRegistry(),
             )
             admitted = await handlers.start_session(
@@ -1408,7 +1399,7 @@ def test_start_session_resolves_connector_before_seeding_bootstrap_key(migrated_
             registry = SecretRegistry()
             handlers = debug_tools.DebugSessionHandlers.from_resolver(
                 _FailingConnectorResolver(),
-                runtime_resolver=None,
+                runtime_resolver=fixed_runtimes(),
                 secret_registry=registry,
             )
 
@@ -1446,7 +1437,7 @@ def test_start_session_cleans_up_open_transport_on_insert_failure(migrated_url: 
 
             handlers = debug_tools.DebugSessionHandlers.from_resolver(
                 provider_resolver(connector=connector, profile_policy=PROFILE_POLICY),
-                runtime_resolver=None,
+                runtime_resolver=fixed_runtimes(),
                 insert_session_locked=_raise_after_open,
                 secret_registry=SecretRegistry(),
             )
@@ -2013,7 +2004,7 @@ def test_start_session_uses_bound_target_policy(migrated_url: str, refusing: boo
             runtime = replace(resolver.resolve(ResourceKind.LOCAL_LIBVIRT), system_handle=target)
             handlers = debug_tools.DebugSessionHandlers.from_resolver(
                 ProviderResolver({ResourceKind.LOCAL_LIBVIRT: runtime}),
-                runtime_resolver=None,
+                runtime_resolver=fixed_runtimes(),
                 secret_registry=SecretRegistry(),
             )
             response = await handlers.start_session(
