@@ -581,6 +581,7 @@ async def _set_fadump_profile(pool: AsyncConnectionPool, sys_id: str) -> None:
         )
 
 
+@pytest.mark.usefixtures("switched_off_features_on")
 def test_fetch_vmcore_no_method_resolves_fadump_on_fadump_system(migrated_url: str) -> None:
     # ADR-0349: a fadump System resolves capture_method(profile) -> FADUMP, which local now
     # supports, so the no-method call is admitted and dedups under the resolved :fadump key.
@@ -603,6 +604,7 @@ def test_fetch_vmcore_no_method_resolves_fadump_on_fadump_system(migrated_url: s
     asyncio.run(_run())
 
 
+@pytest.mark.usefixtures("switched_off_features_on")
 def test_fetch_vmcore_fadump_admitted_explicit_on_local(migrated_url: str) -> None:
     # An explicit method="fadump" is admitted on local (FADUMP is in the support set, Task 5).
     async def _run() -> None:
@@ -660,6 +662,7 @@ def test_fetch_vmcore_refuses_explicit_fadump_on_x86_64(
     asyncio.run(_run())
 
 
+@pytest.mark.usefixtures("switched_off_features_on")
 @pytest.mark.parametrize("arch", ["x86_64", "ppc64le"])
 def test_systems_get_advertisement_agrees_with_fadump_admission(
     migrated_url: str, arch: str
@@ -1936,3 +1939,53 @@ def test_retired_run_rejects_old_idempotency_key(migrated_url: str, system_state
             assert await _job_count(pool) == 1
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("arch", ["x86_64", "ppc64le"])
+def test_vmcore_fetch_is_switched_off_for_ppc64le(migrated_url: str, arch: str) -> None:
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            profile = _ppc64le_profile() if arch == "ppc64le" else None
+            _, run_id = await _crashed_run(pool, profile=profile)
+            resp = await _fetch_vmcore(pool, _ctx(), run_id=run_id, method="host_dump")
+            if arch == "x86_64":
+                assert resp.status == "queued"
+            else:
+                assert resp.data["reason"] == "capability_unsupported"
+                assert await _job_count(pool) == 0
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("method", ["host_dump", "fadump"])
+@pytest.mark.parametrize("arch", ["x86_64", "ppc64le"])
+def test_a_queued_capture_job_is_refused_for_ppc64le(
+    migrated_url: str, arch: str, method: str
+) -> None:
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            profile = _ppc64le_profile() if arch == "ppc64le" else None
+            _, run_id = await _crashed_run(pool, profile=profile)
+            job = await _enqueue_capture(pool, run_id, method=method)
+            retriever = _FakeRetriever(run_id)
+
+            async def _capture() -> None:
+                async with pool.connection() as conn:
+                    await run_claimed(
+                        vmcore_plane.capture_handler,
+                        conn,
+                        job,
+                        resolver=provider_resolver(retriever=retriever),
+                        artifact_store=retriever,
+                    )
+
+            if arch == "x86_64":
+                await _capture()
+                assert retriever.calls == 1
+                return
+            with pytest.raises(CategorizedError) as refused:
+                await _capture()
+            assert refused.value.details["capability"] == method
+            assert retriever.calls == 0
+
+    asyncio.run(_run())

@@ -11,6 +11,7 @@ from typing import Any, cast
 
 import pytest
 
+from kdive.domain.errors import ErrorCategory
 from kdive.mcp.dev_harness import OidcIssuer
 from kdive.mcp.responses import ToolResponse
 from scripts.coverage_campaign.contract import Cell, build_contract
@@ -361,7 +362,11 @@ class _CaptureSession:
     [("local-libvirt", "10.0.2.2", True), ("remote-libvirt", "192.168.122.1", False)],
 )
 def test_capture_owns_the_lane_spool_and_floods_the_lane_gateway(
-    monkeypatch: pytest.MonkeyPatch, provider: str, gateway: str, owned_before_call: bool
+    monkeypatch: pytest.MonkeyPatch,
+    provider: str,
+    gateway: str,
+    owned_before_call: bool,
+    switched_off_features_on: None,
 ) -> None:
     lane = _CaptureLane(provider)
     guest = type("G", (), {"lane": lane, "owned": [], "system_id": "sys", "op": None})()
@@ -389,3 +394,22 @@ def test_capture_owns_the_lane_spool_and_floods_the_lane_gateway(
     assert guest.owned == [expected]
     assert session.owned_at_call == ([expected] if owned_before_call else [])
     assert lane.events == ["spool-resolved", "called"]
+
+
+@pytest.mark.parametrize("provider", ["local-libvirt", "remote-libvirt"])
+def test_capture_cell_expects_the_refusal(monkeypatch: pytest.MonkeyPatch, provider: str) -> None:
+    lane = _CaptureLane(provider)
+    guest = type("G", (), {"lane": lane, "owned": [], "system_id": "sys", "op": None})()
+
+    class _Refused(_CaptureSession):
+        async def exposed(self, **_args: object) -> ToolResponse:
+            return ToolResponse.failure(
+                "run-1",
+                ErrorCategory.CONFIGURATION_ERROR,
+                data={"reason": "capability_unsupported"},
+            )
+
+    monkeypatch.setattr(control_cells, "capture_filters", lambda *_: [])
+    observed = asyncio.run(control_cells.capture_body(cast(Any, _Refused(guest)), "db"))
+    assert observed == {"refused": "capability_unsupported", "filters_after": 0}
+    assert guest.owned == [] and lane.events == []

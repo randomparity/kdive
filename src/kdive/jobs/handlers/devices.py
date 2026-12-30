@@ -47,6 +47,7 @@ from kdive.jobs.context import invocation_from_job
 from kdive.jobs.models import HandlerRegistry
 from kdive.jobs.payloads import PlugDevicePayload, UnplugDevicePayload, load_payload
 from kdive.jobs.provider_context import set_provider_kind, take_provider_kind
+from kdive.providers.core.availability import Feature
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import SystemHandleResolver
@@ -268,6 +269,7 @@ async def _hotplug_ports(
 ) -> tuple[DeviceHotplugger, SystemHandleResolver]:
     binding = await resolver.binding_for_system(conn, system_id, invocation=invocation)
     set_provider_kind(binding.kind.value)
+    binding.require_on(Feature.DEVICE_HOTPLUG)
     if (
         binding.runtime.device_hotplug is None
     ):  # Defense in depth: the tool gates on the capability.
@@ -486,9 +488,8 @@ async def _settle_failed_unplug(
     redactor: Redactor,
 ) -> None:
     """Place the row after a failed un-plug: back where it started, or ``failed``."""
-    returns = error.details.get("reason") in _REFUSAL_REASONS or (
-        error.details.get("reason") == "system_not_ready"
-    )
+    reason = error.details.get("reason")
+    returns = reason in _REFUSAL_REASONS or reason in ("system_not_ready", "capability_unsupported")
     if not returns:
         await _settle(attempt, device_id, SystemDeviceState.FAILED, detail=_detail(redactor, error))
         return

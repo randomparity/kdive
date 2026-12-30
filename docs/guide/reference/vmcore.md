@@ -36,6 +36,9 @@ A retired Run returns not_found with reason vmcore_retired and runs.get as recov
 Retirement rejects admission and replay, including an old idempotency key; a new capture
 cannot restore the retired evidence.
 
+0.6.0 switches `host_dump` and `fadump` off for ppc64le guests and remote-libvirt hosts
+(`capability_unsupported`).
+
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `idempotency_key` | string (nullable) | no | Replay-safe key; repeats return the prior envelope unless the vmcore has retired. |

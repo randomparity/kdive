@@ -533,7 +533,10 @@ async def request_power(
 ) -> ToolResponse:
     """Ask for a power action as a contributor does."""
     ctx = request_context(Role.CONTRIBUTOR)
-    return await power_system(pool, ctx, system_id=str(system), action=action.value, **options)
+    resolver = _resolver({}, {}, {}, delayed=False)
+    return await power_system(
+        pool, ctx, system_id=str(system), action=action.value, resolver=resolver, **options
+    )
 
 
 async def request_crash(
