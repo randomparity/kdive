@@ -132,6 +132,7 @@ bullet.
   it returns.
 - On x86_64 the other features stay available, are not verified in 0.6.0 and are not part of
   the required qualification.
+- Other distributions stay available and are not verified in 0.6.0. No code refuses them.
 - Code, tool registrations, ports, tables and job kinds stay, so the 136-tool inventory is
   unchanged. Clean-up and teardown keep working.
 - A refused external boot never falls back to the ordinary boot.

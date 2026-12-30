@@ -40,11 +40,11 @@ Teams needing a separate hypervisor, a different distribution or guest-independe
 lose those paths in the proposed release. Existing installations stay in operator custody.
 The current contracts apply until implementation under #3921.
 
-The operator's decision of 30 December 2026 narrows the statement above. On x86_64 the host
-dump stays available and is not verified in 0.6.0; a ppc64le guest has no guest-independent
-dump. Other distributions stay available on the same terms. An unverified feature may fail or
-leave a hold that needs an operator. The milestone "ppc64le feature parity" owns turning
-features back on.
+The operator's decision of 30 December 2026 narrows the statement above. For an x86_64 guest
+on a local-libvirt host the host dump stays available and is not verified in 0.6.0; a ppc64le
+guest and a remote-libvirt host have no guest-independent dump. Other distributions stay
+available and are not verified. An unverified feature may fail or leave a hold that needs an
+operator. The milestone "ppc64le feature parity" owns turning features back on.
 
 ## Considered & rejected
 
