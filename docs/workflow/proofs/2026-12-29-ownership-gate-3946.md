@@ -10,10 +10,10 @@ and the tests of this record are on `main`.
 
 ## Revision
 
-`main` at `7476a63e1` with PR #4099 at `c04f6a549`, plus the tests of the pull request that adds this
+`main` at `7476a63e1` with PR #4099 at `c96a02958`, plus the tests of the pull request that adds this
 record, which changes no production code. The first faults ran on `7979b3379`; those for files that
 a later merge changed ran again on `55e62206c`. The debugger faults ran again on the code of PR
-#4099. The merge of #4098 changed only docstrings in two faulted files; it moved the on-demand pass
+#4099 at `c04f6a549`; its later commit changes only a test helper. The merge of #4098 changed only docstrings in two faulted files; it moved the on-demand pass
 into the reconciler, and no fault ran on that pass.
 
 ## Method
