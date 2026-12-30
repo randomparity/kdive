@@ -78,7 +78,7 @@ from tests.support.effects import (
     add_incarnation,
     end_incarnation,
     local_binding,
-    save_crash_request,
+    save_seen_crash,
 )
 from tests.support.object_store import CreateOnlyStore
 from tests.support.worker_fence import incarnation_credential, register_worker
@@ -698,10 +698,7 @@ async def scene(
             elif operation is JobKind.CAPTURE_VMCORE:
                 domains[domain_name(system)] = system
                 # The crash is recorded before the guest writes its core, as force_crash does it.
-                seeded = await save_crash_request(owner, system, "0:0")
-                await owner.execute(
-                    "UPDATE guest_crashes SET seen_at = clock_timestamp() WHERE id = %s", (seeded,)
-                )
+                seeded = await save_seen_crash(owner, system)
                 guests[domain_name(system)] = FakeGuest().crashed()
                 run = await seed_run(owner, system, run_state=RunState.SUCCEEDED)
                 response = await request_capture(pool, run, capture)
@@ -749,7 +746,10 @@ async def cancel(world: Scene, role: Role = Role.ADMIN) -> None:
 
 
 async def recorded(world: Scene) -> list[tuple[str, str | None]]:
-    rows = await world.rows("SELECT operation, result FROM effects ORDER BY begun_at")
+    rows = await world.rows(
+        "SELECT operation, result FROM effects WHERE id IS DISTINCT FROM %s ORDER BY begun_at",
+        world.seeded,
+    )
     return [(row["operation"], row["result"]) for row in rows]
 
 
