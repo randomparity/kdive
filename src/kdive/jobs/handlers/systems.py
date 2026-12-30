@@ -68,7 +68,7 @@ from kdive.security.secrets.system_bootstrap_key import (
     ensure_system_bootstrap_key,
 )
 from kdive.serialization import JsonValue
-from kdive.services.allocation.host_identity import new_guest_refusal
+from kdive.services.allocation.host_identity import new_guest_refusal, teardown_refusal
 from kdive.services.effects import (
     Effect,
     EffectOperation,
@@ -839,6 +839,13 @@ async def _refuse_unowned_teardown(conn: AsyncConnection, system: System) -> Non
         )
 
 
+async def _refuse_teardown_elsewhere(conn: AsyncConnection, system: System) -> None:
+    allocation = await ALLOCATIONS.get(conn, system.allocation_id)
+    resource_id = None if allocation is None else allocation.resource_id
+    if (refusal := await teardown_refusal(conn, resource_id)) is not None:
+        raise refusal
+
+
 async def _reclaim_core(
     conn: AsyncConnection, artifact_store: RetiredKeyBatchDeleter, system_id: UUID
 ) -> None:
@@ -887,7 +894,8 @@ async def teardown_handler(
     latest activation the stranded-activation settlement ended: both owners proved the domain is
     this worker's, so the ordinary teardown reclaims it (ADR-0816 amendment, #3551).
     """
-    system_id = UUID(load_payload(job, TeardownPayload).system_id)
+    payload = load_payload(job, TeardownPayload)
+    system_id = UUID(payload.system_id)
     async with before_call(conn, job, system_id):
         system = await SYSTEMS.get(conn, system_id)
         if system is None:
@@ -903,6 +911,8 @@ async def teardown_handler(
         domain_name = runtime.system_handle(system.id, system.domain_name)
         change: Effect | UUID = system_id
         if not await teardown_completed(conn, system):
+            if payload.past_host_id_change_v1 is None:
+                await _refuse_teardown_elsewhere(conn, system)
             change = await begin(
                 conn,
                 job,

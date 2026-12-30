@@ -100,6 +100,10 @@ a System whose latest activation ops.recover_stranded_activation settled: it get
 ordinary teardown on the worker that owns its domain. It does not restart an exhausted
 preactivation authority teardown, which it returns unchanged; systems.teardown does.
 
+If the resource's address now shows another KDIVE host ID, this call still ends the System
+and frees its slot, although the old guest may still run on the old machine: check that
+first. A queued or running teardown job comes back unchanged; call again after it fails.
+
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `reason` | string | yes | Mandatory non-blank break-glass justification (audited). |

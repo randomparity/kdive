@@ -239,6 +239,7 @@ class FaultInjectHotplug:
             return True
 
     def release_all(self, domain_name: str) -> None:
+        self._inventory.require_owned(domain_name)
         with self._lock:
             domain = self._domains.get(domain_name)
             if domain is not None:

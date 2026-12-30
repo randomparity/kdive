@@ -354,6 +354,7 @@ async def enqueue_control_teardown(
     *,
     recycle: queue.JobRecyclePolicy,
     replay_once: bool = True,
+    past_host_id_change: bool = False,
 ) -> Job:
     """Route a System-locked control teardown through its current ownership contract.
 
@@ -380,6 +381,7 @@ async def enqueue_control_teardown(
         TeardownPayload(
             system_id=str(system.id),
             automatic_teardown_replay_v1=None if replay_once else "consumed",
+            past_host_id_change_v1="platform_admin" if past_host_id_change else None,
         ),
         authorizing,
         dedup_key,

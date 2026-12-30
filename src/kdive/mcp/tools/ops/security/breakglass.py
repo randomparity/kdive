@@ -58,6 +58,7 @@ from kdive.providers.core.resolver import ProviderResolver
 from kdive.security import audit
 from kdive.security.authz.context import RequestContext
 from kdive.security.authz.rbac import AuthorizationError, PlatformRole, require_platform_role
+from kdive.services.allocation.host_identity import teardown_refusal
 from kdive.services.allocation.release import (
     BreakglassReleaseAudit,
     ReleaseOutcome,
@@ -103,6 +104,7 @@ async def _record_breakglass(
     project: str,
     object_id: str,
     reason: str,
+    past_host_id_change: bool = False,
 ) -> None:
     """Write the always-on `platform_audit_log` row in its own committed transaction.
 
@@ -110,6 +112,8 @@ async def _record_breakglass(
     pairs the target project with the object id so the row is attributable cross-tenant.
     """
     scope = f"{project}:{object_id}"
+    if past_host_id_change:  # The args are only digested, so the scope says it.
+        scope = f"{scope}:past-host-id-change"
     async with pool.connection() as conn, conn.transaction():
         await audit.record_platform(
             conn,
@@ -230,8 +234,12 @@ async def force_teardown(
             return _config_error(system_id)
         async with pool.connection() as conn:
             system = await SYSTEMS.get(conn, uid)
-        if system is None:
-            return _config_error(system_id)
+            if system is None:
+                return _config_error(system_id)
+            # Read once: the job may skip only a refusal that the audit row names.
+            allocation = await ALLOCATIONS.get(conn, system.allocation_id)
+            resource_id = None if allocation is None else allocation.resource_id
+            past_change = await teardown_refusal(conn, resource_id) is not None
         await _record_breakglass(
             pool,
             ctx,
@@ -239,6 +247,7 @@ async def force_teardown(
             project=system.project,
             object_id=str(uid),
             reason=reason,
+            past_host_id_change=past_change,
         )
         _log.warning(
             "break-glass force_teardown of system %s in project %s by %s",
@@ -246,7 +255,7 @@ async def force_teardown(
             system.project,
             ctx.principal,
         )
-        return await _teardown_locked(pool, ctx, uid, resolver)
+        return await _teardown_locked(pool, ctx, uid, resolver, past_change)
 
 
 async def _teardown_locked(
@@ -254,6 +263,7 @@ async def _teardown_locked(
     ctx: RequestContext,
     uid: UUID,
     resolver: ProviderResolver | None,
+    past_host_id_change: bool,
 ) -> ToolResponse:
     """Read state, short-circuit `torn_down`, and enqueue — all under the System lock.
 
@@ -282,7 +292,11 @@ async def _teardown_locked(
         # ordinary job for it (#2966, #3007). No idempotency key: break-glass takes none.
         try:
             routed = await route_external_boot_teardown(
-                conn, system, job_authorizing(ctx, system.project), resolver
+                conn,
+                system,
+                job_authorizing(ctx, system.project),
+                resolver,
+                past_host_id_change=past_host_id_change,
             )
         except TeardownRoutingDenied as exc:
             return teardown_routing_failure(str(uid), exc.error, ctx)
@@ -305,6 +319,7 @@ async def _teardown_locked(
             system,
             job_authorizing(ctx, system.project),
             recycle=queue.JobRecyclePolicy.FAILED_OR_CANCELED,
+            past_host_id_change=past_host_id_change,
         )
     return job_envelope(job, "system_id", uid)
 
@@ -455,6 +470,10 @@ def register(
         a System whose latest activation ops.recover_stranded_activation settled: it gets the
         ordinary teardown on the worker that owns its domain. It does not restart an exhausted
         preactivation authority teardown, which it returns unchanged; systems.teardown does.
+
+        If the resource's address now shows another KDIVE host ID, this call still ends the System
+        and frees its slot, although the old guest may still run on the old machine: check that
+        first. A queued or running teardown job comes back unchanged; call again after it fails.
         """
         return await force_teardown(
             pool, current_context(), system_id=system_id, reason=reason, resolver=resolver
