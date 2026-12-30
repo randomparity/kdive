@@ -260,3 +260,30 @@ uses neither. A System that belongs to another row of the same machine is not a 
 The limits above name only `systems.teardown` as the way to end the refused provision of an
 authority-owned System. `ops.force_teardown`, and `jobs.cancel` on its provision job, queue the same
 teardown. The slot returns when the authority has confirmed it and the allocation has ended.
+
+### Amendment (2026-12-29): no teardown while the address shows another ID (#3947)
+
+This replaces "teardown stays possible" for one case, and the limit above that lets the teardown of
+a closed row end as done on the new machine.
+
+**Rule.** A teardown job is refused when the last ID that KDIVE read for the row of its allocation
+differs from the accepted one. The job fails with `host_id_changed` before it records or releases
+anything. This holds for every provider with a host ID. A row that only misses its ID is not
+refused: nothing says that the address leads elsewhere.
+
+**The reading is the stored one.** The worker does not read the ID itself. That would need a new
+provider port, and the reconciler already stores what it reads. So a change that no pass has read
+yet is not seen.
+
+**The way out** is to make the address lead to the accepted machine again, wait for the next
+reading, and tear the System down again. Releasing the allocation does not help: the System keeps
+its slot, and `resources.set_scheduling` accepts no other ID while the row holds slots. If the old
+ID cannot come back, after a new machine ID on the same machine or `host-id.sh renew`, the System
+and its slot stay.
+
+Rejected:
+
+- **Tear down on the new machine as before.** judgment: the job reports the System as gone although
+  its guest can still run on the old machine.
+- **A live read by the worker.** judgment: a new port for every provider, to narrow a window of one
+  reconciler pass.
