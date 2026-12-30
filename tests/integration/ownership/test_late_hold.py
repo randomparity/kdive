@@ -56,6 +56,6 @@ def test_a_hold_saved_after_the_first_check_stops_the_call(
         with patch.object(handler, "before_call", another_owner_comes_first):
             await world.work()
         assert held, "the handler did not get as far as its change"
-        assert world.accepted == [], "the provider was called on a held System"
+        assert len(world.accepted) == 0, "the provider was called on a held System"
 
     run_scene(migrated_url, authority_role_dsns, kind, drive)
