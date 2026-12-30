@@ -21,6 +21,13 @@ We will consolidate effect ownership and settlement in existing Postgres-backed 
 keeping the HTTP server, fixed systemd workers, lifecycle witness, reconciler, typed local
 provider and versioned object storage.
 
+Features outside that workflow are switched off, not removed. One table keyed by provider
+kind and guest architecture says what is off, and the provider resolver applies it. ppc64le
+guests, emulated ones included, and remote-libvirt hosts refuse external boot, snapshots,
+device operations, host dumps, fadump, live drgn and guest fault injection. Traffic capture
+is switched off everywhere and needs a redesign before it returns. On x86_64 the other
+features stay available and are not verified in 0.6.0.
+
 ## Consequences
 
 A queued attempt may inspect a predecessor's work before it can safely mutate anything.
@@ -33,8 +40,16 @@ Teams needing a separate hypervisor, a different distribution or guest-independe
 lose those paths in the proposed release. Existing installations stay in operator custody.
 The current contracts apply until implementation under #3921.
 
+The operator's decision of 30 December 2026 narrows the statement above. For an x86_64 guest
+on a local-libvirt host the host dump stays available and is not verified in 0.6.0; a ppc64le
+guest and a remote-libvirt host have no guest-independent dump. Other distributions stay
+available and are not verified. An unverified feature may fail or leave a hold that needs an
+operator. The milestone "ppc64le feature parity" owns turning features back on.
+
 ## Considered & rejected
 
+- **Erase the code of the switched-off features.** judgment: a larger diff, and ppc64le
+  parity would have to build it again.
 - **Keep lease-driven replay unchanged.** verified: the provision and teardown results
   in the linked #3924 Linux experiment show repeated calls and premature admission.
 - **Repair handlers independently.** judgment: each would have to coordinate the same

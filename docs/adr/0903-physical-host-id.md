@@ -260,3 +260,41 @@ uses neither. A System that belongs to another row of the same machine is not a 
 The limits above name only `systems.teardown` as the way to end the refused provision of an
 authority-owned System. `ops.force_teardown`, and `jobs.cancel` on its provision job, queue the same
 teardown. The slot returns when the authority has confirmed it and the allocation has ended.
+
+### Amendment (2026-12-29): no teardown while the address shows another ID (#3947)
+
+This replaces "teardown stays possible" for one case, and the limit above that lets the teardown of
+a closed row end as done on the new machine.
+
+**Rule.** An ordinary teardown job (not authority-owned) is refused when the last ID that KDIVE read
+for the row of its allocation differs from the accepted one, or when the last ID is missing on a row
+that is already closed as `changed`. The job fails with `host_id_changed` before it records or
+releases anything. This holds for every provider with a host ID. A row that only misses its ID is
+not refused: nothing says that the address leads elsewhere. A `missing` row that later reads another
+ID than the accepted one becomes `changed`, so the refusal holds when the ID reads as missing again.
+
+**The reading is the stored one.** The worker does not read the ID itself. That would need a new
+provider port, and the reconciler already stores what it reads. So a change that no pass has read
+yet is not seen.
+
+**The exception** is `ops.force_teardown`, which only a `platform_admin` can call. When the refusal
+applies at the time of the call, the queued job carries `past_host_id_change_v1` and runs without
+this refusal, and the scope of its `platform_audit_log` row ends in `:past-host-id-change`. The job
+asks the machine that the address leads to now, ends the System and frees its slot. KDIVE does this
+although the old guest may still run on the old machine, so the admin checks that first. The
+ownership check on the domain (`domain_ownership_unproved`) is not skipped. Every other teardown
+stays refused, and `systems.teardown` has no way to set the field. An ordinary teardown job that is
+still queued or running is returned unchanged; after it is refused, a second call replaces it.
+
+**The other way out** is to make the address lead to the accepted machine again, wait for the next
+reading, and tear the System down again. Releasing the allocation does not help: the System keeps
+its slot, and `resources.set_scheduling` accepts no other ID while the row holds slots. If the old
+ID cannot come back, after a new machine ID on the same machine or `host-id.sh renew`, only the
+exception frees the slot.
+
+Rejected:
+
+- **Tear down on the new machine as before.** judgment: the job reports the System as gone although
+  its guest can still run on the old machine.
+- **A live read by the worker.** judgment: a new port for every provider, to narrow a window of one
+  reconciler pass.

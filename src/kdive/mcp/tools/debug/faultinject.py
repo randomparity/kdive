@@ -377,7 +377,9 @@ def register(
         CONFIG_FAULT_INJECTION, CONFIG_FAILSLAB and CONFIG_FAIL_PAGE_ALLOC) or helper_not_installed
         (rebuild the guest image with kdive-faultinject staged); transport_failure (ssh to the
         guest failed); infrastructure_failure (the helper failed or replied unexpectedly).
-        """
+
+        0.6.0 switches guest fault injection off for ppc64le guests and remote-libvirt hosts
+        (`capability_unsupported`)."""
         return await inspect_faults(
             pool,
             current_context(),
@@ -517,7 +519,9 @@ def register(
         wait for it to be active, or follow the next actions); transport_failure (ssh to the
         guest failed); infrastructure_failure (the helper failed or replied unexpectedly). The
         next actions are faultinject.inspect and faultinject.reset.
-        """
+
+        0.6.0 switches guest fault injection off for ppc64le guests and remote-libvirt hosts
+        (`capability_unsupported`)."""
         parameters = {
             name: value
             for name, value in (
@@ -600,7 +604,9 @@ def register(
         System in a state that does not admit guest writes: wait for it to be active, or follow
         the next actions); transport_failure (ssh to the guest failed); infrastructure_failure
         (the helper failed or replied unexpectedly). The next action is faultinject.inspect.
-        """
+
+        0.6.0 switches guest fault injection off for ppc64le guests and remote-libvirt hosts
+        (`capability_unsupported`)."""
         return await reset_faults(
             pool,
             current_context(),

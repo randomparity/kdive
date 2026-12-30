@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
+import libvirt
 import pytest
 
 import kdive.config as config
@@ -14,6 +15,7 @@ from kdive.providers.local_libvirt.lifecycle import hotplug
 from kdive.providers.local_libvirt.lifecycle.hotplug import LocalDeviceVolumes, scratch_disk_prefix
 from kdive.providers.ports.lifecycle import HotplugDeviceKind
 from kdive.providers.shared.libvirt_hotplug import LibvirtDeviceHotplug
+from tests.providers.local_libvirt.fakes import libvirt_error
 
 DOMAIN = "kdive-11111111-1111-1111-1111-111111111111"
 
@@ -65,6 +67,11 @@ def test_volume_defaults_bind_each_snapshot_and_preserve_explicit_root(
         assert Path(expected).read_bytes() == b"qcow2"
 
 
+class _GoneConn:
+    def lookupByName(self, name: str) -> object:  # noqa: N802
+        raise libvirt_error(libvirt.VIR_ERR_NO_DOMAIN)
+
+
 def test_remove_is_idempotent_and_remove_all_spares_other_domains(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -76,7 +83,7 @@ def test_remove_is_idempotent_and_remove_all_spares_other_domains(
     overlay.write_bytes(b"boot")
 
     volumes.remove(None, DOMAIN, str(uuid4()))  # absent: no error
-    volumes.remove_all(None, DOMAIN)
+    volumes.remove_all(_GoneConn(), DOMAIN)
 
     assert not any(Path(p).exists() for p in ours)
     assert Path(other).exists()

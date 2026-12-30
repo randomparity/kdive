@@ -658,7 +658,7 @@ def test_complete_observation_uses_production_response(
 
 
 _X86_METHODS = ["host_dump", "kdump"]
-_PPC64LE_METHODS = ["fadump", "host_dump", "kdump"]
+_PPC64LE_METHODS = ["kdump"]
 
 
 @pytest.mark.parametrize(
@@ -669,7 +669,7 @@ _PPC64LE_METHODS = ["fadump", "host_dump", "kdump"]
         ("ppc64le", _X86_METHODS, False),
         ("x86_64", _PPC64LE_METHODS, False),
     ],
-    ids=["x86_64", "ppc64le", "ppc64le-with-x86-list", "x86_64-with-fadump"],
+    ids=["x86_64", "ppc64le", "ppc64le-with-x86-list", "x86_64-with-ppc64le-list"],
 )
 def test_systems_get_capture_methods_follow_the_lane_system_arch(
     monkeypatch: pytest.MonkeyPatch, arch: str, reported: list[str], accepted: bool
@@ -717,8 +717,8 @@ def test_systems_get_capture_methods_follow_the_lane_system_arch(
                 "resource_kind": "local-libvirt",
                 "active_run": {"id": "run", "state": "created"},
                 "run_investigation_ids": ["investigation"],
-                "supports_snapshots": True,
-                "supports_traffic_capture": True,
+                "supports_snapshots": arch == "x86_64",
+                "supports_traffic_capture": False,
                 "supported_capture_methods": list(reported),
             },
         )

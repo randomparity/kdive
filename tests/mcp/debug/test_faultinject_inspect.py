@@ -22,6 +22,7 @@ from kdive.providers.ports.fault_injection import FAULT_KNOB_PARAMETERS, FaultKn
 from kdive.security.authz.rbac import AuthorizationError, Role
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.security.secrets.system_bootstrap_key import ensure_system_bootstrap_key
+from tests.mcp.lifecycle.runs_support import set_system_arch
 from tests.mcp.systems_support import TEST_DT as _DT
 from tests.mcp.systems_support import ctx as _ctx
 from tests.mcp.systems_support import granted_allocation as _granted_allocation
@@ -213,3 +214,28 @@ def test_port_errors_keep_their_category_and_reason(
     resp = _run(migrated_url, _resolver(_Inspector(raises=error)))
     assert resp.error_category == category.value
     assert resp.data["reason"] == reason
+
+
+@pytest.mark.parametrize("arch", ["x86_64", "ppc64le"])
+def test_fault_injection_is_switched_off_for_ppc64le(migrated_url: str, arch: str) -> None:
+    inspector = _Inspector()
+
+    async def go():
+        async with _pool(migrated_url) as pool:
+            sid = await _seed(pool)
+            await set_system_arch(pool, sid, arch)
+            return await inspect_faults(
+                pool,
+                _ctx(),
+                sid,
+                resolver=_resolver(inspector),
+                secret_registry=SecretRegistry(),
+            )
+
+    resp = asyncio.run(go())
+    if arch == "x86_64":
+        assert resp.status == "ok"
+    else:
+        assert resp.data["reason"] == "capability_unsupported"
+        assert resp.data["capability"] == "fault_injection"
+        assert inspector.calls == []

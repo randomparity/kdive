@@ -50,6 +50,7 @@ from kdive.profiles.provisioning import (
     _UploadRootfs,
     validate_rootfs_reference,
 )
+from kdive.providers.local_libvirt.lifecycle.boot.owned_domain import require_owned_domain
 from kdive.providers.local_libvirt.lifecycle.boot.readiness import (
     Readiness,
     _real_readiness,
@@ -709,7 +710,11 @@ class LocalLibvirtProvisioning:
         except libvirt.libvirtError as exc:
             raise self._provisioning_failure(system_id) from exc
         try:
-            if self._domain_active(conn, domain_name_for(system_id)):
+            name = domain_name_for(system_id)
+            existing = self._lookup_existing(conn, name)
+            if existing is not None:
+                require_owned_domain(existing.XMLDesc(0), name, self._files.overlay_path_for)
+            if existing is not None and existing.isActive():
                 # A retry after a lease reclaim: an earlier attempt of this provision truncated
                 # the console and started this boot, so its log holds the whole boot (ADR-0680).
                 conn.defineXML(xml)
@@ -739,12 +744,12 @@ class LocalLibvirtProvisioning:
             _close(conn)
 
     @staticmethod
-    def _domain_active(conn: _LibvirtConn, name: str) -> bool:
+    def _lookup_existing(conn: _LibvirtConn, name: str) -> _LibvirtDomain | None:
         try:
-            return bool(conn.lookupByName(name).isActive())
+            return conn.lookupByName(name)
         except libvirt.libvirtError as exc:
             if exc.get_error_code() == libvirt.VIR_ERR_NO_DOMAIN:
-                return False
+                return None
             raise
 
     @staticmethod
@@ -855,7 +860,9 @@ class LocalLibvirtProvisioning:
         )
 
     def _teardown_domain(self, domain_name: str) -> None:
-        """Destroy and undefine the domain; idempotent over an already-absent domain.
+        """Destroy and undefine the System's domain; idempotent over an already-absent domain.
+
+        A domain of that name that is not proved to be the System's is refused untouched (#3947).
 
         "No such domain" on lookup/undefine and "not running" on destroy are the achieved
         post-state, so they are swallowed; any other libvirt error fails.
@@ -874,6 +881,13 @@ class LocalLibvirtProvisioning:
                 if exc.get_error_code() == libvirt.VIR_ERR_NO_DOMAIN:
                     return  # already gone
                 raise self._infra("looking up", domain_name) from exc
+            try:
+                xml = domain.XMLDesc(0)
+            except libvirt.libvirtError as exc:
+                if exc.get_error_code() == libvirt.VIR_ERR_NO_DOMAIN:
+                    return
+                raise self._infra("reading", domain_name) from exc
+            require_owned_domain(xml, domain_name, self._files.overlay_path_for)
             try:
                 # Hard by design (ADR-0679): the overlay is reclaimed next, never read again.
                 domain.destroy()

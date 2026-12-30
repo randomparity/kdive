@@ -285,15 +285,23 @@ def test_a_resource_cannot_change_its_machine_while_a_cleanup_holds_a_slot(
                 accept_host_id=str(other),
             )
 
+        async def read(host_id: UUID | None) -> None:
+            """Store what the address reports; ``None`` is the accepted machine."""
+            await case.world.owner.execute(
+                "UPDATE resources SET host_id = COALESCE(%s, accepted_host_id), "
+                "host_block = 'changed'",
+                (host_id,),
+            )
+
         async def refused() -> None:
+            await read(other)  # also while the teardown's call runs
             response = await accept()
             assert response.error_category == ErrorCategory.CONFLICT, response
             assert response.data["held_slots"] == 1
 
         await _held_by_its_cleanup(case)
-        await case.world.owner.execute(
-            "UPDATE resources SET host_id = %s, host_block = 'changed'", (other,)
-        )
+        await refused()
+        await read(None)  # a teardown starts only on the accepted machine (#3947)
         await case.tear_down(refused)
         response = await accept()
         assert response.status != "error", response

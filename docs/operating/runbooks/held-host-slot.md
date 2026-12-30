@@ -51,7 +51,8 @@ pass, but a restart, a later change to the job or the System can repeat one.
 After the Allocation ended, only a project `admin` can cancel the teardown job, also the one that the
 reconciler queued. A canceled one is then not queued again. The slot stays in use, although neither
 the project's Allocation quota nor, for a `failed` System, its System quota counts it any more. The
-audit log names who canceled, and `ops.force_teardown` still clears the slot. Watch `in_use_held_only`
+audit log names who canceled, and `ops.force_teardown` still clears the slot, unless the job is
+refused (see below). Watch `in_use_held_only`
 and the warnings above on hosts that several projects share.
 
 `systems.get` returns `data.recovery` if a change to the System is unfinished. It names what is
@@ -66,6 +67,18 @@ still missing.
    `kdivectl ops force-teardown <system-id> --reason "<why>" --force` instead.
 3. Wait for the job. If it fails, correct the cause that it reports and run the teardown again. A
    `failed` System stays `failed`, with its failure category, but no longer holds the slot.
+
+Two causes need work on the host:
+
+- `host_id_changed`: the address leads to another machine. See
+  [a refused teardown](host-id.md#a-refused-teardown), which also says when a `platform_admin` can
+  free the slot with `ops.force_teardown`.
+- `domain_ownership_unproved`: the libvirt domain named `kdive-<system-id>` does not carry that
+  System's KDIVE metadata and root disk, so KDIVE left it and its files alone. Compare
+  `virsh dumpxml` of it with what you expect. A guest from an older KDIVE version whose definition
+  differs is refused too, and so is every guest after `KDIVE_LIBVIRT_ROOTFS_ROOT` was changed to
+  another directory; put the old value back. Remove a domain that you know to be safe to remove with `virsh`, then run
+  the teardown again, which removes the System's files.
 
 A System in `tearing_down` with external-boot history has [its own
 runbook](stuck-tearing-down-system.md). A host that takes no work although it has free slots can be

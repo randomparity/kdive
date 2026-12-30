@@ -48,6 +48,7 @@ from kdive.security.secrets.system_bootstrap_key import ensure_system_bootstrap_
 from tests.capture_store import journal_existing_test_pair
 from tests.mcp._seed import seed_crashed_system, seed_run_on_system
 from tests.mcp.json_data import data_mapping, json_mapping, json_sequence
+from tests.mcp.systems_support import provider_resolver
 from tests.support.effects import hold_system
 
 
@@ -1577,5 +1578,50 @@ def test_a_held_system_refuses_live_introspection(migrated_url: str, tool: str) 
                 )
             assert response.data["reason"] == "system_held" and "recovery" in response.data
             assert port.key_paths_seen == []
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("tool", ["run", "script"])
+@pytest.mark.parametrize("arch", ["x86_64", "ppc64le"])
+def test_live_introspection_is_switched_off_for_ppc64le(
+    migrated_url: str, arch: str, tool: str
+) -> None:
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            session_id = await _seed_live_drgn_session(pool)
+            async with pool.connection() as conn:
+                await conn.execute(
+                    "UPDATE systems SET provisioning_profile = "
+                    "jsonb_set(provisioning_profile, '{arch}', to_jsonb(%s::text))",
+                    (arch,),
+                )
+            port = _FakeLiveIntrospector()
+            resolver = provider_resolver(live_introspector=port)
+            if tool == "run":
+                resp = await introspect_live.introspect_run(
+                    pool,
+                    _live_ctx(),
+                    session_id=session_id,
+                    helper="tasks",
+                    secret_registry=SecretRegistry(),
+                    resolver=resolver,
+                )
+            else:
+                resp = await introspect_live.introspect_script(
+                    pool,
+                    _live_ctx(),
+                    session_id=session_id,
+                    script="print(1)",
+                    timeout_sec=5.0,
+                    secret_registry=SecretRegistry(),
+                    resolver=resolver,
+                )
+        if arch == "x86_64":
+            assert resp.status != "error"
+            assert port.kwargs
+        else:
+            assert resp.data["reason"] == "capability_unsupported"
+            assert port.kwargs == {}
 
     asyncio.run(_run())

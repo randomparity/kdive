@@ -20,6 +20,7 @@ from kdive.mcp.tools.lifecycle.control import registrar
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.security.authz.rbac import Role
 from tests.mcp.lifecycle import runs_support
+from tests.mcp.systems_support import provider_resolver
 from tests.services.external_boot.conftest import seed_activation
 
 
@@ -163,7 +164,7 @@ def test_registered_wrappers_delegate_to_control_handlers(
         return ctx
 
     async def _power(pool: object, actual_ctx: object, **kwargs: object) -> object:
-        calls.append(("power", pool, actual_ctx, None, kwargs))
+        calls.append(("power", pool, actual_ctx, kwargs.pop("resolver"), kwargs))
         return sentinels["power"]
 
     async def _force_crash(pool: object, actual_ctx: object, **kwargs: object) -> object:
@@ -223,7 +224,7 @@ def test_registered_wrappers_delegate_to_control_handlers(
             "power",
             pool,
             ctx,
-            None,
+            resolver,
             {"system_id": "power-system", "action": "cycle", "idempotency_key": "power-idem"},
         ),
         (
@@ -276,8 +277,8 @@ def test_registered_wrappers_delegate_to_control_handlers(
 def test_register_dispatches_to_focused_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[tuple[str, object, object, object | None]] = []
 
-    def _power(app: object, pool: object) -> None:
-        calls.append(("power", app, pool, None))
+    def _power(app: object, pool: object, resolver: object) -> None:
+        calls.append(("power", app, pool, resolver))
 
     def _force_crash(app: object, pool: object, resolver: object) -> None:
         calls.append(("force_crash", app, pool, resolver))
@@ -303,7 +304,7 @@ def test_register_dispatches_to_focused_helpers(monkeypatch: pytest.MonkeyPatch)
     registrar.register(app, pool, resolver=resolver)
 
     assert calls == [
-        ("power", app, pool, None),
+        ("power", app, pool, resolver),
         ("force_crash", app, pool, resolver),
         ("diagnostic_sysrq", app, pool, resolver),
         ("watch_for_crash", app, pool, resolver),
@@ -343,7 +344,11 @@ def test_power_is_denied_while_an_external_boot_activation_restricts_the_system(
                     run_id=run.id,
                 )
             resp = await registrar.power_system(
-                pool, runs_support.ctx(Role.CONTRIBUTOR), system_id=sys_id, action="off"
+                pool,
+                runs_support.ctx(Role.CONTRIBUTOR),
+                system_id=sys_id,
+                action="off",
+                resolver=provider_resolver(),
             )
             assert resp.error_category == "conflict", resp.model_dump()
             assert resp.object_id == sys_id

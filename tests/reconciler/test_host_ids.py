@@ -128,7 +128,7 @@ async def test_a_closed_host_stays_closed_when_the_old_id_returns(hosts: Hosts) 
         (HostIdProblem.UNREADABLE, None),
         (HostIdProblem.MISSING, "missing"),
         (first, "missing"),
-        (uuid4(), "missing"),
+        (uuid4(), "changed"),  # it showed another machine (#3947)
     ):
         hosts.inventory.set_host_id(_A, reading)
         await hosts.sweep()

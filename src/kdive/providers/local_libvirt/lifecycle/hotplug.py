@@ -19,6 +19,7 @@ import libvirt
 
 import kdive.config as config
 from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.providers.local_libvirt.lifecycle.boot.owned_domain import require_owned_domain
 from kdive.providers.local_libvirt.lifecycle.storage import create_scratch_qcow2, rootfs_dir
 from kdive.providers.local_libvirt.settings import LIBVIRT_URI
 from kdive.providers.ports.lifecycle import HotplugDeviceKind
@@ -28,6 +29,7 @@ from kdive.providers.shared.libvirt_hotplug import (
     NicSource,
     libvirt_failure,
 )
+from kdive.providers.shared.runtime_paths import overlay_name
 
 _log = logging.getLogger(__name__)
 
@@ -57,8 +59,21 @@ class LocalDeviceVolumes:
         self._unlink(self._path(domain_name, device_id))
 
     def remove_all(self, conn: Any, domain_name: str, /) -> None:
+        self._require_owned(conn, domain_name)
         for path in self._root.glob(f"{scratch_disk_prefix(domain_name)}*.qcow2"):
             self._unlink(path)
+
+    def _require_owned(self, conn: Any, domain_name: str) -> None:
+        """Refuse a domain of that name that is not the System's; an absent one passes (#3947)."""
+        try:
+            xml = conn.lookupByName(domain_name).XMLDesc(0)
+        except libvirt.libvirtError as exc:
+            if exc.get_error_code() == libvirt.VIR_ERR_NO_DOMAIN:
+                return
+            raise libvirt_failure(exc, "reading", domain_name) from exc
+        require_owned_domain(
+            xml, domain_name, lambda system_id: str(self._root / overlay_name(system_id))
+        )
 
     @staticmethod
     def _unlink(path: Path) -> None:

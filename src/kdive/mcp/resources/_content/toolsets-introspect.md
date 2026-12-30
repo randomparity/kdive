@@ -4,6 +4,9 @@ Use drgn to inspect typed kernel state, either in a running guest or in a captur
 Live reads do not stop the kernel, so state can change between reads; they are not an atomic
 snapshot. For parameters, limits, and return fields, read each tool's current schema.
 
+In 0.6.0 live drgn is switched off for ppc64le guests and remote-libvirt hosts: the calls are
+refused `capability_unsupported`. Offline vmcore introspection is not affected.
+
 ## Live introspection
 
 Live operations require contributor access and a live **drgn-live** DebugSession. Open it

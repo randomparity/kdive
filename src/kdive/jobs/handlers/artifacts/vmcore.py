@@ -42,6 +42,7 @@ from kdive.jobs.handlers.recorded import complete_job, fail_job, save_end
 from kdive.jobs.models import Finalized, HandlerRegistry
 from kdive.jobs.payloads import CaptureVmcorePayload, load_payload
 from kdive.jobs.provider_context import set_provider_kind
+from kdive.providers.core.availability import CAPTURE_METHOD_FEATURES
 from kdive.providers.core.resolver import ProviderBinding, ProviderResolver
 from kdive.providers.core.runtime import ChangeRecovery
 from kdive.providers.ports.retrieve import CaptureOutput
@@ -169,6 +170,8 @@ async def capture_handler(
             conn, system.id, invocation=invocation_from_job(job)
         )
     set_provider_kind(binding.kind.value)
+    if (feature := CAPTURE_METHOD_FEATURES.get(method)) is not None:
+        binding.require_on(feature)
     recovery = await require_recoverable(conn, binding, job.kind, credential=incarnation_credential)
     # Each lease needs a transaction of its own, so that the sweeps see it before the call.
     await hold_write_lease(conn, RUN_UPLOAD_OWNER, run.id, job.id)

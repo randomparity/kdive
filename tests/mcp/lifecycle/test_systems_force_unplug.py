@@ -624,3 +624,28 @@ def test_systems_get_reports_the_forced_kinds_sorted(
 
     for forced in (_ALL_KINDS, frozenset({HotplugDeviceKind.DISK}), frozenset()):
         _scenario(migrated_url, authority_role_dsns, body, forced=forced)
+
+
+def test_forced_unplug_is_switched_off_for_a_ppc64le_system(
+    migrated_url: str, authority_role_dsns: _RoleDsns
+) -> None:
+    async def body(env: _Env) -> None:
+        device_id = await env.add_row(kind="nic")
+        port = FaultInjectHotplug(env.inventory)
+        env.attach_on_port(port, device_id, "nic")
+        queued = await env.force(device_id)  # accepted on the x86_64 control
+        assert queued.data.get("job_id"), queued
+        await runs_support.set_system_arch(env.owner, env.system_id, "ppc64le")
+
+        with pytest.raises(CategorizedError) as refused:
+            await env.run_worker(str(queued.data["job_id"]), port)
+
+        assert refused.value.details["reason"] == "capability_unsupported"
+        row = await env.row(device_id)
+        assert row is not None and row.state is _ATTACHED
+        domain = domain_name_for(UUID(env.system_id))
+        assert port.is_attached(domain, str(device_id), None, kind=HotplugDeviceKind.NIC)
+        again = await env.force(device_id)
+        assert again.data["reason"] == "capability_unsupported", again
+
+    _scenario(migrated_url, authority_role_dsns, body)

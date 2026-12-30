@@ -681,7 +681,9 @@ def test_systems_get_reports_the_hotplug_kinds(
 
 
 async def _power(env: _Env) -> ToolResponse:
-    return await power_system(env.server, _ctx(), system_id=env.system_id, action="off")
+    return await power_system(
+        env.server, _ctx(), system_id=env.system_id, action="off", resolver=provider_resolver()
+    )
 
 
 async def _snapshot(env: _Env) -> ToolResponse:
@@ -1005,5 +1007,52 @@ def test_a_plug_key_reused_with_changed_arguments_mid_flight_is_refused_without_
 
         assert _reason(other) == "device_op_in_flight", other.model_dump()
         assert len(await env.jobs(JobKind.PLUG_DEVICE)) == 1
+
+    _scenario(migrated_url, authority_role_dsns, body)
+
+
+@pytest.mark.parametrize("arch", ["x86_64", "ppc64le"])
+def test_device_tools_and_queued_jobs_are_switched_off_for_a_ppc64le_system(
+    migrated_url: str, authority_role_dsns: _RoleDsns, arch: str
+) -> None:
+    off = arch == "ppc64le"
+
+    async def body(env: _Env) -> None:
+        await runs_support.set_system_arch(env.owner, env.system_id, "x86_64")
+        queued = await env.plug()
+        device_id = str(queued.data["device_id"])
+        await runs_support.set_system_arch(env.owner, env.system_id, arch)
+
+        if off:
+            with pytest.raises(CategorizedError) as refused:
+                await env.run_worker(str(queued.data["job_id"]))
+            assert refused.value.details["reason"] == "capability_unsupported"
+            assert refused.value.terminal
+            assert await env.row(device_id) is None
+            for response in (await env.plug(), await env.call("list")):
+                assert response.data["reason"] == "capability_unsupported", response
+            assert len(await env.jobs(JobKind.PLUG_DEVICE)) == 1
+            await runs_support.set_system_arch(env.owner, env.system_id, "x86_64")
+            queued_again = await env.plug()
+            device_id = str(queued_again.data["device_id"])
+            await env.run_worker(str(queued_again.data["job_id"]))
+        else:
+            await env.run_worker(str(queued.data["job_id"]))
+
+        row = await env.row(device_id)
+        assert row is not None and row.state is _ATTACHED
+        unplug = await env.unplug(device_id)
+        await runs_support.set_system_arch(env.owner, env.system_id, arch)
+        if not off:
+            await env.run_worker(str(unplug.data["job_id"]))
+            assert await env.row(device_id) is None
+            return
+        with pytest.raises(CategorizedError) as refused:
+            await env.run_worker(str(unplug.data["job_id"]))
+        assert refused.value.details["reason"] == "capability_unsupported"
+        row = await env.row(device_id)
+        assert row is not None and row.state is _ATTACHED
+        again = await env.unplug(device_id)
+        assert again.data["reason"] == "capability_unsupported", again
 
     _scenario(migrated_url, authority_role_dsns, body)

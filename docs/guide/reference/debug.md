@@ -427,6 +427,9 @@ downgraded to an expected crash after reaching readiness is never probed and the
 is refused. `drgn-live` is never admitted against a crashed guest, which has no running
 sshd.
 
+0.6.0 switches the `drgn-live` transport off for ppc64le guests and remote-libvirt hosts
+(`capability_unsupported`).
+
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `run_id` | string | yes | The booted Run to attach a debug session to. |

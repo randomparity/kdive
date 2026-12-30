@@ -14,6 +14,7 @@ import psycopg
 import pytest
 from psycopg import AsyncConnection
 from psycopg.errors import InsufficientPrivilege
+from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 from pydantic import SecretStr
 
@@ -449,3 +450,39 @@ async def test_cancelled_resume_drains_provider_under_system_fence(
             finally:
                 release.set()
                 await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 5)
+
+
+@pytest.mark.parametrize("arch", ["x86_64", "ppc64le"])
+def test_a_queued_resume_job_is_refused_for_ppc64le(
+    migrated_url: str, authority_role_dsns: Callable[[str], str], arch: str
+) -> None:
+    async def scenario() -> None:
+        owner_pool = _pool(migrated_url)
+        worker_pool = _pool(authority_role_dsns("kdive_worker"))
+        await owner_pool.open()
+        await worker_pool.open()
+        try:
+            sid = await _seed_system(owner_pool, SystemState.PAUSED)
+            async with owner_pool.connection() as conn:
+                await conn.execute(
+                    "UPDATE systems SET provisioning_profile = %s WHERE id = %s",
+                    (Jsonb({"arch": arch}), sid),
+                )
+            controller = _FakeControl()
+            resolver = provider_resolver(controller=controller)
+            async with worker_pool.connection() as conn:
+                if arch == "x86_64":
+                    await power_handler(conn, _resume_job(sid), resolver=resolver)
+                else:
+                    with pytest.raises(CategorizedError) as refused:
+                        await power_handler(conn, _resume_job(sid), resolver=resolver)
+                    assert refused.value.details["capability"] == "snapshots"
+            async with owner_pool.connection() as conn:
+                expected = SystemState.READY if arch == "x86_64" else SystemState.PAUSED
+                assert await _sys_state(conn, sid) is expected
+            assert bool(controller.calls) == (arch == "x86_64")
+        finally:
+            await worker_pool.close()
+            await owner_pool.close()
+
+    asyncio.run(scenario())

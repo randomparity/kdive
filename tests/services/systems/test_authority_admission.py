@@ -34,6 +34,7 @@ from kdive.security.authz.rbac import Role
 from tests.db.authority_system_support import _seed_direct_terminal_attempt, retain_round
 from tests.db.external_boot_authority_support import _RoleDsns
 from tests.mcp import systems_support
+from tests.mcp.systems_support import provider_resolver
 
 _DIGEST = "sha256:" + "a" * 64
 _ROOT = {
@@ -543,6 +544,7 @@ def test_preactivation_authority_system_fences_cancel_and_ordinary_mutations(
                 systems_support.ctx(role=Role.CONTRIBUTOR),
                 system_id=system_id,
                 action="off",
+                resolver=provider_resolver(),
             )
             ssh_check = await check_ssh_reachable(
                 pool,

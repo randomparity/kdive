@@ -618,6 +618,39 @@ def test_delete_snapshot_rejected_while_restoring(migrated_url: str) -> None:
 # --- capability + get + RBAC ----------------------------------------------------------------
 
 
+@pytest.mark.parametrize("arch", ["x86_64", "ppc64le"])
+def test_snapshot_tools_are_switched_off_for_a_ppc64le_system(migrated_url: str, arch: str) -> None:
+    async def scenario() -> None:
+        pool = _pool(migrated_url)
+        await pool.open()
+        try:
+            profile = _ppc64le_profile() if arch == "ppc64le" else deepcopy(_X86_PROFILE)
+            sid = await _seed_system(pool, SystemState.READY, profile=profile)
+            await _seed_snapshot(pool, sid, "cp", SnapshotState.AVAILABLE)
+            resolver = provider_resolver()
+            responses = [
+                await _list(pool, _ctx(), resolver, sid),
+                await _snapshot(pool, _ctx(), resolver, sid, "cp2"),
+                await _delete(pool, _ctx(), resolver, sid, "cp"),
+                await _restore(pool, _ctx(), resolver, sid, "cp"),
+            ]
+            if arch == "x86_64":
+                assert responses[0].status != "error", responses[0]
+                assert responses[1].status == "queued", responses[1]
+                return
+            for response in responses:
+                assert response.status == "error", response
+                assert response.data["reason"] == "capability_unsupported"
+            for kind in (JobKind.SNAPSHOT, JobKind.RESTORE, JobKind.DELETE_SNAPSHOT):
+                assert await _job_count(pool, sid, kind) == 0
+            async with pool.connection() as conn:
+                assert await snapshot_by_name(conn, sid, "cp2") is None
+        finally:
+            await pool.close()
+
+    asyncio.run(scenario())
+
+
 def test_all_tools_refuse_a_provider_without_snapshot_support(migrated_url: str) -> None:
     async def scenario() -> None:
         pool = _pool(migrated_url)
@@ -660,6 +693,7 @@ def test_systems_get_surfaces_supports_snapshots(migrated_url: str) -> None:
     asyncio.run(scenario())
 
 
+@pytest.mark.usefixtures("switched_off_features_on")
 def test_systems_get_surfaces_supports_traffic_capture(migrated_url: str) -> None:
     async def scenario() -> None:
         pool = _pool(migrated_url)
@@ -701,7 +735,7 @@ def _real_local_resolver() -> ProviderResolver:
     ("profile", "expected"),
     [
         (_X86_PROFILE, ["host_dump", "kdump"]),
-        (_ppc64le_profile(), ["fadump", "host_dump", "kdump"]),
+        (_ppc64le_profile(), ["kdump"]),
     ],
     ids=["x86_64", "ppc64le"],
 )
@@ -724,6 +758,7 @@ def test_systems_get_capture_methods_follow_the_guest_arch(
     asyncio.run(scenario())
 
 
+@pytest.mark.usefixtures("switched_off_features_on")
 @pytest.mark.parametrize(
     ("methods", "expected"),
     [
@@ -762,7 +797,7 @@ def test_systems_get_omits_capture_methods_for_an_unparsable_profile(migrated_ur
             assert resp.status == "ready"
             assert "supported_capture_methods" not in resp.data
             assert resp.data["supports_snapshots"] is True
-            assert resp.data["supports_traffic_capture"] is True
+            assert resp.data["supports_traffic_capture"] is False
         finally:
             await pool.close()
 

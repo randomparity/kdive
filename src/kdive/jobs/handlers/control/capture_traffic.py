@@ -43,6 +43,7 @@ from kdive.jobs.context import invocation_from_job
 from kdive.jobs.models import HandlerRegistry
 from kdive.jobs.payloads import CaptureTrafficPayload, load_payload
 from kdive.jobs.provider_context import set_provider_kind
+from kdive.providers.core.availability import Feature
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.security.artifacts.bpf_filter import trim_pcap, validate_bpf
@@ -125,6 +126,7 @@ async def _snapshot(
         # ``supports_traffic_capture`` capability (registrar.py), and this port-presence check is
         # the defence-in-depth backstop — so a second provider that wires a ``TrafficCapturer`` is
         # reachable the moment it is composed, with no gate change (ADR-0427).
+        binding.require_on(Feature.TRAFFIC_CAPTURE)
         capturer = binding.runtime.traffic_capturer
         if capturer is None:
             raise CategorizedError(

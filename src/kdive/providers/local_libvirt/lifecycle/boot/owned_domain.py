@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import xml.etree.ElementTree as ET  # noqa: S405 - element types follow the shared bounded parser
+from collections.abc import Callable
 from uuid import UUID
 
 from kdive.domain.platform.arch_traits import rendered_machine_alias
+from kdive.providers.ports.lifecycle import domain_ownership_refusal
 from kdive.providers.shared.libvirt_external_boot import (
     parse_domain_xml,
     parse_projected_domain_xml,
@@ -18,7 +21,7 @@ from kdive.providers.shared.libvirt_xml import (
     recorded_gdb_port_from_root,
     recorded_ssh_port_from_root,
 )
-from kdive.providers.shared.runtime_paths import domain_name_for
+from kdive.providers.shared.runtime_paths import domain_name_for, system_id_from_domain_name
 
 
 def parse_owned_xml(
@@ -27,6 +30,7 @@ def parse_owned_xml(
     expected_overlay: str,
     *,
     projected: bool = False,
+    snapshot_overlays: bool = False,
 ) -> ET.Element:
     parser = parse_projected_domain_xml if projected else parse_domain_xml
     root = parser(xml)
@@ -37,19 +41,26 @@ def parse_owned_xml(
     all_disks = root.findall("devices/disk")
     if len(all_disks) > 4096:
         raise ValueError("domain XML exceeds the owned-storage device bound")
+
+    def is_overlay(path: str) -> bool:
+        if snapshot_overlays:
+            return _is_own_overlay_file(path, expected_overlay)
+        return path == expected_overlay
+
     disks = []
     overlay_references = 0
     for disk in all_disks:
         source = disk.find("source")
         driver = disk.find("driver")
         target = disk.find("target")
-        if source is not None and source.get("file") == expected_overlay:
+        path = None if source is None else source.get("file")
+        if path is not None and is_overlay(path):
             overlay_references += 1
         if (
             disk.get("type") == "file"
             and disk.get("device") == "disk"
-            and source is not None
-            and source.get("file") == expected_overlay
+            and path is not None
+            and is_overlay(path)
             and driver is not None
             and driver.get("type") == "qcow2"
             and target is not None
@@ -61,6 +72,37 @@ def parse_owned_xml(
     if len(disks) != 1 or overlay_references != 1:
         raise ValueError("domain overlay ownership is absent or ambiguous")
     return root
+
+
+def _is_own_overlay_file(path: str, expected_overlay: str) -> bool:
+    """Whether ``path`` is the overlay, or an overlay of one of its disk-only snapshots.
+
+    libvirt names the latter ``<overlay stem>.<snapshot name>``, beside the overlay. A symlink or
+    a path with ``..`` is neither.
+    """
+    if ".." in path.split("/") or os.path.islink(path):
+        return False
+    path, expected_overlay = os.path.normpath(path), os.path.normpath(expected_overlay)
+    suffix = path.removeprefix(f"{expected_overlay.removesuffix('.qcow2')}.")
+    return path == expected_overlay or (suffix != path and "/" not in suffix)
+
+
+def require_owned_domain(xml: str, domain_name: str, overlay_for: Callable[[UUID], str]) -> None:
+    """Refuse a definition that is not proved to be the one of the System in its name (#3947).
+
+    Raises:
+        CategorizedError: ``CONFLICT``, terminal, if the XML cannot be parsed, or its name, KDIVE
+            metadata or root disk is not that System's.
+    """
+    system_id = system_id_from_domain_name(domain_name)
+    if system_id is None:
+        raise domain_ownership_refusal(domain_name)
+    try:
+        parse_owned_xml(
+            xml, system_id, overlay_for(system_id), projected=True, snapshot_overlays=True
+        )
+    except ValueError as exc:
+        raise domain_ownership_refusal(domain_name) from exc
 
 
 def _disk_source_is(disk: ET.Element, expected_overlay: str) -> bool:
