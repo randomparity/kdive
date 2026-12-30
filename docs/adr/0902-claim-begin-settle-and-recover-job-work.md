@@ -1157,3 +1157,36 @@ removed nor loses its ID. Changes of jobs have none of this: the job names who a
 
 **Limits.** An entry has the time at which the change was closed, not that of the call; `begun_at` of the
 change has that.
+
+### Amendment (2026-12-30): which core a capture publishes (#3950)
+
+A capture took the newest complete core on the guest disk for whichever Run of the crashed System
+asked. Two Runs can share a System, and a disk can still hold the core of an earlier crash when the
+new dump failed.
+
+**Before publication** the worker checks the core. A refusal publishes nothing, fails the job for good
+and leaves the System `crashed`. It does not change the guest disk.
+
+- **Age.** A provider that reads a core from the guest disk reports the time of the file. A core from
+  before the forced crash that was seen is refused with `vmcore_older_than_crash`. The start of that
+  crash is `begun_at` of its recorded change, which is saved before the guest is asked to crash. A dated
+  core of a System without such a record is refused too. No other method is tried.
+- **Kernel.** If the core and the Run both have a build ID and they differ, the job fails with
+  `vmcore_other_kernel`. The Run whose kernel crashed can still ask. A Run without a recorded build ID
+  gets the core as before.
+
+**Why the times can be compared.** The file time is written by the capture kernel, which takes its clock
+from the host when it starts, and `begun_at` by the database. On a local host both are the clock of one
+machine. The dump ends at least some seconds after the request.
+
+**Limits.** A guest whose clock was changed, or a database on a host with another clock, can cause a right
+core to be refused or an old one to be accepted. A root user in the guest can forge a core or its time.
+Remote libvirt does not report the time of a kdump core, so its age is not checked. A host dump reads the
+guest during the capture and needs no time.
+
+**Considered and rejected**
+
+- **Compare the kernel log beside the core with the console.** judgment: stronger, but it depends on a file
+  layout that is not proved and on the console log.
+- **Compare in each provider.** judgment: the provider knows neither the Run's build nor the recorded crash.
+- **Refuse a Run without a build ID.** judgment: it would withhold the only core from the user.
