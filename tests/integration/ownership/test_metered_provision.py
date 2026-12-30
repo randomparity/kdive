@@ -15,10 +15,44 @@ import pytest
 from kdive.jobs.handlers import systems
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from tests.integration.ownership.converted import cancel
-from tests.integration.ownership.metered import PLACEMENTS, Dsns, Gate, Metered, run_metered
+from tests.integration.ownership.metered import (
+    ADMITTED,
+    PLACEMENTS,
+    READY,
+    RECONCILER,
+    TEARDOWN_QUEUED,
+    TORN_DOWN,
+    USER,
+    Dsns,
+    Entry,
+    Gate,
+    Metered,
+    released,
+    run_metered,
+)
 from tests.integration.ownership.resources import Bucket
 
 CLEANED = ("teardown", "completed")
+
+_FAILED_BY_REPAIR: Entry = ("systems", "systems.provision", "provisioning->failed", *RECONCILER)
+# This is today's behaviour, not a guarantee: a new entry only changes these lists.
+# A pass queues the teardown of an orphaned System before it settles an ended job. So a canceled
+# System is not yet failed when its teardown is queued, and no entry records that. A failed System
+# stays failed, so no entry records the end of its cleanup either: the effect row
+# (teardown, completed) and the job record it, and free the slot.
+_ENDED_BADLY: dict[str, list[Entry]] = {
+    "canceled": [
+        ("jobs", "jobs.cancel", "provision:running->canceled", *USER),
+        *released(USER),
+        _FAILED_BY_REPAIR,
+    ],
+    "failed": [
+        ("systems", "systems.provision", "provisioning->failed", *USER),
+        *released(USER),
+        TEARDOWN_QUEUED,
+    ],
+    "released": [*released(USER), READY, TORN_DOWN],
+}
 
 
 async def _wanted(case: Metered, *, queued: bool) -> None:
@@ -61,6 +95,7 @@ def test_a_provision_that_ends_badly_is_free_and_holds_the_slot_until_its_cleanu
         await case.finished(
             effects=[provision, CLEANED], system="torn_down" if end == "released" else "failed"
         )
+        await case.audited([*ADMITTED, *_ENDED_BADLY[end]])
 
     run_metered(migrated_url, authority_role_dsns, bucket, drive)
 
@@ -90,6 +125,14 @@ def test_a_provision_canceled_in_the_queue_frees_the_slot_without_waiting_for_a_
         await case.tear_down(unchanged, guest=False)
         await unchanged()
         await case.finished(effects=[CLEANED], system="failed")
+        await case.audited(
+            [
+                *ADMITTED,
+                ("jobs", "jobs.cancel", "provision:queued->canceled", *USER),
+                *released(USER),
+                _FAILED_BY_REPAIR,
+            ]
+        )
 
     run_metered(migrated_url, authority_role_dsns, bucket, drive)
 

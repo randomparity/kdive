@@ -14,10 +14,33 @@ from unittest.mock import patch
 import pytest
 
 from kdive.services.allocation import occupancy
-from tests.integration.ownership.metered import ONCE, PLACEMENTS, Dsns, End, Metered, run_metered
+from tests.integration.ownership.metered import (
+    ADMIN,
+    ADMITTED,
+    ONCE,
+    PLACEMENTS,
+    READY,
+    RECONCILER,
+    TORN_DOWN,
+    USER,
+    Dsns,
+    End,
+    Entry,
+    Metered,
+    released,
+    run_metered,
+)
 from tests.integration.ownership.resources import Bucket
 
 ENDS = pytest.mark.parametrize("end", ["release", "expiry", "idle", "force"])
+
+_EXPIRED: Entry = ("allocations", "reconciler.sweep_expired", "active->expired", *RECONCILER)
+_ENDED: dict[End, list[Entry]] = {
+    "release": released(USER),
+    "expiry": [_EXPIRED],
+    "idle": released(RECONCILER),
+    "force": released(ADMIN),
+}
 
 
 async def _ready(case: Metered, *, queued: bool) -> None:
@@ -39,6 +62,9 @@ async def _lease_ends_first(case: Metered, *, end: End, queued: bool) -> None:
     await case.tear_down(case.refused)
     await case.granted()
     await case.finished(effects=ONCE)
+    await case.audited(
+        [*ADMITTED, READY, *_ENDED[end], TORN_DOWN], forced=2 if end == "force" else 1
+    )
 
 
 @ENDS

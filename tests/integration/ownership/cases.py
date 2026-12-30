@@ -20,11 +20,12 @@ from kdive.domain.accounting.records import Budget, Quota
 from kdive.domain.capacity.state import RunState
 from kdive.domain.capture import CaptureMethod
 from kdive.domain.catalog.artifacts import Sensitivity
+from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.operations.jobs import JobKind
 from kdive.jobs import queue
 from kdive.jobs.payloads import Authorizing, CaptureVmcorePayload, SystemPayload, TeardownPayload
 from kdive.mcp.responses import ToolResponse
-from kdive.mcp.schema.tool_payloads import AllocationRequestPayload, ResourceById
+from kdive.mcp.schema.tool_payloads import AllocationRequestPayload, ResourceById, ResourceByKind
 from kdive.mcp.tools.lifecycle.allocations.lifecycle import release_allocation
 from kdive.mcp.tools.lifecycle.allocations.request import request_allocation
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
@@ -63,10 +64,15 @@ OPERATIONS = {
 
 
 async def competing(
-    pool: AsyncConnectionPool, resource: UUID, *, on_capacity: Literal["deny", "queue"] = "deny"
+    pool: AsyncConnectionPool,
+    resource: UUID,
+    *,
+    on_capacity: Literal["deny", "queue"] = "deny",
+    project: str = "competitor",
+    by_kind: bool = False,
 ) -> ToolResponse:
+    """Ask for ``resource``, or with ``by_kind`` for any fake host, as another project."""
     now = datetime.now(UTC)
-    project = "competitor"
     async with pool.connection() as conn:
         await BUDGETS.upsert(
             conn, Budget(project=project, limit_kcu=Decimal(1000000), updated_at=now)
@@ -89,7 +95,9 @@ async def competing(
             vcpus=1,
             memory_gb=0,
             disk_gb=10,
-            resource=ResourceById(mode="id", resource_id=str(resource)),
+            resource=ResourceByKind(kind=ResourceKind.FAULT_INJECT)
+            if by_kind
+            else ResourceById(mode="id", resource_id=str(resource)),
             on_capacity=on_capacity,
         ),
     )

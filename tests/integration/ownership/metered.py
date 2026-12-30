@@ -48,11 +48,31 @@ from tests.mcp import systems_support
 type End = Literal["release", "expiry", "idle", "force"]
 type Ask = Callable[[], Awaitable[None]]
 type Dsns = Callable[[str], str]
+type Entry = tuple[str, str, str, str, str | None]  # kind, tool, transition, principal, session
 
 PLACEMENTS = pytest.mark.parametrize("queued", [False, True], ids=["direct", "promotion"])
 ONCE = [("provision", "completed"), ("teardown", "completed")]
 
 VCPUS, MEMORY_GB, WINDOW_HOURS, COEFFICIENT = 4, 4, Decimal(3), Decimal("1.5")
+
+# Who the audit entries of a lease name. A forced release records no session in them.
+USER, RECONCILER = ("user-1", "sess-1"), ("system:reconciler", None)
+ADMIN = ("admin-1", None)
+ADMITTED: list[Entry] = [
+    ("allocations", "allocations.request", "->granted", *USER),
+    ("systems", "systems.provision", "->provisioning", *USER),
+    ("allocations", "systems.provision", "granted->active", *USER),
+]
+READY: Entry = ("systems", "systems.provision", "provisioning->ready", *USER)
+TORN_DOWN: Entry = ("systems", "systems.teardown", "tearing_down->torn_down", *RECONCILER)
+TEARDOWN_QUEUED: Entry = ("systems", "systems.teardown", "teardown:queued", *RECONCILER)
+
+
+def released(caller: tuple[str, str | None]) -> list[Entry]:
+    return [
+        ("allocations", "allocations.release", "active->releasing", *caller),
+        ("allocations", "allocations.release", "releasing->released", *caller),
+    ]
 
 
 class Gate:
@@ -87,10 +107,31 @@ class Metered:
 
     # What the project and the operator do.
 
-    async def queue_competitor(self) -> None:
-        response = await competing(self.world.pool, self.resource, on_capacity="queue")
+    async def queue_competitor(self, *, by_kind: bool = False) -> None:
+        response = await competing(
+            self.world.pool, self.resource, on_capacity="queue", by_kind=by_kind
+        )
         assert response.status == "requested", response
         self.queued = True
+
+    async def queue_waiter(self, *, by_kind: bool = False) -> None:
+        """A third project joins the queue for a slot that is not free."""
+        response = await competing(
+            self.world.pool,
+            self.resource,
+            on_capacity="queue",
+            project="waiter",
+            by_kind=by_kind,
+        )
+        assert response.status == "requested", response
+
+    async def waiter(self) -> str:
+        """Promote what can be, and return the state of the waiting request."""
+        await self.promote()
+        (state,) = await self.competitors("waiter")
+        charges = await self.competitor_charges("waiter")
+        assert charges == (["reserved"] if state == "granted" else []), charges
+        return state
 
     async def become_ready(self) -> None:
         """Use a new System for an hour; leave a cleanup duty and an artifact that must stay."""
@@ -111,7 +152,10 @@ class Metered:
         return await release_allocation(self.world.pool, request_context(), self.allocation)
 
     async def force_release(self) -> ToolResponse:
-        admin = replace(request_context(), platform_roles=frozenset({PlatformRole.PLATFORM_ADMIN}))
+        admin = replace(
+            request_context(principal=ADMIN[0]),
+            platform_roles=frozenset({PlatformRole.PLATFORM_ADMIN}),
+        )
         return await breakglass.force_release(
             self.world.pool, admin, allocation_id=self.allocation, reason="stuck"
         )
@@ -243,13 +287,39 @@ class Metered:
                 await promotion.promote_pending(conn)
         assert failure.call_args_list == [], "the promotion failed"
 
-    async def competitors(self) -> list[str]:
-        rows = await self.world.rows("SELECT state FROM allocations WHERE project = 'competitor'")
+    async def competitors(self, project: str = "competitor") -> list[str]:
+        rows = await self.world.rows("SELECT state FROM allocations WHERE project = %s", project)
         return [row["state"] for row in rows]
 
-    async def competitor_charges(self) -> list[str]:
-        rows = await self.world.rows("SELECT event_type FROM ledger WHERE project = 'competitor'")
+    async def competitor_charges(self, project: str = "competitor") -> list[str]:
+        rows = await self.world.rows("SELECT event_type FROM ledger WHERE project = %s", project)
         return [row["event_type"] for row in rows]
+
+    async def granted_on(self) -> UUID:
+        (row,) = await self.world.rows(
+            "SELECT resource_id FROM allocations WHERE project = 'competitor'"
+        )
+        return row["resource_id"]
+
+    async def audited(self, expected: list[Entry], *, forced: int = 1) -> None:
+        """The lease, its System and its jobs have exactly ``expected`` in the audit log.
+
+        ``forced`` counts the forced releases that were asked for; ``finished`` asks for one.
+        """
+        jobs = [job["id"] for job in await self.world.rows("SELECT id FROM jobs")]
+        rows = await self.world.rows(
+            "SELECT object_kind, tool, transition, principal, agent_session FROM audit_log "
+            "WHERE object_id = ANY(%s)",
+            [UUID(self.allocation), self.world.system, *jobs],
+        )
+        found = sorted(str(tuple(row.values())) for row in rows)
+        assert found == sorted(map(str, expected)), "\n".join(["", *found])
+        platform = await self.world.rows(
+            "SELECT tool, principal, scope FROM platform_audit_log WHERE scope LIKE %s",
+            f"%{self.allocation}",
+        )
+        force = ("ops.force_release", ADMIN[0], f"proj:{self.allocation}")
+        assert [tuple(row.values()) for row in platform] == [force] * forced
 
     async def system_state(self) -> str:
         (row,) = await self.world.rows("SELECT state FROM systems")
