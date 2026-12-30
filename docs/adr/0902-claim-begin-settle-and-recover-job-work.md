@@ -1169,6 +1169,9 @@ changes. A refusal is a `conflict` with reason `domain_ownership_unproved`; it e
 power action or a SysRq that is otherwise "not repeated". So the server and the reconciler need the same
 `KDIVE_LIBVIRT_ROOTFS_ROOT` as the worker.
 
+Nothing was touched, so the handlers that otherwise assume a half-made change do not: a refused restore
+leaves the System `ready`, a refused plug keeps no device row, and a refused un-plug keeps the row's state.
+
 **Provisioning refuses at its start**, before it prepares a file or picks a port: another domain of the
 name, and also the System's own domain, overlay or baseline directory (`provision_leftovers`). A job never
 repeats a provision that may have changed something, so an ordinary provision has no reason to find one.

@@ -10,8 +10,10 @@ System's name. Provisioning prepares files before it finds another domain, and r
 - Those calls, and the reads around a forced crash, run `require_owned_domain` (#3947) on the domain
   they found, before using it. One lookup per adapter does this; the shared hot-plug class takes an
   optional check, so remote-libvirt does not change.
-- The server and reconciler now need the worker's `KDIVE_LIBVIRT_ROOTFS_ROOT`.
-- Power and SysRq report the refusal unchanged, not as "may have restarted".
+- `KDIVE_LIBVIRT_ROOTFS_ROOT` is declared for the server and reconciler too.
+- Power and SysRq report the refusal unchanged. A refused restore leaves the System `ready`; a
+  refused plug drops its unattached row and a refused un-plug keeps the row's state.
+- Live debug tests use a System-shaped guest on `qemu:///session`, which no reconciler lists.
 - `provision` starts by refusing: a foreign domain (`domain_ownership_unproved`); the System's own
   domain, overlay or baseline directory (`provision_leftovers`). The authority lane is exempt.
 - `fault_inject` shows both refusals in the ports it has; it has no snapshot port.
@@ -50,9 +52,11 @@ carry no XML.
   error raised.
 - Job outcomes: `focused-test`, `tests/integration/ownership/test_converted_{power,crash,sysrq,debugger}.py`;
   red: the job succeeds or reports `power_not_repeated`.
+- Refused restore, plug and un-plug: `focused-test` in the handler tests; red: System or device
+  `failed`.
 - Local adapters: `focused-test`, `tests/providers/local_libvirt/test_domain_ownership.py`; red: a
-  changing libvirt call is recorded.
+  changing libvirt call is recorded. Positive: own guest with snapshot overlay and added disk.
 - Provisioning: `focused-test`, `tests/providers/local_libvirt/test_provisioning.py`; red: files are
   prepared.
 - ADR and runbook: `task-test-not-applicable`; prose, no executable consumer.
-- Lab: own and foreign guest on Fedora 44.
+- Lab: own and foreign guest, and the changed live tests, on Fedora 44.
