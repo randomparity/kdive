@@ -47,6 +47,8 @@ class FaultInjectRetrieve:
         self, system_id: UUID, run_id: UUID, method: CaptureMethod, *, execution_id: UUID
     ) -> CaptureOutput:
         name = domain_name(system_id)
+        if method is CaptureMethod.HOST_DUMP:
+            self._inventory.require_owned(name)
         guest = self._inventory.guest(name)
         # Kdump keeps the core of the guest's last crash; a host dump reads the guest as it is now.
         # Two differences from a real provider: kdump gives a core even if this inventory saw no
