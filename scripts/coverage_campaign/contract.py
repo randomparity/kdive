@@ -164,6 +164,8 @@ class Cell:
     roles: tuple[str, ...] = ("server",)
     inputs: tuple[str, ...] = ()
     unsupported_reason: str | None = None
+    # False for a cell that qualification does not ask for; the harness can still run it.
+    required: bool = True
 
 
 @dataclass(frozen=True)
@@ -718,6 +720,61 @@ def _validate_node(node: str) -> None:
         raise ValueError("pytest node must identify a test function")
 
 
+# 0.6.0 qualifies less than the product registers (ADR-0883 and its operator amendment): what is
+# switched off, or stays available but is not verified, is not required. The cells and their
+# obligations.toml mappings stay, so a feature returns by leaving these names.
+_NOT_REQUIRED_OPERATIONS = frozenset(
+    {
+        # Switched off, or off on ppc64le and not verified on x86_64.
+        "control.capture_traffic",
+        "faultinject.inspect",
+        "faultinject.reset",
+        "faultinject.set",
+        "introspect.run",
+        "introspect.script",
+        "ops.recover_stranded_activation",
+        "ops.resolve_recovery_orphan",
+        "remote-quiescence",
+        "runs.release_external_boot",
+        "systems.delete_snapshot",
+        "systems.force_unplug_device",
+        "systems.list_devices",
+        "systems.list_snapshots",
+        "systems.plug_device",
+        "systems.resolve_external_boot_conflict",
+        "systems.restore",
+        "systems.snapshot",
+        "systems.unplug_device",
+        # Available on both architectures, not verified.
+        "artifacts.create_investigation_upload",
+        "images.delete",
+        "images.extend",
+        "images.prune_expired",
+        "images.publish",
+        "images.upload",
+        "investigations.complete_rootfs_upload",
+        "runs.bind",
+        "tcg-upload-boot",
+    }
+)
+_NOT_REQUIRED_VARIANTS = (
+    ("vmcore.fetch", "host_dump"),
+    ("vmcore.fetch", "fadump"),
+    ("debug.start_session", "drgn-live"),
+)
+
+
+def _required(cell: Cell) -> bool:
+    if cell.provider == "remote-libvirt" or cell.operation in _NOT_REQUIRED_OPERATIONS:
+        return False
+    if cell.family not in (None, "fedora"):
+        return False
+    return not any(
+        cell.operation == operation and f"/{variant}/" in cell.id
+        for operation, variant in _NOT_REQUIRED_VARIANTS
+    )
+
+
 def build_contract(
     *, mapping: ContractMapping | None = None, inventory: Inventory | None = None
 ) -> Contract:
@@ -735,7 +792,12 @@ def build_contract(
         raise ValueError("implementation names an unknown scenario")
     for node in mapping.implementations.values():
         _validate_node(node)
-    cells = [replace(cell, node_id=mapping.implementations.get(cell.scenario_id)) for cell in cells]
+    cells = [
+        replace(
+            cell, node_id=mapping.implementations.get(cell.scenario_id), required=_required(cell)
+        )
+        for cell in cells
+    ]
     if len({cell.id for cell in cells}) != len(cells):
         raise ValueError("duplicate required cell identity")
     ordered = tuple(sorted(cells, key=lambda cell: cell.id))

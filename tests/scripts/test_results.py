@@ -229,3 +229,19 @@ def test_a_recorded_role_the_cell_does_not_require_is_still_judged() -> None:
     results[0] = results[0].model_copy(update={"deployed_roles": roles})
     report = qualify(contract, bindings, results)
     assert "deployed-revision-mismatch" in report.cells[0].reasons
+
+
+def test_a_cell_that_is_not_required_is_judged_only_with_evidence() -> None:
+    contract, bindings, results = complete_evidence()
+    extra = replace(contract.cells[0], id="not-required", required=False)
+    wider = replace(contract, cells=(*contract.cells, extra))
+
+    report = qualify(wider, bindings, results)
+
+    assert report.passed
+    assert "not-required" not in {verdict.cell.id for verdict in report.cells}
+    # Submitted evidence is still judged: it cannot be dropped silently.
+    stray = results[0].model_copy(update={"cell_id": "not-required"})
+    judged = qualify(wider, bindings, [*results, stray])
+    assert not judged.passed
+    assert "not-required" in {verdict.cell.id for verdict in judged.cells}

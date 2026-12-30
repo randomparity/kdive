@@ -31,11 +31,12 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
     if args.command == "check":
-        pending = sum(cell.node_id is None for cell in contract.cells)
+        required = [cell for cell in contract.cells if cell.required]
+        pending = sum(cell.node_id is None for cell in required)
         print(
             f"Coverage mapping valid: {len(contract.inventory.tools)} tools, "
             f"{len(contract.inventory.images)} catalog images, "
-            f"{len(contract.cells)} required cells; "
+            f"{len(required)} required cells; "
             f"{pending} pending; live qualification unproven.\nMatrix: {contract.matrix_sha256}"
         )
         return 0
