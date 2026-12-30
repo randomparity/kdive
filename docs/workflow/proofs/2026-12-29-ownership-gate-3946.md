@@ -1,18 +1,19 @@
 # Does the ownership backend keep its guarantees? (#3946)
 
-**Not yet.** Each guarantee that was broken on purpose made a test fail, after tests were added for
-the checks that no test protected. One discrepancy is open:
-[#4096](https://github.com/randomparity/kdive/issues/4096). The debugger runtime can still make a
-call without recording it, against [ADR
-0902](../../adr/0902-claim-begin-settle-and-recover-job-work.md). **#3934 stays blocked until it is
-fixed.**
+**Yes, together with PR #4099.** Each guarantee that was broken on purpose made a test fail, after
+tests were added for the checks that no test protected. One discrepancy with [ADR
+0902](../../adr/0902-claim-begin-settle-and-recover-job-work.md) was found:
+[#4096](https://github.com/randomparity/kdive/issues/4096), a debugger runtime that could make a call
+without recording it. PR #4099 fixes it. No discrepancy is open. #3934 stays blocked until PR #4099
+and the tests of this record are on `main`.
 
 ## Revision
 
-`main` at `7476a63e1`, plus the tests of the pull request that adds this record. The pull request
-changes no production code. The faults ran on `7979b3379`; those for files that a later merge
-changed ran again on `55e62206c`. The merge of #4098 after that changed only docstrings in the two
-faulted files; it moved the on-demand pass into the reconciler, and no fault ran on it.
+`main` at `7476a63e1` with PR #4099 at `c04f6a549`, plus the tests of the pull request that adds this
+record, which changes no production code. The first faults ran on `7979b3379`; those for files that
+a later merge changed ran again on `55e62206c`. The debugger faults ran again on the code of PR
+#4099. The merge of #4098 changed only docstrings in two faulted files; it moved the on-demand pass
+into the reconciler, and no fault ran on that pass.
 
 ## Method
 
@@ -24,8 +25,16 @@ failure message was read. Where no test failed, the check was sorted:
 - **redundant**: another check or database rule refuses the same case, shown by removing both;
 - **unprotected**: a test was added, which fails under the fault and passes without it.
 
-232 distinct faults ran; the pull request of this record lists them. The ownership suite alone passed (721 tests) on `7979b3379` before the
-first fault.
+242 distinct faults ran; the pull request of this record lists them. The ownership suite alone
+passed (721 tests) on `7979b3379` before the first fault. The cases for host IDs and lost database
+replies were added after the first round.
+
+A fault that a test caught is known to have changed the running code. For each redundant check, a
+probe in the place of the check wrote to a file while the tests ran, or the tests failed once the
+other check was removed too.
+
+With PR #4099 merged in, 28 debugger faults ran: 20 again and eight on its new code. All were caught
+except the debugger's own hold check, which is redundant as before.
 
 ## Guarantees
 
@@ -42,6 +51,7 @@ first fault.
 | A lost database reply loses nothing | the save of a change and of its end, with the commit done | caught |
 | A replaced or unread host gets no new guest (ADR 0903) | the refusal of a new guest, accepting an ID, the listing that a pass may use | caught |
 | Each debugger change is audited with its caller (#4088) | the saved caller and session, the entry of the reconciler, its result, the project check | caught |
+| No debugger change is made without a record (#4096) | the refusal before gdb, the recording of a call and of an attach, the end of a session, the wiring of the recorder | caught |
 
 The tests of the host rules use several resource rows and host IDs on one machine.
 
@@ -58,6 +68,9 @@ The tests of the host rules use several resource rows and host IDs on one machin
 | The orphan sweep deletes the objects of a recorded capture | `tests/reconciler/test_upload_orphan_sweep.py::test_the_objects_of_a_recorded_capture_are_not_orphans` |
 | A core of another version or capture is published | `tests/integration/ownership/test_converted_capture.py::test_a_core_that_is_not_the_one_of_this_capture_is_not_published` |
 | The witness serves a caller that exited while it was checked | `tests/processes/lifecycle/systemd/test_service_witness.py::test_a_caller_that_exits_while_it_is_checked_gets_nothing` |
+| A handler calls the provider for a System that was held after its first check | `tests/integration/ownership/test_late_hold.py::test_a_hold_saved_after_the_first_check_stops_the_call` |
+| A call on an attached gdb starts although the server began to shut down | `tests/mcp/debug/test_shutdown_check_thread.py::test_a_shutdown_that_begins_while_a_call_waits_for_a_thread_refuses_it` |
+| A settlement keeps its state change although a later write failed | `tests/reconciler/test_held_system_repairs.py::test_a_settlement_that_fails_saves_none_of_its_changes` |
 
 The task also named an ended job that is queued again while a repair waits, now a case of
 `test_a_repair_looks_again_under_the_system_lock`, and a return saved again after a lost reply
@@ -68,8 +81,9 @@ The task also named an ended job that is queued again while a repair waits, now 
 - The handlers of capture, power, SysRq, forced crash and install check the hold again under the
   System lock. `services.effects.begin` checks it in the same transaction, and the unique index
   `effects_one_hold_per_system` refuses a second unfinished row. With a hold saved after the entry
-  check of the handler, the provider was called only when all three were removed. Boot has such a
-  check too; a race test catches its removal, so it is not in this list.
+  check of the handler, the provider was called only when all three were removed. No test saved a
+  hold at that point before this work. Boot has such a check too; a race test catches its removal,
+  so it is not in this list.
 - The debugger's own hold check before a call, `begin_for_service` and the same index: with both
   checks removed, the index refused the call.
 - The key check of the vmcore handler and the one in `publish_vmcore`: an object under another key
@@ -81,7 +95,8 @@ The merged pull requests of #3938 to #3945, #3989, #3943, #4082, #4074, #4088 an
 compared with their diffs for skips, xfails, test-only production branches, hidden defaults,
 weakened assertions and removed tests without a successor.
 
-- The optional recorder of the debugger runtime is #4096.
+- The optional recorder of the debugger runtime was #4096. The test changes of PR #4099 agree with
+  its table; two assertions that its diff removes moved earlier in the same test.
 - An SSH key job from before an upgrade may carry no guest. ADR 0902 states this.
 - #4023 and #4072 have no table of changed tests. Neither do #4092 and #4093, which removed
   assertions; their successors assert the new behavior.
