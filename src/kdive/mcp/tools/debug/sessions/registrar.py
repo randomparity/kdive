@@ -107,7 +107,9 @@ def register(
         downgraded to an expected crash after reaching readiness is never probed and the attach
         is refused. `drgn-live` is never admitted against a crashed guest, which has no running
         sshd.
-        """
+
+        0.6.0 switches the `drgn-live` transport off for ppc64le guests and remote-libvirt hosts
+        (`capability_unsupported`)."""
         return await handlers.start_session(
             pool, current_context(), run_id=run_id, transport=transport
         )

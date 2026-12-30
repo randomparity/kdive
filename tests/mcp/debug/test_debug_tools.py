@@ -76,6 +76,7 @@ from tests.mcp.debug.session_support import (
 from tests.mcp.debug.session_support import (
     pool as open_pool,
 )
+from tests.mcp.lifecycle.runs_support import set_system_arch
 from tests.mcp.systems_support import provider_resolver
 
 _FAULT_POLICY = FaultInjectProfilePolicy()
@@ -2059,5 +2060,36 @@ def test_a_provider_that_cannot_record_debugger_calls_starts_no_gdb_session(
             session_id = await seed_session(pool, run_id, DebugSessionState.LIVE)
             ended = await handlers.end_session(pool, request_context(), session_id)
             assert ended.status == "detached"
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("arch", ["x86_64", "ppc64le"])
+def test_drgn_live_session_is_switched_off_for_ppc64le(migrated_url: str, arch: str) -> None:
+    async def _run() -> None:
+        async with open_pool(migrated_url) as pool:
+            alloc_id = await granted_allocation(pool)
+            sys_id = await seed_system(pool, alloc_id, SystemState.READY)
+            run_id = await seed_run(pool, sys_id)
+            await set_system_arch(pool, str(sys_id), arch)
+            async with pool.connection() as conn:
+                await ensure_system_bootstrap_key(
+                    conn, UUID(str(sys_id)), secret_registry=SecretRegistry()
+                )
+            connector = _FakeConnector()
+            handlers = debug_tools.DebugSessionHandlers.from_resolver(
+                provider_resolver(connector=connector, profile_policy=PROFILE_POLICY),
+                runtime_resolver=fixed_runtimes(),
+                secret_registry=SecretRegistry(),
+            )
+            resp = await handlers.start_session(
+                pool, request_context(), run_id=run_id, transport="drgn-live"
+            )
+        if arch == "x86_64":
+            assert resp.status == "live", resp.data
+        else:
+            assert resp.data["reason"] == "capability_unsupported"
+            assert resp.data["capability"] == "debug_transport:drgn-live"
+            assert connector.opened == []
 
     asyncio.run(_run())

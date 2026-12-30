@@ -5,6 +5,9 @@ Use `vmcore.fetch` to capture a core, then `postmortem.crash` to analyze it. Bot
 System; there is no requirement for a Run state named "crashed". Read each tool's schema
 for parameters and returned fields.
 
+In 0.6.0 `host_dump` and `fadump` are switched off for ppc64le guests and remote-libvirt hosts
+(`capability_unsupported`).
+
 ## Capture the core
 
 1. Check the bound System with `systems.get`: `vmcore.fetch` requires **CRASHED**. A console

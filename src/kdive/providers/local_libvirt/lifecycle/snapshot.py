@@ -23,9 +23,11 @@ import libvirt
 
 import kdive.config as config
 from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.providers.local_libvirt.lifecycle.boot.owned_domain import require_owned_domain
 from kdive.providers.local_libvirt.lifecycle.storage import prepare_console_for_domain
 from kdive.providers.local_libvirt.settings import LIBVIRT_URI
 from kdive.providers.ports.lifecycle import Snapshotter as Snapshotter
+from kdive.providers.shared.runtime_paths import overlay_path
 
 _log = logging.getLogger(__name__)
 
@@ -44,6 +46,7 @@ class _LibvirtDomain(Protocol):
     def snapshotLookupByName(self, name: str, flags: int, /) -> _LibvirtSnapshot: ...  # noqa: N802
     def listAllSnapshots(self, flags: int, /) -> list[_LibvirtSnapshot]: ...  # noqa: N802
     def isActive(self) -> int: ...  # noqa: N802 - mirrors the libvirt binding name
+    def XMLDesc(self, flags: int, /) -> str: ...  # noqa: N802
 
 
 class _LibvirtConn(Protocol):
@@ -158,6 +161,11 @@ class LocalLibvirtSnapshotter:
             domain = self._lookup_optional(conn, domain_name)
             if domain is None:
                 return
+            try:
+                xml = domain.XMLDesc(0)
+            except libvirt.libvirtError as exc:
+                raise self._infra("reading", domain_name) from exc
+            require_owned_domain(xml, domain_name, overlay_path)
             try:
                 snapshots = domain.listAllSnapshots(0)
             except libvirt.libvirtError as exc:

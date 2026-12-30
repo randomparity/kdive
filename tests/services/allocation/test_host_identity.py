@@ -250,6 +250,15 @@ async def test_a_row_with_uninspected_domains_of_another_machine_keeps_its_id(
     assert (await rows.accept(row, new)).status == "available"
 
 
+async def test_a_missing_row_that_reads_another_id_is_closed_as_changed(rows: Rows) -> None:
+    """The last ID read can be empty again, and the row must still say that it showed another."""
+    row = await rows.add(uuid4(), HostBlock.MISSING)
+    other = uuid4()
+    async with rows.conn.transaction():
+        await host_identity.record_reading(rows.conn, [row], other)
+        assert await host_identity.record_reading(rows.conn, [row], None) == [HostBlock.CHANGED]
+
+
 async def test_uninspected_domains_do_not_keep_a_row_from_its_own_id(rows: Rows) -> None:
     machine = uuid4()
     row = await rows.add(machine, HostBlock.CHANGED)

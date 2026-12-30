@@ -73,7 +73,12 @@ class _Conn:
     """A resource row as the resolver's lookup query would return it."""
 
     def __init__(self, capabilities: dict[str, Any]) -> None:
-        self._row = {"kind": "fault-inject", "name": "fi-1", "capabilities": capabilities}
+        self._row = {
+            "kind": "fault-inject",
+            "name": "fi-1",
+            "capabilities": capabilities,
+            "arch": None,
+        }
 
     def cursor(self, *, row_factory: object) -> _Cursor:
         del row_factory

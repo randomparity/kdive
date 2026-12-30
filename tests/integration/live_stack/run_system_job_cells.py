@@ -24,9 +24,11 @@ import libvirt
 import kdive.config as config
 from kdive.config.core_settings import INSTALL_STAGING
 from kdive.domain.capture import CaptureMethod, capture_methods_for_arch
+from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import ErrorCategory
 from kdive.mcp.dev_harness import OidcIssuer
 from kdive.mcp.responses import ToolResponse
+from kdive.providers.core.availability import CAPTURE_METHOD_FEATURES, Feature, switched_off
 from kdive.providers.shared.runtime_paths import domain_name_for
 from scripts.coverage_campaign.contract import FILTERED_LIST_BOUNDARIES
 from scripts.coverage_campaign.evidence import Outcome
@@ -495,10 +497,20 @@ _LOCAL_CAPTURE_METHODS = frozenset(
 )
 
 
-def _expected_capture_methods(system_row: Mapping[str, Any]) -> list[str]:
-    """The provider set narrowed by the System's profile (guest) architecture (ADR-0757)."""
+def _switched_off(system_row: Mapping[str, Any]) -> frozenset[Feature]:
     arch = str(system_row["provisioning_profile"]["arch"])
-    return sorted(m.value for m in capture_methods_for_arch(_LOCAL_CAPTURE_METHODS, arch))
+    return switched_off(ResourceKind.LOCAL_LIBVIRT, arch)
+
+
+def _expected_capture_methods(system_row: Mapping[str, Any]) -> list[str]:
+    """The provider set narrowed by guest architecture (ADR-0757) and the table."""
+    arch = str(system_row["provisioning_profile"]["arch"])
+    off = _switched_off(system_row)
+    return sorted(
+        m.value
+        for m in capture_methods_for_arch(_LOCAL_CAPTURE_METHODS, arch)
+        if CAPTURE_METHOD_FEATURES.get(m) not in off
+    )
 
 
 async def _system_body(c: HttpCaller, g: Grants, *, db: str, system: Any) -> dict[str, object]:
@@ -518,9 +530,9 @@ async def _system_body(c: HttpCaller, g: Grants, *, db: str, system: Any) -> dic
         assert allocation["project"] == system.project and allocation["state"] == "active"
         assert env.data["active_run"] == {"id": run_id, "state": "created"}
         assert env.data["run_investigation_ids"] == [inv.id]
-        assert (
-            env.data["supports_snapshots"] is True and env.data["supports_traffic_capture"] is True
-        )
+        off = _switched_off(row)
+        assert env.data["supports_snapshots"] is (Feature.SNAPSHOTS not in off)
+        assert env.data["supports_traffic_capture"] is (Feature.TRAFFIC_CAPTURE not in off)
         assert env.data["supported_capture_methods"] == _expected_capture_methods(row)
         return {"relationships": True, "capabilities": True, "owned": [inv.id, run_id]}
 

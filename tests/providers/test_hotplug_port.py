@@ -50,9 +50,11 @@ def test_runtime_rejects_advertised_hotplug_without_port() -> None:
         replace(_bare_runtime(), support=support)
 
 
-def test_runtime_rejects_hotplug_port_without_advertised_kinds() -> None:
-    with pytest.raises(ValueError, match=r"support\.hotplug_devices.*device_hotplug"):
-        replace(_bare_runtime(), device_hotplug=cast(DeviceHotplugger, object()))
+def test_runtime_keeps_a_hotplug_port_without_advertised_kinds() -> None:
+    # A switched-off feature keeps its port so that clean-up still works.
+    port = cast(DeviceHotplugger, object())
+
+    assert replace(_bare_runtime(), device_hotplug=port).device_hotplug is port
 
 
 def test_runtime_accepts_advertised_hotplug_with_port() -> None:

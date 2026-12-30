@@ -73,6 +73,7 @@ async def route_external_boot_teardown(
     on_recycle: Callable[[Job], Awaitable[None]] | None = None,
     recorder: TeardownRecorder | None = None,
     allow_admin_recovery: bool = False,
+    past_host_id_change: bool = False,
 ) -> Job | None:
     """Route a System with any external-boot activation to its authority teardown, else ``None``.
 
@@ -88,7 +89,13 @@ async def route_external_boot_teardown(
     settled = await _EXTERNAL_BOOT_ACTIVATIONS.settled_at(conn, activation.id)
     if settled is not None:
         return await _route_settled_teardown(
-            conn, system, authorizing, settled, on_recycle=on_recycle, recorder=recorder
+            conn,
+            system,
+            authorizing,
+            settled,
+            on_recycle=on_recycle,
+            recorder=recorder,
+            past_host_id_change=past_host_id_change,
         )
     return await _enqueue_authority_teardown(
         conn,
@@ -110,6 +117,7 @@ async def _route_settled_teardown(
     *,
     on_recycle: Callable[[Job], Awaitable[None]] | None,
     recorder: TeardownRecorder | None,
+    past_host_id_change: bool,
 ) -> Job | None:
     """Send a settled System to its worker's ordinary teardown; ``None`` is the caller's own path.
 
@@ -137,7 +145,10 @@ async def _route_settled_teardown(
     job, changed = await queue.enqueue_with_status(
         conn,
         JobKind.TEARDOWN,
-        TeardownPayload(system_id=str(system.id)),
+        TeardownPayload(
+            system_id=str(system.id),
+            past_host_id_change_v1="platform_admin" if past_host_id_change else None,
+        ),
         authorizing,
         key,
         recycle=queue.JobRecyclePolicy.TERMINAL_OR_CANCELED,
