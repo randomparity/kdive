@@ -213,7 +213,10 @@ async def _during_the_first_stop(case: Metered, act: Callable[[], Awaitable[None
 def test_the_slot_stays_held_when_the_machine_moves_to_another_resource(
     migrated_url: str, authority_role_dsns: Dsns, bucket: Bucket, queued: bool
 ) -> None:
-    """A queued request for the kind moves along; one for the cordoned first row stays queued."""
+    """A queued request for the kind moves along; one for the first row stays queued.
+
+    The first row is cordoned and then closed as a duplicate: either alone keeps the request queued.
+    """
 
     async def drive(case: Metered) -> None:
         pool, first = case.world.pool, case.resource
@@ -240,7 +243,7 @@ def test_the_slot_stays_held_when_the_machine_moves_to_another_resource(
         assert await case.granted_on() == twin
         if queued:
             await _release_competitor(case)
-            assert await case.waiter() == "requested", "the cordoned row was granted"
+            assert await case.waiter() == "requested", "the closed row was granted"
         await case.finished(effects=ONCE)
 
     run_metered(migrated_url, authority_role_dsns, bucket, drive)
