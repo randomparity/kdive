@@ -114,10 +114,14 @@ class Metered:
         assert response.status == "requested", response
         self.queued = True
 
-    async def queue_waiter(self) -> None:
+    async def queue_waiter(self, *, by_kind: bool = False) -> None:
         """A third project joins the queue for a slot that is not free."""
         response = await competing(
-            self.world.pool, self.resource, on_capacity="queue", project="waiter"
+            self.world.pool,
+            self.resource,
+            on_capacity="queue",
+            project="waiter",
+            by_kind=by_kind,
         )
         assert response.status == "requested", response
 

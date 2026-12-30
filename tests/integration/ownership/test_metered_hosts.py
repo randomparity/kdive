@@ -251,7 +251,7 @@ def test_a_second_row_of_the_machine_adds_no_slot_to_a_queued_request(
         await case.tear_down(case.refused)
         await case.granted()
         assert await case.granted_on() == case.resource
-        await case.queue_waiter()
+        await case.queue_waiter(by_kind=True)
         assert await case.waiter() == "requested", "the second row added a slot"
         await case.finished(effects=ONCE)
 
