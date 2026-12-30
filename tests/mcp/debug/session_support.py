@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import copy
 import os
+import tempfile
+import weakref
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -368,7 +370,8 @@ async def recorded_server(
 ) -> tuple[ProviderResolver, DebugRuntimeResolver]:
     """Move the seeded session to the fake provider and to a recorded server, which saves changes.
 
-    ``debug`` replaces parts of the fake debugger, such as its ``engine``.
+    ``debug`` replaces parts of the fake debugger, such as its ``engine``. Transcripts go to a
+    temporary directory, which is removed with ``pool``.
     """
     async with pool.connection() as conn:
         run, credential = await add_service_run(conn, "server")
@@ -385,4 +388,9 @@ async def recorded_server(
     assert provider.debug is not None
     provider = replace(provider, debug=replace(provider.debug, **debug))
     resolver = ProviderResolver({ResourceKind.FAULT_INJECT: provider})
-    return resolver, DebugRuntimeResolver(resolver, changes=DebugChanges(pool, credential))
+    transcripts = tempfile.TemporaryDirectory()
+    weakref.finalize(pool, transcripts.cleanup)
+    changes = DebugChanges(pool, credential)
+    return resolver, DebugRuntimeResolver(
+        resolver, changes=changes, transcript_dir=Path(transcripts.name)
+    )
