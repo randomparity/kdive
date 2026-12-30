@@ -83,6 +83,7 @@ class _Stack:
     async def kill(self, _seams: object, unit: str) -> None:
         assert unit == "unit-1"
         self.event("kill")
+        await asyncio.sleep(0)  # a cancellation arrives here, before a thread is used
 
     def lifecycle(self, operation: str) -> None:
         assert operation == "status"
