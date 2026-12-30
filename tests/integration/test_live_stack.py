@@ -1933,7 +1933,7 @@ def _ppc64le_fadump_provision_profile(image: str) -> dict[str, object]:
 @pytest.mark.live_stack
 @pytest.mark.live_vm_tcg
 def test_ppc64le_fadump_provision_is_refused() -> None:
-    """0.6.0 switches fadump off (ADR-0883): the ppc64le opt-in is refused and mints no System.
+    """0.6.0 switches fadump off: the ppc64le opt-in is refused and mints no System.
 
     The capture driver this replaced is in git history, for when the feature returns. Skips
     cleanly without ``qemu-system-ppc64`` / the rootfs / the bundle. Releases the Allocation.
