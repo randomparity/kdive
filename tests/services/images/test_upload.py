@@ -956,6 +956,8 @@ def test_concurrent_same_identity_uploads_cannot_both_register(
     ) -> PublishReservation:
         nonlocal reserve_calls
         reserve_calls += 1
+        pid = conn.info.backend_pid
+        assert await _scoped_lock_held_by(migrated_url, pid, LockScope.PROJECT, "proj")
         if reserve_calls == 2:
             assert await asyncio.to_thread(first_put_started.wait, 10)
         return await real_reserve(conn, request, size_bytes=size_bytes, principal=principal)
