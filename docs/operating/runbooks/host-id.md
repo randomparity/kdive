@@ -107,12 +107,13 @@ for `kdive-` domains on the old machine before you accept the new ID.
 ## A refused teardown
 
 A teardown job fails with `host_id_changed` when the last ID read for the resource differs from the
-accepted one, or is missing on a `changed` resource. Nothing was torn down or released, and
-`ops.force_teardown` is refused in the same way. Make the address lead to the accepted machine again,
+accepted one, or is missing on a `changed` resource. Nothing was torn down or released, and for a
+System that no provider-host authority owns, `ops.force_teardown` is refused in the same way. Make the address lead to the accepted machine again,
 wait for the next pass of the reconciler, and run `systems.teardown` again. Releasing the allocation
 does not return the slot. If the old ID cannot come back, after `renew`, a reset machine ID or a
 reinstalled operating system on the same machine, the System and its slot stay, and the resource
-stays closed.
+stays closed. `host-id.sh` has no command that brings an earlier ID back. So tear down the Systems
+of a resource before you run `renew` on its machine.
 
 ## Two resources for one machine
 
@@ -123,7 +124,8 @@ the same slots and PCIe devices, and a leaked domain on either one closes both.
 First make sure that it is not two machines, of which one is a clone (see below). A resource that
 reports the ID of a machine that it is not still takes slots of that machine and can close it with
 its leaked domains. A cordon does not end that. Remove the resource, or give the host its own ID with
-`renew` and accept that ID.
+`renew` and accept that ID. A resource that still has Systems accepts no new ID, so tear them down
+before you run `renew`.
 
 If it is one machine, remove the resource that you do not need, or leave it as a `duplicate`. To move
 the machine to the other resource, cordon the open one and accept the ID on the other. The cordoned

@@ -75,7 +75,8 @@ Two causes need work on the host:
 - `domain_ownership_unproved`: the libvirt domain named `kdive-<system-id>` does not carry that
   System's KDIVE metadata and root disk, so KDIVE left it and its files alone. Compare
   `virsh dumpxml` of it with what you expect. A guest from an older KDIVE version whose definition
-  differs is refused too. Remove a domain that you know to be safe to remove with `virsh`, then run
+  differs is refused too, and so is every guest after `KDIVE_LIBVIRT_ROOTFS_ROOT` was written
+  differently from the time of the provision; put the old value back. Remove a domain that you know to be safe to remove with `virsh`, then run
   the teardown again, which removes the System's files.
 
 A System in `tearing_down` with external-boot history has [its own
