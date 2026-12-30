@@ -194,6 +194,26 @@ def test_a_teardown_waits_for_the_capture(migrated_url: str, authority_role_dsns
     _run(migrated_url, authority_role_dsns, drive)
 
 
+def test_a_core_without_a_build_id_is_published(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    """A provider that cannot read the build ID in the core returns none (ADR 0902)."""
+
+    async def drive(world: Scene) -> None:
+        (run,) = await world.rows("SELECT id FROM runs")
+        await _record_build(world, run["id"], "0" * 40)
+        capture = FaultInjectRetrieve.capture
+
+        def without_id(*args: Any, **kwargs: Any) -> CaptureOutput:
+            return capture(*args, **kwargs)._replace(vmcore_build_id="")
+
+        with patch.object(FaultInjectRetrieve, "capture", without_id):
+            assert await world.work() is not None
+        await _expect(world, job="succeeded", results=["completed"], published=True)
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
 def _older_than_the_crash(world: Scene) -> None:
     """Make the core on the guest disk one that was written before the recorded crash."""
     name = domain_name(world.system)

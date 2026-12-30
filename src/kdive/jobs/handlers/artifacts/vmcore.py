@@ -351,10 +351,11 @@ async def _require_this_crash(
 async def _require_this_kernel(conn: AsyncConnection, run_id: UUID, output: CaptureOutput) -> None:
     """Refuse a core of another kernel build than the Run recorded (ADR 0902).
 
-    A Run without a recorded build ID gets the core, which may be the only one.
+    A core is published when either build ID is unknown, because it may be the only one.
     """
     build = await existing_build_result(conn, run_id)
-    if build is None or not build.build_id or build.build_id == output.vmcore_build_id:
+    recorded = build.build_id if build else None
+    if not recorded or not output.vmcore_build_id or recorded == output.vmcore_build_id:
         return
     raise CategorizedError(
         "the vmcore was not published, because the crashed kernel is not the kernel of this Run; "
