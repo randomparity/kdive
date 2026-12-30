@@ -11,8 +11,8 @@ System's name. Provisioning prepares files before it finds another domain, and r
   they found, before using it. One lookup per adapter does this; the shared hot-plug class takes an
   optional check, so remote-libvirt does not change.
 - `KDIVE_LIBVIRT_ROOTFS_ROOT` is declared for the server and reconciler too.
-- Power and SysRq report the refusal unchanged. A refused restore leaves the System `ready`; a
-  refused plug drops its unattached row and a refused un-plug keeps the row's state.
+- Power and SysRq report the refusal unchanged. On a job's first delivery a refused restore leaves
+  the System `ready` and a refused plug drops its row; a refused un-plug keeps the row's state.
 - Live debug tests use a System-shaped guest on `qemu:///session`, which no reconciler lists.
 - `provision` starts by refusing: a foreign domain (`domain_ownership_unproved`); the System's own
   domain, overlay or baseline directory (`provision_leftovers`). The authority lane is exempt.

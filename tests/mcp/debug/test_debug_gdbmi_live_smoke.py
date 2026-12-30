@@ -223,8 +223,7 @@ def test_live_vm_debug_advance_modes(  # pragma: no cover - live_vm
     bzimage_contract = require_live_vm_bzimage()
     vmlinux = require_live_vm_vmlinux().vmlinux
     _require_live_debug_dependencies()
-    assert bzimage_contract.libvirt_uri == rootfs_contract.libvirt_uri
-    live_debug_surface.monkeypatch.setenv("KDIVE_LIBVIRT_URI", rootfs_contract.libvirt_uri)
+    live_debug_surface.monkeypatch.setenv("KDIVE_LIBVIRT_URI", LIVE_DEBUG_URI)
 
     gdb_port, ssh_port = loopback_ports.ephemeral_port_pair()
     system_id = live_debug_surface.system_id
@@ -242,7 +241,7 @@ def test_live_vm_debug_advance_modes(  # pragma: no cover - live_vm
         )
         with boot_gdbstub_domain(
             xml,
-            uri=rootfs_contract.libvirt_uri,
+            uri=LIVE_DEBUG_URI,
             wait_for="ssh",
             ssh_port=ssh_port,
             wait_timeout_s=180.0,

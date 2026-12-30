@@ -355,9 +355,9 @@ async def _plug_device(
         await _drive_plug(attempt, hotplugger, domain, spec, window_s, poll_interval_s)
     except CategorizedError as exc:
         rejected = exc.category is ErrorCategory.CONFIGURATION_ERROR
-        if (rejected or is_domain_ownership_refusal(exc)) and await _nothing_attached(
-            conn, system_id, device_id
-        ):
+        # A later delivery may follow an attach that an earlier one sent without recording it.
+        untouched = is_domain_ownership_refusal(exc) and attempt.job.attempt <= 1
+        if (rejected or untouched) and await _nothing_attached(conn, system_id, device_id):
             await _delete_row(attempt, device_id)
         else:
             await _settle(

@@ -340,6 +340,31 @@ def test_a_refused_restore_keeps_the_system_ready_and_its_devices(
     _run(migrated_url, authority_role_dsns, scenario, system_state=SystemState.RESTORING)
 
 
+def test_a_redelivered_restore_that_is_refused_fails_the_system(
+    migrated_url: str, authority_role_dsns: _RoleDsns
+) -> None:
+    class _Refusing(_Snapshotter):
+        def revert(self, domain_name: str, name: str, *, start_paused: bool) -> None:
+            raise domain_ownership_refusal(domain_name)
+
+    async def scenario(
+        owner: psycopg.AsyncConnection, pool: AsyncConnectionPool, sid: UUID
+    ) -> None:
+        job = _job(JobKind.RESTORE, sid, name="cp", start_paused=False)
+        async with pool.connection() as conn:
+            with pytest.raises(CategorizedError):
+                await restore_handler(
+                    conn,
+                    job.model_copy(update={"attempt": 2}),
+                    resolver=provider_resolver(snapshotter=_Refusing()),
+                )
+
+        cursor = await owner.execute("SELECT state FROM systems WHERE id = %s", (sid,))
+        assert await cursor.fetchone() == (SystemState.FAILED.value,)
+
+    _run(migrated_url, authority_role_dsns, scenario, system_state=SystemState.RESTORING)
+
+
 # --- teardown ------------------------------------------------------------------------------
 
 

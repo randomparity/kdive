@@ -89,7 +89,7 @@ runbook](stuck-tearing-down-system.md). A host that takes no work although it ha
 On local-libvirt, these calls first check that the domain `kdive-<system-id>` carries that System's
 KDIVE metadata and root disk: `control.power`, `control.force_crash`, diagnostic SysRq, debug attach,
 SSH access, snapshots and device changes. Installing, booting and capturing are not covered by this.
-A refused call ends with `domain_ownership_unproved` and change nothing. Look at the domain as described above, then run
+A refused call ends with `domain_ownership_unproved` and changes nothing. Look at the domain as described above, then run
 the call again. The server, the reconciler and the workers need the same
 `KDIVE_LIBVIRT_ROOTFS_ROOT`; with different values every such call is refused.
 

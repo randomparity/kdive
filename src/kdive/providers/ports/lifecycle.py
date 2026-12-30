@@ -74,7 +74,7 @@ def provision_leftovers_refusal(system_id: UUID, leftovers: list[str]) -> Catego
 
 
 def is_domain_ownership_refusal(error: BaseException) -> TypeGuard[CategorizedError]:
-    """Whether ``error`` is :func:`domain_ownership_refusal`, so that nothing was touched."""
+    """Whether ``error`` is :func:`domain_ownership_refusal`: its call touched nothing."""
     return (
         isinstance(error, CategorizedError)
         and error.details.get("reason") == "domain_ownership_unproved"

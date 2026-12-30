@@ -699,7 +699,8 @@ async def restore_handler(
             )
         )
     except CategorizedError as exc:
-        if is_domain_ownership_refusal(exc):
+        # A later delivery may follow a revert that an earlier one began, so it fails below.
+        if is_domain_ownership_refusal(exc) and job.attempt <= 1:
             await _return_refused_restore(conn, job, system_id, system.project)
             raise
         # A half-reverted guest is indeterminate: route RESTORING -> FAILED, never back to READY.
