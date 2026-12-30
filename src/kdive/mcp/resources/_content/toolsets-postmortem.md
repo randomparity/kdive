@@ -29,6 +29,11 @@ for parameters and returned fields.
    does not force recapture. Only a failed or canceled job is started again. Follow its failure
    guidance first instead of repeatedly submitting it or changing methods to bypass the failure.
 
+A capture publishes a core only if it can belong to the Run. `vmcore_other_kernel` means that
+the crashed kernel is not the build of this Run: call `vmcore.fetch` for the Run on the same System
+whose kernel crashed. KDIVE cannot check this for a Run without a recorded build ID. The refusal
+does not change the guest disk.
+
 A fresh capture publishes a **redacted artifact ID** in the completed job's `refs.result`;
 `runs.get` also exposes it as `refs.vmcore` for non-failed Runs. For a failed Run, use the
 completed capture job's reference. These are artifact IDs, not the Run ID passed to analysis

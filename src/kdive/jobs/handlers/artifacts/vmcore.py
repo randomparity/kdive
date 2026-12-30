@@ -60,6 +60,7 @@ from kdive.services.effects import (
     begin,
     require_free,
 )
+from kdive.services.runs.steps import existing_build_result
 from kdive.services.systems.reclaim import guest_is_leaving
 
 _DISABLED_TELEMETRY = CaptureTelemetry.disabled()
@@ -186,6 +187,7 @@ async def capture_handler(
             binding.runtime.retriever.capture, system.id, run.id, method, execution_id=execution.id
         )
         await asyncio.to_thread(_require_stored, artifact_store, execution, output)
+        await _require_this_kernel(conn, run.id, output)
     except Exception as exc:
         record("error", seconds=time.perf_counter() - started)
         if recovery.reply_lost(exc):
@@ -320,6 +322,23 @@ def _require_stored(
                 category=ErrorCategory.INFRASTRUCTURE_FAILURE,
                 details={"reason": "vmcore_checksum_mismatch"},
             )
+
+
+async def _require_this_kernel(conn: AsyncConnection, run_id: UUID, output: CaptureOutput) -> None:
+    """Refuse a core of another kernel build than the Run recorded (ADR 0902).
+
+    A Run without a recorded build ID gets the core, which may be the only one.
+    """
+    build = await existing_build_result(conn, run_id)
+    if build is None or not build.build_id or build.build_id == output.vmcore_build_id:
+        return
+    raise CategorizedError(
+        "the vmcore was not published, because the crashed kernel is not the kernel of this Run; "
+        "call vmcore.fetch for the Run whose kernel crashed. The guest disk was not changed",
+        category=ErrorCategory.CONFIGURATION_ERROR,
+        details={"reason": "vmcore_other_kernel"},
+        terminal=True,
+    )
 
 
 async def _publish(

@@ -13,10 +13,12 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
+from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
 from kdive.artifacts.storage import ConditionalArtifactWriteRequest, StoredArtifact
 from kdive.db.repositories import ARTIFACTS
+from kdive.domain.capacity.state import RunState
 from kdive.domain.capture import CaptureMethod
 from kdive.domain.catalog.artifacts import Artifact, Sensitivity
 from kdive.domain.errors import CategorizedError, ErrorCategory
@@ -27,7 +29,7 @@ from kdive.jobs.handlers.change_guard import PROVED_ON_FAKE, FakeCase
 from kdive.mcp.responses import ToolResponse
 from kdive.mcp.tools import jobs as jobs_tools
 from kdive.providers.fault_inject import work
-from kdive.providers.fault_inject._common import fake_core
+from kdive.providers.fault_inject._common import SYNTHETIC_BUILD_ID, fake_core
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from kdive.providers.fault_inject.retrieve import FaultInjectRetrieve
 from kdive.providers.ports.capture_spool import CaptureSpoolPort
@@ -37,6 +39,7 @@ from kdive.security.authz.rbac import Role
 from kdive.store.objectstore import ObjectStore
 from tests.integration.conftest import request_context
 from tests.integration.ownership.converted import Scene, cancel, request_capture, run_scene
+from tests.reconciler.conftest import seed_run
 from tests.store.conftest import minio_store as minio_store
 from tests.support.object_store import CreateOnlyStore
 
@@ -189,6 +192,44 @@ def test_a_teardown_waits_for_the_capture(migrated_url: str, authority_role_dsns
             assert await world.work(lane=lane) is None, "the guest was removed while it was read"
             world.end_call()
         await _expect(world, job="succeeded", results=["completed"], published=True)
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+async def _record_build(world: Scene, run_id: UUID, build_id: str) -> None:
+    await world.rows(
+        "INSERT INTO run_steps (run_id, step, state, result) "
+        "VALUES (%s, 'build', 'succeeded', %s) RETURNING 1",
+        run_id,
+        Jsonb({"build_id": build_id}),
+    )
+
+
+async def _failure_reason(world: Scene) -> str:
+    (row,) = await world.rows("SELECT failure_context FROM jobs WHERE id = %s", world.job.id)
+    return row["failure_context"]["failure_detail_reason"]
+
+
+def test_a_core_of_another_kernel_is_left_for_the_run_that_crashed(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        (run,) = await world.rows("SELECT id FROM runs")
+        await _record_build(world, run["id"], "0" * 40)
+        assert await world.work() is not None
+        await _expect(world, job="failed", results=["partial"], published=False)
+        assert await _failure_reason(world) == "vmcore_other_kernel"
+
+        async with world.pool.connection() as conn:
+            crashed = await seed_run(conn, world.system, run_state=RunState.SUCCEEDED)
+        await _record_build(world, crashed, SYNTHETIC_BUILD_ID)
+        other = await request_capture(world.pool, crashed, CaptureMethod.KDUMP)
+        assert other.error_category is None, other
+        assert await world.work() is not None
+        rows = await world.rows(
+            "SELECT run_id, state FROM vmcore_capture_executions WHERE state = 'published'"
+        )
+        assert rows == [{"run_id": crashed, "state": "published"}]
 
     _run(migrated_url, authority_role_dsns, drive)
 
