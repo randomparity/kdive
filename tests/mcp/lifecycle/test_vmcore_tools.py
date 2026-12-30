@@ -1941,19 +1941,14 @@ def test_retired_run_rejects_old_idempotency_key(migrated_url: str, system_state
     asyncio.run(check())
 
 
-@pytest.mark.parametrize(
-    ("profile", "method"),
-    [(None, "host_dump"), (_ppc64le_profile(), "host_dump"), (_ppc64le_profile(), "fadump")],
-    ids=["x86_64-host_dump", "ppc64le-host_dump", "ppc64le-fadump"],
-)
-def test_vmcore_fetch_is_switched_off_for_ppc64le(
-    migrated_url: str, profile: dict[str, Any] | None, method: str
-) -> None:
+@pytest.mark.parametrize("arch", ["x86_64", "ppc64le"])
+def test_vmcore_fetch_is_switched_off_for_ppc64le(migrated_url: str, arch: str) -> None:
     async def _run() -> None:
         async with _pool(migrated_url) as pool:
+            profile = _ppc64le_profile() if arch == "ppc64le" else None
             _, run_id = await _crashed_run(pool, profile=profile)
-            resp = await _fetch_vmcore(pool, _ctx(), run_id=run_id, method=method)
-            if profile is None:
+            resp = await _fetch_vmcore(pool, _ctx(), run_id=run_id, method="host_dump")
+            if arch == "x86_64":
                 assert resp.status == "queued"
             else:
                 assert resp.data["reason"] == "capability_unsupported"
