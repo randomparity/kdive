@@ -57,5 +57,8 @@ def test_a_hold_saved_after_the_first_check_stops_the_call(
             await world.work()
         assert held, "the handler did not get as far as its change"
         assert len(world.accepted) == 0, "the provider was called on a held System"
+        # A job that was refused for the hold waits, and keeps its attempt.
+        rows = await world.rows("SELECT state, attempt FROM jobs WHERE id = %s", world.job.id)
+        assert rows == [{"state": "queued", "attempt": 0}]
 
     run_scene(migrated_url, authority_role_dsns, kind, drive)
