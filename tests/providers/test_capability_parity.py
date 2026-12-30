@@ -77,6 +77,10 @@ _WAIVERS: dict[str, str] = {
         "a forced crash is refused on remote-libvirt until #3934 gives it a read-only check that "
         "says whether the guest crashed."
     ),
+    "port:running_kernel": (
+        "remote-libvirt cannot yet say which kernel a guest runs, so its boot is judged by "
+        "readiness alone; the port belongs to #3934."
+    ),
     "port:fault_injection": (
         "the read-only fault-injection inspector reads guest debugfs over the loopback SSH forward "
         "local-libvirt renders on every domain; remote-libvirt guest-agent allowed_programs is "
