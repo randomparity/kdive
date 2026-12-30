@@ -47,6 +47,7 @@ from kdive.providers.local_libvirt.discovery import LocalLibvirtDiscovery
 from kdive.providers.ports.handles import SystemHandle
 from kdive.security.authz.rbac import AuthorizationError, Role
 from kdive.security.secrets.secret_registry import SecretRegistry
+from tests.mcp.lifecycle.runs_support import set_system_arch
 from tests.mcp.systems_support import provider_resolver
 from tests.providers.local_libvirt.fakes import FakeLibvirtConn
 from tests.support.effects import hold_system, release_hold
@@ -1712,3 +1713,42 @@ def test_force_crash_refusing_target_leaves_ready_without_nmi(migrated_url: str)
             assert control.crashed == []
 
     asyncio.run(run())
+
+
+def test_capture_traffic_is_switched_off_on_every_architecture(
+    migrated_url: str, request: pytest.FixtureRequest
+) -> None:
+    async def _refused_then_admitted() -> None:
+        async with _pool(migrated_url) as pool:
+            alloc_id = await _granted_allocation(pool)
+            sys_id = await _seed_system(pool, alloc_id, SystemState.READY)
+            run_id = await _seed_bound_run(pool, sys_id)
+            for arch in ("x86_64", "ppc64le"):
+                await set_system_arch(pool, sys_id, arch)
+                refused = await _capture_traffic(pool, _ctx(Role.CONTRIBUTOR), run_id=run_id)
+                assert refused.data["reason"] == "capability_unsupported"
+            async with pool.connection() as conn:
+                cur = await conn.execute("SELECT count(*) FROM jobs")
+                assert await cur.fetchone() == (0,)
+            request.getfixturevalue("switched_off_features_on")
+            admitted = await _capture_traffic(pool, _ctx(Role.CONTRIBUTOR), run_id=run_id)
+            assert admitted.status == "queued"
+
+    asyncio.run(_refused_then_admitted())
+
+
+@pytest.mark.parametrize("arch", ["x86_64", "ppc64le"])
+def test_resume_is_switched_off_for_a_ppc64le_system(migrated_url: str, arch: str) -> None:
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            alloc_id = await _granted_allocation(pool)
+            sys_id = await _seed_system(pool, alloc_id, SystemState.PAUSED)
+            await set_system_arch(pool, sys_id, arch)
+            resp = await _power(pool, _ctx(Role.CONTRIBUTOR), system_id=sys_id, action="resume")
+            if arch == "x86_64":
+                assert resp.status == "queued"
+            else:
+                assert resp.data["reason"] == "capability_unsupported"
+                assert resp.data["capability"] == "snapshots"
+
+    asyncio.run(_run())

@@ -44,6 +44,7 @@ from kdive.domain.operations.jobs import Job, JobKind
 from kdive.jobs.context import context_from_job as job_context_from_job
 from kdive.jobs.handlers.control import capture_traffic
 from kdive.jobs.provider_context import clear_provider_kind, take_provider_kind
+from kdive.providers.core import availability
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.ports.handles import SystemHandle
@@ -58,6 +59,7 @@ _DT = datetime(2026, 1, 1, tzinfo=UTC)
 _WORKER_DSN: ContextVar[str] = ContextVar("capture_traffic_worker_dsn")
 
 pytestmark = pytest.mark.usefixtures("switched_off_features_on")
+_SHIPPED_TABLE = dict(availability._SWITCHED_OFF)
 
 
 @pytest.fixture(autouse=True)
@@ -746,3 +748,43 @@ def test_capture_snapshot_uses_provider_operation_target(migrated_url: str, tmp_
             assert snapshot.system_id == UUID(system_id)
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("switched_on", [True, False], ids=["switched-on", "shipped"])
+def test_a_queued_capture_job_is_refused(
+    migrated_url: str,
+    monkeypatch,
+    tmp_path: Path,
+    request: pytest.FixtureRequest,
+    switched_on: bool,
+) -> None:
+    if not switched_on:
+        # The module turns the features on; put the shipped table back.
+        monkeypatch.setattr(availability, "_SWITCHED_OFF", _SHIPPED_TABLE)
+    store = _FakeStore()
+    capturer = _FakeCapturer(tmp_path)
+
+    async def _go():
+        async with _pool(migrated_url) as pool:
+            await pool.open()
+            run_id, _ = await _seed_ready_run(pool)
+            job = _job(run_id)
+            await _insert_job(pool, job, JobState.RUNNING)
+            await _run(
+                pool,
+                store,
+                capturer,
+                job,
+                loop_result=capture_traffic.LoopResult(False, False),
+                monkeypatch=monkeypatch,
+            )
+
+    if switched_on:
+        asyncio.run(_go())
+        assert capturer.attached
+    else:
+        with pytest.raises(CategorizedError) as refused:
+            asyncio.run(_go())
+        assert refused.value.details["capability"] == "traffic_capture"
+        assert capturer.attached == []
+        assert store.objects == {}

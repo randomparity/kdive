@@ -48,6 +48,7 @@ from kdive.security.authz.rbac import PlatformRole, Role
 from kdive.services.allocation.release import ReleaseOutcome
 from tests.clock import STORE_MTIME
 from tests.mcp.json_data import data_sequence, json_mapping
+from tests.mcp.systems_support import provider_resolver
 from tests.providers.local_libvirt.fakes import FakeLibvirtConn
 
 CTX = RequestContext(principal="user-1", agent_session="s", projects=("proj",))
@@ -1864,3 +1865,24 @@ def test_byo_descriptor_advertises_no_operations_or_private_refs() -> None:
         "supported_debug_transports": [],
         "supported_introspection": [],
     }
+
+
+@pytest.mark.parametrize("arch", ["x86_64", "ppc64le"])
+def test_describe_narrows_by_the_host_architecture(migrated_url: str, arch: str) -> None:
+    async def _run() -> ToolResponse:
+        async with _pool(migrated_url) as pool:
+            res_id = await _register(pool)
+            async with pool.connection() as conn:
+                await conn.execute(
+                    "UPDATE resources SET capabilities = "
+                    "jsonb_set(capabilities, '{arch}', to_jsonb(%s::text)) WHERE id = %s",
+                    (arch, UUID(res_id)),
+                )
+            return await catalog_resources_tools.describe_resource(
+                pool, CTX, res_id, resolver=provider_resolver()
+            )
+
+    methods = asyncio.run(_run()).data["supported_capture_methods"]
+    assert isinstance(methods, list)
+    assert "kdump" in methods
+    assert ("host_dump" in methods) == (arch == "x86_64")
