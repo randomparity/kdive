@@ -47,9 +47,11 @@ import httpx
 import libvirt_qemu
 import psycopg
 
+from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import ErrorCategory
 from kdive.mcp.dev_harness import OidcIssuer
 from kdive.mcp.responses import ToolResponse
+from kdive.providers.core.availability import Feature, switched_off
 from kdive.providers.shared.runtime_paths import domain_name_for
 from tests.integration.live_stack.capture_cells import (
     CaptureTarget,
@@ -71,6 +73,7 @@ from tests.integration.live_stack.tool_cells import (
     Snapshot,
     on_lane_system,
     project_state,
+    refused_for_capability,
     settled,
 )
 
@@ -268,7 +271,16 @@ async def _download(s: Session, artifact_id: str) -> bytes:
 
 
 async def capture_body(s: Session, _db_url: str) -> dict[str, object]:
-    """A capture holds the guest's synthetic UDP flow; the domain keeps no capture filter."""
+    """A capture holds the guest's synthetic UDP flow; the domain keeps no capture filter.
+
+    While traffic capture is switched off (ADR-0883), the call is refused and attaches nothing.
+    """
+    if Feature.TRAFFIC_CAPTURE in switched_off(ResourceKind(s.guest.lane.provider), None):
+        env = await s.exposed(run_id=s.run_id, duration_s=_CAPTURE_S)
+        assert refused_for_capability(env), f"the capture was not refused: {env.status}"
+        filters = await asyncio.to_thread(capture_filters, s.guest.system_id, s.guest.lane.connect)
+        assert not filters, f"the domain holds capture filters {filters}"
+        return {"refused": env.data["reason"], "filters_after": 0}
     marker = token()
     local = s.guest.lane.provider == "local-libvirt"
     gateway = _GATEWAY if local else gateway_of(await s.shell(_ROUTE))
