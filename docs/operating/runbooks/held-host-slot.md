@@ -51,7 +51,7 @@ pass, but a restart, a later change to the job or the System can repeat one.
 After the Allocation ended, only a project `admin` can cancel the teardown job, also the one that the
 reconciler queued. A canceled one is then not queued again. The slot stays in use, although neither
 the project's Allocation quota nor, for a `failed` System, its System quota counts it any more. The
-audit log names who canceled, and `ops.force_teardown` still clears the slot, unless its teardown is
+audit log names who canceled, and `ops.force_teardown` still clears the slot, unless the job is
 refused (see below). Watch `in_use_held_only`
 and the warnings above on hosts that several projects share.
 
@@ -71,7 +71,8 @@ still missing.
 Two causes need work on the host:
 
 - `host_id_changed`: the address leads to another machine. See
-  [a refused teardown](host-id.md#a-refused-teardown).
+  [a refused teardown](host-id.md#a-refused-teardown), which also says when a `platform_admin` can
+  free the slot with `ops.force_teardown`.
 - `domain_ownership_unproved`: the libvirt domain named `kdive-<system-id>` does not carry that
   System's KDIVE metadata and root disk, so KDIVE left it and its files alone. Compare
   `virsh dumpxml` of it with what you expect. A guest from an older KDIVE version whose definition

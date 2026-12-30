@@ -277,11 +277,20 @@ ID than the accepted one becomes `changed`, so the refusal holds when the ID rea
 provider port, and the reconciler already stores what it reads. So a change that no pass has read
 yet is not seen.
 
-**The way out** is to make the address lead to the accepted machine again, wait for the next
+**The exception** is `ops.force_teardown`, which only a `platform_admin` can call. When the refusal
+applies at the time of the call, the queued job carries `past_host_id_change_v1` and runs without
+this refusal, and the scope of its `platform_audit_log` row ends in `:past-host-id-change`. The job
+asks the machine that the address leads to now, ends the System and frees its slot. KDIVE does this
+although the old guest may still run on the old machine, so the admin checks that first. The
+ownership check on the domain (`domain_ownership_unproved`) is not skipped. Every other teardown
+stays refused, and `systems.teardown` has no way to set the field. An ordinary teardown job that is
+still queued or running is returned unchanged; after it is refused, a second call replaces it.
+
+**The other way out** is to make the address lead to the accepted machine again, wait for the next
 reading, and tear the System down again. Releasing the allocation does not help: the System keeps
 its slot, and `resources.set_scheduling` accepts no other ID while the row holds slots. If the old
-ID cannot come back, after a new machine ID on the same machine or `host-id.sh renew`, the System
-and its slot stay.
+ID cannot come back, after a new machine ID on the same machine or `host-id.sh renew`, only the
+exception frees the slot.
 
 Rejected:
 

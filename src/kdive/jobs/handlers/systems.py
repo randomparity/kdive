@@ -858,7 +858,8 @@ async def teardown_handler(
     latest activation the stranded-activation settlement ended: both owners proved the domain is
     this worker's, so the ordinary teardown reclaims it (ADR-0816 amendment, #3551).
     """
-    system_id = UUID(load_payload(job, TeardownPayload).system_id)
+    payload = load_payload(job, TeardownPayload)
+    system_id = UUID(payload.system_id)
     async with before_call(conn, job, system_id):
         system = await SYSTEMS.get(conn, system_id)
         if system is None:
@@ -874,7 +875,8 @@ async def teardown_handler(
         domain_name = runtime.system_handle(system.id, system.domain_name)
         change: Effect | UUID = system_id
         if not await teardown_completed(conn, system):
-            await _refuse_teardown_elsewhere(conn, system)
+            if payload.past_host_id_change_v1 is None:
+                await _refuse_teardown_elsewhere(conn, system)
             change = await begin(
                 conn,
                 job,

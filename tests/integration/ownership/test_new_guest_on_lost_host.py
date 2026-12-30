@@ -176,3 +176,75 @@ def test_a_teardown_leaves_a_domain_of_another_system_alone(
         assert dict(world.domains) == {name: other}
 
     run_scene(migrated_url, authority_role_dsns, JobKind.TEARDOWN, drive)
+
+
+@pytest.mark.parametrize("block", ["changed", "missing"])
+def test_a_forced_teardown_runs_although_the_address_shows_another_machine(
+    migrated_url: str, authority_role_dsns: _Dsns, block: str
+) -> None:
+    """The refused job starts again with what the platform administrator asked for (#3947)."""
+
+    async def drive(world: Scene) -> None:
+        await _read(world, block, _OTHER)
+        assert await world.work() is not None
+        await world.expect(job="failed", system="crashed", results=[], calls=0, domain=True)
+
+        await world.restart_teardown(force=True)
+
+        assert await world.work() is not None
+        await world.expect(
+            job="succeeded", system="torn_down", results=["completed"], calls=1, domain=False
+        )
+        (audit,) = await world.rows("SELECT scope FROM platform_audit_log")
+        assert audit["scope"].endswith(f"{world.system}:past-host-id-change")
+
+    run_scene(migrated_url, authority_role_dsns, JobKind.TEARDOWN, drive)
+
+
+def test_a_forced_teardown_leaves_a_queued_job_as_it_is(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    """The job was not asked for with force, so it is refused; the next request replaces it."""
+
+    async def drive(world: Scene) -> None:
+        await _read(world, "changed", _OTHER)
+        await world.restart_teardown(force=True)
+        assert await world.work() is not None
+        await world.expect(job="failed", system="crashed", results=[], calls=0, domain=True)
+
+        await world.restart_teardown(force=True)
+
+        assert await world.work() is not None
+        await world.expect(
+            job="succeeded", system="torn_down", results=["completed"], calls=1, domain=False
+        )
+
+    run_scene(migrated_url, authority_role_dsns, JobKind.TEARDOWN, drive)
+
+
+def test_an_ordinary_teardown_after_a_forced_one_is_refused_again(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        name, other = domain_name(world.system), uuid4()
+        world.domains[name] = other  # ends the forced job before it removes anything
+        await _read(world, "changed", _OTHER)
+        assert await world.work() is not None
+        await world.restart_teardown(force=True)
+        assert await world.work() is not None
+        (row,) = await world.rows("SELECT failure_context FROM jobs WHERE id = %s", world.job.id)
+        # Force does not skip the ownership check.
+        assert "domain_ownership_unproved" in str(row["failure_context"])
+        assert dict(world.domains) == {name: other}
+        world.domains[name] = world.system
+
+        await world.restart_teardown()
+
+        assert await world.work() is not None
+        (row,) = await world.rows(
+            "SELECT payload, failure_context FROM jobs WHERE id = %s", world.job.id
+        )
+        assert "host_id_changed" in str(row["failure_context"])
+        assert row["payload"] == {"system_id": str(world.system)}
+
+    run_scene(migrated_url, authority_role_dsns, JobKind.TEARDOWN, drive)

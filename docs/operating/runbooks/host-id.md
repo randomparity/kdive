@@ -107,13 +107,22 @@ for `kdive-` domains on the old machine before you accept the new ID.
 ## A refused teardown
 
 A teardown job fails with `host_id_changed` when the last ID read for the resource differs from the
-accepted one, or is missing on a `changed` resource. Nothing was torn down or released, and for a
-System that no provider-host authority owns, `ops.force_teardown` is refused in the same way. Make the address lead to the accepted machine again,
-wait for the next pass of the reconciler, and run `systems.teardown` again. Releasing the allocation
-does not return the slot. If the old ID cannot come back, after `renew`, a reset machine ID or a
-reinstalled operating system on the same machine, the System and its slot stay, and the resource
-stays closed. `host-id.sh` has no command that brings an earlier ID back. So tear down the Systems
-of a resource before you run `renew` on its machine.
+accepted one, or is missing on a `changed` resource. Nothing was torn down or released. Make the
+address lead to the accepted machine again, wait for the next pass of the reconciler, and run
+`systems.teardown` again. Releasing the allocation does not return the slot.
+
+If the old ID cannot come back, after `renew`, a reset machine ID or a reinstalled operating system
+on the same machine, a `platform_admin` can end the System with `ops.force_teardown`:
+
+1. Look on the old machine for the guest, the domain `kdive-<system-id>`, and remove it. KDIVE
+   frees the slot although that guest may still run there.
+2. Run `ops.force_teardown`. It asks the machine that the address leads to now. It still refuses a
+   domain there that it cannot prove to own. The audit row's scope ends in `:past-host-id-change`.
+
+The call skips the refusal only if it applies at the time of the call. A teardown job that is already
+queued or running is returned unchanged; wait until it fails and call again. `host-id.sh` has no
+command that brings an earlier ID back, so tear down the Systems of a resource before you run `renew`
+on its machine.
 
 ## Two resources for one machine
 

@@ -19,7 +19,7 @@ another KDIVE host ID.
 - `fault_inject` refuses teardown, provision and device release for a domain whose recorded System
   differs from the one in its name.
 - The ordinary teardown handler refuses, before recording or releasing, on `host_id_changed`
-  (ADR 0903 amendment). `host-id.md` and `held-host-slot.md` say so.
+  (ADR 0903 amendment); only `ops.force_teardown` skips that.
 - Older guests that fail get no fallback. Ports are unchanged; remote-libvirt is excluded.
 
 ### Failure model
