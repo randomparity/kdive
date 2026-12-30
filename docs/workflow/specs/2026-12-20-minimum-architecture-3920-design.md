@@ -114,6 +114,32 @@ through direct calls, gateway invocation, queued work and nested profile options
   discovery of usable capabilities. Test refusal before dispatch. ADR 0813 still governs
   inventory identity and lossless export. Old inventory remains in operator custody.
 
+### Amendment, 30 December 2026: switch off, keep the code
+
+The operator decided that 0.6.0 switches these features off and does not erase their code.
+This replaces the second and third bullets above and the remote placement words of the last
+bullet.
+
+- One table keyed by provider kind and guest architecture says what is off. The provider
+  resolver applies it. A refusal comes before any effect, also through gateway invocation,
+  queued work and nested profile options.
+- On ppc64le guests, an emulated ppc64le guest on x86_64 included, these are off: external
+  boot, snapshot and restore, device operations, host dump, fadump, drgn-live,
+  `introspect.run`, `introspect.script` and guest `faultinject.*`.
+- On remote-libvirt hosts the same features are off for every guest architecture. 0.6.0 does
+  not support remote placement.
+- Traffic capture is switched off on both architectures in 0.6.0. It needs a redesign before
+  it returns.
+- On x86_64 the other features stay available, are not verified in 0.6.0 and are not part of
+  the required qualification.
+- Code, tool registrations, ports, tables and job kinds stay, so the 136-tool inventory is
+  unchanged. Clean-up and teardown keep working.
+- A refused external boot never falls back to the ordinary boot.
+- `control.power` `resume` is off only where snapshots are off.
+- #3922 exercises the retained capabilities on both native lanes. The refusals are proved in
+  ordinary CI, with one short live check for each change that adds them.
+- The milestone "ppc64le feature parity" owns turning features back on.
+
 ## Recovery rule
 
 Apply this rule to the effects below. Keep the existing typed ports. The server admits
