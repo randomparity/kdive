@@ -76,12 +76,15 @@ class FakeDomain:
     run_state: int = libvirt.VIR_DOMAIN_RUNNING  # state() while active (ADR-0679 power-off)
     honours_shutdown: bool = True  # shutdown() takes the domain off at once
     console_opens: list[tuple[object, int]] = field(default_factory=list)  # (dev_name, flags)
+    inactive_xml_desc: str | None = None  # XMLDesc(VIR_DOMAIN_XML_INACTIVE), if it differs
 
     def name(self) -> str:
         return self.domain_name
 
     def XMLDesc(self, flags: int = 0) -> str:  # noqa: N802 - mirrors the libvirt binding name
         self._maybe_raise("XMLDesc")
+        if flags & libvirt.VIR_DOMAIN_XML_INACTIVE and self.inactive_xml_desc is not None:
+            return self.inactive_xml_desc
         return (
             self.xml_desc
             if self.xml_desc is not None

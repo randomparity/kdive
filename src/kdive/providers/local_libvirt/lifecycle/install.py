@@ -52,6 +52,10 @@ from kdive.providers.local_libvirt.lifecycle.boot.guest_kernel_writer import (
     _RealGuestKernelWriter,
 )
 from kdive.providers.local_libvirt.lifecycle.boot.kernel_bundle import extract_kernel_bundle
+from kdive.providers.local_libvirt.lifecycle.boot.owned_domain import (
+    require_owned_domain,
+    require_root_disk_in_place,
+)
 from kdive.providers.local_libvirt.lifecycle.boot.readiness import (
     Readiness,
     ReadinessResult,
@@ -70,7 +74,7 @@ from kdive.providers.local_libvirt.lifecycle.storage import (
     overlay_path,
 )
 from kdive.providers.local_libvirt.settings import LIBVIRT_URI
-from kdive.providers.ports.lifecycle import InstallRequest
+from kdive.providers.ports.lifecycle import InstallRequest, UnchangedGuestError
 from kdive.providers.shared.libvirt_xml import register_kdive_namespace, register_qemu_namespace
 from kdive.providers.shared.runtime_paths import domain_name_for
 from kdive.store.assembly import UNCONFIGURED_OBJECT_STORE
@@ -153,6 +157,15 @@ def _open(connect: Connect, purpose: str) -> _LibvirtConn:
         raise _libvirt_transport_failure(f"connecting to libvirt {purpose}", "install") from exc
 
 
+def _require_installable(domain: _LibvirtDomain, domain_name: str) -> None:
+    """Refuse a domain whose disk or definition an install may not change (#3948)."""
+    try:
+        for flags in (0, libvirt.VIR_DOMAIN_XML_INACTIVE):
+            require_root_disk_in_place(domain.XMLDesc(flags), domain_name, overlay_path)
+    except libvirt.libvirtError as exc:
+        raise _libvirt_transport_failure("reading", domain_name) from exc
+
+
 def _lookup(conn: _LibvirtConn, domain_name: str) -> _LibvirtDomain:
     try:
         return conn.lookupByName(domain_name)
@@ -201,6 +214,10 @@ class LocalLibvirtBooter:
         conn = _open(self._connect, "to boot")
         try:
             domain = _lookup(conn, domain_name)
+            try:
+                require_owned_domain(domain.XMLDesc(0), domain_name, overlay_path)
+            except libvirt.libvirtError as exc:
+                raise _libvirt_transport_failure("reading", domain_name) from exc
             self._power_cycle(domain, domain_name, system_id, accel)
         finally:
             _close(conn)
@@ -212,14 +229,22 @@ class LocalLibvirtBooter:
 
         A clean shutdown first, ``destroy`` as the fallback (ADR-0679); ``accel`` scales the
         shutdown bound as it does for ``boot``.
+
+        Raises:
+            UnchangedGuestError: The domain cannot be looked up, or an install may not write to
+                it. Its power was not changed.
         """
         domain_name = domain_name_for(system_id)
-        conn = _open(self._connect, "to force-off before module injection")
+        try:
+            conn = _open(self._connect, "to force-off before module injection")
+        except CategorizedError as refused:
+            raise UnchangedGuestError.of(refused) from refused
         try:
             try:
-                domain = conn.lookupByName(domain_name)
-            except libvirt.libvirtError:
-                return
+                domain = _lookup(conn, domain_name)
+                _require_installable(domain, domain_name)
+            except CategorizedError as refused:
+                raise UnchangedGuestError.of(refused) from refused
             try:
                 bound_s = clean_shutdown_bound_s(accel)
                 power_off(domain, domain_name, bound_s, self._sleep, self._clock)
@@ -335,22 +360,32 @@ class LocalLibvirtInstaller:
                 category=ErrorCategory.CONFIGURATION_ERROR,
                 details={"system_id": str(request.system_id)},
             )
+        self._redefine(request, artifacts)
+
+    def _redefine(self, request: InstallRequest, artifacts: _StagedInstallArtifacts) -> None:
         domain_name = domain_name_for(request.system_id)
-        conn = _open(self._connect, "for install")
+        conn: _LibvirtConn | None = None
         try:
-            xml = self._render_direct_kernel_xml(
-                conn,
-                domain_name,
-                artifacts.kernel_path,
-                artifacts.initrd_path,
-                request.cmdline,
-            )
+            try:
+                conn = _open(self._connect, "for install")
+                xml = self._render_direct_kernel_xml(
+                    conn,
+                    domain_name,
+                    artifacts.kernel_path,
+                    artifacts.initrd_path,
+                    request.cmdline,
+                )
+            except CategorizedError as refused:
+                if artifacts.modules_injected:
+                    raise  # the disk was written, so the guest is not as before
+                raise UnchangedGuestError.of(refused) from refused
             try:
                 conn.defineXML(xml)
             except libvirt.libvirtError as exc:
                 raise _libvirt_transport_failure("redefining", domain_name) from exc
         finally:
-            _close(conn)
+            if conn is not None:
+                _close(conn)
 
     def _make_run_dir(self, root: Path, request: InstallRequest, setting: Setting[str]) -> Path:
         """Create the per-Run directory under ``root``, mapping a mkdir fault to a clean error.
@@ -504,11 +539,11 @@ class LocalLibvirtInstaller:
                 category=ErrorCategory.MISSING_DEPENDENCY,
                 details={"system_id": str(system_id)},
             )
-        self._booter.force_off_if_active(system_id, accel=accel)
         vmlinux_ref: Path | None = None
         if debuginfo_ref is not None:
             self._fetch_modules(debuginfo_ref, vmlinux, debuginfo_version_id)
             vmlinux_ref = vmlinux
+        self._booter.force_off_if_active(system_id, accel=accel)
         self._kernel_writer.inject(overlay_path(system_id), kernel_image, modules_tar, vmlinux_ref)
 
     def _render_direct_kernel_xml(
@@ -529,9 +564,10 @@ class LocalLibvirtInstaller:
         ``<qemu:commandline>`` passthrough, ADR-0210) would otherwise round-trip to an
         auto-assigned ``ns0:`` prefix that libvirt rejects — silently dropping the gdbstub.
         """
+        domain = _lookup(conn, domain_name)
+        _require_installable(domain, domain_name)
         try:
-            domain = _lookup(conn, domain_name)
-            current = domain.XMLDesc(0)
+            current = domain.XMLDesc(libvirt.VIR_DOMAIN_XML_INACTIVE)
         except libvirt.libvirtError as exc:
             raise _libvirt_transport_failure("looking up", domain_name) from exc
         # `XMLDesc` crosses the same libvirtd trust boundary the discovery plane parses

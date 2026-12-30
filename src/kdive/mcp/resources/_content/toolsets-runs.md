@@ -48,6 +48,27 @@ keeps its state: after `systems.reprovision`, install and boot it again. A boot 
 `unexpected_kernel` if the provider can tell that the guest runs another kernel than the one that the
 Run installed. The libvirt providers cannot tell yet, so nothing is checked there.
 
+local-libvirt refuses an install, before it changes the guest, if the VM of the System cannot be
+looked up, is not proved to be the System's (`domain_ownership_unproved`), or writes to another file
+than its root disk after a disk-only snapshot (`root_disk_moved`). Only the job fails, and a kernel
+that was installed before stays bootable. After `root_disk_moved` the System takes no new kernel
+until `systems.reprovision`; restoring a snapshot does not help. Memory snapshots, the default, are
+not affected.
+
+Limits of local-libvirt:
+
+- If a worker dies during an install or a boot, the System stays held until its host reboots. Then
+  reprovision it or tear it down.
+- A boot that is not ready in time is tried again, and each try restarts the guest. An operator of a
+  slow guest raises `KDIVE_LIBVIRT_BOOT_WINDOW_S`.
+- Ready means that the guest printed its ready message. It does not prove that SSH works or that
+  every module is present.
+- KDIVE does not compare installed files with the checksums of the build.
+- A killed install can leave temporary files in the staging, scratch or temporary directory.
+  Teardown removes the staging ones; an operator removes the others.
+- Do not start an install while a snapshot or a restore is running.
+- After a restore, boot the Run again before you rely on its results.
+
 An install counts only for the guest that it was made in, and only until another Run installs its
 kernel in the same System. After that `runs.boot` is refused, and a boot that was already queued
 fails. `runs.get` still shows the old `data.steps`, and adds `data.steps_outdated` with `reason`,
