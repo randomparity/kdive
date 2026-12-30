@@ -17,6 +17,7 @@ from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.providers.local_libvirt.lifecycle.guest_crash import LocalLibvirtGuestCrash
 from kdive.providers.ports.guest_crash import CrashAnswer
 from kdive.providers.shared.runtime_paths import console_boot_marker_path
+from tests.providers.local_libvirt.fakes import owned_domain_xml
 
 _SYSTEM = uuid4()
 _NAME = f"kdive-{_SYSTEM}"
@@ -45,10 +46,14 @@ _CRASH_OFF = (libvirt.VIR_DOMAIN_SHUTOFF, libvirt.VIR_DOMAIN_SHUTOFF_CRASHED)
 _DESTROYED = (libvirt.VIR_DOMAIN_SHUTOFF, libvirt.VIR_DOMAIN_SHUTOFF_DESTROYED)
 _PAUSED = (libvirt.VIR_DOMAIN_PAUSED, libvirt.VIR_DOMAIN_PAUSED_USER)
 
-_XML = (
-    "<domain xmlns:qemu='http://libvirt.org/schemas/domain/qemu/1.0'><qemu:commandline>"
-    "<qemu:arg value='-netdev'/><qemu:arg value='user,id=n,hostfwd=tcp:127.0.0.1:2222-:22'/>"
-    "</qemu:commandline></domain>"
+_XML = owned_domain_xml(
+    _SYSTEM,
+    os=(
+        "<qemu:commandline xmlns:qemu='http://libvirt.org/schemas/domain/qemu/1.0'>"
+        "<qemu:arg value='-netdev'/>"
+        "<qemu:arg value='user,id=n,hostfwd=tcp:127.0.0.1:2222-:22'/>"
+        "</qemu:commandline>"
+    ),
 )
 
 
@@ -158,7 +163,7 @@ def test_one_missed_answer_of_the_ssh_server_is_not_silence(host: _Host) -> None
         (_KDUMP, [1.0, 0.003], CrashAnswer.NOT_SEEN),  # a crash kernel works, it does not spin
     ],
 )
-@pytest.mark.parametrize("xml", [_XML, "<domain/>"])
+@pytest.mark.parametrize("xml", [_XML, owned_domain_xml(_SYSTEM)])
 def test_without_ssh_the_virtual_cpus_are_the_second_sign(
     host: _Host, text: bytes, shares: list[float], answer: CrashAnswer, xml: str
 ) -> None:

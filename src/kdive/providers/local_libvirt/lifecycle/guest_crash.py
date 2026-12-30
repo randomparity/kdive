@@ -25,12 +25,14 @@ import libvirt
 
 import kdive.config as config
 from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.providers.local_libvirt.lifecycle.boot.owned_domain import require_owned_domain
 from kdive.providers.local_libvirt.lifecycle.connect import real_ssh_connect
 from kdive.providers.local_libvirt.settings import LIBVIRT_URI
 from kdive.providers.ports.guest_crash import CrashAnswer, guest_not_running
 from kdive.providers.shared.libvirt_xml import recorded_ssh_port
 from kdive.providers.shared.runtime_paths import (
     console_log_path,
+    overlay_path,
     read_boot_log,
     system_id_from_domain_name,
 )
@@ -137,7 +139,9 @@ class LocalLibvirtGuestCrash:
         try:
             conn = self._connect()
             try:
-                return question(conn.lookupByName(domain_name))
+                domain = conn.lookupByName(domain_name)
+                require_owned_domain(domain.XMLDesc(0), domain_name, overlay_path)
+                return question(domain)
             finally:
                 with suppress(libvirt.libvirtError):
                     conn.close()

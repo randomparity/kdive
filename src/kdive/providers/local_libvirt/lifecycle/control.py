@@ -36,10 +36,12 @@ from kdive.domain.operations.jobs import PowerAction
 from kdive.domain.operations.sysrq import MAY_LACK_HANDLER, SYSRQ_HEADERS, SYSRQ_HELP
 from kdive.domain.platform.arch_traits import arch_traits
 from kdive.providers.infra.libvirt_event_loop import ensure_libvirt_event_loop
+from kdive.providers.local_libvirt.lifecycle.boot.owned_domain import require_owned_domain
 from kdive.providers.local_libvirt.lifecycle.power import clean_shutdown_bound_s, power_off
 from kdive.providers.local_libvirt.lifecycle.storage import prepare_console_for_domain
 from kdive.providers.local_libvirt.settings import LIBVIRT_URI
 from kdive.providers.ports.lifecycle import Controller as Controller
+from kdive.providers.shared.runtime_paths import overlay_path
 
 _log = logging.getLogger(__name__)
 
@@ -343,10 +345,14 @@ class LocalLibvirtControl:
             raise self._control_failure("connecting to libvirt for", "control") from exc
 
     def _lookup(self, conn: _LibvirtConn, domain_name: str) -> _LibvirtDomain:
+        """Return the System's domain; another domain of its name is refused (#3949)."""
         try:
-            return conn.lookupByName(domain_name)
+            domain = conn.lookupByName(domain_name)
+            xml = domain.XMLDesc(0)
         except libvirt.libvirtError as exc:
             raise self._control_failure("looking up", domain_name) from exc
+        require_owned_domain(xml, domain_name, overlay_path)
+        return domain
 
     def _apply_power(self, domain: _LibvirtDomain, domain_name: str, action: PowerAction) -> None:
         try:

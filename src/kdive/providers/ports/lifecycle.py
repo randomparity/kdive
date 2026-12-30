@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Literal, NamedTuple, Protocol
+from typing import Literal, NamedTuple, Protocol, TypeGuard
 from uuid import UUID
 
 from kdive.domain.capture import CaptureMethod
@@ -52,6 +52,14 @@ def domain_ownership_refusal(domain_name: str) -> CategorizedError:
         category=ErrorCategory.CONFLICT,
         details={"reason": "domain_ownership_unproved", "domain": domain_name},
         terminal=True,
+    )
+
+
+def is_domain_ownership_refusal(error: BaseException) -> TypeGuard[CategorizedError]:
+    """Whether ``error`` is :func:`domain_ownership_refusal`, so that nothing was touched."""
+    return (
+        isinstance(error, CategorizedError)
+        and error.details.get("reason") == "domain_ownership_unproved"
     )
 
 

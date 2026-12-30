@@ -34,7 +34,7 @@ from kdive.jobs.provider_context import set_provider_kind, take_provider_kind
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderBinding, ProviderResolver
 from kdive.providers.core.runtime import ChangeRecovery, SystemHandleResolver
-from kdive.providers.ports.lifecycle import Controller
+from kdive.providers.ports.lifecycle import Controller, is_domain_ownership_refusal
 from kdive.security import audit
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.services.effects import (
@@ -163,7 +163,8 @@ async def power_handler(
     except Exception as exc:
         if recovery.reply_lost(exc):
             raise ReturnUnsaved(change, None) from exc
-        reported = exc if action in _REPEATABLE else _not_repeated(exc, action)
+        unchanged = action in _REPEATABLE or is_domain_ownership_refusal(exc)
+        reported = exc if unchanged else _not_repeated(exc, action)
         failure = describe_failure(job, reported, secret_registry)
         fail = functools.partial(fail_job, conn, job, failure, credential=incarnation_credential)
         return await end(change, EffectResult.PARTIAL, fail, failure=reported)
