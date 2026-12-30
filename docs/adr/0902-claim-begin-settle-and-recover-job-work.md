@@ -1169,8 +1169,10 @@ and leaves the System `crashed`. It does not change the guest disk.
 
 - **Age.** A provider that reads a core from the guest disk reports the time of the file. A core from
   before the forced crash that was seen is refused with `vmcore_older_than_crash`. The start of that
-  crash is `begun_at` of its recorded change, which is saved before the guest is asked to crash. A dated
-  core of a System without such a record is refused too. No other method is tried.
+  crash is `begun_at` of the recorded change of the request that was seen, which is saved before the guest
+  is asked to crash. A dated core of a System without such a record is refused too; this replaces what the
+  amendment on capturing a vmcore allows for a System that crashed before migration 0226. No other method
+  is tried.
 - **Kernel.** If the core and the Run both have a build ID and they differ, the job fails with
   `vmcore_other_kernel`. The Run whose kernel crashed can still ask. A Run without a recorded build ID
   gets the core as before.
@@ -1182,7 +1184,8 @@ machine. The dump ends at least some seconds after the request.
 **Limits.** A guest whose clock was changed, or a database on a host with another clock, can cause a right
 core to be refused or an old one to be accepted. A root user in the guest can forge a core or its time.
 Remote libvirt does not report the time of a kdump core, so its age is not checked. A host dump reads the
-guest during the capture and needs no time.
+guest during the capture and needs no time. A host dump of a guest that has restarted since the crash holds
+the memory of the new start, and nothing checks that.
 
 **Considered and rejected**
 

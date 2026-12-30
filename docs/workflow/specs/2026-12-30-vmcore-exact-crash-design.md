@@ -44,7 +44,8 @@ Not changed: the 120-second forced power-off, installs and boot (#3948), ownersh
 ## Validation
 
 - Other kernel build. Mode: focused-test. `tests/integration/ownership/test_converted_capture.py`;
-  red: the job succeeds; green: `just test-verbose` on that file.
+  red: the job succeeds; green: `just test-verbose` on that file. It also shows that the right Run
+  fetches after a refusal, and that a newer core and a Run without a build ID are published.
 - Older core and missing crash record. Mode: focused-test. Same file, same red and green.
 - File time from the guest disk. Mode: focused-test.
   `tests/providers/local_libvirt/retrieve/`: red: no `core_written_at`; green: `just test-verbose`
