@@ -124,3 +124,14 @@ def test_disks_are_released_from_the_systems_domain_and_after_it_is_gone(tmp_pat
         LocalDeviceVolumes(str(tmp_path)).remove_all(_Conn(domain), _NAME)
 
         assert not disk.exists()
+
+
+def test_disks_are_released_under_a_root_written_with_a_trailing_slash(tmp_path: Path) -> None:
+    root = f"{tmp_path}/"
+    # Provisioning joins the configured string as it is, so the definition keeps both slashes.
+    owned = owned_domain_xml(_SYS, disk=f"{root}/{overlay_name(_SYS)}")
+    disk = _disk(tmp_path)
+
+    LocalDeviceVolumes(root).remove_all(_Conn(_Domain(owned)), _NAME)
+
+    assert not disk.exists()
