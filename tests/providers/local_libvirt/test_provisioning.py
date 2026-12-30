@@ -60,7 +60,8 @@ from kdive.providers.shared.libvirt_xml import (
     recorded_gdb_port,
     recorded_ssh_port,
 )
-from tests.providers.local_libvirt.fakes import libvirt_error
+from kdive.providers.shared.runtime_paths import system_id_from_domain_name
+from tests.providers.local_libvirt.fakes import libvirt_error, owned_domain_xml
 
 _SYS = UUID("11111111-1111-1111-1111-111111111111")
 _DISK = "/var/lib/kdive/rootfs/fedora-40.qcow2"
@@ -735,11 +736,12 @@ class _ProvDomain:
     active: bool = False  # already running before this provision (a lease-reclaimed retry)
 
     def XMLDesc(self, flags: int = 0) -> str:  # noqa: N802 - mirrors the libvirt binding name
-        return (
-            self.xml_desc
-            if self.xml_desc is not None
-            else f"<domain><name>{self.domain_name}</name></domain>"
-        )
+        if self.xml_desc is not None:
+            return self.xml_desc
+        system_id = system_id_from_domain_name(self.domain_name)
+        if system_id is None:  # not a System's domain
+            return f"<domain><name>{self.domain_name}</name></domain>"
+        return owned_domain_xml(system_id)
 
     def create(self) -> int:
         if self.create_error is not None:
@@ -1486,7 +1488,12 @@ def test_provision_gdbstub_allocates_a_fresh_port_when_no_prior_domain() -> None
 def test_provision_gdbstub_reuses_the_recorded_port_on_retry() -> None:
     name = domain_name_for(_SYS)
     recorded = render_domain_xml(
-        _SYS, _gdb_profile(), disk_path=_DISK, gdb_port=6666, ssh_port=40023, kernel_path=_KERNEL
+        _SYS,
+        _gdb_profile(),
+        disk_path=overlay_path(_SYS),
+        gdb_port=6666,
+        ssh_port=40023,
+        kernel_path=_KERNEL,
     )
     conn = _ProvConn(defined={name: _ProvDomain(name, xml_desc=recorded)})
 
@@ -1563,7 +1570,7 @@ def test_provision_ssh_allocates_a_fresh_port_when_no_prior_domain() -> None:
 def test_provision_ssh_reuses_the_recorded_port_on_retry() -> None:
     name = domain_name_for(_SYS)
     recorded = render_domain_xml(
-        _SYS, _ssh_profile(), disk_path=_DISK, ssh_port=40023, kernel_path=_KERNEL
+        _SYS, _ssh_profile(), disk_path=overlay_path(_SYS), ssh_port=40023, kernel_path=_KERNEL
     )
     conn = _ProvConn(defined={name: _ProvDomain(name, xml_desc=recorded)})
 
@@ -3075,3 +3082,59 @@ def test_from_env_wires_real_first_boot_readiness() -> None:
 
 def test_directly_built_provisioner_does_not_wait() -> None:
     assert _prov(_ProvConn())._first_boot_readiness is None
+
+
+# --- ownership before destroy and redefine (#3947) ------------------------------------------
+
+
+def _foreign(name: str, *, active: bool = False) -> _ProvDomain:
+    return _ProvDomain(name, xml_desc=f"<domain><name>{name}</name></domain>", active=active)
+
+
+def test_teardown_leaves_a_foreign_domain_and_every_file() -> None:
+    name = domain_name_for(_SYS)
+    dom = _foreign(name)
+    removed: list[str] = []
+    prov = _prov(
+        _ProvConn(defined={name: dom}),
+        remove_overlay=removed.append,
+        remove_baseline=removed.append,
+    )
+
+    with pytest.raises(CategorizedError) as caught:
+        prov.teardown(name)
+
+    assert caught.value.details["reason"] == "domain_ownership_unproved"
+    assert (dom.destroyed, dom.undefined, removed) == (False, False, [])
+
+
+@pytest.mark.parametrize("active", [False, True])
+def test_provision_does_not_redefine_a_foreign_domain(active: bool) -> None:
+    name = domain_name_for(_SYS)
+    dom = _foreign(name, active=active)
+    conn = _ProvConn(defined={name: dom})
+    truncated: list[Path] = []
+
+    with pytest.raises(CategorizedError) as caught:
+        _prov(conn, prepare_console_log=truncated.append).provision(_SYS, _profile())
+
+    assert caught.value.details["reason"] == "domain_ownership_unproved"
+    assert (conn.recorded_xml, truncated) == ([], [])
+    assert (dom.created, dom.destroyed, dom.undefined) == (False, False, False)
+
+
+def test_a_failed_define_does_not_destroy_the_domain_that_took_the_name() -> None:
+    """A foreign domain can appear after the lookup, which is why libvirt refuses the define."""
+    name = domain_name_for(_SYS)
+    dom = _foreign(name, active=True)
+
+    class _Taken(_ProvConn):
+        def defineXML(self, xml: str) -> _ProvDomain:
+            self.defined[name] = dom
+            raise libvirt_error(libvirt.VIR_ERR_OPERATION_FAILED)
+
+    with pytest.raises(CategorizedError) as caught:
+        _prov(_Taken()).provision(_SYS, _profile())
+
+    assert caught.value.category is ErrorCategory.PROVISIONING_FAILURE
+    assert (dom.destroyed, dom.undefined) == (False, False)
