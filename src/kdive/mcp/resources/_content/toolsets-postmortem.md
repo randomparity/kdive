@@ -48,8 +48,10 @@ up to 120 seconds for the guest to turn itself off after its dump. If it is stil
 dump hangs, or if its `final_action` is not `poweroff`.
 
 KDIVE gives no new way into a `crashed` System: `systems.ssh_info`, `systems.authorize_ssh_key`,
-`control.power` and SysRq need a `ready` one. Turn such a guest off only when the console shows that
-it has started again, or that its dump hangs:
+`control.power` and SysRq need a `ready` one. The core stays on the guest disk until the guest is
+turned off. First read the console (`runs.get`, `refs.latest_console`) and turn such a guest off only
+when it shows that the guest has started again, or that its dump hangs, because turning it off
+during a dump loses the core:
 
 - If you authorized an SSH key before the crash and noted the port from `systems.ssh_info`, run
   `ssh -i <key> -p <port> root@127.0.0.1 poweroff` on the worker host. This works only on a guest

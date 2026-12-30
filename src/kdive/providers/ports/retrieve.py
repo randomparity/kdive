@@ -31,9 +31,10 @@ def guest_still_running(system_id: UUID) -> CategorizedError:
     """A kdump capture whose guest has not turned itself off, so its dump may be unfinished."""
     return CategorizedError(
         "the guest has not turned itself off, so its dump may not be finished. KDIVE left the "
-        "guest on and did not read its disk. Call vmcore.fetch again when the guest is off. If it "
-        "stays on, turn it off from inside the guest or ask the host operator; a dump that is not "
-        "finished is then lost",
+        "guest on and did not read its disk. Call vmcore.fetch again when the guest is off; until "
+        "then the core stays on the disk. If it stays on, first check on the console that the dump "
+        "has ended, because turning the guest off during a dump loses the core. Then turn it off "
+        "with an SSH key authorized before the crash, or ask the host operator",
         category=ErrorCategory.READINESS_FAILURE,
         details={"reason": "kdump_guest_still_running", "system_id": str(system_id)},
     )
