@@ -213,7 +213,7 @@ async def _during_the_first_stop(case: Metered, act: Callable[[], Awaitable[None
 def test_the_slot_stays_held_when_the_machine_moves_to_another_resource(
     migrated_url: str, authority_role_dsns: Dsns, bucket: Bucket, queued: bool
 ) -> None:
-    """A queued request asks for the kind: one for the cordoned first row would wait for ever."""
+    """A queued request for the kind moves along; one for the cordoned first row stays queued."""
 
     async def drive(case: Metered) -> None:
         pool, first = case.world.pool, case.resource
@@ -221,6 +221,7 @@ def test_the_slot_stays_held_when_the_machine_moves_to_another_resource(
         twin = await _twin(case)
         if queued:
             await case.queue_competitor(by_kind=True)
+            await case.queue_waiter()
 
         async def move() -> None:
             response = await set_resource_scheduling(
@@ -237,6 +238,9 @@ def test_the_slot_stays_held_when_the_machine_moves_to_another_resource(
         await _during_the_first_stop(case, move)
         await case.granted()
         assert await case.granted_on() == twin
+        if queued:
+            await _release_competitor(case)
+            assert await case.waiter() == "requested", "the cordoned row was granted"
         await case.finished(effects=ONCE)
 
     run_metered(migrated_url, authority_role_dsns, bucket, drive)

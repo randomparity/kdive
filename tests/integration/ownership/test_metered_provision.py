@@ -35,8 +35,11 @@ from tests.integration.ownership.resources import Bucket
 CLEANED = ("teardown", "completed")
 
 _FAILED_BY_REPAIR: Entry = ("systems", "systems.provision", "provisioning->failed", *RECONCILER)
+# This is today's behaviour, not a guarantee: a new entry only changes these lists.
 # A pass queues the teardown of an orphaned System before it settles an ended job. So a canceled
-# System is not yet failed when its teardown is queued, and no entry records that teardown.
+# System is not yet failed when its teardown is queued, and no entry records that. A failed System
+# stays failed, so no entry records the end of its cleanup either: the effect row
+# (teardown, completed) and the job record it, and free the slot.
 _ENDED_BADLY: dict[str, list[Entry]] = {
     "canceled": [
         ("jobs", "jobs.cancel", "provision:running->canceled", *USER),

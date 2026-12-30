@@ -306,7 +306,7 @@ class Metered:
 
         ``forced`` counts the forced releases that were asked for; ``finished`` asks for one.
         """
-        jobs = [job["id"] for kind in ("provision", "teardown") for job in await self.jobs(kind)]
+        jobs = [job["id"] for job in await self.world.rows("SELECT id FROM jobs")]
         rows = await self.world.rows(
             "SELECT object_kind, tool, transition, principal, agent_session FROM audit_log "
             "WHERE object_id = ANY(%s)",
