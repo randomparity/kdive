@@ -973,6 +973,7 @@ def test_concurrent_same_identity_uploads_cannot_both_register(migrated_url: str
         registered = [r for r in results if not isinstance(r, CategorizedError)]
         # Exactly one attempt owns the row it registers; the superseded one is told so.
         assert len(conflicts) == 1
+        assert conflicts[0] is results[0]  # the first upload is the replaced one
         assert conflicts[0].category is ErrorCategory.CONFLICT
         assert "superseded" in str(conflicts[0])
         assert len(registered) == 1
