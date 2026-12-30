@@ -1,7 +1,8 @@
 # Does the ownership backend keep its guarantees? (#3946)
 
 **Yes, together with PR #4099.** Each guarantee that was broken on purpose made a test fail, after
-tests were added for the checks that no test protected. One discrepancy with [ADR
+tests were added for the checks that no test protected, with one exception in traffic capture, an
+action that is not converted yet. One discrepancy with [ADR
 0902](../../adr/0902-claim-begin-settle-and-recover-job-work.md) was found:
 [#4096](https://github.com/randomparity/kdive/issues/4096), a debugger runtime that could make a call
 without recording it. PR #4099 fixes it. No discrepancy is open. #3934 stays blocked until PR #4099
@@ -25,7 +26,7 @@ failure message was read. Where no test failed, the check was sorted:
 - **redundant**: another check or database rule refuses the same case, shown by removing both;
 - **unprotected**: a test was added, which fails under the fault and passes without it.
 
-233 faults ran; the pull request of this record lists them. The ownership suite alone
+234 faults ran; the pull request of this record lists them. The ownership suite alone
 passed (721 tests) on `7979b3379` before the first fault. The cases for host IDs and lost database
 replies were added after the first round.
 
@@ -117,6 +118,9 @@ among them.
 - A host restart. A new boot is a new boot ID in the database.
 - The actions that record no change yet: snapshots, attached devices, traffic capture, `drgn-live`
   calls and `resume` (#3951).
+- An ended worker in traffic capture. `capture_authenticated_worker` refuses a worker that is not
+  active. With that check removed, no test failed, and this work neither added a test nor looked for
+  a second check. #3951 converts traffic capture.
 - A lost database reply at the network level. The tests raise after the commit, or end the database
   sessions.
 - Faults that were not built: splitting the transaction in which the reconciler closes a change, and
