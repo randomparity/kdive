@@ -96,6 +96,16 @@ _CHANGES_AND_ENDPOINTS: dict[str, _Call] = {
     "ssh_endpoint": lambda i: FaultInjectConnect(i).recorded_ssh_endpoint(SystemHandle(_NAME)),
     "crash_mark": lambda inventory: inventory.mark(_NAME),
     "crash_read": lambda inventory: inventory.crashed_since(_NAME, "1:0"),
+    "plug": lambda i: FaultInjectHotplug(i, None).plug(_NAME, _DISK),
+    "unplug": lambda i: FaultInjectHotplug(i, None).unplug(
+        _NAME, _DISK.device_id, None, kind=HotplugDeviceKind.DISK
+    ),
+    "force_unplug": lambda i: FaultInjectHotplug(i, None).force_unplug(
+        _NAME, _DISK.device_id, None, kind=HotplugDeviceKind.DISK
+    ),
+    "is_attached": lambda i: FaultInjectHotplug(i, None).is_attached(
+        _NAME, _DISK.device_id, None, kind=HotplugDeviceKind.DISK
+    ),
 }
 
 

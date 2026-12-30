@@ -60,7 +60,7 @@ from kdive.profiles.provisioning import ProvisioningProfile, profile_digest
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderBinding, ProviderResolver
 from kdive.providers.core.runtime import ChangeRecovery, ProviderRuntime, SystemHandleResolver
-from kdive.providers.ports.lifecycle import Snapshotter
+from kdive.providers.ports.lifecycle import Snapshotter, is_domain_ownership_refusal
 from kdive.security import audit
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.security.secrets.system_bootstrap_key import (
@@ -648,13 +648,34 @@ async def _commit_restore_result(
             )
 
 
+async def _return_refused_restore(
+    conn: AsyncConnection, job: Job, system_id: UUID, project: str
+) -> None:
+    """``restoring -> ready`` for a refused revert; the device rows still hold."""
+    async with conn.transaction(), advisory_xact_lock(conn, LockScope.SYSTEM, system_id):
+        if await _locked_system_state(conn, system_id) is SystemState.RESTORING:
+            await SYSTEMS.update_state(conn, system_id, SystemState.READY)
+            await audit_transition(
+                conn,
+                job,
+                project=project,
+                object_id=system_id,
+                transition="restoring->ready",
+                tool="systems.restore",
+            )
+
+
 async def restore_handler(
     conn: AsyncConnection,
     job: Job,
     *,
     resolver: ProviderResolver,
 ) -> str | None:
-    """Revert the domain and drive ``restoring -> ready|paused`` (or ``failed`` on error)."""
+    """Revert the domain and drive ``restoring -> ready|paused``.
+
+    A provider error drives ``restoring -> failed``. A domain the provider refuses as not proved
+    to be the System's was not reverted, so that System returns to ``ready`` (#3949).
+    """
     payload = load_payload(job, RestorePayload)
     system_id = UUID(payload.system_id)
     system = await SYSTEMS.get(conn, system_id)
@@ -678,6 +699,9 @@ async def restore_handler(
             )
         )
     except CategorizedError as exc:
+        if is_domain_ownership_refusal(exc):
+            await _return_refused_restore(conn, job, system_id, system.project)
+            raise
         # A half-reverted guest is indeterminate: route RESTORING -> FAILED, never back to READY.
         await _record_system_failure(
             conn,

@@ -7,6 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
+from unittest import mock
 from uuid import UUID
 
 import libvirt
@@ -14,6 +15,7 @@ import pytest
 
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import PowerAction
+from kdive.providers.local_libvirt.lifecycle import hotplug as hotplug_module
 from kdive.providers.local_libvirt.lifecycle.boot.owned_domain import require_owned_domain
 from kdive.providers.local_libvirt.lifecycle.connect import (
     LocalLibvirtConnect,
@@ -22,10 +24,15 @@ from kdive.providers.local_libvirt.lifecycle.connect import (
 )
 from kdive.providers.local_libvirt.lifecycle.control import LocalLibvirtControl
 from kdive.providers.local_libvirt.lifecycle.guest_crash import LocalLibvirtGuestCrash
-from kdive.providers.local_libvirt.lifecycle.hotplug import LocalDeviceVolumes
+from kdive.providers.local_libvirt.lifecycle.hotplug import LocalDeviceVolumes, build_local_hotplug
 from kdive.providers.local_libvirt.lifecycle.snapshot import LocalLibvirtSnapshotter
 from kdive.providers.ports.handles import SystemHandle
-from kdive.providers.ports.lifecycle import DebugTransportKind
+from kdive.providers.ports.lifecycle import (
+    DebugTransportKind,
+    DeviceHotplugger,
+    DeviceSpec,
+    HotplugDeviceKind,
+)
 from kdive.providers.shared.runtime_paths import (
     domain_name_for,
     overlay_name,
@@ -253,6 +260,29 @@ def _transport(kind: DebugTransportKind) -> Callable[[Any, list[str], Path], obj
     return open_
 
 
+def _snapshot(
+    change: Callable[[LocalLibvirtSnapshotter], object],
+) -> Callable[[Any, list[str], Path], object]:
+    return lambda conn, prepared, _root: change(
+        LocalLibvirtSnapshotter(connect=lambda: conn, prepare_console=prepared.append)
+    )
+
+
+_DEVICE = "33333333-3333-3333-3333-333333333333"
+_DISK_KIND = HotplugDeviceKind.DISK
+
+
+def _device(
+    change: Callable[[DeviceHotplugger], object],
+) -> Callable[[Any, list[str], Path], object]:
+    def apply(conn: Any, _prepared: list[str], root: Path) -> object:
+        port = build_local_hotplug(host_uri="test:///", volumes=LocalDeviceVolumes(str(root)))
+        with mock.patch.object(hotplug_module.libvirt, "open", return_value=conn):
+            return change(port)
+
+    return apply
+
+
 _OPERATIONS: dict[str, Callable[[Any, list[str], Path], object]] = {
     **{f"power {action.value}": _power(action) for action in PowerAction},
     "forced crash": lambda conn, prepared, _root: _control(conn, prepared).force_crash(_NAME),
@@ -261,6 +291,16 @@ _OPERATIONS: dict[str, Callable[[Any, list[str], Path], object]] = {
     "crash read": _crashed_since,
     "gdb port": _transport("gdbstub"),
     "SSH port": _transport("drgn-live"),
+    "snapshot create": _snapshot(lambda port: port.create(_NAME, "cp", include_memory=True)),
+    "snapshot revert": _snapshot(lambda port: port.revert(_NAME, "cp", start_paused=False)),
+    "snapshot delete": _snapshot(lambda port: port.delete(_NAME, "cp")),
+    "plug": _device(
+        lambda port: port.plug(_NAME, DeviceSpec(_DISK_KIND, _DEVICE, network=None, size_gb=1))
+    ),
+    "unplug": _device(lambda port: port.unplug(_NAME, _DEVICE, None, kind=_DISK_KIND)),
+    "attachment read": _device(
+        lambda port: port.is_attached(_NAME, _DEVICE, None, kind=_DISK_KIND)
+    ),
 }
 
 

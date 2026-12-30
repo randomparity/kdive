@@ -28,6 +28,7 @@ from kdive.jobs.handlers.control.control import power_handler
 from kdive.jobs.handlers.systems import reprovision_handler, restore_handler, teardown_handler
 from kdive.jobs.payloads import Authorizing, PowerPayload, ReprovisionPayload, TeardownPayload
 from kdive.profiles.provisioning import ProvisioningProfile, profile_digest
+from kdive.providers.ports.lifecycle import domain_ownership_refusal
 from kdive.providers.shared.runtime_paths import domain_name_for
 from kdive.services.effects import last_change
 from kdive.services.systems.reclaim import reclaim_system_core_after_provider_teardown
@@ -302,6 +303,39 @@ def test_a_failed_restore_leaves_the_rows_alone(
         assert (await _states(owner, sid))[rows[SystemDeviceState.ATTACHED]] is (
             SystemDeviceState.ATTACHED
         )
+
+    _run(migrated_url, authority_role_dsns, scenario, system_state=SystemState.RESTORING)
+
+
+def test_a_refused_restore_keeps_the_system_ready_and_its_devices(
+    migrated_url: str, authority_role_dsns: _RoleDsns
+) -> None:
+    class _Refusing(_Snapshotter):
+        def revert(self, domain_name: str, name: str, *, start_paused: bool) -> None:
+            raise domain_ownership_refusal(domain_name)
+
+    async def scenario(
+        owner: psycopg.AsyncConnection, pool: AsyncConnectionPool, sid: UUID
+    ) -> None:
+        rows = await _seed_rows(owner, sid)
+        async with pool.connection() as conn:
+            with pytest.raises(CategorizedError) as caught:
+                await restore_handler(
+                    conn,
+                    _job(JobKind.RESTORE, sid, name="cp", start_paused=True),
+                    resolver=provider_resolver(snapshotter=_Refusing()),
+                )
+
+        assert caught.value.terminal
+        assert (await _states(owner, sid))[rows[SystemDeviceState.ATTACHED]] is (
+            SystemDeviceState.ATTACHED
+        )
+        cursor = await owner.execute("SELECT state FROM systems WHERE id = %s", (sid,))
+        assert await cursor.fetchone() == (SystemState.READY.value,)
+        cursor = await owner.execute(
+            "SELECT transition FROM audit_log WHERE object_id = %s", (sid,)
+        )
+        assert await cursor.fetchall() == [("restoring->ready",)]
 
     _run(migrated_url, authority_role_dsns, scenario, system_state=SystemState.RESTORING)
 

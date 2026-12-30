@@ -17,6 +17,7 @@ from kdive.providers.shared.runtime_paths import domain_name_for
 from tests.providers.local_libvirt.fakes import owned_domain_xml
 
 _SYS = UUID("11111111-1111-1111-1111-111111111111")
+_NAME = domain_name_for(_SYS)
 
 
 class _FakeSnapshot:
@@ -105,7 +106,7 @@ def _snapshotter(domain: _FakeDomain | None) -> tuple[LocalLibvirtSnapshotter, _
 def test_create_memory_uses_no_disk_only_flag() -> None:
     domain = _FakeDomain()
     snap, conn = _snapshotter(domain)
-    snap.create("dom", "before-bug", include_memory=True)
+    snap.create(_NAME, "before-bug", include_memory=True)
     assert domain.created == [("before-bug", 0)]  # full system checkpoint, no DISK_ONLY flag
     assert conn.closed is True
 
@@ -113,7 +114,7 @@ def test_create_memory_uses_no_disk_only_flag() -> None:
 def test_create_disk_only_passes_disk_only_flag() -> None:
     domain = _FakeDomain()
     snap, _ = _snapshotter(domain)
-    snap.create("dom", "fsonly", include_memory=False)
+    snap.create(_NAME, "fsonly", include_memory=False)
     assert domain.created == [("fsonly", libvirt.VIR_DOMAIN_SNAPSHOT_CREATE_DISK_ONLY)]
 
 
@@ -122,7 +123,7 @@ def test_create_predeletes_existing_same_name_snapshot() -> None:
     stale = _FakeSnapshot("before-bug")
     domain.snapshots["before-bug"] = stale
     snap, _ = _snapshotter(domain)
-    snap.create("dom", "before-bug", include_memory=True)
+    snap.create(_NAME, "before-bug", include_memory=True)
     # The stale snapshot is deleted before the fresh create, so a recycled name is clean.
     assert stale.deleted is True
 
@@ -131,8 +132,8 @@ def test_revert_running_and_paused_flags() -> None:
     domain = _FakeDomain()
     domain.snapshots["cp"] = _FakeSnapshot("cp")
     snap, _ = _snapshotter(domain)
-    snap.revert("dom", "cp", start_paused=False)
-    snap.revert("dom", "cp", start_paused=True)
+    snap.revert(_NAME, "cp", start_paused=False)
+    snap.revert(_NAME, "cp", start_paused=True)
     assert domain.reverted == [
         ("cp", libvirt.VIR_DOMAIN_SNAPSHOT_REVERT_RUNNING),
         ("cp", libvirt.VIR_DOMAIN_SNAPSHOT_REVERT_PAUSED),
@@ -145,7 +146,7 @@ def test_revert_of_inactive_domain_truncates_before_the_boot() -> None:
     domain = _FakeDomain(active=False)
     domain.snapshots["cp"] = _FakeSnapshot("cp")
     snap, _ = _snapshotter(domain)
-    snap.revert("dom", "cp", start_paused=False)
+    snap.revert(_NAME, "cp", start_paused=False)
     assert domain.calls == ["prepare", "revert"]
 
 
@@ -154,7 +155,7 @@ def test_revert_of_running_domain_never_truncates() -> None:
     domain = _FakeDomain(active=True)
     domain.snapshots["cp"] = _FakeSnapshot("cp")
     snap, _ = _snapshotter(domain)
-    snap.revert("dom", "cp", start_paused=False)
+    snap.revert(_NAME, "cp", start_paused=False)
     assert domain.calls == ["revert"]
 
 
@@ -162,14 +163,14 @@ def test_revert_missing_snapshot_is_configuration_error() -> None:
     domain = _FakeDomain()
     snap, _ = _snapshotter(domain)
     with pytest.raises(CategorizedError) as exc:
-        snap.revert("dom", "gone", start_paused=False)
+        snap.revert(_NAME, "gone", start_paused=False)
     assert exc.value.category is ErrorCategory.CONFIGURATION_ERROR
 
 
 def test_delete_is_idempotent_when_absent() -> None:
     domain = _FakeDomain()
     snap, _ = _snapshotter(domain)
-    snap.delete("dom", "never-made")  # no snapshot, no error
+    snap.delete(_NAME, "never-made")  # no snapshot, no error
 
 
 def test_delete_all_removes_every_snapshot() -> None:
@@ -177,17 +178,17 @@ def test_delete_all_removes_every_snapshot() -> None:
     a, b = _FakeSnapshot("a"), _FakeSnapshot("b")
     domain.snapshots = {"a": a, "b": b}
     snap, _ = _snapshotter(domain)
-    snap.delete_all(domain_name_for(_SYS))
+    snap.delete_all(_NAME)
     assert a.deleted and b.deleted
 
 
 def test_delete_all_on_absent_domain_is_noop() -> None:
     snap, _ = _snapshotter(None)  # lookupByName raises VIR_ERR_NO_DOMAIN
-    snap.delete_all("dom")  # idempotent: absent domain is success
+    snap.delete_all(_NAME)  # idempotent: absent domain is success
 
 
 def test_create_on_absent_domain_is_infrastructure_failure() -> None:
     snap, _ = _snapshotter(None)
     with pytest.raises(CategorizedError) as exc:
-        snap.create("dom", "cp", include_memory=True)
+        snap.create(_NAME, "cp", include_memory=True)
     assert exc.value.category is ErrorCategory.INFRASTRUCTURE_FAILURE

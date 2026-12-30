@@ -50,7 +50,12 @@ from kdive.jobs.provider_context import set_provider_kind, take_provider_kind
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import SystemHandleResolver
-from kdive.providers.ports.lifecycle import DeviceHotplugger, DeviceSpec, HotplugDeviceKind
+from kdive.providers.ports.lifecycle import (
+    DeviceHotplugger,
+    DeviceSpec,
+    HotplugDeviceKind,
+    is_domain_ownership_refusal,
+)
 from kdive.security.secrets.redaction import Redactor
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.services.effects import require_free
@@ -349,7 +354,8 @@ async def _plug_device(
         spec = DeviceSpec(HotplugDeviceKind(row.kind), str(device_id), row.network, row.size_gb)
         await _drive_plug(attempt, hotplugger, domain, spec, window_s, poll_interval_s)
     except CategorizedError as exc:
-        if exc.category is ErrorCategory.CONFIGURATION_ERROR and await _nothing_attached(
+        rejected = exc.category is ErrorCategory.CONFIGURATION_ERROR
+        if (rejected or is_domain_ownership_refusal(exc)) and await _nothing_attached(
             conn, system_id, device_id
         ):
             await _delete_row(attempt, device_id)
@@ -486,8 +492,8 @@ async def _settle_failed_unplug(
     redactor: Redactor,
 ) -> None:
     """Place the row after a failed un-plug: back where it started, or ``failed``."""
-    returns = error.details.get("reason") in _REFUSAL_REASONS or (
-        error.details.get("reason") == "system_not_ready"
+    returns = is_domain_ownership_refusal(error) or (
+        error.details.get("reason") in {*_REFUSAL_REASONS, "system_not_ready"}
     )
     if not returns:
         await _settle(attempt, device_id, SystemDeviceState.FAILED, detail=_detail(redactor, error))
