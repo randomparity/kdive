@@ -511,7 +511,7 @@ async def test_a_host_that_does_not_answer_proves_nothing(fleet: Fleet) -> None:
 
 
 async def test_two_passes_at_once_do_not_lose_a_block(fleet: Fleet) -> None:
-    """``ops.reconcile_now`` runs beside the reconciler; one of them can have an older listing."""
+    """Two reconcilers can run at once; one of them can have an older listing."""
     await fleet.leak()
     await fleet.sweep()
     (name,) = await fleet.records()

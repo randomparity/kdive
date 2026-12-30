@@ -55,7 +55,6 @@ from kdive.mcp.tools.reports import generate as reports_generate
 from kdive.observability.debug_session_telemetry import DebugSessionTelemetry
 from kdive.providers.assembly.diagnostics import diagnostic_provider_contributions
 from kdive.providers.core.resolver import ProviderResolver
-from kdive.providers.infra.reaping import CaptureReaper, DumpVolumeReaper, InfraReaper
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.store.assembly import ObjectStoreAssembly
 from kdive.worker_lifecycle.contracts import WorkerDeathVerifier
@@ -68,9 +67,6 @@ class AppAssembly:
     resolver: ProviderResolver
     debug_runtime: DebugRuntimeResolver
     secret_registry: SecretRegistry
-    reaper: InfraReaper
-    dump_volume_reaper: DumpVolumeReaper
-    capture_reapers: Mapping[str, CaptureReaper]
     object_stores: ObjectStoreAssembly
     debug_session_telemetry: DebugSessionTelemetry
     worker_death_verifier: WorkerDeathVerifier | None
@@ -96,28 +92,6 @@ def _pool_only_plane_registrar(
 def _gateway_tools_registrar(resolver: ProviderResolver) -> PlaneRegistrar:
     def _register(app: FastMCP, _pool: AsyncConnectionPool) -> None:
         gateway.register(app, resolver=resolver)
-
-    return _register
-
-
-def _reconcile_tools_registrar(
-    *,
-    reaper: InfraReaper,
-    dump_volume_reaper: DumpVolumeReaper,
-    capture_reapers: Mapping[str, CaptureReaper],
-    object_stores: ObjectStoreAssembly,
-    resolver: ProviderResolver,
-) -> PlaneRegistrar:
-    def _register(app: FastMCP, pool: AsyncConnectionPool) -> None:
-        ports = ops_reconcile_tools.ReconcileRepairPorts(
-            reaper=reaper,
-            upload_store=object_stores.store,
-            image_store=object_stores.store,
-            dump_volume_reaper=dump_volume_reaper,
-            capture_reapers=capture_reapers,
-            provider_resolver=resolver,
-        )
-        ops_reconcile_tools.register(app, pool, ports=ports)
 
     return _register
 
@@ -291,13 +265,7 @@ def build_plane_registrars(assembly: AppAssembly) -> tuple[PlaneRegistrar, ...]:
         _pool_only_plane_registrar(register_accounting_reports),
         _pool_only_plane_registrar(register_accounting_admin),
         _report_tools_registrar(assembly.secret_registry, assembly.object_stores),
-        _reconcile_tools_registrar(
-            reaper=assembly.reaper,
-            dump_volume_reaper=assembly.dump_volume_reaper,
-            capture_reapers=assembly.capture_reapers,
-            object_stores=assembly.object_stores,
-            resolver=assembly.resolver,
-        ),
+        _pool_only_plane_registrar(ops_reconcile_tools.register),
         _reconcile_systems_tools_registrar(assembly.object_stores),
         _pool_only_plane_registrar(ops_resource_host_tools.register),
         _resolver_tools_registrar(ops_resource_mutation_tools.register, assembly.resolver),

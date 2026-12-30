@@ -46,7 +46,7 @@ slot stays in use:
 
 It never repeats a teardown whose result is unknown, unless an admin had asked for the repeat and that
 request was canceled while the Allocation was live. The warnings are not repeated on every
-pass, but a restart, a later change to the job or the System, or `ops.reconcile_now` can repeat one.
+pass, but a restart, a later change to the job or the System can repeat one.
 
 After the Allocation ended, only a project `admin` can cancel the teardown job, also the one that the
 reconciler queued. A canceled one is then not queued again. The slot stays in use, although neither
@@ -123,8 +123,8 @@ unknown, which is repeated only on request.
 
 To inspect the disk of a local-libvirt System:
 
-1. Stop the reconciler service, and let nobody call `ops.reconcile_now`, which does the same work once.
-   No lease expires and no request is promoted until the service runs again.
+1. Stop the reconciler service. No lease expires and no request is promoted until it runs again.
+   `ops.reconcile_now` needs the service, so a call then repairs nothing; the next pass answers it.
 2. Check with `jobs.list` that no teardown job of the System is queued or running. Cancel a queued one
    with `jobs.cancel`, as project `operator`, or as `admin` if the Allocation has ended. If it had
    ended, you must then tear the System down yourself later. If it was live, the reconciler does it

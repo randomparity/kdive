@@ -57,8 +57,7 @@ and `retired` is done.
 Restoring the database to an earlier time can make published cores look like leftovers, and they
 would be deleted. So, for every restore:
 
-1. Stop the server, the workers and the reconciler before the restore begins. The server counts too,
-   because `ops.reconcile_now` runs the same cleanup in it.
+1. Stop the server, the workers and the reconciler before the restore begins.
 2. Restore the database, and keep all three stopped.
 3. Copy every `vmcore-` object that is not empty, and whose latest version was written after the
    backup was taken, to a place outside this store. Go by the time of the backup, not of the restore,
