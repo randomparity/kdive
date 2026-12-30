@@ -22,11 +22,10 @@ System's name. Provisioning prepares files before it finds another domain, and r
 ### Failure model
 
 Actors and deployments:
-- Local worker, server and reconciler; operators and tools defining domains on the same libvirt.
+- Local worker, server, reconciler; operators and tools defining domains on the same libvirt.
 
 Invariants and assets:
-- A call above changes nothing in a domain not proved to be the System's.
-- KDIVE's own guest, also after a disk-only snapshot or hot-plug, works as before.
+- No call above changes a domain not proved to be the System's; KDIVE's own guest works as before.
 
 Accepted failure classes:
 - Forged metadata: whoever defines domains controls the host.
@@ -36,8 +35,7 @@ Accepted failure classes:
 Covered elsewhere:
 - Capture power-off (#3950); install and boot (#3948); authority lane, withdrawn features (#3951).
 
-Threat model: the boundary is libvirt's domain XML, read by the existing bounded parser. Refusals
-carry no XML.
+Threat model: the boundary is libvirt's domain XML, read by the bounded parser; refusals carry none.
 
 ## Success
 
