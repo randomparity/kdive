@@ -39,6 +39,32 @@ async def new_guest_refusal(
     )
 
 
+async def teardown_refusal(
+    conn: AsyncConnection, resource_id: UUID | None
+) -> CategorizedError | None:
+    """Return why the guests on the host may not be removed now, or ``None``.
+
+    Refused while the last read shows another ID than the accepted one, or shows none on a row
+    that is closed because it showed another: the address may lead to a machine without the
+    guest. A row that only misses its ID is not refused (ADR-0903).
+    """
+    resource = None if resource_id is None else await RESOURCES.get(conn, resource_id)
+    if resource is None or resource.accepted_host_id is None:
+        return None
+    if resource.host_id == resource.accepted_host_id:
+        return None
+    if resource.host_id is None and resource.closed_by is not HostBlock.CHANGED:
+        return None
+    return CategorizedError(
+        "nothing was torn down: the host that the resource's address leads to reported another "
+        "KDIVE host ID than the accepted one. An operator has to make the address lead to the "
+        "accepted machine again, then request the teardown again after the next reading",
+        category=ErrorCategory.CONFIGURATION_ERROR,
+        details={"reason": "host_id_changed"},
+        terminal=True,
+    )
+
+
 async def assign_first_reading(conn: AsyncConnection, rows: Sequence[UUID], reading: UUID) -> None:
     """Count rows that never had an ID on the machine they report, before any row of it opens.
 

@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from uuid import UUID, uuid4
 
 import pytest
 
 from kdive.domain.operations.jobs import JobKind, dispatch_lane_for_kind
+from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from kdive.services.effects import EffectOperation
 from tests.integration.ownership.converted import Scene, run_scene
 
@@ -40,7 +42,12 @@ def test_the_job_fails_before_any_call(
         )
         assert row["failure_category"] == "configuration_error"
         assert "host_id_not_accepted" in str(row["failure_context"])
-        # The way out: the teardown still runs, and gives the slot back.
+        # The way out: the teardown still runs, and gives the slot back. A host that reported
+        # another ID first has to report the accepted one again (#3947).
+        if block == "changed":
+            await world.owner.execute(
+                "UPDATE resources SET host_id = accepted_host_id WHERE name = 'ownership'"
+            )
         await world.request_teardown()
         assert await world.work(lane=dispatch_lane_for_kind(JobKind.TEARDOWN)) is not None
         (job,) = await world.rows("SELECT state FROM jobs WHERE kind = 'teardown'")
@@ -98,3 +105,74 @@ def test_a_guest_that_was_created_before_the_host_closed_is_published(
         )
 
     run_scene(migrated_url, authority_role_dsns, JobKind.PROVISION, drive)
+
+
+_ACCEPTED, _OTHER = uuid4(), uuid4()
+
+
+async def _read(world: Scene, block: str | None, host_id: UUID | None) -> None:
+    await world.owner.execute(
+        "UPDATE resources SET host_block = %s, accepted_host_id = %s, host_id = %s "
+        "WHERE name = 'ownership'",
+        (block, _ACCEPTED, host_id),
+    )
+
+
+@pytest.mark.parametrize(
+    ("block", "read"), [("changed", _OTHER), ("changed", None), ("missing", _OTHER)]
+)
+def test_no_teardown_while_the_address_shows_another_machine(
+    migrated_url: str, authority_role_dsns: _Dsns, block: str, read: UUID | None
+) -> None:
+    """Nothing is recorded or released; the teardown runs when the machine is back (#3947)."""
+
+    async def drive(world: Scene) -> None:
+        await _read(world, block, read)
+        assert await world.work() is not None
+        await world.expect(job="failed", system="crashed", results=[], calls=0, domain=True)
+        (row,) = await world.rows("SELECT failure_context FROM jobs WHERE id = %s", world.job.id)
+        assert "host_id_changed" in str(row["failure_context"])
+        # The way out: the address leads to the accepted machine again.
+        await _read(world, "changed", _ACCEPTED)
+        await world.restart_teardown()
+        assert await world.work() is not None
+        await world.expect(
+            job="succeeded", system="torn_down", results=["completed"], calls=1, domain=False
+        )
+
+    run_scene(migrated_url, authority_role_dsns, JobKind.TEARDOWN, drive)
+
+
+@pytest.mark.parametrize(
+    ("block", "read"), [("missing", None), ("duplicate", _ACCEPTED), ("changed", _ACCEPTED)]
+)
+def test_a_teardown_runs_while_nothing_shows_another_machine(
+    migrated_url: str, authority_role_dsns: _Dsns, block: str, read: UUID | None
+) -> None:
+    async def drive(world: Scene) -> None:
+        await _read(world, block, read)
+        assert await world.work() is not None
+        await world.expect(
+            job="succeeded", system="torn_down", results=["completed"], calls=1, domain=False
+        )
+
+    run_scene(migrated_url, authority_role_dsns, JobKind.TEARDOWN, drive)
+
+
+def test_a_teardown_leaves_a_domain_of_another_system_alone(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        name, other = domain_name(world.system), uuid4()
+        world.domains[name] = other
+        assert await world.work() is not None
+        (row,) = await world.rows(
+            "SELECT s.state AS system, j.state AS job, j.failure_context "
+            "FROM systems s, jobs j WHERE j.id = %s",
+            world.job.id,
+        )
+        assert (row["system"], row["job"]) == ("tearing_down", "failed")
+        assert "domain_ownership_unproved" in str(row["failure_context"])
+        assert dict(world.domains) == {name: other}
+
+    run_scene(migrated_url, authority_role_dsns, JobKind.TEARDOWN, drive)

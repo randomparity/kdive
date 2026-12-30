@@ -44,7 +44,7 @@ def test_cleanup_ignores_faults(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_rebinding_observes_shared_inventory() -> None:
     system = UUID(int=38)
     inventory = FaultInjectInventory()
-    name = "opaque-synthetic-alias"
+    name = f"fault-inject-{system}"
     inventory.record(system, name)
     base = build_runtime(inventory=inventory, invocation=ProviderInvocation.synchronous())
     success = base.for_resource(

@@ -9,6 +9,7 @@ from typing import Literal, NamedTuple, Protocol
 from uuid import UUID
 
 from kdive.domain.capture import CaptureMethod
+from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import PowerAction
 from kdive.profiles.provisioning import ProvisioningProfile
 from kdive.providers.ports._common import config_error
@@ -37,6 +38,21 @@ IntrospectionMode = Literal["offline-vmcore", "live", "live-script"]
 INTROSPECTION_MODES: frozenset[IntrospectionMode] = frozenset(
     ("offline-vmcore", "live", "live-script")
 )
+
+
+def domain_ownership_refusal(domain_name: str) -> CategorizedError:
+    """The refusal for a domain that is not proved to belong to the System of its name (#3947).
+
+    Nothing of the domain was changed or removed.
+    """
+    return CategorizedError(
+        "the domain of this name is not proved to belong to this System (its KDIVE metadata, "
+        "name or root disk differs, or cannot be read); it was left untouched. An operator has "
+        "to inspect the domain on its host",
+        category=ErrorCategory.CONFLICT,
+        details={"reason": "domain_ownership_unproved", "domain": domain_name},
+        terminal=True,
+    )
 
 
 class TransportHandleData(NamedTuple):

@@ -67,7 +67,7 @@ from kdive.security.secrets.system_bootstrap_key import (
     ensure_system_bootstrap_key,
 )
 from kdive.serialization import JsonValue
-from kdive.services.allocation.host_identity import new_guest_refusal
+from kdive.services.allocation.host_identity import new_guest_refusal, teardown_refusal
 from kdive.services.effects import (
     Effect,
     EffectOperation,
@@ -803,6 +803,13 @@ async def _refuse_unowned_teardown(conn: AsyncConnection, system: System) -> Non
         )
 
 
+async def _refuse_teardown_elsewhere(conn: AsyncConnection, system: System) -> None:
+    allocation = await ALLOCATIONS.get(conn, system.allocation_id)
+    resource_id = None if allocation is None else allocation.resource_id
+    if (refusal := await teardown_refusal(conn, resource_id)) is not None:
+        raise refusal
+
+
 async def _reclaim_core(
     conn: AsyncConnection, artifact_store: RetiredKeyBatchDeleter, system_id: UUID
 ) -> None:
@@ -867,6 +874,7 @@ async def teardown_handler(
         domain_name = runtime.system_handle(system.id, system.domain_name)
         change: Effect | UUID = system_id
         if not await teardown_completed(conn, system):
+            await _refuse_teardown_elsewhere(conn, system)
             change = await begin(
                 conn,
                 job,

@@ -55,10 +55,12 @@ class FaultInjectProvisioning:
         # and neither is the holding job (ADR-0522) — nothing here stages anything to fence.
         del profile, overlay_customizers, bootstrap_pubkey, job_id
         domain = domain_name(system_id)
+        self._inventory.require_owned(domain)
         self._work.run(self._change("provision"), system_id, domain, ("create",), self._host)
         return domain
 
     def teardown(self, domain_name: str) -> None:
+        self._inventory.require_owned(domain_name)
         system_id = self._inventory.system_id_of(domain_name)
         self._work.run(self._change("teardown"), system_id, domain_name, ("destroy",))
 

@@ -21,6 +21,7 @@ from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.providers.fault_inject.guest import BootScript, FakeGuest
 from kdive.providers.infra.reaping import HostDomains, HostIdProblem, OwnedDomain
 from kdive.providers.ports.guest_crash import CrashAnswer, guest_not_running
+from kdive.providers.ports.lifecycle import domain_ownership_refusal
 from kdive.providers.ports.running_kernel import RunningKernel
 
 
@@ -56,6 +57,12 @@ class FaultInjectInventory:
             self._guests[domain_name] = FakeGuest(
                 generation=generation, power=generation, crashes=old.crashes
             )
+
+    def require_owned(self, domain_name: str) -> None:
+        """Refuse a domain that belongs to another System than the one in its name (#3947)."""
+        owner = self.system_id_of(domain_name)
+        if owner is not None and not domain_name.endswith(str(owner)):
+            raise domain_ownership_refusal(domain_name)
 
     def forget(self, domain_name: str) -> None:
         with self._lock:
