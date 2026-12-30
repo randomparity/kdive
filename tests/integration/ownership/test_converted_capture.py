@@ -643,3 +643,24 @@ def test_a_dump_that_the_database_does_not_know_stays(
         assert removed == []
 
     _run_host_dump(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_host_dump_of_another_systems_guest_is_refused_and_not_repeated(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        world.domains[domain_name(world.system)] = uuid4()
+        assert await world.work() is not None
+        assert await world.work() is None, "a refused dump was repeated"
+        assert not world.accepted and not world.store.objects
+        (row,) = await world.rows(
+            "SELECT j.state AS job, j.error_category, s.state AS system, "
+            "j.failure_context ->> 'failure_detail_reason' AS reason "
+            "FROM jobs j, systems s WHERE j.id = %s",
+            world.job.id,
+        )
+        assert (row["job"], row["system"]) == ("failed", "crashed")
+        assert (row["error_category"], row["reason"]) == ("conflict", "domain_ownership_unproved")
+        assert not await world.rows("SELECT 1 FROM artifacts WHERE owner_kind = 'runs'")
+
+    _run_host_dump(migrated_url, authority_role_dsns, drive)
