@@ -117,7 +117,7 @@ _EXPECTED_CRASH_GDBSTUB_DETAIL = (
 @dataclass(frozen=True)
 class _DetachResources:
     connector: Connector
-    runtime: DebugEngineRuntime | None = None
+    runtime: DebugEngineRuntime
 
 
 @dataclass(frozen=True)
@@ -179,7 +179,7 @@ type _AugmentAfterOpen = Callable[
 
 
 def _resolved_connector_for_run(
-    resolver: ProviderResolver, runtime_resolver: DebugRuntimeResolver | None
+    resolver: ProviderResolver, runtime_resolver: DebugRuntimeResolver
 ) -> _ConnectorForRun:
     async def connector_for_run(conn: AsyncConnection, run: Run) -> _AttachResources | ToolResponse:
         try:
@@ -188,9 +188,7 @@ def _resolved_connector_for_run(
             )
         except CategorizedError as exc:
             return ToolResponse.failure_from_error(str(run.id), exc)
-        own_run = (
-            None if runtime_resolver is None else await runtime_resolver.own_run(conn, runtime)
-        )
+        own_run = await runtime_resolver.own_run(conn, runtime)
         refused = isinstance(own_run, CategorizedError)
         return _AttachResources(
             connector=runtime.connector,
@@ -207,7 +205,7 @@ def _resolved_connector_for_run(
 
 
 def _resolved_detach_resources(
-    resolver: ProviderResolver, runtime_resolver: DebugRuntimeResolver | None
+    resolver: ProviderResolver, runtime_resolver: DebugRuntimeResolver
 ) -> _DetachResourcesForSession:
     async def detach_resources(
         conn: AsyncConnection, session_id: UUID
@@ -218,16 +216,9 @@ def _resolved_detach_resources(
             )
         except CategorizedError as exc:
             return ToolResponse.failure_from_error(str(session_id), exc)
-        runtime: DebugEngineRuntime | None
-        if runtime_resolver is None:
-            runtime = None
-        else:
-            resolved_runtime = runtime_resolver.runtime_for_binding(
-                binding, object_id=str(session_id)
-            )
-            if isinstance(resolved_runtime, ToolResponse):
-                return resolved_runtime
-            runtime = resolved_runtime
+        runtime = runtime_resolver.runtime_for_binding(binding, object_id=str(session_id))
+        if isinstance(runtime, ToolResponse):
+            return runtime
         return _DetachResources(connector=binding.runtime.connector, runtime=runtime)
 
     return detach_resources
@@ -305,7 +296,7 @@ class DebugSessionHandlers:
         cls,
         resolver: ProviderResolver,
         *,
-        runtime_resolver: DebugRuntimeResolver | None,
+        runtime_resolver: DebugRuntimeResolver,
         insert_session_locked: _InsertSession | None = None,
         secret_registry: SecretRegistry,
         telemetry: DebugSessionTelemetry | None = None,
@@ -643,7 +634,7 @@ async def _end_debug_session(
                 conn, ctx, uid, resolved_session.system_id, resources.connector
             )
         key = str(uid)
-        if resources.runtime is not None and envelope.error_category is None:
+        if envelope.error_category is None:
             runtime = resources.runtime
             async with runtime.lock_for(key):
                 try:

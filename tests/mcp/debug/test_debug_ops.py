@@ -51,9 +51,13 @@ from kdive.security.secrets.redaction import Redactor
 from kdive.security.secrets.secret_registry import SecretRegistry
 from tests.mcp.debug.session_support import (
     PROFILE_POLICY,
+    fixed_runtimes,
+    idle_changes,
     live_profile,
+    recorded_server,
     request_context,
     seed_live_session,
+    unrecorded_runtime,
 )
 from tests.mcp.debug.session_support import (
     pool as open_pool,
@@ -119,29 +123,29 @@ def _raising_attach(*, host: str, port: int, run_id: str, transcript_path: Path)
 
 
 def _runtime(attach: Any) -> DebugEngineRuntime:
-    return DebugEngineRuntime(
+    return unrecorded_runtime(
         engine=GdbMiEngine(), attach=attach, transcript_dir=Path(tempfile.mkdtemp())
     )
 
 
-class _FixedDebugRuntimeResolver:
-    def __init__(self, runtime: DebugEngineRuntime) -> None:
-        self._runtime = runtime
-
-    async def runtime_for_session(
-        self, _pool: AsyncConnectionPool, _session_id: object
-    ) -> DebugEngineRuntime:
-        return self._runtime
-
-    def runtime_for_binding(self, binding: Any, *, object_id: str) -> DebugEngineRuntime:
-        del binding, object_id
-        return self._runtime
+async def _recorded_runtime(
+    pool: AsyncConnectionPool, attach: _CountingAttach, *, attached: str | None = None
+) -> DebugEngineRuntime:
+    """Return the runtime of a server that records changes, with gdb ``attached`` to a session."""
+    resolver, owner = await recorded_server(pool, engine=GdbMiEngine(), attach_seam=attach)
+    kind = ResourceKind.FAULT_INJECT
+    runtime = owner.runtime_for_binding(ProviderBinding(kind=kind, runtime=resolver.resolve(kind)))
+    assert isinstance(runtime, DebugEngineRuntime)
+    if attached is not None:
+        gdb = GdbMiAttachment(attach.controller, "127.0.0.1", 1, runtime._transcript_dir / "t")
+        runtime._registry.register(attached, gdb)
+    return runtime
 
 
 def _session_handlers(runtime: DebugEngineRuntime) -> debug_tools.DebugSessionHandlers:
     return debug_tools.DebugSessionHandlers.from_resolver(
         provider_resolver(connector=_FakeConnector(), profile_policy=PROFILE_POLICY),
-        runtime_resolver=cast(Any, _FixedDebugRuntimeResolver(runtime)),
+        runtime_resolver=fixed_runtimes(runtime),
         secret_registry=SecretRegistry(),
     )
 
@@ -195,6 +199,7 @@ def test_set_breakpoint_returns_set(migrated_url: str) -> None:
                 session_id,
                 runtime,
                 _op_for("set_breakpoint", runtime, session_id, location="panic"),
+                audit=debug_runtime._op_audit("debug.set_breakpoint"),
             )
         assert resp.status == "set"
         assert resp.data["number"] == "1"
@@ -284,7 +289,7 @@ async def _call_registered_debug_tool(
     ):
         monkeypatch.setattr(module, "current_context", lambda: ctx)
     app: FastMCP = FastMCP(name="t")
-    debug_ops_registrar.register(app, pool, cast(Any, _FixedDebugRuntimeResolver(runtime)))
+    debug_ops_registrar.register(app, pool, fixed_runtimes(runtime))
     async with Client(app) as client:
         result = await client.call_tool(tool, arguments, raise_on_error=False)
     assert result.structured_content is not None
@@ -306,7 +311,8 @@ def test_registered_set_breakpoint_handler_writes_audit_row(
                     ]
                 }
             )
-            runtime = _runtime(_CountingAttach(controller))
+            attach = _CountingAttach(controller)
+            runtime = await _recorded_runtime(pool, attach, attached=session_id)
             resp = await _call_registered_debug_tool(
                 pool,
                 runtime,
@@ -518,6 +524,7 @@ def test_continue_returns_stopped(migrated_url: str) -> None:
                 session_id,
                 runtime,
                 _op_for("continue", runtime, session_id, timeout_sec=1),
+                audit=debug_runtime._op_audit("debug.continue"),
             )
         # A silent link surfaces as INFRASTRUCTURE_FAILURE (the handler maps the engine error).
         assert resp.status == "error"
@@ -560,6 +567,7 @@ def test_advance_mode_dispatches_its_gdb_verb(
                 session_id,
                 runtime,
                 _op_for("advance", runtime, session_id, mode=mode, timeout_sec=1),
+                audit=debug_runtime._op_audit("debug.advance"),
             )
         assert resp.status == "stopped"
         assert resp.data["reason"] == reason
@@ -618,6 +626,7 @@ def test_advance_out_surfaces_outermost_frame_error(migrated_url: str) -> None:
                 session_id,
                 runtime,
                 _op_for("advance", runtime, session_id, mode="out", timeout_sec=1),
+                audit=debug_runtime._op_audit("debug.advance"),
             )
         assert resp.status == "error"
         assert resp.error_category == "debug_attach_failure"
@@ -657,7 +666,8 @@ def test_advance_writes_one_audit_row_per_mode(
                     ]
                 }
             )
-            runtime = _runtime(_CountingAttach(controller))
+            attach = _CountingAttach(controller)
+            runtime = await _recorded_runtime(pool, attach, attached=session_id)
             resp = await _call_registered_debug_tool(
                 pool,
                 runtime,
@@ -1228,6 +1238,7 @@ def test_set_watchpoint_returns_watching(migrated_url: str) -> None:
                 _op_for(
                     "set_watchpoint", runtime, session_id, symbol=None, address=0x1000, byte_count=8
                 ),
+                audit=debug_runtime._op_audit("debug.set_watchpoint"),
             )
         assert resp.status == "watching"
         assert resp.data["number"] == "2"
@@ -1339,6 +1350,7 @@ def test_clear_watchpoint_returns_cleared(migrated_url: str) -> None:
                 session_id,
                 runtime,
                 _op_for("clear_watchpoint", runtime, session_id, number="2"),
+                audit=debug_runtime._op_audit("debug.clear_watchpoint"),
             )
         assert resp.status == "cleared"
 
@@ -1369,6 +1381,7 @@ def test_set_watchpoint_unsupported_is_categorized(migrated_url: str) -> None:
                 _op_for(
                     "set_watchpoint", runtime, session_id, symbol=None, address=0x1000, byte_count=8
                 ),
+                audit=debug_runtime._op_audit("debug.set_watchpoint"),
             )
         assert resp.status == "error"
         assert resp.error_category == "debug_attach_failure"
@@ -1508,7 +1521,9 @@ def test_attach_runs_once_for_concurrent_ops(migrated_url: str) -> None:
 
 
 def test_provider_debug_runtime_cache_uses_binding_cache_key() -> None:
-    resolver = debug_runtime.DebugRuntimeResolver(cast(ProviderResolver, object()))
+    resolver = debug_runtime.DebugRuntimeResolver(
+        cast(ProviderResolver, object()), changes=idle_changes()
+    )
     first_attach = _CountingAttach()
     first_provider = cast(
         ProviderRuntime,
@@ -1534,7 +1549,9 @@ def test_provider_debug_runtime_cache_uses_binding_cache_key() -> None:
 
 
 def test_provider_debug_runtime_cache_separates_resource_names() -> None:
-    resolver = debug_runtime.DebugRuntimeResolver(cast(ProviderResolver, object()))
+    resolver = debug_runtime.DebugRuntimeResolver(
+        cast(ProviderResolver, object()), changes=idle_changes()
+    )
     first_provider = cast(
         ProviderRuntime,
         SimpleNamespace(
@@ -1569,7 +1586,9 @@ def test_provider_debug_runtime_cache_separates_resource_names() -> None:
 
 
 def test_provider_debug_runtime_fails_when_debug_capability_absent() -> None:
-    resolver = debug_runtime.DebugRuntimeResolver(cast(ProviderResolver, object()))
+    resolver = debug_runtime.DebugRuntimeResolver(
+        cast(ProviderResolver, object()), changes=idle_changes()
+    )
     provider = cast(ProviderRuntime, SimpleNamespace(debug=None))
 
     response = resolver.runtime_for_binding(
@@ -1670,7 +1689,7 @@ def _runtime_with_resolver(attach: Any, info: ModuleDebuginfo) -> DebugEngineRun
     def resolver(attachment: GdbMiAttachment, module: str) -> ModuleDebuginfo:
         return info
 
-    return DebugEngineRuntime(
+    return unrecorded_runtime(
         engine=GdbMiEngine(module_debuginfo_resolver=resolver),
         attach=attach,
         transcript_dir=Path(tempfile.mkdtemp()),
@@ -1772,16 +1791,32 @@ def test_capability_refuses_single_step_advance_on_ppc64le_kvm(
             session_id = await seed_live_session(
                 pool, state=DebugSessionState.LIVE, profile=live_profile("ppc64le"), accel=accel
             )
-            attach = _CountingAttach()
+            attach = _CountingAttach(_FakeMiController(_stopping("-exec-finish", "done")))
+            runtime = await _recorded_runtime(pool, attach)
             resp = await _call_registered_debug_tool(
                 pool,
-                _runtime(attach),
+                runtime,
                 tool="debug.advance",
                 arguments={"session_id": session_id, "mode": mode, "timeout_sec": 1.0},
                 ctx=request_context(),
                 monkeypatch=monkeypatch,
             )
             rows = await _audit_rows(pool, session_id)
+            assert attach.calls == 0
+            assert attach.controller.written == []
+
+            # In a mode that works here the call leaves an entry, so `rows` could have held one.
+            accepted = await _call_registered_debug_tool(
+                pool,
+                runtime,
+                tool="debug.advance",
+                arguments={"session_id": session_id, "mode": "out", "timeout_sec": 1.0},
+                ctx=request_context(),
+                monkeypatch=monkeypatch,
+            )
+            assert accepted.status == "stopped", accepted
+            transitions = [row[5] for row in await _audit_rows(pool, session_id)]
+            assert transitions == ["advance:out", "attach"]
         assert resp.status == "error"
         assert resp.error_category == "not_implemented"
         assert resp.retryable is False
@@ -1796,8 +1831,6 @@ def test_capability_refuses_single_step_advance_on_ppc64le_kvm(
             "debug.set_breakpoint",
             "debug.continue",
         ]
-        assert attach.calls == 0
-        assert attach.controller.written == []
         assert rows == []
 
     asyncio.run(_run())
@@ -1918,7 +1951,7 @@ def test_end_session_preserves_or_retries_cleanup(
             attachment = GdbMiAttachment(
                 controller, "127.0.0.1", 1, tmp_path / "transcript", staging_dir=root
             )
-            runtime = DebugEngineRuntime(
+            runtime = unrecorded_runtime(
                 engine=GdbMiEngine(), attach=_CountingAttach(), transcript_dir=tmp_path
             )
             runtime._registry.register(sid, attachment)
@@ -1965,7 +1998,7 @@ def test_end_session_reports_a_failed_halt_with_pending_cleanup(
             attachment.execution = "running"
             engine = GdbMiEngine()
             monkeypatch.setattr(engine, "interrupt", Mock(side_effect=OSError("synthetic halt")))
-            runtime = DebugEngineRuntime(
+            runtime = unrecorded_runtime(
                 engine=engine, attach=_CountingAttach(), transcript_dir=tmp_path
             )
             runtime._registry.register(sid, attachment)
@@ -2061,7 +2094,8 @@ def test_continue_without_waiting_returns_running(
             controller = _FakeMiController(
                 {"-exec-continue": [{"type": "result", "message": "running"}]}
             )
-            runtime = _runtime(_CountingAttach(controller))
+            attach = _CountingAttach(controller)
+            runtime = await _recorded_runtime(pool, attach, attached=session_id)
             resp = await _call_registered_debug_tool(
                 pool,
                 runtime,
@@ -2101,6 +2135,7 @@ def test_interrupt_reports_it_halted_a_running_guest(migrated_url: str) -> None:
                 runtime,
                 _op_for("interrupt", runtime, session_id),
                 while_running=True,
+                audit=debug_runtime._op_audit("debug.interrupt"),
             )
         assert resp.status == "stopped"
         assert resp.data == {
@@ -2126,6 +2161,7 @@ def test_interrupt_on_a_halted_guest_reports_already_halted(migrated_url: str) -
                 runtime,
                 _op_for("interrupt", runtime, session_id),
                 while_running=True,
+                audit=debug_runtime._op_audit("debug.interrupt"),
             )
         assert resp.status == "stopped"
         assert resp.data == {"halted_by": "already_halted", "timed_out": False}
@@ -2146,6 +2182,7 @@ def test_a_stalled_interrupt_names_its_recovery(migrated_url: str) -> None:
                 runtime,
                 _op_for("interrupt", runtime, session_id),
                 while_running=True,
+                audit=debug_runtime._op_audit("debug.interrupt"),
             )
         assert resp.error_category == "infrastructure_failure"
         assert resp.data["code"] == "transport_stall"
@@ -2171,6 +2208,7 @@ def test_a_refused_interrupt_names_ending_the_session(migrated_url: str) -> None
                 runtime,
                 _op_for("interrupt", runtime, session_id),
                 while_running=True,
+                audit=debug_runtime._op_audit("debug.interrupt"),
             )
         assert resp.error_category == "debug_attach_failure"
         assert resp.data["code"] == "interrupt_refused"
@@ -2286,6 +2324,7 @@ async def _end_running_session(
         runtime,
         _op_for("continue", runtime, session_id, timeout_sec=0.0, wait=False),
         while_running=True,
+        audit=debug_runtime._op_audit("debug.continue"),
     )
     resp = await _session_handlers(runtime).end_session(pool, request_context(), session_id)
     return resp, attach
@@ -2644,13 +2683,14 @@ def _call_on(
     accel: str | None,
     tool: str,
     arguments: dict[str, object],
+    responses: dict[str, list[dict[str, object]]] | None = None,
 ) -> tuple[ToolResponse, _CountingAttach, list[Any]]:
     async def _run() -> tuple[ToolResponse, _CountingAttach, list[Any]]:
         async with open_pool(url) as pool:
             session_id = await seed_live_session(
                 pool, state=DebugSessionState.LIVE, profile=live_profile(arch), accel=accel
             )
-            attach = _CountingAttach()
+            attach = _CountingAttach(_FakeMiController(responses))
             resp = await _call_registered_debug_tool(
                 pool,
                 _runtime(attach),
@@ -2742,15 +2782,20 @@ def test_read_memory_reaches_gdb_inside_the_map_and_on_other_platforms(
     migrated_url: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _resp, attach, _rows = _call_on(
+    command = f"-data-read-memory-bytes 0x{address:x} {byte_count}"
+    payload = {"memory": [{"contents": "00" * byte_count}]}
+    resp, attach, rows = _call_on(
         migrated_url,
         monkeypatch,
         arch=arch,
         accel=accel,
         tool="debug.read_memory",
         arguments={"address": address, "byte_count": byte_count},
+        responses={command: [{"type": "result", "message": "done", "payload": payload}]},
     )
-    assert attach.controller.written == [f"-data-read-memory-bytes 0x{address:x} {byte_count}"]
+    assert attach.controller.written == [command]
+    # So the refusals above, which leave no entry, would fail if they left one.
+    assert (resp.error_category, [row[1] for row in rows]) == (None, ["debug.read_memory"])
 
 
 def test_read_memory_of_no_bytes_stays_a_range_error(
@@ -2820,7 +2865,7 @@ def test_module_errors_keep_gdbs_reason_redacted_and_capped(
     registry = SecretRegistry()
     registry.register(_SECRET, scope=None)
     info = ModuleDebuginfo(path=Path("/x/ext4.ko"), srcversion="SRC1", build_id=None)
-    runtime = DebugEngineRuntime(
+    runtime = unrecorded_runtime(
         engine=GdbMiEngine(
             redactor=Redactor(registry=registry), module_debuginfo_resolver=lambda _a, _m: info
         ),

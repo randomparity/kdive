@@ -45,6 +45,7 @@ from kdive.providers.ports.lifecycle import (
     TransportHandleKind,
 )
 from kdive.security.secrets.secret_registry import SecretRegistry
+from tests.mcp.debug.session_support import fixed_runtimes
 from tests.mcp.systems_support import provider_resolver
 from tests.providers.local_libvirt.fakes import FakeLibvirtConn
 from tests.support.effects import save_install
@@ -246,7 +247,7 @@ def test_end_session_records_ok_duration(migrated_url: str) -> None:
             registry = SecretRegistry()
             handlers = debug_tools.DebugSessionHandlers.from_resolver(
                 provider_resolver(connector=_FakeConnector(), profile_policy=_PROFILE_POLICY),
-                runtime_resolver=None,
+                runtime_resolver=fixed_runtimes(),
                 secret_registry=registry,
                 telemetry=tel,
             )
@@ -273,7 +274,7 @@ def test_end_session_idempotent_detach_also_records_ok(migrated_url: str) -> Non
             registry = SecretRegistry()
             handlers = debug_tools.DebugSessionHandlers.from_resolver(
                 provider_resolver(connector=_FakeConnector(), profile_policy=_PROFILE_POLICY),
-                runtime_resolver=None,
+                runtime_resolver=fixed_runtimes(),
                 secret_registry=registry,
                 telemetry=tel,
             )
@@ -317,7 +318,7 @@ def test_end_session_records_error_outcome_on_detach_failure(
             registry = SecretRegistry()
             handlers = debug_tools.DebugSessionHandlers.from_resolver(
                 provider_resolver(connector=_FakeConnector(), profile_policy=_PROFILE_POLICY),
-                runtime_resolver=None,
+                runtime_resolver=fixed_runtimes(),
                 secret_registry=registry,
                 telemetry=tel,
             )
