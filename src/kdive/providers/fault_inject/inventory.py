@@ -21,7 +21,11 @@ from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.providers.fault_inject.guest import BootScript, FakeGuest
 from kdive.providers.infra.reaping import HostDomains, HostIdProblem, OwnedDomain
 from kdive.providers.ports.guest_crash import CrashAnswer, guest_not_running
-from kdive.providers.ports.lifecycle import domain_ownership_refusal
+from kdive.providers.ports.lifecycle import (
+    UnchangedGuestError,
+    domain_ownership_refusal,
+    root_disk_moved_refusal,
+)
 from kdive.providers.ports.running_kernel import RunningKernel
 
 
@@ -68,6 +72,19 @@ class FaultInjectInventory:
             return
         if domain_name != f"fault-inject-{owner}":
             raise domain_ownership_refusal(domain_name)
+
+    def move_root_disk(self, domain_name: str) -> None:
+        """Move the root disk to another file, as a disk-only snapshot does."""
+        self.change_guest(domain_name, lambda guest: replace(guest, root_moved=True))
+
+    def require_installable(self, domain_name: str) -> None:
+        """Refuse what an install may not write to (#3948)."""
+        try:
+            self.require_owned(domain_name)
+            if self.guest(domain_name).root_moved:
+                raise root_disk_moved_refusal(domain_name)
+        except CategorizedError as refused:
+            raise UnchangedGuestError.of(refused) from refused
 
     def forget(self, domain_name: str) -> None:
         with self._lock:
