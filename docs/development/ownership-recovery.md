@@ -41,6 +41,9 @@ map says.
 
 All of these tests use fakes or the fault-inject provider. They say nothing about a real host.
 
+The [verification of this backend](../workflow/proofs/2026-12-29-ownership-gate-3946.md) (#3946)
+broke each guarantee on purpose and records the result.
+
 Not covered:
 
 - Snapshots and restore, attached devices, traffic capture, `drgn-live` calls and the power action
