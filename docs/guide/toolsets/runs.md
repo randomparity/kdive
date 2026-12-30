@@ -48,7 +48,8 @@ keeps its state: after `systems.reprovision`, install and boot it again. A boot 
 `unexpected_kernel` if the provider can tell that the guest runs another kernel than the one that the
 Run installed. local-libvirt checks which kernel file the VM was started with. It does not read the
 identity of the kernel from inside the guest. It checks nothing if the guest is off at the end of the
-boot. remote-libvirt checks nothing.
+boot. remote-libvirt checks nothing. If a snapshot restore brought back an earlier kernel, another
+boot fails the same way: call `systems.reprovision`, then install and boot.
 
 An install counts only for the guest that it was made in, and only until another Run installs its
 kernel in the same System. After that `runs.boot` is refused, and a boot that was already queued
