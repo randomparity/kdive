@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
+from unittest.mock import patch
 from uuid import UUID
 
 import psycopg
 import pytest
 from psycopg_pool import AsyncConnectionPool
 
+from kdive.db.locks import LockScope, advisory_xact_lock
 from kdive.db.remote_module_attempt_obligations import (
     ModuleAttempt,
     RemoteModuleAttemptObligationRepository,
@@ -206,5 +208,122 @@ def test_a_repair_waits_until_the_hold_is_released(
             assert await run_repair(pool, repair) == 0
             await release_hold(owner, effect)
             assert await run_repair(pool, repair) == 1
+
+    asyncio.run(drive())
+
+
+@pytest.mark.parametrize("built_again", [False, True])
+def test_only_the_last_change_says_that_a_system_is_torn_down(
+    migrated_url: str, authority_role_dsns: Callable[[str], str], built_again: bool
+) -> None:
+    """A teardown that completed says nothing about a System that was built again after it."""
+
+    async def drive() -> None:
+        async with (
+            await connect(migrated_url) as owner,
+            AsyncConnectionPool(authority_role_dsns("kdive_reconciler"), min_size=1) as pool,
+        ):
+            system = await seed_system(owner, system_state=SystemState.TEARING_DOWN)
+            for operation in ["teardown", *(["provision"] if built_again else [])]:
+                effect, _worker = await hold_system(owner, system, operation=operation)
+                await release_hold(owner, effect, result="completed")
+            await owner.execute(
+                "INSERT INTO jobs (kind, state, payload, max_attempts, authorizing, dedup_key) "
+                "VALUES ('teardown', 'canceled', jsonb_build_object('system_id', %s::text), 1, "
+                "'{}', %s)",
+                (system, f"{system}:teardown"),
+            )
+
+            async def repair(conn: _Conn) -> int:
+                return await settle_systems_of_ended_jobs(conn, INERT_OBJECT_STORE)
+
+            assert await run_repair(pool, repair) == (0 if built_again else 1)
+
+    asyncio.run(drive())
+
+
+async def _change_nothing(_conn: _Conn, _system: UUID) -> None:
+    """The control: the repair then settles the System."""
+
+
+async def _save_a_change(conn: _Conn, system: UUID) -> None:
+    await hold_system(conn, system)
+
+
+async def _queue_the_job_again(conn: _Conn, system: UUID) -> None:
+    await conn.execute(
+        "UPDATE jobs SET state = 'queued' WHERE payload->>'system_id' = %s", (str(system),)
+    )
+
+
+@pytest.mark.parametrize(
+    ("meanwhile", "settled"), [(_change_nothing, 1), (_save_a_change, 0), (_queue_the_job_again, 0)]
+)
+def test_a_repair_looks_again_under_the_system_lock(
+    migrated_url: str,
+    authority_role_dsns: Callable[[str], str],
+    meanwhile: Callable[[_Conn, UUID], Awaitable[None]],
+    settled: int,
+) -> None:
+    """The System was chosen for its ended job, and that changed before the repair got the lock."""
+
+    async def drive() -> None:
+        async with (
+            await connect(migrated_url) as owner,
+            await connect(authority_role_dsns("kdive_reconciler")) as reconciler,
+        ):
+            system, repair = await _reprovision(owner)
+            async with owner.transaction(), advisory_xact_lock(owner, LockScope.SYSTEM, system):
+                pending = asyncio.ensure_future(repair(reconciler))
+                async with asyncio.timeout(10):
+                    while not await _waits_for_a_lock(owner, reconciler):
+                        await asyncio.sleep(0.01)
+                await meanwhile(owner, system)
+            assert await pending == settled
+
+    asyncio.run(drive())
+
+
+async def _waits_for_a_lock(conn: _Conn, waiter: _Conn) -> bool:
+    cursor = await conn.execute(
+        "SELECT wait_event_type = 'Lock' FROM pg_stat_activity WHERE pid = %s",
+        (waiter.info.backend_pid,),
+    )
+    return await cursor.fetchone() == (True,)
+
+
+def test_a_settlement_that_fails_saves_none_of_its_changes(
+    migrated_url: str, authority_role_dsns: Callable[[str], str]
+) -> None:
+    async def drive() -> None:
+        async with (
+            await connect(migrated_url) as owner,
+            AsyncConnectionPool(authority_role_dsns("kdive_reconciler"), min_size=1) as pool,
+        ):
+            system, repair = await _reprovision(owner)
+            await owner.execute(
+                "INSERT INTO system_devices (system_id, kind, state) "
+                "VALUES (%s, 'nic', 'attached')",
+                (system,),
+            )
+
+            async def saved() -> tuple[object, ...]:
+                cursor = await owner.execute(
+                    "SELECT s.state, d.state FROM systems s JOIN system_devices d "
+                    "ON d.system_id = s.id WHERE s.id = %s",
+                    (system,),
+                )
+                row = await cursor.fetchone()
+                assert row is not None
+                return tuple(row)
+
+            # The last write of the settlement fails.
+            with patch(
+                "kdive.reconciler.repairs.effects._audit", side_effect=RuntimeError("no audit")
+            ):
+                assert await run_repair(pool, repair) == 0
+            assert await saved() == ("reprovisioning", "attached")
+            assert await run_repair(pool, repair) == 1
+            assert await saved() == ("failed", "lost")
 
     asyncio.run(drive())

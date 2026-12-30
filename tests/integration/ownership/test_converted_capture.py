@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from base64 import b64encode
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from hashlib import sha256
 from typing import Any
 from unittest.mock import patch
@@ -14,6 +15,7 @@ import psycopg
 import pytest
 from psycopg_pool import AsyncConnectionPool
 
+from kdive.artifacts.storage import ConditionalArtifactWriteRequest, StoredArtifact
 from kdive.db.repositories import ARTIFACTS
 from kdive.domain.capture import CaptureMethod
 from kdive.domain.catalog.artifacts import Artifact, Sensitivity
@@ -29,12 +31,14 @@ from kdive.providers.fault_inject._common import fake_core
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from kdive.providers.fault_inject.retrieve import FaultInjectRetrieve
 from kdive.providers.ports.capture_spool import CaptureSpoolPort
+from kdive.providers.ports.retrieve import CaptureOutput
 from kdive.reconciler.cleanup.artifacts.vmcore_retention import sweep_vmcore_retention
 from kdive.security.authz.rbac import Role
 from kdive.store.objectstore import ObjectStore
 from tests.integration.conftest import request_context
 from tests.integration.ownership.converted import Scene, cancel, request_capture, run_scene
 from tests.store.conftest import minio_store as minio_store
+from tests.support.object_store import CreateOnlyStore
 
 type _Dsns = Callable[[str], str]
 type _Drive = Callable[[Scene], Awaitable[None]]
@@ -185,6 +189,61 @@ def test_a_teardown_waits_for_the_capture(migrated_url: str, authority_role_dsns
             assert await world.work(lane=lane) is None, "the guest was removed while it was read"
             world.end_call()
         await _expect(world, job="succeeded", results=["completed"], published=True)
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def _another_object(store: CreateOnlyStore, output: CaptureOutput) -> CaptureOutput:
+    request = store.requests[output.raw.key]
+    assert isinstance(request, ConditionalArtifactWriteRequest)
+    other = store.create_if_absent(replace(request, key=f"{request.key}-other"))
+    assert isinstance(other, StoredArtifact)
+    return output._replace(raw=other)
+
+
+def _another_version(_store: CreateOnlyStore, output: CaptureOutput) -> CaptureOutput:
+    return output._replace(raw=output.raw._replace(version_id="v0"))
+
+
+def _another_capture(store: CreateOnlyStore, output: CaptureOutput) -> CaptureOutput:
+    request = store.requests[output.raw.key]
+    assert isinstance(request, ConditionalArtifactWriteRequest)
+    metadata = {**request.metadata, "vmcore-execution": str(uuid4())}
+    store.requests[output.raw.key] = replace(request, metadata=metadata)
+    return output
+
+
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        (_another_object, "inconsistent vmcore destinations"),
+        (_another_version, "object identity changed"),
+        (_another_capture, "object identity changed"),
+    ],
+)
+def test_a_core_that_is_not_the_one_of_this_capture_is_not_published(
+    migrated_url: str,
+    authority_role_dsns: _Dsns,
+    answer: Callable[[CreateOnlyStore, CaptureOutput], CaptureOutput],
+    reason: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def drive(world: Scene) -> None:
+        capture = FaultInjectRetrieve.capture
+
+        def wrong(provider: FaultInjectRetrieve, *args: Any, **kwargs: Any) -> CaptureOutput:
+            return answer(world.store, capture(provider, *args, **kwargs))
+
+        with patch.object(FaultInjectRetrieve, "capture", wrong):
+            assert await world.work() is not None
+
+        assert await world.rows("SELECT 1 FROM artifacts WHERE owner_kind = 'runs'") == []
+        assert await world.rows("SELECT state FROM vmcore_capture_executions") == [
+            {"state": "capturing"}
+        ]
+        (job,) = await world.rows("SELECT state FROM jobs WHERE id = %s", world.job.id)
+        assert job["state"] != "succeeded"
+        assert reason in caplog.text
 
     _run(migrated_url, authority_role_dsns, drive)
 

@@ -268,6 +268,35 @@ def test_a_caller_that_has_exited_gets_nothing(systemd: FakeSystemd) -> None:
     assert systemd.rows() == {}
 
 
+def test_a_caller_that_exits_while_it_is_checked_gets_nothing(systemd: FakeSystemd) -> None:
+    """Its PID may belong to another process by then, so what was looked up proves nothing."""
+    with subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE) as child:
+        stdin = child.stdin
+        assert stdin is not None
+        systemd.contains(child.pid)
+        systemd.shown["MainPID"] = str(child.pid)
+
+        looks = 0
+
+        def show(_name: str) -> dict[str, str]:
+            nonlocal looks
+            looks += 1
+            if looks == 2:  # the first look names the unit, the second one checks the caller
+                stdin.close()
+                os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+            return systemd.shown
+
+        host = Host(show, systemd.tmp / "proc", systemd.tmp / "cg")
+        pidfd = os.pidfd_open(child.pid)
+        try:
+            with pytest.raises(service_witness.Refused):
+                service_witness.answer(b"start\n", pidfd, host, systemd.state, systemd.dsn)
+        finally:
+            os.close(pidfd)
+    assert looks == 2
+    assert systemd.rows() == {}
+
+
 def test_the_end_is_recorded_when_nothing_of_the_unit_is_left(systemd: FakeSystemd) -> None:
     systemd.ask("start")
     assert "error" in systemd.ask("end")  # the main process is still there

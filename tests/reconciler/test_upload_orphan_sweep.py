@@ -945,6 +945,40 @@ def test_reclaimable_upload_keys_is_the_reusable_per_key_predicate(migrated_url:
     asyncio.run(_run())
 
 
+def test_the_objects_of_a_recorded_capture_are_not_orphans(migrated_url: str) -> None:
+    """A lost capture has no artifacts row or lease; only vmcore retention may delete its core."""
+
+    async def _run() -> None:
+        async with await connect(migrated_url) as conn:
+            run_id = await seed_run(conn, await seed_system(conn))
+            prefix = f"local/runs/{run_id}/"
+            raw, redacted, free = f"{prefix}core", f"{prefix}core-redacted", f"{prefix}free"
+            job_id = uuid4()
+            await conn.execute(
+                "INSERT INTO jobs (id, kind, state, max_attempts, authorizing, dedup_key) "
+                "VALUES (%s, 'capture_vmcore', 'failed', 1, '{}', %s)",
+                (job_id, str(job_id)),
+            )
+            await conn.execute(
+                "INSERT INTO vmcore_capture_executions "
+                "(id, run_id, job_id, job_attempt, method, raw_key, redacted_key) "
+                "VALUES (%s, %s, %s, 1, 'host_dump', %s, %s)",
+                (uuid4(), run_id, job_id, raw, redacted),
+            )
+            candidates = [
+                UploadOrphanCandidate(
+                    key=key,
+                    last_modified=datetime.now(UTC) - _GRACE * 2,
+                    owner_kind="runs",
+                    owner_id=run_id,
+                )
+                for key in (raw, redacted, free)
+            ]
+            assert await reclaimable_upload_keys(conn, candidates, _GRACE) == [free]
+
+    asyncio.run(_run())
+
+
 def test_the_swept_roots_cover_both_upload_owner_kinds() -> None:
     """The scope is derived from the reaper's owner kinds, not hand-listed alongside them."""
     assert UPLOAD_ORPHAN_ROOTS == ("local/runs/", "local/investigations/")
