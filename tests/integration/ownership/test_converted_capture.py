@@ -6,6 +6,7 @@ import asyncio
 from base64 import b64encode
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
+from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Any
 from unittest.mock import patch
@@ -239,6 +240,14 @@ def test_a_core_that_cannot_be_of_this_crash_is_refused(
             pass
         await _expect(world, job="failed", results=["partial"], published=False)
         assert await _failure_reason(world) == "vmcore_older_than_crash"
+        message = await _failure_message(world)
+        assert "still on the guest disk" in message
+        written = world.guests[domain_name(world.system)].dumped_at
+        assert datetime.fromtimestamp(written, UTC).isoformat(timespec="milliseconds") in message
+        for row in await world.rows(
+            "SELECT e.begun_at FROM guest_crashes c JOIN effects e USING (id)"
+        ):
+            assert row["begun_at"].astimezone(UTC).isoformat(timespec="milliseconds") in message
 
     _run(migrated_url, authority_role_dsns, drive)
 
@@ -272,6 +281,54 @@ async def _record_build(world: Scene, run_id: UUID, build_id: str) -> None:
 async def _failure_reason(world: Scene) -> str:
     (row,) = await world.rows("SELECT failure_context FROM jobs WHERE id = %s", world.job.id)
     return row["failure_context"]["failure_detail_reason"]
+
+
+async def _failure_message(world: Scene) -> str:
+    (row,) = await world.rows("SELECT failure_context FROM jobs WHERE id = %s", world.job.id)
+    return row["failure_context"]["failure_message"]
+
+
+def _change_guest(world: Scene, **changes: Any) -> None:
+    name = domain_name(world.system)
+    world.guests[name] = replace(world.guests[name], **changes)
+
+
+def test_a_guest_that_still_dumps_is_left_on_and_can_be_asked_again(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        _change_guest(world, dumping=True)
+        before = world.guests[domain_name(world.system)]
+        while await world.work() is not None:
+            pass
+        await _expect(world, job="failed", results=["partial"] * 3, published=False)
+        assert await _failure_reason(world) == "kdump_guest_still_running"
+        assert world.guests[domain_name(world.system)] == before
+
+        _change_guest(world, dumping=False)
+        (run,) = await world.rows("SELECT id FROM runs")
+        again = await request_capture(world.pool, run["id"], CaptureMethod.KDUMP)
+        assert again.error_category is None, again
+        assert await world.work() is not None
+        rows = await world.rows(
+            "SELECT state FROM vmcore_capture_executions WHERE state = 'published'"
+        )
+        assert rows == [{"state": "published"}]
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_core_without_a_time_is_not_accepted(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        _change_guest(world, dumped_at=None)
+        while await world.work() is not None:
+            pass
+        await _expect(world, job="failed", results=["partial"] * 3, published=False)
+        assert await _failure_reason(world) == "vmcore_time_unknown"
+
+    _run(migrated_url, authority_role_dsns, drive)
 
 
 def test_a_core_of_another_kernel_is_left_for_the_run_that_crashed(

@@ -1177,9 +1177,21 @@ and leaves the System `crashed`. It does not change the guest disk.
   `vmcore_other_kernel`. The Run whose kernel crashed can still ask. A Run without a recorded build ID
   gets the core as before.
 
-**Why the times can be compared.** The file time is written by the capture kernel, which takes its clock
-from the host when it starts, and `begun_at` by the database. On a local host both are the clock of one
-machine. The dump ends at least some seconds after the request.
+**Why the times can be compared.** Both are instants in UTC. The file time is written by the capture
+kernel, which takes its clock from the emulated clock of the host when it starts, and `begun_at` by the
+database. The assumption is that guest, worker and database use the clock of one host, as on a local
+installation. The dump ends at least some seconds after the request. The refusal gives both times, so that a
+difference between the clocks can be seen. On ppc64le the guest reads whole seconds from the RTAS clock of
+the pseries machine; that was read in the code only and is to be checked in the native run (#3922).
+
+**An unknown time.** A local kdump core always has a file time. If it cannot be read, the capture fails with
+`vmcore_time_unknown` and publishes nothing.
+
+**The guest is never turned off by a capture.** Before, a local capture that had waited 120 seconds turned a
+running guest off, and lost the crash kernel's memory if the dump was not finished. Now it fails with
+`kdump_guest_still_running`, a failure that is tried again, and does not open the disk. This replaces the
+forced power-off of [ADR 0217](0217-local-kdump-wait-for-completion.md). A guest that never turns itself off
+gives no core until someone else turns it off.
 
 **Limits.** A guest whose clock was changed, or a database on a host with another clock, can cause a right
 core to be refused or an old one to be accepted. A root user in the guest can forge a core or its time.

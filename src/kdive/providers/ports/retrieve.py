@@ -7,6 +7,7 @@ from uuid import UUID
 
 from kdive.artifacts.storage import StoredArtifact
 from kdive.domain.capture import CaptureMethod
+from kdive.domain.errors import CategorizedError, ErrorCategory
 
 
 class CaptureOutput(NamedTuple):
@@ -24,6 +25,28 @@ class CaptureOutput(NamedTuple):
     vmcore_build_id: str
     raw_size_bytes: int
     core_written_at: float | None
+
+
+def guest_still_running(system_id: UUID) -> CategorizedError:
+    """A kdump capture whose guest has not turned itself off, so its dump may be unfinished."""
+    return CategorizedError(
+        "the guest has not turned itself off, so its dump may not be finished. KDIVE left the "
+        "guest on and did not read its disk. Call vmcore.fetch again when the guest is off. If it "
+        "stays on, turn it off from inside the guest or ask the host operator; a dump that is not "
+        "finished is then lost",
+        category=ErrorCategory.READINESS_FAILURE,
+        details={"reason": "kdump_guest_still_running", "system_id": str(system_id)},
+    )
+
+
+def core_time_unknown(system_id: UUID) -> CategorizedError:
+    """A core from the guest disk whose file time the provider could not read."""
+    return CategorizedError(
+        "the time of the core on the guest disk is unknown, so it cannot be compared with the "
+        "forced crash. The core is still on the guest disk",
+        category=ErrorCategory.INFRASTRUCTURE_FAILURE,
+        details={"reason": "vmcore_time_unknown", "system_id": str(system_id)},
+    )
 
 
 class CrashResult(NamedTuple):

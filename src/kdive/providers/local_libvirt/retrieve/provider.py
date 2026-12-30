@@ -37,6 +37,7 @@ from kdive.providers.ports.retrieve import (
     CaptureOutput,
     CrashOutput,
     CrashResult,
+    core_time_unknown,
 )
 from kdive.providers.shared.debug_common.core_file import (
     read_core_build_id_from_file,
@@ -153,6 +154,9 @@ class LocalLibvirtRetrieve:
         outcome = self._wait_for_vmcore(system_id)
         if outcome.core is None and outcome.incomplete_found:
             raise self._incomplete_core(system_id)
+        if outcome.core is not None and outcome.core_written_at is None:
+            _remove_spool(outcome.core)
+            raise core_time_unknown(system_id)
         return self._capture_via_file(
             system_id, run_id, method, outcome.core, execution_id, outcome.core_written_at
         )

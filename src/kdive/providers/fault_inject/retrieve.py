@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from uuid import UUID
 
@@ -22,6 +23,8 @@ from kdive.providers.fault_inject.work import CoreUpload, FaultInjectWork
 from kdive.providers.ports.retrieve import (
     CaptureOutput,
     CrashOutput,
+    core_time_unknown,
+    guest_still_running,
 )
 from kdive.providers.ports.work_status import RecordedChange
 from kdive.security.artifacts.crash_commands import validate_crash_commands
@@ -51,7 +54,13 @@ class FaultInjectRetrieve:
         # Kdump keeps the core of the guest's last crash; a host dump reads the guest as it is now.
         # Two differences from a real provider: kdump gives a core even if this inventory saw no
         # crash, because another worker may have made it, and it leaves the guest on.
-        written_at = guest.dumped_at if method is CaptureMethod.KDUMP else None
+        written_at = None
+        if method is CaptureMethod.KDUMP:
+            if guest.dumping:
+                raise guest_still_running(system_id)
+            if guest.dumped and guest.dumped_at is None:
+                raise core_time_unknown(system_id)
+            written_at = guest.dumped_at if guest.dumped else time.time()
         if guest.dumped and (method is CaptureMethod.KDUMP or guest.stopped):
             data = fake_core(system_id, *guest.dumped)
         else:

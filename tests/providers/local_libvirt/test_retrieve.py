@@ -150,6 +150,20 @@ def _spooled_core(tmp_path: Path, data: bytes) -> Path:
     return core
 
 
+def test_a_kdump_core_without_a_file_time_is_refused(tmp_path: Path) -> None:
+    core = _spooled_core(tmp_path, b"RAWCORE")
+    store = _FakeStore()
+    retriever = _kdump_retriever(store, core_path=core)
+    retriever._wait_for_vmcore = lambda _system: HarvestOutcome(core=core, incomplete_found=False)
+
+    with pytest.raises(CategorizedError) as caught:
+        retriever.capture(_SYS, _RUN, CaptureMethod.KDUMP, execution_id=UUID(int=1))
+
+    assert caught.value.details["reason"] == "vmcore_time_unknown"
+    assert store.streams == [] and store.puts == []
+    assert not core.parent.exists()
+
+
 def test_capture_streams_raw_core_and_returns_build_id(tmp_path: Path) -> None:
     core = _spooled_core(tmp_path, b"RAWCORE")
     store = _FakeStore()

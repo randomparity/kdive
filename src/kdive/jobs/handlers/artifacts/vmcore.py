@@ -6,6 +6,7 @@ import asyncio
 import functools
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Protocol
 from uuid import UUID
 
@@ -326,6 +327,10 @@ def _require_stored(
             )
 
 
+def _utc(moment: datetime) -> str:
+    return moment.astimezone(UTC).isoformat(timespec="milliseconds")
+
+
 async def _require_this_crash(
     conn: AsyncConnection, system_id: UUID, output: CaptureOutput
 ) -> None:
@@ -338,10 +343,16 @@ async def _require_this_crash(
     begun = await crash_begun_at(conn, system_id)
     if begun is not None and output.core_written_at >= begun.timestamp():
         return
+    written = _utc(datetime.fromtimestamp(output.core_written_at, UTC))
+    crash = (
+        "no forced crash of this System is recorded"
+        if begun is None
+        else f"the forced crash of this System began at {_utc(begun)}"
+    )
     raise CategorizedError(
-        "the vmcore was not published, because the newest complete core on the guest is older than "
-        "the forced crash of this System, or no such crash is recorded. The dump of the crash may "
-        "have failed. The guest disk was not changed",
+        f"the vmcore was not published: the newest complete core on the guest was written at "
+        f"{written}, and {crash} (UTC). The dump of that crash may have failed, or the clock of "
+        "the guest differs from the host's. The core is still on the guest disk",
         category=ErrorCategory.CONFIGURATION_ERROR,
         details={"reason": "vmcore_older_than_crash"},
         terminal=True,

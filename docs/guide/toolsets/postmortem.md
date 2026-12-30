@@ -38,6 +38,14 @@ guest with the time of the request, so a guest clock that was changed can cause 
 Run without a recorded build ID, and it checks neither the age nor the kernel of a remote-libvirt
 kdump core. A refusal does not change the guest disk.
 
+A local-libvirt kdump capture reads the guest disk only when the guest is off. Each attempt waits
+up to 120 seconds for the guest to turn itself off after its dump. If it is still on,
+`kdump_guest_still_running`, KDIVE leaves it on; the job tries three times, and you can call
+`vmcore.fetch` again later. A guest that never turns itself off gives no core. This happens if the
+dump hangs, or if its `final_action` is not `poweroff`. You can turn it off from inside the guest
+when it came back up, or ask the host operator to turn it off, and then call `vmcore.fetch` again.
+A dump that was not finished by then is lost.
+
 A fresh capture publishes a **redacted artifact ID** in the completed job's `refs.result`;
 `runs.get` also exposes it as `refs.vmcore` for non-failed Runs. For a failed Run, use the
 completed capture job's reference. These are artifact IDs, not the Run ID passed to analysis
