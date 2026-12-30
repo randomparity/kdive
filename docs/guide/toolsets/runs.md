@@ -51,9 +51,11 @@ Run installed. The libvirt providers cannot tell yet, so nothing is checked ther
 local-libvirt refuses an install, before it changes the guest, if the VM of the System cannot be
 looked up, is not proved to be the System's (`domain_ownership_unproved`), or writes to another file
 than its root disk after a disk-only snapshot (`root_disk_moved`). Only the job fails, and a kernel
-that was installed before stays bootable. After `root_disk_moved` the System takes no new kernel
-until `systems.reprovision`; restoring a snapshot does not help. Memory snapshots, the default, are
-not affected.
+that was installed before stays recorded; after `root_disk_moved` it can still be booted. To install
+again after `root_disk_moved`, delete the disk-only snapshot with `systems.delete_snapshot`, which
+gives the System its root disk back; restoring a snapshot does not help. libvirt cannot delete a
+disk-only snapshot that was taken after a memory snapshot; then call `systems.reprovision`. Memory
+snapshots, the default, do not move the root disk.
 
 Limits of local-libvirt:
 
