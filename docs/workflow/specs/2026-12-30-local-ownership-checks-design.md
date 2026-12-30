@@ -57,4 +57,4 @@ Threat model: the boundary is libvirt's domain XML, read by the bounded parser; 
 - Provisioning: `focused-test`, `tests/providers/local_libvirt/test_provisioning.py`; red: files are
   prepared.
 - ADR and runbook: `task-test-not-applicable`; prose, no executable consumer.
-- Lab: own and foreign guest, and the changed live tests, on Fedora 44.
+- Lab: own and foreign guest, and the changed live tests, on Ubuntu 26.04.
