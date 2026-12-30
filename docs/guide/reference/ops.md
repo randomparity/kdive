@@ -137,28 +137,39 @@ These observations do not assert worker coverage, claimability or a lease deadli
 
 `implemented`
 
-Run reconciler cleanup once (platform_operator).
+Ask the reconciler for one cleanup pass and wait for its result (platform_operator).
 
-Repairs runtime drift such as expired leases and orphaned allocations. Among its repairs,
-the local System-object sweep can permanently delete at most 200 rowless
-local System object version identities per call and at most 20 per exact
-key. It first takes the System lock and confirms a present gone System and that no artifact
-row names the exact key, then releases the database transaction before the object-store
-deletion. After a successful pass, if eligible versions remain, call `ops.reconcile_now`
-again. Confirmed deletions
-appear in
-`data.repair_counts.local_system_object_versions_deleted`.
+The reconciler service runs its periodic pass now, with its own account and
+configuration, and repairs runtime drift such as expired leases and orphaned
+allocations. Among its repairs, the local System-object sweep can permanently delete at
+most 200 rowless local System object version identities per pass and at
+most 20 per exact key. It first takes the System lock and confirms a
+present gone System and that no artifact row names the exact key, then releases the
+database transaction before the object-store deletion. After a successful pass, if
+eligible versions remain, call `ops.reconcile_now` again. Confirmed deletions appear in
+`data.repair_counts.local_system_object_versions_deleted`. Where the reconciler hosts the
+consoles of remote-libvirt Systems, the pass can also permanently delete remote System
+object versions, counted in `remote_system_object_versions_deleted`. With several
+reconcilers,
+each one that sees the request may run a pass, and the result is that of the first to
+finish: its counts and failures are only its own share, so success does not exclude a
+failure in another pass. The reconciler logs hold the others.
 
-The remote System-object version lane is skipped because this on-demand configuration has
-no console-hosting gate; that lane runs only in the periodic reconciler. Returns
-`data.repair_counts`, keyed by every cataloged repair kind, plus the human-readable scalar
-summary fields and comma-joined `data.failures`. Any isolated repair exception returns
-`error` / `infrastructure_failure` with partial counts and `data.repair_failures`: a list
-of `repair_kind`, `reason_code`, and `recovery` objects. Permission denial uses
-`database_permission_denied` / `periodic_reconciler`: the periodic reconciler owns the
-required database authority; server authority is unchanged, and this does not guarantee
-a future periodic pass succeeds. Other exceptions use `repair_failed` /
-`operator_inspection`. No raw exception details are returned in these fields.
+The result is of a pass that started after this call; two calls at the same time may
+share one pass. The call waits at most 120 seconds (server clock). After that
+it returns `error` / `infrastructure_failure` with `data.reason`
+`reconcile_pass_not_answered` and no counts: the pass may still run, or be running.
+Check that the reconciler service runs at the server's version, then call again; a
+repeated call asks for one more pass. `data.reason` `reconcile_report_unreadable`
+means that a pass ran and the server cannot read its report. The platform audit log
+records the request, not a completed pass.
+
+A completed pass returns `data.repair_counts`, keyed by every cataloged repair kind, plus
+the human-readable scalar summary fields and comma-joined `data.failures`. Any isolated
+repair exception returns `error` / `infrastructure_failure` with partial counts and
+`data.repair_failures`: a list of `repair_kind`, `reason_code`
+(`database_permission_denied` or `repair_failed`) and `recovery`
+(`operator_inspection`) objects. No raw exception details are returned in these fields.
 Counts can undercount work committed before a repair raises. Inspect the failed kinds
 and recovery before further cleanup; do not blindly repeat a failed destructive pass.
 Success includes an empty `data.repair_failures` list.
@@ -169,8 +180,9 @@ per-pass time budget stopped it from starting this pass; 0 means the lane draine
 worklist. These are signal, not failures — an unattempted candidate is never counted in
 `data.repair_counts.reaped_captures` or `reaped_dump_volumes`.
 
-This does not reconcile `systems.toml` into the catalog. For that pass, which can prune
-rows and free their object-store bytes, use `ops.reconcile_systems`.
+The pass includes the periodic reconcile of `systems.toml` into the catalog, which can
+prune rows that left the file. `ops.reconcile_systems` runs that part alone, in the
+server, and lists what it changed.
 
 ## `ops.reconcile_systems`
 

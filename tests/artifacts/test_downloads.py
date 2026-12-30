@@ -414,7 +414,7 @@ _REPORT = _Path(
 )
 _PATHS = {
     "report": _REPORT,
-    "report, by ops.reconcile_now": replace(_REPORT, role="kdive_server"),
+    "report, by the server role": replace(_REPORT, role="kdive_server"),
     "old build": _Path(
         "kdive_reconciler",
         "local/runs/r/vmlinux",

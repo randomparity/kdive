@@ -91,8 +91,8 @@ after the upgrade can therefore close hosts that still have old leftovers. Look 
 
 ## Prevent it
 
-- Run `ops.reconcile_now` only where the server runs on the same host as the worker. The check trusts
-  that a local libvirt URI means the host of its own process, so a server elsewhere would compare the
+- Run a reconciler that uses a local libvirt URI only on the host of the worker. The check trusts
+  that such a URI means the host of its own process, so a reconciler elsewhere would compare the
   guests of its own machine with this host.
 - Do not let two KDIVE databases use one libvirt host. Each sees the other's guests as leaked, and
   every new one closes the host again.

@@ -128,22 +128,3 @@ def test_the_pacing_defaults_are_the_documented_ones() -> None:
     assert timedelta(minutes=5) == capture_reaping.DEFAULT_CAPTURE_RETRY_BASE
     assert timedelta(hours=6) == capture_reaping.DEFAULT_CAPTURE_RETRY_CAP
     assert loop.DEFAULT_CAPTURE_SETTLE is capture_reaping.DEFAULT_CAPTURE_SETTLE
-
-
-def test_the_on_demand_reconcile_pass_runs_the_same_capture_lane() -> None:
-    """A lane the periodic loop runs and ops.reconcile_now cannot is drift #1947 would inherit."""
-    from kdive.mcp.assembly.tool_registration import AppAssembly
-    from kdive.mcp.tools.ops.reconcile.reconcile import ReconcileRepairPorts
-
-    assert "capture_reapers" in {field.name for field in fields(AppAssembly)}
-    defaults = {field.name: field.default for field in fields(ReconcileRepairPorts)}
-    assert "capture_reapers" in defaults
-    assert dict(cast(dict, defaults["capture_reapers"])) == {}
-
-    ports = ReconcileRepairPorts(
-        reaper=NullReaper(),
-        upload_store=cast(loop.ReconcileUploadStore, object()),
-        image_store=cast(loop.ImageSweepStore, object()),
-        capture_reapers={"remote-libvirt": NullCaptureReaper()},
-    )
-    assert set(ports.capture_reapers) == {"remote-libvirt"}
