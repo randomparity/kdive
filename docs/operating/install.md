@@ -140,6 +140,13 @@ still runs makes no debugger call that changes the guest and answers `change_not
 reconciler or worker fails when it reads a whole row of that table. Changes that were recorded before
 have no caller.
 
+### Migration 0234: upgrade the reconciler with the server
+
+The release carrying migration 0234 (#4090) moves the pass of `ops.reconcile_now` from the server
+into the reconciler. Upgrade the reconciler together with the server. An older reconciler never
+answers, and the tool returns `reconcile_pass_not_answered`. The migration itself adds one table and
+needs no role stopped.
+
 ### Hosts that share a database need different host names
 
 KDIVE recognizes a reboot by the host name and the boot ID of the workers that start later, and of

@@ -113,7 +113,7 @@ def _drive(
 
 @pytest.fixture(params=["kdive_reconciler", "kdive_server"])
 def dsn(request: pytest.FixtureRequest, authority_role_dsns: Callable[[str], str]) -> str:
-    """Scheduled repair runs as the reconciler, and ``ops.reconcile_now`` as the server."""
+    """Repair runs as the reconciler; the server role also holds these rights."""
     return authority_role_dsns(request.param)
 
 

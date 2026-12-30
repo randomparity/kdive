@@ -950,18 +950,15 @@ def test_the_swept_roots_cover_both_upload_owner_kinds() -> None:
     assert UPLOAD_ORPHAN_ROOTS == ("local/runs/", "local/investigations/")
 
 
-def test_both_threshold_terms_are_declared_for_both_processes_that_sweep() -> None:
+def test_the_threshold_terms_are_declared_for_the_processes_that_read_them() -> None:
     """ADR-0455 §2/§8: the threshold only tracks the operator's values where it is told to read.
 
     ``processes`` does not gate ``Registry.get``, but it does gate ``config validate`` and the
-    generated operator reference — which is what an operator provisions each process's environment
-    from. Both terms must name **both** processes: the reconciler runs the sweep on its loop, and
-    the server runs a full ``reconcile_once`` on demand via ``ops.reconcile_now``, so a brake
-    declared for only one of them lets the other keep deleting at the default.
+    generated operator reference, which an operator provisions each process's environment from.
+    The reconciler runs the sweep; the server also sets a window with the TTL.
     """
-    both = frozenset({"server", "reconciler"})
-    assert both <= UPLOAD_TTL_SECONDS.processes
-    assert both <= UPLOAD_ORPHAN_GRACE.processes
+    assert frozenset({"server", "reconciler"}) <= UPLOAD_TTL_SECONDS.processes
+    assert UPLOAD_ORPHAN_GRACE.processes == frozenset({"reconciler"})
     # Both declare a default, which is why the resolvers use `require` and carry no unset branch.
     assert UPLOAD_TTL_SECONDS.default == "86400"
     assert UPLOAD_ORPHAN_GRACE.default == "86400"

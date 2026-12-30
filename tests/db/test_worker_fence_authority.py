@@ -180,6 +180,7 @@ _PROTECTED_TABLES = {
     "external_boot_release_cleanup_receipts",
     "investigation_build_use_recoveries",
     "investigation_build_uses",
+    "reconcile_requests",
     "schema_migrations",
     "service_runs",
     "worker_incarnations",
@@ -447,11 +448,16 @@ _EXPECTED_ROLE_TABLE_PRIVILEGES = {
             "external_boot_activation_settlements",
             "external_boot_recovery_quarantine",
             "external_boot_recovery_orphan_requests",
+            "reconcile_requests",  # INSERT of the ID only, a column grant
         },
         "INSERT": _SERVER_MUTATIONS["INSERT"] | {"external_boot_recovery_orphan_requests"},
     },
     "kdive_worker": {"SELECT": _WORKER_SELECT, **_WORKER_MUTATIONS},
-    "kdive_reconciler": {"SELECT": _RECONCILER_SELECT, **_RECONCILER_MUTATIONS},
+    "kdive_reconciler": {
+        **_RECONCILER_MUTATIONS,
+        "SELECT": _RECONCILER_SELECT | {"reconcile_requests"},
+        "DELETE": _RECONCILER_MUTATIONS["DELETE"] | {"reconcile_requests"},
+    },
     "kdive_lifecycle_witness": {},
     "unprivileged": {},
 }
