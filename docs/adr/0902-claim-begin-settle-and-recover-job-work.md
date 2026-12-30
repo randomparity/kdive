@@ -1157,3 +1157,33 @@ removed nor loses its ID. Changes of jobs have none of this: the job names who a
 
 **Limits.** An entry has the time at which the change was closed, not that of the call; `begun_at` of the
 change has that.
+
+### Amendment (2026-12-30): the domain of a local System (#3949)
+
+A local domain is found by its name, which anyone who may define domains can give to another guest.
+
+**Decision.** Before a local provider call uses a domain that it found by name, it proves that the domain
+is the System's, by the check of #3947: name, KDIVE metadata and root disk. This covers power, the forced
+crash and the reads around it, diagnostic SysRq, the lookup of the gdb and SSH ports, snapshots and device
+changes. A refusal is a `conflict` with reason `domain_ownership_unproved`; it ends the job, also for a
+power action or a SysRq that is otherwise "not repeated". So the server and the reconciler need the same
+`KDIVE_LIBVIRT_ROOTFS_ROOT` as the worker.
+
+**Provisioning refuses at its start**, before it prepares a file or picks a port: another domain of the
+name, and also the System's own domain, overlay or baseline directory (`provision_leftovers`). A job never
+repeats a provision that may have changed something, so an ordinary provision has no reason to find one.
+The System then fails; `systems.teardown` removes what it owns, and a new System is created. The
+provider-host authority resumes with retained files and keeps doing so.
+
+**Accepted limits.**
+
+- If a worker is lost during a power action, a forced crash or a SysRq, the System stays held until its
+  host is restarted.
+- A successful `cycle` means that libvirt accepted the restart request. The guest can ignore it.
+- If the host replaces a large console log, some console text can be missing. Missing text does not prove
+  that nothing was printed.
+- KDIVE does not notice a guest that another tool paused, and ending a GDB session can resume it.
+- gdb connects to the port that the attach saved. A guest that replaces the System's by hand during a
+  session, on the same port, is not noticed.
+
+The checks protect against mistakes. Someone who can edit libvirt definitions can also copy the metadata.
