@@ -346,6 +346,8 @@ Run is admissible, and a release is refused while a job or a debug session still
 the System. A System stuck in `recovery_conflict` or `recovery_failed` is recovered
 with `systems.teardown` instead; `runs.get` reports the current state either way.
 
+In 0.6.0 new activations are refused on ppc64le; recovery stays available.
+
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `idempotency_key` | string (nullable) | no | Optional replay key, bounded to 255 bytes encoded as UTF-8. |

@@ -250,6 +250,8 @@ Upgrade order: migrate, the authority host, every worker and the reconciler, the
 servers. Do not use this tool until every server is upgraded: an older server still
 routes a settled System's teardown to the authority.
 
+In 0.6.0 new activations are refused on ppc64le; recovery stays available.
+
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `activation_id` | string | yes | The stranded `preparing` external-boot activation. |
@@ -274,6 +276,8 @@ mutation and the job fails. Inspect the System and submit a new
 `ops.resolve_recovery_orphan` request to retry. Exact replays with the same idempotency key
 return the original job. The repair covers quarantined objects, not the activation state,
 and an unrelated quarantined sibling is not changed.
+
+In 0.6.0 new activations are refused on ppc64le; recovery stays available.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|

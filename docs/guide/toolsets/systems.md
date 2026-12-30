@@ -4,7 +4,9 @@ A System is the target guest onto which a Run installs and boots a kernel. Alloc
 first, then provision the System. Read each tool's schema for exact parameters and provider gates.
 
 In 0.6.0 checkpoints and device hot-plug are switched off for ppc64le guests and remote-libvirt
-hosts (`capability_unsupported`). Teardown still removes what a System already has.
+hosts (`capability_unsupported`). Teardown still removes what a System already has. A
+remote-libvirt host takes no new System, a ppc64le profile cannot ask for fadump, and neither
+kind of System starts an external boot.
 
 ## Provision and inspect
 

@@ -47,7 +47,11 @@ broke each guarantee on purpose and records the result.
 Not covered:
 
 - Snapshots and restore, attached devices, traffic capture, `drgn-live` calls and the power action
-  `resume` do not record their changes yet (#3951).
+  `resume` do not record their changes. 0.6.0 refuses them on ppc64le guests and remote-libvirt
+  hosts, and traffic capture everywhere. On x86_64 local hosts the others stay available, not
+  covered and not verified in 0.6.0. The refusals are tested in `tests/providers/core/` and beside
+  each entry point; see
+  [what 0.6.0 does not ship](../operating/platform-support.md#what-060-does-not-ship).
 - Real providers: #3934, #3949 and #3950.
 
 ### Case 1: host and operator
