@@ -74,12 +74,19 @@ from tests.integration.ownership.workers import SPAWN
 from tests.mcp.lifecycle.runs_support import seed_investigation_build
 from tests.reconcile_helpers import make_reconcile_config
 from tests.reconciler.conftest import seed_run
-from tests.support.effects import add_incarnation, end_incarnation, local_binding
+from tests.support.effects import (
+    add_incarnation,
+    end_incarnation,
+    local_binding,
+    save_crash_request,
+)
 from tests.support.object_store import CreateOnlyStore
 from tests.support.worker_fence import incarnation_credential, register_worker
 
 AUTH = Authorizing(principal="user-1", agent_session="s", project="proj")
 AGENT_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 agent@host"
+# The changes of the test's job, without the crash that a capture scene starts from.
+_CHANGES = "SELECT result, closed_at FROM effects WHERE id IS DISTINCT FROM %s ORDER BY begun_at"
 SHORT_LEASE = WorkerConfig(
     lease=timedelta(seconds=2), heartbeat_interval=timedelta(milliseconds=100)
 )
@@ -217,6 +224,7 @@ class Scene:
     accepted: Any
     duty: ModuleAttempt | None
     ssh_port: int | None = None
+    seeded: UUID | None = None  # the crash change that a capture scene starts from
     names: list[str] = field(default_factory=list)
     store: CreateOnlyStore = field(default_factory=CreateOnlyStore)
     bucket: ObjectStore | None = None
@@ -397,7 +405,7 @@ class Scene:
             self.job.id,
             self.system,
         )
-        effects = await self.rows("SELECT result FROM effects ORDER BY begun_at")
+        effects = await self.rows(_CHANGES, self.seeded)
         assert (row["job"], row["system"]) == (job, system)
         assert [effect["result"] for effect in effects] == results
         assert len(self.accepted) == calls, "a call was repeated or never made"
@@ -427,7 +435,7 @@ class Scene:
             JobKind.DIAGNOSTIC_SYSRQ: "ready",
             JobKind.CAPTURE_VMCORE: "crashed",
         }[self.operation]
-        effects = await self.rows("SELECT result, closed_at FROM effects ORDER BY begun_at")
+        effects = await self.rows(_CHANGES, self.seeded)
         assert [effect["closed_at"] is None for effect in effects].count(True) == 1
         assert effects[-1]["closed_at"] is None
         await self.expect(
@@ -630,6 +638,7 @@ async def scene(
         ):
             system = await seed_system(pool)
             domains, guests, duty, job = manager.dict(), manager.dict(), None, None
+            seeded: UUID | None = None
             payload = SystemPayload(system_id=str(system))
             if operation is JobKind.TEARDOWN:
                 domains[domain_name(system)] = system
@@ -685,6 +694,11 @@ async def scene(
                 job = await JOBS.get(owner, UUID(response.object_id))
             elif operation is JobKind.CAPTURE_VMCORE:
                 domains[domain_name(system)] = system
+                # The crash is recorded before the guest writes its core, as force_crash does it.
+                seeded = await save_crash_request(owner, system, "0:0")
+                await owner.execute(
+                    "UPDATE guest_crashes SET seen_at = clock_timestamp() WHERE id = %s", (seeded,)
+                )
                 guests[domain_name(system)] = FakeGuest().crashed()
                 run = await seed_run(owner, system, run_state=RunState.SUCCEEDED)
                 response = await request_capture(pool, run, capture)
@@ -720,6 +734,7 @@ async def scene(
                 manager.dict(),
                 duty,
                 ssh_port,
+                seeded,
             )
     finally:
         await asyncio.to_thread(manager.shutdown)

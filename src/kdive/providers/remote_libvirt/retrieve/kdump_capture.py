@@ -138,6 +138,7 @@ class KdumpCapturer:
             redacted=redacted,
             vmcore_build_id=info.build_id,
             raw_size_bytes=info.size_bytes,
+            core_written_at=None,
         )
 
     def _await_inspect(self, domain: Domain, system_id: UUID) -> CoreInfo:

@@ -51,6 +51,7 @@ class FaultInjectRetrieve:
         # Kdump keeps the core of the guest's last crash; a host dump reads the guest as it is now.
         # Two differences from a real provider: kdump gives a core even if this inventory saw no
         # crash, because another worker may have made it, and it leaves the guest on.
+        written_at = guest.dumped_at if method is CaptureMethod.KDUMP else None
         if guest.dumped and (method is CaptureMethod.KDUMP or guest.stopped):
             data = fake_core(system_id, *guest.dumped)
         else:
@@ -83,6 +84,7 @@ class FaultInjectRetrieve:
             redacted=redacted,
             vmcore_build_id=SYNTHETIC_BUILD_ID,
             raw_size_bytes=len(data),
+            core_written_at=written_at,
         )
 
     def run_crash_postmortem(

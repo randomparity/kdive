@@ -61,6 +61,7 @@ from kdive.services.effects import (
     require_free,
 )
 from kdive.services.runs.steps import existing_build_result
+from kdive.services.systems.guest_crash import crash_begun_at
 from kdive.services.systems.reclaim import guest_is_leaving
 
 _DISABLED_TELEMETRY = CaptureTelemetry.disabled()
@@ -187,6 +188,7 @@ async def capture_handler(
             binding.runtime.retriever.capture, system.id, run.id, method, execution_id=execution.id
         )
         await asyncio.to_thread(_require_stored, artifact_store, execution, output)
+        await _require_this_crash(conn, system.id, output)
         await _require_this_kernel(conn, run.id, output)
     except Exception as exc:
         record("error", seconds=time.perf_counter() - started)
@@ -322,6 +324,28 @@ def _require_stored(
                 category=ErrorCategory.INFRASTRUCTURE_FAILURE,
                 details={"reason": "vmcore_checksum_mismatch"},
             )
+
+
+async def _require_this_crash(
+    conn: AsyncConnection, system_id: UUID, output: CaptureOutput
+) -> None:
+    """Refuse a core that the guest disk held before the forced crash (ADR 0902).
+
+    A core without a time was made by the call itself, or its provider cannot tell.
+    """
+    if output.core_written_at is None:
+        return
+    begun = await crash_begun_at(conn, system_id)
+    if begun is not None and output.core_written_at >= begun.timestamp():
+        return
+    raise CategorizedError(
+        "the vmcore was not published, because the newest complete core on the guest is older than "
+        "the forced crash of this System, or no such crash is recorded. The dump of the crash may "
+        "have failed. The guest disk was not changed",
+        category=ErrorCategory.CONFIGURATION_ERROR,
+        details={"reason": "vmcore_older_than_crash"},
+        terminal=True,
+    )
 
 
 async def _require_this_kernel(conn: AsyncConnection, run_id: UUID, output: CaptureOutput) -> None:

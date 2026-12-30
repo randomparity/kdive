@@ -106,7 +106,13 @@ class _SecretBearingRetriever:
             sha256_b64="redacted-digest",
         )
         return self._objects.record(
-            CaptureOutput(raw=raw, redacted=red, vmcore_build_id="deadbeef", raw_size_bytes=512),
+            CaptureOutput(
+                raw=raw,
+                redacted=red,
+                vmcore_build_id="deadbeef",
+                raw_size_bytes=512,
+                core_written_at=None,
+            ),
             execution_id=execution_id,
         )
 

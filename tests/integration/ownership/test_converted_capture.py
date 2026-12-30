@@ -60,7 +60,7 @@ async def _expect(world: Scene, *, job: str, results: list[str | None], publishe
     await world.expect(job=job, system="crashed", results=results, calls=calls, domain=True)
     rows = await world.rows(
         "SELECT v.* FROM effects e LEFT JOIN vmcore_capture_executions v ON v.change_id = e.id "
-        "ORDER BY e.begun_at"
+        "WHERE e.operation = 'capture_vmcore' ORDER BY e.begun_at"
     )
     states = ["capturing"] * len(results)
     if published:
@@ -160,8 +160,6 @@ def test_case_that_a_real_provider_requires(
 
 def test_an_undisturbed_capture(migrated_url: str, authority_role_dsns: _Dsns) -> None:
     async def drive(world: Scene) -> None:
-        # A System that crashed before migration 0226 has no such row and can be captured too.
-        assert await world.rows("SELECT id FROM guest_crashes") == []
         assert await world.work() is not None
         await _expect(world, job="succeeded", results=["completed"], published=True)
         (row,) = await world.rows(
@@ -194,6 +192,52 @@ def test_a_teardown_waits_for_the_capture(migrated_url: str, authority_role_dsns
         await _expect(world, job="succeeded", results=["completed"], published=True)
 
     _run(migrated_url, authority_role_dsns, drive)
+
+
+def _older_than_the_crash(world: Scene) -> None:
+    """Make the core on the guest disk one that was written before the recorded crash."""
+    name = domain_name(world.system)
+    guest = world.guests[name]
+    assert guest.dumped_at is not None
+    world.guests[name] = replace(guest, dumped_at=guest.dumped_at - 3600)
+
+
+async def _no_crash_record(world: Scene) -> None:
+    await world.rows("DELETE FROM guest_crashes RETURNING 1")
+
+
+@pytest.mark.parametrize("why", ["older", "unrecorded"])
+def test_a_core_that_cannot_be_of_this_crash_is_refused(
+    migrated_url: str, authority_role_dsns: _Dsns, why: str
+) -> None:
+    async def drive(world: Scene) -> None:
+        if why == "older":
+            _older_than_the_crash(world)
+        else:
+            await _no_crash_record(world)
+        while await world.work() is not None:
+            pass
+        await _expect(world, job="failed", results=["partial"], published=False)
+        assert await _failure_reason(world) == "vmcore_older_than_crash"
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_host_dump_reads_the_guest_and_needs_no_crash_record(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        await _no_crash_record(world)
+        assert await world.work() is not None
+        await _expect(world, job="succeeded", results=["completed"], published=True)
+
+    run_scene(
+        migrated_url,
+        authority_role_dsns,
+        JobKind.CAPTURE_VMCORE,
+        drive,
+        capture=CaptureMethod.HOST_DUMP,
+    )
 
 
 async def _record_build(world: Scene, run_id: UUID, build_id: str) -> None:
@@ -501,7 +545,9 @@ def test_a_failed_kdump_is_never_replaced_by_another_method(
                 pass
         assert asked == [CaptureMethod.KDUMP] * 3
         await _expect(world, job="failed", results=["partial"] * 3, published=False)
-        jobs = await world.rows("SELECT payload->>'method' AS method FROM jobs")
+        jobs = await world.rows(
+            "SELECT payload->>'method' AS method FROM jobs WHERE kind = 'capture_vmcore'"
+        )
         assert jobs == [{"method": "kdump"}]
 
     _run(migrated_url, authority_role_dsns, drive)
@@ -528,7 +574,9 @@ def test_a_core_that_was_published_meanwhile_is_not_replaced(
         rows = await world.rows("SELECT method, state FROM vmcore_capture_executions")
         assert rows == [{"method": "host_dump", "state": "published"}]
         assert len(world.accepted) == 1
-        jobs = await world.rows("SELECT state FROM jobs ORDER BY created_at")
+        jobs = await world.rows(
+            "SELECT state FROM jobs WHERE kind = 'capture_vmcore' ORDER BY created_at"
+        )
         assert [row["state"] for row in jobs] == ["failed", "succeeded"]
 
     _run(migrated_url, authority_role_dsns, drive)

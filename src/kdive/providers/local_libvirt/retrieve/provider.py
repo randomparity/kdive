@@ -153,7 +153,9 @@ class LocalLibvirtRetrieve:
         outcome = self._wait_for_vmcore(system_id)
         if outcome.core is None and outcome.incomplete_found:
             raise self._incomplete_core(system_id)
-        return self._capture_via_file(system_id, run_id, method, outcome.core, execution_id)
+        return self._capture_via_file(
+            system_id, run_id, method, outcome.core, execution_id, outcome.core_written_at
+        )
 
     def _capture_via_file(
         self,
@@ -162,6 +164,7 @@ class LocalLibvirtRetrieve:
         method: CaptureMethod,
         core: Path | None,
         execution_id: UUID,
+        core_written_at: float | None = None,
     ) -> CaptureOutput:
         if core is None:
             raise self._no_core(system_id, method)
@@ -194,7 +197,8 @@ class LocalLibvirtRetrieve:
                     )
                 )
             )
-            return CaptureOutput(raw, redacted, build_id, core.stat().st_size)
+            size = core.stat().st_size
+            return CaptureOutput(raw, redacted, build_id, size, core_written_at)
         except PermissionError as err:
             raise CategorizedError(
                 "failed to read the captured core",

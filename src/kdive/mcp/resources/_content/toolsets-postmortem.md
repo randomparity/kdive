@@ -29,7 +29,11 @@ for parameters and returned fields.
    does not force recapture. Only a failed or canceled job is started again. Follow its failure
    guidance first instead of repeatedly submitting it or changing methods to bypass the failure.
 
-A capture publishes a core only if it can belong to the Run. `vmcore_other_kernel` means that
+A capture publishes a core only if it can belong to the Run. `vmcore_older_than_crash` means that
+the newest complete core on the guest was written before the forced crash, or that no such crash is
+recorded: the dump of this crash was probably not saved. KDIVE compares the time of the file in the
+guest with the time of the request, so a guest clock that was changed can cause a wrong answer. It
+does not check the age of a remote-libvirt kdump core. `vmcore_other_kernel` means that
 the crashed kernel is not the build of this Run: call `vmcore.fetch` for the Run on the same System
 whose kernel crashed. KDIVE cannot check this for a Run without a recorded build ID. The refusal
 does not change the guest disk.

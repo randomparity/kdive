@@ -75,7 +75,9 @@ def _core(run_id: str, method: CaptureMethod, execution_id: UUID) -> CaptureOutp
         version_id="test-version",
         sha256_b64="redacted-digest",
     )
-    return CaptureOutput(raw=raw, redacted=red, vmcore_build_id="deadbeef", raw_size_bytes=512)
+    return CaptureOutput(
+        raw=raw, redacted=red, vmcore_build_id="deadbeef", raw_size_bytes=512, core_written_at=None
+    )
 
 
 class _CaptureDouble:

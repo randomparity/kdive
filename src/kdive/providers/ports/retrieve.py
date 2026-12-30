@@ -10,12 +10,18 @@ from kdive.domain.capture import CaptureMethod
 
 
 class CaptureOutput(NamedTuple):
-    """The stored pair. Each object carries the SHA-256 that was sent with it."""
+    """The stored pair. Each object carries the SHA-256 that was sent with it.
+
+    ``core_written_at`` is when a core that was read from the guest disk was written there, as
+    seconds since the epoch, by the guest's clock. It is ``None`` for a core that the call made
+    itself, and where the provider cannot tell.
+    """
 
     raw: StoredArtifact
     redacted: StoredArtifact
     vmcore_build_id: str
     raw_size_bytes: int
+    core_written_at: float | None
 
 
 class CrashResult(NamedTuple):
