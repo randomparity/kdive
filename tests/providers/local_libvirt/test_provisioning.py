@@ -781,6 +781,7 @@ _CAPS_HOST_ONLY = "<capabilities><host><cpu><arch>x86_64</arch></cpu></host></ca
 @dataclass
 class _ProvConn:
     defined: dict[str, _ProvDomain] = field(default_factory=dict)
+    arriving: dict[str, _ProvDomain] = field(default_factory=dict)  # what defineXML will return
     define_error: int | None = None
     lookup_error: int | None = None  # raised by lookupByName (e.g. NO_DOMAIN)
     closed: int = 0
@@ -799,12 +800,12 @@ class _ProvConn:
         self.recorded_xml.append(xml)
         name = _safe_fromstring(xml).findtext("name")
         assert name is not None
-        return self.defined.setdefault(name, _ProvDomain(name))
+        return self.defined.setdefault(name, self.arriving.get(name) or _ProvDomain(name))
 
     def lookupByName(self, name: str) -> _ProvDomain:
         if self.lookup_error is not None:
             raise libvirt_error(self.lookup_error)
-        if name not in self.defined:
+        if name not in self.defined or self.defined[name].undefine_flags is not None:  # torn down
             raise libvirt_error(libvirt.VIR_ERR_NO_DOMAIN)
         return self.defined[name]
 
@@ -841,6 +842,7 @@ def _prov(
     prepare_console_log: Callable[[Path], None] = lambda _path: None,
     first_boot_readiness: Readiness | None = None,
     clock: Callable[[], float] | None = None,
+    authority_base: bool = False,
 ) -> LocalLibvirtProvisioning:
     # The overlay seams default to no-ops so the libvirt-only tests never spawn qemu-img; the
     # console-log seam is also a no-op so they never depend on host /var/lib/kdive permissions.
@@ -869,7 +871,45 @@ def _prov(
         guest_egress=guest_egress,
         first_boot_readiness=first_boot_readiness,
         clock=clock or time.monotonic,
+        authority_base=authority_base,
     )
+
+
+@pytest.mark.parametrize("leftover", ["domain", "overlay", "baseline directory"])
+def test_provision_refuses_what_an_earlier_one_left_before_touching_anything(leftover: str) -> None:
+    conn = _ProvConn()
+    if leftover == "domain":
+        conn.defined[domain_name_for(_SYS)] = _ProvDomain(domain_name_for(_SYS))
+    touched: list[object] = []
+
+    def extract(_base: Path, dest: Path, _hint: str | None = None) -> BaselineKernel:
+        touched.append(dest)
+        return BaselineKernel(kernel=dest / "kernel", initrd=None)
+
+    def port() -> int:
+        touched.append("port")
+        return 22000
+
+    prov = _prov(
+        conn,
+        overlay_exists=lambda _overlay: leftover == "overlay",
+        baseline_exists=lambda _path: leftover == "baseline directory",
+        make_overlay=lambda _base, overlay: touched.append(overlay),
+        remove_overlay=touched.append,
+        remove_baseline=touched.append,
+        extract_baseline_kernel=extract,
+        prepare_console_log=touched.append,
+        free_port=port,
+    )
+
+    with pytest.raises(CategorizedError) as caught:
+        prov.provision(_SYS, _profile())
+
+    assert caught.value.category is ErrorCategory.CONFLICT
+    assert caught.value.terminal
+    assert caught.value.details["reason"] == "provision_leftovers"
+    assert caught.value.details["leftovers"] == [leftover]
+    assert (conn.recorded_xml, touched) == ([], [])
 
 
 def test_prov_helper_does_not_prepare_host_console_log(
@@ -922,10 +962,9 @@ def test_provision_defines_and_starts_returns_name() -> None:
     name = _prov(conn).provision(_SYS, _profile())
     assert name == "kdive-11111111-1111-1111-1111-111111111111"
     assert conn.defined[name].created is True
-    # Three connections, all closed (no leak): the accel/emulator capabilities resolution at the
-    # top of provision (ADR-0340) opens one, the always-on SSH-port reuse lookup (ADR-0281)
-    # opens one, define/start opens the third.
-    assert conn.closed == 3
+    # Four connections, all closed (no leak): the leftover refusal (#3949), the accel/emulator
+    # capabilities resolution (ADR-0340), the SSH-port reuse lookup (ADR-0281), and define/start.
+    assert conn.closed == 4
 
 
 def test_provision_uses_authority_selected_ports_without_reallocating() -> None:
@@ -1170,6 +1209,7 @@ def test_provision_reuses_present_baseline_dir_without_re_extracting() -> None:
         overlay_exists=lambda _overlay: True,
         baseline_exists=lambda _path: True,
         extract_baseline_kernel=fail_extract,
+        authority_base=True,
     )
     prov.provision(_SYS, _profile())
 
@@ -1187,6 +1227,7 @@ def test_kernel_only_retry_reproves_root_before_rejecting_retained_intent(
         baseline_exists=lambda path: path.endswith("-baseline"),
         overlay_exists=lambda _path: True,
         extract_baseline_kernel=_real_extract_baseline_kernel,
+        authority_base=True,
     )
     guest = Mock()
     guest.inspect_os.return_value = ["/dev/sda"]
@@ -1236,6 +1277,7 @@ def test_provision_omits_initrd_when_baseline_dir_has_no_initrd() -> None:
         extract_baseline_kernel=lambda _b, _d, _h=None: (_ for _ in ()).throw(
             AssertionError("dir present: must not extract")
         ),
+        authority_base=True,
     )
     prov.provision(_SYS, _profile())
     root = _safe_fromstring(conn.recorded_xml[-1])
@@ -1366,7 +1408,9 @@ def test_provision_define_error_is_provisioning_failure() -> None:
 
 def test_provision_create_error_is_provisioning_failure() -> None:
     name = domain_name_for(_SYS)
-    conn = _ProvConn(defined={name: _ProvDomain(name, create_error=libvirt.VIR_ERR_INTERNAL_ERROR)})
+    conn = _ProvConn(
+        arriving={name: _ProvDomain(name, create_error=libvirt.VIR_ERR_INTERNAL_ERROR)}
+    )
     with pytest.raises(CategorizedError) as caught:
         _prov(conn).provision(_SYS, _profile())
     assert caught.value.category is ErrorCategory.PROVISIONING_FAILURE
@@ -1377,14 +1421,14 @@ def test_provision_real_create_failure_undefines_domain() -> None:
     # registered, so provision is transactional — no defined-but-unstarted domain is leaked.
     name = domain_name_for(_SYS)
     dom = _ProvDomain(name, create_error=libvirt.VIR_ERR_INTERNAL_ERROR)
-    conn = _ProvConn(defined={name: dom})
+    conn = _ProvConn(arriving={name: dom})
     with pytest.raises(CategorizedError) as caught:
         _prov(conn).provision(_SYS, _profile())
     assert caught.value.category is ErrorCategory.PROVISIONING_FAILURE
     assert dom.undefined is True  # the defined-but-unstarted domain was cleaned up
-    # capabilities resolution (ADR-0340) + SSH-port reuse lookup + define/start + the ADR-0680
-    # domain teardown, all closed.
-    assert conn.closed == 4
+    # leftover refusal (#3949) + capabilities resolution (ADR-0340) + SSH-port reuse lookup +
+    # define/start + the ADR-0680 domain teardown, all closed.
+    assert conn.closed == 5
 
 
 def test_provision_already_running_domain_does_not_undefine() -> None:
@@ -1392,7 +1436,7 @@ def test_provision_already_running_domain_does_not_undefine() -> None:
     # NOT be undefined.
     name = domain_name_for(_SYS)
     dom = _ProvDomain(name, create_error=libvirt.VIR_ERR_OPERATION_INVALID)
-    conn = _ProvConn(defined={name: dom})
+    conn = _ProvConn(arriving={name: dom})
     _prov(conn).provision(_SYS, _profile())
     assert dom.undefined is False  # kept the running domain
 
@@ -1406,7 +1450,7 @@ def test_provision_active_domain_skips_truncate_and_create() -> None:
     name = domain_name_for(_SYS)
     conn = _ProvConn(defined={name: _ProvDomain(name, active=True)})
     truncated: list[Path] = []
-    prov = _prov(conn, prepare_console_log=truncated.append)
+    prov = _prov(conn, prepare_console_log=truncated.append, authority_base=True)
     assert prov.provision(_SYS, _profile()) == name
     assert truncated == []
     assert conn.defined[name].created is False
@@ -1415,7 +1459,9 @@ def test_provision_active_domain_skips_truncate_and_create() -> None:
 
 def test_provision_start_failure_path_tears_domain_down() -> None:
     name = domain_name_for(_SYS)
-    conn = _ProvConn(defined={name: _ProvDomain(name, create_error=libvirt.VIR_ERR_INTERNAL_ERROR)})
+    conn = _ProvConn(
+        arriving={name: _ProvDomain(name, create_error=libvirt.VIR_ERR_INTERNAL_ERROR)}
+    )
     with pytest.raises(CategorizedError):
         _prov(conn).provision(_SYS, _profile())
     assert conn.defined[name].undefine_flags is not None  # the teardown's undefineFlags ran
@@ -1423,20 +1469,20 @@ def test_provision_start_failure_path_tears_domain_down() -> None:
 
 def test_provision_console_failure_tears_domain_down() -> None:
     name = domain_name_for(_SYS)
-    conn = _ProvConn(defined={name: _ProvDomain(name)})
+    conn = _ProvConn(defined={name: _ProvDomain(name)})  # an earlier authority-lane attempt's
 
     def fail(_path: Path) -> None:
         raise CategorizedError("console", category=ErrorCategory.PROVISIONING_FAILURE)
 
     with pytest.raises(CategorizedError):
-        _prov(conn, prepare_console_log=fail).provision(_SYS, _profile())
+        _prov(conn, prepare_console_log=fail, authority_base=True).provision(_SYS, _profile())
     assert conn.defined[name].undefine_flags is not None
 
 
 def test_provision_teardown_fault_keeps_original_error() -> None:
     name = domain_name_for(_SYS)
     conn = _ProvConn(
-        defined={
+        arriving={
             name: _ProvDomain(
                 name,
                 create_error=libvirt.VIR_ERR_INTERNAL_ERROR,
@@ -1456,7 +1502,9 @@ def _gdb_profile() -> ProvisioningProfile:
     return _profile(debug={"gdbstub": True})
 
 
-def _prov_with_port(conn: _ProvConn, *, free_port: Callable[[], int]) -> LocalLibvirtProvisioning:
+def _prov_with_port(
+    conn: _ProvConn, *, free_port: Callable[[], int], authority_base: bool = False
+) -> LocalLibvirtProvisioning:
     return LocalLibvirtProvisioning(
         connect=lambda: conn,
         files=ProvisioningFiles(
@@ -1472,6 +1520,7 @@ def _prov_with_port(conn: _ProvConn, *, free_port: Callable[[], int]) -> LocalLi
         materialize_rootfs=lambda rootfs, _system_id, _arch, *, job_id=None: rootfs.path,
         free_port=free_port,
         extract_baseline_kernel=_fake_extract,
+        authority_base=authority_base,
     )
 
 
@@ -1500,7 +1549,9 @@ def test_provision_gdbstub_reuses_the_recorded_port_on_retry() -> None:
     def fail_free_port() -> int:
         raise AssertionError("must reuse the recorded ports, not allocate fresh ones")
 
-    _prov_with_port(conn, free_port=fail_free_port).provision(_SYS, _gdb_profile())
+    _prov_with_port(conn, free_port=fail_free_port, authority_base=True).provision(
+        _SYS, _gdb_profile()
+    )
     assert recorded_gdb_port(conn.recorded_xml[-1]) == 6666
     assert recorded_ssh_port(conn.recorded_xml[-1]) == 40023
 
@@ -1532,7 +1583,9 @@ def test_provision_gdbstub_malformed_recorded_xml_is_infrastructure_failure() ->
         raise AssertionError("malformed live XML must not allocate a replacement gdbstub port")
 
     with pytest.raises(CategorizedError) as caught:
-        _prov_with_port(conn, free_port=fail_free_port).provision(_SYS, _gdb_profile())
+        _prov_with_port(conn, free_port=fail_free_port, authority_base=True).provision(
+            _SYS, _gdb_profile()
+        )
     assert caught.value.category is ErrorCategory.INFRASTRUCTURE_FAILURE
     assert caught.value.details == {"domain": name}
     # capabilities resolution (ADR-0340) + the gdbstub-port read that raised, both closed.
@@ -1546,7 +1599,7 @@ def test_provision_already_running_domain_is_idempotent() -> None:
     conn = _ProvConn(
         defined={name: _ProvDomain(name, create_error=libvirt.VIR_ERR_OPERATION_INVALID)}
     )
-    assert _prov(conn).provision(_SYS, _profile()) == name  # no raise
+    assert _prov(conn, authority_base=True).provision(_SYS, _profile()) == name  # no raise
     # capabilities resolution (ADR-0340) + SSH-port reuse lookup + define/start, all closed.
     assert conn.closed == 3
 
@@ -1577,7 +1630,9 @@ def test_provision_ssh_reuses_the_recorded_port_on_retry() -> None:
     def fail_free_port() -> int:
         raise AssertionError("must reuse the recorded SSH port, not allocate a fresh one")
 
-    _prov_with_port(conn, free_port=fail_free_port).provision(_SYS, _ssh_profile())
+    _prov_with_port(conn, free_port=fail_free_port, authority_base=True).provision(
+        _SYS, _ssh_profile()
+    )
     assert recorded_ssh_port(conn.recorded_xml[-1]) == 40023
 
 
@@ -1607,7 +1662,9 @@ def test_provision_ssh_malformed_recorded_xml_is_infrastructure_failure() -> Non
         raise AssertionError("malformed live XML must not allocate a replacement SSH port")
 
     with pytest.raises(CategorizedError) as caught:
-        _prov_with_port(conn, free_port=fail_free_port).provision(_SYS, _ssh_profile())
+        _prov_with_port(conn, free_port=fail_free_port, authority_base=True).provision(
+            _SYS, _ssh_profile()
+        )
     assert caught.value.category is ErrorCategory.INFRASTRUCTURE_FAILURE
     assert caught.value.details == {"domain": name}
     # capabilities resolution (ADR-0340) + the SSH-port read that raised, both closed.
@@ -2303,7 +2360,7 @@ def test_provision_runs_customizers_only_when_overlay_created() -> None:
         calls.append(overlay)
 
     created_conn = _ProvConn()
-    _prov(created_conn, overlay_exists=lambda _overlay: False).provision(
+    _prov(created_conn, overlay_exists=lambda _overlay: False, authority_base=True).provision(
         _SYS, _profile(), overlay_customizers=(customizer,)
     )
     assert calls == [overlay_path(_SYS)]
@@ -2313,7 +2370,7 @@ def test_provision_runs_customizers_only_when_overlay_created() -> None:
     reuse_conn = _ProvConn(
         defined={name: _ProvDomain(name, create_error=libvirt.VIR_ERR_OPERATION_INVALID)}
     )
-    _prov(reuse_conn, overlay_exists=lambda _overlay: True).provision(
+    _prov(reuse_conn, overlay_exists=lambda _overlay: True, authority_base=True).provision(
         _SYS, _profile(), overlay_customizers=(customizer,)
     )
     assert calls == []
@@ -2353,7 +2410,9 @@ def test_provision_skips_overlay_create_when_it_already_exists() -> None:
     conn = _ProvConn(
         defined={name: _ProvDomain(name, create_error=libvirt.VIR_ERR_OPERATION_INVALID)}
     )
-    prov = _prov(conn, make_overlay=_boom, overlay_exists=lambda _overlay: True)
+    prov = _prov(
+        conn, make_overlay=_boom, overlay_exists=lambda _overlay: True, authority_base=True
+    )
     assert prov.provision(_SYS, _profile()) == name  # no raise, no overlay recreate
 
 
@@ -2362,7 +2421,9 @@ def test_provision_create_failure_removes_the_overlay() -> None:
     # so a failed provision leaks neither a defined domain nor an overlay file.
     removed: list[str] = []
     name = domain_name_for(_SYS)
-    conn = _ProvConn(defined={name: _ProvDomain(name, create_error=libvirt.VIR_ERR_INTERNAL_ERROR)})
+    conn = _ProvConn(
+        arriving={name: _ProvDomain(name, create_error=libvirt.VIR_ERR_INTERNAL_ERROR)}
+    )
     with pytest.raises(CategorizedError):
         _prov(conn, remove_overlay=removed.append).provision(_SYS, _profile())
     assert removed == [overlay_path(_SYS)]
@@ -2370,7 +2431,9 @@ def test_provision_create_failure_removes_the_overlay() -> None:
 
 def test_provision_cleanup_failure_preserves_start_failure_category() -> None:
     name = domain_name_for(_SYS)
-    conn = _ProvConn(defined={name: _ProvDomain(name, create_error=libvirt.VIR_ERR_INTERNAL_ERROR)})
+    conn = _ProvConn(
+        arriving={name: _ProvDomain(name, create_error=libvirt.VIR_ERR_INTERNAL_ERROR)}
+    )
 
     def fail_remove(_overlay: str) -> None:
         raise CategorizedError(
@@ -2435,9 +2498,9 @@ def test_provision_failure_still_closes_connection() -> None:
     conn = _ProvConn(define_error=libvirt.VIR_ERR_INTERNAL_ERROR)
     with pytest.raises(CategorizedError):
         _prov(conn).provision(_SYS, _profile())
-    # capabilities resolution (ADR-0340) + SSH-port reuse lookup + the failed define + the
-    # ADR-0680 domain teardown, all closed even on a libvirt failure.
-    assert conn.closed == 4
+    # leftover refusal (#3949) + capabilities resolution (ADR-0340) + SSH-port reuse lookup + the
+    # failed define + the ADR-0680 domain teardown, all closed even on a libvirt failure.
+    assert conn.closed == 5
 
 
 # --- failure-path host-artifact reclaim (ADR-0435, superseded shared-base arm by ADR-0441) ---
@@ -2482,7 +2545,9 @@ def test_provision_create_failure_reclaims_baseline_dir_and_overlay() -> None:
     removed_overlay: list[str] = []
     removed_baseline: list[str] = []
     name = domain_name_for(_SYS)
-    conn = _ProvConn(defined={name: _ProvDomain(name, create_error=libvirt.VIR_ERR_INTERNAL_ERROR)})
+    conn = _ProvConn(
+        arriving={name: _ProvDomain(name, create_error=libvirt.VIR_ERR_INTERNAL_ERROR)}
+    )
     with pytest.raises(CategorizedError):
         _prov(
             conn,
@@ -2916,10 +2981,12 @@ def _gated(
     *,
     removed: list[str] | None = None,
     clock: Callable[[], float] | None = None,
+    authority_base: bool = False,
 ) -> LocalLibvirtProvisioning:
     sink = removed if removed is not None else []
     return _prov(
         conn,
+        authority_base=authority_base,
         remove_overlay=lambda path: sink.append(f"overlay:{path}"),
         remove_baseline=lambda path: sink.append(f"baseline:{path}"),
         first_boot_readiness=readiness,
@@ -3024,7 +3091,7 @@ def test_first_boot_waits_on_running_domain() -> None:
     name = domain_name_for(_SYS)
     conn = _ProvConn(defined={name: _ProvDomain(name, active=True)})
     probe, calls = _scripted(_READY)
-    assert _gated(conn, probe).provision(_SYS, _profile()) == name
+    assert _gated(conn, probe, authority_base=True).provision(_SYS, _profile()) == name
     assert calls == [_SYS]
     assert conn.defined[name].created is False
 

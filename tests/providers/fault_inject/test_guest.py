@@ -223,15 +223,11 @@ def test_a_restart_outside_a_boot_job_is_a_boot_too(fake: _Fake) -> None:
     )
 
 
-@pytest.mark.parametrize("teardown_first", [True, False])
-def test_a_reprovision_makes_a_new_guest_for_the_same_system(
-    fake: _Fake, teardown_first: bool
-) -> None:
+def test_a_reprovision_makes_a_new_guest_for_the_same_system(fake: _Fake) -> None:
     fake.install()
     fake.boot()
     before = fake.inventory.guest(_NAME)
-    if teardown_first:
-        fake.runtime.provisioner.teardown(_NAME)
+    fake.runtime.provisioner.teardown(_NAME)
     fake.runtime.provisioner.provision(_SYSTEM, cast(ProvisioningProfile, object()))
 
     assert fake.inventory.system_id_of(_NAME) == _SYSTEM
@@ -245,6 +241,7 @@ def test_a_script_lasts_until_the_next_script_or_guest(fake: _Fake) -> None:
     for _ in range(2):
         with pytest.raises(CategorizedError):
             fake.boot()
+    fake.runtime.provisioner.teardown(_NAME)
     fake.runtime.provisioner.provision(_SYSTEM, cast(ProvisioningProfile, object()))
     fake.boot()
 
@@ -485,6 +482,7 @@ def test_a_boot_turns_a_guest_on(fake: _Fake) -> None:
 def test_a_new_guest_has_power_and_none_of_the_old_devices(fake: _Fake) -> None:
     _plug(fake)
     fake.power(PowerAction.OFF)
+    fake.runtime.provisioner.teardown(_NAME)
     fake.runtime.provisioner.provision(_SYSTEM, cast(ProvisioningProfile, object()))
     assert not _has_disk(fake)
     _plug(fake)

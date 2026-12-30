@@ -55,6 +55,24 @@ def domain_ownership_refusal(domain_name: str) -> CategorizedError:
     )
 
 
+def provision_leftovers_refusal(system_id: UUID, leftovers: list[str]) -> CategorizedError:
+    """The refusal to provision over what an earlier provision of the System left (#3949).
+
+    Nothing was changed or removed.
+    """
+    return CategorizedError(
+        f"an earlier provision of this System left its {', '.join(leftovers)} behind; tear the "
+        "System down and create a new one",
+        category=ErrorCategory.CONFLICT,
+        details={
+            "reason": "provision_leftovers",
+            "system_id": str(system_id),
+            "leftovers": leftovers,
+        },
+        terminal=True,
+    )
+
+
 def is_domain_ownership_refusal(error: BaseException) -> TypeGuard[CategorizedError]:
     """Whether ``error`` is :func:`domain_ownership_refusal`, so that nothing was touched."""
     return (

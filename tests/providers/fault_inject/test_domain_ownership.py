@@ -58,6 +58,18 @@ def test_a_domain_of_another_system_is_refused_and_left_as_it_is(call: _Call) ->
     assert (inventory.system_id_of(_NAME), inventory.guest(_NAME)) == (_OTHER, before)
 
 
+def test_provision_refuses_the_guest_an_earlier_one_left() -> None:
+    inventory = FaultInjectInventory()
+    inventory.record(_SYSTEM, _NAME)
+    before = inventory.guest(_NAME)
+
+    with pytest.raises(CategorizedError) as caught:
+        _provision(inventory)
+
+    assert caught.value.details["reason"] == "provision_leftovers"
+    assert inventory.guest(_NAME) == before
+
+
 def test_refused_device_release_keeps_the_devices() -> None:
     inventory = FaultInjectInventory()
     inventory.record(_SYSTEM, _NAME)
