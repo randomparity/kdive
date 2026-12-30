@@ -1165,7 +1165,7 @@ A local domain is found by its name, which anyone who may define domains can giv
 **Decision.** Before the calls named here use a domain that they found by name, they prove that the domain
 is the System's, by the check of #3947: name, KDIVE metadata and root disk. These are power, the forced
 crash and the reads around it, diagnostic SysRq, the lookup of the gdb and SSH ports, snapshots and device
-changes. Install and boot (#3948) and the captures (#3950, #3951) are not covered by this. A refusal is a
+changes. Install and boot (#3948) are not covered by this. A refusal is a
 `conflict` with reason `domain_ownership_unproved`; it ends the job, also for a power action or a SysRq that is otherwise "not repeated". So the server and the reconciler need the same
 `KDIVE_LIBVIRT_ROOTFS_ROOT` as the worker.
 
