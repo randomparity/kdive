@@ -108,7 +108,7 @@ async def record_reading(
         elif accepted is None or (block is HostBlock.NOT_READ and accepted == reading):
             accepted = reading
             block = HostBlock.DUPLICATE if await _open_row(conn, reading) else None
-        elif block not in lost and accepted != reading:
+        elif block is not HostBlock.CHANGED and accepted != reading:
             block = HostBlock.CHANGED
         await conn.execute(
             "UPDATE resources SET host_id = %(read)s, accepted_host_id = %(accepted)s, "

@@ -270,7 +270,8 @@ a closed row end as done on the new machine.
 for the row of its allocation differs from the accepted one, or when the last ID is missing on a row
 that is already closed as `changed`. The job fails with `host_id_changed` before it records or
 releases anything. This holds for every provider with a host ID. A row that only misses its ID is
-not refused: nothing says that the address leads elsewhere.
+not refused: nothing says that the address leads elsewhere. A `missing` row that later reads another
+ID than the accepted one becomes `changed`, so the refusal holds when the ID reads as missing again.
 
 **The reading is the stored one.** The worker does not read the ID itself. That would need a new
 provider port, and the reconciler already stores what it reads. So a change that no pass has read
