@@ -29,7 +29,7 @@ Actors and deployments:
 
 Invariants and assets:
 - The calls listed above change nothing that KDIVE did not prove to own.
-- KDIVE's own guest stays removable.
+- KDIVE's own guest stays removable while its host reports the accepted ID.
 
 Accepted failure classes:
 - Someone who can define domains can forge the metadata: they already control the host.

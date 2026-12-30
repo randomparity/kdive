@@ -149,7 +149,7 @@ def test_a_guest_left_on_the_old_machine_blocks_the_row_that_stands_for_it(
             "FROM resources WHERE name = 'ownership'"
         )
         await world.reconcile(seen)
-        # No pass has read the new ID when the teardown starts, so it is not refused (#3947).
+        # The address reads as the accepted machine again, so the teardown is not refused (#3947).
         await world.owner.execute(
             "UPDATE resources SET host_id = accepted_host_id WHERE name = 'ownership'"
         )
