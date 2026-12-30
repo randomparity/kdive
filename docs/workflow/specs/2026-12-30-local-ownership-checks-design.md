@@ -33,7 +33,7 @@ Accepted failure classes:
 - Lost worker without host reboot, early `cycle` success, replaced console log, foreign pause.
 
 Covered elsewhere:
-- Capture power-off (#3950); install and boot (#3948); authority lane, withdrawn features (#3951).
+- Install and boot (#3948); authority lane, withdrawn features (#3951).
 
 Threat model: the boundary is libvirt's domain XML, read by the bounded parser; refusals carry none.
 
