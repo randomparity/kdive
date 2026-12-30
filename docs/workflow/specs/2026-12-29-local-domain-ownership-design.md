@@ -12,7 +12,7 @@ another KDIVE host ID.
   ID>`, KDIVE metadata for that System, and one `vda` root disk: its overlay, or a libvirt snapshot
   overlay `<System ID>-overlay.<suffix>` beside it (a disk-only snapshot moves `vda` there).
 - The local adapter checks this after the lookup and before redefine, destroy and undefine, snapshot
-  `delete_all` and scratch-disk `remove_all`. An absent domain passes. Foreign or unreadable is a
+  `delete_all` and scratch-disk `remove_all`. An absent domain passes. Foreign or unparseable is a
   `conflict` with reason `domain_ownership_unproved`; no file is removed.
 - A failed define needs no other change: its cleanup reaches the same check.
 - `fault_inject` refuses teardown, provision and device release for a domain whose recorded System

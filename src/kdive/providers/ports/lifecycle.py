@@ -149,8 +149,12 @@ class Provisioner(Protocol):
     def teardown(self, domain_name: str) -> None:
         """Destroy provider state for a domain name.
 
+        Local-libvirt and fault-inject refuse, untouched, a domain of a System's name that is not
+        that System's (:func:`domain_ownership_refusal`); remote-libvirt does not check yet.
+
         Raises:
-            CategorizedError: ``INFRASTRUCTURE_FAILURE`` when the provider cannot complete
+            CategorizedError: ``CONFLICT`` for such a domain, ``INFRASTRUCTURE_FAILURE`` when the
+                provider cannot complete
                 or verify teardown, or ``TRANSPORT_FAILURE`` when a remote provider's
                 control channel cannot connect.
         """

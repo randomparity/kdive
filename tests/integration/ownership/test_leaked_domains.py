@@ -149,12 +149,17 @@ def test_a_guest_left_on_the_old_machine_blocks_the_row_that_stands_for_it(
             "FROM resources WHERE name = 'ownership'"
         )
         await world.reconcile(seen)
+        # No pass has read the new ID when the teardown starts, so it is not refused (#3947).
+        await world.owner.execute(
+            "UPDATE resources SET host_id = accepted_host_id WHERE name = 'ownership'"
+        )
         world.domains.clear()  # the worker asks the new machine, which has no such guest
         await _torn_down_and_released(world)
         if new_machine_accepted:
             await world.owner.execute(
-                "UPDATE resources SET accepted_host_id = host_id, host_block = NULL "
-                "WHERE name = 'ownership'"
+                "UPDATE resources SET host_id = %s, accepted_host_id = %s, host_block = NULL "
+                "WHERE name = 'ownership'",
+                (new, new),
             )
         world.domains[name] = world.system  # it still runs on the old one
 

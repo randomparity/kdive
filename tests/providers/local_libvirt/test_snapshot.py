@@ -6,11 +6,17 @@ Unit tests inject a fake libvirt connection/domain; the real ``libvirt.open`` ad
 
 from __future__ import annotations
 
+from uuid import UUID
+
 import libvirt
 import pytest
 
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.providers.local_libvirt.lifecycle.snapshot import LocalLibvirtSnapshotter
+from kdive.providers.shared.runtime_paths import domain_name_for
+from tests.providers.local_libvirt.fakes import owned_domain_xml
+
+_SYS = UUID("11111111-1111-1111-1111-111111111111")
 
 
 class _FakeSnapshot:
@@ -45,6 +51,9 @@ class _FakeDomain:
 
     def isActive(self) -> int:  # noqa: N802 - mirrors the libvirt binding name
         return 1 if self.active else 0
+
+    def XMLDesc(self, flags: int = 0) -> str:  # noqa: N802 - mirrors the libvirt binding name
+        return owned_domain_xml(_SYS)
 
     def snapshotCreateXML(self, xml: str, flags: int) -> _FakeSnapshot:  # noqa: N802
         # Extract the <name> from the minimal snapshot XML the snapshotter builds.
@@ -168,7 +177,7 @@ def test_delete_all_removes_every_snapshot() -> None:
     a, b = _FakeSnapshot("a"), _FakeSnapshot("b")
     domain.snapshots = {"a": a, "b": b}
     snap, _ = _snapshotter(domain)
-    snap.delete_all("dom")
+    snap.delete_all(domain_name_for(_SYS))
     assert a.deleted and b.deleted
 
 

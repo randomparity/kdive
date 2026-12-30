@@ -59,9 +59,14 @@ class FaultInjectInventory:
             )
 
     def require_owned(self, domain_name: str) -> None:
-        """Refuse a domain that belongs to another System than the one in its name (#3947)."""
+        """Refuse a domain under the name of a System that belongs to another one (#3947).
+
+        A recorded name of another form names no System, so it is not refused.
+        """
         owner = self.system_id_of(domain_name)
-        if owner is not None and not domain_name.endswith(str(owner)):
+        if owner is None or not domain_name.startswith("fault-inject-"):
+            return
+        if domain_name != f"fault-inject-{owner}":
             raise domain_ownership_refusal(domain_name)
 
     def forget(self, domain_name: str) -> None:
