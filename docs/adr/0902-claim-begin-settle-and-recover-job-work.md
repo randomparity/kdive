@@ -1183,7 +1183,8 @@ machine. The dump ends at least some seconds after the request.
 
 **Limits.** A guest whose clock was changed, or a database on a host with another clock, can cause a right
 core to be refused or an old one to be accepted. A root user in the guest can forge a core or its time.
-Remote libvirt does not report the time of a kdump core, so its age is not checked. A host dump reads the
+Remote libvirt reports neither the time nor the build ID of a kdump core (its guest helper reports the
+kernel that runs after the dump), so neither is checked. A host dump reads the
 guest during the capture and needs no time. A host dump of a guest that has restarted since the crash holds
 the memory of the new start, and nothing checks that.
 

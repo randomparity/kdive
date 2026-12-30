@@ -136,7 +136,8 @@ class KdumpCapturer:
         return CaptureOutput(
             raw=raw,
             redacted=redacted,
-            vmcore_build_id=info.build_id,
+            # ``info.build_id`` is of the kernel that runs after the dump, not of the core.
+            vmcore_build_id="",
             raw_size_bytes=info.size_bytes,
             core_written_at=None,
         )

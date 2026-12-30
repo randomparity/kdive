@@ -10,7 +10,7 @@ System. The core can be of another kernel build, or of an earlier crash if the n
 The capture handler checks the core before publication (ADR 0902, amendment "which core a capture
 publishes"). `CaptureOutput.core_written_at` is new: the file time of a core that was read from
 the guest disk, or `None`. The local kdump harvest fills it. The fault-inject retrieve fills it
-for kdump. Host dump and remote libvirt set `None`. No ownership moves and no migration is added.
+for kdump. Host dump and remote libvirt set `None`. Remote kdump returns no build ID. No ownership moves and no migration is added.
 
 Not changed: the 120-second forced power-off, installs and boot (#3948), ownership checks
 (#3949), withdrawn ppc64le features (#3951), native ppc64le runs (#3922).
@@ -28,7 +28,8 @@ Not changed: the 120-second forced power-off, installs and boot (#3948), ownersh
    - A changed guest clock, or a database clock on another host, can refuse a right core or
      accept an old one: no other cheap evidence exists.
    - A Run without a recorded build ID: refusing would withhold the only core.
-   - The age of a remote-libvirt kdump core is not checked: the guest helper reports no time.
+   - Remote-libvirt kdump cores are not checked: the guest helper reads neither time nor build
+     ID from the core.
 4. Covered elsewhere:
    - Temporary directory of a killed worker: #4083.
    - Holding the System during a capture: ADR 0902.
@@ -52,3 +53,5 @@ Not changed: the 120-second forced power-off, installs and boot (#3948), ownersh
   on the retrieve tests.
 - Guide and runbook text. Mode: task-test-not-applicable: prose that no executable reads; the
   packaged guide copy is compared by its existing check.
+- File time against the database clock. Mode: task-test-not-applicable: only a real guest shows
+  it; the live check on a Fedora 44 guest does.
