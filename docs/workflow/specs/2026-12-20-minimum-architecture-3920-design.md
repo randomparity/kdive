@@ -135,7 +135,10 @@ This replaces every bullet above except the one on native GDB.
   the required qualification.
 - These stay available on both architectures and are not verified in 0.6.0: image and rootfs
   uploads, image writes, `runs.bind`, public build reuse, other distributions, emulation,
-  Compose and Helm, and BYO inventory. No code refuses them.
+  Compose and Helm, and BYO inventory. This also replaces what the last bullet above says
+  about Compose, Helm, TCG paths and the BYO inventory skeleton: they are not removed from
+  the product, and #3921 adds no BYO exclusion or refusal. 0.6.0 adds no refusal for any of
+  them. A BYO host still cannot provision, as ADR 0813 records.
 - The required qualification is a Fedora 44 host and a matching Fedora 44 guest on local
   libvirt, native x86_64/KVM and ppc64le/KVM-HV, with kdump and GDB. The release tests show
   Fedora 44 and native acceleration. The coverage contract marks every other cell as not
