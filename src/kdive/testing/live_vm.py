@@ -453,6 +453,7 @@ def boot_throwaway_domain(
     *,
     arch: str,
     name: str,
+    disk_name: str | None = None,
     mode: str = "qemu:///system",
     memory_mb: int = 1024,
     vcpu: int = 1,
@@ -471,6 +472,8 @@ def boot_throwaway_domain(
 ) -> Generator[LiveDomain]:
     """Boot a throwaway libvirt domain, wait for ``wait_for``, yield it, and guarantee teardown.
 
+    ``disk_name`` names the overlay beside the rootfs, ``<name>.qcow2`` if omitted.
+
     See the module docstring for the environment contract. ``settle_s`` sleeps after the condition
     is reached (preserves the legacy ``create(); sleep(2)`` window). ``_connect``/``_overlay``/
     ``_sleep`` are injection seams for the unit tests; live callers use the defaults.
@@ -480,7 +483,7 @@ def boot_throwaway_domain(
     host) and a boot unit test can stub ``sys.modules["libvirt"]`` to exercise the real teardown.
     """
     _validate_wait(wait_for, ssh_hostfwd_port=ssh_hostfwd_port, console_log=console_log)
-    dest = rootfs.with_name(f"{name}.qcow2")
+    dest = rootfs.with_name(disk_name or f"{name}.qcow2")
     runtime = prepare_session_runtime(mode)
     conn: _ThrowawayConn | None = None
     domain: _ThrowawayDomain | None = None
