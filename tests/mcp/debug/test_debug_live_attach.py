@@ -28,7 +28,12 @@ from kdive.providers.shared.runtime_paths import domain_name_for
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.testing.live_vm import boot_gdbstub_domain
 from tests.live_vm import require_live_vm_bzimage
-from tests.mcp.debug.live_support import LIVE_DEBUG_URI, render_panicking_domain, system_disk
+from tests.mcp.debug.live_support import (
+    LIVE_DEBUG_URI,
+    render_panicking_domain,
+    system_disk,
+    use_live_debug_daemon,
+)
 from tests.mcp.debug.session_support import (
     PROFILE_POLICY,
     fixed_runtimes,
@@ -59,8 +64,7 @@ def test_live_vm_start_session_attaches_to_halted_early_boot_crash(  # pragma: n
     except ImportError:
         pytest.skip("libvirt-python unavailable")
 
-    monkeypatch.setenv("KDIVE_LIBVIRT_URI", LIVE_DEBUG_URI)
-    monkeypatch.setenv("KDIVE_LIBVIRT_ROOTFS_ROOT", str(tmp_path))
+    use_live_debug_daemon(monkeypatch, tmp_path)
     system_id = uuid4()
     disk = system_disk(tmp_path, system_id)
     console = tmp_path / "console.log"

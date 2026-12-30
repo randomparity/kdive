@@ -59,7 +59,12 @@ from tests.live_vm import (
     require_live_vm_throwaway,
     require_live_vm_vmlinux,
 )
-from tests.mcp.debug.live_support import LIVE_DEBUG_URI, render_panicking_domain, system_disk
+from tests.mcp.debug.live_support import (
+    LIVE_DEBUG_URI,
+    render_panicking_domain,
+    system_disk,
+    use_live_debug_daemon,
+)
 from tests.mcp.debug.session_support import (
     PROFILE,
     PROFILE_POLICY,
@@ -185,8 +190,7 @@ def test_live_vm_gdbmi_promoted_ops_smoke(  # pragma: no cover - live_vm
     vmlinux = require_live_vm_vmlinux().vmlinux
     _require_live_debug_dependencies()
 
-    monkeypatch.setenv("KDIVE_LIBVIRT_URI", LIVE_DEBUG_URI)
-    monkeypatch.setenv("KDIVE_LIBVIRT_ROOTFS_ROOT", str(tmp_path))
+    use_live_debug_daemon(monkeypatch, tmp_path)
     disk = system_disk(tmp_path, live_debug_surface.system_id)
     console = tmp_path / "console.log"
     console.write_text("")
@@ -223,13 +227,10 @@ def test_live_vm_debug_advance_modes(  # pragma: no cover - live_vm
     bzimage_contract = require_live_vm_bzimage()
     vmlinux = require_live_vm_vmlinux().vmlinux
     _require_live_debug_dependencies()
-    live_debug_surface.monkeypatch.setenv("KDIVE_LIBVIRT_URI", LIVE_DEBUG_URI)
 
     gdb_port, ssh_port = loopback_ports.ephemeral_port_pair()
     system_id = live_debug_surface.system_id
-    live_debug_surface.monkeypatch.setenv(
-        "KDIVE_LIBVIRT_ROOTFS_ROOT", str(rootfs_contract.rootfs.parent)
-    )
+    use_live_debug_daemon(live_debug_surface.monkeypatch, rootfs_contract.rootfs.parent)
     with _rootfs_overlay(rootfs_contract.rootfs, system_id) as overlay:
         xml = _render_stepping_domain(
             system_id=system_id,

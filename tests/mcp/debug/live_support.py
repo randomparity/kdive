@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+import pytest
+
 from kdive.profiles.provisioning import ProvisioningProfile
 from kdive.providers.local_libvirt.lifecycle.xml import render_domain_xml
 from kdive.providers.shared.runtime_paths import overlay_name
@@ -16,8 +18,20 @@ from tests.support import loopback_ports
 
 # The live debug domains are shaped as a System's, because the connector refuses any other (#3949).
 # They stay on the plain user session: a reconciler that lists the daemon of ``KDIVE_LIBVIRT_URI``
-# would record such a domain as leaked and close its host until an operator inspects it.
-LIVE_DEBUG_URI = "qemu:///session"
+# would record such a domain as leaked and close its host until an operator inspects it. The
+# ``qemu+unix`` spelling keeps the live harness from redirecting ``XDG_CONFIG_HOME``.
+LIVE_DEBUG_URI = "qemu+unix:///session"
+
+
+def use_live_debug_daemon(monkeypatch: pytest.MonkeyPatch, rootfs_root: Path) -> None:
+    """Point the provider at :data:`LIVE_DEBUG_URI`, with ``rootfs_root`` for the root disks.
+
+    A daemon that the test starts inherits its environment, so the pytest temporary
+    ``XDG_CONFIG_HOME`` is unset: libvirt's socket paths under it are too long.
+    """
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.setenv("KDIVE_LIBVIRT_URI", LIVE_DEBUG_URI)
+    monkeypatch.setenv("KDIVE_LIBVIRT_ROOTFS_ROOT", str(rootfs_root))
 
 
 def system_disk(folder: Path, system_id: UUID) -> Path:
