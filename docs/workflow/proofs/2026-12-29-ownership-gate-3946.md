@@ -120,8 +120,8 @@ among them.
 - The actions that record no change: snapshots, attached devices, traffic capture, `drgn-live` calls
   and `resume`.
 - An ended worker in traffic capture. `capture_authenticated_worker` refuses a worker that is not
-  active. With that check removed, no test that ran against it failed; the capture suites were not
-  among them. This work neither added a test nor looked for a second check. The 0.6.0 design (#3920)
+  active. With that check removed, no test that ran against it failed (the capture suites were not
+  among them). This work neither added a test nor looked for a second check. The 0.6.0 design (#3920)
   removes traffic capture, and #3951 carries that out; until then the check has no test.
 - A lost database reply at the network level. The tests raise after the commit, or end the database
   sessions.
