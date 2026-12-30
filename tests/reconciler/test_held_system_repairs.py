@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
+from unittest.mock import patch
 from uuid import UUID
 
 import psycopg
@@ -289,3 +290,40 @@ async def _waits_for_a_lock(conn: _Conn, waiter: _Conn) -> bool:
         (waiter.info.backend_pid,),
     )
     return await cursor.fetchone() == (True,)
+
+
+def test_a_settlement_that_fails_saves_none_of_its_changes(
+    migrated_url: str, authority_role_dsns: Callable[[str], str]
+) -> None:
+    async def drive() -> None:
+        async with (
+            await connect(migrated_url) as owner,
+            AsyncConnectionPool(authority_role_dsns("kdive_reconciler"), min_size=1) as pool,
+        ):
+            system, repair = await _reprovision(owner)
+            await owner.execute(
+                "INSERT INTO system_devices (system_id, kind, state) "
+                "VALUES (%s, 'nic', 'attached')",
+                (system,),
+            )
+
+            async def saved() -> tuple[object, ...]:
+                cursor = await owner.execute(
+                    "SELECT s.state, d.state FROM systems s JOIN system_devices d "
+                    "ON d.system_id = s.id WHERE s.id = %s",
+                    (system,),
+                )
+                row = await cursor.fetchone()
+                assert row is not None
+                return tuple(row)
+
+            # The last write of the settlement fails.
+            with patch(
+                "kdive.reconciler.repairs.effects._audit", side_effect=RuntimeError("no audit")
+            ):
+                assert await run_repair(pool, repair) == 0
+            assert await saved() == ("reprovisioning", "attached")
+            assert await run_repair(pool, repair) == 1
+            assert await saved() == ("failed", "lost")
+
+    asyncio.run(drive())
