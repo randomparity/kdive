@@ -44,6 +44,7 @@ from kdive.jobs.handlers.external_boot.ports import (
     ExternalBootHandlerPorts,
 )
 from kdive.jobs.payloads import RecoveryRequestV1
+from kdive.providers.core.availability import Feature
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderBinding
 from kdive.providers.external_boot_authority.protocol import (
@@ -712,6 +713,8 @@ async def _prepare_operation(
     Preparation failures retain their existing boundary outside execution wrapping.
     """
     binding, port = await _resolve_port(conn, marker, ports, invocation=invocation_from_job(job))
+    if marker.purpose == "activate":  # release, recovery and teardown still run
+        binding.require_on(Feature.EXTERNAL_BOOT)
     activation = await _read_activation(
         conn,
         marker,

@@ -2797,6 +2797,32 @@ def test_reprovision_on_a_host_that_lost_its_machine_leaves_the_system_ready(
     asyncio.run(_run())
 
 
+@pytest.mark.parametrize("arch", ["x86_64", "ppc64le"])
+def test_reprovision_to_ppc64le_fadump_leaves_the_system_ready(
+    migrated_url: str, arch: str
+) -> None:
+    async def _run() -> None:
+        async with systems_support.pool(migrated_url) as pool:
+            sys_id = await _seed_ready_system(pool, await _scoped_active_allocation(pool))
+            profile = _active_allocation_profile()
+            if arch == "ppc64le":
+                profile["arch"] = arch
+                section = profile["provider"]["local-libvirt"]
+                section["crashkernel"] = "512M"
+                section["debug"] = {"fadump": True}
+            resp = await _reprovision(pool, ctx(), sys_id, profile)
+            async with pool.connection() as conn:
+                cur = await conn.execute("SELECT state, (SELECT count(*) FROM jobs) FROM systems")
+                row = await cur.fetchone()
+        if arch == "x86_64":
+            assert resp.status == "queued"
+            return
+        assert resp.data["capability"] == "fadump"
+        assert row == ("ready", 0)
+
+    asyncio.run(_run())
+
+
 def test_reprovision_clears_local_resolved_cpu(migrated_url: str) -> None:
     # A local reprovision NULLs the prior resolved_cpu (the rebuilt domain has not booted, so the
     # live-verified value is unknown until Phase C re-reads it) — systems.get must not report a

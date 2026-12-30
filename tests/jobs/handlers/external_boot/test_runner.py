@@ -564,6 +564,7 @@ def test_preparing_executes_and_commits_exact_materialization(
     _drive(migrated_url, body, authority_role_dsns("kdive_worker"))
 
 
+@pytest.mark.usefixtures("switched_off_features_on")
 def test_remote_preparing_calls_typed_module_authority_before_phase_commit(
     migrated_url: str,
     authority_role_dsns: Callable[[str], str],
@@ -1484,5 +1485,51 @@ def test_invocation_client_uses_the_effective_readiness_budget(
         assert context.authority_executor is client
         assert context.teardown_executor is client
         assert context.module_authority is client
+
+    _drive(migrated_url, body, authority_role_dsns("kdive_worker"))
+
+
+@pytest.mark.parametrize("arch", ["x86_64", "ppc64le"])
+@pytest.mark.parametrize("purpose", ["activate", "release"])
+def test_a_ppc64le_system_ends_an_activation_but_starts_none(
+    migrated_url: str,
+    authority_role_dsns: Callable[[str], str],
+    vehicle: Vehicle,
+    purpose: str,
+    arch: str,
+) -> None:
+    async def body(seed: AsyncConnection, conn: AsyncConnection) -> None:
+        seeding: dict[str, Any] = (
+            {}
+            if purpose == "activate"
+            else {"activation_state": "active", "with_reservation": True}
+        )
+        case = await seed_case(seed, vehicle, purpose=purpose, **seeding)
+        await seed.execute(
+            "UPDATE systems SET provisioning_profile = jsonb_build_object('arch', %s::text) "
+            "WHERE id = %s",
+            (arch, vehicle.system_id),
+        )
+        ports = _ports(
+            case,
+            resolver=resolver_for(vehicle),
+            acknowledger=RecordingAcknowledger(authority_role_dsns("kdive_provider_authority")),
+        )
+        run = _run(
+            conn,
+            case,
+            ports=ports,
+            require_activation_state=frozenset(ExternalBootActivationState),
+        )
+
+        if (arch, purpose) != ("ppc64le", "activate"):
+            await run
+            assert vehicle.port.calls == ["observe"]
+            return
+        with pytest.raises(CategorizedError, match="external_boot is switched off") as excinfo:
+            await run
+        assert excinfo.value.terminal is True
+        assert vehicle.port.calls == []
+        assert await _authority_count(seed) == 0
 
     _drive(migrated_url, body, authority_role_dsns("kdive_worker"))

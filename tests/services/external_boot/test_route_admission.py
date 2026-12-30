@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, cast
 from uuid import uuid4
@@ -11,6 +12,7 @@ import pytest
 
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.providers.core.availability import switched_off
 from kdive.providers.core.resolver import ProviderBinding
 from kdive.services.external_boot import route_admission
 from kdive.services.external_boot.route_admission import admit_authority_route
@@ -78,3 +80,24 @@ def test_a_recorded_owner_decides_before_the_resource(monkeypatch: pytest.Monkey
         _refused(monkeypatch, _binding("a"), owner="b", routes=frozenset({"a"}))
         == "authority_system_binding_mismatch"
     )
+
+
+@pytest.mark.parametrize("arch", ["x86_64", "ppc64le"])
+def test_a_ppc64le_system_on_a_routed_host_is_refused_not_booted_the_ordinary_way(
+    monkeypatch: pytest.MonkeyPatch, arch: str
+) -> None:
+    binding = replace(_binding("a"), switched_off=switched_off(ResourceKind.LOCAL_LIBVIRT, arch))
+
+    if arch == "x86_64":
+        assert _admit(monkeypatch, binding, routes=frozenset({"a"})) == "a"
+        return
+    # A refusal, not ``None``: ``None`` would send the Run down the ordinary boot.
+    assert _refused(monkeypatch, binding, routes=frozenset({"a"})) == "capability_unsupported"
+
+
+def test_a_ppc64le_system_on_an_unrouted_host_keeps_the_ordinary_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    off = switched_off(ResourceKind.LOCAL_LIBVIRT, "ppc64le")
+
+    assert _admit(monkeypatch, replace(_binding(None), switched_off=off)) is None

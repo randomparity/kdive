@@ -12,6 +12,7 @@ from enum import StrEnum
 
 from kdive.domain.capture import CaptureMethod
 from kdive.domain.catalog.resources import ResourceKind
+from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.providers.core.runtime import ProviderRuntime
 
 
@@ -23,6 +24,8 @@ class Feature(StrEnum):
     LIVE_DRGN = "live_drgn"
     GUEST_FAULT_INJECTION = "guest_fault_injection"
     TRAFFIC_CAPTURE = "traffic_capture"
+    EXTERNAL_BOOT = "external_boot"
+    PROVISION = "provision"
 
 
 CAPTURE_METHOD_FEATURES = {
@@ -30,14 +33,15 @@ CAPTURE_METHOD_FEATURES = {
     CaptureMethod.FADUMP: Feature.FADUMP,
 }
 
-_NOT_ON_PPC64LE_OR_REMOTE = frozenset(Feature) - {Feature.TRAFFIC_CAPTURE}
+_NOT_ON_PPC64LE = frozenset(Feature) - {Feature.TRAFFIC_CAPTURE, Feature.PROVISION}
 
 # ``None`` matches every provider kind or every guest architecture. A feature comes back by
 # leaving this table (milestone "ppc64le feature parity").
 _SWITCHED_OFF: dict[tuple[ResourceKind | None, str | None], frozenset[Feature]] = {
     (None, None): frozenset({Feature.TRAFFIC_CAPTURE}),
-    (None, "ppc64le"): _NOT_ON_PPC64LE_OR_REMOTE,
-    (ResourceKind.REMOTE_LIBVIRT, None): _NOT_ON_PPC64LE_OR_REMOTE,
+    (None, "ppc64le"): _NOT_ON_PPC64LE,
+    # A remote host is off as a whole: no new System is provisioned on one.
+    (ResourceKind.REMOTE_LIBVIRT, None): _NOT_ON_PPC64LE | {Feature.PROVISION},
 }
 
 
@@ -50,6 +54,25 @@ def switched_off(kind: ResourceKind, arch: str | None) -> frozenset[Feature]:
             if row_kind in (None, kind) and row_arch in (None, arch)
         )
     )
+
+
+def require_on(kind: ResourceKind, off: frozenset[Feature], feature: Feature) -> None:
+    """Refuse ``feature`` if it is in ``off``, before any effect.
+
+    Raises:
+        CategorizedError: ``CONFIGURATION_ERROR``, terminal for a job.
+    """
+    if feature in off:
+        raise CategorizedError(
+            f"{feature.value} is switched off for this System",
+            category=ErrorCategory.CONFIGURATION_ERROR,
+            details={
+                "reason": "capability_unsupported",
+                "capability": feature.value,
+                "provider": kind.value,
+            },
+            terminal=True,
+        )
 
 
 def narrow(runtime: ProviderRuntime, off: frozenset[Feature]) -> ProviderRuntime:

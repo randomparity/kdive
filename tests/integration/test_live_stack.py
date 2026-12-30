@@ -1932,211 +1932,47 @@ def _ppc64le_fadump_provision_profile(image: str) -> dict[str, object]:
 
 @pytest.mark.live_stack
 @pytest.mark.live_vm_tcg
-def test_ppc64le_fadump_captures_a_vmcore_under_tcg() -> None:
-    """Attempt a fadump capture on a ppc64le guest under TCG on the x86_64 host (#1151, ADR-0349).
+def test_ppc64le_fadump_provision_is_refused() -> None:
+    """0.6.0 switches fadump off (ADR-0883): the ppc64le opt-in is refused and mints no System.
 
-    The feasibility-gate live proof for #1151 acceptance criterion 5. Mirrors the #1148 KDUMP
-    driver but provisions a **FADUMP** System (``debug.fadump=True`` + the reservation), so:
-
-    - admission accepts fadump only because the live host QEMU (10.2.2) advertises
-      ``pseries_fadump`` at discovery (the fail-closed gate, ADR-0349);
-    - the boot cmdline carries **``fadump=on``** alongside the arch-default ``crashkernel=512M``
-      (asserted in the running domain's ``<cmdline>`` — the divergence from the kdump proof);
-    - ``control.force_crash`` panics the guest; fadump's memory-preserving reboot (or the kdump
-      fallback if fadump cannot register) yields a ``/proc/vmcore`` the shared kdump userspace
-      saves; ``vmcore.fetch`` harvests it under the **``vmcore-fadump``** key.
-
-    **Native-POWER driver.** The 2026-07-14 live run (proof-record doc
-    ``docs/design/2026-07-14-ppc64le-fadump-proof-record-1151.md``, ADR-0349) established that
-    fadump *registers* under QEMU 10.2 TCG (``rtas fadump: Registration is successful!``) but the
-    guest's periodic ``rtas_event_scan`` RTAS call then Oopses under emulation, so the guest never
-    reaches readiness and the crash→capture cycle cannot complete under TCG. The crash path rides
-    the same Oopsing RTAS, so no boot-window tuning recovers it. This test therefore **skips
-    unless the resolved accelerator is KVM** (mirroring the ``ppc64le:systems_get`` reuse of
-    ``expected_accel`` above, #2398) and serves as the driver for a real POWER host (KVM), where
-    it exercises the full capture unchanged. A ppc64le *host* does not imply a KVM-accelerated
-    ppc64le *guest* — an emulated ppc64le host with no ``/dev/kvm`` still runs the guest under
-    nested TCG, which is exactly the case this gate must reject (#2398). Skips cleanly without
-    ``qemu-system-ppc64`` / the rootfs / the bundle. Self-cleans (release) on exit.
+    The capture driver this replaced is in git history, for when the feature returns. Skips
+    cleanly without ``qemu-system-ppc64`` / the rootfs / the bundle. Releases the Allocation.
     """
-    if expected_accel("ppc64le") != "kvm":
-        pytest.skip(
-            "fadump end-to-end capture requires native POWER under KVM acceleration; this host "
-            "resolves to TCG for a ppc64le guest (ppc64le arch alone does not imply KVM — see "
-            "#2398), and under TCG the guest's RTAS fadump emulation Oopses after a successful "
-            "registration, so readiness never completes "
-            "(see docs/design/2026-07-14-ppc64le-fadump-proof-record-1151.md). fadump registration "
-            "itself is proven under QEMU 10.2 TCG."
-        )
-    issuer, base_url, image, kernel_tar, initrd = _ppc64le_bundle_preflight()
+    issuer, base_url, image, _kernel_tar, _initrd = _ppc64le_bundle_preflight()
     operator_token = _token(issuer, role="operator")
-    admin_token = _token(issuer, role="admin")
-    proof_token = f"kdive_proof_token={uuid4().hex[:12]}"
 
     async def _run() -> None:
-        op = LiveStackClient.over_http(base_url, operator_token)
-        admin = LiveStackClient.over_http(base_url, admin_token)
-        allocation_id = ""
-        async with op, admin:
+        async with LiveStackClient.over_http(base_url, operator_token) as op:
+            env = ok(
+                await scalar(
+                    op,
+                    "allocations.request",
+                    project=_PROJECT,
+                    # 4 GiB is the fadump RAM floor (ADR-0363), so only the switch-off refuses.
+                    **{
+                        "vcpus": 2,
+                        "memory_gb": 4,
+                        "disk_gb": LOCAL_ALLOCATION_DISK_GB,
+                        "resource": {"mode": "kind"},
+                    },
+                ),
+                "ppc64le-fadump:allocate",
+            )
+            allocation_id = env.object_id
             try:
-                async with phase("ppc64le-fadump:allocate"):
-                    env = ok(
-                        await scalar(
-                            op,
-                            "allocations.request",
-                            project=_PROJECT,
-                            # memory_gb=4 is the fadump RAM floor (ADR-0363, #1181); the reconciled
-                            # profile size must not fall below it, unlike the kdump proof's 2 GiB.
-                            **{
-                                "vcpus": 2,
-                                "memory_gb": 4,
-                                "disk_gb": LOCAL_ALLOCATION_DISK_GB,
-                                "resource": {"mode": "kind"},
-                            },
-                        ),
-                        "ppc64le-fadump:allocate",
-                    )
-                    allocation_id = env.object_id
-                async with phase("ppc64le-fadump:provision"):
-                    profile = _ppc64le_fadump_provision_profile(image)
-                    env = ok(
-                        await scalar(
-                            op, "systems.provision", allocation_id=allocation_id, profile=profile
-                        ),
-                        "ppc64le-fadump:provision",
-                    )
-                    system_id = data_str(env, "system_id")
-                    await await_system_state(
-                        op,
-                        "ppc64le-fadump:provision",
-                        system_id,
-                        "ready",
-                        deadline_s=_PPC64LE_PHASE_DEADLINE_S,
-                    )
-                async with phase("ppc64le-fadump:create-run"):
-                    env = ok(
-                        await scalar(
-                            op,
-                            "investigations.open",
-                            **{"project": _PROJECT, "title": "ppc64le-fadump-1151"},
-                        ),
-                        "ppc64le-fadump:create-run",
-                    )
-                    env = ok(
-                        await scalar(
-                            op,
-                            "runs.create",
-                            **{
-                                "investigation_id": env.object_id,
-                                "system_id": system_id,
-                                "build_profile": build_profile("ppc64le"),
-                            },
-                        ),
-                        "ppc64le-fadump:create-run",
-                    )
-                    run_id = env.object_id
-                async with phase("ppc64le-fadump:upload"):
-                    decls = [
-                        {
-                            "name": "kernel",
-                            "sha256": sha256_b64(kernel_tar),
-                            "size_bytes": kernel_tar.stat().st_size,
-                        },
-                        {
-                            "name": "initrd",
-                            "sha256": sha256_b64(initrd),
-                            "size_bytes": initrd.stat().st_size,
-                        },
-                    ]
-                    up = ok(
-                        await scalar(
-                            op, "artifacts.create_run_upload", run_id=run_id, artifacts=decls
-                        ),
-                        "ppc64le-fadump:upload",
-                    )
-                    by_name = {item.data.get("name"): item for item in up.items}
-                    await put_presigned(by_name["kernel"], kernel_tar)
-                    await put_presigned(by_name["initrd"], initrd)
-                    ok(
-                        await scalar(op, "runs.complete_build", run_id=run_id),
-                        "ppc64le-fadump:upload",
-                    )
-                async with phase("ppc64le-fadump:install"):
-                    env = ok(
-                        await scalar(op, "runs.install", run_id=run_id, cmdline=proof_token),
-                        "ppc64le-fadump:install",
-                    )
-                    await drain_job(
-                        op,
-                        "ppc64le-fadump:install",
-                        env.object_id,
-                        deadline_s=_PPC64LE_PHASE_DEADLINE_S,
-                    )
-                async with phase("ppc64le-fadump:boot"):
-                    env = ok(await scalar(op, "runs.boot", run_id=run_id), "ppc64le-fadump:boot")
-                    await drain_job(
-                        op,
-                        "ppc64le-fadump:boot",
-                        env.object_id,
-                        deadline_s=_PPC64LE_PHASE_DEADLINE_S,
-                    )
-                async with phase("ppc64le-fadump:attribute"):
-                    xml = subprocess.run(
-                        ["virsh", "-c", worker_libvirt_uri(), "dumpxml", f"kdive-{system_id}"],
-                        capture_output=True,
-                        text=True,
-                        check=True,
-                    ).stdout
-                    assert run_id in xml, "domain <kernel> not at the per-Run staged path"
-                    assert proof_token in xml, "install cmdline token did not reach <cmdline>"
-                    assert "pseries" in xml, "domain is not a pseries machine"
-                    # The FADUMP divergence: fadump=on rides alongside the arch-default reservation.
-                    assert "fadump=on" in xml, "fadump=on not in <cmdline> — fadump path not booted"
-                    assert "crashkernel=512M" in xml, (
-                        "arch-default crashkernel=512M not in <cmdline>"
-                    )
-                async with phase("ppc64le-fadump:crash"):
-                    ok(
-                        await scalar(admin, "control.force_crash", system_id=system_id),
-                        "ppc64le-fadump:crash",
-                    )
-                    await await_system_state(
-                        admin,
-                        "ppc64le-fadump:crash",
-                        system_id,
-                        "crashed",
-                        deadline_s=_PPC64LE_PHASE_DEADLINE_S,
-                    )
-                async with phase("ppc64le-fadump:capture"):
-                    env = ok(
-                        await scalar(op, "vmcore.fetch", run_id=run_id), "ppc64le-fadump:capture"
-                    )
-                    drained = await drain_job(
-                        op,
-                        "ppc64le-fadump:capture",
-                        env.object_id,
-                        deadline_s=_PPC64LE_PHASE_DEADLINE_S,
-                    )
-                    refs = await captured_vmcore_refs(
-                        op, "ppc64le-fadump:capture", drained, run_id=run_id
-                    )
-                    assert refs, "no vmcore reference published — fadump captured no core"
-                    # The core is keyed by the resolved method: vmcore-fadump (not vmcore-kdump).
-                    assert any("vmcore-fadump" in r for r in refs), (
-                        f"no vmcore-fadump artifact — got {refs!r}"
-                    )
-                    # Only the redacted core is exposed (raw vmcore-<method> must never surface).
-                    # Use raw_vmcore_refs to strip presigned-URL query params before checking — a
-                    # ``vmcore-fadump-redacted?AWSAccessKeyId=…`` URL contains ``/vmcore-`` but
-                    # does not end with ``-redacted`` (the URL query string follows), so the
-                    # bare string check would incorrectly fail for large cores that get a
-                    # download_uri (#1610, raw_vmcore_refs docstring).
-                    assert not raw_vmcore_refs(refs), (
-                        f"raw ppc64le vmcore leaked — {raw_vmcore_refs(refs)!r}"
-                    )
+                refused = await scalar(
+                    op,
+                    "systems.provision",
+                    allocation_id=allocation_id,
+                    profile=_ppc64le_fadump_provision_profile(image),
+                )
+                assert refused.status == "error", refused
+                assert refused.data["capability"] == "fadump", refused.data
             finally:
-                if allocation_id:
-                    await release_and_wait(op, allocation_id)
+                ok(
+                    await scalar(op, "allocations.release", allocation_id=allocation_id),
+                    "ppc64le-fadump:release",
+                )
 
     asyncio.run(_run())
 

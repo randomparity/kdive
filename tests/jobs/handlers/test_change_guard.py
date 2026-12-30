@@ -103,6 +103,7 @@ def _refusal(
     recovery: ChangeRecovery | None,
     *,
     boot_id: bool = True,
+    profile: dict[str, Any] | None = None,
 ) -> CategorizedError:
     """Run the operation's job as a worker and return why it was refused."""
 
@@ -114,6 +115,10 @@ def _refusal(
             state, payload, fields = _JOBS[operation]
             system = await seed_system(owner, system_state=state)
             await owner.execute("UPDATE resources SET kind = %s", (kind.value,))
+            if profile is not None:
+                await owner.execute(
+                    "UPDATE systems SET provisioning_profile = %s", (Jsonb(profile),)
+                )
             target = {"system_id": str(system)}
             if operation in _OF_A_RUN:
                 run = await seed_run(owner, system, run_state=RunState.SUCCEEDED)
@@ -196,11 +201,50 @@ def test_an_operation_that_claims_no_case_is_refused(
 
 @_PROVIDER_CALLS
 @pytest.mark.parametrize("kind", [ResourceKind.LOCAL_LIBVIRT, ResourceKind.REMOTE_LIBVIRT])
+@pytest.mark.usefixtures("switched_off_features_on")
 def test_a_provider_on_another_host_is_refused(
     migrated_url: str, worker_dsn: str, operation: JobKind, kind: ResourceKind
 ) -> None:
     error = _refusal(migrated_url, worker_dsn, operation, kind, None)
     _expect(error, "provider_change_not_recoverable")
+
+
+_BUILDS = pytest.mark.parametrize("operation", [JobKind.PROVISION, JobKind.REPROVISION])
+
+
+@_BUILDS
+def test_a_queued_build_on_a_remote_host_is_refused_as_switched_off(
+    migrated_url: str, worker_dsn: str, operation: JobKind
+) -> None:
+    error = _refusal(migrated_url, worker_dsn, operation, ResourceKind.REMOTE_LIBVIRT, None)
+    assert error.details["capability"] == "provision"
+
+
+@_BUILDS
+@pytest.mark.parametrize("fadump", [True, False])
+def test_a_queued_build_of_a_ppc64le_fadump_system_is_refused(
+    migrated_url: str, worker_dsn: str, operation: JobKind, fadump: bool
+) -> None:
+    profile = provisioning_profile()
+    profile["arch"] = "ppc64le"
+    section = profile["provider"]["local-libvirt"]
+    section["crashkernel"] = "512M"
+    section["debug"] = {"fadump": fadump}
+
+    error = _refusal(
+        migrated_url,
+        worker_dsn,
+        operation,
+        ResourceKind.LOCAL_LIBVIRT,
+        None,
+        profile=profile,
+    )
+
+    # Without fadump the build passes the switch-off and reaches the change guard.
+    if fadump:
+        assert error.details["capability"] == "fadump"
+    else:
+        _expect(error, "provider_change_not_recoverable")
 
 
 @_PROVIDER_CALLS

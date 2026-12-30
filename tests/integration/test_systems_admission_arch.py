@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+import pytest
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
@@ -299,6 +300,30 @@ def test_provision_rejection_names_supported_set_in_details(migrated_url: str) -
 # a hang).
 
 
+def test_provision_refuses_ppc64le_fadump_before_any_effect(migrated_url: str) -> None:
+    # The x86_64 control is every other admission here; the same profile is admitted with the
+    # switch-off table empty (next test).
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            alloc_id = await _granted_allocation(pool)
+            await _set_resource_guest_arches(pool, alloc_id, _X86_GUEST_ARCHES)
+            await _set_resource_pseries_fadump(pool, alloc_id, supported=True)
+
+            resp = await _HANDLERS.provision_system(
+                pool, _ctx(), allocation_id=alloc_id, profile=_fadump_profile()
+            )
+
+            assert resp.error_category == ErrorCategory.CONFIGURATION_ERROR
+            assert resp.data["capability"] == "fadump"
+            assert await _system_for_allocation(pool, alloc_id) is None
+            async with pool.connection() as conn:
+                alloc = await ALLOCATIONS.get(conn, alloc_id)
+            assert alloc is not None and alloc.state is AllocationState.GRANTED
+
+    asyncio.run(_run())
+
+
+@pytest.mark.usefixtures("switched_off_features_on")
 def test_provision_admits_fadump_when_host_supports_it(migrated_url: str) -> None:
     async def _run() -> None:
         async with _pool(migrated_url) as pool:
@@ -318,6 +343,7 @@ def test_provision_admits_fadump_when_host_supports_it(migrated_url: str) -> Non
     asyncio.run(_run())
 
 
+@pytest.mark.usefixtures("switched_off_features_on")
 def test_provision_rejects_fadump_when_host_unsupported(migrated_url: str) -> None:
     async def _run() -> None:
         async with _pool(migrated_url) as pool:
@@ -340,6 +366,7 @@ def test_provision_rejects_fadump_when_host_unsupported(migrated_url: str) -> No
     asyncio.run(_run())
 
 
+@pytest.mark.usefixtures("switched_off_features_on")
 def test_provision_rejects_fadump_when_host_signal_absent(migrated_url: str) -> None:
     async def _run() -> None:
         async with _pool(migrated_url) as pool:
