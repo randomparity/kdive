@@ -932,56 +932,43 @@ def test_concurrent_same_identity_uploads_cannot_both_register(migrated_url: str
     # to reserve adopts the first's `pending` row (ADR-0092 idempotency) and overwrites its
     # `digest` and attempt-specific object key. Registering on `id` alone would let both flip that
     # one row to `registered` and return success. The publication fence serializes their writes,
-    # and its revalidation makes the superseded attempt fail with `CONFLICT` before its write.
+    # and the superseded attempt fails with `CONFLICT` when it tries to register.
+    #
+    # The second upload starts only once the first is inside its store write. If both reserved
+    # before the first took the publication fence, the fence would refuse the first before its
+    # write, and the two uploads would never overlap there.
     from kdive.db.repositories import IMAGE_CATALOG
 
-    first_put = True
-    put_order_lock = threading.Lock()
-    publishing_loop: list[asyncio.AbstractEventLoop] = []
-
-    class _ContendedStore(_FakeStore):
-        def put_artifact(
-            self, request: artifact_types.ArtifactWriteRequest
-        ) -> artifact_types.StoredArtifact:
-            nonlocal first_put
-            if request.key().endswith(".qcow2"):
-                with put_order_lock:
-                    wait_for_adoption = first_put
-                    first_put = False
-                if wait_for_adoption:
-                    asyncio.run_coroutine_threadsafe(
-                        _wait_for_pending_image_lock_waiter(migrated_url), publishing_loop[0]
-                    ).result(timeout=10)
-            return super().put_artifact(request)
-
-    store = _ContendedStore(
+    first_put_started = threading.Event()
+    release_first_put = threading.Event()
+    store = _FirstPutGateStore(
         {
             "uploads/q/proj/a.qcow2": b"alpha-bytes",
             "uploads/q/proj/b.qcow2": b"beta-bytes-differ",
-        }
+        },
+        first_put_started=first_put_started,
+        release_first_put=release_first_put,
     )
 
     async def _run() -> None:
-        publishing_loop.append(asyncio.get_running_loop())
+        async def _one(key: str) -> object:
+            conn = await _connect(migrated_url)
+            try:
+                # Same `name` for both — that is the collision under test.
+                return await _register(conn, store, name="shared", quarantine_key=key)
+            except CategorizedError as exc:
+                return exc
+            finally:
+                await conn.close()
 
-        def _one(store: _FakeStore, key: str):
-            async def _go() -> object:
-                conn = await _connect(migrated_url)
-                try:
-                    # Same `name` for both — that is the collision under test.
-                    return await _register(conn, store, name="shared", quarantine_key=key)
-                except CategorizedError as exc:
-                    return exc
-                finally:
-                    await conn.close()
-
-            return _go
-
-        results = await _run_both_contending(
-            migrated_url,
-            _one(store, "uploads/q/proj/a.qcow2"),
-            _one(store, "uploads/q/proj/b.qcow2"),
-        )
+        first = asyncio.create_task(_one("uploads/q/proj/a.qcow2"))
+        assert await asyncio.to_thread(first_put_started.wait, 10)
+        second = asyncio.create_task(_one("uploads/q/proj/b.qcow2"))
+        try:
+            await _wait_for_pending_image_lock_waiter(migrated_url)
+        finally:
+            release_first_put.set()
+        results = await asyncio.gather(first, second)
         conflicts = [r for r in results if isinstance(r, CategorizedError)]
         registered = [r for r in results if not isinstance(r, CategorizedError)]
         # Exactly one attempt owns the row it registers; the superseded one is told so.
