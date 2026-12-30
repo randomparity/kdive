@@ -48,7 +48,7 @@ Threat model: the boundary is libvirt's domain XML, read by the bounded parser; 
 
 - Fake refusals: `focused-test`, `tests/providers/fault_inject/test_domain_ownership.py`; red: no
   error raised.
-- Job outcomes: `focused-test`, `tests/integration/ownership/test_converted_{capture,power,crash,sysrq,debugger}.py`;
+- Job outcomes: `focused-test`, `tests/integration/ownership/test_converted_*.py`;
   red: the job succeeds or reports `power_not_repeated`.
 - Refused restore, plug and un-plug: `focused-test` in the handler tests; red: System or device
   `failed`.
