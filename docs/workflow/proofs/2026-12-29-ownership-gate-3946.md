@@ -10,8 +10,9 @@ fixed.**
 ## Revision
 
 `main` at `7476a63e1`, plus the tests of the pull request that adds this record. The pull request
-changes no production code. Most faults ran on `7979b3379` and `55e62206c`. Where a later merge
-changed a file, its faults ran again on `55e62206c`.
+changes no production code. The faults ran on `7979b3379`; those for files that a later merge
+changed ran again on `55e62206c`. The merge of #4098 after that changed only docstrings in the two
+faulted files; it moved the on-demand pass into the reconciler, and no fault ran on it.
 
 ## Method
 
@@ -23,7 +24,7 @@ failure message was read. Where no test failed, the check was sorted:
 - **redundant**: another check or database rule refuses the same case, shown by removing both;
 - **unprotected**: a test was added, which fails under the fault and passes without it.
 
-232 distinct faults ran. The ownership suite alone passed (721 tests) on `7979b3379` before the
+232 distinct faults ran; the pull request of this record lists them. The ownership suite alone passed (721 tests) on `7979b3379` before the
 first fault.
 
 ## Guarantees
@@ -42,7 +43,7 @@ first fault.
 | A replaced or unread host gets no new guest (ADR 0903) | the refusal of a new guest, accepting an ID, the listing that a pass may use | caught |
 | Each debugger change is audited with its caller (#4088) | the saved caller and session, the entry of the reconciler, its result, the project check | caught |
 
-"Two hosts" means two resource rows and two host IDs on one machine.
+The tests of the host rules use several resource rows and host IDs on one machine.
 
 ## Checks that no test protected
 
@@ -58,16 +59,17 @@ first fault.
 | A core of another version or capture is published | `tests/integration/ownership/test_converted_capture.py::test_a_core_that_is_not_the_one_of_this_capture_is_not_published` |
 | The witness serves a caller that exited while it was checked | `tests/processes/lifecycle/systemd/test_service_witness.py::test_a_caller_that_exits_while_it_is_checked_gets_nothing` |
 
-Two further tests cover cases that the task named: an ended job that is queued again while a repair
-waits (`test_a_repair_looks_again_under_the_system_lock`), and a return saved again after a lost
-reply (`tests/services/test_effects.py::test_a_lost_reply_to_the_end_does_not_change_what_was_saved`).
+The task also named an ended job that is queued again while a repair waits, now a case of
+`test_a_repair_looks_again_under_the_system_lock`, and a return saved again after a lost reply
+(`tests/services/test_effects.py::test_a_lost_reply_to_the_end_does_not_change_what_was_saved`).
 
 ## Redundant checks
 
 - The handlers of capture, power, SysRq, forced crash and install check the hold again under the
   System lock. `services.effects.begin` checks it in the same transaction, and the unique index
   `effects_one_hold_per_system` refuses a second unfinished row. With a hold saved after the entry
-  check of the handler, the provider was called only when all three were removed.
+  check of the handler, the provider was called only when all three were removed. Boot has such a
+  check too; a race test catches its removal, so it is not in this list.
 - The debugger's own hold check before a call, `begin_for_service` and the same index: with both
   checks removed, the index refused the call.
 - The key check of the vmcore handler and the one in `publish_vmcore`: an object under another key

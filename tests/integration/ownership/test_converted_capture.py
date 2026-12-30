@@ -213,11 +213,20 @@ def _another_capture(store: CreateOnlyStore, output: CaptureOutput) -> CaptureOu
     return output
 
 
-@pytest.mark.parametrize("answer", [_another_object, _another_version, _another_capture])
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        (_another_object, "inconsistent vmcore destinations"),
+        (_another_version, "object identity changed"),
+        (_another_capture, "object identity changed"),
+    ],
+)
 def test_a_core_that_is_not_the_one_of_this_capture_is_not_published(
     migrated_url: str,
     authority_role_dsns: _Dsns,
     answer: Callable[[CreateOnlyStore, CaptureOutput], CaptureOutput],
+    reason: str,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     async def drive(world: Scene) -> None:
         capture = FaultInjectRetrieve.capture
@@ -234,6 +243,7 @@ def test_a_core_that_is_not_the_one_of_this_capture_is_not_published(
         ]
         (job,) = await world.rows("SELECT state FROM jobs WHERE id = %s", world.job.id)
         assert job["state"] != "succeeded"
+        assert reason in caplog.text
 
     _run(migrated_url, authority_role_dsns, drive)
 

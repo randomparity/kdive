@@ -241,6 +241,10 @@ def test_only_the_last_change_says_that_a_system_is_torn_down(
     asyncio.run(drive())
 
 
+async def _change_nothing(_conn: _Conn, _system: UUID) -> None:
+    """The control: the repair then settles the System."""
+
+
 async def _save_a_change(conn: _Conn, system: UUID) -> None:
     await hold_system(conn, system)
 
@@ -251,11 +255,14 @@ async def _queue_the_job_again(conn: _Conn, system: UUID) -> None:
     )
 
 
-@pytest.mark.parametrize("meanwhile", [_save_a_change, _queue_the_job_again])
+@pytest.mark.parametrize(
+    ("meanwhile", "settled"), [(_change_nothing, 1), (_save_a_change, 0), (_queue_the_job_again, 0)]
+)
 def test_a_repair_looks_again_under_the_system_lock(
     migrated_url: str,
     authority_role_dsns: Callable[[str], str],
     meanwhile: Callable[[_Conn, UUID], Awaitable[None]],
+    settled: int,
 ) -> None:
     """The System was chosen for its ended job, and that changed before the repair got the lock."""
 
@@ -271,7 +278,7 @@ def test_a_repair_looks_again_under_the_system_lock(
                     while not await _waits_for_a_lock(owner, reconciler):
                         await asyncio.sleep(0.01)
                 await meanwhile(owner, system)
-            assert await pending == 0
+            assert await pending == settled
 
     asyncio.run(drive())
 
