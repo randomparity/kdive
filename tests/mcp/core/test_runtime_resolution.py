@@ -28,7 +28,7 @@ from kdive.mcp.tools.lifecycle.support._runtime_resolution import (
 )
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
-from kdive.providers.core.runtime import ProviderRuntime
+from kdive.providers.core.runtime import ProviderRuntime, ProviderSupport
 from kdive.security.authz.context import RequestContext
 from kdive.security.authz.rbac import Role
 
@@ -181,6 +181,7 @@ def _row(
         "kind": kind,
         "name": name,
         "capabilities": {},
+        "arch": None,
         "system_id": system_id,
     }
 
@@ -350,6 +351,9 @@ async def _success_response(runtime: ProviderRuntime) -> ToolResponse:
 
 
 class _BindableRuntime:
+    support = ProviderSupport()
+    fault_injection = None
+
     def __init__(self, bound_to: str | None = None) -> None:
         self.bound_to = bound_to
 

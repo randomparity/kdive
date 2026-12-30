@@ -47,6 +47,7 @@ from kdive.providers.local_libvirt.discovery import LocalLibvirtDiscovery
 from kdive.providers.ports.handles import SystemHandle
 from kdive.security.authz.rbac import AuthorizationError, Role
 from kdive.security.secrets.secret_registry import SecretRegistry
+from tests.mcp.lifecycle.runs_support import set_system_arch
 from tests.mcp.systems_support import provider_resolver
 from tests.providers.local_libvirt.fakes import FakeLibvirtConn
 from tests.support.effects import hold_system, release_hold
@@ -226,6 +227,7 @@ async def _power(
         ctx,
         system_id=system_id,
         action=action,
+        resolver=provider_resolver(),
         idempotency_key=idempotency_key,
     )
 
@@ -1267,6 +1269,7 @@ async def _capture_traffic(
     )
 
 
+@pytest.mark.usefixtures("switched_off_features_on")
 def test_capture_traffic_enqueues_job_for_contributor(migrated_url: str) -> None:
     async def _run() -> None:
         async with _pool(migrated_url) as pool:
@@ -1291,6 +1294,7 @@ def test_capture_traffic_enqueues_job_for_contributor(migrated_url: str) -> None
     asyncio.run(_run())
 
 
+@pytest.mark.usefixtures("switched_off_features_on")
 def test_capture_traffic_unkeyed_calls_are_distinct_jobs(migrated_url: str) -> None:
     # A Run owns many pcaps; a repeated unkeyed capture must be a fresh job, not a replay.
     async def _run() -> None:
@@ -1310,6 +1314,7 @@ def test_capture_traffic_unkeyed_calls_are_distinct_jobs(migrated_url: str) -> N
     asyncio.run(_run())
 
 
+@pytest.mark.usefixtures("switched_off_features_on")
 def test_capture_traffic_keyed_retry_replays_one_job(migrated_url: str) -> None:
     async def _run() -> None:
         async with _pool(migrated_url) as pool:
@@ -1387,6 +1392,7 @@ def test_capture_traffic_unsupported_provider_is_capability_error(migrated_url: 
     asyncio.run(_run())
 
 
+@pytest.mark.usefixtures("switched_off_features_on")
 def test_capture_traffic_too_long_filter_is_config_error(migrated_url: str) -> None:
     async def _run() -> None:
         async with _pool(migrated_url) as pool:
@@ -1493,6 +1499,7 @@ async def _two_runs_on_one_system(pool: AsyncConnectionPool) -> tuple[str, str]:
     return await _seed_bound_run(pool, sys_id), await _seed_bound_run(pool, sys_id)
 
 
+@pytest.mark.usefixtures("switched_off_features_on")
 @pytest.mark.parametrize(
     ("tool", "seed"),
     [
@@ -1535,6 +1542,7 @@ async def _job_count(pool: AsyncConnectionPool) -> int:
     return int(row["n"])
 
 
+@pytest.mark.usefixtures("switched_off_features_on")
 @pytest.mark.parametrize(
     ("tool", "seed"),
     [
@@ -1594,6 +1602,7 @@ def test_watch_key_digests_the_clamped_deadline(migrated_url: str) -> None:
     asyncio.run(_run())
 
 
+@pytest.mark.usefixtures("switched_off_features_on")
 def test_an_omitted_argument_and_its_explicit_default_are_the_same_request(
     migrated_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1704,3 +1713,42 @@ def test_force_crash_refusing_target_leaves_ready_without_nmi(migrated_url: str)
             assert control.crashed == []
 
     asyncio.run(run())
+
+
+def test_capture_traffic_is_switched_off_on_every_architecture(
+    migrated_url: str, request: pytest.FixtureRequest
+) -> None:
+    async def _refused_then_admitted() -> None:
+        async with _pool(migrated_url) as pool:
+            alloc_id = await _granted_allocation(pool)
+            sys_id = await _seed_system(pool, alloc_id, SystemState.READY)
+            run_id = await _seed_bound_run(pool, sys_id)
+            for arch in ("x86_64", "ppc64le"):
+                await set_system_arch(pool, sys_id, arch)
+                refused = await _capture_traffic(pool, _ctx(Role.CONTRIBUTOR), run_id=run_id)
+                assert refused.data["reason"] == "capability_unsupported"
+            async with pool.connection() as conn:
+                cur = await conn.execute("SELECT count(*) FROM jobs")
+                assert await cur.fetchone() == (0,)
+            request.getfixturevalue("switched_off_features_on")
+            admitted = await _capture_traffic(pool, _ctx(Role.CONTRIBUTOR), run_id=run_id)
+            assert admitted.status == "queued"
+
+    asyncio.run(_refused_then_admitted())
+
+
+@pytest.mark.parametrize("arch", ["x86_64", "ppc64le"])
+def test_resume_is_switched_off_for_a_ppc64le_system(migrated_url: str, arch: str) -> None:
+    async def _run() -> None:
+        async with _pool(migrated_url) as pool:
+            alloc_id = await _granted_allocation(pool)
+            sys_id = await _seed_system(pool, alloc_id, SystemState.PAUSED)
+            await set_system_arch(pool, sys_id, arch)
+            resp = await _power(pool, _ctx(Role.CONTRIBUTOR), system_id=sys_id, action="resume")
+            if arch == "x86_64":
+                assert resp.status == "queued"
+            else:
+                assert resp.data["reason"] == "capability_unsupported"
+                assert resp.data["capability"] == "snapshots"
+
+    asyncio.run(_run())

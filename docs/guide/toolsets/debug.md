@@ -5,6 +5,9 @@ Use GDB to halt and inspect a live kernel. `debug.start_session` takes a **Run I
 controlling, and ending a session require contributor access. Read each tool's schema for
 its limits and returned fields.
 
+In 0.6.0 the `drgn-live` transport and the `faultinject.*` tools are switched off for ppc64le
+guests and remote-libvirt hosts (`capability_unsupported`). GDB over `gdbstub` is not affected.
+
 Provision the System with `gdbstub: true` in the profile's `debug` mapping before this workflow. Attach requires a
 completed build, a successful boot result, and a bound System in READY or PAUSED state;
 a build's `succeeded` status alone is insufficient. A declared console-only crash is not a

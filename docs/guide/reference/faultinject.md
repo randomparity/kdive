@@ -29,6 +29,9 @@ CONFIG_FAULT_INJECTION, CONFIG_FAILSLAB and CONFIG_FAIL_PAGE_ALLOC) or helper_no
 (rebuild the guest image with kdive-faultinject staged); transport_failure (ssh to the
 guest failed); infrastructure_failure (the helper failed or replied unexpectedly).
 
+0.6.0 switches guest fault injection off for ppc64le guests and remote-libvirt hosts
+(`capability_unsupported`).
+
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `system_id` | string | yes | A ready local-libvirt System whose guest image carries the kdive-faultinject helper and whose kernel enables fault injection. |
@@ -70,6 +73,9 @@ authority_system_preactivation_mutation_fenced (an external-boot activation hold
 System in a state that does not admit guest writes: wait for it to be active, or follow
 the next actions); transport_failure (ssh to the guest failed); infrastructure_failure
 (the helper failed or replied unexpectedly). The next action is faultinject.inspect.
+
+0.6.0 switches guest fault injection off for ppc64le guests and remote-libvirt hosts
+(`capability_unsupported`).
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
@@ -117,6 +123,9 @@ external-boot activation holds the System in a state that does not admit guest w
 wait for it to be active, or follow the next actions); transport_failure (ssh to the
 guest failed); infrastructure_failure (the helper failed or replied unexpectedly). The
 next actions are faultinject.inspect and faultinject.reset.
+
+0.6.0 switches guest fault injection off for ppc64le guests and remote-libvirt hosts
+(`capability_unsupported`).
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|

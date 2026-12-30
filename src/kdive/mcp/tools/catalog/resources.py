@@ -41,6 +41,7 @@ from kdive.mcp.tools._common import invalid_uuid_error as _invalid_uuid_error
 from kdive.mcp.tools._common import not_found as _not_found
 from kdive.mcp.tools._common import paginate as _paginate
 from kdive.mcp.tools._resource_envelopes import leaked_domain_data, resource_envelope
+from kdive.providers.core.availability import narrow, switched_off
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import ProviderRuntime
@@ -214,7 +215,13 @@ async def describe_resource(
                     return _not_found(resource_id)
                 await _audit_operator_read(conn, ctx, uid)
         try:
-            runtime = _runtime_for_resource(resolver, resource.kind, resource.name)
+            host_arch = resource.capabilities.get("arch")
+            runtime = _runtime_for_resource(
+                resolver,
+                resource.kind,
+                resource.name,
+                host_arch if isinstance(host_arch, str) else None,
+            )
         except CategorizedError as exc:
             return ToolResponse.failure_from_error(resource_id, exc)
         provider_data = await _resource_detail_data(pool, runtime, viewer_projects)
@@ -248,14 +255,15 @@ async def _audit_operator_read(conn: AsyncConnection, ctx: RequestContext, uid: 
 
 
 def _runtime_for_resource(
-    resolver: ProviderResolver | None, kind: ResourceKind, name: str | None
+    resolver: ProviderResolver | None, kind: ResourceKind, name: str | None, arch: str | None
 ) -> ProviderRuntime | None:
+    """The runtime to describe a host with, narrowed by the host's own architecture."""
     if resolver is None:
         return None
     runtime = resolver.resolve(kind)
     if name is not None:
-        return runtime.for_resource(name, invocation=ProviderInvocation.synchronous())
-    return runtime
+        runtime = runtime.for_resource(name, invocation=ProviderInvocation.synchronous())
+    return narrow(runtime, switched_off(kind, arch))
 
 
 async def _resource_detail_data(

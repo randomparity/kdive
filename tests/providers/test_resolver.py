@@ -22,10 +22,14 @@ from kdive.providers.core.resolver import (
     _KIND_FOR_SYSTEM,
     ProviderResolver,
 )
+from kdive.providers.core.runtime import ProviderSupport
 from kdive.serialization import safe_error_details
 
 
 class _Runtime:
+    support = ProviderSupport()
+    fault_injection = None
+
     def __init__(self, label: str) -> None:
         self.label = label
         self.registered: list[object] = []
@@ -240,7 +244,8 @@ def test_runtime_for_system_binds_to_resource_name() -> None:
     # System's Resource name, so a per-op call reaches the allocated host.
     resolver, runtimes = _resolver(ResourceKind.REMOTE_LIBVIRT)
     conn = cast(
-        AsyncConnection, _Conn({"kind": "remote-libvirt", "name": "host-b", "capabilities": {}})
+        AsyncConnection,
+        _Conn({"kind": "remote-libvirt", "name": "host-b", "capabilities": {}, "arch": None}),
     )
     bound = asyncio.run(
         resolver.runtime_for_system(
@@ -254,7 +259,8 @@ def test_runtime_for_system_binds_to_resource_name() -> None:
 def test_binding_for_system_returns_binding_with_kind_and_bound_runtime() -> None:
     resolver, runtimes = _resolver(ResourceKind.REMOTE_LIBVIRT)
     conn = cast(
-        AsyncConnection, _Conn({"kind": "remote-libvirt", "name": "host-c", "capabilities": {}})
+        AsyncConnection,
+        _Conn({"kind": "remote-libvirt", "name": "host-c", "capabilities": {}, "arch": None}),
     )
     binding = asyncio.run(
         resolver.binding_for_system(
@@ -271,7 +277,8 @@ def test_binding_for_system_returns_binding_with_kind_and_bound_runtime() -> Non
 def test_binding_for_run_returns_binding_with_kind_and_bound_runtime() -> None:
     resolver, runtimes = _resolver(ResourceKind.LOCAL_LIBVIRT)
     conn = cast(
-        AsyncConnection, _Conn({"kind": "local-libvirt", "name": "host-d", "capabilities": {}})
+        AsyncConnection,
+        _Conn({"kind": "local-libvirt", "name": "host-d", "capabilities": {}, "arch": None}),
     )
     binding = asyncio.run(
         resolver.binding_for_run(
@@ -331,7 +338,7 @@ def test_every_lookup_selects_the_resource_capabilities(object_kind: str) -> Non
 )
 def test_every_lookup_binds_with_the_row_capabilities(resolve: _RuntimeLookup) -> None:
     resolver, runtimes = _resolver(ResourceKind.FAULT_INJECT)
-    row = {"kind": "fault-inject", "name": "fi", "capabilities": {"seed": 3}}
+    row = {"kind": "fault-inject", "name": "fi", "capabilities": {"seed": 3}, "arch": None}
     conn = cast(AsyncConnection, _Conn(row))
 
     invocation = ProviderInvocation.synchronous()

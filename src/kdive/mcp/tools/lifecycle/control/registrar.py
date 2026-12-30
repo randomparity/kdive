@@ -73,6 +73,7 @@ from kdive.mcp.tools.lifecycle.support._idempotency import (
     object_scoped_kind,
 )
 from kdive.mcp.tools.lifecycle.support._runtime_resolution import with_runtime_for_run
+from kdive.providers.core.availability import Feature
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import ProviderRuntime
@@ -125,6 +126,7 @@ async def power_system(
     *,
     system_id: str,
     action: str,
+    resolver: ProviderResolver,
     idempotency_key: str | None = None,
 ) -> ToolResponse:
     """Admit a contributor power operation: READY for on/off/cycle/reset, PAUSED for resume.
@@ -146,6 +148,17 @@ async def power_system(
             if system is None or system.project not in ctx.projects:
                 return _config_error(system_id)
             require_role(ctx, system.project, Role.CONTRIBUTOR)
+            if power_action is PowerAction.RESUME:
+                binding = await resolver.binding_for_system(
+                    conn, uid, invocation=ProviderInvocation.synchronous()
+                )
+                if Feature.SNAPSHOTS in binding.switched_off:  # only a paused restore resumes
+                    return _capability_unsupported(
+                        system_id,
+                        capability=Feature.SNAPSHOTS.value,
+                        provider=binding.runtime.support.component_sources.provider,
+                        supported=[],
+                    )
             # `resume` (ADR-0378) is admitted only from PAUSED (a start_paused restore's suspended
             # guest); every other action requires READY. So resume-from-READY and
             # on/off/cycle/reset from PAUSED/RESTORING are all refused.
@@ -689,14 +702,16 @@ async def _capture_traffic(
 def register(app: FastMCP, pool: AsyncConnectionPool, *, resolver: ProviderResolver) -> None:
     """Register the `control.*` tools on ``app``, bound to ``pool``."""
 
-    _register_control_power(app, pool)
+    _register_control_power(app, pool, resolver)
     _register_control_force_crash(app, pool, resolver)
     _register_control_diagnostic_sysrq(app, pool, resolver)
     _register_control_watch_for_crash(app, pool, resolver)
     _register_control_capture_traffic(app, pool, resolver)
 
 
-def _register_control_power(app: FastMCP, pool: AsyncConnectionPool) -> None:
+def _register_control_power(
+    app: FastMCP, pool: AsyncConnectionPool, resolver: ProviderResolver
+) -> None:
     @app.tool(
         name="control.power",
         annotations=_docmeta.mutating(),
@@ -734,6 +749,8 @@ def _register_control_power(app: FastMCP, pool: AsyncConnectionPool) -> None:
         Requires contributor. A restricting external boot activation refuses every power action.
         When admitted, reset can recover a hung READY guest, and resume returns a System
         paused by systems.restore to READY. Preserve needed evidence before changing power.
+        On ppc64le Systems and remote-libvirt hosts snapshots are switched off in 0.6.0, so
+        resume is refused with `reason: "capability_unsupported"`.
         On local libvirt, off requests clean shutdown. The per-job wait starts on the worker's
         monotonic clock; KVM uses the shared clean-stop bound and TCG scales that bound by its
         configured multiplier. If the guest remains active, the worker falls back to destroy.
@@ -753,6 +770,7 @@ def _register_control_power(app: FastMCP, pool: AsyncConnectionPool) -> None:
             current_context(),
             system_id=system_id,
             action=action,
+            resolver=resolver,
             idempotency_key=idempotency_key,
         )
 
@@ -1027,7 +1045,9 @@ def _register_control_capture_traffic(
         An unbound Run, non-READY System, or unsupported provider is refused before enqueue.
         Filter hygiene is checked before enqueue; invalid BPF syntax can instead fail the job
         when the worker validates it before starting capture.
-        """
+
+        Traffic capture is switched off in 0.6.0; needs a redesign before it returns.
+        Every call is refused `capability_unsupported`."""
         return await capture_traffic_system(
             pool,
             current_context(),

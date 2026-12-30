@@ -196,11 +196,12 @@ class ChangeRecovery:
     reply_lost: Callable[[BaseException], bool]
 
 
-def _require_capability_port_parity(
+def _require_port_for_capability(
     *, advertised: bool, port: object | None, capability_name: str, port_name: str
 ) -> None:
-    if advertised != (port is not None):
-        raise ValueError(f"{capability_name} must match whether {port_name} is configured")
+    # A port may stay wired without its capability, so that clean-up still works.
+    if advertised and port is None:
+        raise ValueError(f"{capability_name} requires {port_name} to be configured")
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,14 +233,12 @@ class ProviderRuntime:
     console: ConsoleCapabilities | None = None
     bootstrap_key: BootstrapKeyCapabilities | None = None
     binding: ResourceBindingCapabilities | None = None
-    # System snapshot port (ADR-0378); ``None`` when the provider does not support snapshots
-    # (kept consistent with ``support.supports_snapshots is False``).
+    # System snapshot port (ADR-0378); ``None`` when the provider does not support snapshots.
     snapshot: Snapshotter | None = None
-    # Host-side traffic capture port (ADR-0385); ``None`` when unsupported (kept consistent with
-    # ``support.supports_traffic_capture is False``).
+    # Host-side traffic capture port (ADR-0385); ``None`` when unsupported.
     traffic_capturer: TrafficCapturer | None = None
     traffic_capture_operation: TrafficCaptureOperationPorts | None = None
-    # Device hot-plug port (ADR-0823); ``None`` when ``support.hotplug_devices`` is empty.
+    # Device hot-plug port (ADR-0823); ``None`` when the provider has none.
     device_hotplug: DeviceHotplugger | None = None
     # Provider-neutral external Run-boot operations (ADR-0583); None when this runtime does not
     # expose direct lifecycle mutation ports. Authority-backed execution uses its separate route.
@@ -272,19 +271,19 @@ class ProviderRuntime:
             self.console is None or self.console.reader_factory is None
         ):
             raise ValueError("advertised console operations require a console reader")
-        _require_capability_port_parity(
+        _require_port_for_capability(
             advertised=self.support.supports_snapshots,
             port=self.snapshot,
             capability_name="support.supports_snapshots",
             port_name="snapshot",
         )
-        _require_capability_port_parity(
+        _require_port_for_capability(
             advertised=self.support.supports_traffic_capture,
             port=self.traffic_capturer,
             capability_name="support.supports_traffic_capture",
             port_name="traffic_capturer",
         )
-        _require_capability_port_parity(
+        _require_port_for_capability(
             advertised=bool(self.support.hotplug_devices),
             port=self.device_hotplug,
             capability_name="support.hotplug_devices",
