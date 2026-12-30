@@ -1165,7 +1165,8 @@ asked. Two Runs can share a System, and a disk can still hold the core of an ear
 new dump failed.
 
 **Before publication** the worker checks the core. A refusal publishes nothing, fails the job for good
-and leaves the System `crashed`. It does not change the guest disk.
+and leaves the System `crashed`. It does not change the guest disk. The provider has stored the core
+before the check, as before, so each refused attempt uploads it once.
 
 - **Age.** A provider that reads a core from the guest disk reports the time of the file. A core from
   before the forced crash that was seen is refused with `vmcore_older_than_crash`. The start of that
@@ -1192,6 +1193,11 @@ running guest off, and lost the crash kernel's memory if the dump was not finish
 `kdump_guest_still_running`, a failure that is tried again, and does not open the disk. This replaces the
 forced power-off of [ADR 0217](0217-local-kdump-wait-for-completion.md). A guest that never turns itself off
 gives no core until someone else turns it off.
+
+**Debian and Ubuntu images** restart after a dump (kdump-tools), so their local kdump capture fails this
+way until the guest is turned off. KDIVE gives no new way into a `crashed` System, because SSH access,
+power actions and SysRq need a `ready` one; a key authorized before the crash still works, and the host
+operator can turn the guest off. The postmortem guide gives the steps. The image fix is #4121.
 
 **Limits.** A guest whose clock was changed, or a database on a host with another clock, can cause a right
 core to be refused or an old one to be accepted. A root user in the guest can forge a core or its time.
