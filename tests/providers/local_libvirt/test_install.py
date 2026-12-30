@@ -819,6 +819,15 @@ def test_install_is_refused_after_a_disk_only_snapshot(
     assert error.details["reason"] == "root_disk_moved"
 
 
+def test_install_is_refused_when_the_stored_definition_uses_another_disk(tmp_path: Path) -> None:
+    domain = _running_domain()
+    domain.inactive_xml_desc = owned_domain_xml(_SYS, disk=f"{overlay_path(_SYS)}.moved")
+
+    error = _refused_install(tmp_path, domain)
+
+    assert error.details["reason"] == "root_disk_moved"
+
+
 def test_install_accepts_a_rootfs_directory_with_a_trailing_slash(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
