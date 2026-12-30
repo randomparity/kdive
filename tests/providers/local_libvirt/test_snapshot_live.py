@@ -13,9 +13,12 @@ against a real hypervisor.
 
 The domain is shaped as a System's, because ``delete_all`` refuses any other (#3947). It runs on the
 user's own session daemon, not on ``KDIVE_LIBVIRT_URI``: a reconciler that lists that daemon would
-record the domain as leaked and close its host until an operator inspects it. The ``qemu+unix``
-spelling keeps the harness from redirecting ``XDG_CONFIG_HOME``, which a daemon started here would
-fill.
+record the domain as leaked and close its host until an operator inspects it.
+
+A daemon that this test starts inherits its environment, so ``XDG_CONFIG_HOME`` must be the user's
+own: the test unsets the pytest temporary directory that ``tests/conftest.py`` puts there, under
+which libvirt's socket paths are too long, and the ``qemu+unix`` spelling keeps the harness from
+redirecting it again.
 """
 
 from __future__ import annotations
@@ -49,6 +52,7 @@ def test_live_vm_snapshotter_create_revert_resume_delete(
         LocalLibvirtSnapshotter,
     )
 
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)  # see the module docstring
     system_id = uuid.uuid4()
     name = domain_name_for(system_id)
     # The ownership check reads the System's overlay under the rootfs root.
