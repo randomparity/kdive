@@ -104,7 +104,7 @@ def test_nothing_is_released_from_a_domain_that_is_not_the_systems(
         owned_domain_xml(_SYS),
         owned_domain_xml(_SYS, disk=f"{_STEM}.before-crash.1"),
         # A decomposed accent: NFC is not required of the kernel command line.
-        owned_domain_xml(_SYS, os="<os><cmdline>a=e&#x301;</cmdline></os>"),
+        owned_domain_xml(_SYS, os="<os><cmdline>a=e\u0301</cmdline></os>"),
     ],
     ids=["overlay", "disk-only snapshot", "command line outside NFC"],
 )
