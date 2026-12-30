@@ -48,17 +48,17 @@ up to 120 seconds for the guest to turn itself off after its dump. If it is stil
 dump hangs, or if its `final_action` is not `poweroff`.
 
 KDIVE gives no new way into a `crashed` System: `systems.ssh_info`, `systems.authorize_ssh_key`,
-`control.power` and SysRq need a `ready` one. A finished core stays on the guest disk, and KDIVE
-reads it only when the guest is off. Turn the guest off only after its dump has ended or hangs,
-because turning it off during a dump loses the core:
+`control.power` and SysRq need a `ready` one. A finished core can be read only once the guest is
+off, and turning the guest off during a dump loses the core. Two ways remain:
 
 - If you authorized an SSH key before the crash and noted the port from `systems.ssh_info`, run
-  `ssh -i <key> -p <port> root@127.0.0.1 poweroff` on the worker host. A login normally means that
-  the guest has started again, so its dump has ended.
-- Otherwise ask the host operator. The operator first reads the console log of the System on the
-  worker host, `<System ID>.log` in the KDIVE console directory (`/var/lib/kdive/console` by
-  default), and then runs `virsh --connect <URI> shutdown kdive-<System ID>`, where `<URI>` is the
-  libvirt URI of the worker (`KDIVE_LIBVIRT_URI`).
+  `ssh -i <key> -p <port> root@127.0.0.1 poweroff` on the worker host. A successful login shows that
+  the guest has restarted, so its dump has ended. This way was not tested.
+- Otherwise ask the host operator. Before turning the guest off, the operator reads the console log
+  of that System on the worker host, `<System ID>.log` in the KDIVE console directory
+  (`/var/lib/kdive/console` by default), to see that the dump has ended or hangs. Then the operator
+  runs `virsh --connect <URI> shutdown kdive-<System ID>`, where `<URI>` is the libvirt URI of the
+  worker (`KDIVE_LIBVIRT_URI`).
 
 Then call `vmcore.fetch` again.
 
