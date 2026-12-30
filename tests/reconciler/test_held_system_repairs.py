@@ -11,6 +11,7 @@ import psycopg
 import pytest
 from psycopg_pool import AsyncConnectionPool
 
+from kdive.db.locks import LockScope, advisory_xact_lock
 from kdive.db.remote_module_attempt_obligations import (
     ModuleAttempt,
     RemoteModuleAttemptObligationRepository,
@@ -208,3 +209,76 @@ def test_a_repair_waits_until_the_hold_is_released(
             assert await run_repair(pool, repair) == 1
 
     asyncio.run(drive())
+
+
+@pytest.mark.parametrize("built_again", [False, True])
+def test_only_the_last_change_says_that_a_system_is_torn_down(
+    migrated_url: str, authority_role_dsns: Callable[[str], str], built_again: bool
+) -> None:
+    """A teardown that completed says nothing about a System that was built again after it."""
+
+    async def drive() -> None:
+        async with (
+            await connect(migrated_url) as owner,
+            AsyncConnectionPool(authority_role_dsns("kdive_reconciler"), min_size=1) as pool,
+        ):
+            system = await seed_system(owner, system_state=SystemState.TEARING_DOWN)
+            for operation in ["teardown", *(["provision"] if built_again else [])]:
+                effect, _worker = await hold_system(owner, system, operation=operation)
+                await release_hold(owner, effect, result="completed")
+            await owner.execute(
+                "INSERT INTO jobs (kind, state, payload, max_attempts, authorizing, dedup_key) "
+                "VALUES ('teardown', 'canceled', jsonb_build_object('system_id', %s::text), 1, "
+                "'{}', %s)",
+                (system, f"{system}:teardown"),
+            )
+
+            async def repair(conn: _Conn) -> int:
+                return await settle_systems_of_ended_jobs(conn, INERT_OBJECT_STORE)
+
+            assert await run_repair(pool, repair) == (0 if built_again else 1)
+
+    asyncio.run(drive())
+
+
+async def _save_a_change(conn: _Conn, system: UUID) -> None:
+    await hold_system(conn, system)
+
+
+async def _queue_the_job_again(conn: _Conn, system: UUID) -> None:
+    await conn.execute(
+        "UPDATE jobs SET state = 'queued' WHERE payload->>'system_id' = %s", (str(system),)
+    )
+
+
+@pytest.mark.parametrize("meanwhile", [_save_a_change, _queue_the_job_again])
+def test_a_repair_looks_again_under_the_system_lock(
+    migrated_url: str,
+    authority_role_dsns: Callable[[str], str],
+    meanwhile: Callable[[_Conn, UUID], Awaitable[None]],
+) -> None:
+    """The System was chosen for its ended job, and that changed before the repair got the lock."""
+
+    async def drive() -> None:
+        async with (
+            await connect(migrated_url) as owner,
+            await connect(authority_role_dsns("kdive_reconciler")) as reconciler,
+        ):
+            system, repair = await _reprovision(owner)
+            async with owner.transaction(), advisory_xact_lock(owner, LockScope.SYSTEM, system):
+                pending = asyncio.ensure_future(repair(reconciler))
+                async with asyncio.timeout(10):
+                    while not await _waits_for_a_lock(owner, reconciler):
+                        await asyncio.sleep(0.01)
+                await meanwhile(owner, system)
+            assert await pending == 0
+
+    asyncio.run(drive())
+
+
+async def _waits_for_a_lock(conn: _Conn, waiter: _Conn) -> bool:
+    cursor = await conn.execute(
+        "SELECT wait_event_type = 'Lock' FROM pg_stat_activity WHERE pid = %s",
+        (waiter.info.backend_pid,),
+    )
+    return await cursor.fetchone() == (True,)

@@ -696,10 +696,16 @@ def test_gdb_leaves_the_guest_as_its_system_needs_it(
     _run(migrated_url, authority_role_dsns, drive)
 
 
+@pytest.mark.parametrize("prepare", [_ready, _reprovisioning])
 def test_gdb_does_not_leave_the_guest_of_a_held_system(
-    migrated_url: str, authority_role_dsns: Callable[[str], str]
+    migrated_url: str,
+    authority_role_dsns: Callable[[str], str],
+    prepare: Callable[[_Case], Awaitable[None]],
 ) -> None:
+    """Also where gdb would otherwise be killed, because nobody may rely on the guest."""
+
     async def drive(case: _Case) -> None:
+        await prepare(case)
         await hold_system(case.owner, case.system)
         with pytest.raises(SystemHeld):
             await _leave(case, Mock(side_effect=AssertionError))

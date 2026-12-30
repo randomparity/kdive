@@ -126,6 +126,26 @@ def test_a_change_holds_its_system_until_it_is_finished_with_its_settlement(
     _run(migrated_url, authority_role_dsns, check)
 
 
+def test_a_lost_reply_to_the_end_does_not_change_what_was_saved(
+    migrated_url: str, authority_role_dsns: _RoleDsns
+) -> None:
+    """The database committed the end, and the worker saves its return again."""
+
+    async def check(owner: AsyncConnection, worker: AsyncConnection, job: Job, system: UUID):
+        effect = await _begin(worker, job, system)
+        settle = _make_ready(worker, system)
+        assert await effects.finish(
+            worker, effect, EffectResult.COMPLETED, settle, credential=_CREDENTIAL
+        )
+
+        unsaved = effects.ReturnUnsaved(effect, EffectResult.NOTHING)
+        await unsaved.save(worker, credential=_CREDENTIAL)
+
+        assert await _row(owner, effect) == (True, "completed")
+
+    _run(migrated_url, authority_role_dsns, check)
+
+
 def test_a_failed_settlement_leaves_the_change_unfinished(
     migrated_url: str, authority_role_dsns: _RoleDsns
 ) -> None:
@@ -172,7 +192,9 @@ def test_a_worker_whose_lease_expired_may_only_record_its_own_return(
     _run(migrated_url, authority_role_dsns, check)
 
 
-@pytest.mark.parametrize("loss", ["lease", "claim", "credential"])
+@pytest.mark.parametrize(
+    "loss", ["lease", "claim", "credential", "another worker's job", "ended worker"]
+)
 def test_a_worker_that_lost_its_job_cannot_start_a_change(
     migrated_url: str, authority_role_dsns: _RoleDsns, loss: str
 ) -> None:
@@ -185,11 +207,38 @@ def test_a_worker_that_lost_its_job_cannot_start_a_change(
             )
         elif loss == "claim":
             job = job.model_copy(update={"claim_number": job.claim_number + 1})
+        elif loss == "another worker's job":
+            credential = await register_worker(owner, "second")
+            job = job.model_copy(update={"worker_id": "second"})
+        elif loss == "ended worker":
+            await end_incarnation(owner, "worker")
         else:
             credential = incarnation_credential("another worker")
         with pytest.raises(effects.ClaimLost):
             await _begin(worker, job, system, credential=credential)
         assert not await effects.is_held(owner, system)
+
+    _run(migrated_url, authority_role_dsns, check)
+
+
+@pytest.mark.parametrize("loss", ["claim", "credential", None])
+def test_only_the_claim_that_holds_a_job_gives_it_back_to_the_queue(
+    migrated_url: str, authority_role_dsns: _RoleDsns, loss: str | None
+) -> None:
+    async def check(owner: AsyncConnection, worker: AsyncConnection, job: Job, system: UUID):
+        claim, credential = job, _CREDENTIAL
+        if loss == "claim":
+            claim = job.model_copy(update={"claim_number": job.claim_number + 1})
+        elif loss == "credential":
+            credential = incarnation_credential("another worker")
+
+        requeued = await queue.requeue_held(worker, claim, incarnation_credential=credential)
+
+        assert requeued is (loss is None)
+        row = await (
+            await owner.execute("SELECT state FROM jobs WHERE id = %s", (job.id,))
+        ).fetchone()
+        assert row == ("running" if loss else "queued",)
 
     _run(migrated_url, authority_role_dsns, check)
 
