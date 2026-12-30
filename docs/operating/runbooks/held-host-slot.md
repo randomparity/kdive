@@ -86,18 +86,19 @@ runbook](stuck-tearing-down-system.md). A host that takes no work although it ha
 
 ## A domain that is not proved to be the System's
 
-On local-libvirt, a call that would change or attach to a guest first checks that the domain
-`kdive-<system-id>` carries that System's KDIVE metadata and root disk. `control.power`,
-`control.force_crash`, diagnostic SysRq, debug attach, SSH access, snapshots and device changes end
-with `domain_ownership_unproved` and change nothing. Look at the domain as described above, then run
+On local-libvirt, these calls first check that the domain `kdive-<system-id>` carries that System's
+KDIVE metadata and root disk: `control.power`, `control.force_crash`, diagnostic SysRq, debug attach,
+SSH access, snapshots and device changes. Installing, booting and capturing are not covered by this.
+A refused call ends with `domain_ownership_unproved` and change nothing. Look at the domain as described above, then run
 the call again. The server, the reconciler and the workers need the same
 `KDIVE_LIBVIRT_ROOTFS_ROOT`; with different values every such call is refused.
 
 A provision is refused with `provision_leftovers` if the System's own domain, overlay or baseline
 directory is already there. Tear the System down and create a new one.
 
-Do not pause, resume or replace a KDIVE guest with other tools. KDIVE does not notice it, and ending a
-GDB session can resume the guest. A successful `cycle` only means that libvirt accepted the restart
+Do not pause or resume a KDIVE guest with other tools: KDIVE does not notice it, and ending a GDB
+session can resume the guest. Do not replace the guest by hand while a debug session is open: gdb keeps
+using the saved port. A successful `cycle` only means that libvirt accepted the restart
 request; check the console, or use `reset`. If the host replaces a large console log, some console
 text can be missing, so missing text does not prove that nothing was printed. If a worker is lost
 during a power action, a forced crash or a SysRq, the System stays held until its host is restarted.
