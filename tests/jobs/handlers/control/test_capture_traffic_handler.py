@@ -57,6 +57,8 @@ from tests.mcp.systems_support import provider_resolver
 _DT = datetime(2026, 1, 1, tzinfo=UTC)
 _WORKER_DSN: ContextVar[str] = ContextVar("capture_traffic_worker_dsn")
 
+pytestmark = pytest.mark.usefixtures("switched_off_features_on")
+
 
 @pytest.fixture(autouse=True)
 def _bind_worker_dsn(authority_role_dsns: Callable[[str], str]) -> Iterator[None]:

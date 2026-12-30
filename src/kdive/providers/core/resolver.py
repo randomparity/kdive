@@ -21,32 +21,36 @@ from psycopg_pool import AsyncConnectionPool
 
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.providers.core.availability import Feature, narrow, switched_off
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.runtime import ProviderRuntime
 
 _log = logging.getLogger(__name__)
 
 _KIND_FOR_SYSTEM: LiteralString = (
-    "SELECT r.kind AS kind, r.name AS name, r.capabilities AS capabilities FROM systems s "
+    "SELECT r.kind AS kind, r.name AS name, r.capabilities AS capabilities, "
+    "s.provisioning_profile->>'arch' AS arch FROM systems s "
     "JOIN allocations a ON a.id = s.allocation_id "
     "JOIN resources r ON r.id = a.resource_id "
     "WHERE s.id = %s"
 )
 _KIND_FOR_RUN: LiteralString = (
-    "SELECT r.kind AS kind, r.name AS name, r.capabilities AS capabilities FROM runs rn "
+    "SELECT r.kind AS kind, r.name AS name, r.capabilities AS capabilities, "
+    "s.provisioning_profile->>'arch' AS arch FROM runs rn "
     "JOIN systems s ON s.id = rn.system_id "
     "JOIN allocations a ON a.id = s.allocation_id "
     "JOIN resources r ON r.id = a.resource_id "
     "WHERE rn.id = %s"
 )
 _KIND_FOR_ALLOCATION: LiteralString = (
-    "SELECT r.kind AS kind, r.name AS name, r.capabilities AS capabilities FROM allocations a "
+    "SELECT r.kind AS kind, r.name AS name, r.capabilities AS capabilities, "
+    "NULL AS arch FROM allocations a "
     "JOIN resources r ON r.id = a.resource_id "
     "WHERE a.id = %s"
 )
 _KIND_FOR_SESSION: LiteralString = (
-    "SELECT res.kind AS kind, res.name AS name, res.capabilities AS capabilities "
-    "FROM debug_sessions ds "
+    "SELECT res.kind AS kind, res.name AS name, res.capabilities AS capabilities, "
+    "s.provisioning_profile->>'arch' AS arch FROM debug_sessions ds "
     "JOIN runs rn ON rn.id = ds.run_id "
     "JOIN systems s ON s.id = rn.system_id "
     "JOIN allocations a ON a.id = s.allocation_id "
@@ -62,6 +66,25 @@ class ProviderBinding:
     kind: ResourceKind
     runtime: ProviderRuntime
     resource_name: str | None = None
+    switched_off: frozenset[Feature] = frozenset()
+
+    def require_on(self, feature: Feature) -> None:
+        """Refuse a switched-off ``feature`` before any effect (ADR-0883).
+
+        Raises:
+            CategorizedError: ``CONFIGURATION_ERROR``, terminal for a job.
+        """
+        if feature in self.switched_off:
+            raise CategorizedError(
+                f"{feature.value} is switched off for this System",
+                category=ErrorCategory.CONFIGURATION_ERROR,
+                details={
+                    "reason": "capability_unsupported",
+                    "capability": feature.value,
+                    "provider": self.kind.value,
+                },
+                terminal=True,
+            )
 
     @property
     def cache_key(self) -> tuple[ResourceKind, str | None]:
@@ -148,23 +171,15 @@ class ProviderResolver:
         self, conn: AsyncConnection, system_id: UUID, *, invocation: ProviderInvocation
     ) -> ProviderBinding:
         """Resolve the System's provider kind and bound runtime (ADR-0191 F)."""
-        kind, name, caps = await self._resource_row(conn, _KIND_FOR_SYSTEM, system_id, "system")
-        return ProviderBinding(
-            kind=kind,
-            runtime=self.resolve(kind).for_resource(name, caps, invocation=invocation),
-            resource_name=name,
+        return await self._binding(
+            conn, _KIND_FOR_SYSTEM, system_id, "system", invocation=invocation
         )
 
     async def binding_for_run(
         self, conn: AsyncConnection, run_id: UUID, *, invocation: ProviderInvocation
     ) -> ProviderBinding:
         """Resolve the Run's provider kind and bound runtime (ADR-0191 F)."""
-        kind, name, caps = await self._resource_row(conn, _KIND_FOR_RUN, run_id, "run")
-        return ProviderBinding(
-            kind=kind,
-            runtime=self.resolve(kind).for_resource(name, caps, invocation=invocation),
-            resource_name=name,
-        )
+        return await self._binding(conn, _KIND_FOR_RUN, run_id, "run", invocation=invocation)
 
     async def runtime_for_system(
         self, conn: AsyncConnection, system_id: UUID, *, invocation: ProviderInvocation
@@ -179,10 +194,10 @@ class ProviderResolver:
     async def runtime_for_allocation(
         self, conn: AsyncConnection, allocation_id: UUID, *, invocation: ProviderInvocation
     ) -> ProviderRuntime:
-        kind, name, caps = await self._resource_row(
-            conn, _KIND_FOR_ALLOCATION, allocation_id, "allocation"
+        binding = await self._binding(
+            conn, _KIND_FOR_ALLOCATION, allocation_id, "allocation", invocation=invocation
         )
-        return self.resolve(kind).for_resource(name, caps, invocation=invocation)
+        return binding.runtime
 
     async def runtime_for_session(
         self, conn: AsyncConnection, session_id: UUID, *, invocation: ProviderInvocation
@@ -192,20 +207,24 @@ class ProviderResolver:
     async def binding_for_session(
         self, conn: AsyncConnection, session_id: UUID, *, invocation: ProviderInvocation
     ) -> ProviderBinding:
-        kind, name, caps = await self._resource_row(conn, _KIND_FOR_SESSION, session_id, "session")
-        return ProviderBinding(
-            kind=kind,
-            runtime=self.resolve(kind).for_resource(name, caps, invocation=invocation),
-            resource_name=name,
+        return await self._binding(
+            conn, _KIND_FOR_SESSION, session_id, "session", invocation=invocation
         )
 
-    async def _resource_row(
-        self, conn: AsyncConnection, sql: LiteralString, object_id: UUID, object_kind: str
-    ) -> tuple[ResourceKind, str, Mapping[str, object]]:
-        """Resolve the object's Resource ``(kind, name, capabilities)``.
+    async def _binding(
+        self,
+        conn: AsyncConnection,
+        sql: LiteralString,
+        object_id: UUID,
+        object_kind: str,
+        *,
+        invocation: ProviderInvocation,
+    ) -> ProviderBinding:
+        """Bind the runtime of the object's Resource, narrowed to what 0.6.0 ships.
 
         The name threads per-op identity (#395); the row's capabilities let a provider configured
-        on the row (fault-inject, ADR-0074) bind from it.
+        on the row (fault-inject, ADR-0074) bind from it. ``arch`` is the guest architecture,
+        absent where no System exists yet.
         """
         async with conn.cursor(row_factory=dict_row) as cur:
             await cur.execute(sql, (object_id,))
@@ -216,4 +235,11 @@ class ProviderResolver:
                 category=ErrorCategory.NOT_FOUND,
                 details={"object_kind": object_kind, "object_id": str(object_id)},
             )
-        return ResourceKind(row["kind"]), row["name"], row["capabilities"] or {}
+        kind, name = ResourceKind(row["kind"]), row["name"]
+        runtime = self.resolve(kind).for_resource(
+            name, row["capabilities"] or {}, invocation=invocation
+        )
+        off = switched_off(kind, row["arch"])
+        return ProviderBinding(
+            kind=kind, runtime=narrow(runtime, off), resource_name=name, switched_off=off
+        )

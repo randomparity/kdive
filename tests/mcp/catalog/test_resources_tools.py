@@ -368,9 +368,9 @@ def test_describe_projects_remote_full_capability(migrated_url: str) -> None:
     resp = asyncio.run(_run())
     assert resp.status == "available"
     capabilities = set(cast(list[str], resp.data["capabilities"]))
-    assert capabilities == {"build", "boot", "kdump", "host-dump", "debug", "introspect"}
-    assert resp.data["supported_debug_transports"] == ["drgn-live", "gdbstub"]
-    assert resp.data["supported_introspection"] == ["live", "offline-vmcore"]
+    assert capabilities == {"build", "boot", "kdump", "debug", "introspect"}
+    assert resp.data["supported_debug_transports"] == ["gdbstub"]
+    assert resp.data["supported_introspection"] == ["offline-vmcore"]
 
 
 def test_describe_omits_capabilities_when_no_resolver(migrated_url: str) -> None:

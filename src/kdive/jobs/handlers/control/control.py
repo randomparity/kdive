@@ -31,6 +31,7 @@ from kdive.jobs.handlers.recorded import complete_job, fail_job, save_end
 from kdive.jobs.models import Finalized, HandlerRegistry
 from kdive.jobs.payloads import PowerPayload, load_payload
 from kdive.jobs.provider_context import set_provider_kind, take_provider_kind
+from kdive.providers.core.availability import Feature
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderBinding, ProviderResolver
 from kdive.providers.core.runtime import ChangeRecovery, SystemHandleResolver
@@ -297,11 +298,17 @@ async def _resume_handler(
                 details={"system_id": str(system_id), "current_status": system.state.value},
                 terminal=True,
             )
-    control, system_handle = await _control_ports(
-        conn, system_id, resolver, invocation=invocation_from_job(job)
+    binding = await resolver.binding_for_system(
+        conn, system_id, invocation=invocation_from_job(job)
     )
-    target = _ControlTarget(system_handle(system.id, system.domain_name), system.project)
-    await asyncio.to_thread(control.power, target.domain_name, PowerAction.RESUME)
+    set_provider_kind(binding.kind.value)
+    binding.require_on(Feature.SNAPSHOTS)  # only a paused restore can be resumed
+    target = _ControlTarget(
+        binding.runtime.system_handle(system.id, system.domain_name), system.project
+    )
+    await asyncio.to_thread(
+        binding.runtime.controller.power, target.domain_name, PowerAction.RESUME
+    )
     async with conn.transaction(), advisory_xact_lock(conn, LockScope.SYSTEM, system_id):
         system = await SYSTEMS.get(conn, system_id)
         if system is not None and system.state is SystemState.PAUSED:

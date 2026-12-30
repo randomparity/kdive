@@ -581,6 +581,7 @@ async def _set_fadump_profile(pool: AsyncConnectionPool, sys_id: str) -> None:
         )
 
 
+@pytest.mark.usefixtures("switched_off_features_on")
 def test_fetch_vmcore_no_method_resolves_fadump_on_fadump_system(migrated_url: str) -> None:
     # ADR-0349: a fadump System resolves capture_method(profile) -> FADUMP, which local now
     # supports, so the no-method call is admitted and dedups under the resolved :fadump key.
@@ -603,6 +604,7 @@ def test_fetch_vmcore_no_method_resolves_fadump_on_fadump_system(migrated_url: s
     asyncio.run(_run())
 
 
+@pytest.mark.usefixtures("switched_off_features_on")
 def test_fetch_vmcore_fadump_admitted_explicit_on_local(migrated_url: str) -> None:
     # An explicit method="fadump" is admitted on local (FADUMP is in the support set, Task 5).
     async def _run() -> None:
@@ -660,6 +662,7 @@ def test_fetch_vmcore_refuses_explicit_fadump_on_x86_64(
     asyncio.run(_run())
 
 
+@pytest.mark.usefixtures("switched_off_features_on")
 @pytest.mark.parametrize("arch", ["x86_64", "ppc64le"])
 def test_systems_get_advertisement_agrees_with_fadump_admission(
     migrated_url: str, arch: str

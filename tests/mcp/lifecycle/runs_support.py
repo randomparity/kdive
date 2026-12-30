@@ -7,7 +7,7 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
@@ -83,6 +83,16 @@ async def pool(url: str) -> AsyncGenerator[AsyncConnectionPool]:
         yield conn_pool
     finally:
         await conn_pool.close()
+
+
+async def set_system_arch(conn_pool: AsyncConnectionPool, system_id: str, arch: str) -> None:
+    """Make a seeded System a guest of ``arch``, keeping the rest of its profile."""
+    async with conn_pool.connection() as conn:
+        await conn.execute(
+            "UPDATE systems SET provisioning_profile = "
+            "jsonb_set(provisioning_profile, '{arch}', to_jsonb(%s::text)) WHERE id = %s",
+            (arch, UUID(system_id)),
+        )
 
 
 async def seed_system(

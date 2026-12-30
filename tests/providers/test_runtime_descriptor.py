@@ -61,11 +61,6 @@ def test_runtime_rejects_advertised_console_operation_without_reader(
         replace(_unconfigured_runtime(), support=support, console=console)
 
 
-def test_runtime_rejects_snapshotter_without_advertised_snapshots() -> None:
-    with pytest.raises(ValueError, match=r"support\.supports_snapshots.*snapshot"):
-        replace(_unconfigured_runtime(), snapshot=cast(Any, object()))
-
-
 def test_runtime_rejects_advertised_traffic_capture_without_capturer() -> None:
     support = ProviderSupport(supports_traffic_capture=True)
 
@@ -73,9 +68,14 @@ def test_runtime_rejects_advertised_traffic_capture_without_capturer() -> None:
         replace(_unconfigured_runtime(), support=support)
 
 
-def test_runtime_rejects_traffic_capturer_without_advertised_support() -> None:
-    with pytest.raises(ValueError, match=r"support\.supports_traffic_capture.*traffic_capturer"):
-        replace(_unconfigured_runtime(), traffic_capturer=cast(Any, object()))
+@pytest.mark.parametrize("port_name", ["snapshot", "traffic_capturer"])
+def test_runtime_keeps_a_port_without_its_capability(port_name: str) -> None:
+    # A switched-off feature keeps its port so that clean-up still works (ADR-0883).
+    port = cast(Any, object())
+
+    runtime = replace(_unconfigured_runtime(), **{port_name: port})
+
+    assert getattr(runtime, port_name) is port
 
 
 def test_runtime_accepts_advertised_capabilities_with_matching_ports() -> None:

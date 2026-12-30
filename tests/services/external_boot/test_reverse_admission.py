@@ -827,7 +827,13 @@ def test_force_preflight_failure_preserves_settled_boot_evidence(
 
 
 async def _power(restricted: _Restricted) -> ToolResponse:
-    return await power_system(restricted.pool, _ctx(), system_id=restricted.system_id, action="off")
+    return await power_system(
+        restricted.pool,
+        _ctx(),
+        system_id=restricted.system_id,
+        action="off",
+        resolver=provider_resolver(),
+    )
 
 
 async def _sysrq(restricted: _Restricted) -> ToolResponse:
@@ -921,7 +927,14 @@ _READY_DENIED: dict[str, Callable[[_Restricted], Awaitable[ToolResponse]]] = {
 async def _power_keyed(
     pool: AsyncConnectionPool, system_id: str, _run: str, key: str
 ) -> ToolResponse:
-    return await power_system(pool, _ctx(), system_id=system_id, action="off", idempotency_key=key)
+    return await power_system(
+        pool,
+        _ctx(),
+        system_id=system_id,
+        action="off",
+        resolver=provider_resolver(),
+        idempotency_key=key,
+    )
 
 
 async def _force_crash_keyed(
@@ -1083,6 +1096,7 @@ _REPLAY_CASES: dict[str, _ReplayCase] = {
 }
 
 
+@pytest.mark.usefixtures("switched_off_features_on")
 @pytest.mark.parametrize("tool", sorted(_REPLAY_CASES))
 def test_a_keyed_mutation_admitted_before_the_activation_still_replays(
     migrated_url: str, seeded_activation: SeedActivation, tool: str
@@ -1140,6 +1154,7 @@ def test_a_keyed_mutation_admitted_before_the_activation_still_replays(
         assert fresh.model_dump() == first.model_dump()
 
 
+@pytest.mark.usefixtures("switched_off_features_on")
 @pytest.mark.parametrize("operation", sorted(_READY_DENIED))
 def test_a_restricting_activation_denies_every_reverse_operation(
     migrated_url: str, seeded_activation: SeedActivation, operation: str
@@ -1153,6 +1168,7 @@ def test_a_restricting_activation_denies_every_reverse_operation(
     asyncio.run(_run())
 
 
+@pytest.mark.usefixtures("switched_off_features_on")
 def test_traffic_capture_is_admitted_for_the_owning_run(
     migrated_url: str, seeded_activation: SeedActivation
 ) -> None:
@@ -1889,6 +1905,7 @@ async def _unkeyed_repeat(
     return first, second, await _job_count(pool) > before
 
 
+@pytest.mark.usefixtures("switched_off_features_on")
 @pytest.mark.parametrize("tool", sorted(_JOB_TOOLS))
 def test_an_unkeyed_repeat_that_replays_still_replays_under_an_activation(
     migrated_url: str, seeded_activation: SeedActivation, tool: str

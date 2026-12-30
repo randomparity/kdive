@@ -837,3 +837,79 @@ def test_delete_unnamed_system_uses_derived_domain(migrated_url: str) -> None:
 
     deleted, sid = asyncio.run(scenario())
     assert deleted == [(domain_name_for(sid), "cp")]
+
+
+@pytest.mark.parametrize("arch", ["x86_64", "ppc64le"])
+@pytest.mark.parametrize("kind", [JobKind.SNAPSHOT, JobKind.RESTORE, JobKind.DELETE_SNAPSHOT])
+def test_queued_snapshot_jobs_are_refused_for_a_ppc64le_system(
+    migrated_url: str, kind: JobKind, arch: str
+) -> None:
+    state = SystemState.RESTORING if kind is JobKind.RESTORE else SystemState.READY
+    handler_name = {
+        JobKind.SNAPSHOT: "snapshot_handler",
+        JobKind.RESTORE: "restore_handler",
+        JobKind.DELETE_SNAPSHOT: "snapshot_delete_handler",
+    }[kind]
+    extras: dict[JobKind, dict[str, object]] = {
+        JobKind.SNAPSHOT: {"include_memory": True},
+        JobKind.RESTORE: {"start_paused": False},
+        JobKind.DELETE_SNAPSHOT: {},
+    }
+
+    async def scenario() -> None:
+        pool = _pool(migrated_url)
+        await pool.open()
+        try:
+            sid = await _seed_system(pool, state, provisioning_profile={"arch": arch})
+            snap_state = (
+                SnapshotState.CREATING if kind is JobKind.SNAPSHOT else SnapshotState.AVAILABLE
+            )
+            snap_id = await _seed_snapshot(pool, sid, "cp", snap_state)
+            snapshotter = _FakeSnapshotter()
+            resolver = provider_resolver(snapshotter=snapshotter)
+            ids = {} if kind is JobKind.RESTORE else {"snapshot_id": str(snap_id)}
+            job = _job(kind, sid, {**ids, "name": "cp", **extras[kind]})
+            async with pool.connection() as conn:
+                if arch == "x86_64":
+                    await globals()[handler_name](conn, job, resolver=resolver)
+                else:
+                    with pytest.raises(CategorizedError) as refused:
+                        await globals()[handler_name](conn, job, resolver=resolver)
+                    assert refused.value.details["reason"] == "capability_unsupported"
+                    assert refused.value.terminal
+                    assert await _sys_state(conn, sid) is state
+            called = snapshotter.created + snapshotter.reverted + snapshotter.deleted
+            assert len(called) == (1 if arch == "x86_64" else 0)
+        finally:
+            await pool.close()
+
+    asyncio.run(scenario())
+
+
+def test_teardown_of_a_ppc64le_system_still_removes_its_snapshots(migrated_url: str) -> None:
+    async def scenario() -> None:
+        pool = _pool(migrated_url)
+        await pool.open()
+        try:
+            sid = await _seed_system(
+                pool, SystemState.READY, provisioning_profile={"arch": "ppc64le"}
+            )
+            await _seed_snapshot(pool, sid, "cp", SnapshotState.AVAILABLE)
+            snapshotter = _FakeSnapshotter()
+            resolver = provider_resolver(snapshotter=snapshotter, provisioner=FakeProvisioning())
+            async with pool.connection() as conn:
+                job = await _claimed_teardown(conn, sid)
+                await run_claimed(
+                    teardown_handler,
+                    conn,
+                    job,
+                    resolver=resolver,
+                    artifact_store=INERT_OBJECT_STORE,
+                )
+                assert await _sys_state(conn, sid) is SystemState.TORN_DOWN
+                assert await snapshots_for_system(conn, sid) == []
+            assert len(snapshotter.deleted_all) == 1
+        finally:
+            await pool.close()
+
+    asyncio.run(scenario())

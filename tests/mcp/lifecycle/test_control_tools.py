@@ -226,6 +226,7 @@ async def _power(
         ctx,
         system_id=system_id,
         action=action,
+        resolver=provider_resolver(),
         idempotency_key=idempotency_key,
     )
 
@@ -1267,6 +1268,7 @@ async def _capture_traffic(
     )
 
 
+@pytest.mark.usefixtures("switched_off_features_on")
 def test_capture_traffic_enqueues_job_for_contributor(migrated_url: str) -> None:
     async def _run() -> None:
         async with _pool(migrated_url) as pool:
@@ -1291,6 +1293,7 @@ def test_capture_traffic_enqueues_job_for_contributor(migrated_url: str) -> None
     asyncio.run(_run())
 
 
+@pytest.mark.usefixtures("switched_off_features_on")
 def test_capture_traffic_unkeyed_calls_are_distinct_jobs(migrated_url: str) -> None:
     # A Run owns many pcaps; a repeated unkeyed capture must be a fresh job, not a replay.
     async def _run() -> None:
@@ -1310,6 +1313,7 @@ def test_capture_traffic_unkeyed_calls_are_distinct_jobs(migrated_url: str) -> N
     asyncio.run(_run())
 
 
+@pytest.mark.usefixtures("switched_off_features_on")
 def test_capture_traffic_keyed_retry_replays_one_job(migrated_url: str) -> None:
     async def _run() -> None:
         async with _pool(migrated_url) as pool:
@@ -1387,6 +1391,7 @@ def test_capture_traffic_unsupported_provider_is_capability_error(migrated_url: 
     asyncio.run(_run())
 
 
+@pytest.mark.usefixtures("switched_off_features_on")
 def test_capture_traffic_too_long_filter_is_config_error(migrated_url: str) -> None:
     async def _run() -> None:
         async with _pool(migrated_url) as pool:
@@ -1493,6 +1498,7 @@ async def _two_runs_on_one_system(pool: AsyncConnectionPool) -> tuple[str, str]:
     return await _seed_bound_run(pool, sys_id), await _seed_bound_run(pool, sys_id)
 
 
+@pytest.mark.usefixtures("switched_off_features_on")
 @pytest.mark.parametrize(
     ("tool", "seed"),
     [
@@ -1535,6 +1541,7 @@ async def _job_count(pool: AsyncConnectionPool) -> int:
     return int(row["n"])
 
 
+@pytest.mark.usefixtures("switched_off_features_on")
 @pytest.mark.parametrize(
     ("tool", "seed"),
     [
@@ -1594,6 +1601,7 @@ def test_watch_key_digests_the_clamped_deadline(migrated_url: str) -> None:
     asyncio.run(_run())
 
 
+@pytest.mark.usefixtures("switched_off_features_on")
 def test_an_omitted_argument_and_its_explicit_default_are_the_same_request(
     migrated_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

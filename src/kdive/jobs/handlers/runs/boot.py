@@ -33,6 +33,7 @@ from kdive.jobs.models import Finalized
 from kdive.jobs.payloads import BootPayload, load_payload
 from kdive.jobs.provider_context import set_provider_kind
 from kdive.profiles.provider_policy import ProfilePolicy
+from kdive.providers.core.availability import CAPTURE_METHOD_FEATURES, Feature
 from kdive.providers.core.resolver import ProviderBinding, ProviderResolver
 from kdive.providers.core.runtime import ChangeRecovery, SystemHandleResolver
 from kdive.providers.ports.console import ConsoleSnapshotReadError
@@ -203,12 +204,21 @@ async def boot_handler(
         reported = await _save_console_of_failure(console, exc)
     else:
         reported = await _kernel_failure(binding, run, system.id)
+        _drop_switched_off_captures(result, binding.switched_off)
     if reported is not None:
         failure = describe_failure(job, reported, secret_registry)
         fail = functools.partial(fail_job, conn, job, failure, credential=incarnation_credential)
         return await end(change, EffectResult.PARTIAL, fail, failure=reported)
     booted = functools.partial(_booted, conn, job, run, result, credential=incarnation_credential)
     return await end(change, EffectResult.COMPLETED, booted)
+
+
+def _drop_switched_off_captures(result: BootStepResult, off: frozenset[Feature]) -> None:
+    """Keep boot evidence from suggesting a capture method that would be refused."""
+    methods = {m.value for m, feature in CAPTURE_METHOD_FEATURES.items() if feature in off}
+    for key in ("available_capture", "inert_capture"):
+        if key in result:
+            result[key] = [method for method in result[key] if method not in methods]
 
 
 async def _boot_target(conn: AsyncConnection, run_id: UUID) -> tuple[Run, System]:

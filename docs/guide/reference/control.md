@@ -96,6 +96,8 @@ Power action on a System: on/off/cycle/reset (READY only) or resume (PAUSED only
 Requires contributor. A restricting external boot activation refuses every power action.
 When admitted, reset can recover a hung READY guest, and resume returns a System
 paused by systems.restore to READY. Preserve needed evidence before changing power.
+On ppc64le Systems and remote-libvirt hosts snapshots are switched off in 0.6.0, so
+resume is refused with `reason: "capability_unsupported"`.
 On local libvirt, off requests clean shutdown. The per-job wait starts on the worker's
 monotonic clock; KVM uses the shared clean-stop bound and TCG scales that bound by its
 configured multiplier. If the guest remains active, the worker falls back to destroy.

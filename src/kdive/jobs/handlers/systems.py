@@ -57,6 +57,7 @@ from kdive.jobs.payloads import (
 )
 from kdive.jobs.provider_context import set_provider_kind
 from kdive.profiles.provisioning import ProvisioningProfile, profile_digest
+from kdive.providers.core.availability import Feature
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderBinding, ProviderResolver
 from kdive.providers.core.runtime import ChangeRecovery, ProviderRuntime, SystemHandleResolver
@@ -557,6 +558,7 @@ async def _snapshot_ports(
     """Bind snapshot operations and target policy to the same resource."""
     binding = await resolver.binding_for_system(conn, system_id, invocation=invocation)
     set_provider_kind(binding.kind.value)
+    binding.require_on(Feature.SNAPSHOTS)
     return _require_snapshotter(binding.runtime, system_id), binding.runtime.system_handle
 
 
