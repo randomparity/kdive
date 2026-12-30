@@ -15,7 +15,7 @@ from kdive.providers.fault_inject.inventory import synthetic_host_id
 from kdive.security.authz.rbac import PlatformRole
 from tests.integration.conftest import request_context
 from tests.integration.ownership.cases import competing
-from tests.integration.ownership.metered import ONCE, Dsns, Metered, run_metered
+from tests.integration.ownership.metered import ONCE, PLACEMENTS, Dsns, Metered, run_metered
 from tests.integration.ownership.resources import Bucket
 
 OPERATOR = RequestContext(
@@ -81,37 +81,60 @@ def test_a_competitor_that_left_the_queue_is_neither_charged_nor_promoted(
     run_metered(migrated_url, authority_role_dsns, bucket, drive)
 
 
+@PLACEMENTS
 def test_a_slot_added_during_a_cleanup_is_the_only_one_granted(
-    migrated_url: str, authority_role_dsns: Dsns, bucket: Bucket
+    migrated_url: str, authority_role_dsns: Dsns, bucket: Bucket, queued: bool
 ) -> None:
     async def drive(case: Metered) -> None:
         await _held_by_its_cleanup(case)
+        if queued:
+            await case.queue_competitor()
         await case.refused()
         await _set_cap(case, 2)
         await case.granted()
+        if queued:
+            await case.queue_waiter()
 
         async def full() -> None:
-            _full(await case.ask_again(), cap=2, in_use=2, held_only=1)
+            if queued:
+                assert await case.waiter() == "requested", "early promotion"
+            else:
+                _full(await case.ask_again(), cap=2, in_use=2, held_only=1)
 
         await case.tear_down(full)
+        if queued:
+            assert await case.waiter() == "granted", "the freed slot was not reused"
         await case.finished(effects=ONCE)
-        assert (await case.ask_again()).status == "granted"
+        if not queued:
+            assert (await case.ask_again()).status == "granted"
 
     run_metered(migrated_url, authority_role_dsns, bucket, drive)
 
 
+@PLACEMENTS
 def test_a_host_closed_during_a_cleanup_grants_nothing_after_it(
-    migrated_url: str, authority_role_dsns: Dsns, bucket: Bucket
+    migrated_url: str, authority_role_dsns: Dsns, bucket: Bucket, queued: bool
 ) -> None:
     async def drive(case: Metered) -> None:
         await _held_by_its_cleanup(case)
+        if queued:
+            await case.queue_competitor()
         await _set_cap(case, 0)
 
         async def full() -> None:
-            _full(await competing(case.world.pool, case.resource), cap=0, in_use=1, held_only=1)
+            if queued:
+                await case.refused()
+            else:
+                response = await competing(case.world.pool, case.resource)
+                _full(response, cap=0, in_use=1, held_only=1)
 
         await case.tear_down(full)
-        _full(await competing(case.world.pool, case.resource), cap=0, in_use=0, held_only=0)
+        if queued:
+            await case.world.reconcile()
+            await case.refused()
+        else:
+            response = await competing(case.world.pool, case.resource)
+            _full(response, cap=0, in_use=0, held_only=0)
         await _set_cap(case, 1)
         await case.granted()
         await case.finished(effects=ONCE)
@@ -119,8 +142,9 @@ def test_a_host_closed_during_a_cleanup_grants_nothing_after_it(
     run_metered(migrated_url, authority_role_dsns, bucket, drive)
 
 
+@PLACEMENTS
 def test_a_slot_removed_during_a_cleanup_is_not_the_one_that_it_frees(
-    migrated_url: str, authority_role_dsns: Dsns, bucket: Bucket
+    migrated_url: str, authority_role_dsns: Dsns, bucket: Bucket, queued: bool
 ) -> None:
     """One lease is live and one slot is held; the host then has a single slot for both."""
 
@@ -129,15 +153,26 @@ def test_a_slot_removed_during_a_cleanup_is_not_the_one_that_it_frees(
         await _held_by_its_cleanup(case)
         await case.granted()
         await _set_cap(case, 1)
+        if queued:
+            await case.queue_waiter()
 
         async def full() -> None:
-            _full(await case.ask_again(), cap=1, in_use=2, held_only=1)
+            if queued:
+                assert await case.waiter() == "requested", "early promotion"
+            else:
+                _full(await case.ask_again(), cap=1, in_use=2, held_only=1)
 
         await case.tear_down(full)
-        _full(await case.ask_again(), cap=1, in_use=1, held_only=0)
+        if queued:
+            assert await case.waiter() == "requested", "the removed slot was granted"
+        else:
+            _full(await case.ask_again(), cap=1, in_use=1, held_only=0)
         await _release_competitor(case)
+        if queued:
+            assert await case.waiter() == "granted", "the slot was not reused"
         await case.finished(effects=ONCE)
-        assert (await case.ask_again()).status == "granted"
+        if not queued:
+            assert (await case.ask_again()).status == "granted"
 
     run_metered(migrated_url, authority_role_dsns, bucket, drive)
 
@@ -171,13 +206,18 @@ async def _during_the_first_stop(case: Metered, act: Callable[[], Awaitable[None
     await case.tear_down(ask)
 
 
+@PLACEMENTS
 def test_the_slot_stays_held_when_the_machine_moves_to_another_resource(
-    migrated_url: str, authority_role_dsns: Dsns, bucket: Bucket
+    migrated_url: str, authority_role_dsns: Dsns, bucket: Bucket, queued: bool
 ) -> None:
+    """A queued request asks for the kind: one for the cordoned first row would wait for ever."""
+
     async def drive(case: Metered) -> None:
         pool, first = case.world.pool, case.resource
         await _held_by_its_cleanup(case)
         twin = await _twin(case)
+        if queued:
+            await case.queue_competitor(by_kind=True)
 
         async def move() -> None:
             response = await set_resource_scheduling(
@@ -193,6 +233,26 @@ def test_the_slot_stays_held_when_the_machine_moves_to_another_resource(
 
         await _during_the_first_stop(case, move)
         await case.granted()
+        assert await case.granted_on() == twin
+        await case.finished(effects=ONCE)
+
+    run_metered(migrated_url, authority_role_dsns, bucket, drive)
+
+
+def test_a_second_row_of_the_machine_adds_no_slot_to_a_queued_request(
+    migrated_url: str, authority_role_dsns: Dsns, bucket: Bucket
+) -> None:
+    """Both rows are there for a request of their kind; the machine still has one slot."""
+
+    async def drive(case: Metered) -> None:
+        await _held_by_its_cleanup(case)
+        await _twin(case)
+        await case.queue_competitor(by_kind=True)
+        await case.tear_down(case.refused)
+        await case.granted()
+        assert await case.granted_on() == case.resource
+        await case.queue_waiter()
+        assert await case.waiter() == "requested", "the second row added a slot"
         await case.finished(effects=ONCE)
 
     run_metered(migrated_url, authority_role_dsns, bucket, drive)
