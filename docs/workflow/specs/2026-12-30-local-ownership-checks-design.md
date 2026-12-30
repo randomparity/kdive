@@ -2,8 +2,8 @@
 
 ## Problem
 
-Power, forced crash, SysRq, GDB, SSH, snapshot and device calls act on whatever local domain has the
-System's name. Provisioning prepares files before it finds another domain, and reuses leftovers.
+Power, forced crash, SysRq, GDB, SSH, snapshot, device and host dump calls act on any local domain
+with the System's name. Provisioning prepares files before it finds another, and reuses leftovers.
 
 ## Scope
 
@@ -48,7 +48,7 @@ Threat model: the boundary is libvirt's domain XML, read by the bounded parser; 
 
 - Fake refusals: `focused-test`, `tests/providers/fault_inject/test_domain_ownership.py`; red: no
   error raised.
-- Job outcomes: `focused-test`, `tests/integration/ownership/test_converted_{power,crash,sysrq,debugger}.py`;
+- Job outcomes: `focused-test`, `tests/integration/ownership/test_converted_{capture,power,crash,sysrq,debugger}.py`;
   red: the job succeeds or reports `power_not_repeated`.
 - Refused restore, plug and un-plug: `focused-test` in the handler tests; red: System or device
   `failed`.
