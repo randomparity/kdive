@@ -7,9 +7,12 @@ covered without a real libvirt host (no `live_vm`).
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from uuid import UUID
 
 import libvirt
 
+from kdive.providers.shared.libvirt_xml import KDIVE_METADATA_NS
+from kdive.providers.shared.runtime_paths import domain_name_for, overlay_path
 from tests.support.host_id import FakePool, HostIdPools
 
 _CAPS_XML = "<capabilities><host><cpu><arch>x86_64</arch></cpu></host></capabilities>"
@@ -295,3 +298,22 @@ def _name_from_domain_xml(xml: str) -> str:
 
     name_el = ET.fromstring(xml).find("name")  # noqa: S314 - trusted, self-rendered test XML
     return name_el.text or "" if name_el is not None else ""
+
+
+def owned_domain_xml(
+    system_id: UUID,
+    *,
+    name: str | None = None,
+    owner: UUID | None = None,
+    disk: str | None = None,
+    os: str = "",
+) -> str:
+    """The parts of a System's domain definition that show whose it is (#3947)."""
+    return (
+        f"<domain><name>{name or domain_name_for(system_id)}</name>"
+        f'<metadata><kdive:system xmlns:kdive="{KDIVE_METADATA_NS}">{owner or system_id}'
+        "</kdive:system></metadata>"
+        f"{os}<devices><disk type='file' device='disk'><driver name='qemu' type='qcow2'/>"
+        f"<source file='{disk or overlay_path(system_id)}'/>"
+        "<target dev='vda' bus='virtio'/></disk></devices></domain>"
+    )

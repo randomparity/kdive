@@ -112,6 +112,30 @@ def test_boot_yields_and_tears_down_in_order(
     assert not overlays[0].exists()  # overlay unlinked
 
 
+def test_boot_names_the_overlay_from_disk_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(sys.modules, "libvirt", _fake_libvirt_module())
+    overlays: list[Path] = []
+    rootfs = tmp_path / "rootfs.qcow2"
+    rootfs.write_bytes(b"qcow2")
+
+    def fake_overlay(_base: Path, dest: Path) -> None:
+        dest.write_bytes(b"overlay")
+        overlays.append(dest)
+
+    with boot_throwaway_domain(
+        rootfs,
+        arch="x86_64",
+        name="kdive-t",
+        disk_name="other-overlay.qcow2",
+        _connect=_fake_conn_factory(_FakeConn()),
+        _overlay=fake_overlay,
+    ):
+        assert overlays == [tmp_path / "other-overlay.qcow2"]
+    assert not overlays[0].exists()
+
+
 def test_boot_raises_before_define_on_ssh_without_port(tmp_path: Path) -> None:
     # No libvirt stub: the precondition must raise BEFORE the try body (no overlay, no connect,
     # no libvirt import), so this passes on a libvirt-less host.

@@ -614,6 +614,9 @@ class TeardownPayload(SystemPayload):
     # Only automatic stalled-System repair consumes this request allowance (ADR-0843).
     automatic_teardown_replay_v1: Literal["consumed"] | None = None
 
+    # Only `ops.force_teardown` sets this; absent, a changed host ID refuses the job (ADR-0903).
+    past_host_id_change_v1: Literal["platform_admin"] | None = None
+
     @field_validator("remote_module_attempt_v1", mode="before")
     @classmethod
     def _decode_module_attempt(cls, value: object) -> object:

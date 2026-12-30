@@ -421,3 +421,23 @@ def test_a_settled_replacement_key_is_scoped_to_its_system(migrated_url: str) ->
         assert (after.state, after.payload) == (before.state, before.payload)
 
     asyncio.run(body())
+
+
+def test_a_forced_settled_teardown_carries_the_host_id_exception(migrated_url: str) -> None:
+    """The settled route ends in the worker's ordinary teardown, which the refusal covers."""
+
+    async def body() -> None:
+        async with systems_support.pool(migrated_url) as pool:
+            system_id, _ = await _system_with_activation(pool, settled=True)
+            async with pool.connection() as conn:
+                await conn.execute(
+                    "UPDATE resources SET host_id = gen_random_uuid(), "
+                    "accepted_host_id = gen_random_uuid()"
+                )
+            await _prior_teardown(pool, system_id, state=JobState.FAILED)
+            response = await _force_teardown(pool, system_id)
+            job = await _job(pool, system_id)
+        assert response.status == "queued"
+        assert job.payload["past_host_id_change_v1"] == "platform_admin"
+
+    asyncio.run(body())
