@@ -43,7 +43,9 @@ async def _fail(world: Scene) -> None:
 
 
 async def _jobs(world: Scene, *states: str) -> None:
-    rows = await world.rows("SELECT state FROM jobs ORDER BY created_at")
+    rows = await world.rows(
+        "SELECT state FROM jobs WHERE kind <> 'force_crash' ORDER BY created_at"
+    )
     assert [row["state"] for row in rows] == list(states)
 
 
@@ -113,7 +115,7 @@ def test_a_restart_is_audited_with_the_user_who_asked(
             "object_id": run["id"],
             "transition": "capture_vmcore:queued:kdump",
         }
-        (job,) = await world.rows("SELECT authorizing FROM jobs")
+        (job,) = await world.rows("SELECT authorizing FROM jobs WHERE kind = 'capture_vmcore'")
         assert job["authorizing"]["principal"] == "user-1", "the job keeps its first requester"
 
     _run(migrated_url, authority_role_dsns, drive)
@@ -144,7 +146,8 @@ def test_a_capture_that_migration_0228_failed_is_made_again(
         await world.owner.execute("UPDATE jobs SET attempt = 1")  # waits for another attempt
         await world.owner.execute(end_captures.encode())
         (job,) = await world.rows(
-            "SELECT state, failure_context->>'failure_detail_reason' AS reason FROM jobs"
+            "SELECT state, failure_context->>'failure_detail_reason' AS reason FROM jobs "
+            "WHERE kind = 'capture_vmcore'"
         )
         assert job == {"state": "failed", "reason": "capture_not_repeated"}
         asked = await _ask(world)

@@ -84,7 +84,13 @@ def _core(run_id: str, execution_id: UUID) -> CaptureOutput:
         version_id="test-version",
         sha256_b64="redacted-digest",
     )
-    return CaptureOutput(raw=raw, redacted=redacted, vmcore_build_id="deadbeef", raw_size_bytes=512)
+    return CaptureOutput(
+        raw=raw,
+        redacted=redacted,
+        vmcore_build_id="deadbeef",
+        raw_size_bytes=512,
+        core_written_at=None,
+    )
 
 
 class _SuspendedCapture:

@@ -146,6 +146,7 @@ def submit_worker(run: Attempt, target: Target, channel: Channel, reply: Any) ->
             redacted=pair[1],
             vmcore_build_id=SYNTHETIC_BUILD_ID,
             raw_size_bytes=len(fake_core(system_id, 0)),
+            core_written_at=None,
         )
 
     with (
