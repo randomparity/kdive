@@ -13,9 +13,12 @@ import libvirt
 
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.providers.local_libvirt.change_recovery import reply_lost
+from kdive.providers.local_libvirt.lifecycle.boot.owned_domain import require_owned_domain
+from kdive.providers.local_libvirt.lifecycle.storage import overlay_path
 from kdive.providers.local_libvirt.retrieve.guestfs import _remove_spool, _retrieve_domain
 from kdive.providers.shared.debug_common.core_file import MAX_CORE_BYTES
 from kdive.providers.shared.directory_listing import list_directory_descriptor
+from kdive.providers.shared.runtime_paths import domain_name_for
 
 _HOST_DUMP_ROOT = Path("/var/lib/kdive/host-dump")
 _HOST_DUMP_GROUP = "kdive-live-libvirt"
@@ -111,7 +114,8 @@ def _real_host_dump_capture(
     """Dump active domain memory to the prepared shared-group spool (ADR-0211, ADR-0774).
 
     Return a caller-owned core path for streaming and removal, or None for a missing/inactive
-    domain. The root must be installed as root:kdive-live-libvirt 3770 through local host
+    domain. A domain that is not proved to be this System's is refused with CONFLICT (#3949).
+    The root must be installed as root:kdive-live-libvirt 3770 through local host
     preparation. Worker-owned 2710 directories and precreated 0660 cores let the separate daemon
     write while preserving worker read/removal rights. The daemon/worker group is trusted with
     core contents; this is not tenant isolation. Missing or unsafe preparation and oversized cores
@@ -125,7 +129,10 @@ def _real_host_dump_capture(
     keep = False
     try:
         with _retrieve_domain(system_id, operation="host_dump_capture") as domain:
-            if domain is None or not domain.isActive():
+            if domain is None:
+                return None
+            require_owned_domain(domain.XMLDesc(0), domain_name_for(system_id), overlay_path)
+            if not domain.isActive():
                 return None
             dest = _prepare_host_dump(execution_id)
             try:

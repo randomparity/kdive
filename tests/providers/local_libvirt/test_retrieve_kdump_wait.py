@@ -31,7 +31,12 @@ from kdive.providers.local_libvirt.retrieve.guestfs import (
     _poll_until_settled,
 )
 from kdive.providers.shared.runtime_paths import domain_name_for
-from tests.providers.local_libvirt.fakes import FakeDomain, FakeLibvirtConn, libvirt_error
+from tests.providers.local_libvirt.fakes import (
+    FakeDomain,
+    FakeLibvirtConn,
+    libvirt_error,
+    owned_domain_xml,
+)
 
 
 def test_returns_true_without_sleeping_when_already_settled() -> None:
@@ -220,7 +225,7 @@ def test_native_retrieve_operation_failures(
 ) -> None:
     system_id = uuid4()
     name = domain_name_for(system_id)
-    domain = FakeDomain(name, str(system_id), active=True)
+    domain = FakeDomain(name, str(system_id), active=True, xml_desc=owned_domain_xml(system_id))
     connection = FakeLibvirtConn(lookup={name: domain})
     fault = libvirt_error(code)
 
