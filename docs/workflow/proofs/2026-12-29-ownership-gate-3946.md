@@ -25,7 +25,7 @@ failure message was read. Where no test failed, the check was sorted:
 - **redundant**: another check or database rule refuses the same case, shown by removing both;
 - **unprotected**: a test was added, which fails under the fault and passes without it.
 
-242 distinct faults ran; the pull request of this record lists them. The ownership suite alone
+233 faults ran; the pull request of this record lists them. The ownership suite alone
 passed (721 tests) on `7979b3379` before the first fault. The cases for host IDs and lost database
 replies were added after the first round.
 
@@ -72,8 +72,9 @@ The tests of the host rules use several resource rows and host IDs on one machin
 | A call on an attached gdb starts although the server began to shut down | `tests/mcp/debug/test_shutdown_check_thread.py::test_a_shutdown_that_begins_while_a_call_waits_for_a_thread_refuses_it` |
 | A settlement keeps its state change although a later write failed | `tests/reconciler/test_held_system_repairs.py::test_a_settlement_that_fails_saves_none_of_its_changes` |
 
-The task also named an ended job that is queued again while a repair waits, now a case of
-`test_a_repair_looks_again_under_the_system_lock`, and a return saved again after a lost reply
+The issue of this record also asked for two cases that no test made: an ended job that is queued
+again while a repair waits, now a case of `test_a_repair_looks_again_under_the_system_lock`, and a
+return saved again after a lost reply
 (`tests/services/test_effects.py::test_a_lost_reply_to_the_end_does_not_change_what_was_saved`).
 
 ## Redundant checks
