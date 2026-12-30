@@ -12,6 +12,7 @@ import libvirt
 import pytest
 
 from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.providers.local_libvirt.lifecycle.boot.owned_domain import require_owned_domain
 from kdive.providers.local_libvirt.lifecycle.hotplug import LocalDeviceVolumes
 from kdive.providers.local_libvirt.lifecycle.snapshot import LocalLibvirtSnapshotter
 from kdive.providers.shared.runtime_paths import domain_name_for, overlay_name, overlay_path
@@ -135,3 +136,52 @@ def test_disks_are_released_under_a_root_written_with_a_trailing_slash(tmp_path:
     LocalDeviceVolumes(root).remove_all(_Conn(_Domain(owned)), _NAME)
 
     assert not disk.exists()
+
+
+_ROOT = "/var/lib/kdive/rootfs"
+
+
+def _require_owned(disk: str, root: str = _ROOT) -> None:
+    require_owned_domain(
+        owned_domain_xml(_SYS, disk=disk),
+        _NAME,
+        lambda system_id: f"{root}/{overlay_name(system_id)}",
+    )
+
+
+@pytest.mark.parametrize(
+    "disk",
+    [
+        f"{_ROOT}/{_SYS}-overlay.before-crash",
+        f"{_ROOT}//{_SYS}-overlay.qcow2",
+    ],
+    ids=["snapshot overlay", "doubled slash"],
+)
+def test_the_overlay_beside_the_rootfs_is_the_systems(disk: str) -> None:
+    _require_owned(disk)
+
+
+@pytest.mark.parametrize(
+    "disk",
+    [
+        f"/var/lib/kdive/other/{_SYS}-overlay.before-crash",
+        f"{_ROOT}/{_OTHER}-overlay.before-crash",
+        f"{_ROOT}/{_SYS}-overlay-x.qcow2",
+        f"{_ROOT}/{str(_SYS)[:-1]}-overlay.x",
+        f"{_ROOT}/{_SYS}-overlay.d/x",
+        f"{_ROOT}/x/../{_SYS}-overlay.qcow2",
+    ],
+    ids=["other directory", "other System", "look-alike", "shorter ID", "below", "dot-dot"],
+)
+def test_another_file_is_not_the_systems_overlay(disk: str) -> None:
+    with pytest.raises(CategorizedError):
+        _require_owned(disk)
+
+
+@pytest.mark.parametrize("name", [f"{_SYS}-overlay.qcow2", f"{_SYS}-overlay.before-crash"])
+def test_a_symlink_is_not_the_systems_overlay(name: str, tmp_path: Path) -> None:
+    (tmp_path / "elsewhere").write_bytes(b"qcow2")
+    (tmp_path / name).symlink_to(tmp_path / "elsewhere")
+
+    with pytest.raises(CategorizedError):
+        _require_owned(str(tmp_path / name), str(tmp_path))

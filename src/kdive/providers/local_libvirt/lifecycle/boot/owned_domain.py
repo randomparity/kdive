@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import xml.etree.ElementTree as ET  # noqa: S405 - element types follow the shared bounded parser
 from collections.abc import Callable
 from uuid import UUID
@@ -40,14 +41,11 @@ def parse_owned_xml(
     all_disks = root.findall("devices/disk")
     if len(all_disks) > 4096:
         raise ValueError("domain XML exceeds the owned-storage device bound")
-    # libvirt names the overlay of a disk-only snapshot <overlay stem>.<snapshot name>.
-    snapshot_prefix = f"{expected_overlay.removesuffix('.qcow2')}."
 
     def is_overlay(path: str) -> bool:
-        if path == expected_overlay:
-            return True
-        suffix = path.removeprefix(snapshot_prefix)
-        return snapshot_overlays and suffix != path and "/" not in suffix
+        if snapshot_overlays:
+            return _is_own_overlay_file(path, expected_overlay)
+        return path == expected_overlay
 
     disks = []
     overlay_references = 0
@@ -74,6 +72,19 @@ def parse_owned_xml(
     if len(disks) != 1 or overlay_references != 1:
         raise ValueError("domain overlay ownership is absent or ambiguous")
     return root
+
+
+def _is_own_overlay_file(path: str, expected_overlay: str) -> bool:
+    """Whether ``path`` is the overlay, or an overlay of one of its disk-only snapshots.
+
+    libvirt names the latter ``<overlay stem>.<snapshot name>``, beside the overlay. A symlink or
+    a path with ``..`` is neither.
+    """
+    if ".." in path.split("/") or os.path.islink(path):
+        return False
+    path, expected_overlay = os.path.normpath(path), os.path.normpath(expected_overlay)
+    suffix = path.removeprefix(f"{expected_overlay.removesuffix('.qcow2')}.")
+    return path == expected_overlay or (suffix != path and "/" not in suffix)
 
 
 def require_owned_domain(xml: str, domain_name: str, overlay_for: Callable[[UUID], str]) -> None:

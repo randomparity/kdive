@@ -45,9 +45,7 @@ class LocalDeviceVolumes:
     """Scratch disks as ``<rootfs root>/<domain>-dev-<device_id>.qcow2``."""
 
     def __init__(self, root: str | None = None) -> None:
-        # The configured string as it is: provisioning joins the overlay path in the XML to it.
-        self._configured_root = rootfs_dir() if root is None else root
-        self._root = Path(self._configured_root)
+        self._root = Path(rootfs_dir() if root is None else root)
 
     def _path(self, domain_name: str, device_id: str) -> Path:
         return self._root / f"{scratch_disk_prefix(domain_name)}{device_id}.qcow2"
@@ -74,7 +72,7 @@ class LocalDeviceVolumes:
                 return
             raise libvirt_failure(exc, "reading", domain_name) from exc
         require_owned_domain(
-            xml, domain_name, lambda system_id: f"{self._configured_root}/{overlay_name(system_id)}"
+            xml, domain_name, lambda system_id: str(self._root / overlay_name(system_id))
         )
 
     @staticmethod

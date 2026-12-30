@@ -10,7 +10,8 @@ another KDIVE host ID.
 
 - A local domain is owned if its XML, parsed with `projected=True`, has the name `kdive-<System
   ID>`, KDIVE metadata for that System, and one `vda` root disk: its overlay, or a libvirt snapshot
-  overlay `<System ID>-overlay.<suffix>` beside it (a disk-only snapshot moves `vda` there).
+  overlay `<System ID>-overlay.<suffix>` beside it (a disk-only snapshot moves `vda` there);
+  normalized, no symlink or `..`.
 - The local adapter checks this after the lookup and before redefine, destroy and undefine, snapshot
   `delete_all` and scratch-disk `remove_all`. An absent domain passes. Foreign or unparseable is a
   `conflict` with reason `domain_ownership_unproved`; no file is removed.
@@ -38,7 +39,7 @@ Accepted failure classes:
 
 Covered elsewhere:
 - install, boot (#3948); power, console, GDB (#3949); kdump (#3950); authority lane (#3951).
-- snapshot create, revert and single delete, device plug and unplug: none.
+- snapshot create, revert and single delete, device plug and unplug: withdrawn under #3951.
 
 Threat model: the boundary is libvirt's domain XML, read by the existing bounded parser and
 controlled by the check above. Messages carry no XML or host IDs.
