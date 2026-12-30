@@ -352,7 +352,8 @@ async def _require_this_crash(
     raise CategorizedError(
         f"the vmcore was not published: the newest complete core on the guest was written at "
         f"{written}, and {crash} (UTC). The dump of that crash may have failed, or the clock of "
-        "the guest differs from the host's. The core is still on the guest disk",
+        "the guest differs from the host's. The core is still on the guest disk. If the clocks "
+        "agree, this crash left no core: provision a new System and reproduce it",
         category=ErrorCategory.CONFIGURATION_ERROR,
         details={"reason": "vmcore_older_than_crash"},
         terminal=True,
@@ -369,8 +370,9 @@ async def _require_this_kernel(conn: AsyncConnection, run_id: UUID, output: Capt
     if not recorded or not output.vmcore_build_id or recorded == output.vmcore_build_id:
         return
     raise CategorizedError(
-        "the vmcore was not published, because the crashed kernel is not the kernel of this Run; "
-        "call vmcore.fetch for the Run whose kernel crashed. The guest disk was not changed",
+        f"the vmcore was not published, because the crashed kernel (build ID "
+        f"{output.vmcore_build_id}) is not the kernel of this Run; call vmcore.fetch for the Run "
+        "whose kernel crashed. The guest disk was not changed",
         category=ErrorCategory.CONFIGURATION_ERROR,
         details={"reason": "vmcore_other_kernel"},
         terminal=True,

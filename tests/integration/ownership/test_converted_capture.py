@@ -242,6 +242,7 @@ def test_a_core_that_cannot_be_of_this_crash_is_refused(
         assert await _failure_reason(world) == "vmcore_older_than_crash"
         message = await _failure_message(world)
         assert "still on the guest disk" in message
+        assert "provision a new System" in message
         written = world.guests[domain_name(world.system)].dumped_at
         assert datetime.fromtimestamp(written, UTC).isoformat(timespec="milliseconds") in message
         for row in await world.rows(
@@ -340,6 +341,7 @@ def test_a_core_of_another_kernel_is_left_for_the_run_that_crashed(
         assert await world.work() is not None
         await _expect(world, job="failed", results=["partial"], published=False)
         assert await _failure_reason(world) == "vmcore_other_kernel"
+        assert SYNTHETIC_BUILD_ID in await _failure_message(world)
 
         async with world.pool.connection() as conn:
             crashed = await seed_run(conn, world.system, run_state=RunState.SUCCEEDED)
