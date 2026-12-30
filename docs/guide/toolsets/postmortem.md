@@ -53,8 +53,9 @@ off, and turning the guest off during a dump loses the core. Two ways remain:
 
 - If you authorized an SSH key before the crash and noted the port from `systems.ssh_info`, run
   `ssh -i <key> -p <port> root@127.0.0.1 poweroff` on the worker host. A successful login shows that
-  the guest has restarted, so its dump has ended. This way was not tested.
-- Otherwise ask the host operator. Before turning the guest off, the operator reads the console log
+  the guest has restarted, so its dump has ended. This way was not tested. This does not hold for
+  fadump, whose dump runs in the booted system: use the operator way.
+- Otherwise, or if the login fails, ask the host operator. Before turning the guest off, the operator reads the console log
   of that System on the worker host, `<System ID>.log` in the KDIVE console directory
   (`/var/lib/kdive/console` by default), to see that the dump has ended or hangs. Then the operator
   runs `virsh --connect <URI> shutdown kdive-<System ID>`, where `<URI>` is the libvirt URI of the
