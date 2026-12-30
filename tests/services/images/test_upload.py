@@ -927,13 +927,42 @@ def test_advisory_lock_probe_reports_a_held_lock(migrated_url: str) -> None:
     asyncio.run(_run())
 
 
-def test_concurrent_same_identity_uploads_cannot_both_register(migrated_url: str) -> None:
+def test_concurrent_same_identity_uploads_cannot_both_register(
+    migrated_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # Two uploads of the *same* provider/name/arch to one project, forced to overlap. The second
     # to reserve adopts the first's `pending` row (ADR-0092 idempotency) and overwrites its
     # `digest` and attempt-specific object key. Registering on `id` alone would let both flip that
     # one row to `registered` and return success. The publication fence serializes their writes,
-    # and its revalidation makes the superseded attempt fail with `CONFLICT` before its write.
+    # and the superseded attempt fails with `CONFLICT` when it tries to register.
+    #
+    # Both uploads queue on PROJECT before any row exists, but the second reserves only once the
+    # first is inside its store write. If it reserved earlier, the fence could refuse the first
+    # attempt before its write, and the remaining upload would wait for a waiter that never comes.
     from kdive.db.repositories import IMAGE_CATALOG
+    from kdive.services.images import upload as image_upload
+    from kdive.services.images.publish import PublishRequest, PublishReservation
+
+    real_reserve = image_upload.reserve_publish
+    reserve_calls = 0
+    first_put_started = threading.Event()
+
+    async def _reserve_second_after_first_put(
+        conn: psycopg.AsyncConnection,
+        request: PublishRequest,
+        *,
+        size_bytes: int,
+        principal: str | None = None,
+    ) -> PublishReservation:
+        nonlocal reserve_calls
+        reserve_calls += 1
+        pid = conn.info.backend_pid
+        assert await _scoped_lock_held_by(migrated_url, pid, LockScope.PROJECT, "proj")
+        if reserve_calls == 2:
+            assert await asyncio.to_thread(first_put_started.wait, 10)
+        return await real_reserve(conn, request, size_bytes=size_bytes, principal=principal)
+
+    monkeypatch.setattr(image_upload, "reserve_publish", _reserve_second_after_first_put)
 
     first_put = True
     put_order_lock = threading.Lock()
@@ -949,6 +978,7 @@ def test_concurrent_same_identity_uploads_cannot_both_register(migrated_url: str
                     wait_for_adoption = first_put
                     first_put = False
                 if wait_for_adoption:
+                    first_put_started.set()
                     asyncio.run_coroutine_threadsafe(
                         _wait_for_pending_image_lock_waiter(migrated_url), publishing_loop[0]
                     ).result(timeout=10)
