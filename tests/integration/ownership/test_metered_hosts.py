@@ -146,7 +146,10 @@ def test_a_host_closed_during_a_cleanup_grants_nothing_after_it(
 def test_a_slot_removed_during_a_cleanup_is_not_the_one_that_it_frees(
     migrated_url: str, authority_role_dsns: Dsns, bucket: Bucket, queued: bool
 ) -> None:
-    """One lease is live and one slot is held; the host then has a single slot for both."""
+    """One lease is live and one slot is held; the host then has a single slot for both.
+
+    The live lease alone already refuses the queued waiter: other cases prove the hold for it.
+    """
 
     async def drive(case: Metered) -> None:
         await _set_cap(case, 2)
@@ -242,7 +245,10 @@ def test_the_slot_stays_held_when_the_machine_moves_to_another_resource(
 def test_a_second_row_of_the_machine_adds_no_slot_to_a_queued_request(
     migrated_url: str, authority_role_dsns: Dsns, bucket: Bucket
 ) -> None:
-    """Both rows are there for a request of their kind; the machine still has one slot."""
+    """Both rows are there for a request of their kind; the machine still has one slot.
+
+    The twin is closed as a duplicate, and both rows count as one machine: either alone suffices.
+    """
 
     async def drive(case: Metered) -> None:
         await _held_by_its_cleanup(case)
