@@ -382,7 +382,9 @@ destructive_ops opt-in).
 profile that asks for fadump; the System stays `ready`.
 
 Sizes (`vcpu`, `memory_mb`, `disk_gb`) follow the rules of `systems.provision`: omitted ones
-are filled from the System's Allocation. A refused size leaves the System unchanged.
+are filled from the System's Allocation, a different size is refused `configuration_error`,
+and an Allocation without recorded sizes needs all three. A refusal leaves the System
+unchanged.
 
 The System's resource kind is fixed by its allocation, so a profile whose `provider`
 section names a different kind is rejected `configuration_error` before the System

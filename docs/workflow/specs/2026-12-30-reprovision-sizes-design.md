@@ -14,8 +14,8 @@ digest, the job key and any write. The stored profile and the job payload then n
 sizes.
 
 The idempotency-key kind stays a digest of the profile as requested: it names the request. So one
-key cannot be reused for the same sizes first omitted and then stated, while two unkeyed requests
-of that kind find the same job.
+key cannot be reused for the same sizes first omitted and then stated once the System has left
+`reprovisioning`, while two unkeyed requests of that kind find the same job.
 
 Not changed: remote-libvirt and authority-owned Systems (already refused), what a rebuild does
 with the disk, the job handler.
