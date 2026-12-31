@@ -675,8 +675,8 @@ async def restore_handler(
 ) -> str | None:
     """Revert the domain and drive ``restoring -> ready|paused``.
 
-    A provider error drives ``restoring -> failed``. A domain the provider refuses as not proved
-    to be the System's was not reverted, so that System returns to ``ready`` (#3949).
+    A provider error drives ``restoring -> failed``. A domain not proved to be the System's was
+    not reverted, so on the first delivery that System returns to ``ready`` (#3949).
     """
     payload = load_payload(job, RestorePayload)
     system_id = UUID(payload.system_id)
