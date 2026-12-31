@@ -433,9 +433,10 @@ vmcore capture now starts only if KDIVE could later prove that an interrupted on
 
 - **Remote-libvirt cannot prove that yet, and 0.6.0 switches it off**
   ([What 0.6.0 does not ship](platform-support.md#what-060-does-not-ship)). A new provision or
-  reprovision there is refused with `capability_unsupported`, for every System. So are external
-  boot, which covers a kernel that the provider-host authority applies, and `control.power`
-  `resume`. Otherwise `runs.install`, `runs.boot`, `control.power` and
+  reprovision there is refused with `capability_unsupported`. A System that the provider-host
+  authority owns gets `conflict` (`authority_system_reprovision_unsupported`) for a reprovision.
+  External boot, which covers a kernel that the authority applies, and `control.power` `resume`
+  are refused with `capability_unsupported` too. Otherwise `runs.install`, `runs.boot`, `control.power` and
   `control.diagnostic_sysrq` there fail with `provider_change_not_recoverable`. So does teardown,
   except for Systems that the provider-host authority owns.
   **Before you upgrade, tear down every remote System**: after the upgrade KDIVE cannot do it.
