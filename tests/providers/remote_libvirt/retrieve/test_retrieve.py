@@ -179,7 +179,8 @@ def test_capture_two_phase_happy_path(tmp_path: Path) -> None:
         _SID, _RID, CaptureMethod.KDUMP, execution_id=UUID(int=1)
     )
 
-    assert out.vmcore_build_id == "deadbeef"
+    # The helper reports the build ID of the kernel that runs after the dump, not that of the core.
+    assert out.vmcore_build_id == ""
     assert out.raw.etag == "etag-raw"
     assert out.raw.sha256_b64 == _SHA
     assert out.raw.sensitivity is Sensitivity.SENSITIVE
@@ -236,10 +237,10 @@ def test_capture_waits_out_a_rebooting_agent(tmp_path: Path) -> None:
             version_id="test-version",
         )
     )
-    out = _retrieve(agent, store, tmp_path).capture(
+    _retrieve(agent, store, tmp_path).capture(
         _SID, _RID, CaptureMethod.KDUMP, execution_id=UUID(int=1)
     )
-    assert out.vmcore_build_id == "deadbeef"
+    assert agent.argvs[-1][1] == "upload"
 
 
 def test_capture_readiness_window_exhausted_is_readiness_failure(tmp_path: Path) -> None:

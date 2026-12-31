@@ -170,7 +170,11 @@ def test_retrieve_port_outputs_are_stable_namedtuples() -> None:
     )
 
     capture = CaptureOutput(
-        raw=raw, redacted=redacted, vmcore_build_id="deadbeef", raw_size_bytes=42
+        raw=raw,
+        redacted=redacted,
+        vmcore_build_id="deadbeef",
+        raw_size_bytes=42,
+        core_written_at=None,
     )
     crash_result = CrashResult(exit_status=0, stdout=b"ok", stderr=b"")
     crash = CrashOutput(results={"log": crash_result._asdict()}, transcript="ok", truncated=False)

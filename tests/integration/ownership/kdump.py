@@ -34,6 +34,7 @@ from tests.integration.ownership.faults import _expected_decision
 from tests.integration.ownership.resources import Bucket, seed_system
 from tests.integration.ownership.retries import Probe
 from tests.mcp._seed import seed_run_on_system
+from tests.support.effects import save_seen_crash
 from tests.support.worker_fence import register_worker
 
 
@@ -56,6 +57,7 @@ async def target(pool: AsyncConnectionPool, *, fault: bool) -> tuple[UUID, UUID]
             (run,),
         )
         await conn.execute("UPDATE runs SET target_kind='fault-inject' WHERE id=%s", (run,))
+        await save_seen_crash(conn, system)
     return system, run
 
 

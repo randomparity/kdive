@@ -6,6 +6,7 @@ import asyncio
 from base64 import b64encode
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
+from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Any
 from unittest.mock import patch
@@ -13,10 +14,12 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
+from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
 from kdive.artifacts.storage import ConditionalArtifactWriteRequest, StoredArtifact
 from kdive.db.repositories import ARTIFACTS
+from kdive.domain.capacity.state import RunState
 from kdive.domain.capture import CaptureMethod
 from kdive.domain.catalog.artifacts import Artifact, Sensitivity
 from kdive.domain.errors import CategorizedError, ErrorCategory
@@ -27,7 +30,7 @@ from kdive.jobs.handlers.change_guard import PROVED_ON_FAKE, FakeCase
 from kdive.mcp.responses import ToolResponse
 from kdive.mcp.tools import jobs as jobs_tools
 from kdive.providers.fault_inject import work
-from kdive.providers.fault_inject._common import fake_core
+from kdive.providers.fault_inject._common import SYNTHETIC_BUILD_ID, fake_core
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from kdive.providers.fault_inject.retrieve import FaultInjectRetrieve
 from kdive.providers.ports.capture_spool import CaptureSpoolPort
@@ -37,6 +40,7 @@ from kdive.security.authz.rbac import Role
 from kdive.store.objectstore import ObjectStore
 from tests.integration.conftest import request_context
 from tests.integration.ownership.converted import Scene, cancel, request_capture, run_scene
+from tests.reconciler.conftest import seed_run
 from tests.store.conftest import minio_store as minio_store
 from tests.support.object_store import CreateOnlyStore
 
@@ -57,7 +61,7 @@ async def _expect(world: Scene, *, job: str, results: list[str | None], publishe
     await world.expect(job=job, system="crashed", results=results, calls=calls, domain=True)
     rows = await world.rows(
         "SELECT v.* FROM effects e LEFT JOIN vmcore_capture_executions v ON v.change_id = e.id "
-        "ORDER BY e.begun_at"
+        "WHERE e.operation = 'capture_vmcore' ORDER BY e.begun_at"
     )
     states = ["capturing"] * len(results)
     if published:
@@ -157,8 +161,6 @@ def test_case_that_a_real_provider_requires(
 
 def test_an_undisturbed_capture(migrated_url: str, authority_role_dsns: _Dsns) -> None:
     async def drive(world: Scene) -> None:
-        # A System that crashed before migration 0226 has no such row and can be captured too.
-        assert await world.rows("SELECT id FROM guest_crashes") == []
         assert await world.work() is not None
         await _expect(world, job="succeeded", results=["completed"], published=True)
         (row,) = await world.rows(
@@ -189,6 +191,168 @@ def test_a_teardown_waits_for_the_capture(migrated_url: str, authority_role_dsns
             assert await world.work(lane=lane) is None, "the guest was removed while it was read"
             world.end_call()
         await _expect(world, job="succeeded", results=["completed"], published=True)
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_core_without_a_build_id_is_published(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    """A provider that cannot read the build ID in the core returns none (ADR 0902)."""
+
+    async def drive(world: Scene) -> None:
+        (run,) = await world.rows("SELECT id FROM runs")
+        await _record_build(world, run["id"], "0" * 40)
+        capture = FaultInjectRetrieve.capture
+
+        def without_id(*args: Any, **kwargs: Any) -> CaptureOutput:
+            return capture(*args, **kwargs)._replace(vmcore_build_id="")
+
+        with patch.object(FaultInjectRetrieve, "capture", without_id):
+            assert await world.work() is not None
+        await _expect(world, job="succeeded", results=["completed"], published=True)
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def _older_than_the_crash(world: Scene) -> None:
+    """Make the core on the guest disk one that was written before the recorded crash."""
+    name = domain_name(world.system)
+    guest = world.guests[name]
+    assert guest.dumped_at is not None
+    world.guests[name] = replace(guest, dumped_at=guest.dumped_at - 3600)
+
+
+async def _no_crash_record(world: Scene) -> None:
+    await world.rows("DELETE FROM guest_crashes RETURNING 1")
+
+
+@pytest.mark.parametrize("why", ["older", "unrecorded"])
+def test_a_core_that_cannot_be_of_this_crash_is_refused(
+    migrated_url: str, authority_role_dsns: _Dsns, why: str
+) -> None:
+    async def drive(world: Scene) -> None:
+        if why == "older":
+            _older_than_the_crash(world)
+        else:
+            await _no_crash_record(world)
+        while await world.work() is not None:
+            pass
+        await _expect(world, job="failed", results=["partial"], published=False)
+        assert await _failure_reason(world) == "vmcore_older_than_crash"
+        message = await _failure_message(world)
+        assert "still on the guest disk" in message
+        assert ("provision a new System" in message) == (why == "older")
+        written = world.guests[domain_name(world.system)].dumped_at
+        assert datetime.fromtimestamp(written, UTC).isoformat(timespec="milliseconds") in message
+        for row in await world.rows(
+            "SELECT e.begun_at FROM guest_crashes c JOIN effects e USING (id)"
+        ):
+            assert row["begun_at"].astimezone(UTC).isoformat(timespec="milliseconds") in message
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_host_dump_reads_the_guest_and_needs_no_crash_record(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        await _no_crash_record(world)
+        assert await world.work() is not None
+        await _expect(world, job="succeeded", results=["completed"], published=True)
+
+    run_scene(
+        migrated_url,
+        authority_role_dsns,
+        JobKind.CAPTURE_VMCORE,
+        drive,
+        capture=CaptureMethod.HOST_DUMP,
+    )
+
+
+async def _record_build(world: Scene, run_id: UUID, build_id: str) -> None:
+    await world.rows(
+        "INSERT INTO run_steps (run_id, step, state, result) "
+        "VALUES (%s, 'build', 'succeeded', %s) RETURNING 1",
+        run_id,
+        Jsonb({"build_id": build_id}),
+    )
+
+
+async def _failure_reason(world: Scene) -> str:
+    (row,) = await world.rows("SELECT failure_context FROM jobs WHERE id = %s", world.job.id)
+    return row["failure_context"]["failure_detail_reason"]
+
+
+async def _failure_message(world: Scene) -> str:
+    (row,) = await world.rows("SELECT failure_context FROM jobs WHERE id = %s", world.job.id)
+    return row["failure_context"]["failure_message"]
+
+
+def _change_guest(world: Scene, **changes: Any) -> None:
+    name = domain_name(world.system)
+    world.guests[name] = replace(world.guests[name], **changes)
+
+
+def test_a_guest_that_still_dumps_is_left_on_and_can_be_asked_again(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        _change_guest(world, dumping=True)
+        before = world.guests[domain_name(world.system)]
+        while await world.work() is not None:
+            pass
+        await _expect(world, job="failed", results=["partial"] * 3, published=False)
+        assert await _failure_reason(world) == "kdump_guest_still_running"
+        assert world.guests[domain_name(world.system)] == before
+
+        _change_guest(world, dumping=False)
+        (run,) = await world.rows("SELECT id FROM runs")
+        again = await request_capture(world.pool, run["id"], CaptureMethod.KDUMP)
+        assert again.error_category is None, again
+        assert await world.work() is not None
+        rows = await world.rows(
+            "SELECT state FROM vmcore_capture_executions WHERE state = 'published'"
+        )
+        assert rows == [{"state": "published"}]
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_core_without_a_time_is_not_accepted(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        _change_guest(world, dumped_at=None)
+        while await world.work() is not None:
+            pass
+        await _expect(world, job="failed", results=["partial"] * 3, published=False)
+        assert await _failure_reason(world) == "vmcore_time_unknown"
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_core_of_another_kernel_is_left_for_the_run_that_crashed(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        (run,) = await world.rows("SELECT id FROM runs")
+        await _record_build(world, run["id"], "0" * 40)
+        assert await world.work() is not None
+        await _expect(world, job="failed", results=["partial"], published=False)
+        assert await _failure_reason(world) == "vmcore_other_kernel"
+        assert SYNTHETIC_BUILD_ID in await _failure_message(world)
+
+        async with world.pool.connection() as conn:
+            crashed = await seed_run(conn, world.system, run_state=RunState.SUCCEEDED)
+        await _record_build(world, crashed, SYNTHETIC_BUILD_ID)
+        other = await request_capture(world.pool, crashed, CaptureMethod.KDUMP)
+        assert other.error_category is None, other
+        assert await world.work() is not None
+        rows = await world.rows(
+            "SELECT run_id, state FROM vmcore_capture_executions WHERE state = 'published'"
+        )
+        assert rows == [{"run_id": crashed, "state": "published"}]
 
     _run(migrated_url, authority_role_dsns, drive)
 
@@ -460,7 +624,9 @@ def test_a_failed_kdump_is_never_replaced_by_another_method(
                 pass
         assert asked == [CaptureMethod.KDUMP] * 3
         await _expect(world, job="failed", results=["partial"] * 3, published=False)
-        jobs = await world.rows("SELECT payload->>'method' AS method FROM jobs")
+        jobs = await world.rows(
+            "SELECT payload->>'method' AS method FROM jobs WHERE kind = 'capture_vmcore'"
+        )
         assert jobs == [{"method": "kdump"}]
 
     _run(migrated_url, authority_role_dsns, drive)
@@ -487,7 +653,9 @@ def test_a_core_that_was_published_meanwhile_is_not_replaced(
         rows = await world.rows("SELECT method, state FROM vmcore_capture_executions")
         assert rows == [{"method": "host_dump", "state": "published"}]
         assert len(world.accepted) == 1
-        jobs = await world.rows("SELECT state FROM jobs ORDER BY created_at")
+        jobs = await world.rows(
+            "SELECT state FROM jobs WHERE kind = 'capture_vmcore' ORDER BY created_at"
+        )
         assert [row["state"] for row in jobs] == ["failed", "succeeded"]
 
     _run(migrated_url, authority_role_dsns, drive)
@@ -641,5 +809,26 @@ def test_a_dump_that_the_database_does_not_know_stays(
         async with AsyncConnectionPool(world.dsn("kdive_worker"), min_size=1) as pool:
             await remove_ended_captures(pool, Unknown())
         assert removed == []
+
+    _run_host_dump(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_host_dump_of_another_systems_guest_is_refused_and_not_repeated(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        world.domains[domain_name(world.system)] = uuid4()
+        assert await world.work() is not None
+        assert await world.work() is None, "a refused dump was repeated"
+        assert not world.accepted and not world.store.objects
+        (row,) = await world.rows(
+            "SELECT j.state AS job, j.error_category, s.state AS system, "
+            "j.failure_context ->> 'failure_detail_reason' AS reason "
+            "FROM jobs j, systems s WHERE j.id = %s",
+            world.job.id,
+        )
+        assert (row["job"], row["system"]) == ("failed", "crashed")
+        assert (row["error_category"], row["reason"]) == ("conflict", "domain_ownership_unproved")
+        assert not await world.rows("SELECT 1 FROM artifacts WHERE owner_kind = 'runs'")
 
     _run_host_dump(migrated_url, authority_role_dsns, drive)

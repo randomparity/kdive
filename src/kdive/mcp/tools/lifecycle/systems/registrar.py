@@ -718,7 +718,10 @@ def _register_systems_snapshot(
         pauses the guest while its memory is written, so an in-flight SSH stalls then resumes.
         Enqueues a job and returns `{job_id, status: queued}` — poll `jobs.wait` until it is
         `succeeded`, then the checkpoint is listed by `systems.list_snapshots`. The System stays
-        READY throughout."""
+        READY throughout.
+
+        0.6.0 switches this off for ppc64le guests and remote-libvirt hosts
+        (`capability_unsupported`)."""
         ctx = current_context()
         return await with_runtime_for_system(
             pool,
@@ -764,7 +767,10 @@ def _register_systems_restore(
         `start_paused` is rejected for it). Enqueues a job and returns `{job_id, status: queued}` —
         poll `jobs.wait`. With `start_paused=true` the System lands PAUSED for a gdbstub attach
         (drgn-live over SSH does not work on a paused guest; use `debug.*`); resume it with
-        `control.power(action="resume")`."""
+        `control.power(action="resume")`.
+
+        0.6.0 switches this off for ppc64le guests and remote-libvirt hosts
+        (`capability_unsupported`)."""
         ctx = current_context()
         return await with_runtime_for_system(
             pool,
@@ -820,7 +826,10 @@ def _register_systems_delete_snapshot(
         teardown. Requires contributor. Refused for a `creating` checkpoint (cancel the capture
         first) or while the System is being restored. Enqueues a job and returns
         `{job_id, status: queued}` — poll `jobs.wait`; freeing a large RAM checkpoint takes time,
-        so this is a background op."""
+        so this is a background op.
+
+        0.6.0 switches this off for ppc64le guests and remote-libvirt hosts
+        (`capability_unsupported`)."""
         ctx = current_context()
         return await with_runtime_for_system(
             pool,
@@ -932,7 +941,10 @@ def _register_systems_plug_device(
         id, then read the result with `systems.list_devices` (`attached` on success, `failed`
         with `detail` otherwise). The device is live-only: a power OFF or cycle and a snapshot
         restore turn `attached` rows into `lost`, and the boot disk and SSH NIC are never
-        listed or touched. Not cancelable once enqueued. __ADMISSION__ __LIMITS__"""
+        listed or touched. Not cancelable once enqueued. __ADMISSION__ __LIMITS__
+
+        0.6.0 switches this off for ppc64le guests and remote-libvirt hosts
+        (`capability_unsupported`)."""
         ctx = current_context()
         return await with_runtime_for_system(
             pool,
@@ -988,7 +1000,10 @@ def _register_systems_unplug_device(
         gone. If the guest or HMC refuses (`unplug_refused`), the row returns to the state it
         started from and the job fails `control_failure`; the device stays in the guest. Repeating
         the call on a `failed` or `lost` row is safe and clears it once the device is gone. Not
-        cancelable once enqueued. __ADMISSION__ __LIMITS__"""
+        cancelable once enqueued. __ADMISSION__ __LIMITS__
+
+        0.6.0 switches this off for ppc64le guests and remote-libvirt hosts
+        (`capability_unsupported`)."""
         ctx = current_context()
         return await with_runtime_for_system(
             pool,
@@ -1050,7 +1065,10 @@ def _register_systems_force_unplug_device(
         (`unplug_refused`), the row returns to the state it started from and the job fails
         `control_failure`. A `lost` row is refused `conflict` (`reason: device_not_forceable`):
         clear it with `systems.unplug_device`. Not cancelable once enqueued. __ADMISSION__
-        __LIMITS__"""
+        __LIMITS__
+
+        0.6.0 switches this off for ppc64le guests and remote-libvirt hosts
+        (`capability_unsupported`)."""
         ctx = current_context()
         return await with_runtime_for_system(
             pool,

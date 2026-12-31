@@ -253,6 +253,7 @@ def _capture_output(run_id: str, method: CaptureMethod = _METHOD) -> CaptureOutp
         ),
         vmcore_build_id="deadbeef",
         raw_size_bytes=512,
+        core_written_at=None,
     )
 
 

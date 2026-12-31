@@ -298,3 +298,29 @@ def test_a_boot_saves_one_redacted_object_with_its_row(migrated_url: str) -> Non
         assert text.startswith(b"login ") and _PRIVATE.encode() not in text
 
     _drive(migrated_url, body)
+
+
+class _HostDumpPolicy(_StubPolicy):
+    def host_dump_provisioned(self, profile: ProvisioningProfile) -> bool:
+        return True
+
+
+@pytest.mark.parametrize("arch", ["x86_64", "ppc64le"])
+def test_boot_evidence_does_not_offer_host_dump_on_ppc64le(
+    migrated_url: str, monkeypatch: pytest.MonkeyPatch, arch: str
+) -> None:
+    monkeypatch.setitem(globals(), "_StubPolicy", _HostDumpPolicy)
+
+    async def body(scene: _Scene) -> None:
+        async with scene.pool.connection() as conn:
+            await conn.execute(
+                "UPDATE systems SET provisioning_profile = "
+                "jsonb_set(provisioning_profile, '{arch}', to_jsonb(%s::text))",
+                (arch,),
+            )
+        result = await scene.boot(BootScript(console=_PANIC, ready=False), None)
+
+        assert ("host_dump" in result["available_capture"]) == (arch == "x86_64")
+        assert "gdbstub" in result["available_capture"]
+
+    _drive(migrated_url, body)

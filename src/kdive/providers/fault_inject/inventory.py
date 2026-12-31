@@ -125,6 +125,7 @@ class FaultInjectInventory:
 
     def mark(self, domain_name: str) -> str:
         """Answer ``GuestCrashPort``. A mark is the generation of the guest and its crashes."""
+        self.require_owned(domain_name)
         guest = self.guest(domain_name)
         if guest.gone:
             raise CategorizedError(
@@ -137,6 +138,7 @@ class FaultInjectInventory:
 
     def crashed_since(self, domain_name: str, mark: str) -> CrashAnswer:
         """Answer ``GuestCrashPort``, unknown if the guest is gone or its script says so."""
+        self.require_owned(domain_name)
         guest = self.guest(domain_name)
         generation, crashes = map(int, mark.split(":"))
         if guest.gone or guest.generation < generation or not guest.booted.crash_visible:

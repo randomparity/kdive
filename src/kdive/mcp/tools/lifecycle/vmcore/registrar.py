@@ -93,7 +93,9 @@ def register(
         A retired Run returns not_found with reason vmcore_retired and runs.get as recovery.
         Retirement rejects admission and replay, including an old idempotency key; a new capture
         cannot restore the retired evidence.
-        """
+
+        0.6.0 switches `host_dump` and `fadump` off for ppc64le guests and remote-libvirt hosts
+        (`capability_unsupported`)."""
         return await handlers.fetch_vmcore(
             pool,
             current_context(),

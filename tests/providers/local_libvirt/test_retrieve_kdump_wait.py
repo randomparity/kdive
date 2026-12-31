@@ -2,7 +2,7 @@
 
 ``_real_wait_for_vmcore`` used to force-off the domain immediately, racing the in-guest kdump
 and harvesting an empty ``/var/crash``. The fix waits for the guest to self-shut-off (kdump's
-``final_action poweroff``) within a bounded window before forcing off and harvesting. The wait
+``final_action poweroff``) within a bounded window and harvests only a guest that is off. The wait
 is driven through an injected domain-settled probe and sleep seam so the poll logic is unit
 tested with fakes. Native boundary failures use injected libvirt connections; real VM
 capture remains ``live_vm``-gated.
@@ -31,7 +31,12 @@ from kdive.providers.local_libvirt.retrieve.guestfs import (
     _poll_until_settled,
 )
 from kdive.providers.shared.runtime_paths import domain_name_for
-from tests.providers.local_libvirt.fakes import FakeDomain, FakeLibvirtConn, libvirt_error
+from tests.providers.local_libvirt.fakes import (
+    FakeDomain,
+    FakeLibvirtConn,
+    libvirt_error,
+    owned_domain_xml,
+)
 
 
 def test_returns_true_without_sleeping_when_already_settled() -> None:
@@ -110,7 +115,6 @@ def _host_dump(system_id: UUID) -> object:
 
 _DOMAIN_PROBES = [
     (guestfs._real_domain_settled, True, "check_domain_settled"),
-    (guestfs._force_off_domain, None, "force_off_domain"),
     (_host_dump, None, "host_dump_capture"),
 ]
 
@@ -205,8 +209,6 @@ def test_native_retrieve_open_failures(
     ("probe", "method", "operation"),
     [
         (guestfs._real_domain_settled, "state", "check_domain_settled"),
-        (guestfs._force_off_domain, "isActive", "force_off_domain"),
-        (guestfs._force_off_domain, "destroy", "force_off_domain"),
         (_host_dump, "isActive", "host_dump_capture"),
     ],
 )
@@ -220,7 +222,7 @@ def test_native_retrieve_operation_failures(
 ) -> None:
     system_id = uuid4()
     name = domain_name_for(system_id)
-    domain = FakeDomain(name, str(system_id), active=True)
+    domain = FakeDomain(name, str(system_id), active=True, xml_desc=owned_domain_xml(system_id))
     connection = FakeLibvirtConn(lookup={name: domain})
     fault = libvirt_error(code)
 
@@ -262,8 +264,6 @@ def test_native_retrieve_preserves_programming_failure(
     [
         (guestfs._real_domain_settled, False, True, []),
         (guestfs._real_domain_settled, True, False, []),
-        (guestfs._force_off_domain, False, None, []),
-        (guestfs._force_off_domain, True, None, ["destroy"]),
     ],
 )
 def test_native_retrieve_valid_domain_behavior(
@@ -282,13 +282,28 @@ def test_native_retrieve_valid_domain_behavior(
     assert domain.calls == calls
 
 
-@pytest.mark.parametrize("failure_phase", ["settle", "force_off"])
-def test_harvest_stops_on_native_failure(
-    failure_phase: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_a_guest_that_still_runs_is_neither_turned_off_nor_read(
+    monkeypatch: pytest.MonkeyPatch, retrieve_uri: str
 ) -> None:
     system_id = uuid4()
     name = domain_name_for(system_id)
-    settled = FakeLibvirtConn(lookup={name: FakeDomain(name, str(system_id))})
+    domain = FakeDomain(name, str(system_id), active=True)
+    monkeypatch.setattr(libvirt, "open", lambda _uri: FakeLibvirtConn(lookup={name: domain}))
+    monkeypatch.setattr(guestfs, "_KDUMP_SETTLE_TIMEOUT_S", 0.0)
+    reader = Mock(side_effect=AssertionError("overlay reader reached"))
+    monkeypatch.setattr(guestfs, "_LibguestfsCoreReader", reader)
+
+    with pytest.raises(CategorizedError) as caught:
+        guestfs._real_wait_for_vmcore(system_id)
+
+    assert caught.value.details["reason"] == "kdump_guest_still_running"
+    assert caught.value.category is ErrorCategory.READINESS_FAILURE
+    assert domain.calls == []
+    reader.assert_not_called()
+
+
+def test_harvest_stops_on_native_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    system_id = uuid4()
     broken = FakeLibvirtConn()
     fault = libvirt_error(libvirt.VIR_ERR_RPC)
 
@@ -296,16 +311,8 @@ def test_harvest_stops_on_native_failure(
         raise fault
 
     monkeypatch.setattr(broken, "lookupByName", lookup)
-    connections = iter([broken, settled] if failure_phase == "settle" else [settled, broken])
-    monkeypatch.setattr(libvirt, "open", lambda _uri: next(connections))
-    spool = tmp_path / "spool"
-    spool.mkdir()
-
-    def spool_directory(*, prefix: str) -> str:
-        return str(spool)
-
+    monkeypatch.setattr(libvirt, "open", lambda _uri: broken)
     reader = Mock(side_effect=AssertionError("overlay reader reached"))
-    monkeypatch.setattr(guestfs.tempfile, "mkdtemp", spool_directory)
     monkeypatch.setattr(guestfs, "_LibguestfsCoreReader", reader)
     with pytest.raises(CategorizedError) as caught:
         guestfs._real_wait_for_vmcore(system_id)

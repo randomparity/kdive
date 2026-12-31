@@ -162,11 +162,6 @@ class LocalLibvirtSnapshotter:
             if domain is None:
                 return
             try:
-                xml = domain.XMLDesc(0)
-            except libvirt.libvirtError as exc:
-                raise self._infra("reading", domain_name) from exc
-            require_owned_domain(xml, domain_name, overlay_path)
-            try:
                 snapshots = domain.listAllSnapshots(0)
             except libvirt.libvirtError as exc:
                 raise self._infra("listing snapshots on", domain_name) from exc
@@ -183,17 +178,28 @@ class LocalLibvirtSnapshotter:
 
     def _lookup_required(self, conn: _LibvirtConn, domain_name: str) -> _LibvirtDomain:
         try:
-            return conn.lookupByName(domain_name)
+            domain = conn.lookupByName(domain_name)
         except libvirt.libvirtError as exc:
             raise self._infra("looking up", domain_name) from exc
+        return self._require_owned(domain, domain_name)
 
     def _lookup_optional(self, conn: _LibvirtConn, domain_name: str) -> _LibvirtDomain | None:
         try:
-            return conn.lookupByName(domain_name)
+            domain = conn.lookupByName(domain_name)
         except libvirt.libvirtError as exc:
             if exc.get_error_code() == libvirt.VIR_ERR_NO_DOMAIN:
                 return None
             raise self._infra("looking up", domain_name) from exc
+        return self._require_owned(domain, domain_name)
+
+    def _require_owned(self, domain: _LibvirtDomain, domain_name: str) -> _LibvirtDomain:
+        """Return the System's domain; another domain of its name is refused (#3949)."""
+        try:
+            xml = domain.XMLDesc(0)
+        except libvirt.libvirtError as exc:
+            raise self._infra("reading", domain_name) from exc
+        require_owned_domain(xml, domain_name, overlay_path)
+        return domain
 
     def _lookup_snapshot(
         self, domain: _LibvirtDomain, domain_name: str, name: str

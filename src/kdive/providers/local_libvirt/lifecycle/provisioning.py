@@ -88,6 +88,7 @@ from kdive.providers.local_libvirt.lifecycle.storage import (
 )
 from kdive.providers.local_libvirt.lifecycle.xml import render_domain_xml
 from kdive.providers.local_libvirt.settings import LIBVIRT_BOOT_WINDOW_S, LIBVIRT_URI
+from kdive.providers.ports.lifecycle import provision_leftovers_refusal
 from kdive.providers.shared.host_cpu import host_cpu_dict
 from kdive.providers.shared.libvirt_xml import (
     parse_domain_resolved_cpu,
@@ -306,19 +307,27 @@ class LocalLibvirtProvisioning:
         recreate the overlay a running QEMU holds open (qemu-img would fail the lock or truncate
         the live disk), so a present overlay is left in place (ADR-0060).
 
+        Outside the authority lane it starts by refusing what an earlier provision left: a domain
+        of the System's name, its overlay or its baseline directory (#3949). The reuse described
+        above therefore applies to the authority lane.
+
         ``overlay_customizers`` (ADR-0289, #963) run in order against the overlay **only when
         this call created it** — never on the reuse/retry path, so a retry against a running QEMU
         never re-mutates a live disk. A customizer failure reclaims the just-created overlay, like
         any other ``CategorizedError`` raised inside this call.
 
         Raises:
-            CategorizedError: ``CONFIGURATION_ERROR`` for invalid profile/rootfs input,
-                ``MISSING_DEPENDENCY`` for unavailable rootfs materialization or ``qemu-img``,
-                ``PROVISIONING_FAILURE`` for domain/rootfs creation failures and for a first boot
-                that does not reach its readiness marker (details ``first_boot``), or
+            CategorizedError: ``CONFLICT`` for a domain of the name that is not the System's, or
+                for leftovers of an earlier provision; ``CONFIGURATION_ERROR`` for invalid
+                profile/rootfs input, ``MISSING_DEPENDENCY`` for unavailable rootfs
+                materialization or ``qemu-img``, ``PROVISIONING_FAILURE`` for domain/rootfs
+                creation failures and for a first boot that does not reach its readiness marker
+                (details ``first_boot``), or
                 ``INFRASTRUCTURE_FAILURE`` for provider control-plane or overlay IO faults.
         """
         del bootstrap_pubkey  # local injects pre-boot via overlay_customizers (ADR-0291)
+        if not self._authority_base:
+            self._refuse_leftovers(system_id)
         section = profile.provider.local_libvirt
         # Resolve accel/emulator from live capabilities BEFORE creating any artifact (ADR-0340):
         # a fail-closed arch drift or a caps-read fault rejects with zero overlay/baseline and
@@ -400,6 +409,33 @@ class LocalLibvirtProvisioning:
             )
             raise
         return domain_name_for(system_id)
+
+    def _refuse_leftovers(self, system_id: UUID) -> None:
+        """Refuse a foreign domain of the name, then anything an earlier provision left (#3949)."""
+        name = domain_name_for(system_id)
+        conn = None
+        try:
+            conn = self._connect()
+            domain = self._lookup_existing(conn, name)
+            if domain is not None:
+                require_owned_domain(domain.XMLDesc(0), name, self._files.overlay_path_for)
+        except libvirt.libvirtError as exc:
+            raise CategorizedError(
+                "libvirt error looking up the System's domain",
+                category=ErrorCategory.INFRASTRUCTURE_FAILURE,
+                details={"system_id": str(system_id)},
+            ) from exc
+        finally:
+            if conn is not None:
+                _close(conn)
+        pre_existing = self._snapshot_pre_existing(system_id)
+        found = {
+            "domain": domain is not None,
+            "overlay": pre_existing.overlay,
+            "baseline directory": pre_existing.baseline,
+        }
+        if leftovers := [what for what, present in found.items() if present]:
+            raise provision_leftovers_refusal(system_id, leftovers)
 
     def _await_first_boot(self, readiness: Readiness, system_id: UUID, accel: str) -> None:
         """Wait for the baseline first boot's readiness marker (ADR-0680).

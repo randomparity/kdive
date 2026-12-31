@@ -89,6 +89,9 @@ first) or while the System is being restored. Enqueues a job and returns
 `{job_id, status: queued}` — poll `jobs.wait`; freeing a large RAM checkpoint takes time,
 so this is a background op.
 
+0.6.0 switches this off for ppc64le guests and remote-libvirt hosts
+(`capability_unsupported`).
+
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `name` | string | yes | The checkpoint to delete, freeing its name+disk. |
@@ -114,6 +117,9 @@ capability_unsupported`), even with the opt-in; `systems.get` reports
 `control_failure`. A `lost` row is refused `conflict` (`reason: device_not_forceable`):
 clear it with `systems.unplug_device`. Not cancelable once enqueued. READY Systems only (`conflict`, `reason: system_not_ready` otherwise). Refused `conflict` with `reason: device_op_in_flight` while another plug, un-plug or forced un-plug job is queued or running on the System; `control.power`, `systems.snapshot`, `systems.restore` and `systems.reprovision` are refused the same way while a device job is active (`systems.teardown` is not). A provider that cannot hot-plug the kind is refused `configuration_error` (`reason: capability_unsupported`, `data.supported`); `systems.get` reports `data.hotplug_devices` and `data.forced_unplug_devices`.
 Limits: a System holds at most 8 device rows in any state, counted per System (a ninth plug is refused `conflict`, `reason: device_limit`, `data.limit`; un-plug a `failed`, `lost` or `attached` row to make room). The window bounds observation per attempt, in seconds on the worker's monotonic clock from provider-step start (queue and System-lock wait excluded). `systems.list_devices` shows the absolute `settle_deadline` against its `server_time`. Expiry stops further observation. A started mutation, including disk absence cleanup, retains the System lock until it finishes, so settlement may be later. A definitive completed outcome is recorded; an outcome still pending at expiry fails `control_failure` (`reason: settle_timeout`); the row becomes `failed` with available recovery evidence. Call `systems.list_devices`, then `systems.unplug_device` (safe to repeat) or plug again.
+
+0.6.0 switches this off for ppc64le guests and remote-libvirt hosts
+(`capability_unsupported`).
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
@@ -250,6 +256,9 @@ id, then read the result with `systems.list_devices` (`attached` on success, `fa
 with `detail` otherwise). The device is live-only: a power OFF or cycle and a snapshot
 restore turn `attached` rows into `lost`, and the boot disk and SSH NIC are never
 listed or touched. Not cancelable once enqueued. READY Systems only (`conflict`, `reason: system_not_ready` otherwise). Refused `conflict` with `reason: device_op_in_flight` while another plug, un-plug or forced un-plug job is queued or running on the System; `control.power`, `systems.snapshot`, `systems.restore` and `systems.reprovision` are refused the same way while a device job is active (`systems.teardown` is not). A provider that cannot hot-plug the kind is refused `configuration_error` (`reason: capability_unsupported`, `data.supported`); `systems.get` reports `data.hotplug_devices` and `data.forced_unplug_devices`. Limits: a System holds at most 8 device rows in any state, counted per System (a ninth plug is refused `conflict`, `reason: device_limit`, `data.limit`; un-plug a `failed`, `lost` or `attached` row to make room). The window bounds observation per attempt, in seconds on the worker's monotonic clock from provider-step start (queue and System-lock wait excluded). `systems.list_devices` shows the absolute `settle_deadline` against its `server_time`. Expiry stops further observation. A started mutation, including disk absence cleanup, retains the System lock until it finishes, so settlement may be later. A definitive completed outcome is recorded; an outcome still pending at expiry fails `control_failure` (`reason: settle_timeout`); the row becomes `failed` with available recovery evidence. Call `systems.list_devices`, then `systems.unplug_device` (safe to repeat) or plug again.
+
+0.6.0 switches this off for ppc64le guests and remote-libvirt hosts
+(`capability_unsupported`).
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
@@ -513,6 +522,9 @@ poll `jobs.wait`. With `start_paused=true` the System lands PAUSED for a gdbstub
 (drgn-live over SSH does not work on a paused guest; use `debug.*`); resume it with
 `control.power(action="resume")`.
 
+0.6.0 switches this off for ppc64le guests and remote-libvirt hosts
+(`capability_unsupported`).
+
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `name` | string | yes | An existing available checkpoint from systems.list_snapshots. |
@@ -531,6 +543,9 @@ pauses the guest while its memory is written, so an in-flight SSH stalls then re
 Enqueues a job and returns `{job_id, status: queued}` — poll `jobs.wait` until it is
 `succeeded`, then the checkpoint is listed by `systems.list_snapshots`. The System stays
 READY throughout.
+
+0.6.0 switches this off for ppc64le guests and remote-libvirt hosts
+(`capability_unsupported`).
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
@@ -615,6 +630,9 @@ gone. If the guest or HMC refuses (`unplug_refused`), the row returns to the sta
 started from and the job fails `control_failure`; the device stays in the guest. Repeating
 the call on a `failed` or `lost` row is safe and clears it once the device is gone. Not
 cancelable once enqueued. READY Systems only (`conflict`, `reason: system_not_ready` otherwise). Refused `conflict` with `reason: device_op_in_flight` while another plug, un-plug or forced un-plug job is queued or running on the System; `control.power`, `systems.snapshot`, `systems.restore` and `systems.reprovision` are refused the same way while a device job is active (`systems.teardown` is not). A provider that cannot hot-plug the kind is refused `configuration_error` (`reason: capability_unsupported`, `data.supported`); `systems.get` reports `data.hotplug_devices` and `data.forced_unplug_devices`. Limits: a System holds at most 8 device rows in any state, counted per System (a ninth plug is refused `conflict`, `reason: device_limit`, `data.limit`; un-plug a `failed`, `lost` or `attached` row to make room). The window bounds observation per attempt, in seconds on the worker's monotonic clock from provider-step start (queue and System-lock wait excluded). `systems.list_devices` shows the absolute `settle_deadline` against its `server_time`. Expiry stops further observation. A started mutation, including disk absence cleanup, retains the System lock until it finishes, so settlement may be later. A definitive completed outcome is recorded; an outcome still pending at expiry fails `control_failure` (`reason: settle_timeout`); the row becomes `failed` with available recovery evidence. Call `systems.list_devices`, then `systems.unplug_device` (safe to repeat) or plug again.
+
+0.6.0 switches this off for ppc64le guests and remote-libvirt hosts
+(`capability_unsupported`).
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|

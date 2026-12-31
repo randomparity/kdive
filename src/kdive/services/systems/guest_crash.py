@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import datetime
 from uuid import UUID
 
 from psycopg import AsyncConnection
@@ -46,6 +47,18 @@ async def last_request(conn: AsyncConnection, system_id: UUID) -> GuestCrash | N
             (system_id,),
         )
         return await cur.fetchone()
+
+
+async def crash_begun_at(conn: AsyncConnection, system_id: UUID) -> datetime | None:
+    """Return when the call that was seen to crash the guest began, by the database clock."""
+    async with conn.transaction():
+        cursor = await conn.execute(
+            "SELECT e.begun_at FROM guest_crashes c JOIN effects e USING (id) "
+            "WHERE c.system_id = %s AND c.seen_at IS NOT NULL",
+            (system_id,),
+        )
+        row = await cursor.fetchone()
+    return None if row is None else row[0]
 
 
 async def active_crash_job(conn: AsyncConnection, system_id: UUID) -> Job | None:

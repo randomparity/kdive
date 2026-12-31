@@ -57,10 +57,11 @@ from kdive.jobs.payloads import (
 )
 from kdive.jobs.provider_context import set_provider_kind
 from kdive.profiles.provisioning import ProvisioningProfile, profile_digest
+from kdive.providers.core.availability import Feature
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderBinding, ProviderResolver
 from kdive.providers.core.runtime import ChangeRecovery, ProviderRuntime, SystemHandleResolver
-from kdive.providers.ports.lifecycle import Snapshotter
+from kdive.providers.ports.lifecycle import Snapshotter, is_domain_ownership_refusal
 from kdive.security import audit
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.security.secrets.system_bootstrap_key import (
@@ -557,6 +558,7 @@ async def _snapshot_ports(
     """Bind snapshot operations and target policy to the same resource."""
     binding = await resolver.binding_for_system(conn, system_id, invocation=invocation)
     set_provider_kind(binding.kind.value)
+    binding.require_on(Feature.SNAPSHOTS)
     return _require_snapshotter(binding.runtime, system_id), binding.runtime.system_handle
 
 
@@ -648,13 +650,34 @@ async def _commit_restore_result(
             )
 
 
+async def _return_refused_restore(
+    conn: AsyncConnection, job: Job, system_id: UUID, project: str
+) -> None:
+    """``restoring -> ready`` for a first attempt refused before any revert; devices still hold."""
+    async with conn.transaction(), advisory_xact_lock(conn, LockScope.SYSTEM, system_id):
+        if await _locked_system_state(conn, system_id) is SystemState.RESTORING:
+            await SYSTEMS.update_state(conn, system_id, SystemState.READY)
+            await audit_transition(
+                conn,
+                job,
+                project=project,
+                object_id=system_id,
+                transition="restoring->ready",
+                tool="systems.restore",
+            )
+
+
 async def restore_handler(
     conn: AsyncConnection,
     job: Job,
     *,
     resolver: ProviderResolver,
 ) -> str | None:
-    """Revert the domain and drive ``restoring -> ready|paused`` (or ``failed`` on error)."""
+    """Revert the domain and drive ``restoring -> ready|paused``.
+
+    A provider error drives ``restoring -> failed``. A domain not proved to be the System's was
+    not reverted, so on the first delivery that System returns to ``ready`` (#3949).
+    """
     payload = load_payload(job, RestorePayload)
     system_id = UUID(payload.system_id)
     system = await SYSTEMS.get(conn, system_id)
@@ -665,9 +688,15 @@ async def restore_handler(
             details={"system_id": str(system_id)},
         )
     await require_free(conn, system_id)
-    snapshotter, system_handle = await _snapshot_ports(
-        conn, resolver, system_id, invocation=invocation_from_job(job)
-    )
+    try:
+        snapshotter, system_handle = await _snapshot_ports(
+            conn, resolver, system_id, invocation=invocation_from_job(job)
+        )
+    except CategorizedError as exc:
+        # A later attempt may follow a partial revert, so only the first one gives the System back.
+        if exc.details.get("reason") == "capability_unsupported" and job.attempt <= 1:
+            await _return_refused_restore(conn, job, system_id, system.project)
+        raise
     if system.state is not SystemState.RESTORING:
         return str(system_id)
     domain = system_handle(system.id, system.domain_name)
@@ -678,6 +707,10 @@ async def restore_handler(
             )
         )
     except CategorizedError as exc:
+        # A later delivery may follow a revert that an earlier one began, so it fails below.
+        if is_domain_ownership_refusal(exc) and job.attempt <= 1:
+            await _return_refused_restore(conn, job, system_id, system.project)
+            raise
         # A half-reverted guest is indeterminate: route RESTORING -> FAILED, never back to READY.
         await _record_system_failure(
             conn,

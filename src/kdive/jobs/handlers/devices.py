@@ -47,10 +47,16 @@ from kdive.jobs.context import invocation_from_job
 from kdive.jobs.models import HandlerRegistry
 from kdive.jobs.payloads import PlugDevicePayload, UnplugDevicePayload, load_payload
 from kdive.jobs.provider_context import set_provider_kind, take_provider_kind
+from kdive.providers.core.availability import Feature
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderResolver
 from kdive.providers.core.runtime import SystemHandleResolver
-from kdive.providers.ports.lifecycle import DeviceHotplugger, DeviceSpec, HotplugDeviceKind
+from kdive.providers.ports.lifecycle import (
+    DeviceHotplugger,
+    DeviceSpec,
+    HotplugDeviceKind,
+    is_domain_ownership_refusal,
+)
 from kdive.security.secrets.redaction import Redactor
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.services.effects import require_free
@@ -268,6 +274,7 @@ async def _hotplug_ports(
 ) -> tuple[DeviceHotplugger, SystemHandleResolver]:
     binding = await resolver.binding_for_system(conn, system_id, invocation=invocation)
     set_provider_kind(binding.kind.value)
+    binding.require_on(Feature.DEVICE_HOTPLUG)
     if (
         binding.runtime.device_hotplug is None
     ):  # Defense in depth: the tool gates on the capability.
@@ -349,9 +356,10 @@ async def _plug_device(
         spec = DeviceSpec(HotplugDeviceKind(row.kind), str(device_id), row.network, row.size_gb)
         await _drive_plug(attempt, hotplugger, domain, spec, window_s, poll_interval_s)
     except CategorizedError as exc:
-        if exc.category is ErrorCategory.CONFIGURATION_ERROR and await _nothing_attached(
-            conn, system_id, device_id
-        ):
+        rejected = exc.category is ErrorCategory.CONFIGURATION_ERROR
+        # A later delivery may follow an attach that an earlier one sent without recording it.
+        untouched = is_domain_ownership_refusal(exc) and attempt.job.attempt <= 1
+        if (rejected or untouched) and await _nothing_attached(conn, system_id, device_id):
             await _delete_row(attempt, device_id)
         else:
             await _settle(
@@ -486,8 +494,11 @@ async def _settle_failed_unplug(
     redactor: Redactor,
 ) -> None:
     """Place the row after a failed un-plug: back where it started, or ``failed``."""
-    returns = error.details.get("reason") in _REFUSAL_REASONS or (
-        error.details.get("reason") == "system_not_ready"
+    reason = error.details.get("reason")
+    returns = (
+        is_domain_ownership_refusal(error)
+        or reason in _REFUSAL_REASONS
+        or reason in ("system_not_ready", "capability_unsupported")
     )
     if not returns:
         await _settle(attempt, device_id, SystemDeviceState.FAILED, detail=_detail(redactor, error))

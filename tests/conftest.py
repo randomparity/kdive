@@ -414,3 +414,9 @@ def resource_routed_to_server_authority(monkeypatch: pytest.MonkeyPatch) -> None
         "kdive.services.external_boot.route_admission.authority_admission_routes_for_resource",
         lambda _kind, _name: frozenset({config.get(AUTHORITY_INSTANCE)}),
     )
+
+
+@pytest.fixture
+def switched_off_features_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run the retained code of the features that 0.6.0 switches off."""
+    monkeypatch.setattr("kdive.providers.core.availability._SWITCHED_OFF", {})

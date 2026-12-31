@@ -113,7 +113,9 @@ def register(
         guest is missing debuginfo, `data.missing_debuginfo` is added as a non-fatal warning.
         Exceeding the local-libvirt SSH output limit fails with infrastructure_failure and
         data.max_output_bytes. Use introspect.script for a narrower query when supported.
-        """
+
+        0.6.0 switches live drgn off for ppc64le guests and remote-libvirt hosts
+        (`capability_unsupported`)."""
         return await introspect_run(
             pool,
             current_context(),
@@ -165,7 +167,9 @@ def register(
         guest is missing debuginfo, `data.missing_debuginfo` is added as a non-fatal warning.
         Exceeding the local-libvirt SSH output limit fails with infrastructure_failure and
         data.max_output_bytes. Check prior script effects, then reduce output before retrying.
-        """
+
+        0.6.0 switches live drgn off for ppc64le guests and remote-libvirt hosts
+        (`capability_unsupported`)."""
         return await introspect_script(
             pool,
             current_context(),

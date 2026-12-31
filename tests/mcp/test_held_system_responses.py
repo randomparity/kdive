@@ -26,6 +26,7 @@ from kdive.services.external_boot import (
     ExternalBootOperation,
     check_external_boot_admission,
 )
+from tests.mcp.systems_support import provider_resolver
 from tests.reconciler.conftest import connect, seed_system
 from tests.support.effects import (
     BOOT_1,
@@ -137,7 +138,11 @@ def test_a_refusal_the_waiting_job_and_the_system_all_show_the_recovery(
             )
             expected = partial(_recovery, system, operation=operation)
             refused = await control_tools.power_system(
-                pool, _CTX, system_id=str(system), action=PowerAction.OFF.value
+                pool,
+                _CTX,
+                system_id=str(system),
+                action=PowerAction.OFF.value,
+                resolver=provider_resolver(),
             )
             assert refused.error_category == "conflict"
             assert refused.data["reason"] == "system_held"
