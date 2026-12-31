@@ -1157,3 +1157,61 @@ removed nor loses its ID. Changes of jobs have none of this: the job names who a
 
 **Limits.** An entry has the time at which the change was closed, not that of the call; `begun_at` of the
 change has that.
+
+### Amendment (2026-12-30): which core a capture publishes (#3950)
+
+A capture took the newest complete core on the guest disk for whichever Run of the crashed System
+asked. Two Runs can share a System, and a disk can still hold the core of an earlier crash when the
+new dump failed.
+
+**Before publication** the worker checks the core. A refusal publishes nothing, fails the job for good
+and leaves the System `crashed`. It does not change the guest disk. The provider has stored the core
+before the check, as before, so each refused attempt uploads it once.
+
+- **Age.** A provider that reads a core from the guest disk reports the time of the file. A core from
+  before the forced crash that was seen is refused with `vmcore_older_than_crash`. The start of that
+  crash is `begun_at` of the recorded change of the request that was seen, which is saved before the guest
+  is asked to crash. A dated core of a System without such a record is refused too; this replaces what the
+  amendment on capturing a vmcore allows for a System that crashed before migration 0226. No other method
+  is tried.
+- **Kernel.** If the core and the Run both have a build ID and they differ, the job fails with
+  `vmcore_other_kernel`. The Run whose kernel crashed can still ask. A Run without a recorded build ID
+  gets the core as before.
+
+**Why the times can be compared.** Both are instants in UTC. The file time is written by the capture
+kernel, which takes its clock from the emulated clock of the host when it starts, and `begun_at` by the
+database. The assumption is that guest, worker and database use the clock of one host, as on a local
+installation. The dump ends at least some seconds after the request. The refusal gives both times, so that a
+difference between the clocks can be seen. On ppc64le the guest reads whole seconds from the RTAS clock of
+the pseries machine; that was read in the code only and is to be checked in the native run (#3922).
+
+**An unknown time.** A local kdump core always has a file time. If it cannot be read, the capture fails with
+`vmcore_time_unknown` and publishes nothing.
+
+**The guest is never turned off by a capture.** Before, a local capture that had waited 120 seconds turned a
+running guest off, and lost the crash kernel's memory if the dump was not finished. Now it fails with
+`kdump_guest_still_running`, a failure that is tried again, and does not open the disk. This replaces the
+forced power-off of [ADR 0217](0217-local-kdump-wait-for-completion.md). A guest that never turns itself off
+gives no core until someone else turns it off.
+
+**A guest that stays on.** KDIVE gives no new way into a `crashed` System, because SSH access, power
+actions and SysRq need a `ready` one; a key authorized before the crash still works after the guest
+has started again, and the host operator can turn the guest off. The postmortem guide gives the steps.
+
+**Debian and Ubuntu images** (kdump-tools) give no local kdump core, before this change and after it: the
+dump is saved as `dump.<time>` and the capture reads only `vmcore`. They also restart after the dump. The
+image fix is #4121. This rests on the source of kdump-tools 1.8.1 and 1.10.7 and was not run on a guest.
+
+**Limits.** A guest whose clock was changed, or a database on a host with another clock, can cause a right
+core to be refused or an old one to be accepted. A root user in the guest can forge a core or its time.
+Remote libvirt reports neither the time nor the build ID of a kdump core (its guest helper reports the
+kernel that runs after the dump), so neither is checked. A host dump reads the
+guest during the capture and needs no time. A host dump of a guest that has restarted since the crash holds
+the memory of the new start, and nothing checks that.
+
+**Considered and rejected**
+
+- **Compare the kernel log beside the core with the console.** judgment: stronger, but it depends on a file
+  layout that is not proved and on the console log.
+- **Compare in each provider.** judgment: the provider knows neither the Run's build nor the recorded crash.
+- **Refuse a Run without a build ID.** judgment: it would withhold the only core from the user.

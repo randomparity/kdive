@@ -20,6 +20,7 @@ from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.providers.local_libvirt.lifecycle.storage import overlay_path
 from kdive.providers.local_libvirt.retrieve.kdump import HarvestOutcome, VmcoreEntry, harvest_vmcore
 from kdive.providers.local_libvirt.settings import LIBVIRT_URI
+from kdive.providers.ports.retrieve import guest_still_running
 from kdive.providers.shared.debug_common.core_file import MAX_CORE_BYTES
 from kdive.providers.shared.runtime_paths import domain_name_for
 
@@ -35,9 +36,9 @@ _VAR_CRASH_INCOMPLETE_GLOB = "/var/crash/*/vmcore-incomplete"
 # it, mounts root, and writes /var/crash/<ts>/vmcore before its kdumpctl ``final_action`` runs.
 # That sequence is tens of seconds, so the harvest must wait for kdump to COMPLETE — signalled
 # by the domain reaching SHUTOFF (kdump ``final_action poweroff``, staged in the kdive-ready
-# rootfs) — before forcing the domain off and reading the overlay. The window bounds that wait;
-# on timeout we force-off and harvest anyway (the core, if written, persists on the overlay even
-# across a kdump reboot), preserving the existing "no core → readiness_failure" contract.
+# rootfs) — before reading the overlay. The window bounds one attempt's wait. A guest that is
+# still on after it is left alone and its disk is not opened: its dump may be unfinished, and the
+# memory of the crash exists only while the capture kernel runs (ADR 0902).
 _KDUMP_SETTLE_TIMEOUT_S = 120.0
 _KDUMP_SETTLE_POLL_INTERVAL_S = 3.0
 
@@ -253,24 +254,6 @@ def _poll_until_settled(
     return False
 
 
-def _force_off_domain(system_id: UUID) -> None:  # pragma: no cover - live_vm (libvirt)
-    """Force the System's domain off (idempotent) so its overlay is safe to read offline.
-
-    Opens the provider's configured URI (``KDIVE_LIBVIRT_URI``), the same source as
-    ``control.py``/``discovery.py`` — never ``libvirt.open(None)``. By the time the harvest
-    reaches here the in-guest kdump has been waited out (``_real_wait_for_vmcore``), so a
-    force-off only quiesces a guest that kdump-rebooted back to running, or one whose kdump
-    never finished — libguestfs reads of a disk a running guest is mutating are unsafe
-    (ADR-0203/0217).
-    """
-    with _retrieve_domain(system_id, operation="force_off_domain") as domain:
-        if domain is None:
-            return
-        # Hard by design (ADR-0679): the kdump wait is over, so a clean request only adds delay.
-        if domain.isActive():
-            domain.destroy()
-
-
 def _real_domain_settled(system_id: UUID) -> bool:  # pragma: no cover - live_vm (libvirt)
     """True when the System's domain is shut off or gone — the kdump-complete signal (ADR-0217).
 
@@ -286,15 +269,13 @@ def _real_domain_settled(system_id: UUID) -> bool:  # pragma: no cover - live_vm
 
 
 def _real_wait_for_vmcore(system_id: UUID) -> HarvestOutcome:  # pragma: no cover - live_vm
-    """Wait for in-guest kdump to finish, then harvest the newest overlay core (ADR-0217).
+    """Wait for in-guest kdump to finish, then harvest the newest overlay core (ADR-0217, 0902).
 
-    Polls the domain for the kdump-complete signal (self-shut-off) within a bounded window
-    before forcing the domain off and reading its overlay. ``force_crash`` only *starts* kdump
+    Polls the domain for the kdump-complete signal (self-shut-off) within a bounded window and
+    reads the overlay only of a guest that is off. ``force_crash`` only *starts* kdump
     (the NMI panic); the crash kernel then boots and writes ``/var/crash/<ts>/vmcore``, which
     takes tens of seconds — so destroying the domain immediately (the pre-ADR-0217 behaviour)
-    raced the dump and harvested an empty ``/var/crash``. On timeout we force-off and harvest
-    anyway: a core already written persists on the overlay, and an absent core stays a
-    ``READINESS_FAILURE`` exactly as before.
+    raced the dump and harvested an empty ``/var/crash``. This function never turns a guest off.
 
     Returns the harvest outcome: the spooled complete core when one was written, plus whether a
     ``vmcore-incomplete`` was seen so ``capture`` can disclose an incomplete-core readiness
@@ -303,13 +284,13 @@ def _real_wait_for_vmcore(system_id: UUID) -> HarvestOutcome:  # pragma: no cove
     complete core is found or opening/harvesting raises (ADR-0861). On a complete core the
     caller (``capture``) owns cleanup, so the file survives this function's ``finally``.
     """
-    _poll_until_settled(
+    if not _poll_until_settled(
         lambda: _real_domain_settled(system_id),
         time.sleep,
         timeout_s=_KDUMP_SETTLE_TIMEOUT_S,
         poll_interval_s=_KDUMP_SETTLE_POLL_INTERVAL_S,
-    )
-    _force_off_domain(system_id)
+    ):
+        raise guest_still_running(system_id)
     overlay = overlay_path(system_id)
     spool_dir = Path(tempfile.mkdtemp(prefix="kdive-kdump-"))
     dest = spool_dir / "vmcore"

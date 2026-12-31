@@ -101,7 +101,7 @@ def test_harvest_downloads_newest_core_to_dest(tmp_path: Path) -> None:
     )
     dest = tmp_path / "core.vmcore"
     out = harvest_vmcore(reader, _OVERLAY, dest=dest, max_bytes=1024)
-    assert out == HarvestOutcome(core=dest, incomplete_found=False)
+    assert out == HarvestOutcome(core=dest, incomplete_found=False, core_written_at=200.0)
     assert dest.read_bytes() == b"NEWER"
     assert reader.downloads == ["/var/crash/new/vmcore"]
 
@@ -152,7 +152,8 @@ def test_harvest_prefers_complete_core_over_incomplete(tmp_path: Path) -> None:
     )
     dest = tmp_path / "core.vmcore"
     out = harvest_vmcore(reader, _OVERLAY, dest=dest, max_bytes=1024)
-    assert out == HarvestOutcome(core=dest, incomplete_found=True)
+    # An older core is still harvested; the handler refuses it by its time (ADR 0902).
+    assert out == HarvestOutcome(core=dest, incomplete_found=True, core_written_at=100.0)
     assert dest.read_bytes() == b"COMPLETE"
     assert reader.downloads == ["/var/crash/done/vmcore"]
 

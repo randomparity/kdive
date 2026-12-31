@@ -336,7 +336,7 @@ class Retriever:
             )
             assert isinstance(value, StoredArtifact)
             values.append(value)
-        output = CaptureOutput(values[0], values[1], "modeled", 26)
+        output = CaptureOutput(values[0], values[1], "modeled", 26, None)
         self.outputs.append(output)
         self.trace.add(
             "both versions written", execution=execution, versions=[v.version_id for v in values]

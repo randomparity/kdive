@@ -32,6 +32,44 @@ In 0.6.0 `host_dump` and `fadump` are switched off for ppc64le guests and remote
    does not force recapture. Only a failed or canceled job is started again. Follow its failure
    guidance first instead of repeatedly submitting it or changing methods to bypass the failure.
 
+A capture publishes a core only if it can belong to the Run. `vmcore_older_than_crash` means that
+the newest complete core on the guest was written before the forced crash, or that no such crash is
+recorded: the dump of this crash was probably not saved. If a crash is recorded and the clocks
+agree, provision a new System and reproduce the crash. KDIVE compares the time of the file in the
+guest with the time of the request, so a guest clock that was changed can cause a wrong answer.
+`vmcore_other_kernel` means that the crashed kernel, whose build ID the message gives, is not the
+build of this Run: call `vmcore.fetch` for the Run on the same System whose kernel crashed. KDIVE
+cannot check this for a Run without a recorded build ID, and it checks neither the age nor the
+kernel of a remote-libvirt kdump core. A `host_dump` of a guest that has restarted since the crash
+holds the memory of the new start, not of the crash, and KDIVE does not check this. A refusal does
+not change the guest disk.
+
+A local-libvirt kdump capture reads the guest disk only when the guest is off. Each attempt waits
+up to 120 seconds for the guest to turn itself off after its dump. If it is still on,
+`kdump_guest_still_running`, KDIVE leaves it on; the job tries three times, and you can call
+`vmcore.fetch` again later. A guest that never turns itself off gives no core. This happens if the
+dump hangs, or if its `final_action` is not `poweroff`.
+
+KDIVE gives no new way into a `crashed` System: `systems.ssh_info`, `systems.authorize_ssh_key`,
+`control.power` and SysRq need a `ready` one. A finished core can be read only once the guest is
+off, and turning the guest off during a dump loses the core. Two ways remain:
+
+- If you authorized an SSH key before the crash and noted the port from `systems.ssh_info`, run
+  `ssh -i <key> -p <port> root@127.0.0.1 poweroff` on the worker host. A successful login shows that
+  the guest has restarted, so its dump has ended. This way was not tested. This does not hold for
+  fadump, whose dump runs in the booted system: use the operator way.
+- Otherwise, or if the login fails, ask the host operator. Before turning the guest off, the operator reads the console log
+  of that System on the worker host, `<System ID>.log` in the KDIVE console directory
+  (`/var/lib/kdive/console` by default), to see that the dump has ended or hangs. Then the operator
+  runs `virsh --connect <URI> shutdown kdive-<System ID>`, where `<URI>` is the libvirt URI of the
+  worker (`KDIVE_LIBVIRT_URI`).
+
+Then call `vmcore.fetch` again.
+
+Local kdump capture returns no core from Debian and Ubuntu images in this release. Their
+kdump-tools saves the dump as `dump.<time>`, a name that KDIVE does not read, and restarts the
+guest. The dump stays on the guest disk.
+
 A fresh capture publishes a **redacted artifact ID** in the completed job's `refs.result`;
 `runs.get` also exposes it as `refs.vmcore` for non-failed Runs. For a failed Run, use the
 completed capture job's reference. These are artifact IDs, not the Run ID passed to analysis

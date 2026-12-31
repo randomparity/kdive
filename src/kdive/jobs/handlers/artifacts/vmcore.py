@@ -6,6 +6,7 @@ import asyncio
 import functools
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Protocol
 from uuid import UUID
 
@@ -61,6 +62,8 @@ from kdive.services.effects import (
     begin,
     require_free,
 )
+from kdive.services.runs.steps import existing_build_result
+from kdive.services.systems.guest_crash import crash_begun_at
 from kdive.services.systems.reclaim import guest_is_leaving
 
 _DISABLED_TELEMETRY = CaptureTelemetry.disabled()
@@ -173,6 +176,11 @@ async def capture_handler(
     if (feature := CAPTURE_METHOD_FEATURES.get(method)) is not None:
         binding.require_on(feature)
     recovery = await require_recoverable(conn, binding, job.kind, credential=incarnation_credential)
+    # Read before the call: a database session lost during it must not fail the capture. Neither
+    # value changes while the System is crashed.
+    crash_begun = await crash_begun_at(conn, system.id)
+    async with conn.transaction():
+        build = await existing_build_result(conn, run.id)
     # Each lease needs a transaction of its own, so that the sweeps see it before the call.
     await hold_write_lease(conn, RUN_UPLOAD_OWNER, run.id, job.id)
     if method is CaptureMethod.HOST_DUMP:
@@ -189,6 +197,8 @@ async def capture_handler(
             binding.runtime.retriever.capture, system.id, run.id, method, execution_id=execution.id
         )
         await asyncio.to_thread(_require_stored, artifact_store, execution, output)
+        _require_this_crash(crash_begun, output)
+        _require_this_kernel(build.build_id if build else None, output)
     except Exception as exc:
         record("error", seconds=time.perf_counter() - started)
         if recovery.reply_lost(exc):
@@ -323,6 +333,54 @@ def _require_stored(
                 category=ErrorCategory.INFRASTRUCTURE_FAILURE,
                 details={"reason": "vmcore_checksum_mismatch"},
             )
+
+
+def _utc(moment: datetime) -> str:
+    return moment.astimezone(UTC).isoformat(timespec="milliseconds")
+
+
+def _require_this_crash(begun: datetime | None, output: CaptureOutput) -> None:
+    """Refuse a core that the guest disk held before the forced crash (ADR 0902).
+
+    A core without a time was made by the call itself, or its provider cannot tell.
+    """
+    if output.core_written_at is None:
+        return
+    if begun is not None and output.core_written_at >= begun.timestamp():
+        return
+    written = _utc(datetime.fromtimestamp(output.core_written_at, UTC))
+    crash, next_step = "no forced crash of this System is recorded", ""
+    if begun is not None:
+        crash = f"the forced crash of this System began at {_utc(begun)}"
+        next_step = (
+            ". If the clocks agree, this crash left no core: provision a new System and "
+            "reproduce it"
+        )
+    raise CategorizedError(
+        f"the vmcore was not published: the newest complete core on the guest was written at "
+        f"{written}, and {crash} (UTC). The dump of that crash may have failed, or the clock of "
+        f"the guest differs from the host's. The core is still on the guest disk{next_step}",
+        category=ErrorCategory.CONFIGURATION_ERROR,
+        details={"reason": "vmcore_older_than_crash"},
+        terminal=True,
+    )
+
+
+def _require_this_kernel(recorded: str | None, output: CaptureOutput) -> None:
+    """Refuse a core of another kernel build than the Run recorded (ADR 0902).
+
+    A core is published when either build ID is unknown, because it may be the only one.
+    """
+    if not recorded or not output.vmcore_build_id or recorded == output.vmcore_build_id:
+        return
+    raise CategorizedError(
+        f"the vmcore was not published, because the crashed kernel (build ID "
+        f"{output.vmcore_build_id}) is not the kernel of this Run; call vmcore.fetch for the Run "
+        "whose kernel crashed. The guest disk was not changed",
+        category=ErrorCategory.CONFIGURATION_ERROR,
+        details={"reason": "vmcore_other_kernel"},
+        terminal=True,
+    )
 
 
 async def _publish(

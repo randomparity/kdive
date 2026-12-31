@@ -36,7 +36,9 @@ remote libvirt. The dump files that lost local captures left are removed without
 ### Leftovers of interrupted captures
 
 A capture that was interrupted, or that lost to another capture of the same Run, can leave a raw
-and a redacted object that no artifact row names. No read can return them. The reconciler replaces
+and a redacted object that no artifact row names. So can a core that was refused because it is of
+another kernel or older than the crash (ADR 0902); the refusal does not change the guest disk. No read
+can return them. The reconciler replaces
 both with tombstones once the provider call of the capture is proved to have ended. For a capture from
 before migration 0228 nothing recorded that, so its objects go at the next pass; the tombstone refuses a
 late write. This needs the baseline below, but no retention time: without the baseline nothing is
