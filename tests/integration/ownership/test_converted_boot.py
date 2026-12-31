@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from unittest.mock import patch
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
@@ -17,6 +18,7 @@ from kdive.jobs.handlers.change_guard import PROVED_ON_FAKE, FakeCase
 from kdive.mcp.tools import jobs as jobs_tools
 from kdive.providers.fault_inject import work
 from kdive.providers.fault_inject.guest import BootScript
+from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from kdive.services.runs.steps import latest_booted_run_id, step_progress
 from tests.integration.ownership.converted import Scene, cancel, seed_built_run
 from tests.integration.ownership.current_install import (
@@ -326,6 +328,25 @@ def test_a_boot_of_another_kernel_does_not_count(
         await _expect(
             world, job="succeeded", step="succeeded", results=["partial", "completed"], calls=2
         )
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_boot_of_a_reverted_definition_does_not_count(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    """A snapshot restore brings back the kernel that an earlier install defined (#3948)."""
+
+    async def drive(world: Scene) -> None:
+        installed = guest(world).installed
+        assert installed is not None
+        world.guests[domain_name(world.system)] = replace(
+            guest(world), installed=replace(installed, run_id=uuid4())
+        )
+        assert await world.work() is not None
+        await _expect(world, job="failed", step="pending", results=["partial"], calls=1)
+        (row,) = await world.rows("SELECT * FROM jobs WHERE id = %s", world.job.id)
+        assert row["failure_context"]["failure_detail_reason"] == "unexpected_kernel"
 
     _run(migrated_url, authority_role_dsns, drive)
 

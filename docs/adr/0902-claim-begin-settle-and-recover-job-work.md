@@ -1251,6 +1251,20 @@ the memory of the new start, and nothing checks that.
 - **Compare in each provider.** judgment: the provider knows neither the Run's build nor the recorded crash.
 - **Refuse a Run without a build ID.** judgment: it would withhold the only core from the user.
 
+### Amendment (2026-12-30): the running kernel on local-libvirt (#3948)
+
+This replaces the statement of the amendment "booting a guest" that the real providers get the port
+with #3948. Local-libvirt has it now, and remote-libvirt does not.
+
+It reads the live definition of a running guest and compares the end of its kernel path,
+`<System>/<Run>/kernel`, with the Run. So it sees which kernel file this VM was started with. A
+running guest whose kernel path does not end so fails the boot, for example one with a definition
+that a snapshot restore brought back. Other changes of the definition are not seen. A guest that is
+off counts as cannot tell.
+
+**Limit.** The identity of the kernel is not read from inside the guest, which would need SSH for
+every boot.
+
 ### Amendment (2026-12-30): safe installs on local-libvirt (#3948)
 
 **A refusal that changed nothing.** A provider may refuse an install before it changes anything of
