@@ -69,8 +69,8 @@ def root_disk_moved_refusal(domain_name: str) -> CategorizedError:
     """The refusal to install while the guest writes to another disk file than its root disk."""
     return CategorizedError(
         "the guest runs from a disk-only snapshot, so a kernel cannot be installed in it; a "
-        "restore does not help. Delete the snapshot with systems.delete_snapshot, or call "
-        "systems.reprovision if it cannot be deleted",
+        "restore does not help. Delete every disk-only snapshot with systems.delete_snapshot, or "
+        "call systems.reprovision if one cannot be deleted",
         category=ErrorCategory.CONFLICT,
         details={"reason": "root_disk_moved", "domain": domain_name},
         terminal=True,
