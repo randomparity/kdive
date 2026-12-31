@@ -8,6 +8,7 @@ from uuid import UUID
 from psycopg import AsyncConnection
 
 from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.providers.core.availability import Feature
 from kdive.providers.core.resolver import ProviderBinding
 from kdive.providers.system_authority.routing import authority_admission_routes_for_resource
 from kdive.services.external_boot.routing import server_authority_instance
@@ -27,6 +28,8 @@ async def admit_authority_route(
     authority = server_authority_instance(binding)
     if authority is None:
         return None
+    # A refusal, never the ordinary boot: this route has no fallback.
+    binding.require_on(Feature.EXTERNAL_BOOT)
     owner = await authority_system_binding(conn, system_id)
     if owner is not None:
         if owner.authority_instance != authority:

@@ -25,7 +25,8 @@ _EXPECTED = {
     "test_ppc64le_guest_is_ssh_reachable_over_the_wire",
     "test_ppc64le_uploaded_kernel_bundle_boots_over_the_wire",
     "test_ppc64le_kdump_captures_a_vmcore_under_tcg",
-    "test_ppc64le_fadump_captures_a_vmcore_under_tcg",
+    # fadump is switched off in 0.6.0, so this proof asserts the refusal.
+    "test_ppc64le_fadump_provision_is_refused",
 }
 
 

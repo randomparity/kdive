@@ -798,6 +798,8 @@ def _register_runs_release_external_boot(
         Run is admissible, and a release is refused while a job or a debug session still holds
         the System. A System stuck in `recovery_conflict` or `recovery_failed` is recovered
         with `systems.teardown` instead; `runs.get` reports the current state either way.
+
+        In 0.6.0 new activations are refused on ppc64le; recovery stays available.
         """
         return await _request_release(
             pool,

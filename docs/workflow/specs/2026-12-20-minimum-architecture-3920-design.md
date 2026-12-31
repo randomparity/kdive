@@ -117,8 +117,7 @@ through direct calls, gateway invocation, queued work and nested profile options
 ### Amendment, 30 December 2026: switch off, keep the code
 
 The operator decided that 0.6.0 switches these features off and does not erase their code.
-This replaces the second and third bullets above and the remote placement words of the last
-bullet.
+This replaces every bullet above except the one on native GDB.
 
 - One table keyed by provider kind and guest architecture says what is off. The provider
   resolver applies it. A refusal comes before any effect, also through gateway invocation,
@@ -128,11 +127,23 @@ bullet.
   `introspect.run`, `introspect.script` and guest `faultinject.*`.
 - On remote-libvirt hosts the same features are off for every guest architecture. 0.6.0 does
   not support remote placement.
+- New activations are refused on ppc64le; recovery stays available. The same holds on
+  remote-libvirt hosts.
 - Traffic capture is switched off on both architectures in 0.6.0. It needs a redesign before
   it returns.
 - On x86_64 the other features stay available, are not verified in 0.6.0 and are not part of
   the required qualification.
-- Other distributions stay available and are not verified in 0.6.0. No code refuses them.
+- These stay available on both architectures and are not verified in 0.6.0: image and rootfs
+  uploads, image writes, `runs.bind`, public build reuse, other distributions, emulation,
+  Compose and Helm, and BYO inventory. This also replaces what the last bullet above says
+  about Compose, Helm, TCG paths and the BYO inventory skeleton: they are not removed from
+  the product, and #3921 adds no BYO exclusion or refusal. 0.6.0 adds no refusal for any of
+  them. A BYO host still cannot provision, as ADR 0813 records.
+- The required qualification is a Fedora 44 host and a matching Fedora 44 guest on local
+  libvirt, native x86_64/KVM and ppc64le/KVM-HV, with kdump and GDB. The release tests show
+  Fedora 44 and native acceleration. The coverage contract marks the cells of other
+  providers, distributions and Fedora 43 images, and of switched-off or unverified features, as
+  not required; the cells stay.
 - Code, tool registrations, ports, tables and job kinds stay, so the 136-tool inventory is
   unchanged. Clean-up and teardown keep working.
 - A refused external boot never falls back to the ordinary boot.

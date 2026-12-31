@@ -44,6 +44,7 @@ from kdive.jobs.handlers.external_boot.ports import (
     ExternalBootHandlerPorts,
 )
 from kdive.jobs.payloads import RecoveryRequestV1
+from kdive.providers.core.availability import Feature
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderBinding
 from kdive.providers.external_boot_authority.protocol import (
@@ -217,6 +218,15 @@ def _phase_binding(context: OperationContext, operation: str) -> tuple[str, str]
     ).hexdigest()
     digest = hashlib.sha256(b"kdive-external-boot-preparation-digest-v1\0" + canonical).hexdigest()
     return "sha256:" + identity, "sha256:" + digest
+
+
+def _readiness_expired(activation: ExternalBootActivation, now: datetime) -> bool:
+    deadline = activation.activation_readiness_deadline
+    return (
+        activation.state is ExternalBootActivationState.ACTIVATING
+        and deadline is not None
+        and now >= deadline
+    )
 
 
 def _prepares(activation: ExternalBootActivation, marker: ExternalBootAuthorityMarkerV1) -> bool:
@@ -718,6 +728,10 @@ async def _prepare_operation(
         require_activation_state=require_activation_state,
         require_activation_evidence=require_activation_evidence,
     )
+    # Release, recovery and teardown still run. So does the job that only times out an
+    # expired activation: that failure is what starts its recovery.
+    if marker.purpose == "activate" and not _readiness_expired(activation, ports.clock()):
+        binding.require_on(Feature.EXTERNAL_BOOT)
     ports, local_timing = _invocation_ports(job, marker, binding, activation, ports)
     prerequisites = await require_preconditions(conn, activation, marker)
     if _prepares(activation, marker) and ports.preparation_executor is None:

@@ -1117,6 +1117,8 @@ def test_the_24_authority_cells_judge_the_serving_authority(
     cells = _authority_cells(inventory)
     assert len(cells) == 24
     assert all("authority" in c.roles and c.node_id for c in cells)
+    # 0.6.0 does not require the external-boot cells; this is about how one is judged.
+    cells = [replace(cell, required=True) for cell in cells]
     full = dict.fromkeys(("server", "worker", "reconciler", "authority"), _SHA)
     roles = {
         "none": full,
@@ -1166,3 +1168,42 @@ def test_closed_owner_ppc64le_cells_belong_to_the_power_lane(inventory: Inventor
     assert {c.owner for c in cli if c.guest_arch == "ppc64le"} == {2818}
     assert {c.owner for c in cli if c.guest_arch == "x86_64"} == {3099}
     assert not {c.id for c in cells if c.guest_arch == "ppc64le" and c.owner in {3552, 3099}}
+
+
+def test_switched_off_and_unverified_cells_are_not_required(inventory: Inventory) -> None:
+    cells = build_contract(inventory=inventory).cells
+    required = [c for c in cells if c.required]
+    optional = [c for c in cells if not c.required]
+
+    assert not [c for c in required if c.provider == "remote-libvirt"]
+    assert not [c for c in required if c.family not in (None, "fedora")]
+    assert not [c for c in required if "fedora-kdive-ready-43" in c.id]
+    assert [c for c in required if "fedora-kdive-ready-44-ppc64le" in c.id]
+    operations = {c.operation for c in required}
+    for operation in (
+        "control.capture_traffic",
+        "faultinject.set",
+        "introspect.run",
+        "introspect.script",
+        "runs.release_external_boot",
+        "systems.snapshot",
+        "systems.plug_device",
+        "images.upload",
+        "runs.bind",
+        "tcg-upload-boot",
+    ):
+        assert operation not in operations, operation
+    local = [c for c in required if c.provider == "local-libvirt" and c.kind == "functional"]
+    for guest in ("x86_64", "ppc64le"):
+        variants = {
+            (c.operation, c.id.split("/")[2])
+            for c in local
+            if c.id.startswith("tool/") and c.guest_arch == guest
+        }
+        assert ("vmcore.fetch", "kdump") in variants
+        assert ("debug.start_session", "gdbstub") in variants
+        assert ("vmcore.fetch", "host_dump") not in variants
+        assert ("debug.start_session", "drgn-live") not in variants
+        assert {("control.power", "default"), ("runs.boot", "default")} <= variants
+    # The cells stay in the contract, so the harness still finds what it runs.
+    assert {c.operation for c in optional} >= {"remote-quiescence", "control.capture_traffic"}

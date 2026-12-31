@@ -155,6 +155,7 @@ def test_authority_admission_atomically_marks_job_and_registers_ownership(
     asyncio.run(run())
 
 
+@pytest.mark.usefixtures("switched_off_features_on")
 def test_remote_catalog_root_is_admitted_only_through_configured_authority(
     migrated_url: str,
 ) -> None:
@@ -976,5 +977,34 @@ def test_preactivation_teardown_refuses_terminal_recycle(
                         Authorizing(principal="user-1", agent_session=None, project="proj"),
                         recycle=policy,
                     )
+
+    asyncio.run(run())
+
+
+def test_a_remote_host_takes_no_new_system(migrated_url: str) -> None:
+    # The admitting arm is the test above, with the switch-off table empty.
+    async def run() -> None:
+        handlers = SystemProvisionHandlers(
+            RemoteLibvirtProfilePolicy(),
+            _remote_local_only_sources(),
+            lambda _path: None,
+            authority_route=lambda _kind, _name: "authority-a",
+        )
+        async with systems_support.pool(migrated_url) as pool:
+            allocation = await systems_support.granted_allocation(pool)
+            await _prepare_remote_allocation(pool, allocation)
+
+            refused = await handlers.provision_system(
+                pool,
+                systems_support.ctx(),
+                allocation_id=allocation,
+                profile=_remote_catalog_profile(),
+            )
+
+            assert refused.error_category == "configuration_error"
+            assert refused.data["capability"] == "provision"
+            async with pool.connection() as conn:
+                cur = await conn.execute("SELECT count(*) FROM systems")
+                assert await cur.fetchone() == (0,)
 
     asyncio.run(run())

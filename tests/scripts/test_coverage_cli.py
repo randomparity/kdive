@@ -72,11 +72,12 @@ def test_shipped_pending_set_reports_every_missing_result(
     results.write_text("[]")
     assert cli.main(["qualify", "--inputs", str(inputs), "--results", str(results)]) == 1
     output = capsys.readouterr().out
-    pending = [c for c in contract.cells if c.node_id is None]
+    required = [c for c in contract.cells if c.required]
+    pending = [c for c in required if c.node_id is None]
     assert output.count("pending-implementation") == len(pending)
-    assert output.count("missing-result") == len(contract.cells)
+    assert output.count("missing-result") == len(required)
     assert "success=0" in output
-    assert f"not-run={len(contract.cells)}" in output
+    assert f"not-run={len(required)}" in output
 
 
 def test_cli_parser_error_is_sanitized(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

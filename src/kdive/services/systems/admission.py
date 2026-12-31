@@ -55,6 +55,7 @@ from kdive.profiles.provisioning import (
     require_concrete_sizing,
 )
 from kdive.profiles.types import ProvisioningProfileInput
+from kdive.providers.core.availability import Feature, require_on, switched_off
 from kdive.providers.system_authority.protocol import (
     AuthoritySystemMarkerV1,
     AuthoritySystemOperation,
@@ -285,6 +286,8 @@ async def _resolve_new_system_bindings(
     """
     resource = await RESOURCES.get(conn, resource_id) if resource_id is not None else None
     caps = resource.capability_view if resource is not None else None
+    if resource is not None:
+        require_switched_on(resource.kind, profile, profile_policy)
     accel = resolve_accel(caps.guest_arches(), profile.arch) if caps is not None else None
     require_fadump_supported(
         requested=profile_policy.fadump_provisioned(profile),
@@ -292,6 +295,16 @@ async def _resolve_new_system_bindings(
     )
     require_pinned_cpu_selectable(profile, caps)
     return accel, _mint_resolved_cpu(profile, caps)
+
+
+def require_switched_on(
+    kind: ResourceKind, profile: ProvisioningProfile, profile_policy: ProfilePolicy
+) -> None:
+    """Refuse a guest that 0.6.0 does not build on a ``kind`` provider."""
+    off = switched_off(kind, profile.arch)
+    require_on(kind, off, Feature.PROVISION)
+    if profile_policy.fadump_provisioned(profile):
+        require_on(kind, off, Feature.FADUMP)
 
 
 def require_pinned_cpu_selectable(

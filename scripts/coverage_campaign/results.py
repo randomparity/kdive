@@ -145,6 +145,8 @@ def qualify(contract: Contract, inputs: InputBindings, results: list[Evidence]) 
     verdicts = tuple(
         _cell_verdict(cell, inputs, by_cell[cell.id], contract.inventory)
         for cell in sorted(contract.cells, key=lambda cell: cell.id)
+        # A cell that is not required is judged only when evidence for it was submitted.
+        if cell.required or cell.id in by_cell
     )
     return Qualification(
         inputs.candidate_sha, contract.matrix_sha256, verdicts, tuple(sorted(set(errors)))

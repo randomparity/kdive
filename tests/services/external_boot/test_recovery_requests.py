@@ -28,10 +28,12 @@ from kdive.mcp.responses import ToolResponse
 from kdive.mcp.tools.external_boot import recovery_requests
 from kdive.mcp.tools.external_boot.recovery_idempotency import recovery_request
 from kdive.mcp.tools.external_boot.recovery_requests import (
+    SUPPORTED_DISPOSITIONS,
     request_release,
     resolve_conflict,
     resolve_recovery_orphan,
 )
+from kdive.mcp.tools.ops.security.breakglass import recover_stranded_activation
 from kdive.providers.local_libvirt.settings import LIBVIRT_BOOT_WINDOW_S
 from kdive.security.authz.context import RequestContext
 from kdive.security.authz.rbac import PlatformRole, Role, RoleDenied
@@ -1283,3 +1285,64 @@ def test_conflict_key_refuses_different_observation(migrated_url: str) -> None:
         assert second.data["reason"] == "idempotency_key_conflict"
 
     _drive(migrated_url, _body)
+
+
+def test_without_an_activation_no_recovery_tool_changes_a_ppc64le_system(
+    migrated_url: str,
+) -> None:
+    """0.6.0 refuses new activations on ppc64le; the recovery tools stay, and start nothing."""
+
+    async def body(db: _Fixture) -> None:
+        seeded = await _seed(db.conn, state=None)
+        await db.conn.execute(
+            "UPDATE systems SET provisioning_profile = "
+            "jsonb_set(provisioning_profile, '{arch}', '\"ppc64le\"') WHERE id = %s",
+            (seeded.system_id,),
+        )
+        state = "SELECT count(*) FROM systems WHERE id = %s AND state = 'ready'"
+        jobs = "SELECT count(*) FROM jobs"
+        activations = "SELECT count(*) FROM external_boot_activations"
+
+        release = await request_release(
+            db.pool, _ctx(), run_id=str(seeded.run_id), resolver=_RESOLVER
+        )
+        conflict = await resolve_conflict(
+            db.pool,
+            _ctx(),
+            resolver=_RESOLVER,
+            system_id=str(seeded.system_id),
+            operation=_RESOLUTION,
+            observed_identity=_DIGEST,
+        )
+        orphans = [
+            await resolve_recovery_orphan(
+                db.pool,
+                _platform_ctx(),
+                system_id=str(seeded.system_id),
+                object_identities=["object-1"],
+                disposition=disposition,
+                resolver=_RESOLVER,
+            )
+            for disposition in sorted(SUPPORTED_DISPOSITIONS)
+        ]
+        stranded = [
+            await recover_stranded_activation(
+                db.pool,
+                _platform_ctx(),
+                activation_id=str(uuid4()),
+                step=step,
+                reason="operator check",
+            )
+            for step in ("observe", "settle")
+        ]
+
+        _assert_reason(release, "conflict", "no_active_activation")
+        _assert_reason(conflict, "conflict", "no_recovery_conflict")
+        for answer in orphans:
+            _assert_reason(answer, "conflict", "quarantine_binding_mismatch")
+        assert [answer.status for answer in stranded] == ["error", "error"]
+        assert await _count(db.conn, state, seeded.system_id) == 1
+        assert await _count(db.conn, jobs) == 0
+        assert await _count(db.conn, activations) == 0
+
+    _drive(migrated_url, body)

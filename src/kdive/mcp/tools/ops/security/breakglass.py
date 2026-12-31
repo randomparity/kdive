@@ -525,6 +525,8 @@ def register(
         Upgrade order: migrate, the authority host, every worker and the reconciler, then
         servers. Do not use this tool until every server is upgraded: an older server still
         routes a settled System's teardown to the authority.
+
+        In 0.6.0 new activations are refused on ppc64le; recovery stays available.
         """
         return await recover_stranded_activation(
             pool, current_context(), activation_id=activation_id, step=step, reason=reason
@@ -584,6 +586,8 @@ def register(
         `ops.resolve_recovery_orphan` request to retry. Exact replays with the same idempotency key
         return the original job. The repair covers quarantined objects, not the activation state,
         and an unrelated quarantined sibling is not changed.
+
+        In 0.6.0 new activations are refused on ppc64le; recovery stays available.
         """
         return await _resolve_recovery_orphan(
             pool,

@@ -12,6 +12,7 @@ import pytest
 from pydantic import SecretStr
 
 from kdive.domain.capacity.state import JobState
+from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.domain.operations.jobs import Job, JobKind
 from kdive.jobs.handlers import system_authority
@@ -19,6 +20,7 @@ from kdive.jobs.handlers.system_authority import (
     AuthoritySystemWorkerPorts,
     execute_authority_system_job,
 )
+from kdive.providers.core.availability import switched_off
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderBinding, ProviderResolver
 from kdive.providers.system_authority.protocol import (
@@ -98,6 +100,12 @@ class _Resolver:
         return cast(ProviderBinding, object())
 
 
+def _buildable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The System and the binding are not what these tests check."""
+    monkeypatch.setattr(system_authority.SYSTEMS, "get", AsyncMock(return_value=MagicMock()))
+    monkeypatch.setattr(system_authority, "require_buildable", MagicMock())
+
+
 class _Sender:
     def __init__(self) -> None:
         self.acknowledgements = 0
@@ -173,6 +181,7 @@ async def test_marked_provision_replays_lost_response_and_never_calls_worker_pro
     acknowledge = AsyncMock(return_value=None)
     finalize = AsyncMock(return_value=None)
     ensure = AsyncMock(return_value="ssh-ed25519 YWFhYQ== kdive-system")
+    _buildable(monkeypatch)
     monkeypatch.setattr(system_authority, "new_guest_refusal", AsyncMock(return_value=None))
     monkeypatch.setattr(system_authority, "_allocate", allocate)
     monkeypatch.setattr(system_authority, "_acknowledge", acknowledge)
@@ -217,6 +226,7 @@ async def test_marked_provision_on_a_host_that_lost_its_machine_asks_the_authori
     refusal = CategorizedError("inspect it", category=ErrorCategory.CONFIGURATION_ERROR)
     asked = AsyncMock(return_value=refusal)
     allocate = AsyncMock()
+    _buildable(monkeypatch)
     monkeypatch.setattr(system_authority, "new_guest_refusal", asked)
     monkeypatch.setattr(system_authority, "_allocate", allocate)
     sender_factory = MagicMock()
@@ -333,3 +343,51 @@ async def test_preactivation_absence_reclaims_core_before_terminal_sql_and_retri
 
     assert response.proof.disposition == "preactivation-absent"
     assert events == ["reclaim-1", "reclaim-2", "finalize"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("kind", "arch", "fadump", "feature"),
+    [
+        (ResourceKind.REMOTE_LIBVIRT, "x86_64", False, "provision"),
+        (ResourceKind.LOCAL_LIBVIRT, "ppc64le", True, "fadump"),
+        (ResourceKind.LOCAL_LIBVIRT, "x86_64", False, None),
+        (ResourceKind.LOCAL_LIBVIRT, "ppc64le", False, None),
+    ],
+)
+async def test_marked_provision_of_a_switched_off_system_asks_the_authority_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    kind: ResourceKind,
+    arch: str,
+    fadump: bool,
+    feature: str | None,
+) -> None:
+    runtime = MagicMock()
+    runtime.profile_policy.fadump_provisioned.return_value = fadump
+    binding = ProviderBinding(kind, runtime, switched_off=switched_off(kind, arch))
+    resolver = MagicMock(binding_for_system=AsyncMock(return_value=binding))
+    monkeypatch.setattr(system_authority.SYSTEMS, "get", AsyncMock(return_value=MagicMock()))
+    monkeypatch.setattr(system_authority.ProvisioningProfile, "parse", MagicMock())
+    reached = CategorizedError("reached", category=ErrorCategory.CONFIGURATION_ERROR)
+    monkeypatch.setattr(system_authority, "new_guest_refusal", AsyncMock(return_value=reached))
+    sender_factory = MagicMock()
+
+    with pytest.raises(CategorizedError) as raised:
+        await execute_authority_system_job(
+            cast(Any, _Connection()),
+            _job(_marker()),
+            ports=AuthoritySystemWorkerPorts(
+                resolver=cast(ProviderResolver, resolver),
+                incarnation_credential=SecretStr("credential"),
+                secret_registry=SecretRegistry(),
+                sender_factory=sender_factory,
+                artifact_store=cast(Any, object()),
+            ),
+        )
+
+    if feature is None:
+        assert raised.value is reached
+    else:
+        assert raised.value.details["capability"] == feature
+        assert raised.value.terminal is True
+    sender_factory.assert_not_called()

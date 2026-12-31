@@ -8,6 +8,37 @@ Use the [cross-platform guide](../development/cross-platform.md) for development
 container choices and native POWER host integration. Use [live testing](runbooks/live-testing.md)
 to validate a deployment.
 
+## What 0.6.0 does not ship
+
+0.6.0 keeps the code of these features and switches them off. A refused request fails with
+`configuration_error` before any effect. Clean-up and teardown of an existing System still work.
+
+| Feature | x86_64 guest, local host | ppc64le guest, local host | Remote-libvirt host |
+|---|---|---|---|
+| Traffic capture | off | off | off |
+| External boot | available, not verified | off | off |
+| Snapshots and restore, `control.power` `resume` | available, not verified | off | off |
+| Device hot-plug and unplug | available, not verified | off | off |
+| Host dump | available, not verified | off | off |
+| fadump | not offered | off | off |
+| Live drgn, `introspect.run`, `introspect.script` | available, not verified | off | off |
+| Guest fault injection | available, not verified | off | off |
+| New System | yes | yes | off |
+
+- An emulated ppc64le guest on an x86_64 host counts as ppc64le.
+- A refused external boot never falls back to the ordinary boot.
+- New activations are refused on ppc64le; recovery stays available: release, conflict
+  resolution, stranded-activation recovery and orphan repair.
+- These stay available on both architectures and are not verified in 0.6.0: image and rootfs
+  uploads, image writes, `runs.bind`, public build reuse, distributions other than Fedora,
+  emulation, Compose and Helm, and your own inventory.
+- The required qualification is a Fedora 44 host and a matching Fedora 44 guest on local libvirt,
+  native x86_64/KVM and ppc64le/KVM-HV, with kdump and GDB.
+- Traffic capture needs a redesign before it returns.
+
+The rest of this page describes what the code implements and what was recorded before this
+decision. It does not make a switched-off feature available.
+
 ## Host and guest distributions
 
 The host column describes the standalone local-libvirt worker installed by
@@ -201,12 +232,12 @@ customization proof above.
 | Method | Architecture and evidence |
 |---|---|
 | kdump | Implemented on both arches. ppc64le capture is recorded under TCG and native POWER9 in the proofs above. |
-| host_dump | QEMU-side mechanism available on both arches; architecture-independent implementation does not establish a separate live result for every combination. |
-| fadump | Local-libvirt opt-in for ppc64le; admission requirements and live proof below. |
+| host_dump | QEMU-side mechanism; off on ppc64le and remote-libvirt in 0.6.0, not verified on x86_64. |
+| fadump | Off in 0.6.0. The code and the proof recorded below are kept. |
 
 ### Native POWER fadump capture — proven 2026-09-11
 
-A fadump profile must select `ppc64le`, opt in through `debug.fadump`, carry a `crashkernel`
+0.6.0 refuses a fadump profile. When the feature returns, a fadump profile must select `ppc64le`, opt in through `debug.fadump`, carry a `crashkernel`
 reservation, and resolve to at least **4096 MiB** guest memory (ADR-0363, #1181). Admission
 also requires the host's `pseries_fadump` capability. The detector compares the discovered
 emulator's QEMU version with the repository's **10.2** floor and rejects missing or failed probes.

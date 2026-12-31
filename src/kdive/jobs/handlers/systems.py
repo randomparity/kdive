@@ -44,6 +44,7 @@ from kdive.jobs.handlers.recorded import complete_job, fail_job, save_end
 from kdive.jobs.handlers.system_authority import (
     AuthoritySystemWorkerPorts,
     execute_authority_system_job,
+    require_buildable,
 )
 from kdive.jobs.models import Finalized, HandlerRegistry, JobHandlerResult
 from kdive.jobs.payloads import (
@@ -466,6 +467,7 @@ async def _open_build(
         conn, system_id, invocation=invocation_from_job(job)
     )
     set_provider_kind(binding.kind.value)
+    require_buildable(binding, system)
     recovery = await require_recoverable(conn, binding, job.kind, credential=credential)
     return _Build(conn, job, system, binding, recovery, secret_registry, credential)
 

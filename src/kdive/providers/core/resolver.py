@@ -21,7 +21,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from kdive.domain.catalog.resources import ResourceKind
 from kdive.domain.errors import CategorizedError, ErrorCategory
-from kdive.providers.core.availability import Feature, narrow, switched_off
+from kdive.providers.core.availability import Feature, narrow, require_on, switched_off
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.runtime import ProviderRuntime
 
@@ -69,22 +69,8 @@ class ProviderBinding:
     switched_off: frozenset[Feature] = frozenset()
 
     def require_on(self, feature: Feature) -> None:
-        """Refuse a switched-off ``feature`` before any effect.
-
-        Raises:
-            CategorizedError: ``CONFIGURATION_ERROR``, terminal for a job.
-        """
-        if feature in self.switched_off:
-            raise CategorizedError(
-                f"{feature.value} is switched off for this System",
-                category=ErrorCategory.CONFIGURATION_ERROR,
-                details={
-                    "reason": "capability_unsupported",
-                    "capability": feature.value,
-                    "provider": self.kind.value,
-                },
-                terminal=True,
-            )
+        """Refuse a switched-off ``feature``; see :func:`availability.require_on`."""
+        require_on(self.kind, self.switched_off, feature)
 
     @property
     def cache_key(self) -> tuple[ResourceKind, str | None]:

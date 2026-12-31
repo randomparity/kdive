@@ -273,6 +273,9 @@ def _register_systems_provision(
         request a fresh one (`allocations.release`, then `allocations.request`) for a fresh
         System. Requires contributor on the Allocation's project.
 
+        0.6.0 refuses (`capability_unsupported`) a remote-libvirt Allocation and a ppc64le
+        profile that asks for fadump.
+
         On local-libvirt the job succeeds, and the System reaches `ready`, only after the
         guest's first boot writes its readiness marker to the console — minutes on KVM, longer
         on an emulated arch. A guest that crashes or never writes it ends `failed` with
@@ -626,6 +629,9 @@ def _register_systems_reprovision(
         """Enqueue in-place reprovision for a ready System; not for creating a new System —
         use `systems.provision` instead. Requires contributor on the System's project (no
         destructive_ops opt-in).
+
+        0.6.0 refuses (`capability_unsupported`) a System on a remote-libvirt host and a ppc64le
+        profile that asks for fadump; the System stays `ready`.
 
         The System's resource kind is fixed by its allocation, so a profile whose `provider`
         section names a different kind is rejected `configuration_error` before the System
@@ -1194,6 +1200,8 @@ def _register_systems_resolve_external_boot_conflict(
         Requires admin on the System's project. Only an activation in `recovery_conflict` is
         admissible. `runs.get` reports the owning Run's current state; `systems.teardown` remains
         the recovery action when the conflict cannot be resolved.
+
+        In 0.6.0 new activations are refused on ppc64le; recovery stays available.
         """
         return await _resolve_conflict(
             pool,

@@ -66,7 +66,7 @@ from kdive.services.external_boot import (
     check_external_boot_admission,
 )
 from kdive.services.investigations.common import TERMINAL_INVESTIGATION_STATES
-from kdive.services.systems.admission import require_pinned_cpu_selectable
+from kdive.services.systems.admission import require_pinned_cpu_selectable, require_switched_on
 from kdive.services.systems.authority_owned import (
     AuthoritySystemBinding,
     authority_system_binding,
@@ -258,6 +258,12 @@ async def _reprovision_in_lock(
             suggested_next_actions=["systems.teardown", "systems.get"],
             data={"reason": "authority_system_reprovision_unsupported"},
         )
+    resource = await RESOURCES.get(conn, allocation.resource_id) if allocation.resource_id else None
+    if resource is not None:
+        try:
+            require_switched_on(resource.kind, profile, profile_policy)
+        except CategorizedError as exc:
+            return ToolResponse.failure_from_error(str(system_id), exc)
     digest = profile_digest(profile)
     dedup_key = f"{system_id}:reprovision:{digest}"
     if system.state is SystemState.REPROVISIONING:

@@ -17,6 +17,8 @@ from kdive.providers.ports.lifecycle import HotplugDeviceKind
 from tests.mcp.systems_support import provider_resolver
 
 _EVERYTHING_BUT_TRAFFIC = frozenset(Feature) - {Feature.TRAFFIC_CAPTURE}
+# A ppc64le guest still provisions; a remote host does not take a new System at all.
+_PPC64LE = frozenset(Feature) - {Feature.PROVISION}
 
 
 def _full_runtime() -> ProviderRuntime:
@@ -35,8 +37,8 @@ def _full_runtime() -> ProviderRuntime:
         (ResourceKind.LOCAL_LIBVIRT, "x86_64", frozenset({Feature.TRAFFIC_CAPTURE})),
         (ResourceKind.LOCAL_LIBVIRT, None, frozenset({Feature.TRAFFIC_CAPTURE})),
         (ResourceKind.FAULT_INJECT, "x86_64", frozenset({Feature.TRAFFIC_CAPTURE})),
-        (ResourceKind.LOCAL_LIBVIRT, "ppc64le", frozenset(Feature)),
-        (ResourceKind.FAULT_INJECT, "ppc64le", frozenset(Feature)),
+        (ResourceKind.LOCAL_LIBVIRT, "ppc64le", _PPC64LE),
+        (ResourceKind.FAULT_INJECT, "ppc64le", _PPC64LE),
         (ResourceKind.REMOTE_LIBVIRT, "x86_64", frozenset(Feature)),
         (ResourceKind.REMOTE_LIBVIRT, None, frozenset(Feature)),
     ],
