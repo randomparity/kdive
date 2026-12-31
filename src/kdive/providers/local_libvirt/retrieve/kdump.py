@@ -45,11 +45,12 @@ class HarvestOutcome(NamedTuple):
     ``core`` is the spooled complete ``vmcore`` (``dest``) when one was harvested, else ``None``.
     ``incomplete_found`` is ``True`` when the overlay held a ``vmcore-incomplete`` but no complete
     ``vmcore`` could be returned — the cause-neutral disclosure signal the caller maps to a
-    ``READINESS_FAILURE``.
+    ``READINESS_FAILURE``. ``core_written_at`` is the file time of the harvested core in the guest.
     """
 
     core: Path | None
     incomplete_found: bool
+    core_written_at: float | None = None
 
 
 @runtime_checkable
@@ -92,7 +93,7 @@ def harvest_vmcore(
             details={"size_bytes": chosen.size_bytes, "max_bytes": max_bytes},
         )
     reader.download_vmcore(overlay, chosen.path, dest)
-    return HarvestOutcome(core=dest, incomplete_found=incomplete_found)
+    return HarvestOutcome(dest, incomplete_found, chosen.mtime)
 
 
 def file_sha256_b64(path: Path) -> str:

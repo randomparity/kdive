@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+import time
+from dataclasses import dataclass, field, replace
 from typing import Literal
 
 from kdive.providers.ports.lifecycle import InstallRequest
@@ -44,6 +45,9 @@ class FakeGuest:
     crashes: int = 0  # never goes back, as the generation
     stopped: bool = False  # by a crash, although it still has its power
     dumped: tuple[int, int] | None = None  # the boot and the crash whose core kdump keeps on disk
+    # When that core was written, seconds since the epoch. Not compared between guests.
+    dumped_at: float | None = field(default=None, compare=False)
+    dumping: bool = False  # the guest is still on and writes its dump
 
     def wrote(self, text: bytes) -> FakeGuest:
         """Return the guest after its current boot added ``text`` to its log."""
@@ -55,7 +59,11 @@ class FakeGuest:
             return self
         crash = self.crashes + 1
         guest = replace(
-            self.wrote(PANIC), crashes=crash, stopped=True, dumped=(self.generation, crash)
+            self.wrote(PANIC),
+            crashes=crash,
+            stopped=True,
+            dumped=(self.generation, crash),
+            dumped_at=time.time(),
         )
         if self.booted.crash == "turns_off":
             return replace(guest, power=None)

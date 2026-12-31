@@ -133,6 +133,7 @@ class FaultInjectHotplug:
     def plug(self, domain_name: str, spec: DeviceSpec) -> PlugOutcome:
         self._require_kind(spec.kind)
         with self._lock:
+            self._inventory.require_owned(domain_name)
             domain = self._domain(domain_name)
             if domain.power is None:
                 raise _error(
@@ -157,6 +158,7 @@ class FaultInjectHotplug:
     ) -> bool:
         del kind  # the ledger already records the kind of every device it holds
         with self._lock:
+            self._inventory.require_owned(domain_name)
             domain = self._domain(domain_name)
             device = domain.devices.get(device_id)
             if device is None:
@@ -191,6 +193,7 @@ class FaultInjectHotplug:
     ) -> bool:
         del kind  # the ledger already records the kind of every device it holds
         with self._lock:
+            self._inventory.require_owned(domain_name)
             domain = self._domain(domain_name)
             device = domain.devices.get(device_id)
             if device is None:
@@ -219,6 +222,7 @@ class FaultInjectHotplug:
     ) -> bool:
         del kind
         with self._lock:
+            self._inventory.require_owned(domain_name)
             # Read the table once: the guest can lose its power meanwhile.
             devices = self._domain(domain_name).devices
             device = devices.get(device_id)

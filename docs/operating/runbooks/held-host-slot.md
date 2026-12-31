@@ -84,6 +84,27 @@ A System in `tearing_down` with external-boot history has [its own
 runbook](stuck-tearing-down-system.md). A host that takes no work although it has free slots can be
 [closed by a leaked domain](leaked-domain.md).
 
+## A domain that is not proved to be the System's
+
+On local-libvirt, these calls first check that the domain `kdive-<system-id>` carries that System's
+KDIVE metadata and root disk: `control.power`, `control.force_crash`, diagnostic SysRq, debug attach,
+SSH access, snapshots, device changes and `vmcore.fetch` with `host_dump`. A System run by the
+lifecycle authority that reports its own SSH port gets that port without the check. Installing and
+booting are not covered by this.
+A refused call ends with `domain_ownership_unproved` and changes nothing. Look at the domain as described above, then run
+the call again. The server, the reconciler and the workers need the same
+`KDIVE_LIBVIRT_ROOTFS_ROOT`; with different values every such call is refused.
+
+A provision is refused with `provision_leftovers` if the System's own domain, overlay or baseline
+directory is already there. Tear the System down and create a new one.
+
+Do not pause or resume a KDIVE guest with other tools: KDIVE does not notice it, and ending a GDB
+session can resume the guest. Do not replace the guest by hand while a debug session is open: gdb keeps
+using the saved port. A successful `cycle` only means that libvirt accepted the restart
+request; check the console, or use `reset`. If the host replaces a large console log, some console
+text can be missing, so missing text does not prove that nothing was printed. If a worker is lost
+during a power action, a forced crash or a SysRq, the System stays held until its host is restarted.
+
 ## Remote-libvirt
 
 Remote-libvirt refuses teardown until #3934, except of a System that a provider-host authority owns.

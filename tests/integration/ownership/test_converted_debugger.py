@@ -7,12 +7,20 @@ job, because a debugger call has none.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from uuid import uuid4
 
 import pytest
+from psycopg_pool import AsyncConnectionPool
 
-from kdive.domain.operations.jobs import JobKind, PowerAction
+from kdive.domain.operations.jobs import JobKind, PowerAction, dispatch_lane_for_kind
+from kdive.mcp.tools.debug.operations.runtime import DebugRuntimeResolver
+from kdive.mcp.tools.debug.sessions.lifecycle import DebugSessionHandlers
+from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from kdive.reconciler.repairs import effects as recovery
+from kdive.security.secrets.secret_registry import SecretRegistry
+from kdive.services.debug.changes import DebugChanges
 from kdive.services.effects import EffectOperation
+from tests.integration.conftest import request_context
 from tests.integration.ownership.converted import Scene, recorded, request_power, run_scene
 from tests.integration.ownership.current_install import (
     first,
@@ -30,6 +38,7 @@ from tests.integration.ownership.debugger import (
     stalled_child,
 )
 from tests.integration.ownership.service_runs import service_process
+from tests.support.effects import add_service_run
 
 type _Dsns = Callable[[str], str]
 
@@ -167,3 +176,31 @@ def test_after_an_unknown_result_the_guest_can_be_booted_again(
         assert (await call_again(world)).data["code"] == "session_outdated"
 
     run_installed(migrated_url, authority_role_dsns, drive)
+
+
+def test_an_attach_to_a_guest_of_another_system_is_refused_without_a_session(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        run = first(world)
+        assert await world.work() is not None
+        await job_row(world, await request_boot(world, run))
+        assert await world.work(lane=dispatch_lane_for_kind(JobKind.BOOT)) is not None
+        _service, credential = await add_service_run(world.owner, "server")
+        async with AsyncConnectionPool(world.dsn("kdive_server"), open=False) as pool:
+            handlers = DebugSessionHandlers.from_resolver(
+                world.resolver(),
+                runtime_resolver=DebugRuntimeResolver(
+                    world.resolver(), changes=DebugChanges(pool, credential)
+                ),
+                secret_registry=SecretRegistry(),
+            )
+            world.domains[domain_name(world.system)] = uuid4()
+            refused = await handlers.start_session(pool, request_context(), run_id=str(run))
+            assert refused.data.get("reason") == "domain_ownership_unproved", refused
+            assert not await world.rows("SELECT 1 FROM debug_sessions")
+            world.domains[domain_name(world.system)] = world.system
+            started = await handlers.start_session(pool, request_context(), run_id=str(run))
+            assert started.error_category is None, started
+
+    _drive(migrated_url, authority_role_dsns, drive)

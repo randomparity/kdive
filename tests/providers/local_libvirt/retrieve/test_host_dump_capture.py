@@ -19,13 +19,43 @@ from kdive.domain.errors import CategorizedError, ErrorCategory
 from kdive.providers.local_libvirt.retrieve import host_dump_capture, provider
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.store.objectstore import ObjectStore
-from tests.providers.local_libvirt.fakes import FakeLibvirtConn, libvirt_error
+from tests.providers.local_libvirt.fakes import (
+    FakeLibvirtConn,
+    libvirt_error,
+    owned_domain_xml,
+)
+
+
+@pytest.mark.parametrize("active", [True, False])
+def test_a_domain_of_another_system_is_refused_without_a_dump(
+    spool_root: Path, monkeypatch: pytest.MonkeyPatch, active: bool
+) -> None:
+    system_id = uuid4()
+    domain = create_autospec(libvirt.virDomain, instance=True)
+    domain.XMLDesc.return_value = owned_domain_xml(system_id, owner=uuid4())
+    domain.isActive.return_value = active
+    connection = create_autospec(libvirt.virConnect, instance=True)
+    connection.lookupByName.return_value = domain
+    monkeypatch.setattr(libvirt, "open", lambda _: connection)
+
+    with pytest.raises(CategorizedError) as error:
+        host_dump_capture._real_host_dump_capture(system_id, uuid4())
+
+    assert error.value.details["reason"] == "domain_ownership_unproved"
+    domain.coreDumpWithFormat.assert_not_called()
+    assert list(spool_root.iterdir()) == []
+    connection.close.assert_called_once()
 
 
 def test_inactive_domain_has_no_live_host_dump(monkeypatch: pytest.MonkeyPatch) -> None:
+    system_id = uuid4()
+
     class _Domain:
         def isActive(self) -> bool:
             return False
+
+        def XMLDesc(self, flags: int) -> str:
+            return owned_domain_xml(system_id)
 
     class _Connection:
         closed = False
@@ -39,7 +69,7 @@ def test_inactive_domain_has_no_live_host_dump(monkeypatch: pytest.MonkeyPatch) 
     connection = _Connection()
     monkeypatch.setattr(host_dump_capture.libvirt, "open", lambda _uri: connection)
 
-    assert host_dump_capture._real_host_dump_capture(uuid4(), uuid4()) is None
+    assert host_dump_capture._real_host_dump_capture(system_id, uuid4()) is None
     assert connection.closed is True
 
 
@@ -193,6 +223,9 @@ def test_active_capture_preserves_bytes_cleanup_and_connection(
         def isActive(self) -> bool:
             return True
 
+        def XMLDesc(self, flags: int) -> str:
+            return owned_domain_xml(system_id)
+
         def coreDumpWithFormat(self, name: str, format_: int, flags: int) -> None:
             assert format_ == libvirt.VIR_DOMAIN_CORE_DUMP_FORMAT_RAW
             assert flags == libvirt.VIR_DUMP_MEMORY_ONLY
@@ -325,12 +358,16 @@ def test_host_dump_close_control_cleans_undelivered_core(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    system_id = uuid4()
     control = signal("capture interrupted")
     paths: list[Path] = []
 
     class Domain:
         def isActive(self) -> bool:
             return True
+
+        def XMLDesc(self, flags: int) -> str:
+            return owned_domain_xml(system_id)
 
         def coreDumpWithFormat(self, name: str, _format: int, _flags: int) -> None:
             core = Path(name)
@@ -351,7 +388,7 @@ def test_host_dump_close_control_cleans_undelivered_core(
     monkeypatch.setattr(libvirt, "open", lambda _uri: Connection())
     try:
         with pytest.raises(signal) as caught:
-            host_dump_capture._real_host_dump_capture(uuid4(), uuid4())
+            host_dump_capture._real_host_dump_capture(system_id, uuid4())
         assert caught.value is control
         assert list(spool_root.iterdir()) == []
         assert "private close diagnostic" not in caplog.text
@@ -390,12 +427,16 @@ def test_a_lost_reply_leaves_the_dump_to_the_cleanup(
     spool_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """libvirt may still write the file, so the worker does not remove it."""
+    system_id = uuid4()
     fault = libvirt_error(libvirt.VIR_ERR_INTERNAL_ERROR)
     fault.err = (fault.err[0], libvirt.VIR_FROM_RPC, *fault.err[2:])
 
     class Domain:
         def isActive(self) -> bool:
             return True
+
+        def XMLDesc(self, flags: int) -> str:
+            return owned_domain_xml(system_id)
 
         def coreDumpWithFormat(self, name: str, _format: int, _flags: int) -> None:
             Path(name).write_bytes(b"part")
@@ -406,7 +447,7 @@ def test_a_lost_reply_leaves_the_dump_to_the_cleanup(
     monkeypatch.setattr(libvirt, "open", lambda _uri: connection)
     execution = uuid4()
     with pytest.raises(CategorizedError):
-        host_dump_capture._real_host_dump_capture(uuid4(), execution)
+        host_dump_capture._real_host_dump_capture(system_id, execution)
 
     spool = host_dump_capture.HostDumpSpool()
     assert spool.executions() == [execution]

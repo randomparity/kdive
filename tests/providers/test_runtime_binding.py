@@ -113,6 +113,7 @@ def test_rebinding_preserves_shared_state_and_replaces_invocation() -> None:
     assert [(owned.name, owned.system_id) for owned in inventory.owned_domains()] == [
         (domain_name(system), system)
     ]
+    cleared.provisioner.teardown(domain_name(system))  # a provision refuses a guest left (#3949)
     assert cleared.provisioner.provision(system, profile) == domain_name(system)
 
     port = configured.device_hotplug
@@ -200,6 +201,8 @@ def test_concurrent_bindings_do_not_share_invocation_draw_state(
     for port in ports:
         assert isinstance(port, FaultedProvisioning)
         monkeypatch.setattr(port, "_sleep_s", arrive)
+        # Only the draws are under test; a second guest of one System would be refused (#3949).
+        monkeypatch.setattr(port._inner, "provision", lambda *_args, **_kwargs: "")
     with ThreadPoolExecutor(max_workers=2) as executor:
         futures = [
             executor.submit(port.provision, system, cast(ProvisioningProfile, object()))

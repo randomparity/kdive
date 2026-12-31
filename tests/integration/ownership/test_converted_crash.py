@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable, Generator
 from itertools import chain, repeat
 from typing import Any
 from unittest.mock import patch
+from uuid import uuid4
 
 import psycopg
 import pytest
@@ -580,3 +581,25 @@ def test_no_crash_is_asked_for_while_the_guest_is_unknown(
         assert len(world.accepted) == 0
 
     run_scene(migrated_url, authority_role_dsns, JobKind.POWER, drive, power=PowerAction.RESET)
+
+
+def test_a_guest_of_another_system_is_not_crashed_and_the_system_stays_ready(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        name = domain_name(world.system)
+        world.domains[name] = uuid4()
+        assert await world.work() is not None
+        assert await world.work() is None, "a refused crash was repeated"
+        assert _guest(world) == FakeGuest() and not world.accepted
+        (row,) = await world.rows(
+            "SELECT j.state AS job, s.state AS system, "
+            "j.failure_context ->> 'failure_detail_reason' AS reason "
+            "FROM jobs j, systems s WHERE j.id = %s",
+            world.job.id,
+        )
+        assert (row["job"], row["system"]) == ("failed", "ready")
+        assert row["reason"] == "domain_ownership_unproved"
+        assert not await world.rows("SELECT 1 FROM guest_crashes")
+
+    _run(migrated_url, authority_role_dsns, drive)

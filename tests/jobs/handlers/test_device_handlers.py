@@ -38,7 +38,12 @@ from kdive.providers.fault_inject.lifecycle.hotplug import (
     HotplugBehaviour,
 )
 from kdive.providers.ports.handles import SystemHandle
-from kdive.providers.ports.lifecycle import DeviceHotplugger, DeviceSpec, HotplugDeviceKind
+from kdive.providers.ports.lifecycle import (
+    DeviceHotplugger,
+    DeviceSpec,
+    HotplugDeviceKind,
+    domain_ownership_refusal,
+)
 from kdive.providers.shared.runtime_paths import domain_name_for
 from kdive.security.secrets.secret_registry import SecretRegistry
 from tests.conftest import _RoleDsns
@@ -98,6 +103,23 @@ class _Failing(_Untouched):
 
     def plug(self, domain_name: str, spec: DeviceSpec) -> Any:
         raise CategorizedError(self._message, category=ErrorCategory.INFRASTRUCTURE_FAILURE)
+
+
+class _Unowned(_Untouched):
+    """A port that finds another System's domain under the System's name."""
+
+    def plug(self, domain_name: str, spec: DeviceSpec) -> Any:
+        raise domain_ownership_refusal(domain_name)
+
+    def unplug(
+        self,
+        domain_name: str,
+        device_id: str,
+        provider_handle: str | None,
+        *,
+        kind: HotplugDeviceKind,
+    ) -> bool:
+        raise domain_ownership_refusal(domain_name)
 
 
 @dataclass
@@ -625,6 +647,35 @@ def test_a_slow_first_commit_does_not_hide_a_plug_result(
         assert result == str(device_id)
         assert delays == [_SLOW_COMMIT_S]
         assert await env.state(device_id) is _ATTACHED
+
+    _run(migrated_url, authority_role_dsns, scenario)
+
+
+def test_a_plug_into_a_guest_of_another_system_drops_the_row(
+    migrated_url: str, authority_role_dsns: _RoleDsns
+) -> None:
+    async def scenario(env: _Env) -> None:
+        device_id = await env.add_row(SystemDeviceState.PLUGGING)
+
+        error = await _raises(env.plug(_Unowned(), device_id))
+
+        assert error.details["reason"] == "domain_ownership_unproved"
+        assert await env.row(device_id) is None
+
+    _run(migrated_url, authority_role_dsns, scenario)
+
+
+@pytest.mark.parametrize("from_state", [_ATTACHED, _FAILED])
+def test_an_unplug_from_a_guest_of_another_system_returns_the_row(
+    migrated_url: str, authority_role_dsns: _RoleDsns, from_state: SystemDeviceState
+) -> None:
+    async def scenario(env: _Env) -> None:
+        device_id = await env.add_plugged(env.port(), SystemDeviceState.UNPLUGGING)
+
+        error = await _raises(env.unplug(_Unowned(), device_id, from_state))
+
+        assert error.details["reason"] == "domain_ownership_unproved"
+        assert await env.state(device_id) is from_state
 
     _run(migrated_url, authority_role_dsns, scenario)
 

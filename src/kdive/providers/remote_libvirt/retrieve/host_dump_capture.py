@@ -425,7 +425,11 @@ class _HostDumpPersister:
             execution_id=execution_id,
         )
         return CaptureOutput(
-            raw=raw, redacted=redacted, vmcore_build_id=build_id, raw_size_bytes=raw_size_bytes
+            raw=raw,
+            redacted=redacted,
+            vmcore_build_id=build_id,
+            raw_size_bytes=raw_size_bytes,
+            core_written_at=None,
         )
 
     def _dmesg_best_effort(self, spool: Path, system_id: UUID) -> bytes:

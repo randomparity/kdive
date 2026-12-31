@@ -10,6 +10,7 @@ from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.fault_inject.inventory import FaultInjectInventory
 from kdive.providers.fault_inject.work import FaultInjectWork
 from kdive.providers.ports.handles import SystemHandle
+from kdive.providers.ports.lifecycle import provision_leftovers_refusal
 from kdive.providers.ports.work_status import RecordedChange
 from kdive.serialization import JsonValue
 
@@ -56,6 +57,8 @@ class FaultInjectProvisioning:
         del profile, overlay_customizers, bootstrap_pubkey, job_id
         domain = domain_name(system_id)
         self._inventory.require_owned(domain)
+        if self._inventory.system_id_of(domain) is not None:
+            raise provision_leftovers_refusal(system_id, ["domain"])
         self._work.run(self._change("provision"), system_id, domain, ("create",), self._host)
         return domain
 

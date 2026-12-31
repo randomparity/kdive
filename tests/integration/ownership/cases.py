@@ -54,6 +54,7 @@ from tests.integration.ownership.workers import (
 )
 from tests.mcp._seed import seed_run_on_system
 from tests.reconciler.conftest import seed_run
+from tests.support.effects import save_seen_crash
 
 AUTH = Authorizing(principal="user-1", agent_session="s", project="proj")
 OPERATIONS = {
@@ -220,6 +221,7 @@ async def setup(
     async with pool.connection() as conn:
         if capture_run:
             await conn.execute("INSERT INTO vmcore_retention_baseline(mode) VALUES ('fresh')")
+            await save_seen_crash(conn, system)
             await conn.execute(
                 "UPDATE investigations SET state='open' WHERE id=(SELECT "
                 "investigation_id FROM runs WHERE id=%s)",

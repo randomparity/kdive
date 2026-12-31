@@ -92,8 +92,11 @@ LIBVIRT_ROOTFS_ROOT = Setting(
     parse=_absolute_runtime_root,
     default="/var/lib/kdive/rootfs",
     group="local-libvirt",
-    processes=frozenset({"worker"}),
-    help="Fixed local root containing per-System overlays for this worker process.",
+    processes=_RT | {"server"},
+    help=(
+        "Fixed local root containing per-System overlays. The server and the reconciler compare a "
+        "local guest's root disk with it before they use the guest, so all need the same value."
+    ),
 )
 LIBVIRT_CONSOLE_ROOT = Setting(
     name="KDIVE_LIBVIRT_CONSOLE_ROOT",

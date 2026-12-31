@@ -133,7 +133,9 @@ def _capture_output(run_id: str, method: CaptureMethod, execution_id: UUID) -> C
         version_id="test-version",
         sha256_b64="redacted-digest",
     )
-    return CaptureOutput(raw=raw, redacted=red, vmcore_build_id="deadbeef", raw_size_bytes=512)
+    return CaptureOutput(
+        raw=raw, redacted=red, vmcore_build_id="deadbeef", raw_size_bytes=512, core_written_at=None
+    )
 
 
 class _FakeRetriever:

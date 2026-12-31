@@ -185,7 +185,11 @@ class _RetrieveProvider:
             "key", "etag", Sensitivity.SENSITIVE, "vmcore", version_id="test-version"
         )
         return CaptureOutput(
-            raw=artifact, redacted=artifact, vmcore_build_id="deadbeef", raw_size_bytes=0
+            raw=artifact,
+            redacted=artifact,
+            vmcore_build_id="deadbeef",
+            raw_size_bytes=0,
+            core_written_at=None,
         )
 
     def run_crash_postmortem(

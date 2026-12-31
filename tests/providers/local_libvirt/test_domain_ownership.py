@@ -2,20 +2,43 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
+from unittest import mock
 from uuid import UUID
 
 import libvirt
 import pytest
 
 from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.domain.operations.jobs import PowerAction
+from kdive.providers.local_libvirt.lifecycle import hotplug as hotplug_module
 from kdive.providers.local_libvirt.lifecycle.boot.owned_domain import require_owned_domain
-from kdive.providers.local_libvirt.lifecycle.hotplug import LocalDeviceVolumes
+from kdive.providers.local_libvirt.lifecycle.connect import (
+    LocalLibvirtConnect,
+    _resolve_endpoint_via,
+    _resolve_ssh_endpoint_via,
+)
+from kdive.providers.local_libvirt.lifecycle.control import LocalLibvirtControl
+from kdive.providers.local_libvirt.lifecycle.guest_crash import LocalLibvirtGuestCrash
+from kdive.providers.local_libvirt.lifecycle.hotplug import LocalDeviceVolumes, build_local_hotplug
 from kdive.providers.local_libvirt.lifecycle.snapshot import LocalLibvirtSnapshotter
-from kdive.providers.shared.runtime_paths import domain_name_for, overlay_name, overlay_path
+from kdive.providers.ports.handles import SystemHandle
+from kdive.providers.ports.lifecycle import (
+    DebugTransportKind,
+    DeviceHotplugger,
+    DeviceSpec,
+    HotplugDeviceKind,
+)
+from kdive.providers.shared.runtime_paths import (
+    domain_name_for,
+    overlay_name,
+    overlay_path,
+    read_boot_log,
+)
 from tests.providers.local_libvirt.fakes import libvirt_error, owned_domain_xml
 
 _SYS = UUID("11111111-1111-1111-1111-111111111111")
@@ -185,3 +208,113 @@ def test_a_symlink_is_not_the_systems_overlay(name: str, tmp_path: Path) -> None
 
     with pytest.raises(CategorizedError):
         _require_owned(str(tmp_path / name), str(tmp_path))
+
+
+class _Untouchable:
+    """A domain that may only be read: any other call on it is a failure."""
+
+    def __init__(self, xml: str) -> None:
+        self.xml = xml
+        self.calls: list[str] = []
+
+    def XMLDesc(self, flags: int = 0) -> str:  # noqa: N802
+        return self.xml
+
+    def __getattr__(self, name: str) -> Callable[..., Any]:
+        self.calls.append(name)
+        return lambda *_args, **_kwargs: pytest.fail(f"{name} was called")
+
+
+def _control(conn: Any, prepared: list[str]) -> LocalLibvirtControl:
+    return LocalLibvirtControl(
+        connect=lambda: conn, prepare_console=prepared.append, ensure_event_loop=lambda: None
+    )
+
+
+def _power(action: PowerAction) -> Callable[[Any, list[str], Path], object]:
+    return lambda conn, prepared, _root: _control(conn, prepared).power(_NAME, action)
+
+
+def _crash_port(conn: Any, root: Path) -> LocalLibvirtGuestCrash:
+    log = root / "console.log"
+    log.write_bytes(b"[    1.000000] Kernel panic - not syncing: NMI\n")
+    return LocalLibvirtGuestCrash(
+        connect=lambda: conn, console_log=lambda _system: log, sleep=lambda _s: None
+    )
+
+
+def _crashed_since(conn: Any, prepared: list[str], root: Path) -> object:
+    port = _crash_port(conn, root)
+    boot, _text = read_boot_log(root / "console.log")
+    return port.crashed_since(_NAME, json.dumps({"boot": boot, "size": 0, "ssh": False}))
+
+
+def _transport(kind: DebugTransportKind) -> Callable[[Any, list[str], Path], object]:
+    def open_(conn: Any, _prepared: list[str], _root: Path) -> object:
+        connector = LocalLibvirtConnect(
+            resolve_endpoint=_resolve_endpoint_via(lambda: conn),
+            resolve_ssh_endpoint=_resolve_ssh_endpoint_via(lambda: conn),
+        )
+        return connector.open_transport(SystemHandle(_NAME), kind)
+
+    return open_
+
+
+def _snapshot(
+    change: Callable[[LocalLibvirtSnapshotter], object],
+) -> Callable[[Any, list[str], Path], object]:
+    return lambda conn, prepared, _root: change(
+        LocalLibvirtSnapshotter(connect=lambda: conn, prepare_console=prepared.append)
+    )
+
+
+_DEVICE = "33333333-3333-3333-3333-333333333333"
+_DISK_KIND = HotplugDeviceKind.DISK
+
+
+def _device(
+    change: Callable[[DeviceHotplugger], object],
+) -> Callable[[Any, list[str], Path], object]:
+    def apply(conn: Any, _prepared: list[str], root: Path) -> object:
+        port = build_local_hotplug(host_uri="test:///", volumes=LocalDeviceVolumes(str(root)))
+        with mock.patch.object(hotplug_module.libvirt, "open", return_value=conn):
+            return change(port)
+
+    return apply
+
+
+_OPERATIONS: dict[str, Callable[[Any, list[str], Path], object]] = {
+    **{f"power {action.value}": _power(action) for action in PowerAction},
+    "forced crash": lambda conn, prepared, _root: _control(conn, prepared).force_crash(_NAME),
+    "SysRq": lambda conn, prepared, _root: _control(conn, prepared).diagnostic_sysrq(_NAME, "m"),
+    "crash mark": lambda conn, _prepared, root: _crash_port(conn, root).mark(_NAME),
+    "crash read": _crashed_since,
+    "gdb port": _transport("gdbstub"),
+    "SSH port": _transport("drgn-live"),
+    "snapshot create": _snapshot(lambda port: port.create(_NAME, "cp", include_memory=True)),
+    "snapshot revert": _snapshot(lambda port: port.revert(_NAME, "cp", start_paused=False)),
+    "snapshot delete": _snapshot(lambda port: port.delete(_NAME, "cp")),
+    "plug": _device(
+        lambda port: port.plug(_NAME, DeviceSpec(_DISK_KIND, _DEVICE, network=None, size_gb=1))
+    ),
+    "unplug": _device(lambda port: port.unplug(_NAME, _DEVICE, None, kind=_DISK_KIND)),
+    "attachment read": _device(
+        lambda port: port.is_attached(_NAME, _DEVICE, None, kind=_DISK_KIND)
+    ),
+}
+
+
+@pytest.mark.parametrize("operation", _OPERATIONS.values(), ids=_OPERATIONS)
+@pytest.mark.parametrize("xml", list(_FOREIGN.values()), ids=list(_FOREIGN))
+def test_a_domain_that_is_not_the_systems_is_only_read(
+    xml: str, operation: Callable[[Any, list[str], Path], object], tmp_path: Path
+) -> None:
+    domain = _Untouchable(xml)
+    prepared: list[str] = []
+
+    with pytest.raises(CategorizedError) as caught:
+        operation(_Conn(cast(Any, domain)), prepared, tmp_path)
+
+    assert caught.value.category is ErrorCategory.CONFLICT
+    assert caught.value.details["reason"] == "domain_ownership_unproved"
+    assert (domain.calls, prepared) == ([], [])

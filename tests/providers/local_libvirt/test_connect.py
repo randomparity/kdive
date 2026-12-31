@@ -6,6 +6,7 @@ Gdbstub reservation is metadata-only; real libvirt/SSH seams are injected.
 from __future__ import annotations
 
 from typing import cast
+from uuid import uuid4
 
 import libvirt
 import pytest
@@ -21,7 +22,8 @@ from kdive.providers.ports.lifecycle import (
     DebugTransportKind,
     TransportHandleData,
 )
-from tests.providers.local_libvirt.fakes import libvirt_error
+from kdive.providers.shared.runtime_paths import domain_name_for
+from tests.providers.local_libvirt.fakes import libvirt_error, owned_domain_xml
 
 # --- TransportHandleData codec -------------------------------------------------------------
 
@@ -66,7 +68,8 @@ def _connector(*, host: str = "127.0.0.1", port: int = 1234) -> LocalLibvirtConn
     return LocalLibvirtConnect(resolve_endpoint=lambda _system: (host, port))
 
 
-_SYSTEM = SystemHandle("kdive-x")
+_SYSTEM_ID = uuid4()
+_SYSTEM = SystemHandle(domain_name_for(_SYSTEM_ID))
 
 
 def test_open_transport_non_gdbstub_kind_is_configuration_error_without_probing() -> None:
@@ -142,12 +145,13 @@ class _FakeGdbConn:
 def _gdb_xml(port: int) -> str:
     from kdive.providers.shared.libvirt_xml import QEMU_NS
 
-    return (
-        f"<domain xmlns:qemu='{QEMU_NS}'><qemu:commandline>"
+    commandline = (
+        f"<qemu:commandline xmlns:qemu='{QEMU_NS}'>"
         "<qemu:arg value='-gdb'/>"
         f"<qemu:arg value='tcp:127.0.0.1:{port}'/>"
-        "</qemu:commandline></domain>"
+        "</qemu:commandline>"
     )
+    return owned_domain_xml(_SYSTEM_ID, os=commandline)
 
 
 def test_resolve_endpoint_reads_the_recorded_port_from_the_live_domain() -> None:
@@ -168,19 +172,19 @@ def test_resolve_endpoint_absent_domain_is_configuration_error() -> None:
 
 def test_resolve_endpoint_without_a_recorded_port_is_configuration_error() -> None:
     # A System provisioned without debug.gdbstub records no port — actionable, not a missing dep.
-    conn = _FakeGdbConn(domain=_FakeGdbDomain("<domain/>"))
+    conn = _FakeGdbConn(domain=_FakeGdbDomain(owned_domain_xml(_SYSTEM_ID)))
     resolver = connect_mod._resolve_endpoint_via(lambda: conn)
     with pytest.raises(CategorizedError) as exc:
         resolver(_SYSTEM)
     assert exc.value.category is ErrorCategory.CONFIGURATION_ERROR
 
 
-def test_resolve_endpoint_malformed_xml_is_infrastructure_failure() -> None:
+def test_resolve_endpoint_malformed_xml_is_refused_as_unproved_ownership() -> None:
     conn = _FakeGdbConn(domain=_FakeGdbDomain("<domain"))
     resolver = connect_mod._resolve_endpoint_via(lambda: conn)
     with pytest.raises(CategorizedError) as exc:
         resolver(_SYSTEM)
-    assert exc.value.category is ErrorCategory.INFRASTRUCTURE_FAILURE
+    assert exc.value.category is ErrorCategory.CONFLICT
 
 
 def test_resolve_endpoint_other_libvirt_error_is_infrastructure_failure() -> None:
@@ -477,12 +481,13 @@ def test_real_ssh_connect_false_when_peer_sends_no_banner(
 def _ssh_xml(port: int) -> str:
     from kdive.providers.shared.libvirt_xml import QEMU_NS
 
-    return (
-        f"<domain xmlns:qemu='{QEMU_NS}'><qemu:commandline>"
+    commandline = (
+        f"<qemu:commandline xmlns:qemu='{QEMU_NS}'>"
         "<qemu:arg value='-netdev'/>"
         f"<qemu:arg value='user,id=kdivessh,restrict=on,hostfwd=tcp:127.0.0.1:{port}-:22'/>"
-        "</qemu:commandline></domain>"
+        "</qemu:commandline>"
     )
+    return owned_domain_xml(_SYSTEM_ID, os=commandline)
 
 
 def test_resolve_ssh_endpoint_reads_the_recorded_port_from_the_live_domain() -> None:
@@ -508,7 +513,7 @@ def test_resolve_ssh_endpoint_absent_domain_is_configuration_error() -> None:
 
 def test_resolve_ssh_endpoint_without_a_recorded_port_is_configuration_error() -> None:
     # A domain with no recorded loopback SSH forward is actionable (reprovision), not a missing dep.
-    conn = _FakeGdbConn(domain=_FakeGdbDomain("<domain/>"))
+    conn = _FakeGdbConn(domain=_FakeGdbDomain(owned_domain_xml(_SYSTEM_ID)))
     resolver = connect_mod._resolve_ssh_endpoint_via(lambda: conn)
     with pytest.raises(CategorizedError) as exc:
         resolver(_SYSTEM)
@@ -518,12 +523,12 @@ def test_resolve_ssh_endpoint_without_a_recorded_port_is_configuration_error() -
     assert "reprovision" in str(exc.value)
 
 
-def test_resolve_ssh_endpoint_malformed_xml_is_infrastructure_failure() -> None:
+def test_resolve_ssh_endpoint_malformed_xml_is_refused_as_unproved_ownership() -> None:
     conn = _FakeGdbConn(domain=_FakeGdbDomain("<domain"))
     resolver = connect_mod._resolve_ssh_endpoint_via(lambda: conn)
     with pytest.raises(CategorizedError) as exc:
         resolver(_SYSTEM)
-    assert exc.value.category is ErrorCategory.INFRASTRUCTURE_FAILURE
+    assert exc.value.category is ErrorCategory.CONFLICT
 
 
 def test_resolve_ssh_endpoint_other_libvirt_error_is_infrastructure_failure() -> None:
@@ -545,7 +550,14 @@ def test_real_resolve_ssh_endpoint_is_wired_not_the_deferred_stub(
     # wiring without invoking the `live_vm`-gated SSH probe.
     conn = _FakeGdbConn(domain=_FakeGdbDomain(_ssh_xml(40022)))
     monkeypatch.setattr(connect_mod.libvirt, "open", lambda _uri: conn)
-    monkeypatch.setattr(connect_mod.config, "require", lambda _setting: "qemu:///system")
+    require = connect_mod.config.require
+    monkeypatch.setattr(
+        connect_mod.config,
+        "require",
+        lambda setting: (
+            "qemu:///system" if setting is connect_mod.LIBVIRT_URI else require(setting)
+        ),
+    )
     assert connect_mod._real_resolve_ssh_endpoint(_SYSTEM) == ("127.0.0.1", 40022)
 
 
