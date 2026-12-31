@@ -46,7 +46,10 @@ the time limit of the boot (15 minutes by default with KVM); `jobs.cancel` does 
 If the result of a boot cannot be found out, only its job fails and KDIVE does not repeat it. The Run
 keeps its state: after `systems.reprovision`, install and boot it again. A boot fails with
 `unexpected_kernel` if the provider can tell that the guest runs another kernel than the one that the
-Run installed. The libvirt providers cannot tell yet, so nothing is checked there.
+Run installed. local-libvirt checks which kernel file the VM was started with. It does not read the
+identity of the kernel from inside the guest. It checks nothing if the guest is off at the end of the
+boot. remote-libvirt checks nothing. If a snapshot restore brought back an earlier kernel, another
+boot fails the same way: call `systems.reprovision`, then install and boot.
 
 An install counts only for the guest that it was made in, and only until another Run installs its
 kernel in the same System. After that `runs.boot` is refused, and a boot that was already queued

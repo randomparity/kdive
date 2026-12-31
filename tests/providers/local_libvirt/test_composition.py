@@ -38,6 +38,7 @@ from kdive.providers.local_libvirt.lifecycle.boot.readiness import (
     LocalExternalBootReadiness,
     prepare_console_readiness_window,
 )
+from kdive.providers.local_libvirt.lifecycle.boot.running_kernel import LocalLibvirtRunningKernel
 from kdive.providers.local_libvirt.lifecycle.boot.session import (
     CleanupPayloads,
     LocalExternalBootSessionFactory,
@@ -148,6 +149,12 @@ def test_configuring_a_recovery_root_does_not_advertise_external_boot(
     # this one while the getattr form silently passes.
     assert hasattr(runtime, "external_boot")
     assert runtime.external_boot is None
+
+
+def test_build_runtime_wires_the_running_kernel_check() -> None:
+    runtime = composition.build_runtime(secret_registry=SecretRegistry())
+
+    assert isinstance(runtime.running_kernel, LocalLibvirtRunningKernel)
 
 
 def test_build_runtime_wires_local_ports_and_capabilities() -> None:

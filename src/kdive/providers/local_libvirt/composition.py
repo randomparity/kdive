@@ -74,6 +74,7 @@ from kdive.providers.local_libvirt.lifecycle.boot.readiness import (
     prepare_console_readiness_window,
 )
 from kdive.providers.local_libvirt.lifecycle.boot.recovery import RealGuestRecoveryWriter
+from kdive.providers.local_libvirt.lifecycle.boot.running_kernel import LocalLibvirtRunningKernel
 from kdive.providers.local_libvirt.lifecycle.boot.session import (
     CleanupPayloads,
     Connect,
@@ -506,6 +507,7 @@ def build_runtime(
         connector=connector,
         controller=controller,
         guest_crash=LocalLibvirtGuestCrash.from_env(),
+        running_kernel=LocalLibvirtRunningKernel.from_env(),
         retriever=retrieve,
         crash_postmortem=retrieve,
         vmcore_introspector=vmcore_introspector,
