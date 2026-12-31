@@ -7,7 +7,8 @@ debug-session seed helpers and the shared ``migrated_url`` Postgres fixture.
 
 `live_vm`-gated (bzimage family, ADR-0392): the operator points ``KDIVE_LIVE_VM_BZIMAGE`` at a
 kernel image that panics early in boot (no usable rootfs), optionally overriding
-``KDIVE_LIBVIRT_URI`` (default ``qemu:///session`` so it needs no root).
+``KDIVE_LIBVIRT_URI`` for the family contract. The domain itself runs on ``qemu:///session``
+(``LIVE_DEBUG_URI``), so it needs no root and no reconciler lists it.
 """
 
 from __future__ import annotations
@@ -16,16 +17,23 @@ import asyncio
 import subprocess
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import pytest
 
 from kdive.domain.capacity.state import SystemState
 from kdive.mcp.tools.debug.sessions import lifecycle as debug_tools
 from kdive.providers.local_libvirt.lifecycle.connect import LocalLibvirtConnect
+from kdive.providers.shared.runtime_paths import domain_name_for
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.testing.live_vm import boot_gdbstub_domain
 from tests.live_vm import require_live_vm_bzimage
-from tests.mcp.debug.live_support import render_panicking_domain
+from tests.mcp.debug.live_support import (
+    LIVE_DEBUG_URI,
+    render_panicking_domain,
+    system_disk,
+    use_live_debug_daemon,
+)
 from tests.mcp.debug.session_support import (
     PROFILE_POLICY,
     fixed_runtimes,
@@ -56,8 +64,9 @@ def test_live_vm_start_session_attaches_to_halted_early_boot_crash(  # pragma: n
     except ImportError:
         pytest.skip("libvirt-python unavailable")
 
-    monkeypatch.setenv("KDIVE_LIBVIRT_URI", contract.libvirt_uri)
-    disk = tmp_path / "garbage.qcow2"
+    use_live_debug_daemon(monkeypatch, tmp_path)
+    system_id = uuid4()
+    disk = system_disk(tmp_path, system_id)
     console = tmp_path / "console.log"
     console.write_text("")
     subprocess.run(
@@ -66,13 +75,23 @@ def test_live_vm_start_session_attaches_to_halted_early_boot_crash(  # pragma: n
 
     profile = live_profile(arch)
     final_xml = render_panicking_domain(
-        bzimage=str(contract.bzimage), disk=disk, console=console, profile_data=profile
+        system_id=system_id,
+        bzimage=str(contract.bzimage),
+        disk=disk,
+        console=console,
+        profile_data=profile,
     )
 
     async def _drive() -> Any:
         async with pool(migrated_url) as db_pool:
             alloc_id = await granted_allocation(db_pool)
-            sys_id = await seed_system(db_pool, alloc_id, SystemState.READY, profile=profile)
+            sys_id = await seed_system(
+                db_pool,
+                alloc_id,
+                SystemState.READY,
+                profile=profile,
+                domain_name=domain_name_for(system_id),
+            )
             run_id = await seed_run(
                 db_pool, sys_id, boot_result={"boot_outcome": "crashed_halted_live"}
             )
@@ -94,7 +113,7 @@ def test_live_vm_start_session_attaches_to_halted_early_boot_crash(  # pragma: n
 
     with boot_gdbstub_domain(
         final_xml,
-        uri=contract.libvirt_uri,
+        uri=LIVE_DEBUG_URI,
         wait_for="panic",
         console_log=console,
     ):

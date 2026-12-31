@@ -137,12 +137,12 @@ def test_cached_debug_engine_does_not_reuse_operation_invocation(
         return decide(engine, system_id=system_id, plane=plane, attempt=attempt)
 
     monkeypatch.setattr(FaultEngine, "decide", observe)
-    system = uuid4()
     for binding, invocation in zip(bindings, invocations, strict=True):
         port = binding.runtime.provisioner
         assert isinstance(port, FaultedProvisioning)
         assert port._invocation == invocation
-        port.provision(system, cast(ProvisioningProfile, object()))
+        # One System each: a second guest of one System would be refused (#3949).
+        port.provision(uuid4(), cast(ProvisioningProfile, object()))
     assert observed == [2, 3]
 
 

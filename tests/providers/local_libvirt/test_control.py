@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+from uuid import uuid4
 
 import libvirt
 import pytest
@@ -13,12 +14,28 @@ from kdive.domain.operations.sysrq import SYSRQ_HEADERS
 from kdive.providers.local_libvirt.lifecycle import control as control_module
 from kdive.providers.local_libvirt.lifecycle.control import LocalLibvirtControl
 from kdive.providers.local_libvirt.settings import LIBVIRT_TCG_DEADLINE_MULTIPLIER
+from kdive.providers.shared.runtime_paths import domain_name_for
 from tests.providers.local_libvirt.fakes import (
     FakeConsoleStream,
     FakeDomain,
     FakeLibvirtConn,
     libvirt_error,
+    owned_domain_xml,
 )
+
+_SYSTEM_ID = uuid4()
+_NAME = domain_name_for(_SYSTEM_ID)
+_OWNER = str(_SYSTEM_ID)
+
+
+def _xml(
+    *,
+    domain_type: str | None = "kvm",
+    os: str = '<os><type arch="x86_64" machine="q35">hvm</type></os>',
+) -> str:
+    """The System's own definition, with the domain type and ``<os>`` the adapter reads."""
+    opening = "<domain>" if domain_type is None else f'<domain type="{domain_type}">'
+    return owned_domain_xml(_SYSTEM_ID, os=os).replace("<domain>", opening, 1)
 
 
 class _Clock:
@@ -68,9 +85,9 @@ def _control(
     ],
 )
 def test_power_maps_to_libvirt_call(action: PowerAction, expected_calls: list[str]) -> None:
-    domain = FakeDomain(domain_name="kdive-x", system_id="x")
+    domain = FakeDomain(domain_name=_NAME, system_id=_OWNER, xml_desc=_xml())
     control, domain = _control(domain)
-    control.power("kdive-x", action)
+    control.power(_NAME, action)
     assert domain is not None and domain.calls == expected_calls
 
 
@@ -78,20 +95,21 @@ def test_power_on_running_domain_never_truncates() -> None:
     # A no-op power-on of an already-running guest must not wipe its live boot window
     # (ADR-0576): the OPERATION_INVALID from create stays swallowed and no truncate ran.
     domain = FakeDomain(
-        domain_name="kdive-x",
-        system_id="x",
+        domain_name=_NAME,
+        system_id=_OWNER,
+        xml_desc=_xml(),
         active=True,
         raise_on={"create": libvirt.VIR_ERR_OPERATION_INVALID},
     )
     control, domain = _control(domain)
-    control.power("kdive-x", PowerAction.ON)  # no raise
+    control.power(_NAME, PowerAction.ON)  # no raise
     assert domain is not None and domain.calls == ["create"]
 
 
 def test_power_off_running_guest_requests_clean_shutdown() -> None:
-    domain = FakeDomain(domain_name="kdive-x", system_id="x", active=True)
+    domain = FakeDomain(domain_name=_NAME, system_id=_OWNER, xml_desc=_xml(), active=True)
     control, _ = _control(domain)
-    control.power("kdive-x", PowerAction.OFF)
+    control.power(_NAME, PowerAction.OFF)
     assert domain.calls == ["shutdown"]
 
 
@@ -102,14 +120,14 @@ def test_power_off_timeout_uses_domain_accel_and_destroys(
     monkeypatch.setenv(LIBVIRT_TCG_DEADLINE_MULTIPLIER.name, "2.0")
     clock = _Clock()
     domain = FakeDomain(
-        domain_name="kdive-x",
-        system_id="x",
+        domain_name=_NAME,
+        system_id=_OWNER,
         active=True,
         honours_shutdown=False,
-        xml_desc=f'<domain type="{domain_type}"/>',
+        xml_desc=_xml(domain_type=domain_type),
     )
     control, _ = _control(domain, clock=clock)
-    control.power("kdive-x", PowerAction.OFF)
+    control.power(_NAME, PowerAction.OFF)
     assert clock.now == expected_s
     assert domain.calls[0] == "shutdown"
     assert domain.calls[-1] == "destroy"
@@ -117,29 +135,31 @@ def test_power_off_timeout_uses_domain_accel_and_destroys(
 
 def test_power_off_refused_shutdown_destroys() -> None:
     domain = FakeDomain(
-        domain_name="kdive-x",
-        system_id="x",
+        domain_name=_NAME,
+        system_id=_OWNER,
+        xml_desc=_xml(),
         active=True,
         raise_on={"shutdown": libvirt.VIR_ERR_OPERATION_FAILED},
     )
     control, _ = _control(domain)
-    control.power("kdive-x", PowerAction.OFF)
+    control.power(_NAME, PowerAction.OFF)
     assert domain.calls == ["shutdown", "destroy"]
 
 
-def test_power_off_already_shutoff_ignores_malformed_xml() -> None:
-    domain = FakeDomain(domain_name="kdive-x", system_id="x", xml_desc="<not XML")
+def test_power_off_already_shutoff_does_not_need_a_domain_type() -> None:
+    domain = FakeDomain(domain_name=_NAME, system_id=_OWNER, xml_desc=_xml(domain_type=None))
     control, _ = _control(domain)
-    control.power("kdive-x", PowerAction.OFF)
+    control.power(_NAME, PowerAction.OFF)
     assert domain.calls == []
 
 
-@pytest.mark.parametrize("xml", ["<not XML", "<domain/>", '<domain type="unknown"/>'])
-def test_power_off_active_invalid_xml_is_control_failure(xml: str) -> None:
-    domain = FakeDomain(domain_name="kdive-x", system_id="x", active=True, xml_desc=xml)
+@pytest.mark.parametrize("domain_type", [None, "unknown"])
+def test_power_off_active_without_a_known_type_is_control_failure(domain_type: str | None) -> None:
+    xml = _xml(domain_type=domain_type)
+    domain = FakeDomain(domain_name=_NAME, system_id=_OWNER, active=True, xml_desc=xml)
     control, _ = _control(domain)
     with pytest.raises(CategorizedError) as exc:
-        control.power("kdive-x", PowerAction.OFF)
+        control.power(_NAME, PowerAction.OFF)
     assert exc.value.category is ErrorCategory.CONTROL_FAILURE
     assert domain.calls == []
 
@@ -149,47 +169,50 @@ def test_power_off_unreadable_xml_is_control_failure() -> None:
         def XMLDesc(self, flags: int = 0) -> str:  # noqa: N802
             raise libvirt_error(libvirt.VIR_ERR_INTERNAL_ERROR)
 
-    domain = UnreadableDomain(domain_name="kdive-x", system_id="x", active=True)
+    domain = UnreadableDomain(domain_name=_NAME, system_id=_OWNER, xml_desc=_xml(), active=True)
     control, _ = _control(domain)
     with pytest.raises(CategorizedError) as exc:
-        control.power("kdive-x", PowerAction.OFF)
+        control.power(_NAME, PowerAction.OFF)
     assert exc.value.category is ErrorCategory.CONTROL_FAILURE
     assert domain.calls == []
 
 
 def test_power_off_failed_destroy_is_control_failure() -> None:
     domain = FakeDomain(
-        domain_name="kdive-x",
-        system_id="x",
+        domain_name=_NAME,
+        system_id=_OWNER,
+        xml_desc=_xml(),
         active=True,
         run_state=libvirt.VIR_DOMAIN_PAUSED,
         raise_on={"destroy": libvirt.VIR_ERR_INTERNAL_ERROR},
     )
     control, _ = _control(domain)
     with pytest.raises(CategorizedError) as exc:
-        control.power("kdive-x", PowerAction.OFF)
+        control.power(_NAME, PowerAction.OFF)
     assert exc.value.category is ErrorCategory.CONTROL_FAILURE
     assert domain.calls == ["destroy"]
 
 
 def test_power_on_already_running_swallowed() -> None:
     domain = FakeDomain(
-        domain_name="kdive-x",
-        system_id="x",
+        domain_name=_NAME,
+        system_id=_OWNER,
+        xml_desc=_xml(),
         raise_on={"create": libvirt.VIR_ERR_OPERATION_INVALID},
     )
     control, _ = _control(domain)
-    control.power("kdive-x", PowerAction.ON)  # no raise
+    control.power(_NAME, PowerAction.ON)  # no raise
 
 
 def test_power_off_not_running_swallowed() -> None:
     domain = FakeDomain(
-        domain_name="kdive-x",
-        system_id="x",
+        domain_name=_NAME,
+        system_id=_OWNER,
+        xml_desc=_xml(),
         raise_on={"destroy": libvirt.VIR_ERR_OPERATION_INVALID},
     )
     control, _ = _control(domain)
-    control.power("kdive-x", PowerAction.OFF)  # no raise
+    control.power(_NAME, PowerAction.OFF)  # no raise
 
 
 def test_power_absent_domain_is_control_failure() -> None:
@@ -204,23 +227,24 @@ def test_power_absent_domain_is_control_failure() -> None:
 
 def test_power_other_libvirt_error_is_control_failure() -> None:
     domain = FakeDomain(
-        domain_name="kdive-x",
-        system_id="x",
+        domain_name=_NAME,
+        system_id=_OWNER,
+        xml_desc=_xml(),
         raise_on={"reset": libvirt.VIR_ERR_INTERNAL_ERROR},
     )
     control, _ = _control(domain)
     with pytest.raises(CategorizedError) as exc:
-        control.power("kdive-x", PowerAction.RESET)
+        control.power(_NAME, PowerAction.RESET)
     assert exc.value.category is ErrorCategory.CONTROL_FAILURE
     # The apply-power failure verb is derived from the action value and the domain is named.
     assert str(exc.value) == "libvirt error reset-ing domain"
-    assert exc.value.details == {"domain": "kdive-x"}
+    assert exc.value.details == {"domain": _NAME}
 
 
 def test_force_crash_injects_nmi() -> None:
-    domain = FakeDomain(domain_name="kdive-x", system_id="x")
+    domain = FakeDomain(domain_name=_NAME, system_id=_OWNER, xml_desc=_xml())
     control, domain = _control(domain)
-    control.force_crash("kdive-x")
+    control.force_crash(_NAME)
     assert domain is not None and domain.calls == ["injectNMI"]
 
 
@@ -235,17 +259,18 @@ def test_force_crash_absent_domain_is_control_failure() -> None:
 
 def test_force_crash_libvirt_error_is_control_failure() -> None:
     domain = FakeDomain(
-        domain_name="kdive-x",
-        system_id="x",
+        domain_name=_NAME,
+        system_id=_OWNER,
+        xml_desc=_xml(),
         raise_on={"injectNMI": libvirt.VIR_ERR_INTERNAL_ERROR},
     )
     control, _ = _control(domain)
     with pytest.raises(CategorizedError) as exc:
-        control.force_crash("kdive-x")
+        control.force_crash(_NAME)
     assert exc.value.category is ErrorCategory.CONTROL_FAILURE
     # The NMI-injection failure names the inject-NMI verb and the domain.
     assert str(exc.value) == "libvirt error injecting NMI into domain"
-    assert exc.value.details == {"domain": "kdive-x"}
+    assert exc.value.details == {"domain": _NAME}
 
 
 _ALT = 56
@@ -257,9 +282,9 @@ _SYSRQ = 99
     [("t", 20), ("w", 17), ("m", 50), ("d", 32), ("p", 25), ("l", 38), ("q", 16)],
 )
 def test_diagnostic_sysrq_sends_alt_sysrq_keycombo(trigger: str, keycode: int) -> None:
-    domain = FakeDomain(domain_name="kdive-x", system_id="x")
+    domain = FakeDomain(domain_name=_NAME, system_id=_OWNER, xml_desc=_xml())
     control, domain = _control(domain)
-    control.diagnostic_sysrq("kdive-x", trigger)
+    control.diagnostic_sysrq(_NAME, trigger)
     assert domain is not None
     assert domain.sent_keys == [(libvirt.VIR_KEYCODE_SET_LINUX, [_ALT, _SYSRQ, keycode])]
     # The keyboard path opens no console and never starts the libvirt event loop (ADR-0880).
@@ -278,27 +303,28 @@ def test_diagnostic_sysrq_absent_domain_is_control_failure() -> None:
 
 def test_diagnostic_sysrq_libvirt_error_is_control_failure() -> None:
     domain = FakeDomain(
-        domain_name="kdive-x",
-        system_id="x",
+        domain_name=_NAME,
+        system_id=_OWNER,
+        xml_desc=_xml(),
         raise_on={"sendKey": libvirt.VIR_ERR_INTERNAL_ERROR},
     )
     control, _ = _control(domain)
     with pytest.raises(CategorizedError) as exc:
-        control.diagnostic_sysrq("kdive-x", "w")
+        control.diagnostic_sysrq(_NAME, "w")
     assert exc.value.category is ErrorCategory.CONTROL_FAILURE
     assert str(exc.value) == "libvirt error sending SysRq to domain"
-    assert exc.value.details == {"domain": "kdive-x"}
+    assert exc.value.details == {"domain": _NAME}
 
 
 def test_diagnostic_sysrq_unknown_trigger_is_configuration_error() -> None:
-    domain = FakeDomain(domain_name="kdive-x", system_id="x")
+    domain = FakeDomain(domain_name=_NAME, system_id=_OWNER, xml_desc=_xml())
     control, _ = _control(domain)
     with pytest.raises(CategorizedError) as exc:
-        control.diagnostic_sysrq("kdive-x", "z")
+        control.diagnostic_sysrq(_NAME, "z")
     assert exc.value.category is ErrorCategory.CONFIGURATION_ERROR
 
 
-_PSERIES_XML = '<domain><os><type arch="ppc64le" machine="pseries">hvm</type></os></domain>'
+_PSERIES_XML = _xml(os='<os><type arch="ppc64le" machine="pseries">hvm</type></os>')
 _SYSRQ_HEADERS = {
     "t": b"sysrq: Show State\n",
     "w": b"sysrq: Show Blocked State\n",
@@ -323,15 +349,15 @@ class _Pseries:
         ensure_error: Exception | None = None,
     ) -> None:
         self.domain = FakeDomain(
-            domain_name="kdive-p", system_id="p", xml_desc=xml, raise_on=domain_raise_on or {}
+            domain_name=_NAME, system_id=_OWNER, xml_desc=xml, raise_on=domain_raise_on or {}
         )
         self.lookup_domain = FakeDomain(
-            domain_name="kdive-p", system_id="p", xml_desc=xml, raise_on=domain_raise_on or {}
+            domain_name=_NAME, system_id=_OWNER, xml_desc=xml, raise_on=domain_raise_on or {}
         )
-        self.lookup_conn = FakeLibvirtConn(lookup={"kdive-p": self.lookup_domain})
+        self.lookup_conn = FakeLibvirtConn(lookup={_NAME: self.lookup_domain})
         self.fail_second_connect = False
         self.stream = stream or FakeConsoleStream(recv_script=list(recv_script or []))
-        self.conn = FakeLibvirtConn(lookup={"kdive-p": self.domain}, stream=self.stream)
+        self.conn = FakeLibvirtConn(lookup={_NAME: self.domain}, stream=self.stream)
         self.clock = _Clock()
         self.events: list[str] = []
         self._ensure_error = ensure_error
@@ -358,7 +384,7 @@ class _Pseries:
             raise self._ensure_error
 
     def inject(self, trigger: str = "m") -> None:
-        self.control.diagnostic_sysrq("kdive-p", trigger)
+        self.control.diagnostic_sysrq(_NAME, trigger)
 
     def inject_error(self, trigger: str = "m") -> CategorizedError:
         with pytest.raises(CategorizedError) as exc:
@@ -446,7 +472,7 @@ def test_diagnostic_sysrq_pseries_unrelated_output_is_not_an_ack(line: bytes) ->
     error = pseries.inject_error("m")
     assert error.category is ErrorCategory.CONFIGURATION_ERROR
     assert str(error) == "the guest did not acknowledge the SysRq on its console"
-    assert error.details["domain"] == "kdive-p"
+    assert error.details["domain"] == _NAME
     assert error.details["reason"] == "no_console_output"
     assert "console=hvc0" in str(error.details["remediation"])
     assert pseries.clock.now == 5.0
@@ -538,7 +564,7 @@ def test_diagnostic_sysrq_pseries_console_open_error_is_control_failure(
     assert error.category is ErrorCategory.CONTROL_FAILURE
     assert str(error) == "libvirt error opening the console of domain"
     assert ("remediation" in error.details) is has_remediation
-    assert error.details["domain"] == "kdive-p"
+    assert error.details["domain"] == _NAME
     assert pseries.stream.sent == []
     assert pseries.lookup_conn.closes == pseries.conn.closes == 1
 
@@ -585,12 +611,16 @@ def test_diagnostic_sysrq_pseries_event_loop_error_is_control_failure(
     assert pseries.lookup_domain.console_opens == pseries.domain.console_opens == []
 
 
-@pytest.mark.parametrize(
-    "domain_kwargs",
-    [{"xml": "<domain"}, {"domain_raise_on": {"XMLDesc": libvirt.VIR_ERR_INTERNAL_ERROR}}],
-)
-def test_diagnostic_sysrq_unreadable_xml_is_control_failure(domain_kwargs: dict[str, Any]) -> None:
-    pseries = _Pseries(**domain_kwargs)
+def test_diagnostic_sysrq_xml_lost_after_the_ownership_read_is_control_failure() -> None:
+    class ReadableOnce(FakeDomain):
+        def XMLDesc(self, flags: int = 0) -> str:  # noqa: N802
+            xml = super().XMLDesc(flags)
+            self.raise_on["XMLDesc"] = libvirt.VIR_ERR_INTERNAL_ERROR
+            return xml
+
+    pseries = _Pseries()
+    domain = ReadableOnce(domain_name=_NAME, system_id=_OWNER, xml_desc=_PSERIES_XML)
+    pseries.lookup_conn = FakeLibvirtConn(lookup={_NAME: domain})
     error = pseries.inject_error()
     assert error.category is ErrorCategory.CONTROL_FAILURE
     assert str(error) == "libvirt error reading XML for domain"
@@ -599,7 +629,7 @@ def test_diagnostic_sysrq_unreadable_xml_is_control_failure(domain_kwargs: dict[
 
 
 def test_diagnostic_sysrq_domain_without_arch_is_configuration_error() -> None:
-    pseries = _Pseries(xml="<domain><os><type>hvm</type></os></domain>")
+    pseries = _Pseries(xml=_xml(os="<os><type>hvm</type></os>"))
     error = pseries.inject_error()
     assert error.category is ErrorCategory.CONFIGURATION_ERROR
     assert pseries.lookup_domain.sent_keys == pseries.domain.sent_keys == []
@@ -627,11 +657,11 @@ def test_from_env_connect_opens_configured_uri(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setenv("KDIVE_LIBVIRT_URI", "qemu+ssh://buildhost/system")
     opened: list[str] = []
 
-    domain = FakeDomain(domain_name="kdive-x", system_id="x")
+    domain = FakeDomain(domain_name=_NAME, system_id=_OWNER, xml_desc=_xml())
 
     def _fake_open(uri: str) -> FakeLibvirtConn:
         opened.append(uri)
-        return FakeLibvirtConn(lookup={"kdive-x": domain})
+        return FakeLibvirtConn(lookup={_NAME: domain})
 
     monkeypatch.setattr(control_module.libvirt, "open", _fake_open)
     # from_env wires the real name-keyed truncate; record instead of touching the host's
@@ -644,7 +674,7 @@ def test_from_env_connect_opens_configured_uri(monkeypatch: pytest.MonkeyPatch) 
     control = LocalLibvirtControl.from_env()
     assert prepared == []  # the seam is wired but not invoked until the start
     assert opened == []  # not connected yet
-    control.power("kdive-x", PowerAction.ON)  # triggers the connect lambda
+    control.power(_NAME, PowerAction.ON)  # triggers the connect lambda
 
     assert opened == ["qemu+ssh://buildhost/system"]
-    assert prepared == ["kdive-x"]  # the stopped domain was truncated before its create
+    assert prepared == [_NAME]  # the stopped domain was truncated before its create

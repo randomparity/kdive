@@ -12,16 +12,15 @@ import contextlib
 import ipaddress
 import socket
 import time
-import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from typing import Any, Protocol
 
 import libvirt
-from defusedxml.common import DefusedXmlException
 from defusedxml.ElementTree import fromstring as _safe_fromstring
 
 import kdive.config as config
 from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.providers.local_libvirt.lifecycle.boot.owned_domain import require_owned_domain
 from kdive.providers.local_libvirt.settings import LIBVIRT_URI
 from kdive.providers.ports.handles import (
     SystemHandle,
@@ -35,6 +34,7 @@ from kdive.providers.shared.libvirt_xml import (
     recorded_gdb_port_from_root,
     recorded_ssh_port_from_root,
 )
+from kdive.providers.shared.runtime_paths import overlay_path
 
 _GDBSTUB: DebugTransportKind = "gdbstub"
 _DRGN_LIVE: DebugTransportKind = "drgn-live"  # the agent-facing transport kind (ADR-0085)
@@ -259,27 +259,19 @@ def _resolve_endpoint_via(connect: _Connect) -> _ResolveEndpoint:
             ) from exc
         finally:
             _close(conn)
+        require_owned_domain(xml, domain_name, overlay_path)
         return (_LOOPBACK_HOST, _resolved_port(xml, domain_name))
 
     return resolve
 
 
 def _resolved_port(xml: str, domain_name: str) -> int:
-    """The gdbstub port the domain XML records; raise an actionable error otherwise.
+    """The gdbstub port the owned domain XML records; raise an actionable error otherwise.
 
-    Malformed XML is an infrastructure read fault (libvirt handed back a broken document); a
-    well-formed domain that records no ``-gdb`` port is a configuration error (the System was not
+    A domain that records no ``-gdb`` port is a configuration error (the System was not
     provisioned with a gdbstub).
     """
-    try:
-        root = _safe_fromstring(xml)
-    except (ET.ParseError, DefusedXmlException) as exc:
-        raise CategorizedError(
-            "malformed libvirt domain XML reading the gdbstub port",
-            category=ErrorCategory.INFRASTRUCTURE_FAILURE,
-            details={"domain": domain_name},
-        ) from exc
-    port = recorded_gdb_port_from_root(root)
+    port = recorded_gdb_port_from_root(_safe_fromstring(xml))
     if port is None:
         raise _config_error(
             f"System {domain_name!r} was not provisioned with a gdbstub; reprovision with "
@@ -343,27 +335,19 @@ def _resolve_ssh_endpoint_via(connect: _Connect) -> _ResolveEndpoint:
             ) from exc
         finally:
             _close(conn)
+        require_owned_domain(xml, domain_name, overlay_path)
         return (_LOOPBACK_HOST, _resolved_ssh_port(xml, domain_name))
 
     return resolve
 
 
 def _resolved_ssh_port(xml: str, domain_name: str) -> int:
-    """The forwarded SSH port the domain XML records; raise an actionable error otherwise.
+    """The forwarded SSH port the owned domain XML records; raise an actionable error otherwise.
 
-    Malformed XML is an infrastructure read fault (libvirt handed back a broken document); a
-    well-formed domain that records no forwarded SSH port is a configuration error (the System was
-    not provisioned for drgn-live).
+    A domain that records no forwarded SSH port is a configuration error (the System was not
+    provisioned for drgn-live).
     """
-    try:
-        root = _safe_fromstring(xml)
-    except (ET.ParseError, DefusedXmlException) as exc:
-        raise CategorizedError(
-            "malformed libvirt domain XML reading the drgn-live SSH port",
-            category=ErrorCategory.INFRASTRUCTURE_FAILURE,
-            details={"domain": domain_name},
-        ) from exc
-    port = recorded_ssh_port_from_root(root)
+    port = recorded_ssh_port_from_root(_safe_fromstring(xml))
     if port is None:
         raise _config_error(
             f"System {domain_name!r} has no recorded loopback SSH forward for drgn-live; "

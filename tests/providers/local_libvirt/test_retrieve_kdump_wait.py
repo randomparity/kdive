@@ -2,7 +2,7 @@
 
 ``_real_wait_for_vmcore`` used to force-off the domain immediately, racing the in-guest kdump
 and harvesting an empty ``/var/crash``. The fix waits for the guest to self-shut-off (kdump's
-``final_action poweroff``) within a bounded window before forcing off and harvesting. The wait
+``final_action poweroff``) within a bounded window and harvests only a guest that is off. The wait
 is driven through an injected domain-settled probe and sleep seam so the poll logic is unit
 tested with fakes. Native boundary failures use injected libvirt connections; real VM
 capture remains ``live_vm``-gated.
@@ -31,7 +31,12 @@ from kdive.providers.local_libvirt.retrieve.guestfs import (
     _poll_until_settled,
 )
 from kdive.providers.shared.runtime_paths import domain_name_for
-from tests.providers.local_libvirt.fakes import FakeDomain, FakeLibvirtConn, libvirt_error
+from tests.providers.local_libvirt.fakes import (
+    FakeDomain,
+    FakeLibvirtConn,
+    libvirt_error,
+    owned_domain_xml,
+)
 
 
 def test_returns_true_without_sleeping_when_already_settled() -> None:
@@ -217,7 +222,7 @@ def test_native_retrieve_operation_failures(
 ) -> None:
     system_id = uuid4()
     name = domain_name_for(system_id)
-    domain = FakeDomain(name, str(system_id), active=True)
+    domain = FakeDomain(name, str(system_id), active=True, xml_desc=owned_domain_xml(system_id))
     connection = FakeLibvirtConn(lookup={name: domain})
     fault = libvirt_error(code)
 

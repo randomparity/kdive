@@ -270,6 +270,8 @@ class LibvirtDeviceHotplug:
 
     ``connection`` opens (and closes) the host connection per call; ``volumes`` backs ``disk``
     devices; ``nic_source`` resolves a request's network name to the interface source.
+    ``require_owned`` takes the domain XML and name, and refuses a domain the provider cannot
+    prove to be the System's before a device of it is read or changed (#3949).
     """
 
     def __init__(
@@ -279,7 +281,9 @@ class LibvirtDeviceHotplug:
         volumes: DeviceVolumes,
         nic_source: Callable[[str | None], NicSource],
         kinds: frozenset[HotplugDeviceKind],
+        require_owned: Callable[[str, str], None] | None = None,
     ) -> None:
+        self._require_owned = require_owned
         self._connection = connection
         self._volumes = volumes
         self._nic_source = nic_source
@@ -295,7 +299,7 @@ class LibvirtDeviceHotplug:
         _reject_network(spec.network)
         size_gb = self._disk_size(spec)
         with self._connection() as conn:
-            domain = _lookup(conn, domain_name)
+            domain = self._lookup_owned(conn, domain_name)
             self._require_running(domain, domain_name)
             domain_xml = _domain_xml(domain, domain_name)
             existing = _find(domain_xml, device_id, domain_name)
@@ -320,7 +324,7 @@ class LibvirtDeviceHotplug:
         device_id = parse_device_id(device_id)
         self._check_handle(device_id, provider_handle)
         with self._connection() as conn:
-            domain = _lookup(conn, domain_name)
+            domain = self._lookup_owned(conn, domain_name)
             live = _find(_domain_xml(domain, domain_name), device_id, domain_name)
             if live is None:
                 self._free_volume(conn, domain_name, device_id, kind)
@@ -366,11 +370,17 @@ class LibvirtDeviceHotplug:
         device_id = parse_device_id(device_id)
         self._check_handle(device_id, provider_handle)
         with self._connection() as conn:
-            domain = _lookup(conn, domain_name)
+            domain = self._lookup_owned(conn, domain_name)
             if _find(_domain_xml(domain, domain_name), device_id, domain_name) is not None:
                 return True
             self._free_volume(conn, domain_name, device_id, kind)
             return False
+
+    def _lookup_owned(self, conn: HotplugConnection, domain_name: str) -> _Domain:
+        domain = _lookup(conn, domain_name)
+        if self._require_owned is not None:
+            self._require_owned(_domain_xml(domain, domain_name), domain_name)
+        return domain
 
     def _free_volume(
         self, conn: HotplugConnection, domain_name: str, device_id: str, kind: HotplugDeviceKind

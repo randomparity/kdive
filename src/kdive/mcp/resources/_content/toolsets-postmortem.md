@@ -60,9 +60,11 @@ off, and turning the guest off during a dump loses the core. Two ways remain:
   fadump, whose dump runs in the booted system: use the operator way.
 - Otherwise, or if the login fails, ask the host operator. Before turning the guest off, the operator reads the console log
   of that System on the worker host, `<System ID>.log` in the KDIVE console directory
-  (`/var/lib/kdive/console` by default), to see that the dump has ended or hangs. Then the operator
-  runs `virsh --connect <URI> shutdown kdive-<System ID>`, where `<URI>` is the libvirt URI of the
-  worker (`KDIVE_LIBVIRT_URI`).
+  (`/var/lib/kdive/console` by default), to see that the dump has ended or hangs. The operator also
+  checks that the domain `kdive-<System ID>` is the System's
+  ([how to compare](../../operating/runbooks/held-host-slot.md#a-domain-that-is-not-proved-to-be-the-systems)).
+  Then the operator runs `virsh --connect <URI> shutdown kdive-<System ID>`, where `<URI>` is the
+  libvirt URI of the worker (`KDIVE_LIBVIRT_URI`).
 
 Then call `vmcore.fetch` again.
 

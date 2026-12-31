@@ -47,7 +47,7 @@ from kdive.jobs.provider_context import set_provider_kind
 from kdive.providers.core.resolver import ProviderBinding, ProviderResolver
 from kdive.providers.core.runtime import ChangeRecovery
 from kdive.providers.ports.console import ConsoleReader
-from kdive.providers.ports.lifecycle import Controller
+from kdive.providers.ports.lifecycle import Controller, is_domain_ownership_refusal
 from kdive.security import audit
 from kdive.security.secrets.redaction import Redactor
 from kdive.security.secrets.secret_registry import SecretRegistry
@@ -524,7 +524,7 @@ async def _call(
     except Exception as exc:
         if recovery.reply_lost(exc):
             raise ReturnUnsaved(change, None) from exc
-        return _not_repeated(exc)
+        return exc if is_domain_ownership_refusal(exc) else _not_repeated(exc)
     try:
         await record_return(conn, change, EffectResult.COMPLETED, credential=credential)
     except Exception as exc:
