@@ -33,7 +33,7 @@ from kdive.kernel_config.gate import crash_capture_refusal
 from kdive.providers.core.invocation import ProviderInvocation
 from kdive.providers.core.resolver import ProviderBinding, ProviderResolver
 from kdive.providers.core.runtime import ChangeRecovery
-from kdive.providers.ports.lifecycle import InstallRequest
+from kdive.providers.ports.lifecycle import InstallRequest, UnchangedGuestError
 from kdive.security import audit
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.serialization import JsonValue
@@ -138,6 +138,12 @@ async def install_handler(
         if recovery.reply_lost(exc):
             raise ReturnUnsaved(change, None) from exc
         failure = describe_failure(job, exc, secret_registry)
+        if isinstance(exc, UnchangedGuestError):
+            # The guest is as before, so the kernel that was installed before stays bootable.
+            fail_only_job = functools.partial(
+                _fail_only_job, conn, job, failure, credential=incarnation_credential
+            )
+            return await end(change, EffectResult.NOTHING, fail_only_job, failure=exc)
         fail = functools.partial(fail_job, conn, job, failure, credential=incarnation_credential)
         return await end(change, EffectResult.PARTIAL, fail, failure=exc)
     return await end(change, EffectResult.COMPLETED, installed)

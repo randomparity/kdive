@@ -17,10 +17,12 @@ class FaultInjectInstall:
         self._invocation = invocation
 
     def install(self, request: InstallRequest) -> None:
+        self._work.inventory.require_installable(domain_name(request.system_id))
         self._run("install", request.system_id, ("stage", "install"), request)
 
     def boot(self, system_id: UUID, *, accel: str | None = None) -> None:
         del accel
+        self._work.inventory.require_owned(domain_name(system_id))
         self._run("boot", system_id, ("start", "ready"))
 
     def _run(

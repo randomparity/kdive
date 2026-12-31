@@ -1264,3 +1264,24 @@ off counts as cannot tell.
 
 **Limit.** The identity of the kernel is not read from inside the guest, which would need SSH for
 every boot.
+
+### Amendment (2026-12-30): safe installs on local-libvirt (#3948)
+
+**A refusal that changed nothing.** A provider may refuse an install before it changes anything of
+the guest. The change is then recorded as having done nothing and only the job fails, so the kernel
+that was installed before stays bootable and the Run keeps its state. The fake provider refuses a
+domain of another System and a moved root disk in this way.
+
+**What local-libvirt checks.** An install downloads first. Before it powers the guest off, and again
+before it changes the definition, it requires that the domain can be looked up, is the System's, and
+writes to the System's root disk file, which a disk-only snapshot moves. The definition that it
+changes is the stored one, not that of the running guest. A boot requires ownership before it power
+cycles. A failed shutdown of the disk helper after a write fails the install, and a staged file is
+flushed with its directory before the install can be saved.
+
+**Limits**, accepted without an owner. An interrupted install or boot holds its System until the host
+reboots. A boot that times out is repeated without a look at the guest. Modules, SSH and the
+checksums of installed files are not verified. A killed worker leaves temporary files. Snapshot jobs
+are not recorded changes, and a restore does not mark the installed Run as outdated. For a running
+guest, the ownership check before a boot reads the running definition, not the stored one that the
+power cycle starts.

@@ -51,6 +51,33 @@ identity of the kernel from inside the guest. It checks nothing if the guest is 
 boot. remote-libvirt checks nothing. If a snapshot restore brought back an earlier kernel, another
 boot fails the same way: call `systems.reprovision`, then install and boot.
 
+local-libvirt refuses an install, before it changes the guest, if the VM of the System cannot be
+looked up, is not proved to be the System's (`domain_ownership_unproved`), or writes to another file
+than its root disk after a disk-only snapshot (`root_disk_moved`). Only the job fails, and a kernel
+that was installed before stays recorded; after `root_disk_moved` it can still be booted. To install
+again after `root_disk_moved`, delete every disk-only snapshot with `systems.delete_snapshot`, which
+gives the System its root disk back; restoring a snapshot does not help. libvirt cannot delete a
+disk-only snapshot that was taken after a memory snapshot; then call `systems.reprovision`. Memory
+snapshots, the default, do not move the root disk.
+
+Limits of local-libvirt:
+
+- If a worker dies during an install or a boot, the System stays held until its host reboots. Then
+  reprovision it or tear it down.
+- A boot that is not ready in time is tried again, and each try restarts the guest. An operator of a
+  slow guest raises `KDIVE_LIBVIRT_BOOT_WINDOW_S`.
+- Ready means that the guest printed its ready message. It does not prove that SSH works or that
+  every module is present.
+- KDIVE does not compare installed files with the checksums of the build.
+- A killed install can leave temporary files in the staging, scratch or temporary directory.
+  Teardown removes the staging ones; an operator removes the others.
+- Do not start an install while a snapshot or a restore is running.
+- After a restore, boot the Run again before you rely on its results.
+- Before a boot of a running guest, KDIVE checks the ownership of its running definition, not of the
+  stored one that the power cycle starts.
+- Teardown and reprovision leave the file of a disk-only snapshot on the host; an operator removes
+  it.
+
 An install counts only for the guest that it was made in, and only until another Run installs its
 kernel in the same System. After that `runs.boot` is refused, and a boot that was already queued
 fails. `runs.get` still shows the old `data.steps`, and adds `data.steps_outdated` with `reason`,
