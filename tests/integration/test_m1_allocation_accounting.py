@@ -1107,8 +1107,8 @@ def test_c7_reprovision_in_place_cycle(migrated_url: str) -> None:
                     "UPDATE systems SET state = 'ready', domain_name = %s WHERE id = %s",
                     (f"kdive-{sys_id}", sys_id),
                 )
-            new_profile = provisioning_profile()
-            new_profile["vcpu"] = 8
+            new_profile = provisioning_profile(vcpu=2, memory_mb=4096, disk_gb=10)
+            new_profile["kernel_source_ref"] = "git+https://git.example.org/linux.git#v6.10"
             resp = await _SYSTEM_ADMIN_HANDLERS.reprovision_system(
                 pool,
                 op,
@@ -1144,7 +1144,9 @@ def test_c7_reprovision_in_place_cycle(migrated_url: str) -> None:
                 await cur.execute("SELECT count(*) AS n FROM allocations")
                 alloc_n = await cur.fetchone()
             assert sys_row is not None and sys_row["state"] == "ready"  # cycled back
-            assert sys_row["provisioning_profile"]["vcpu"] == 8  # new profile applied in place
+            assert sys_row["provisioning_profile"]["kernel_source_ref"].endswith(
+                "#v6.10"
+            )  # applied
             assert sys_n is not None and sys_n["n"] == 1  # no new System row
             assert alloc_n is not None and alloc_n["n"] == 1  # no new Allocation row
 

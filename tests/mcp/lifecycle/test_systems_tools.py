@@ -4379,3 +4379,71 @@ def test_authority_teardown_recording_failure_rolls_back_job_and_audit(
             assert await _recycle_audit_principals(pool, system_id) == audits_before
 
     asyncio.run(run())
+
+
+async def _seed_sized_system(
+    pool: AsyncConnectionPool, state: SystemState = SystemState.READY
+) -> str:
+    """A System on a 2 vcpu / 4 GB / 20 GB Allocation snapshot (#4127)."""
+    alloc_id = await granted_allocation(
+        pool, requested_vcpus=2, requested_memory_gb=4, requested_disk_gb=20, shape="medium"
+    )
+    async with pool.connection() as conn:
+        await conn.execute("UPDATE allocations SET state = 'active' WHERE id = %s", (alloc_id,))
+    sys_id = await _seed_ready_system(pool, alloc_id)
+    async with pool.connection() as conn:
+        await conn.execute("UPDATE systems SET state = %s WHERE id = %s", (state.value, sys_id))
+    return sys_id
+
+
+@pytest.mark.parametrize("state", [SystemState.READY, SystemState.CRASHING])
+def test_reprovision_fills_omitted_sizes_from_the_allocation(
+    migrated_url: str, state: SystemState
+) -> None:
+    async def _run() -> None:
+        async with systems_support.pool(migrated_url) as pool:
+            sys_id = await _seed_sized_system(pool, state)
+            first = await _reprovision(pool, ctx(), sys_id, _sized_profile())
+            assert first.status == "queued"
+            stored = await _stored_profile(pool, sys_id)
+            assert (stored["vcpu"], stored["memory_mb"], stored["disk_gb"]) == (2, 4096, 20)
+            # The same request again, and one that states the same sizes, find the same job.
+            stated = _sized_profile(vcpu=2, memory_mb=4096, disk_gb=20)
+            for profile in (_sized_profile(), stated):
+                assert (await _reprovision(pool, ctx(), sys_id, profile)).object_id == (
+                    first.object_id
+                )
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize(
+    ("sized", "sizes"),
+    [
+        (True, {"vcpu": 8}),
+        (True, {"memory_mb": 2048}),
+        (True, {"disk_gb": 40}),
+        (False, {}),
+        (False, {"vcpu": 2, "memory_mb": 4096}),
+    ],
+)
+def test_reprovision_refuses_sizes_that_provision_refuses(
+    migrated_url: str, sized: bool, sizes: dict[str, int]
+) -> None:
+    async def _run() -> None:
+        async with systems_support.pool(migrated_url) as pool:
+            if sized:
+                sys_id = await _seed_sized_system(pool)
+            else:
+                sys_id = await _seed_ready_system(pool, await _scoped_active_allocation(pool))
+            async with pool.connection() as conn:
+                before = await SYSTEMS.get(conn, UUID(sys_id))
+            refused = await _reprovision(pool, ctx(), sys_id, _sized_profile(**sizes))
+            assert refused.status == "error"
+            assert refused.error_category == "configuration_error"
+            async with pool.connection() as conn:
+                assert await SYSTEMS.get(conn, UUID(sys_id)) == before
+                counted = await conn.execute("SELECT count(*) FROM jobs")
+                assert await counted.fetchone() == (0,)
+
+    asyncio.run(_run())

@@ -225,9 +225,7 @@ def _failure_from_error(subject_id: UUID, exc: CategorizedError) -> AdmissionFai
     )
 
 
-def _stored_profile_for(
-    profile: ProvisioningProfileInput, alloc: Allocation
-) -> ProvisioningProfile:
+def stored_profile_for(profile: ProvisioningProfileInput, alloc: Allocation) -> ProvisioningProfile:
     """Resolve the concrete profile to store for ``alloc`` (ADR-0067, ADR-0024 delta).
 
     When the Allocation carries a complete resolved-sizing snapshot (``requested_vcpus`` /
@@ -391,7 +389,7 @@ class SystemAdmission:
         The submitted profile is structurally pre-parsed first (sizing now optional,
         ADR-0067) for early provider/rootfs validation. The sizing is reconciled against the
         Allocation's resolved snapshot inside the lock — once ``alloc`` is in scope — at the
-        single create-insert point (:func:`_stored_profile_for`), so the stored profile is
+        single create-insert point (:func:`stored_profile_for`), so the stored profile is
         always concrete and admitted size equals booted size.
         """
         bound = self._premutation_bound()
@@ -466,7 +464,7 @@ class SystemAdmission:
                     )
                 else:
                     validate_authority_profile_for_provider(parsed, self.profile_policy)
-                stored = _stored_profile_for(request.profile, alloc)
+                stored = stored_profile_for(request.profile, alloc)
                 await _validate_investigation_binding(
                     conn, alloc, existing, request.investigation_id
                 )

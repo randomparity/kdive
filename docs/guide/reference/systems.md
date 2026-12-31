@@ -379,7 +379,14 @@ use `systems.provision` instead. Requires contributor on the System's project (n
 destructive_ops opt-in).
 
 0.6.0 refuses (`capability_unsupported`) a System on a remote-libvirt host and a ppc64le
-profile that asks for fadump; the System stays `ready`.
+profile that asks for fadump; the System stays `ready`. A System that the provider-host
+authority owns is refused before that, with `conflict` (`reason:
+authority_system_reprovision_unsupported`).
+
+Sizes (`vcpu`, `memory_mb`, `disk_gb`) follow the rules of `systems.provision`: omitted ones
+are filled from the System's Allocation, a different size is refused `configuration_error`,
+and an Allocation without recorded sizes needs all three. A refusal leaves the System
+unchanged.
 
 The System's resource kind is fixed by its allocation, so a profile whose `provider`
 section names a different kind is rejected `configuration_error` before the System
@@ -405,7 +412,7 @@ profile's job.
 
 Refused with `configuration_error` (`reason: provider_change_not_recoverable`), and the
 System stays `ready`, on a provider that cannot yet report whether an interrupted change
-has ended, such as remote-libvirt. Also refused, with `conflict` (`reason:
+has ended. Also refused, with `conflict` (`reason:
 external_boot_reprovision_not_supported`), if the provider-host authority still owns the
 System's domain after an external boot. Tear it down and provision another.
 

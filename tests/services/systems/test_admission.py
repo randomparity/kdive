@@ -214,7 +214,7 @@ def test_admission_response_other_reason_has_no_reason_hint() -> None:
 
 
 def test_stored_profile_fills_sizing_from_allocation_snapshot() -> None:
-    stored = admission._stored_profile_for(_profile(), _allocation())
+    stored = admission.stored_profile_for(_profile(), _allocation())
 
     assert stored.vcpu == 4
     assert stored.memory_mb == 8192
@@ -223,14 +223,14 @@ def test_stored_profile_fills_sizing_from_allocation_snapshot() -> None:
 
 def test_stored_profile_rejects_conflicting_allocation_sizing_restatement() -> None:
     with pytest.raises(CategorizedError) as exc:
-        admission._stored_profile_for(_profile(vcpu=8), _allocation())
+        admission.stored_profile_for(_profile(vcpu=8), _allocation())
 
     assert exc.value.category is ErrorCategory.CONFIGURATION_ERROR
 
 
 def test_stored_profile_requires_concrete_sizing_without_allocation_snapshot() -> None:
     with pytest.raises(CategorizedError) as exc:
-        admission._stored_profile_for(
+        admission.stored_profile_for(
             _profile(),
             _allocation(vcpus=None, memory_gb=None, disk_gb=None),
         )
@@ -240,7 +240,7 @@ def test_stored_profile_requires_concrete_sizing_without_allocation_snapshot() -
 
 def test_stored_profile_partial_snapshot_falls_to_no_reconcile_lane() -> None:
     with pytest.raises(CategorizedError) as exc:
-        admission._stored_profile_for(
+        admission.stored_profile_for(
             _profile(),
             _allocation(vcpus=4, memory_gb=8, disk_gb=None),
         )
@@ -249,7 +249,7 @@ def test_stored_profile_partial_snapshot_falls_to_no_reconcile_lane() -> None:
 
 
 def test_stored_profile_parses_concrete_profile_in_no_snapshot_lane() -> None:
-    stored = admission._stored_profile_for(
+    stored = admission.stored_profile_for(
         _profile(vcpu=2, memory_mb=4096, disk_gb=20),
         _allocation(vcpus=None, memory_gb=None, disk_gb=None),
     )
