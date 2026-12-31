@@ -767,7 +767,7 @@ _NOT_REQUIRED_VARIANTS = (
 def _required(cell: Cell) -> bool:
     if cell.provider == "remote-libvirt" or cell.operation in _NOT_REQUIRED_OPERATIONS:
         return False
-    if cell.family not in (None, "fedora"):
+    if cell.family not in (None, "fedora") or "fedora-kdive-ready-43" in cell.id:
         return False
     return not any(
         cell.operation == operation and f"/{variant}/" in cell.id

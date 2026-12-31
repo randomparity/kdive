@@ -1177,6 +1177,8 @@ def test_switched_off_and_unverified_cells_are_not_required(inventory: Inventory
 
     assert not [c for c in required if c.provider == "remote-libvirt"]
     assert not [c for c in required if c.family not in (None, "fedora")]
+    assert not [c for c in required if "fedora-kdive-ready-43" in c.id]
+    assert [c for c in required if "fedora-kdive-ready-44-ppc64le" in c.id]
     operations = {c.operation for c in required}
     for operation in (
         "control.capture_traffic",

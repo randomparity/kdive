@@ -13,12 +13,16 @@ from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 from pydantic import SecretStr
 
+from kdive.db.repositories import SYSTEMS
 from kdive.domain.errors import CategorizedError, ErrorCategory
+from kdive.domain.lifecycle.records import System
 from kdive.domain.operations.jobs import Job, JobKind
 from kdive.jobs.context import invocation_from_job
 from kdive.jobs.external_boot_authority_client import AuthoritySystemSenderFactory
 from kdive.jobs.payloads import SystemPayload, TeardownPayload, load_payload
-from kdive.providers.core.resolver import ProviderResolver
+from kdive.profiles.provisioning import ProvisioningProfile
+from kdive.providers.core.availability import Feature
+from kdive.providers.core.resolver import ProviderBinding, ProviderResolver
 from kdive.providers.ports.authority import AuthorityRequestSender
 from kdive.providers.system_authority.protocol import (
     AuthoritySystemAcknowledgementV1,
@@ -53,6 +57,16 @@ class _Allocated:
     authority_id: UUID
     generation: int
     operation_digest: str
+
+
+def require_buildable(binding: ProviderBinding, system: System) -> None:
+    """Refuse a queued build that needs a switched-off feature."""
+    binding.require_on(Feature.PROVISION)
+    if Feature.FADUMP not in binding.switched_off:
+        return
+    profile = ProvisioningProfile.parse(system.provisioning_profile)
+    if binding.runtime.profile_policy.fadump_provisioned(profile):
+        binding.require_on(Feature.FADUMP)
 
 
 def _refuse(reason: str) -> CategorizedError:
@@ -197,6 +211,10 @@ async def execute_authority_system_job(
         conn, marker.system_id, invocation=invocation_from_job(job)
     )
     if job.kind is JobKind.PROVISION:
+        system = await SYSTEMS.get(conn, marker.system_id)
+        if system is None:
+            raise _refuse("system-missing")
+        require_buildable(binding, system)
         refusal = await new_guest_refusal(conn, marker.resource_id)
         if refusal is not None:
             raise refusal

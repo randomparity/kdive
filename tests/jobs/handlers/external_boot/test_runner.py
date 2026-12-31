@@ -1490,7 +1490,7 @@ def test_invocation_client_uses_the_effective_readiness_budget(
 
 
 @pytest.mark.parametrize("arch", ["x86_64", "ppc64le"])
-@pytest.mark.parametrize("purpose", ["activate", "release"])
+@pytest.mark.parametrize("purpose", ["activate", "release", "expired"])
 def test_a_ppc64le_system_ends_an_activation_but_starts_none(
     migrated_url: str,
     authority_role_dsns: Callable[[str], str],
@@ -1498,13 +1498,14 @@ def test_a_ppc64le_system_ends_an_activation_but_starts_none(
     purpose: str,
     arch: str,
 ) -> None:
+    """``expired`` is an activate job whose readiness deadline has passed."""
+
     async def body(seed: AsyncConnection, conn: AsyncConnection) -> None:
         seeding: dict[str, Any] = (
-            {}
-            if purpose == "activate"
-            else {"activation_state": "active", "with_reservation": True}
+            {"activation_state": "active", "with_reservation": True} if purpose == "release" else {}
         )
-        case = await seed_case(seed, vehicle, purpose=purpose, **seeding)
+        marker_purpose = "release" if purpose == "release" else "activate"
+        case = await seed_case(seed, vehicle, purpose=marker_purpose, **seeding)
         await seed.execute(
             "UPDATE systems SET provisioning_profile = jsonb_build_object('arch', %s::text) "
             "WHERE id = %s",
@@ -1515,6 +1516,8 @@ def test_a_ppc64le_system_ends_an_activation_but_starts_none(
             resolver=resolver_for(vehicle),
             acknowledger=RecordingAcknowledger(authority_role_dsns("kdive_provider_authority")),
         )
+        if purpose == "expired":
+            ports = replace(ports, clock=lambda: datetime(2100, 1, 1, tzinfo=UTC))
         run = _run(
             conn,
             case,

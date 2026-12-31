@@ -44,6 +44,7 @@ from kdive.jobs.handlers.recorded import complete_job, fail_job, save_end
 from kdive.jobs.handlers.system_authority import (
     AuthoritySystemWorkerPorts,
     execute_authority_system_job,
+    require_buildable,
 )
 from kdive.jobs.models import Finalized, HandlerRegistry, JobHandlerResult
 from kdive.jobs.payloads import (
@@ -466,19 +467,9 @@ async def _open_build(
         conn, system_id, invocation=invocation_from_job(job)
     )
     set_provider_kind(binding.kind.value)
-    _require_buildable(binding, system)
+    require_buildable(binding, system)
     recovery = await require_recoverable(conn, binding, job.kind, credential=credential)
     return _Build(conn, job, system, binding, recovery, secret_registry, credential)
-
-
-def _require_buildable(binding: ProviderBinding, system: System) -> None:
-    """Refuse a queued build that needs a switched-off feature."""
-    binding.require_on(Feature.PROVISION)
-    if Feature.FADUMP not in binding.switched_off:
-        return
-    profile = ProvisioningProfile.parse(system.provisioning_profile)
-    if binding.runtime.profile_policy.fadump_provisioned(profile):
-        binding.require_on(Feature.FADUMP)
 
 
 async def provision_handler(

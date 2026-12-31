@@ -220,6 +220,15 @@ def _phase_binding(context: OperationContext, operation: str) -> tuple[str, str]
     return "sha256:" + identity, "sha256:" + digest
 
 
+def _readiness_expired(activation: ExternalBootActivation, now: datetime) -> bool:
+    deadline = activation.activation_readiness_deadline
+    return (
+        activation.state is ExternalBootActivationState.ACTIVATING
+        and deadline is not None
+        and now >= deadline
+    )
+
+
 def _prepares(activation: ExternalBootActivation, marker: ExternalBootAuthorityMarkerV1) -> bool:
     """A PREPARING activation is debited and prepared first, except by System teardown (#2961).
 
@@ -713,14 +722,16 @@ async def _prepare_operation(
     Preparation failures retain their existing boundary outside execution wrapping.
     """
     binding, port = await _resolve_port(conn, marker, ports, invocation=invocation_from_job(job))
-    if marker.purpose == "activate":  # release, recovery and teardown still run
-        binding.require_on(Feature.EXTERNAL_BOOT)
     activation = await _read_activation(
         conn,
         marker,
         require_activation_state=require_activation_state,
         require_activation_evidence=require_activation_evidence,
     )
+    # Release, recovery and teardown still run. So does the job that only times out an
+    # expired activation: that failure is what starts its recovery.
+    if marker.purpose == "activate" and not _readiness_expired(activation, ports.clock()):
+        binding.require_on(Feature.EXTERNAL_BOOT)
     ports, local_timing = _invocation_ports(job, marker, binding, activation, ports)
     prerequisites = await require_preconditions(conn, activation, marker)
     if _prepares(activation, marker) and ports.preparation_executor is None:

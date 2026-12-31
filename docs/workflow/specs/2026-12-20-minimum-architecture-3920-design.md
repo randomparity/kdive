@@ -141,8 +141,9 @@ This replaces every bullet above except the one on native GDB.
   them. A BYO host still cannot provision, as ADR 0813 records.
 - The required qualification is a Fedora 44 host and a matching Fedora 44 guest on local
   libvirt, native x86_64/KVM and ppc64le/KVM-HV, with kdump and GDB. The release tests show
-  Fedora 44 and native acceleration. The coverage contract marks every other cell as not
-  required; the cells stay.
+  Fedora 44 and native acceleration. The coverage contract marks the cells of other
+  providers, distributions and Fedora 43 images, and of switched-off or unverified features, as
+  not required; the cells stay.
 - Code, tool registrations, ports, tables and job kinds stay, so the 136-tool inventory is
   unchanged. Clean-up and teardown keep working.
 - A refused external boot never falls back to the ordinary boot.
