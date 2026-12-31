@@ -43,6 +43,7 @@ class FakeGuest:
     booted: BootScript = BootScript()  # the script of the current boot
     logs: tuple[tuple[int, bytes], ...] = ()  # by generation, oldest first
     crashes: int = 0  # never goes back, as the generation
+    root_moved: bool = False  # by a disk-only snapshot: its root disk is another file now
     stopped: bool = False  # by a crash, although it still has its power
     dumped: tuple[int, int] | None = None  # the boot and the crash whose core kdump keeps on disk
     # When that core was written, seconds since the epoch. Not compared between guests.

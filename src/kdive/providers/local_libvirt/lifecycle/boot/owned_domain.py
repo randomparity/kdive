@@ -10,7 +10,7 @@ from collections.abc import Callable
 from uuid import UUID
 
 from kdive.domain.platform.arch_traits import rendered_machine_alias
-from kdive.providers.ports.lifecycle import domain_ownership_refusal
+from kdive.providers.ports.lifecycle import domain_ownership_refusal, root_disk_moved_refusal
 from kdive.providers.shared.libvirt_external_boot import (
     parse_domain_xml,
     parse_projected_domain_xml,
@@ -103,6 +103,26 @@ def require_owned_domain(xml: str, domain_name: str, overlay_for: Callable[[UUID
         )
     except ValueError as exc:
         raise domain_ownership_refusal(domain_name) from exc
+
+
+def require_root_disk_in_place(
+    xml: str, domain_name: str, overlay_for: Callable[[UUID], str]
+) -> None:
+    """Refuse an owned domain that no longer writes to its System's root disk file (#3948).
+
+    A disk-only snapshot leaves the root disk as the backing file of a new active file.
+
+    Raises:
+        CategorizedError: As :func:`require_owned_domain`, or ``CONFLICT`` with
+            ``root_disk_moved``.
+    """
+    require_owned_domain(xml, domain_name, overlay_for)
+    system_id = system_id_from_domain_name(domain_name)
+    assert system_id is not None  # require_owned_domain refused any other name
+    overlay = os.path.normpath(overlay_for(system_id))
+    sources = parse_projected_domain_xml(xml).findall("devices/disk/source")
+    if all(os.path.normpath(source.get("file", "")) != overlay for source in sources):
+        raise root_disk_moved_refusal(domain_name)
 
 
 def _disk_source_is(disk: ET.Element, expected_overlay: str) -> bool:

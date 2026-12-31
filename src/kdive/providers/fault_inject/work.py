@@ -129,6 +129,10 @@ class FaultInjectWork:
         self._stalls = stalls
         self._store = store
 
+    @property
+    def inventory(self) -> FaultInjectInventory:
+        return self._inventory
+
     def run(
         self,
         change: RecordedChange,
