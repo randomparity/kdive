@@ -88,9 +88,9 @@ _REPLACE_NOTE = (
 # *different* size (`reconcile_profile_sizing`). So an agent provisioning onto a shape-sized
 # allocation must omit these three fields (they are filled from the allocation) or match the shape.
 _SIZING_NOTE = (
-    "vcpu/memory_mb/disk_gb are an example custom size: when provisioning onto a shape-sized "
-    "allocation, omit these three fields (they are filled from the allocation) or set them to the "
-    "shape's size — a mismatch is rejected as a configuration_error."
+    "vcpu/memory_mb/disk_gb are an example custom size: when provisioning or reprovisioning on "
+    "a shape-sized allocation, omit these three fields (they are filled from the allocation) "
+    "or set them to the shape's size — a mismatch is rejected as a configuration_error."
 )
 
 # The provider-agnostic core every example carries; sizing is concrete so the example parses alone.

@@ -66,7 +66,11 @@ from kdive.services.external_boot import (
     check_external_boot_admission,
 )
 from kdive.services.investigations.common import TERMINAL_INVESTIGATION_STATES
-from kdive.services.systems.admission import require_pinned_cpu_selectable, require_switched_on
+from kdive.services.systems.admission import (
+    require_pinned_cpu_selectable,
+    require_switched_on,
+    stored_profile_for,
+)
 from kdive.services.systems.authority_owned import (
     AuthoritySystemBinding,
     authority_system_binding,
@@ -153,7 +157,7 @@ class SystemAdminHandlers:
                     pool,
                     ctx,
                     uid,
-                    parsed,
+                    profile,
                     self.profile_policy,
                     self.rootfs_validator,
                     self.change_recovery,
@@ -171,7 +175,7 @@ async def _reprovision_locked(
     pool: AsyncConnectionPool,
     ctx: RequestContext,
     system_id: UUID,
-    profile: ProvisioningProfile,
+    requested: ProvisioningProfileInput,
     profile_policy: ProfilePolicy,
     rootfs_validator: RootfsValidator,
     change_recovery: ChangeRecovery | None,
@@ -189,7 +193,7 @@ async def _reprovision_locked(
                 conn,
                 ctx,
                 system_id,
-                profile,
+                requested,
                 profile_policy,
                 rootfs_validator,
                 change_recovery,
@@ -215,7 +219,7 @@ async def _reprovision_in_lock(
     conn: AsyncConnection,
     ctx: RequestContext,
     system_id: UUID,
-    profile: ProvisioningProfile,
+    requested: ProvisioningProfileInput,
     profile_policy: ProfilePolicy,
     rootfs_validator: RootfsValidator,
     change_recovery: ChangeRecovery | None,
@@ -232,6 +236,12 @@ async def _reprovision_in_lock(
     # System is iterating, not administering. Enforced in-handler (the handler-direct path
     # bypasses the registrar gate), mirroring control.power.
     require_role(ctx, system.project, Role.CONTRIBUTOR)
+    try:
+        # Sizes follow provision's rules, settled before the digest, the job key and any write: the
+        # job destroys the old guest first, so it cannot be where a size is found missing (#4127).
+        profile = stored_profile_for(requested, allocation)
+    except CategorizedError as exc:
+        return ToolResponse.failure_from_error(str(system_id), exc)
     try:
         # An upload-rootfs reprovision resolves the base within the System's investigation, so the
         # System must already carry a write-once binding (ADR-0441 §2); reject a missing one here

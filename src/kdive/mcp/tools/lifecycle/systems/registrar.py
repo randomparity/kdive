@@ -633,6 +633,9 @@ def _register_systems_reprovision(
         0.6.0 refuses (`capability_unsupported`) a System on a remote-libvirt host and a ppc64le
         profile that asks for fadump; the System stays `ready`.
 
+        Sizes (`vcpu`, `memory_mb`, `disk_gb`) follow the rules of `systems.provision`: omitted ones
+        are filled from the System's Allocation. A refused size leaves the System unchanged.
+
         The System's resource kind is fixed by its allocation, so a profile whose `provider`
         section names a different kind is rejected `configuration_error` before the System
         leaves `ready`, naming both; keep the section the System was provisioned with.

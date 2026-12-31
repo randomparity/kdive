@@ -362,12 +362,12 @@ class ProvisioningProfile(_ProfileBase):
     """A versioned provisioning profile: agnostic core plus a provider section.
 
     The sizing fields (``vcpu`` / ``memory_mb`` / ``disk_gb``) are **optional** (ADR-0024
-    delta, ADR-0067): a shape-sized allocation omits them and ``systems.provision``
-    constructs them from the resolved sizing snapshot via :func:`reconcile_profile_sizing`
-    before the profile is stored. A *present* value is still strictly ``> 0``. A stored
-    profile always carries concrete sizing — reconciliation fills the snapshot and the
-    no-snapshot lane rejects a NULL-sized profile — so the libvirt renderer never reads a
-    ``None`` (it dereferences ``vcpu``/``memory_mb`` unconditionally).
+    delta, ADR-0067): a shape-sized allocation omits them, and ``systems.provision`` and
+    ``systems.reprovision`` construct them from the resolved sizing snapshot via
+    :func:`reconcile_profile_sizing` before the profile is stored. A *present* value is still
+    strictly ``> 0``. A stored profile always carries concrete sizing — reconciliation fills the
+    snapshot and the no-snapshot lane rejects a NULL-sized profile — so the libvirt renderer never
+    reads a ``None`` (it dereferences ``vcpu``/``memory_mb`` unconditionally).
     """
 
     schema_version: Literal[1]
