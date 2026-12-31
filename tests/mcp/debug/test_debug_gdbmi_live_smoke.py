@@ -20,7 +20,7 @@ from collections.abc import AsyncGenerator, Callable, Generator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastmcp import Client, FastMCP
@@ -43,13 +43,14 @@ from kdive.providers.local_libvirt.debug.work_status import (
     LocalLibvirtWorkStatus,
     make_recorded,
 )
+from kdive.providers.local_libvirt.lifecycle.boot.owned_domain import require_owned_domain
 from kdive.providers.local_libvirt.lifecycle.connect import LocalLibvirtConnect
 from kdive.providers.local_libvirt.lifecycle.xml import render_domain_xml
 from kdive.providers.ports.debug import GdbMiAttachment
 from kdive.providers.shared.debug_common.gdbmi.core.engine import GdbMiEngine
 from kdive.providers.shared.debug_common.gdbmi.policy.debuginfo import ModuleDebuginfo
-from kdive.providers.shared.libvirt_xml import KDIVE_METADATA_NS, QEMU_NS
-from kdive.providers.shared.runtime_paths import system_id_from_domain_name
+from kdive.providers.shared.libvirt_xml import QEMU_NS
+from kdive.providers.shared.runtime_paths import domain_name_for
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.services.debug.changes import DebugChanges
 from kdive.testing.live_vm import boot_gdbstub_domain, create_overlay
@@ -58,7 +59,12 @@ from tests.live_vm import (
     require_live_vm_throwaway,
     require_live_vm_vmlinux,
 )
-from tests.mcp.debug.live_support import render_panicking_domain
+from tests.mcp.debug.live_support import (
+    LIVE_DEBUG_URI,
+    render_panicking_domain,
+    system_disk,
+    use_live_debug_daemon,
+)
 from tests.mcp.debug.session_support import (
     PROFILE,
     PROFILE_POLICY,
@@ -74,7 +80,6 @@ from tests.mcp.debug.session_support import (
 )
 from tests.mcp.systems_support import provider_resolver
 from tests.support import loopback_ports
-from tests.support.domain_ownership import drop_ownership_metadata
 from tests.support.effects import add_service_run
 
 # gdb's program-counter register per native guest arch: POWER gdb has ``pc``, not ``nip`` (#2739).
@@ -109,6 +114,7 @@ class _LiveDebugSurface:
     monkeypatch: pytest.MonkeyPatch
     transcript_dir: Path
     profile: dict[str, Any]
+    system_id: UUID  # the System that the live domain is shaped as
 
     @contextlib.asynccontextmanager
     async def session(
@@ -145,7 +151,11 @@ class _LiveDebugSurface:
                 provider, runtime_resolver=runtime_resolver, secret_registry=SecretRegistry()
             )
             session_id = await _start_live_session(
-                pool, handlers, boot_result=boot_result, profile=self.profile
+                pool,
+                handlers,
+                boot_result=boot_result,
+                profile=self.profile,
+                system_id=self.system_id,
             )
             try:
                 async with _debug_client(pool, runtime_resolver, self.monkeypatch) as client:
@@ -165,6 +175,7 @@ def live_debug_surface(
         monkeypatch=monkeypatch,
         transcript_dir=tmp_path / "gdbmi-transcripts",
         profile=live_profile(arch),
+        system_id=uuid4(),
     )
 
 
@@ -179,8 +190,8 @@ def test_live_vm_gdbmi_promoted_ops_smoke(  # pragma: no cover - live_vm
     vmlinux = require_live_vm_vmlinux().vmlinux
     _require_live_debug_dependencies()
 
-    monkeypatch.setenv("KDIVE_LIBVIRT_URI", contract.libvirt_uri)
-    disk = tmp_path / "garbage.qcow2"
+    use_live_debug_daemon(monkeypatch, tmp_path)
+    disk = system_disk(tmp_path, live_debug_surface.system_id)
     console = tmp_path / "console.log"
     console.write_text("")
     subprocess.run(
@@ -188,6 +199,7 @@ def test_live_vm_gdbmi_promoted_ops_smoke(  # pragma: no cover - live_vm
     )
 
     final_xml = render_panicking_domain(
+        system_id=live_debug_surface.system_id,
         bzimage=str(contract.bzimage),
         disk=disk,
         console=console,
@@ -196,7 +208,7 @@ def test_live_vm_gdbmi_promoted_ops_smoke(  # pragma: no cover - live_vm
     module_fixture = _optional_module_fixture()
     with boot_gdbstub_domain(
         final_xml,
-        uri=contract.libvirt_uri,
+        uri=LIVE_DEBUG_URI,
         wait_for="panic",
         console_log=console,
     ):
@@ -215,12 +227,13 @@ def test_live_vm_debug_advance_modes(  # pragma: no cover - live_vm
     bzimage_contract = require_live_vm_bzimage()
     vmlinux = require_live_vm_vmlinux().vmlinux
     _require_live_debug_dependencies()
-    assert bzimage_contract.libvirt_uri == rootfs_contract.libvirt_uri
-    live_debug_surface.monkeypatch.setenv("KDIVE_LIBVIRT_URI", rootfs_contract.libvirt_uri)
 
     gdb_port, ssh_port = loopback_ports.ephemeral_port_pair()
-    with _rootfs_overlay(rootfs_contract.rootfs) as overlay:
+    system_id = live_debug_surface.system_id
+    use_live_debug_daemon(live_debug_surface.monkeypatch, rootfs_contract.rootfs.parent)
+    with _rootfs_overlay(rootfs_contract.rootfs, system_id) as overlay:
         xml = _render_stepping_domain(
+            system_id=system_id,
             disk=overlay,
             bzimage=bzimage_contract.bzimage,
             gdb_port=gdb_port,
@@ -229,7 +242,7 @@ def test_live_vm_debug_advance_modes(  # pragma: no cover - live_vm
         )
         with boot_gdbstub_domain(
             xml,
-            uri=rootfs_contract.libvirt_uri,
+            uri=LIVE_DEBUG_URI,
             wait_for="ssh",
             ssh_port=ssh_port,
             wait_timeout_s=180.0,
@@ -246,9 +259,13 @@ def test_live_vm_debug_advance_modes(  # pragma: no cover - live_vm
             )
 
 
+_XML_SYSTEM = UUID("11111111-1111-1111-1111-111111111111")
+
+
 def _stepping_domain_xml(tmp_path: Path) -> str:
     return _render_stepping_domain(
-        disk=tmp_path / "overlay.qcow2",
+        system_id=_XML_SYSTEM,
+        disk=system_disk(tmp_path, _XML_SYSTEM),
         bzimage=tmp_path / "bzImage",
         gdb_port=51201,
         ssh_port=51202,
@@ -257,8 +274,9 @@ def _stepping_domain_xml(tmp_path: Path) -> str:
 
 def _panicking_domain_xml(tmp_path: Path) -> str:
     return render_panicking_domain(
+        system_id=_XML_SYSTEM,
         bzimage=str(tmp_path / "bzImage"),
-        disk=tmp_path / "garbage.qcow2",
+        disk=system_disk(tmp_path, _XML_SYSTEM),
         console=tmp_path / "console.log",
     )
 
@@ -326,24 +344,15 @@ def test_live_debug_domains_pin_the_kernel_base_for_symbol_lookups(
 
 
 @pytest.mark.parametrize("render", [_stepping_domain_xml, _panicking_domain_xml])
-def test_transient_live_debug_domain_claims_no_production_ownership(
+def test_live_debug_domain_is_proved_to_be_its_systems(
     render: Callable[[Path], str], tmp_path: Path
 ) -> None:
-    """A transient live-debug domain must not self-identify as a kdive-owned System (#1930).
-
-    Both helpers render **production** domain XML and then rename to ``kdive-x``, so a
-    concurrently running production reconciler must resolve them as foreign: the kdive
-    ownership ``<metadata>`` tag has to be gone (else ``_owned_entry`` reads a System id that
-    exists only in pytest's disposable database and ``repair_leaked_domains`` closes the
-    host), and the name must not match the ``kdive-<uuid>`` convention the reaper
-    falls back to.
-    """
-    root = ET.fromstring(render(tmp_path))  # noqa: S314 - kdive-rendered, trusted
-
-    assert root.find("metadata") is None, "transient domain still claims kdive ownership"
-    assert KDIVE_METADATA_NS not in ET.tostring(root, encoding="unicode")
-    assert root.findtext("name") == "kdive-x"
-    assert system_id_from_domain_name("kdive-x") is None, "name still reaps by convention"
+    """The connector refuses a domain that is not the System's, so the live proofs need one."""
+    require_owned_domain(
+        render(tmp_path),
+        domain_name_for(_XML_SYSTEM),
+        lambda system_id: str(system_disk(tmp_path, system_id)),
+    )
 
 
 @pytest.mark.parametrize("render", [_stepping_domain_xml, _panicking_domain_xml])
@@ -736,11 +745,19 @@ async def _start_live_session(
     *,
     boot_result: dict[str, object] | None,
     profile: dict[str, Any],
+    system_id: UUID,
 ) -> str:
     alloc_id = await granted_allocation(pool)
     # The live domains render with the default `kvm` accelerator; the System records it so the
     # debug capability table sees the same target the proof boots (ADR-0712).
-    sys_id = await seed_system(pool, alloc_id, SystemState.READY, profile=profile, accel="kvm")
+    sys_id = await seed_system(
+        pool,
+        alloc_id,
+        SystemState.READY,
+        profile=profile,
+        accel="kvm",
+        domain_name=domain_name_for(system_id),
+    )
     run_id = await seed_run(pool, sys_id, boot_result=boot_result)
     resp = await handlers.start_session(pool, request_context(), run_id=run_id, transport="gdbstub")
     assert resp.status == "live", resp
@@ -853,8 +870,8 @@ def _require_live_debug_dependencies() -> None:
 
 
 @contextlib.contextmanager
-def _rootfs_overlay(rootfs: Path) -> Generator[Path]:
-    overlay = rootfs.with_name(f"kdive-debug-{uuid4().hex}.qcow2")
+def _rootfs_overlay(rootfs: Path, system_id: UUID) -> Generator[Path]:
+    overlay = system_disk(rootfs.parent, system_id)
     try:
         create_overlay(rootfs, overlay)
         yield overlay
@@ -864,6 +881,7 @@ def _rootfs_overlay(rootfs: Path) -> Generator[Path]:
 
 def _render_stepping_domain(
     *,
+    system_id: UUID,
     disk: Path,
     bzimage: Path,
     gdb_port: int,
@@ -877,7 +895,7 @@ def _render_stepping_domain(
     section.pop("crashkernel", None)
     profile = ProvisioningProfile.parse(data)
     rendered = render_domain_xml(
-        uuid4(),
+        system_id,
         profile,
         disk_path=str(disk),
         gdb_port=gdb_port,
@@ -885,10 +903,7 @@ def _render_stepping_domain(
         kernel_path=bzimage,
     )
     root = ET.fromstring(rendered)  # noqa: S314 - kdive-rendered, trusted
-    drop_ownership_metadata(root)
-    name = root.find("name")
     cmdline = root.find("./os/cmdline")
-    assert name is not None and cmdline is not None and cmdline.text is not None
-    name.text = "kdive-x"  # matches the System row seeded by seed_system
+    assert cmdline is not None and cmdline.text is not None
     cmdline.text = f"{cmdline.text} nokaslr"
     return ET.tostring(root, encoding="unicode")

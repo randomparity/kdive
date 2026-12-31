@@ -180,6 +180,7 @@ async def seed_system(
     *,
     profile: dict[str, Any] | None = None,
     accel: str | None = None,
+    domain_name: str = "kdive-x",
 ) -> str:
     """Seed a System with the shared profile (or an explicit override) and requested state.
 
@@ -199,7 +200,7 @@ async def seed_system(
                 allocation_id=UUID(allocation_id),
                 state=state,
                 provisioning_profile=copy.deepcopy(profile if profile is not None else PROFILE),
-                domain_name="kdive-x",
+                domain_name=domain_name,
                 accel=accel,
             ),
         )

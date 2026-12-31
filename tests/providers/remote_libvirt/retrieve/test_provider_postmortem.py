@@ -39,7 +39,11 @@ class _Capturer:
             version_id="test-version",
         )
         return CaptureOutput(
-            raw=artifact, redacted=artifact, vmcore_build_id=self.label, raw_size_bytes=0
+            raw=artifact,
+            redacted=artifact,
+            vmcore_build_id=self.label,
+            raw_size_bytes=0,
+            core_written_at=None,
         )
 
 

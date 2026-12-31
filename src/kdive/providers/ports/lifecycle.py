@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Literal, NamedTuple, Protocol
+from typing import Literal, NamedTuple, Protocol, TypeGuard
 from uuid import UUID
 
 from kdive.domain.capture import CaptureMethod
@@ -52,6 +52,32 @@ def domain_ownership_refusal(domain_name: str) -> CategorizedError:
         category=ErrorCategory.CONFLICT,
         details={"reason": "domain_ownership_unproved", "domain": domain_name},
         terminal=True,
+    )
+
+
+def provision_leftovers_refusal(system_id: UUID, leftovers: list[str]) -> CategorizedError:
+    """The refusal to provision over what an earlier provision of the System left (#3949).
+
+    Nothing was changed or removed.
+    """
+    return CategorizedError(
+        f"an earlier provision of this System left its {', '.join(leftovers)} behind; tear the "
+        "System down and create a new one",
+        category=ErrorCategory.CONFLICT,
+        details={
+            "reason": "provision_leftovers",
+            "system_id": str(system_id),
+            "leftovers": leftovers,
+        },
+        terminal=True,
+    )
+
+
+def is_domain_ownership_refusal(error: BaseException) -> TypeGuard[CategorizedError]:
+    """Whether ``error`` is :func:`domain_ownership_refusal`: its call touched nothing."""
+    return (
+        isinstance(error, CategorizedError)
+        and error.details.get("reason") == "domain_ownership_unproved"
     )
 
 

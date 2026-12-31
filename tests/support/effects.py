@@ -149,6 +149,15 @@ async def save_crash_request(
     return change
 
 
+async def save_seen_crash(conn: psycopg.AsyncConnection[Any], system_id: UUID) -> UUID:
+    """Save a crash that was asked for and seen; a capture publishes no core without one."""
+    change = await save_crash_request(conn, system_id, "0:0")
+    await conn.execute(
+        "UPDATE guest_crashes SET seen_at = clock_timestamp() WHERE id = %s", (change,)
+    )
+    return change
+
+
 async def save_install(
     conn: psycopg.AsyncConnection[Any],
     run_id: UUID | str,

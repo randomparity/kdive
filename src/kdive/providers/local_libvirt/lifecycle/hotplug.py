@@ -71,6 +71,10 @@ class LocalDeviceVolumes:
             if exc.get_error_code() == libvirt.VIR_ERR_NO_DOMAIN:
                 return
             raise libvirt_failure(exc, "reading", domain_name) from exc
+        self.require_owned_xml(xml, domain_name)
+
+    def require_owned_xml(self, xml: str, domain_name: str) -> None:
+        """Refuse a definition whose root disk is not the System's overlay under this root."""
         require_owned_domain(
             xml, domain_name, lambda system_id: str(self._root / overlay_name(system_id))
         )
@@ -120,9 +124,11 @@ def build_local_hotplug(
 ) -> LibvirtDeviceHotplug:
     """Build the local hot-plug port; ``host_uri`` defaults to ``KDIVE_LIBVIRT_URI``."""
     uri = host_uri if host_uri is not None else config.require(LIBVIRT_URI)
+    scratch = volumes if volumes is not None else LocalDeviceVolumes()
     return LibvirtDeviceHotplug(
         connection=lambda: _open(uri),
-        volumes=volumes if volumes is not None else LocalDeviceVolumes(),
+        volumes=scratch,
+        require_owned=scratch.require_owned_xml,
         nic_source=_nic_source,
         kinds=ADVERTISED_KINDS,
     )

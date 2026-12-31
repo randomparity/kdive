@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import Awaitable, Callable, Iterator
 from typing import Any
 from unittest.mock import patch
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
@@ -500,5 +500,25 @@ def test_a_command_that_waited_for_an_unknown_one_fails(
         assert await world.work() is not None
         await _failed(world, "change_result_unknown", waiting.object_id)
         assert len(world.accepted) == 0
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_guest_of_another_system_gets_no_command(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        name = domain_name(world.system)
+        world.domains[name] = uuid4()
+        assert await world.work() is not None
+        assert await world.work() is None, "a refused command was repeated"
+        assert _printed(world, _MEMORY) == 0 and not world.accepted
+        (row,) = await world.rows("SELECT state, failure_context AS f FROM jobs")
+        assert row["state"] == "failed"
+        assert row["f"]["failure_detail_reason"] == "domain_ownership_unproved"
+        assert "not repeated" not in row["f"]["failure_message"]
+        world.domains[name] = world.system
+        response = await request_sysrq(world.pool, world.system, world.resolver())
+        assert response.status == "queued", response
 
     _run(migrated_url, authority_role_dsns, drive)

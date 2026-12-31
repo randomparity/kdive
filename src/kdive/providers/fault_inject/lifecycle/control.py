@@ -38,6 +38,7 @@ class FaultInjectControl:
 
     def power(self, domain_name: str, action: PowerAction) -> None:
         if action is PowerAction.RESUME:
+            self._inventory.require_owned(domain_name)
             return  # a fake guest is never paused
         self._run(f"power_{action.value}", domain_name, _POWER_STEPS[action])
 
@@ -51,6 +52,7 @@ class FaultInjectControl:
     def _run(
         self, operation: str, domain_name: str, steps: tuple[Step, ...], text: bytes = b""
     ) -> None:
+        self._inventory.require_owned(domain_name)
         change = RecordedChange(self._invocation.identity, self._invocation.claim_number, operation)
         system_id = self._inventory.system_id_of(domain_name)
         self._work.run(change, system_id, domain_name, steps, text=text, failure=_FAILURE)

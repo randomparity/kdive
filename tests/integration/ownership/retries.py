@@ -54,7 +54,7 @@ from tests.integration.ownership.cases import AUTH
 from tests.integration.ownership.faults import METHODS, DelegateLog, MutationLog, _expected_decision
 from tests.integration.ownership.resources import Bucket, seed_system
 from tests.mcp._seed import seed_run_on_system
-from tests.support.effects import save_install
+from tests.support.effects import save_install, save_seen_crash
 from tests.support.worker_fence import register_worker
 
 QUEUED = (
@@ -257,6 +257,8 @@ async def seed(pool: AsyncConnectionPool, method: str, *, fault: bool) -> Scenar
         kind, payload = operations[method]
         if kind is JobKind.BOOT:
             await save_install(conn, run)
+        if kind is JobKind.CAPTURE_VMCORE:
+            await save_seen_crash(conn, system)
         job = await queue.enqueue(conn, kind, payload, AUTH, f"{run}:invocation")
     return Scenario(system, run, job)
 

@@ -130,7 +130,9 @@ def _kdump_retriever(
     return LocalLibvirtRetrieve(
         tenant=_TENANT,
         store_factory=lambda: store,
-        wait_for_vmcore=lambda system_id: HarvestOutcome(core=core_path, incomplete_found=False),
+        wait_for_vmcore=lambda system_id: HarvestOutcome(
+            core=core_path, incomplete_found=False, core_written_at=123.0
+        ),
         read_vmcore_build_id=lambda data: pytest.fail("bytes build-id seam used on kdump path"),
         read_vmcore_build_id_from_file=lambda path: build_id,
         extract_redacted_from_file=lambda path: b"dmesg: password=[REDACTED]",
@@ -148,6 +150,20 @@ def _spooled_core(tmp_path: Path, data: bytes) -> Path:
     return core
 
 
+def test_a_kdump_core_without_a_file_time_is_refused(tmp_path: Path) -> None:
+    core = _spooled_core(tmp_path, b"RAWCORE")
+    store = _FakeStore()
+    retriever = _kdump_retriever(store, core_path=core)
+    retriever._wait_for_vmcore = lambda _system: HarvestOutcome(core=core, incomplete_found=False)
+
+    with pytest.raises(CategorizedError) as caught:
+        retriever.capture(_SYS, _RUN, CaptureMethod.KDUMP, execution_id=UUID(int=1))
+
+    assert caught.value.details["reason"] == "vmcore_time_unknown"
+    assert store.streams == [] and store.puts == []
+    assert not core.parent.exists()
+
+
 def test_capture_streams_raw_core_and_returns_build_id(tmp_path: Path) -> None:
     core = _spooled_core(tmp_path, b"RAWCORE")
     store = _FakeStore()
@@ -162,6 +178,7 @@ def test_capture_streams_raw_core_and_returns_build_id(tmp_path: Path) -> None:
     )
     assert out.vmcore_build_id == "deadbeef"
     assert out.raw_size_bytes == len(b"RAWCORE")
+    assert out.core_written_at == 123.0
     # raw core went through the streaming put (a path), not a bytes put.
     assert len(store.streams) == 1
     stream_key, stream_name, stream_path, stream_sha = store.streams[0]
@@ -443,6 +460,7 @@ def test_capture_host_dump_streams_raw_core_and_returns_build_id(tmp_path: Path)
     )
     assert out.vmcore_build_id == "hostbid"
     assert out.raw_size_bytes == len(b"\x7fELFcore")
+    assert out.core_written_at is None, "a host dump is made by this call"
     # the raw core is streamed (a path), not held as bytes.
     assert len(store.streams) == 1
     stream_key, stream_name, stream_path, stream_sha = store.streams[0]
@@ -752,7 +770,7 @@ def test_unrelated_mount_fault_still_allows_actual_core_harvest(
     dest = tmp_path / "vmcore"
     with closing(_LibguestfsCoreReader("overlay.qcow2")) as reader:
         outcome = harvest_vmcore(reader, "overlay.qcow2", dest=dest, max_bytes=1024)
-    assert outcome == HarvestOutcome(core=dest, incomplete_found=False)
+    assert outcome == HarvestOutcome(core=dest, incomplete_found=False, core_written_at=1)
     assert dest.read_bytes() == b"CORE"
     assert guest.closes == 1
     assert guest.mounted == sorted(guest.mountpoints.items())
@@ -774,7 +792,9 @@ def test_healthy_crash_mount_observation_and_root_fallback(
     with closing(_LibguestfsCoreReader("overlay.qcow2")) as reader:
         outcome = harvest_vmcore(reader, "overlay.qcow2", dest=dest, max_bytes=1024)
     assert outcome == HarvestOutcome(
-        dest if capture == "vmcore" else None, capture == "vmcore-incomplete"
+        dest if capture == "vmcore" else None,
+        capture == "vmcore-incomplete",
+        1 if capture == "vmcore" else None,
     )
     assert guest.closes == 1
     assert guest.mounted == [

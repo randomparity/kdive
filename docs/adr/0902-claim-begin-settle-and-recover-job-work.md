@@ -1157,3 +1157,96 @@ removed nor loses its ID. Changes of jobs have none of this: the job names who a
 
 **Limits.** An entry has the time at which the change was closed, not that of the call; `begun_at` of the
 change has that.
+
+### Amendment (2026-12-30): the domain of a local System (#3949)
+
+A local domain is found by its name, which anyone who may define domains can give to another guest.
+
+**Decision.** Before the calls named here use a domain that they found by name, they prove that the domain
+is the System's, by the check of #3947: name, KDIVE metadata and root disk. These are power, the forced
+crash and the reads around it, diagnostic SysRq, the lookup of the gdb and SSH ports, snapshots, device
+changes and the host dump. Install and boot (#3948) are not covered by this. A refusal is a
+`conflict` with reason `domain_ownership_unproved`; it ends the job, also for a power action or a SysRq that is otherwise "not repeated". So the server and the reconciler need the same
+`KDIVE_LIBVIRT_ROOTFS_ROOT` as the worker.
+
+The refused call touched nothing, so on the job's first delivery the handlers that otherwise assume a
+half-made change do not: a refused restore leaves the System `ready`, a refused plug keeps no device row,
+and a refused un-plug keeps the row's state. A later delivery may follow a change that an earlier one
+began, so there a refused restore or plug fails as any other error does.
+
+**Provisioning refuses at its start**, before it prepares a file or picks a port: another domain of the
+name, and also the System's own domain, overlay or baseline directory (`provision_leftovers`). A job never
+repeats a provision that may have changed something, so an ordinary provision has no reason to find one.
+The System then fails; `systems.teardown` removes what it owns, and a new System is created. The
+provider-host authority resumes with retained files and keeps doing so.
+
+**Accepted limits.**
+
+- If a worker is lost during a power action, a forced crash or a SysRq, the System stays held until its
+  host is restarted.
+- A successful `cycle` means that libvirt accepted the restart request. The guest can ignore it.
+- If the host replaces a large console log, some console text can be missing. Missing text does not prove
+  that nothing was printed.
+- KDIVE does not notice a guest that another tool paused, and ending a GDB session can resume it.
+- gdb connects to the port that the attach saved. A guest that replaces the System's by hand during a
+  session, on the same port, is not noticed.
+
+The checks protect against mistakes. Someone who can edit libvirt definitions can also copy the metadata.
+
+### Amendment (2026-12-30): which core a capture publishes (#3950)
+
+A capture took the newest complete core on the guest disk for whichever Run of the crashed System
+asked. Two Runs can share a System, and a disk can still hold the core of an earlier crash when the
+new dump failed.
+
+**Before publication** the worker checks the core. A refusal publishes nothing, fails the job for good
+and leaves the System `crashed`. It does not change the guest disk. The provider has stored the core
+before the check, as before, so each refused attempt uploads it once.
+
+- **Age.** A provider that reads a core from the guest disk reports the time of the file. A core from
+  before the forced crash that was seen is refused with `vmcore_older_than_crash`. The start of that
+  crash is `begun_at` of the recorded change of the request that was seen, which is saved before the guest
+  is asked to crash. A dated core of a System without such a record is refused too; this replaces what the
+  amendment on capturing a vmcore allows for a System that crashed before migration 0226. No other method
+  is tried.
+- **Kernel.** If the core and the Run both have a build ID and they differ, the job fails with
+  `vmcore_other_kernel`. The Run whose kernel crashed can still ask. A Run without a recorded build ID
+  gets the core as before.
+
+**Why the times can be compared.** Both are instants in UTC. The file time is written by the capture
+kernel, which takes its clock from the emulated clock of the host when it starts, and `begun_at` by the
+database. The assumption is that guest, worker and database use the clock of one host, as on a local
+installation. The dump ends at least some seconds after the request. The refusal gives both times, so that a
+difference between the clocks can be seen. On ppc64le the guest reads whole seconds from the RTAS clock of
+the pseries machine; that was read in the code only and is to be checked in the native run (#3922).
+
+**An unknown time.** A local kdump core always has a file time. If it cannot be read, the capture fails with
+`vmcore_time_unknown` and publishes nothing.
+
+**The guest is never turned off by a capture.** Before, a local capture that had waited 120 seconds turned a
+running guest off, and lost the crash kernel's memory if the dump was not finished. Now it fails with
+`kdump_guest_still_running`, a failure that is tried again, and does not open the disk. This replaces the
+forced power-off of [ADR 0217](0217-local-kdump-wait-for-completion.md). A guest that never turns itself off
+gives no core until someone else turns it off.
+
+**A guest that stays on.** KDIVE gives no new way into a `crashed` System, because SSH access, power
+actions and SysRq need a `ready` one; a key authorized before the crash still works after the guest
+has started again, and the host operator can turn the guest off. The postmortem guide gives the steps.
+
+**Debian and Ubuntu images** (kdump-tools) give no local kdump core, before this change and after it: the
+dump is saved as `dump.<time>` and the capture reads only `vmcore`. They also restart after the dump. The
+image fix is #4121. This rests on the source of kdump-tools 1.8.1 and 1.10.7 and was not run on a guest.
+
+**Limits.** A guest whose clock was changed, or a database on a host with another clock, can cause a right
+core to be refused or an old one to be accepted. A root user in the guest can forge a core or its time.
+Remote libvirt reports neither the time nor the build ID of a kdump core (its guest helper reports the
+kernel that runs after the dump), so neither is checked. A host dump reads the
+guest during the capture and needs no time. A host dump of a guest that has restarted since the crash holds
+the memory of the new start, and nothing checks that.
+
+**Considered and rejected**
+
+- **Compare the kernel log beside the core with the console.** judgment: stronger, but it depends on a file
+  layout that is not proved and on the console log.
+- **Compare in each provider.** judgment: the provider knows neither the Run's build nor the recorded crash.
+- **Refuse a Run without a build ID.** judgment: it would withhold the only core from the user.

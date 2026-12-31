@@ -90,3 +90,9 @@ store, the database schema, or any other provider. `vmcore.fetch(method=kdump)` 
 - **Unbounded wait for self-shutoff.** Rejected: a guest that never panics, hangs in the crash
   kernel, or is configured `reboot` would wait forever. The window is bounded and degrades to the
   existing readiness failure.
+
+## Amendment (2026-12-30): a guest that still runs is left on (#3950)
+
+The forced power-off after the window is replaced: the capture fails with `kdump_guest_still_running`, leaves
+the guest on and does not read its disk. See the amendment "which core a capture publishes" of
+[ADR 0902](0902-claim-begin-settle-and-recover-job-work.md).

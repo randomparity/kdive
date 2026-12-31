@@ -47,6 +47,7 @@ class FaultInjectConnect:
     ) -> TransportHandle:
         if kind not in DEBUG_TRANSPORT_KINDS:
             raise config_error(f"unknown transport kind {kind!r}")
+        self._require_owned(system)
         if kind == "gdbstub" and self._inventory is not None:
             guest = self._inventory.guest(str(system))
             if guest.power is None or not guest.booted.debugger:
@@ -65,4 +66,9 @@ class FaultInjectConnect:
         self, system: SystemHandle, *, ssh_forward_port: int | None = None
     ) -> tuple[str, int] | None:
         """Fault-inject discloses no SSH endpoint (ADR-0271)."""
+        self._require_owned(system)
         return None
+
+    def _require_owned(self, system: SystemHandle) -> None:
+        if self._inventory is not None:
+            self._inventory.require_owned(str(system))
