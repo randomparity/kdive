@@ -17,13 +17,20 @@ from kdive.jobs.handlers.change_guard import PROVED_ON_FAKE, FakeCase
 from kdive.jobs.handlers.runs import install
 from kdive.mcp.tools.lifecycle.runs.steps import boot_run, install_run
 from kdive.providers.fault_inject import work
+from kdive.providers.fault_inject.guest import FakeGuest
 from kdive.providers.fault_inject.lifecycle.provisioning import domain_name
 from kdive.reconciler.cleanup.artifacts.artifact_retention import _mark_generation_reclaiming
 from kdive.security.authz.rbac import Role
 from kdive.services.runs.steps import step_progress
 from tests.integration.conftest import request_context
 from tests.integration.live_stack.build_use_recovery import _leave_pin
-from tests.integration.ownership.converted import Scene, cancel, run_scene
+from tests.integration.ownership.converted import Scene, cancel, run_scene, seed_built_run
+from tests.integration.ownership.current_install import (
+    first,
+    job_row,
+    request_boot,
+    request_install,
+)
 
 type _Dsns = Callable[[str], str]
 
@@ -382,5 +389,49 @@ def test_a_build_that_an_older_version_pinned_is_kept(
         assert await _build(world) == "active"
         await world.owner.execute("DELETE FROM investigation_build_uses")
         await _build_can_go(world)
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+@pytest.mark.parametrize("refused", ["root_disk_moved", "domain_ownership_unproved"])
+def test_a_refused_install_changes_nothing_and_fails_once(
+    migrated_url: str, authority_role_dsns: _Dsns, refused: str
+) -> None:
+    """The refusal comes before any change, so the job's Run stays as it was (#3948)."""
+
+    async def drive(world: Scene) -> None:
+        name = domain_name(world.system)
+        if refused == "root_disk_moved":
+            world.guests[name] = replace(world.guests.get(name, FakeGuest()), root_moved=True)
+        else:
+            world.domains[name] = uuid4()
+        before = world.guests.get(name)
+        assert await world.work() is not None
+        world.domains[name] = world.system  # ``_expect`` compares the System's own domain
+        await _expect(world, job="failed", step="pending", results=["nothing"], calls=0)
+        (row,) = await world.rows("SELECT * FROM jobs WHERE id = %s", world.job.id)
+        assert row["attempt"] == 1
+        assert row["failure_context"]["failure_detail_reason"] == refused
+        assert world.guests.get(name) == before
+
+    _run(migrated_url, authority_role_dsns, drive)
+
+
+def test_a_refused_install_leaves_the_installed_kernel_bootable(
+    migrated_url: str, authority_role_dsns: _Dsns
+) -> None:
+    async def drive(world: Scene) -> None:
+        run = first(world)
+        assert await world.work() is not None
+        name = domain_name(world.system)
+        world.guests[name] = replace(world.guests[name], root_moved=True)
+        other = await seed_built_run(world.pool, world.owner, world.system)
+        response = await request_install(world, other)
+        assert await world.work() is not None
+        assert (await job_row(world, response))["state"] == "failed"
+        booted = await job_row(world, await request_boot(world, run))
+        assert await world.work() is not None
+        (row,) = await world.rows("SELECT state FROM jobs WHERE id = %s", booted["id"])
+        assert row["state"] == "succeeded"
 
     _run(migrated_url, authority_role_dsns, drive)

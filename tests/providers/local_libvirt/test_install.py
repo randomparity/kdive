@@ -56,13 +56,17 @@ from kdive.providers.local_libvirt.lifecycle.install import (
     _stream_object,
 )
 from kdive.providers.local_libvirt.settings import LIBVIRT_TCG_DEADLINE_MULTIPLIER
-from kdive.providers.ports.lifecycle import InstallRequest
-from kdive.providers.shared.runtime_paths import read_console_log
+from kdive.providers.ports.lifecycle import InstallRequest, UnchangedGuestError
+from kdive.providers.shared.runtime_paths import overlay_path, read_console_log
 from kdive.security.secrets.secret_registry import SecretRegistry
 from kdive.services.runs.steps import observed_crash_signature
 from tests.live_vm import require_live_vm_provisioned
 from tests.live_vm.console_actor import claim_console_inode
-from tests.providers.local_libvirt.fakes import FakeDomain, FakeLibvirtConn
+from tests.providers.local_libvirt.fakes import (
+    FakeDomain,
+    FakeLibvirtConn,
+    owned_domain_xml,
+)
 
 _SYS = UUID("11111111-1111-1111-1111-111111111111")
 _RUN = UUID("22222222-2222-2222-2222-222222222222")
@@ -282,16 +286,27 @@ class _Clock:
         self.now += seconds
 
 
+def _owned_disk(path: str | None = None) -> str:
+    """The ``<devices>`` that hold the System's root disk, or ``path`` in its place."""
+    xml = owned_domain_xml(_SYS, disk=path)
+    return xml[xml.index("<devices>") : xml.index("</domain>")]
+
+
 def _existing_domain(events: list[str] | None = None) -> FakeDomain:
     """The domain provisioning already defined (no <os> direct-kernel section yet).
 
     When ``events`` is supplied the domain reports ``isActive() == 1`` and records its
     power-off into the shared list so the install force-off ordering is observable.
     """
+    xml = owned_domain_xml(_SYS)
     if events is None:
-        return FakeDomain(domain_name=f"kdive-{_SYS}", system_id=str(_SYS))
+        return FakeDomain(domain_name=f"kdive-{_SYS}", system_id=str(_SYS), xml_desc=xml)
     return _EventDomain(
-        domain_name=f"kdive-{_SYS}", system_id=str(_SYS), active=True, events=events
+        domain_name=f"kdive-{_SYS}",
+        system_id=str(_SYS),
+        active=True,
+        events=events,
+        xml_desc=xml,
     )
 
 
@@ -694,6 +709,7 @@ def test_install_preserves_the_gdbstub_qemu_commandline(tmp_path: Path) -> None:
         f"<name>kdive-{_SYS}</name>"
         '<metadata><kdive:system xmlns:kdive="https://kdive.dev/libvirt/1">'
         f"{_SYS}</kdive:system></metadata>"
+        f"{_owned_disk()}"
         "<qemu:commandline><qemu:arg value='-gdb'/>"
         "<qemu:arg value='tcp:127.0.0.1:4444'/></qemu:commandline>"
         "</domain>"
@@ -720,6 +736,7 @@ def test_install_preserves_the_ssh_forward_qemu_commandline(tmp_path: Path) -> N
         f"<name>kdive-{_SYS}</name>"
         '<metadata><kdive:system xmlns:kdive="https://kdive.dev/libvirt/1">'
         f"{_SYS}</kdive:system></metadata>"
+        f"{_owned_disk()}"
         "<qemu:commandline>"
         "<qemu:arg value='-netdev'/>"
         "<qemu:arg value='user,id=kdivessh,restrict=on,hostfwd=tcp:127.0.0.1:40022-:22'/>"
@@ -736,6 +753,141 @@ def test_install_preserves_the_ssh_forward_qemu_commandline(tmp_path: Path) -> N
     redefined = conn.defined_xml[0]
     assert "qemu:commandline" in redefined  # prefix preserved, not ns0:
     assert recorded_ssh_port(redefined) == 40022
+
+
+# --- install: what it may write to (#3948) --------------------------------------------
+
+
+def _refused_install(
+    tmp_path: Path, domain: FakeDomain | None, *, method: CaptureMethod = CaptureMethod.KDUMP
+) -> CategorizedError:
+    """Install into ``domain``, expect a refusal and check that nothing of the guest changed."""
+    events: list[str] = []
+    conn = FakeLibvirtConn(lookup={} if domain is None else {domain.domain_name: domain})
+    writer = _FakeKernelWriter(events)
+    inst = _install(conn=conn, staging_root=tmp_path, kernel_writer=writer)
+
+    with pytest.raises(UnchangedGuestError) as raised:
+        inst.install(_request(method=method))
+
+    assert not writer.injected
+    assert conn.defined_xml == []
+    assert domain is None or not {"shutdown", "destroy"} & set(domain.calls)
+    return raised.value
+
+
+def _running_domain(*, disk: str | None = None, owner: UUID | None = None) -> FakeDomain:
+    return FakeDomain(
+        domain_name=f"kdive-{_SYS}",
+        system_id=str(_SYS),
+        active=True,
+        xml_desc=owned_domain_xml(_SYS, disk=disk, owner=owner),
+    )
+
+
+@pytest.mark.parametrize("method", [CaptureMethod.KDUMP, CaptureMethod.CONSOLE])
+@pytest.mark.parametrize("code", [libvirt.VIR_ERR_NO_DOMAIN, libvirt.VIR_ERR_NO_CONNECT, None])
+def test_install_stops_when_the_domain_cannot_be_looked_up(
+    tmp_path: Path, code: int | None, method: CaptureMethod
+) -> None:
+    domain = _running_domain()
+    if code is not None:
+        domain.raise_on["XMLDesc"] = code
+
+    error = _refused_install(tmp_path, None if code is None else domain, method=method)
+
+    assert error.category is ErrorCategory.INFRASTRUCTURE_FAILURE
+
+
+@pytest.mark.parametrize("method", [CaptureMethod.KDUMP, CaptureMethod.CONSOLE])
+def test_install_leaves_the_domain_of_another_system(tmp_path: Path, method: CaptureMethod) -> None:
+    error = _refused_install(tmp_path, _running_domain(owner=_RUN), method=method)
+
+    assert error.details["reason"] == "domain_ownership_unproved"
+
+
+@pytest.mark.parametrize("method", [CaptureMethod.KDUMP, CaptureMethod.CONSOLE])
+@pytest.mark.parametrize("snapshot", ["snap-1", "before.change"])
+def test_install_is_refused_after_a_disk_only_snapshot(
+    tmp_path: Path, snapshot: str, method: CaptureMethod
+) -> None:
+    moved = f"{overlay_path(_SYS).removesuffix('.qcow2')}.{snapshot}"
+
+    error = _refused_install(tmp_path, _running_domain(disk=moved), method=method)
+
+    assert (error.category, error.terminal) == (ErrorCategory.CONFLICT, True)
+    assert error.details["reason"] == "root_disk_moved"
+
+
+def test_install_is_refused_when_the_stored_definition_uses_another_disk(tmp_path: Path) -> None:
+    domain = _running_domain()
+    domain.inactive_xml_desc = owned_domain_xml(_SYS, disk=f"{overlay_path(_SYS)}.moved")
+
+    error = _refused_install(tmp_path, domain)
+
+    assert error.details["reason"] == "root_disk_moved"
+
+
+def test_install_accepts_a_rootfs_directory_with_a_trailing_slash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    written = owned_domain_xml(_SYS)
+    monkeypatch.setenv("KDIVE_LIBVIRT_ROOTFS_ROOT", f"{os.path.dirname(overlay_path(_SYS))}/")
+    config.load()
+    assert "//" in overlay_path(_SYS)
+    domain = FakeDomain(domain_name=f"kdive-{_SYS}", system_id=str(_SYS), xml_desc=written)
+    conn = FakeLibvirtConn(lookup={domain.domain_name: domain})
+
+    _install(conn=conn, staging_root=tmp_path).install(_request())
+
+    assert len(conn.defined_xml) == 1
+
+
+def test_install_edits_the_stored_definition_of_a_running_domain(tmp_path: Path) -> None:
+    domain = _running_domain()
+    stored = owned_domain_xml(_SYS)
+    domain.inactive_xml_desc = stored
+    domain.xml_desc = stored.replace("</devices>", "<disk device='cdrom'/></devices>")
+    conn = FakeLibvirtConn(lookup={domain.domain_name: domain})
+
+    _install(conn=conn, staging_root=tmp_path).install(_request())
+
+    assert "cdrom" not in conn.defined_xml[0]
+
+
+def test_install_checks_again_before_it_redefines(tmp_path: Path) -> None:
+    """A snapshot taken during the disk write is not overwritten by the new definition."""
+    domain = _running_domain()
+    conn = FakeLibvirtConn(lookup={domain.domain_name: domain})
+    events: list[str] = []
+
+    @dataclass
+    class _Snapshotting(_FakeKernelWriter):
+        def inject(
+            self, overlay: str, kernel_image: Path, modules_tar: Path, vmlinux: Path | None = None
+        ) -> None:
+            super().inject(overlay, kernel_image, modules_tar, vmlinux)
+            domain.xml_desc = owned_domain_xml(_SYS, disk=f"{overlay.removesuffix('.qcow2')}.s")
+
+    inst = _install(conn=conn, staging_root=tmp_path, kernel_writer=_Snapshotting(events))
+
+    with pytest.raises(CategorizedError) as raised:
+        inst.install(_request(method=CaptureMethod.KDUMP))
+
+    assert raised.value.details["reason"] == "root_disk_moved"
+    assert not isinstance(raised.value, UnchangedGuestError)  # the disk was written
+    assert conn.defined_xml == []
+
+
+def test_boot_leaves_the_domain_of_another_system(tmp_path: Path) -> None:
+    domain = _running_domain(owner=_RUN)
+    conn = FakeLibvirtConn(lookup={domain.domain_name: domain})
+
+    with pytest.raises(CategorizedError) as raised:
+        _install(conn=conn, staging_root=tmp_path).boot(_SYS)
+
+    assert raised.value.details["reason"] == "domain_ownership_unproved"
+    assert domain.calls == []
 
 
 # --- install: kdump prerequisite -----------------------------------------------------
@@ -851,8 +1003,8 @@ def test_install_kdump_with_debuginfo_fetches_and_stages_vmlinux(tmp_path: Path)
     assert writer.injected
     assert fetch.refs == ["runs/r/vmlinux"]  # only the DWARF vmlinux is fetched, not modules
     assert writer.vmlinux == tmp_path / str(_SYS) / str(_RUN) / "vmlinux"
-    # force-off precedes the debuginfo fetch which precedes the inject.
-    assert events.index("shutdown") < events.index("fetch") < events.index("inject")
+    # Downloads come first, so little time passes between the force-off and the disk write.
+    assert events.index("fetch") < events.index("shutdown") < events.index("inject")
 
 
 @pytest.mark.parametrize(
@@ -1000,6 +1152,45 @@ def test_install_kdump_no_writer_is_missing_dependency(tmp_path: Path) -> None:
     assert conn.defined_xml == []
 
 
+@dataclass
+class _UnflushedGuest:
+    """A libguestfs handle whose appliance does not shut down cleanly."""
+
+    closed: bool = False
+
+    def shutdown(self) -> None:
+        raise RuntimeError("appliance died")
+
+    def close(self) -> None:
+        self.closed = True
+
+
+@pytest.mark.parametrize("write_fails", [False, True])
+def test_a_failed_shutdown_of_the_disk_helper_fails_the_write(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, write_fails: bool
+) -> None:
+    guest = _UnflushedGuest()
+    writer = _RealGuestKernelWriter
+    monkeypatch.setattr(writer, "_read_release", staticmethod(lambda *a: _MODULES_VERSION))
+    monkeypatch.setattr(writer, "_mount_rw", staticmethod(lambda *a: guest))
+    monkeypatch.setattr(writer, "_stage_kernel", staticmethod(lambda *a: None))
+
+    def extract(*_: object) -> None:
+        if write_fails:
+            raise CategorizedError("no room", category=ErrorCategory.INSTALL_FAILURE)
+
+    monkeypatch.setattr(writer, "_extract_and_index", staticmethod(extract))
+
+    with pytest.raises(CategorizedError) as raised:
+        writer().inject("overlay", tmp_path / "kernel", tmp_path / "modules.tar.gz")
+
+    expected = (
+        ErrorCategory.INSTALL_FAILURE if write_fails else ErrorCategory.INFRASTRUCTURE_FAILURE
+    )
+    assert raised.value.category is expected
+    assert guest.closed
+
+
 def test_kernel_writer_mount_close_failure_preserves_open_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1143,7 +1334,12 @@ def test_install_fetch_failure_leaves_no_final_file(tmp_path: Path) -> None:
 
 
 def _domain(*, active: bool = False) -> FakeDomain:
-    return FakeDomain(domain_name=f"kdive-{_SYS}", system_id=str(_SYS), active=active)
+    return FakeDomain(
+        domain_name=f"kdive-{_SYS}",
+        system_id=str(_SYS),
+        xml_desc=owned_domain_xml(_SYS),
+        active=active,
+    )
 
 
 def test_boot_powercycles_running_domain_then_readiness(tmp_path: Path) -> None:
@@ -1260,6 +1456,7 @@ def test_boot_create_error_is_retryable_infrastructure_failure(tmp_path: Path) -
     domain = FakeDomain(
         domain_name=f"kdive-{_SYS}",
         system_id=str(_SYS),
+        xml_desc=owned_domain_xml(_SYS),
         raise_on={"create": libvirt.VIR_ERR_INTERNAL_ERROR},
     )
     conn = FakeLibvirtConn(lookup={domain.domain_name: domain})
@@ -1276,6 +1473,7 @@ def test_boot_powercycle_error_is_infrastructure_failure_naming_the_verb(tmp_pat
     domain = FakeDomain(
         domain_name=f"kdive-{_SYS}",
         system_id=str(_SYS),
+        xml_desc=owned_domain_xml(_SYS),
         active=True,
         run_state=libvirt.VIR_DOMAIN_PAUSED,
         raise_on={"destroy": libvirt.VIR_ERR_INTERNAL_ERROR},
@@ -1359,7 +1557,11 @@ class _StoppingDomain(FakeDomain):
 
 def _ignoring_domain() -> FakeDomain:
     return FakeDomain(
-        domain_name=f"kdive-{_SYS}", system_id=str(_SYS), active=True, honours_shutdown=False
+        domain_name=f"kdive-{_SYS}",
+        system_id=str(_SYS),
+        xml_desc=owned_domain_xml(_SYS),
+        active=True,
+        honours_shutdown=False,
     )
 
 
@@ -1387,7 +1589,11 @@ def test_boot_destroys_at_once_in_a_state_that_cannot_shut_down(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, state: int
 ) -> None:
     domain = FakeDomain(
-        domain_name=f"kdive-{_SYS}", system_id=str(_SYS), active=True, run_state=state
+        domain_name=f"kdive-{_SYS}",
+        system_id=str(_SYS),
+        xml_desc=owned_domain_xml(_SYS),
+        active=True,
+        run_state=state,
     )
     conn = FakeLibvirtConn(lookup={domain.domain_name: domain})
     clock = _Clock()
@@ -1405,6 +1611,7 @@ def test_boot_waits_for_a_guest_already_shutting_down(
     domain = _StoppingDomain(
         domain_name=f"kdive-{_SYS}",
         system_id=str(_SYS),
+        xml_desc=owned_domain_xml(_SYS),
         active=True,
         run_state=libvirt.VIR_DOMAIN_SHUTDOWN,
     )
@@ -1441,6 +1648,7 @@ def test_blocking_shutdown_counts_against_the_bound(tmp_path: Path) -> None:
     domain = _BlockingShutdownDomain(
         domain_name=f"kdive-{_SYS}",
         system_id=str(_SYS),
+        xml_desc=owned_domain_xml(_SYS),
         active=True,
         honours_shutdown=False,
         clock=clock,
@@ -1456,6 +1664,7 @@ def test_boot_destroys_when_shutdown_is_refused(
     domain = FakeDomain(
         domain_name=f"kdive-{_SYS}",
         system_id=str(_SYS),
+        xml_desc=owned_domain_xml(_SYS),
         active=True,
         raise_on={"shutdown": libvirt.VIR_ERR_OPERATION_FAILED},
     )
@@ -1467,7 +1676,12 @@ def test_boot_destroys_when_shutdown_is_refused(
 
 
 def test_refused_resend_keeps_waiting(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-    domain = _ResendRefusedDomain(domain_name=f"kdive-{_SYS}", system_id=str(_SYS), active=True)
+    domain = _ResendRefusedDomain(
+        domain_name=f"kdive-{_SYS}",
+        system_id=str(_SYS),
+        xml_desc=owned_domain_xml(_SYS),
+        active=True,
+    )
     conn = FakeLibvirtConn(lookup={domain.domain_name: domain})
     with caplog.at_level(logging.INFO, logger=_POWER_OFF_LOGGER):
         _install(conn=conn, staging_root=tmp_path).boot(_SYS, accel="kvm")
@@ -1493,6 +1707,7 @@ def test_force_off_destroy_error_is_infrastructure_failure(tmp_path: Path) -> No
     domain = FakeDomain(
         domain_name=f"kdive-{_SYS}",
         system_id=str(_SYS),
+        xml_desc=owned_domain_xml(_SYS),
         active=True,
         run_state=libvirt.VIR_DOMAIN_PAUSED,
         raise_on={"destroy": libvirt.VIR_ERR_INTERNAL_ERROR},
@@ -2521,9 +2736,11 @@ def test_direct_kernel_render_restores_prefixes_after_domain_read(
         "<qemu:commandline><qemu:arg value='-gdb'/><qemu:arg value='tcp:127.0.0.1:4444'/>"
         "<qemu:arg value='-netdev'/>"
         "<qemu:arg value='user,id=kdivessh,restrict=on,hostfwd=tcp:127.0.0.1:40022-:22'/>"
-        "</qemu:commandline></domain>"
+        f"</qemu:commandline>{_owned_disk()}</domain>"
     )
-    domain = FakeDomain(domain_name=f"kdive-{_SYS}", system_id=str(_SYS))
+    domain = FakeDomain(
+        domain_name=f"kdive-{_SYS}", system_id=str(_SYS), xml_desc=owned_domain_xml(_SYS)
+    )
     conn = FakeLibvirtConn(lookup={domain.domain_name: domain})
     installer = _install(conn=conn, staging_root=tmp_path)
     for replacement in ("foreign", "another"):

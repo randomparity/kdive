@@ -298,9 +298,21 @@ class _RealGuestKernelWriter:  # pragma: no cover - live_vm (libguestfs)
             self._stage_kernel(guest, overlay, str(kernel_image), version)
             if vmlinux is not None:
                 self._stage_vmlinux(guest, overlay, str(vmlinux), version)
-        finally:
+        except BaseException:
             with contextlib.suppress(Exception):
+                guest.shutdown()  # the earlier error is the one to report
+            raise
+        else:
+            # The shutdown writes out the disk, so a failed one means that the write may be lost.
+            try:
                 guest.shutdown()
+            except Exception as exc:
+                raise CategorizedError(
+                    "the disk helper did not shut down, so the staged kernel may not be written",
+                    category=ErrorCategory.INFRASTRUCTURE_FAILURE,
+                    details={"overlay": overlay},
+                ) from exc
+        finally:
             with contextlib.suppress(Exception):
                 guest.close()
 

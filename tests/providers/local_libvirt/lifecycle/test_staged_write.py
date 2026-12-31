@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -38,3 +40,19 @@ def test_write_staged_bytes_removes_part_file_when_replace_fails(
     assert caught.value.details == {"op": "stage", "dest": str(dest)}
     assert not dest.exists()
     assert not dest.with_name("kernel.part").exists()
+
+
+def test_the_file_and_its_directory_are_flushed_around_the_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dest = tmp_path / "kernel"
+    flushed: list[tuple[bool, bool]] = []  # (is a directory, the final name exists)
+    monkeypatch.setattr(
+        os,
+        "fsync",
+        lambda fd: flushed.append((stat.S_ISDIR(os.fstat(fd).st_mode), dest.exists())),
+    )
+
+    write_staged_bytes(dest, b"payload")
+
+    assert flushed == [(False, False), (True, True)]

@@ -55,6 +55,28 @@ def domain_ownership_refusal(domain_name: str) -> CategorizedError:
     )
 
 
+class UnchangedGuestError(CategorizedError):
+    """A provider refused a call before it changed anything of the guest (#3948)."""
+
+    @classmethod
+    def of(cls, error: CategorizedError) -> UnchangedGuestError:
+        return cls(
+            str(error), category=error.category, details=error.details, terminal=error.terminal
+        )
+
+
+def root_disk_moved_refusal(domain_name: str) -> CategorizedError:
+    """The refusal to install while the guest writes to another disk file than its root disk."""
+    return CategorizedError(
+        "the guest runs from a disk-only snapshot, so a kernel cannot be installed in it; a "
+        "restore does not help. Delete every disk-only snapshot with systems.delete_snapshot, or "
+        "call systems.reprovision if one cannot be deleted",
+        category=ErrorCategory.CONFLICT,
+        details={"reason": "root_disk_moved", "domain": domain_name},
+        terminal=True,
+    )
+
+
 def provision_leftovers_refusal(system_id: UUID, leftovers: list[str]) -> CategorizedError:
     """The refusal to provision over what an earlier provision of the System left (#3949).
 
