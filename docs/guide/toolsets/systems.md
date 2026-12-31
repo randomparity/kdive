@@ -118,8 +118,9 @@ becomes FAILED; see resource://kdive/docs/guide/errors.md for what is left and w
 up on a rebuild, call `systems.teardown`. Its job waits for a provider call that has already
 started, and the rebuild may still finish before the teardown runs.
 
-`systems.reprovision` is refused, and the System stays READY, on remote-libvirt for now
-(`provider_change_not_recoverable`), and while the provider-host authority owns the System's domain
+`systems.reprovision` is refused, and the System stays READY, on remote-libvirt, which 0.6.0
+switches off (`capability_unsupported`); for a System that the provider-host authority owns
+(`authority_system_reprovision_unsupported`); and while that authority owns the System's domain
 after an external boot (`external_boot_reprovision_not_supported`).
 
 `systems.teardown` requires the project's admin role. Poll its job to success before releasing
