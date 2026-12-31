@@ -34,7 +34,7 @@ from kdive.providers.local_libvirt.lifecycle.install import LocalLibvirtInstall,
 from kdive.providers.local_libvirt.lifecycle.provisioning import render_domain_xml
 from kdive.providers.ports.lifecycle import InstallRequest
 from kdive.providers.shared.libvirt_xml import parse_capabilities_arch, parse_metadata_system_id
-from tests.providers.local_libvirt.fakes import FakeDomain, FakeLibvirtConn
+from tests.providers.local_libvirt.fakes import FakeDomain, FakeLibvirtConn, owned_domain_xml
 
 _SYS = UUID("11111111-1111-1111-1111-111111111111")
 _RUN = UUID("22222222-2222-2222-2222-222222222222")
@@ -60,15 +60,15 @@ def _combined_kernel_tar() -> bytes:
 
 # A DOCTYPE + nested-entity document: the seed of a billion-laughs expansion. stdlib
 # ElementTree expands it; defusedxml refuses it.
+# The definition of an owned domain, so that only the DOCTYPE can get it refused.
 _ENTITY_BOMB_OS = """<?xml version="1.0"?>
 <!DOCTYPE domain [
   <!ENTITY a "AAAAAAAAAA">
   <!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">
 ]>
-<domain type="kvm"><name>kdive-11111111-1111-1111-1111-111111111111</name>
-<memory unit="MiB">2048</memory><vcpu>2</vcpu>
-<os><type arch="x86_64" machine="q35">hvm</type></os>
-<devices/><cmdline>&b;</cmdline></domain>"""
+""" + owned_domain_xml(
+    _SYS, os="<os><type arch='x86_64' machine='q35'>hvm</type></os><description>&b;</description>"
+)
 
 
 def _profile(
@@ -169,21 +169,23 @@ def _installer(conn: FakeLibvirtConn, staging_root: Path) -> LocalLibvirtInstall
 
 
 def test_install_rejects_entity_expansion_in_domain_xmldesc(tmp_path: Path) -> None:
-    # A domain whose XMLDesc carries a DOCTYPE + entities must be refused with a clean
-    # install_failure — never silently entity-expanded the way stdlib ElementTree does.
+    # A domain whose XMLDesc carries a DOCTYPE + entities must be refused: its ownership cannot
+    # be read, and it is never silently entity-expanded the way stdlib ElementTree does.
     domain = FakeDomain(domain_name=f"kdive-{_SYS}", system_id=str(_SYS), xml_desc=_ENTITY_BOMB_OS)
     conn = FakeLibvirtConn(lookup={domain.domain_name: domain})
     inst = _installer(conn, tmp_path)
     with pytest.raises(CategorizedError) as exc:
         inst.install(_request(cmdline="console=ttyS0"))
-    assert exc.value.category is ErrorCategory.INSTALL_FAILURE
+    assert exc.value.category is ErrorCategory.CONFLICT
+    assert exc.value.details["reason"] == "domain_ownership_unproved"
     # And it never reached defineXML with an expanded document.
     assert conn.defined_xml == []
 
 
 def test_install_still_accepts_a_benign_xmldesc(tmp_path: Path) -> None:
     # Guard against over-rejecting: a normal libvirt XMLDesc (no DOCTYPE) still installs.
-    domain = FakeDomain(domain_name=f"kdive-{_SYS}", system_id=str(_SYS))  # default benign XML
+    benign = owned_domain_xml(_SYS, os="<os><type arch='x86_64' machine='q35'>hvm</type></os>")
+    domain = FakeDomain(domain_name=f"kdive-{_SYS}", system_id=str(_SYS), xml_desc=benign)
     conn = FakeLibvirtConn(lookup={domain.domain_name: domain})
     inst = _installer(conn, tmp_path)
     inst.install(_request(cmdline="console=ttyS0 crashkernel=256M"))
