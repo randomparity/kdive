@@ -36,8 +36,8 @@ outside the agent session.
   object store.
 - **Async work that survives the request.** Provisioning, installs, boots, and captures run as
   durable jobs. Agents receive a job handle and poll for a terminal result.
-- **Local and remote KVM.** Use libvirt on the worker host for the shortest path, or connect to
-  operator-managed remote libvirt hosts over TLS.
+- **Local KVM.** Use libvirt on the worker host. The code for operator-managed remote libvirt hosts
+  over TLS is in the tree, but 0.6.0 switches it off.
 - **Kernel debugging and crash analysis.** Drive GDB and drgn workflows, collect console evidence,
   force policy-gated crashes, and retrieve vmcores by reference instead of flooding the MCP
   response with logs.
@@ -47,7 +47,8 @@ outside the agent session.
 - **Failure-aware orchestration.** Workers execute long operations while a reconciler repairs
   drift, expires leases, tears down orphans, and detaches dead debug sessions.
 
-KDIVE currently ships production runtimes for **local-libvirt** and **remote-libvirt**. The
+KDIVE 0.6.0 ships the **local-libvirt** runtime. The **remote-libvirt** runtime is switched off:
+see [what 0.6.0 does not ship](docs/operating/platform-support.md#what-060-does-not-ship). The
 fault-injection provider is an opt-in test facility. Cloud, bare-metal, and PowerVM providers are
 future targets, not installable provider paths today. See the
 [provider architecture](docs/design/top-level-design.md#provider-model) for the extension model.
@@ -57,13 +58,13 @@ future targets, not installable provider paths today. See the
 | What you want to do | Read next |
 |---|---|
 | Connect to an existing KDIVE server | [Agent onboarding](docs/guide/agents/index.md), then the [core workflow](docs/guide/core-path.md) |
+| Run KDIVE on a fresh Fedora 44 host | [Fedora 44 clean install](docs/operating/install.md#fedora-44-clean-install) |
 | Run KDIVE on a local Linux KVM/libvirt host | [Local-libvirt setup](docs/operating/providers/local-libvirt.md) |
-| Run a control plane with separate libvirt hosts | [Remote-libvirt setup](docs/operating/providers/remote-libvirt.md) |
+| Read about separate libvirt hosts (switched off in 0.6.0) | [Remote-libvirt setup](docs/operating/providers/remote-libvirt.md) |
 | Change KDIVE itself | [Contributing](CONTRIBUTING.md), then the [architecture overview](ARCHITECTURE.md) |
 
 The local setup script prepares a Debian/Ubuntu or RedHat-family host, then runs the
 first-VM procedure.
-The remote setup guide links host preparation, deployment, onboarding, and lifecycle testing.
 See [platform support](docs/operating/platform-support.md) for x86_64 and ppc64le requirements
 and [installation](docs/operating/install.md) for packaging and deployment choices.
 

@@ -151,10 +151,11 @@ SeaweedFS commit `d997fba1575583a89cf0cc50dc0150642286c86d`. It must run as the 
 The conditional-write contract includes a second check at serialized publication after body
 upload. An admission-only check is insufficient for an already accepted slow request.
 
-The normal signed slow-body/tombstone proof has passed against the pinned versioned image.
-The isolated backend publication-check fault proof remains required and unrun. Do not activate
-retention until that proof and the deployment's conformance evidence are accepted. An external
-backend requires equivalent publication semantics; AWS documentation alone does not establish
+Both backend proofs of [ADR 0786](../../adr/0786-vmcore-retention-write-fence.md) have run for
+the pinned source: the slow signed-body/tombstone proof passes on the pinned image, and a build
+with only the publication-time check disabled fails it. These proofs cover that backend, not your
+deployment. 0.6.0 leaves retention unset and does not verify it. Do not activate retention until
+your deployment's conformance evidence is accepted. An external backend requires equivalent publication semantics; AWS documentation alone does not establish
 another provider's behavior. Native synthetic verification does not prove foreign-architecture
 execution or an installed deployment.
 

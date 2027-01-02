@@ -93,7 +93,7 @@ A call can be refused:
 | `change_result_unknown` | Nobody can tell what an install, boot, power action or SysRq command did | `systems.reprovision` or `systems.teardown` |
 | `service_run_missing` | Nobody recorded the start of this server | The host operator must run it as a systemd service |
 | `service_run_refused` | The database refuses the recorded start of this server | The host operator must check that the database login of the server has the role `kdive_server`, and restart the server |
-| `provider_change_not_recoverable` | The provider is remote-libvirt | Not possible for now; `drgn-live` sessions work |
+| `provider_change_not_recoverable` | The provider is remote-libvirt | Not possible in 0.6.0, which switches remote-libvirt off; `drgn-live` is refused there too |
 | `transport_stall` | gdb did not answer, or died, and was ended. If it dies while `debug.continue` waits, the error comes only at the end of the wait | `debug.end_session`, then `debug.start_session` |
 | `debugger_lost` | gdb was ended after an earlier `transport_stall` | `debug.end_session`, then `debug.start_session` |
 | `change_not_saved` | The database did not confirm the record, so gdb was not called | Call again |
