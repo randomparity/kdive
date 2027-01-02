@@ -314,12 +314,18 @@ settings.
 
 ### 6. Repeat the install
 
-Run these steps to repair an install, or after you check out a new version. Stop the stack first,
-because the start applies database migrations. A plain `demo-down.sh` keeps your data.
+Use these steps to repair an install or to install a new version. First stop the stack. The start
+applies database migrations, and the stop needs the checkout that matches the installed workers. A
+plain `demo-down.sh` keeps your data.
 
 ```bash
 cd ~/kdive
 examples/local-libvirt/demo-down.sh
+```
+
+For a new version, check it out now. Then run:
+
+```bash
 just setup
 export KDIVE_LIFECYCLE_WITNESS_DATABASE_URL='postgresql://kdive-witness-member:kdive-witness-local@localhost:5432/kdive' # pragma: allowlist secret
 just prepare-local-libvirt-host

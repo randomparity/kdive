@@ -168,5 +168,6 @@ prerequisites: resource://kdive/docs/guide/toolsets/introspect.md.
 - `debug.load_module_symbols` — load a module's debug symbols so its frames resolve.
 
 A ppc64le guest under KVM refuses both with `not_implemented` and `module_memory_unsupported`,
-because its gdbstub cannot read module memory. Live drgn is switched off there in 0.6.0, so read
-module data offline from a captured core with `introspect.from_vmcore`.
+because its gdbstub cannot read module memory. Live drgn is switched off there in 0.6.0. After a
+crash and a capture, `introspect.from_vmcore` lists the loaded modules. You cannot read other module
+data with KDIVE.

@@ -4,12 +4,12 @@ The remote-libvirt provider runs QEMU/KVM guests on a separate Linux host. The K
 connects over mutually authenticated libvirt TLS; it needs no local KVM. Remote-libvirt is
 opt-in through a `[[remote_libvirt]]` instance in the `systems.toml` inventory.
 
-> **0.6.0 switches remote-libvirt off.** It takes no new System: a new Allocation or provision is
-> refused with `capability_unsupported`. The code and this page are kept; see
+> **0.6.0 switches remote-libvirt off.** It takes no new System: a provision is refused with
+> `capability_unsupported`. The code and this page are kept; see
 > [What 0.6.0 does not ship](../platform-support.md#what-060-does-not-ship). The steps below do
 > not give a working System on 0.6.0.
 >
-> For a System from an older version, KDIVE also refuses reprovision, and it refuses teardown,
+> For a System from an older version, KDIVE refuses reprovision too. It refuses teardown,
 > `runs.install`, `runs.boot`, `control.power` except `resume`, `control.diagnostic_sysrq`, new
 > vmcore captures and gdb sessions with `provider_change_not_recoverable`, because it cannot yet
 > prove that an interrupted request on another host has ended (#3940, #3942, #3989). Systems that
