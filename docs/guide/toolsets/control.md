@@ -74,6 +74,7 @@ If nobody can tell what the last install, boot, power action or SysRq command di
 After a debugger call with an unknown result, or if the server was lost while gdb was attached, `off` is
 allowed too, because it ends the process that runs the guest. The other actions except `resume` are refused with `debugger_result_unknown`.
 Remote-libvirt refuses every action except `resume` for now (`provider_change_not_recoverable`).
+0.6.0 refuses `resume` there too (`capability_unsupported`).
 
 ### When no crash was seen
 

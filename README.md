@@ -23,8 +23,8 @@
 
 KDIVE gives coding agents one durable workflow for kernel development: acquire capacity, provision
 a guest, build and install a kernel, boot it, attach debugging tools, trigger and inspect failures,
-and retrieve artifacts such as vmcores. The service coordinates the lifecycle across local and
-remote libvirt resources while keeping state, access control, accounting, and long-running work
+and retrieve artifacts such as vmcores. The service coordinates the lifecycle on local libvirt
+resources while keeping state, access control, accounting, and long-running work
 outside the agent session.
 
 ## What KDIVE provides
@@ -77,7 +77,7 @@ MCP client
 server  ──────>  Postgres + S3-compatible object store
     |
     v
-durable job queue  ──────>  worker  ──────>  local or remote libvirt
+durable job queue  ──────>  worker  ──────>  local libvirt
                                 ^
                                 |
                             reconciler

@@ -189,11 +189,12 @@ CANONICAL_PROMPTS: tuple[PromptSpec, ...] = (
                 "debug.interrupt",
                 "halt the running kernel to inspect it",
                 requires=("gdb-session",),
+                provides=("halted-kernel",),
             ),
             Step(
                 "debug.backtrace",
                 "read the stack; debug.read_registers and debug.read_memory read more",
-                requires=("gdb-session",),
+                requires=("gdb-session", "halted-kernel"),
             ),
             Step(
                 "debug.end_session",

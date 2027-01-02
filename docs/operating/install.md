@@ -314,11 +314,12 @@ settings.
 
 ### 6. Repeat the install
 
-Run these steps to repair an install, or after you check out a new version. Do not start a second
-copy of the daemons by hand: `demo-up.sh` stops the old ones first.
+Run these steps to repair an install, or after you check out a new version. Stop the stack first,
+because the start applies database migrations. A plain `demo-down.sh` keeps your data.
 
 ```bash
 cd ~/kdive
+examples/local-libvirt/demo-down.sh
 just setup
 export KDIVE_LIFECYCLE_WITNESS_DATABASE_URL='postgresql://kdive-witness-member:kdive-witness-local@localhost:5432/kdive' # pragma: allowlist secret
 just prepare-local-libvirt-host
@@ -336,7 +337,8 @@ examples/local-libvirt/demo-down.sh --wipe --yes
 ```
 
 This stops the stack and deletes the database, the object store and the KDIVE guests. It keeps the
-checkout, the guest images, the installed packages and the host services. To remove those too,
+checkout, the guest images, the installed packages and the host services. It also keeps
+`~/.config/kdive/systems.toml` and the `.mcp.json` file in your kernel tree. To remove all of it,
 reinstall the host.
 
 ### Limits
@@ -344,7 +346,7 @@ reinstall the host.
 - Leave `KDIVE_VMCORE_RETENTION_DAYS` unset. Automatic deletion of published crash dumps is not
   verified in 0.6.0.
 - If you take a vmcore capture before you import the
-  [retention baseline](runbooks/vmcore-retention.md), you cannot import it later
+  [retention baseline](runbooks/vmcore-retention.md), you cannot import the baseline later
   ([#4045](https://github.com/randomparity/kdive/issues/4045)).
 - [What 0.6.0 does not ship](platform-support.md#what-060-does-not-ship) lists the features that are
   switched off or not verified.

@@ -189,7 +189,10 @@ def test_build_boot_debug_gdb_steps_require_the_session_from_start_session() -> 
     by_tool = {step.tool: step for step in spec.steps}
     assert "gdb-session" in by_tool["debug.start_session"].provides
     for tool in ("debug.interrupt", "debug.backtrace", "debug.end_session"):
-        assert by_tool[tool].requires == ("gdb-session",), tool
+        assert "gdb-session" in by_tool[tool].requires, tool
+    # debug.backtrace reads a stopped kernel only.
+    assert "halted-kernel" in by_tool["debug.interrupt"].provides
+    assert "halted-kernel" in by_tool["debug.backtrace"].requires
 
 
 def test_first_step_of_every_journey_has_no_requires() -> None:
