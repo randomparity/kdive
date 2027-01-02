@@ -4,21 +4,20 @@ The remote-libvirt provider runs QEMU/KVM guests on a separate Linux host. The K
 connects over mutually authenticated libvirt TLS; it needs no local KVM. Remote-libvirt is
 opt-in through a `[[remote_libvirt]]` instance in the `systems.toml` inventory.
 
-> **Provision, reprovision, teardown, kernel installs, power actions, forced crashes, SysRq commands, gdb
-> sessions and new vmcore captures are refused for now.**
-> Provision, teardown and `runs.install` fail with
-> `provider_change_not_recoverable`, except for Systems that the provider-host authority owns,
-> because KDIVE cannot yet prove that an interrupted request on another host has ended (#3940, #3942).
-> `control.power`, except for `resume`, and `control.diagnostic_sysrq` fail with the same reason for
-> every remote System (#3989).
-> `control.force_crash` is refused with `crash_not_observable`, because KDIVE cannot yet tell whether a
-> guest on another host crashed (#3934). A new capture with `vmcore.fetch` fails with
-> `provider_change_not_recoverable` for every remote System, also for one that was crashed before the
-> upgrade (#3943). Cores that were published before stay readable.
-> gdb sessions are refused too: `debug.start_session` with `gdbstub` and every debugger call fail with
-> `provider_change_not_recoverable`. Sessions with `drgn-live` work (#3989, #3934).
-> Reprovision is refused for every remote System (#3941). Before you upgrade to this version, tear
-> down every remote System.
+> **0.6.0 switches remote-libvirt off.** It takes no new System: a provision is refused with
+> `capability_unsupported`. The code and this page are kept; see
+> [What 0.6.0 does not ship](../platform-support.md#what-060-does-not-ship). The steps below do
+> not give a working System on 0.6.0.
+>
+> For a System from an older version, KDIVE refuses reprovision too. It refuses teardown,
+> `runs.install`, `runs.boot`, `control.power` except `resume`, `control.diagnostic_sysrq`, new
+> vmcore captures and gdb sessions with `provider_change_not_recoverable`, because it cannot yet
+> prove that an interrupted request on another host has ended (#3940, #3942, #3989). Systems that
+> the provider-host authority owns keep teardown. `control.force_crash` is refused with
+> `crash_not_observable` (#3934). `control.power` `resume`, `host_dump` capture, live drgn and
+> external boot, also the install and boot through a provider-host authority, are refused with
+> `capability_unsupported`. Cores that were published before stay readable.
+> Before you upgrade to this version, tear down every remote System.
 
 ## Setup path
 

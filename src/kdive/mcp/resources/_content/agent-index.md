@@ -54,10 +54,12 @@ are optional; select them for the question you are investigating.
 7. **Observe evidence** — `runs.get` exposes `refs.latest_console`; request
    `include_console_artifacts=true` for `data.console_artifacts`. Use `artifacts.get`
    to read evidence and `artifacts.list` to find other System artifacts.
-8. **Debug live** — `debug.start_session` opens a debugging session. For non-halting
-   introspection, explicitly select `transport="drgn-live"`, then pass that session to
-   `introspect.run` or `introspect.script`. End it with `debug.end_session` when done.
-   Read the debug and introspect guides for prerequisites.
+8. **Debug live** — inspect the live kernel with GDB: `debug.start_session` with
+   `transport="gdbstub"`, then `debug.interrupt`, `debug.backtrace` and `debug.end_session`.
+   drgn is for offline analysis of a captured core (`introspect.from_vmcore`). A live
+   `drgn-live` session with `introspect.run` or `introspect.script` is not verified in 0.6.0,
+   and it is refused for ppc64le guests and remote-libvirt hosts. Read the debug and
+   introspect guides for prerequisites.
 9. **Capture and triage** — `control.force_crash` is an optional, deliberate capture test,
    requiring the admin role, profile opt-in, and a READY System. It is not evidence that
    your reproducer triggered a bug. For a crashed guest, confirm the System is CRASHED
@@ -96,8 +98,8 @@ before provisioning:
 - `provider.local-libvirt.debug.preserve_on_crash: true` configures the domain to remain
   stopped after a reported panic for post-panic inspection.
 
-Changing these flags requires `systems.reprovision`. Live drgn uses the session workflow
-above and does not require the gdbstub flag. Check the introspect guide for guest-tool and
+Changing these flags requires `systems.reprovision`. Live drgn, where it is available, does
+not require the gdbstub flag. Check the introspect guide for guest-tool and
 kernel requirements; an SSH endpoint alone does not establish readiness for introspection.
 
 ## Guest access and the reproduce-and-capture loop

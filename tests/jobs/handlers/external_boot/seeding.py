@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -29,6 +30,10 @@ from tests.jobs.handlers.external_boot.vehicle import Vehicle
 
 AUTHORITY_INSTANCE = "authority-vehicle"
 PROVIDER_KIND = "local-libvirt"
+
+# The readiness deadline that seeded rows carry. It is ahead of the real clock, which the handlers
+# read unless a test injects one, so it must not be a calendar date (#4131).
+SEEDED_READINESS_DEADLINE = datetime.now(UTC).replace(microsecond=0) + timedelta(days=365)
 
 # States whose CHECK (external_boot_activation_state_evidence, 0121…sql:38-52) requires
 # current_attempt_id. Seeding the attempt row for these is not optional: without it the activation
@@ -448,7 +453,7 @@ async def _insert_activation(
                 vehicle.activation_id,
                 attempt_id,
                 attempt_state,
-                "2027-01-01T00:00:00Z" if attempt_state == "recovering" else None,
+                SEEDED_READINESS_DEADLINE if attempt_state == "recovering" else None,
                 Jsonb(_attempt_conflict_evidence(vehicle)) if attempt_state == "conflict" else None,
                 Jsonb(_attempt_terminal_evidence(vehicle, attempt_state))
                 if attempt_state in {"failed", "recovered"}
@@ -488,7 +493,7 @@ async def _insert_activation(
             Jsonb(vehicle.materialization_json) if with_materialization else None,
             Jsonb(vehicle.recovery_point_json) if with_recovery_point else None,
             Jsonb(_terminal_evidence(vehicle, outcome)) if outcome else None,
-            "2027-01-01T00:00:00Z" if activation_state in {"activating", "active"} else None,
+            SEEDED_READINESS_DEADLINE if activation_state in {"activating", "active"} else None,
             cleanup_complete,
         ),
     )

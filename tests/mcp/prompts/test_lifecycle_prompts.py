@@ -165,15 +165,34 @@ def test_every_canonical_step_precondition_is_satisfied_upstream() -> None:
         _validate_preconditions(spec)
 
 
-def test_build_boot_debug_introspect_requires_live_session_from_start_session() -> None:
-    # The P1-4 stall made structural: introspect.run's precondition is exactly the
-    # capability debug.start_session provides, and start_session is earlier in the journey.
+def test_build_boot_debug_inspects_the_live_kernel_with_gdb_only() -> None:
+    # 0.6.0 (#3953): GDB is the live inspector. drgn reads a captured core offline, and a
+    # live drgn-live session is refused on ppc64le.
+    spec = next(s for s in CANONICAL_PROMPTS if s.name == "build_boot_debug")
+    tools = [step.tool for step in spec.steps]
+    assert tools[tools.index("debug.start_session") :] == [
+        "debug.start_session",
+        "debug.interrupt",
+        "debug.backtrace",
+        "debug.end_session",
+    ]
+    assert not [tool for tool in tools if tool.startswith("introspect.")]
+    start = next(step for step in spec.steps if step.tool == "debug.start_session")
+    assert 'transport="gdbstub"' in start.purpose
+    assert "drgn-live" not in _render_body(spec, _full_maturity_map())
+    assert "introspect.from_vmcore" in spec.summary
+
+
+def test_build_boot_debug_gdb_steps_require_the_session_from_start_session() -> None:
+    # #1369: the session precondition is structural, not prose.
     spec = next(s for s in CANONICAL_PROMPTS if s.name == "build_boot_debug")
     by_tool = {step.tool: step for step in spec.steps}
-    assert by_tool["introspect.run"].requires == ("drgn-live-session",)
-    assert "drgn-live-session" in by_tool["debug.start_session"].provides
-    tools = [step.tool for step in spec.steps]
-    assert tools.index("debug.start_session") < tools.index("introspect.run")
+    assert "gdb-session" in by_tool["debug.start_session"].provides
+    for tool in ("debug.interrupt", "debug.backtrace", "debug.end_session"):
+        assert "gdb-session" in by_tool[tool].requires, tool
+    # debug.backtrace reads a stopped kernel only.
+    assert "halted-kernel" in by_tool["debug.interrupt"].provides
+    assert "halted-kernel" in by_tool["debug.backtrace"].requires
 
 
 def test_first_step_of_every_journey_has_no_requires() -> None:

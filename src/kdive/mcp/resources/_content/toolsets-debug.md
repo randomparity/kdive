@@ -93,7 +93,7 @@ A call can be refused:
 | `change_result_unknown` | Nobody can tell what an install, boot, power action or SysRq command did | `systems.reprovision` or `systems.teardown` |
 | `service_run_missing` | Nobody recorded the start of this server | The host operator must run it as a systemd service |
 | `service_run_refused` | The database refuses the recorded start of this server | The host operator must check that the database login of the server has the role `kdive_server`, and restart the server |
-| `provider_change_not_recoverable` | The provider is remote-libvirt | Not possible for now; `drgn-live` sessions work |
+| `provider_change_not_recoverable` | The provider is remote-libvirt | Not possible in 0.6.0, which switches remote-libvirt off; `drgn-live` is refused there too |
 | `transport_stall` | gdb did not answer, or died, and was ended. If it dies while `debug.continue` waits, the error comes only at the end of the wait | `debug.end_session`, then `debug.start_session` |
 | `debugger_lost` | gdb was ended after an earlier `transport_stall` | `debug.end_session`, then `debug.start_session` |
 | `change_not_saved` | The database did not confirm the record, so gdb was not called | Call again |
@@ -133,8 +133,8 @@ can end the hold without a reboot of the host; the runbook "System held by a deb
 - `debug.read_memory` — read kernel memory at an address. A ppc64le guest under KVM reads only
   ranges inside `0xc000000000000000` (included) to `0xc0003d0000000000` (excluded); any other range
   returns `not_implemented` with `address_outside_linear_map`. An address in that window above the
-  guest's RAM is not refused and reads physical address space, which can be a device. Read other
-  memory with `introspect.script` on a `drgn-live` session.
+  guest's RAM is not refused and reads physical address space, which can be a device. In 0.6.0 you
+  cannot read other memory of a live ppc64le guest.
 - `debug.resolve_symbol` — resolve a symbol name to an address.
 - `debug.backtrace` — unwind the call stack at the halt; `data.thread_id` names the CPU walked.
   On a ppc64le guest under KVM, the frames of a stop in user mode can be wrong (read from the code,
@@ -146,7 +146,7 @@ can end the hold without a reboot of the host; the runbook "System held by a deb
 
 `debug.resolve_symbol` yields an address; it does not evaluate member, array, or type-aware
 expressions. For typed reads such as a struct field, use `introspect.script` on a separate
-`drgn-live` session. That path requires a running guest and its own transport/debug-info
+`drgn-live` session (not available for ppc64le guests in 0.6.0). That path requires a running guest and its own transport/debug-info
 prerequisites: resource://kdive/docs/guide/toolsets/introspect.md.
 
 ## Guest fault injection
@@ -168,5 +168,6 @@ prerequisites: resource://kdive/docs/guide/toolsets/introspect.md.
 - `debug.load_module_symbols` — load a module's debug symbols so its frames resolve.
 
 A ppc64le guest under KVM refuses both with `not_implemented` and `module_memory_unsupported`,
-because its gdbstub cannot read module memory. List the modules there with `introspect.run`
-(helper `modules`), and read module data with `introspect.script`, both on a `drgn-live` session.
+because its gdbstub cannot read module memory. Live drgn is switched off there in 0.6.0. After a
+crash and a capture, `introspect.from_vmcore` lists the loaded modules, and `postmortem.crash` can
+read module memory from the core (`mod`, `rd`).

@@ -19,7 +19,7 @@ Read each tool's schema for exact parameters, roles, and returned fields.
 In 0.6.0 external boot is switched off for ppc64le Systems and remote-libvirt hosts: on a host
 configured for it, install and boot of such a System are refused (`capability_unsupported`) and do
 not fall back to the ordinary boot. New activations are refused on ppc64le; recovery stays
-available.
+available. 0.6.0 also refuses `runs.install` and `runs.boot` of a remote-libvirt System.
 
 `runs.install` installs the built kernel and modules; `runs.boot` boots the installed Run.
 Poll their returned jobs with `jobs.wait`. A Run's top-level `succeeded` means its **build**

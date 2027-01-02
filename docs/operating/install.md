@@ -5,7 +5,8 @@ KDIVE's portable core runs as three processes — `server`, `worker`, `reconcile
 and an OIDC issuer). Kubernetes runs the dedicated `lifecycle-witness` as its fourth long-running
 workload. The `lifecycle-witness` is Kubernetes-only; Compose and systemd keep the three-process
 core, with Compose using an operator-side lifecycle wrapper rather than a witness service. This page
-covers where the code comes from, what the host needs, and the three ways to run it.
+covers where the code comes from, what the host needs, and the three ways to run it. To install
+KDIVE 0.6.0 on a fresh host, follow [Fedora 44 clean install](#fedora-44-clean-install).
 
 The S3-compatible object store is a **required** backend (ADR-0337): it is load-bearing for
 vmcore retrieval, debuginfo staging, console parts, and artifact egress.
@@ -222,6 +223,143 @@ those four directories as the contract for where a worker host's `depmod` must l
 An operator whose `depmod` comes from the distribution package needs no action: on a worker exec'd
 without a `PATH`, that packaged `depmod` in `/usr/sbin` is what this release makes resolvable.
 
+## Fedora 44 clean install
+
+This is the install path for 0.6.0, for a fresh Fedora 44 host on x86_64 (KVM) or ppc64le
+(KVM-HV). The guest is Fedora 44 too.
+
+It installs the demo deployment: Postgres, SeaweedFS and a mock OIDC issuer in Docker Compose, with
+passwords that are published in this repository. The mock issuer gives a token to any caller. Use it
+as a single-user lab install only. Do not use it on a shared host or on a host that others can reach.
+
+You need a user with `sudo`, hardware virtualization (`/dev/kvm` exists) and network access.
+
+### 1. Prerequisites
+
+A fresh host has no Git and no container engine. Install them, start Docker and add yourself to the
+`docker` group:
+
+```bash
+sudo dnf install -y git curl moby-engine
+sudo systemctl enable --now docker
+sudo usermod -aG docker "$USER"
+```
+
+Log out and log in again. On ppc64le, now
+[install Rust](../development/cross-platform.md#ppc64le-only). Then install `uv` and `just`:
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+uv tool install rust-just
+```
+
+### 2. Source, kernel tree and developer setup
+
+Run all later commands from the checkout. The kernel tree is where you work and where your MCP client
+starts. If you have your own tree at `~/src/linux`, keep it and skip the fetch.
+
+```bash
+git clone https://github.com/randomparity/kdive ~/kdive
+cd ~/kdive
+scripts/fetch-kernel-tree.sh ~/src/linux
+just setup
+```
+
+### 3. Host preparation
+
+The [lifecycle witness](systemd.md#recorded-starts-and-ends) needs the database login of the demo
+stack. This value is the published local one:
+
+```bash
+export KDIVE_LIFECYCLE_WITNESS_DATABASE_URL='postgresql://kdive-witness-member:kdive-witness-local@localhost:5432/kdive' # pragma: allowlist secret
+just prepare-local-libvirt-host
+```
+
+It asks for your `sudo` password; if your `sudo` needs none, press Enter. Log out and log in again
+for the new groups. Then check the host and correct each reported failure. A warning about
+`qemu:///system` is expected here, because the demo uses its own session libvirt. So is a line
+`BASHRCSOURCED: unbound variable` from `/etc/bashrc`:
+
+```bash
+cd ~/kdive
+just check-local-libvirt
+```
+
+[Local-libvirt host preparation](#local-libvirt-host-preparation) explains what it changes.
+
+### 4. Start the stack and build the guest image
+
+```bash
+examples/local-libvirt/demo-up.sh
+examples/local-libvirt/build-image.sh fedora-kdive-ready-44
+sha256sum /var/lib/kdive/rootfs/local/fedora-kdive-ready-44.qcow2
+```
+
+On ppc64le the image name is `fedora-kdive-ready-44-ppc64le` in both commands. Keep the `sha256`
+value with your records. It identifies the image that you built. There is no published value to
+compare it with.
+
+### 5. First use
+
+```bash
+export KDIVE_TOKEN=$(examples/local-libvirt/mint-token.sh)
+export KDIVE_SERVER_URL=http://127.0.0.1:8000/mcp
+uv run kdivectl doctor
+uv run kdivectl images list
+```
+
+`doctor` must report no failed check, and `images list` must show your image. `kdivectl` first prints
+`Tool ... not listed by server, cannot validate any structured content`, and `doctor` can say that the
+libvirt URI targets a remote host. Both are expected on a healthy install. Then start your MCP
+client in `~/src/linux` and follow the [core workflow](../guide/core-path.md). The
+[local-libvirt example](../../examples/local-libvirt/README.md) describes the scripts, tokens and
+settings.
+
+### 6. Repeat the install
+
+Use these steps to repair an install or to install a new version. First stop the stack. The start
+applies database migrations, and the stop needs the checkout that matches the installed workers. A
+plain `demo-down.sh` keeps your data.
+
+```bash
+cd ~/kdive
+examples/local-libvirt/demo-down.sh
+```
+
+For a new version, check it out now. Then run:
+
+```bash
+just setup
+export KDIVE_LIFECYCLE_WITNESS_DATABASE_URL='postgresql://kdive-witness-member:kdive-witness-local@localhost:5432/kdive' # pragma: allowlist secret
+just prepare-local-libvirt-host
+just check-local-libvirt
+examples/local-libvirt/demo-up.sh
+```
+
+Before you move to another version, read [Release compatibility](#release-compatibility). After a
+host reboot, follow [After a host reboot](runbooks/live-stack.md#after-a-host-reboot) first.
+
+### 7. Removal
+
+```bash
+examples/local-libvirt/demo-down.sh --wipe --yes
+```
+
+This stops the stack and deletes the database, the object store and the KDIVE guests. It keeps the
+checkout, the guest images, the installed packages and the host services. It also keeps
+`~/.config/kdive/systems.toml` and the `.mcp.json` file in your kernel tree. To remove all of it,
+reinstall the host.
+
+### Limits
+
+- Leave `KDIVE_VMCORE_RETENTION_DAYS` unset. Automatic deletion of published crash dumps is not
+  verified in 0.6.0.
+- If you take a vmcore capture before you import the
+  [retention baseline](runbooks/vmcore-retention.md), you cannot import the baseline later
+  ([#4045](https://github.com/randomparity/kdive/issues/4045)).
+- [What 0.6.0 does not ship](platform-support.md#what-060-does-not-ship) lists the features that are
+  switched off or not verified.
+
 ## Install paths
 
 ### From source
@@ -425,7 +563,7 @@ use. The preflight reports missing prerequisites:
 
 See [remote-libvirt](providers/remote-libvirt.md) for remote-provider requirements.
 
-### Provider limits while 0.6.0 is in development
+### Provider limits in 0.6.0
 
 A provision, reprovision, teardown, kernel install, boot, power action, forced crash, SysRq command or
 vmcore capture now starts only if KDIVE could later prove that an interrupted one has ended (#3940,
@@ -437,9 +575,10 @@ vmcore capture now starts only if KDIVE could later prove that an interrupted on
   authority owns gets `conflict` (`authority_system_reprovision_unsupported`) for a reprovision.
   External boot, which covers a kernel that the authority applies, and `control.power` `resume`
   are refused with `capability_unsupported` too. Otherwise `runs.install`, `runs.boot`, `control.power` and
-  `control.diagnostic_sysrq` there fail with `provider_change_not_recoverable`. So does teardown,
-  except for Systems that the provider-host authority owns.
-  **Before you upgrade, tear down every remote System**: after the upgrade KDIVE cannot do it.
+  `control.diagnostic_sysrq` there fail with `provider_change_not_recoverable`.
+  **Before you upgrade, tear down every remote-libvirt System with the old version.** 0.6.0 cannot do
+  it: the teardown job fails with `configuration_error` (`provider_change_not_recoverable`). This also
+  holds for a `failed` System. The exception is a System that the provider-host authority owns.
 - **Let running provisions, reprovisions, installs and boots finish before you upgrade.** KDIVE has no
   record of a call that the old version made. An interrupted job runs again if it has attempts left.
   If it has none, the System becomes `failed` without a teardown; run `systems.teardown` on it.
