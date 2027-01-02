@@ -3241,9 +3241,22 @@ export KDIVE_DATABASE_URL="$KDIVE_HARNESS_DATABASE_URL"
 mkdir -p "$KDIVE_DEMO_WORKSPACE" "$HOME/kdive-proof"
 ```
 
-Do not set `KDIVE_STACK_SKEW_POLICY=strict` here: its admission check reads one worker, so
-with two slots it skips every test with `worker-inventory: unknown`. The evidence of R3 to R8
-reads every slot and fails a deployed revision other than `HEAD`.
+With two worker slots, use the default skew policy: leave `KDIVE_STACK_SKEW_POLICY` unset
+(`unset KDIVE_STACK_SKEW_POLICY`). The `strict` admission check reads one worker, so with two
+slots it skips every test with `worker-inventory: unknown`. The default policy does not check
+the second slot. The evidence of R3 to R8 and of the R9 cells reads every slot and fails a
+deployed revision other than `HEAD`. R2 records no such evidence, so check every process by
+hand after each `demo-up.sh`, and keep the output:
+
+```bash
+git rev-parse HEAD
+for port in 9464 9465 9470 9466; do   # server, worker slot 1, worker slot 2, reconciler
+  curl -s "http://127.0.0.1:$port/readyz" |
+    python3 -c 'import json, sys; print(sys.argv[1], json.load(sys.stdin)["version"]["commit"])' "$port"
+done
+```
+
+Each of the four lines must show a commit that is a prefix of `HEAD`.
 
 Before R2, install the fixture build tools, build the six fixtures (their kernel sources are
 fetched into `$KDIVE_FIXTURE_ROOT`), build the two images and start the stack:
@@ -3279,9 +3292,12 @@ uv run python -m scripts.coverage_campaign qualify \
   --inputs "$out/inputs.json" --results "$out/results.json"
 ```
 
+A skipped test proves nothing: each run states its count, and the skipped count must be 0.
+Tests that `-k` leaves out show as `deselected`, which is expected.
+
 `qualify` exits 1, because most required cells are not in these runs. Read the rows of the
 cells that the run recorded: each must be qualified. A required cell on another host or guest
-release fails with `release-os-mismatch`. A skipped or `blocked` test is not a pass.
+release fails with `release-os-mismatch`. A `blocked` cell is not a pass.
 
 Keep for every run, private: the full command output with its exit code, the `qualify` output
 and the whole `$KDIVE_ARTIFACT_DIR`, which holds `inputs.json` and `results.json`.
@@ -3290,8 +3306,8 @@ and the whole `$KDIVE_ARTIFACT_DIR`, which holds `inputs.json` and `results.json
 
 The same list applies. The differences are these.
 
-- The host is Fedora 44 ppc64le on a POWER machine where `/dev/kvm` works with `kvm_hv` loaded
-  (`lsmod | grep kvm_hv`). Emulation is not accepted; a cell records the accelerator `kvm-hv`.
+- The host is Fedora 44 ppc64le with native KVM-HV. Emulation and KVM-PR are not accepted.
+  Check this before R1, as below.
 - Before R1 the host **must** have: a fresh Fedora 44 installation, SSH with a pinned host key,
   non-interactive `sudo`, `/dev/kvm`, and network access to the package repositories and the
   KDIVE repository.
@@ -3308,6 +3324,21 @@ The same list applies. The differences are these.
 - Use `fedora-kdive-ready-44-ppc64le` wherever a run names the Fedora image. R6 has one image,
   not two.
 - R9 has more refusals than on x86_64.
+
+Check the host before R1. `/dev/kvm` alone is not enough, and neither is the accelerator in a
+record: KDIVE calls both KVM-HV and KVM-PR `kvm`
+([ADR-0712](../../adr/0712-debug-capability-table-refuses-single-step-and-watchpoints.md)), and a ppc64le cell then
+reads `kvm-hv`.
+
+```bash
+test -c /dev/kvm && echo "/dev/kvm present"
+lsmod | grep -E '^kvm_(hv|pr) '                 # must list kvm_hv and not kvm_pr
+grep -E '^(platform|model)' /proc/cpuinfo        # keep this output as evidence
+```
+
+The evidence so far comes from PowerNV (bare-metal) POWER9 hosts. A PowerVM partition has never
+been tried. A POWER9 PowerVM partition is not expected to offer KVM-HV: published support for
+KVM in a partition starts at Power10.
 
 ### R1: clean and repeat installation
 
@@ -3334,13 +3365,31 @@ uv run python -m scripts.host_install_proof bundle \
 
 Copy the bundle to the controller.
 
+A fresh host has no container engine, and ppc64le also has no Rust toolchain. Both are the
+operator's duty ([Fedora 44 clean install](../install.md#fedora-44-clean-install)), so the
+runner takes them as a file that it runs first:
+
+```bash
+cat > "$prerequisites" <<'EOF'
+set -euo pipefail
+sudo -n dnf install -y git curl moby-engine
+sudo -n systemctl enable --now docker
+sudo -n usermod -aG docker "$USER"
+if [ "$(uname -m)" = ppc64le ]; then
+  sudo -n dnf install -y gcc
+  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+fi
+EOF
+```
+
 Run, on the controller:
 
 ```bash
 image=fedora-kdive-ready-44   # fedora-kdive-ready-44-ppc64le for a ppc64le host
 uv run python -m scripts.host_install_proof run --target "$user@$host" \
   --known-hosts "$known_hosts" --family fedora --candidate "$(git rev-parse HEAD)" \
-  --bundle "$bundle" --guest-image "$image" --output "$run_dir"
+  --bundle "$bundle" --guest-image "$image" --output "$run_dir" \
+  --operator-prerequisites "$prerequisites"
 uv run python -m scripts.host_install_proof merge --output "$merged" "$run_dir"
 uv run python -m scripts.coverage_campaign qualify --inputs "$merged/inputs.json" \
   --results "$merged/results.json"
@@ -3372,7 +3421,7 @@ uv run python -m pytest -m live_stack tests/integration/test_capture_tool_cells_
   -k "postmortem.crash and local-libvirt and functional and not recovery"
 ```
 
-Expected: 2 passed; both cells qualified.
+Expected: 2 passed, 0 skipped; both cells qualified.
 
 ### R4: deep lifecycle on Fedora guests
 
@@ -3384,7 +3433,7 @@ Bindings: `tests.integration.live_stack.deep_lifecycle bindings`.
 uv run python -m pytest -m live_stack tests/integration/test_deep_lifecycle_live.py -k fedora
 ```
 
-Expected: 2 passed (`longterm` and `stable`); both cells qualified.
+Expected: 2 passed (`longterm` and `stable`), 0 skipped; both cells qualified.
 
 ### R5: broken and fixed kernel corpus
 
@@ -3395,7 +3444,7 @@ Bindings: `tests.integration.live_stack.kernel_corpus bindings`.
 uv run python -m pytest -m live_stack tests/integration/test_kernel_corpus_live.py
 ```
 
-Expected: 4 passed; all four cells qualified. On ppc64le this is also the native check of
+Expected: 4 passed, 0 skipped; all four cells qualified. On ppc64le this is also the native check of
 #3875 and part of #3847: case-1 is judged by the dentry bucket count (1 broken, 2 fixed), not by
 a crash, and case-2 needs files under `/proc/bus/pci` in the guest. An empty directory records
 the cell `blocked`.
@@ -3410,7 +3459,7 @@ uv run python -m pytest -m live_stack tests/integration/test_image_smoke_live.py
   -k "fedora-kdive-ready-44 or fedora-kdive-build-44"
 ```
 
-Expected: 2 passed on x86_64, 1 on ppc64le (#3847).
+Expected: 2 passed on x86_64, 1 passed on ppc64le (#3847), 0 skipped.
 
 ### R7: diagnostic SysRq
 
@@ -3422,7 +3471,7 @@ uv run python -m pytest -m live_stack tests/integration/test_control_tool_cells_
   -k "diagnostic_sysrq and local-libvirt and functional and not recovery"
 ```
 
-Expected: 2 passed; both cells qualified. On ppc64le this is the native check of #3881.
+Expected: 2 passed, 0 skipped; both cells qualified. On ppc64le this is the native check of #3881.
 
 ### R8: loss of a worker and recovery
 
@@ -3438,7 +3487,7 @@ uv run python -m pytest -m live_stack tests/integration/test_orchestration_fault
   -k "test_local_orchestration_fault and worker-interruption"
 ```
 
-Expected: 1 passed; the cell qualified. Then check that
+Expected: 1 passed, 0 skipped; the cell qualified. Then check that
 `scripts/live-stack/worker-lifecycle.sh status` shows both slots running, every `/readyz`
 answers 200, and no new `kdive-` domain is left:
 
@@ -3630,7 +3679,7 @@ uv run python -m pytest -m live_stack tests/integration/test_debug_tool_cells_li
   -k "(debug.advance or debug.set_watchpoint or debug.list_watchpoints or debug.clear_watchpoint or debug.list_modules or debug.load_module_symbols) and local-libvirt and functional and not recovery"
 ```
 
-Expected: 12 passed; all 12 cells qualified.
+Expected: 12 passed, 0 skipped; all 12 cells qualified.
 
 Expected for the whole run: every refusal has the code above, and `state` prints the same
 System record and domain digest before and after, with no new job. Then remove the System:
