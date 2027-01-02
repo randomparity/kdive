@@ -5,7 +5,8 @@ KDIVE's portable core runs as three processes — `server`, `worker`, `reconcile
 and an OIDC issuer). Kubernetes runs the dedicated `lifecycle-witness` as its fourth long-running
 workload. The `lifecycle-witness` is Kubernetes-only; Compose and systemd keep the three-process
 core, with Compose using an operator-side lifecycle wrapper rather than a witness service. This page
-covers where the code comes from, what the host needs, and the three ways to run it.
+covers where the code comes from, what the host needs, and the three ways to run it. To install
+KDIVE 0.6.0 on a fresh host, follow [Fedora 44 clean install](#fedora-44-clean-install).
 
 The S3-compatible object store is a **required** backend (ADR-0337): it is load-bearing for
 vmcore retrieval, debuginfo staging, console parts, and artifact egress.
@@ -275,7 +276,8 @@ just prepare-local-libvirt-host
 ```
 
 It asks for your `sudo` password; if your `sudo` needs none, press Enter. Log out and log in again
-for the new groups. Then check the host and correct each reported failure:
+for the new groups. Then check the host and correct each reported failure. A warning about
+`qemu:///system` is expected here, because the demo uses its own session libvirt:
 
 ```bash
 cd ~/kdive
@@ -302,18 +304,18 @@ compare it with.
 export KDIVE_TOKEN=$(examples/local-libvirt/mint-token.sh)
 export KDIVE_SERVER_URL=http://127.0.0.1:8000/mcp
 uv run kdivectl doctor
-uv run kdivectl tool call images.list
+uv run kdivectl images list
 ```
 
-`doctor` must report no failed check, and `images.list` must show your image. Then start your MCP
+`doctor` must report no failed check, and `images list` must show your image. Then start your MCP
 client in `~/src/linux` and follow the [core workflow](../guide/core-path.md). The
 [local-libvirt example](../../examples/local-libvirt/README.md) describes the scripts, tokens and
 settings.
 
 ### 6. Repeat the install
 
-Run the same steps again to install a new version or to repair an install. Do not start a second copy
-of the daemons by hand: `demo-up.sh` stops the old ones first.
+Run these steps to repair an install, or after you check out a new version. Do not start a second
+copy of the daemons by hand: `demo-up.sh` stops the old ones first.
 
 ```bash
 cd ~/kdive
