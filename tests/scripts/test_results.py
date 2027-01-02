@@ -245,3 +245,42 @@ def test_a_cell_that_is_not_required_is_judged_only_with_evidence() -> None:
     judged = qualify(wider, bindings, [*results, stray])
     assert not judged.passed
     assert "not-required" in {verdict.cell.id for verdict in judged.cells}
+
+
+def _with_context(update: dict[str, str | None], *, required: bool = True):
+    """Complete evidence whose first cell ran, and was bound, in a changed context."""
+    contract, bindings, results = complete_evidence()
+    contract = replace(
+        contract, cells=(replace(contract.cells[0], required=required), *contract.cells[1:])
+    )
+    context = results[0].context.model_copy(update=update)
+    bindings.cells[results[0].cell_id] = context
+    results[0] = results[0].model_copy(update={"context": context, "input_sha256": digest(context)})
+    return contract, bindings, results
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"host_os": "ubuntu:26.04"},
+        {"host_os": "fedora:43"},
+        {"guest_os": "rocky:10"},
+        {"guest_os": "fedora:43"},
+    ],
+)
+def test_a_required_cell_passes_only_on_fedora_44(update: dict[str, str | None]) -> None:
+    report = qualify(*_with_context(update))
+    assert not report.passed
+    assert report.cells[0].reasons == ("release-os-mismatch",)
+
+
+def test_a_cell_that_is_not_required_may_run_on_another_release() -> None:
+    assert qualify(*_with_context({"host_os": "ubuntu:26.04"}, required=False)).passed
+
+
+def test_a_required_cell_without_a_guest_needs_only_the_fedora_44_host() -> None:
+    contract, bindings, results = _with_context({"guest_os": None, "guest_arch": None})
+    contract = replace(
+        contract, cells=(replace(contract.cells[0], guest_arch=None), *contract.cells[1:])
+    )
+    assert qualify(contract, bindings, results).passed

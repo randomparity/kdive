@@ -39,7 +39,7 @@ def complete_evidence() -> tuple[Contract, InputBindings, list[Evidence]]:
     )
     contract = Contract(1, DIGEST, cells, Inventory((), {}, frozenset(), {}))
     context = Context(
-        host_os="ubuntu:26.04",
+        host_os="fedora:44",
         host_arch="x86_64",
         guest_os="fedora:44",
         guest_arch="x86_64",

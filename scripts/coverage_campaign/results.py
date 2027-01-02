@@ -8,6 +8,9 @@ from dataclasses import dataclass
 from scripts.coverage_campaign.contract import Cell, Contract, Inventory, digest, image_family
 from scripts.coverage_campaign.evidence import Context, Evidence, InputBindings, Outcome
 
+# The one release 0.6.0 ships: a required cell runs on it, host and guest alike.
+_RELEASE_OS = "fedora:44"
+
 
 @dataclass(frozen=True)
 class CellVerdict:
@@ -41,6 +44,8 @@ def _context_errors(
         expected.guest_arch != cell.guest_arch or expected.guest_os is None
     ):
         errors.append("guest-identity-mismatch")
+    if cell.required and {expected.host_os, expected.guest_os} - {None, _RELEASE_OS}:
+        errors.append("release-os-mismatch")
     if expected.accelerator != cell.accelerator:
         errors.append("accelerator-mismatch")
     if any(getattr(expected, name, None) is None for name in cell.inputs):
