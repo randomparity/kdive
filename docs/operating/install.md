@@ -277,7 +277,8 @@ just prepare-local-libvirt-host
 
 It asks for your `sudo` password; if your `sudo` needs none, press Enter. Log out and log in again
 for the new groups. Then check the host and correct each reported failure. A warning about
-`qemu:///system` is expected here, because the demo uses its own session libvirt:
+`qemu:///system` is expected here, because the demo uses its own session libvirt. So is a line
+`BASHRCSOURCED: unbound variable` from `/etc/bashrc`:
 
 ```bash
 cd ~/kdive
@@ -307,7 +308,9 @@ uv run kdivectl doctor
 uv run kdivectl images list
 ```
 
-`doctor` must report no failed check, and `images list` must show your image. Then start your MCP
+`doctor` must report no failed check, and `images list` must show your image. `kdivectl` first prints
+`Tool ... not listed by server, cannot validate any structured content`, and `doctor` can say that the
+libvirt URI targets a remote host. Both are expected on a healthy install. Then start your MCP
 client in `~/src/linux` and follow the [core workflow](../guide/core-path.md). The
 [local-libvirt example](../../examples/local-libvirt/README.md) describes the scripts, tokens and
 settings.
@@ -572,9 +575,10 @@ vmcore capture now starts only if KDIVE could later prove that an interrupted on
   authority owns gets `conflict` (`authority_system_reprovision_unsupported`) for a reprovision.
   External boot, which covers a kernel that the authority applies, and `control.power` `resume`
   are refused with `capability_unsupported` too. Otherwise `runs.install`, `runs.boot`, `control.power` and
-  `control.diagnostic_sysrq` there fail with `provider_change_not_recoverable`. So does teardown,
-  except for Systems that the provider-host authority owns.
-  **Before you upgrade, tear down every remote System**: after the upgrade KDIVE cannot do it.
+  `control.diagnostic_sysrq` there fail with `provider_change_not_recoverable`.
+  **Before you upgrade, tear down every remote-libvirt System with the old version.** 0.6.0 cannot do
+  it: the teardown job fails with `configuration_error` (`provider_change_not_recoverable`). This also
+  holds for a `failed` System. The exception is a System that the provider-host authority owns.
 - **Let running provisions, reprovisions, installs and boots finish before you upgrade.** KDIVE has no
   record of a call that the old version made. An interrupted job runs again if it has attempts left.
   If it has none, the System becomes `failed` without a teardown; run `systems.teardown` on it.

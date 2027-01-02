@@ -12,8 +12,11 @@ to validate a deployment.
 
 0.6.0 keeps the code of these features and switches them off. A refused request fails with
 `configuration_error` before any effect. Clean-up and teardown of an existing System still work on a
-local host. On a remote-libvirt host, teardown is refused (`provider_change_not_recoverable`), except
-for a System that the provider-host authority owns. Tear down remote Systems before you upgrade.
+local host. 0.6.0 cannot tear down a System that an earlier version left on a remote-libvirt host: the
+teardown job fails with `configuration_error` (`provider_change_not_recoverable`), and the System
+keeps its state. The exception is a System that the provider-host authority owns. A `torn_down` System
+needs nothing. Tear down remote Systems with the old version
+[before you upgrade](install.md#provider-limits-in-060).
 
 | Feature | x86_64 guest, local host | ppc64le guest, local host | Remote-libvirt host |
 |---|---|---|---|
