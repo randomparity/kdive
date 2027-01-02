@@ -23,6 +23,17 @@ repository-relative pytest node ID to the manifest's `implementations` table, ke
 scenario ID. The checker verifies that the file and test function exist. Existence alone is not
 execution proof. The existing campaign driver is not an evidence producer.
 
+## Release 0.6.0
+
+The full matrix is not run for 0.6.0. The release is proved by about ten runs on each native
+architecture, x86_64 and ppc64le, on a clean Fedora 44 host:
+[0.6.0 final proof](../operating/runbooks/live-testing.md#060-final-proof). So `qualify` does
+not exit 0 for this release, and the cells that those runs do not record stay unproven.
+
+A required cell qualifies only when its bound host is `fedora:44` and, where it has a guest, the
+guest is `fedora:44`. Another release fails the cell with `release-os-mismatch`. A cell that is
+not required may run elsewhere.
+
 ## Qualify a candidate
 
 Run against separately prepared binding and result files:

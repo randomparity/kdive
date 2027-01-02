@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed
+Accepted (2027-01-02)
 
 ## Context
 
@@ -45,6 +45,15 @@ on a local-libvirt host the host dump stays available and is not verified in 0.6
 guest and a remote-libvirt host have no guest-independent dump. Other distributions stay
 available and are not verified. An unverified feature may fail or leave a hold that needs an
 operator. The milestone "ppc64le feature parity" owns turning features back on.
+
+The decision is implemented, and the record is Accepted on 2 January 2027. It differs from the
+first decision in one way: features outside the workflow are refused, not removed. The operator
+narrowed the release proof the same day. 0.6.0 is proved by about ten runs on each native
+architecture, listed in the
+[live testing runbook](../operating/runbooks/live-testing.md#060-final-proof), and the full
+coverage matrix is not run. Recovery after a host reboot, competing paid capacity, and the loss
+of a worker during a capture or a teardown are proved in CI only. The release requirements above
+stand as far as those runs exercise them.
 
 ## Considered & rejected
 
