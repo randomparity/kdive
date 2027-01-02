@@ -51,7 +51,7 @@ class Step:
     ``requires`` zero or more capabilities that an earlier step in the same journey must
     ``provides``; ``_validate_preconditions`` walks each journey and fails fast if a
     ``requires`` tag is never provided upstream. This catches the ``build_boot_debug``
-    stall structurally — ``introspect.run`` requires ``drgn-live-session``, which only
+    stall structurally — ``debug.interrupt`` requires ``gdb-session``, which only
     ``debug.start_session`` provides — instead of relying on a prose note that an agent
     can skip. Capabilities are journey-local: a step's *cross-journey* prerequisite (an
     open investigation, a booted system from an earlier prompt) stays in ``summary`` prose
@@ -136,14 +136,17 @@ CANONICAL_PROMPTS: tuple[PromptSpec, ...] = (
     PromptSpec(
         name="build_boot_debug",
         title="Build, boot, and debug a kernel",
-        description="Build a kernel, boot it on a system, and attach a live debug session.",
+        description="Build a kernel, boot it on a system, and inspect it live with GDB.",
         summary=(
-            "Build a kernel, boot it, and attach a live debug session. Build the kernel "
+            "Build a kernel, boot it, and inspect the live kernel with GDB. Build the kernel "
             "yourself and upload it (ADR-0234): upload a prebuilt artifact via "
             "resource://kdive/contracts/external-build -> artifacts.create_run_upload -> "
             "runs.complete_build. "
+            "drgn is for offline analysis of a captured core (introspect.from_vmcore; see "
+            "triage_panic). "
             "Prerequisite: an open investigation and a ready System on usable allocated capacity "
-            "(see start_investigation)."
+            "(see start_investigation), provisioned with gdbstub: true in the profile's debug "
+            "mapping."
         ),
         steps=(
             Step(
@@ -178,17 +181,25 @@ CANONICAL_PROMPTS: tuple[PromptSpec, ...] = (
             ),
             Step(
                 "debug.start_session",
-                'attach a live drgn-live session with transport="drgn-live" (introspect.run '
-                "needs a drgn-live session, not the default gdb transport)",
+                'attach GDB to the booted kernel with transport="gdbstub"',
                 requires=("booted-system",),
-                provides=("drgn-live-session",),
+                provides=("gdb-session",),
             ),
             Step(
-                "introspect.run",
-                "inspect kernel state in the live drgn-live session",
-                requires=("drgn-live-session",),
+                "debug.interrupt",
+                "halt the running kernel to inspect it",
+                requires=("gdb-session",),
             ),
-            Step("debug.end_session", "detach when done", requires=("drgn-live-session",)),
+            Step(
+                "debug.backtrace",
+                "read the stack; debug.read_registers and debug.read_memory read more",
+                requires=("gdb-session",),
+            ),
+            Step(
+                "debug.end_session",
+                "detach when done; the guest runs on",
+                requires=("gdb-session",),
+            ),
         ),
     ),
     PromptSpec(
@@ -267,7 +278,7 @@ def _validate_preconditions(spec: PromptSpec) -> None:
     Walks ``spec.steps`` in order, accumulating the capabilities each step ``provides``,
     and fails fast the first time a step ``requires`` a capability no earlier step has
     provided. This is the structural guard for the ``build_boot_debug`` stall (#1369):
-    ``introspect.run`` requires ``drgn-live-session``, so reordering it before
+    ``debug.interrupt`` requires ``gdb-session``, so reordering it before
     ``debug.start_session`` — or dropping that step — raises here instead of silently
     shipping a journey that stalls an agent.
 
