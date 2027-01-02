@@ -3236,11 +3236,14 @@ export KDIVE_FIXTURE_ROOT=$HOME/kfix
 export KDIVE_KERNEL_SRC=$KDIVE_FIXTURE_ROOT/longterm
 export KDIVE_DEMO_WORKSPACE=$HOME/kdive-demo
 export KDIVE_WORKER_COUNT=2            # R8 needs two worker slots
-export KDIVE_STACK_SKEW_POLICY=strict  # refuse a stack that does not run HEAD
 export KDIVE_DATABASE_URL="$KDIVE_HARNESS_DATABASE_URL"
 export KDIVE_ARTIFACT_DIR=$(mktemp -d)  # one new evidence directory for each run
 mkdir -p "$KDIVE_DEMO_WORKSPACE"
 ```
+
+Do not set `KDIVE_STACK_SKEW_POLICY=strict` here: its admission check reads one worker, so
+with two slots it skips every test with `worker-inventory: unknown`. The evidence of R3 to R8
+reads every slot and fails a deployed revision other than `HEAD`.
 
 Before R2, install the fixture build tools, build the six fixtures (their kernel sources are
 fetched into `$KDIVE_FIXTURE_ROOT`), build the two images and start the stack:
@@ -3340,7 +3343,8 @@ uv run python -m pytest -v -m live_stack tests/integration/test_live_stack.py \
   -k test_spine_over_the_wire
 ```
 
-Expected: 1 passed, 0 skipped. Keep: the output, whose header names the deployed revision.
+Expected: 1 passed, 0 skipped. The header must name the candidate for `server`, `reconciler`
+and `worker`; `worker-inventory=unknown` is expected with two slots. Keep: the output.
 
 ### R3: crash analysis
 
@@ -3500,15 +3504,39 @@ asyncio.run(main())
 PY
 ```
 
-Set `SYSTEM`, `RUN` and `ALLOCATION` from its last line. Call each tool with
-`uv run kdivectl tool call <tool> --json '<arguments>'`, adding `--allow-mutating`, or
-`--allow-destructive --yes` for a tool that asks for it. Around the refusals, record the state
-and compare it:
+Set `SYSTEM`, `RUN` and `ALLOCATION` from its last line. `kdivectl tool call` cannot reach
+these tools with this token, so call each one with this function, as `call <tool>
+'<arguments>'`:
+
+```bash
+call() {
+  uv run python - "$@" <<'PY'
+import asyncio, json, os, sys
+
+from kdive.mcp.dev_harness import LiveStackClient
+
+
+async def main() -> None:
+    url, token = os.environ["KDIVE_STACK_BASE_URL"], os.environ["KDIVE_TOKEN"]
+    async with LiveStackClient.over_http(url, token) as client:
+        answer = await client.call_tool(sys.argv[1], **json.loads(sys.argv[2]))
+    for item in answer if isinstance(answer, list) else [answer]:
+        print(item.model_dump_json())
+
+
+asyncio.run(main())
+PY
+}
+```
+
+The client warns that a tool is `not listed by server`; that is expected.
+
+Around the refusals, record the state and compare it:
 
 ```bash
 state() {
-  uv run kdivectl tool call systems.get --json "{\"system_id\":\"$SYSTEM\"}"
-  uv run kdivectl tool call jobs.list --json '{}'
+  call systems.get "{\"system_id\":\"$SYSTEM\"}"
+  call jobs.list '{}'
   virsh -c "$KDIVE_LIBVIRT_URI" dumpxml "kdive-$SYSTEM" | sha256sum
 }
 ```
@@ -3525,14 +3553,14 @@ only.
 | Restore and list, ppc64le | `systems.restore` `{"system_id":SYSTEM,"name":"s1","start_paused":false}`, `systems.list_snapshots` `{"system_id":SYSTEM}`, `systems.delete_snapshot` `{"system_id":SYSTEM,"name":"s1"}` | `snapshot` |
 | Resume, ppc64le | `control.power` `{"system_id":SYSTEM,"action":"resume"}` | `snapshots` |
 | Device add, ppc64le | `systems.plug_device` `{"system_id":SYSTEM,"kind":"disk","size_gb":1}` | `hotplug:disk` |
-| Device remove, ppc64le | `systems.unplug_device` and `systems.force_unplug_device` `{"system_id":SYSTEM,"device_id":"00000000-0000-0000-0000-000000000000"}` | `hotplug` |
+| Device remove, ppc64le | `systems.list_devices` `{"system_id":SYSTEM}`, `systems.unplug_device` and `systems.force_unplug_device` `{"system_id":SYSTEM,"device_id":"00000000-0000-0000-0000-000000000000"}` | `hotplug` |
 | Fault injection, ppc64le | `faultinject.inspect` `{"system_id":SYSTEM}`, `faultinject.set` `{"system_id":SYSTEM,"knob":"failslab","probability":1,"times":1}`, `faultinject.reset` `{"system_id":SYSTEM}` | `fault_injection` |
 | Live drgn, ppc64le | `debug.start_session` `{"run_id":RUN,"transport":"drgn-live"}` | `debug_transport:drgn-live` |
 
 For fadump on ppc64le, request a second Allocation and call `systems.provision` with the
 profile of the script plus `"fadump": true` under `local-libvirt`: expect capability `fadump`
 and no System. For the capture methods on ppc64le, crash the System last
-(`control.force_crash` `{"system_id":SYSTEM}`, destructive) and call `vmcore.fetch` with
+(`control.force_crash` `{"system_id":SYSTEM}`) and call `vmcore.fetch` with
 `{"run_id":RUN,"method":"host_dump"}` and then `"fadump"`: expect
 `capture_method:host_dump` and `capture_method:fadump`. Take a new state record after the
 crash, before these two calls.
@@ -3564,9 +3592,11 @@ uv run python -m pytest -m live_stack tests/integration/test_debug_tool_cells_li
 Expected: 12 passed; all 12 cells qualified.
 
 Expected for the whole run: every refusal has the code above, and `state` prints the same
-System record and domain digest before and after, with no new job. End with
-`allocations.release` `{"allocation_id":ALLOCATION}`. Keep: each command with its answer and
-both state records.
+System record and domain digest before and after, with no new job. Then remove the System:
+call `systems.teardown` `{"system_id":SYSTEM}`, wait until `systems.get` shows `torn_down`, and
+call `allocations.release` `{"allocation_id":ALLOCATION}`. Release the fadump Allocation the
+same way. A release without the teardown leaves the staged kernel, and R10 then fails. Keep:
+each command with its answer and both state records.
 
 ### R10: removal
 
