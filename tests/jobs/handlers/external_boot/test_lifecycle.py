@@ -90,6 +90,7 @@ from tests.db.remote_module_attempt_obligations_support import _attempt as _modu
 from tests.db.remote_module_attempt_obligations_support import _evidence as _module_evidence
 from tests.jobs.handlers.external_boot.conftest import resolver_for, role_connection
 from tests.jobs.handlers.external_boot.seeding import (
+    SEEDED_READINESS_DEADLINE,
     RecordingAcknowledger,
     SeededCase,
     held,
@@ -639,7 +640,7 @@ def test_activate_reuses_the_persisted_readiness_deadline(
 
         payload = result.result
         assert isinstance(payload, ActivateResult)
-        assert payload.activation_readiness_deadline == datetime(2027, 1, 1, tzinfo=UTC)
+        assert payload.activation_readiness_deadline == SEEDED_READINESS_DEADLINE
 
     _drive(migrated_url, authority_role_dsns, "activate", body)
 

@@ -14,7 +14,8 @@ retention of its artifacts are separate facts.
 ## Capacity
 
 **Resource** describes a registered provider host and its capabilities. Production defaults
-to local libvirt; remote libvirt is an operator-configured option. Select a host using its
+to local libvirt; remote libvirt is an operator-configured option that
+0.6.0 switches off for new Systems. Select a host using its
 advertised guest-architecture support and availability. See the [resource reference](reference/resources.md).
 
 **Allocation** is a project's capacity claim. Admission checks permissions, quota, budget,

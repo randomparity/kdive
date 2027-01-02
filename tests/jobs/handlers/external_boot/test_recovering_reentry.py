@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
 import psycopg
 import pytest
@@ -19,12 +19,16 @@ from kdive.jobs.handlers.external_boot.ports import ExternalBootHandlerPorts
 from kdive.jobs.handlers.external_boot.registrar import build_operations
 from kdive.security.secrets.secret_registry import SecretRegistry
 from tests.jobs.handlers.external_boot.conftest import resolver_for, role_connection
-from tests.jobs.handlers.external_boot.seeding import RecordingAcknowledger, seed_case
+from tests.jobs.handlers.external_boot.seeding import (
+    SEEDED_READINESS_DEADLINE,
+    RecordingAcknowledger,
+    seed_case,
+)
 from tests.jobs.handlers.external_boot.support import RecordingExecutor, build_job
 from tests.jobs.handlers.external_boot.vehicle import build_vehicle
 
-# The seeded recovering attempt's stamped deadline is 2027-01-01; this clock is long past it.
-_AFTER_STAMPED_DEADLINE = datetime(2028, 1, 1, tzinfo=UTC)
+# This clock is long past the deadline that the seeded recovering attempt carries.
+_AFTER_STAMPED_DEADLINE = SEEDED_READINESS_DEADLINE + timedelta(days=365)
 
 
 @pytest.mark.parametrize("operation", ["recover", "resolve-conflict"])

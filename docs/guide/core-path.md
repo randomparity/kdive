@@ -76,9 +76,11 @@ operator triage; `vmcore.fetch` rejects a System that is not `crashed`.
    captured artifact ID. Call `postmortem.crash` with the Run ID, omitting `commands` for
    first-pass triage. Use `introspect.from_vmcore` with the Run ID for offline inspection.
 
-For live introspection, open `debug.start_session` with `transport="drgn-live"`, then pass
-its session ID to `introspect.run`. The default `gdbstub` session does not satisfy that
-contract. Finish with `debug.end_session`; see the [introspection reference](reference/introspect.md).
+To inspect the live kernel, open `debug.start_session` with `transport="gdbstub"` on a System
+provisioned with `gdbstub: true`, and finish with `debug.end_session`; see the
+[debug reference](reference/debug.md). drgn is for offline analysis of a captured core. A live
+`drgn-live` session (`introspect.run`) is not verified in 0.6.0, and it is refused for ppc64le
+guests and remote-libvirt hosts.
 
 ## Verify and finish
 
@@ -100,7 +102,7 @@ The server's MCP prompt catalog exposes shorter tool sequences for parts of this
 | Prompt | Purpose |
 |---|---|
 | `start_investigation` | Orient and acquire a System. |
-| `build_boot_debug` | Upload a build, install/boot, and attach live drgn introspection. |
+| `build_boot_debug` | Upload a build, install/boot, and inspect the live kernel with GDB. |
 | `triage_panic` | Capture and analyze a core, with deliberate crash induction only when appropriate and authorized. |
 
 These prompts are guidance, not an automatic execution or fix-verification service. They tag
