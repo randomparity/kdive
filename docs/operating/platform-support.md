@@ -11,7 +11,9 @@ to validate a deployment.
 ## What 0.6.0 does not ship
 
 0.6.0 keeps the code of these features and switches them off. A refused request fails with
-`configuration_error` before any effect. Clean-up and teardown of an existing System still work.
+`configuration_error` before any effect. Clean-up and teardown of an existing System still work on a
+local host. On a remote-libvirt host, teardown is refused (`provider_change_not_recoverable`), except
+for a System that the provider-host authority owns. Tear down remote Systems before you upgrade.
 
 | Feature | x86_64 guest, local host | ppc64le guest, local host | Remote-libvirt host |
 |---|---|---|---|
