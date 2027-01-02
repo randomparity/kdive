@@ -3651,7 +3651,19 @@ On ppc64le with KVM-HV, GDB refuses these with `not_implemented`. Start a sessio
 
 End that session with `debug.end_session` `{"session_id":…}`.
 
-Then, on ppc64le, check fadump. It needs a second Allocation:
+Then, on ppc64le, check the capture methods. Crash the System with `control.force_crash`
+`{"system_id":SYSTEM}`, wait until `systems.get` shows `crashed`, take a new state record, and
+call `vmcore.fetch` with `{"run_id":RUN,"method":"host_dump"}` and then `"fadump"`: expect
+`capture_method:host_dump` and `capture_method:fadump`.
+
+Every refusal has the code above, and `state` prints the same System record and domain digest
+before and after it, with no new job. Then remove the System, on both architectures: call
+`systems.teardown` `{"system_id":SYSTEM}`, wait until `systems.get` shows `torn_down`, and call
+`allocations.release` `{"allocation_id":ALLOCATION}`. A release without the teardown leaves the
+staged kernel, and R10 then fails. Do this before the next two checks: a local host takes one
+Allocation at a time by default.
+
+Then, on ppc64le, check fadump with a second Allocation:
 
 ```bash
 call allocations.request \
@@ -3664,11 +3676,8 @@ call systems.provision "{\"allocation_id\":\"$SECOND\",\"profile\":{\"schema_ver
   \"rootfs\":{\"kind\":\"local\",\"path\":\"$KDIVE_GUEST_IMAGE\"}}}}}"
 ```
 
-Expected: capability `fadump`, and no new System. Last, check the capture methods on ppc64le.
-Crash the System with `control.force_crash` `{"system_id":SYSTEM}`, wait until `systems.get`
-shows `crashed`, take a new state record, and call `vmcore.fetch` with
-`{"run_id":RUN,"method":"host_dump"}` and then `"fadump"`: expect `capture_method:host_dump` and
-`capture_method:fadump`.
+Expected: capability `fadump`, and no System. Release it with `allocations.release`
+`{"allocation_id":SECOND}`.
 
 The debugger refusals also have coverage cells (#3894). Run them on both architectures; on
 x86_64 the same selection proves that the tools work there. Bindings:
@@ -3681,12 +3690,7 @@ uv run python -m pytest -m live_stack tests/integration/test_debug_tool_cells_li
 
 Expected: 12 passed, 0 skipped; all 12 cells qualified.
 
-Expected for the whole run: every refusal has the code above, and `state` prints the same
-System record and domain digest before and after, with no new job. Then remove the System:
-call `systems.teardown` `{"system_id":SYSTEM}`, wait until `systems.get` shows `torn_down`, and
-call `allocations.release` `{"allocation_id":ALLOCATION}`. Release the fadump Allocation the
-same way. A release without the teardown leaves the staged kernel, and R10 then fails. Keep:
-each command with its answer and both state records.
+Keep: each command with its answer and both state records.
 
 ### R10: removal
 
