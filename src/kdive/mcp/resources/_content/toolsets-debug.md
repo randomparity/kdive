@@ -169,5 +169,5 @@ prerequisites: resource://kdive/docs/guide/toolsets/introspect.md.
 
 A ppc64le guest under KVM refuses both with `not_implemented` and `module_memory_unsupported`,
 because its gdbstub cannot read module memory. Live drgn is switched off there in 0.6.0. After a
-crash and a capture, `introspect.from_vmcore` lists the loaded modules. You cannot read other module
-data with KDIVE.
+crash and a capture, `introspect.from_vmcore` lists the loaded modules, and `postmortem.crash` can
+read module memory from the core (`mod`, `rd`).

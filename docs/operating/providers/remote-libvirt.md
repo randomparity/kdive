@@ -14,8 +14,9 @@ opt-in through a `[[remote_libvirt]]` instance in the `systems.toml` inventory.
 > vmcore captures and gdb sessions with `provider_change_not_recoverable`, because it cannot yet
 > prove that an interrupted request on another host has ended (#3940, #3942, #3989). Systems that
 > the provider-host authority owns keep teardown. `control.force_crash` is refused with
-> `crash_not_observable` (#3934). `control.power` `resume`, live drgn and external boot, also the
-> install and boot through a provider-host authority, are refused with `capability_unsupported`. Cores that were published before stay readable.
+> `crash_not_observable` (#3934). `control.power` `resume`, `host_dump` capture, live drgn and
+> external boot, also the install and boot through a provider-host authority, are refused with
+> `capability_unsupported`. Cores that were published before stay readable.
 > Before you upgrade to this version, tear down every remote System.
 
 ## Setup path
