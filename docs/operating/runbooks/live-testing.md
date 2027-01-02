@@ -3216,7 +3216,8 @@ on a clean Fedora 44 host with Fedora 44 guests. The full coverage matrix is not
 release (see [coverage qualification](../../development/coverage-qualification.md) and
 [ADR-0883](../../adr/0883-minimum-0-6-0-architecture.md)). Recovery after a host reboot,
 competing paid capacity, and the loss of a worker during a capture or a teardown are proved in
-CI only; these runs do not prove them.
+CI only; these runs do not prove them. The other resource-boundary and orchestration-fault cells
+(`insufficient-disk`, `slow-boot`, `lost-response`, `backing-service`) are not run either.
 
 ### Rules for every run
 
@@ -3237,8 +3238,7 @@ export KDIVE_KERNEL_SRC=$KDIVE_FIXTURE_ROOT/longterm
 export KDIVE_DEMO_WORKSPACE=$HOME/kdive-demo
 export KDIVE_WORKER_COUNT=2            # R8 needs two worker slots
 export KDIVE_DATABASE_URL="$KDIVE_HARNESS_DATABASE_URL"
-export KDIVE_ARTIFACT_DIR=$(mktemp -d)  # one new evidence directory for each run
-mkdir -p "$KDIVE_DEMO_WORKSPACE"
+mkdir -p "$KDIVE_DEMO_WORKSPACE" "$HOME/kdive-proof"
 ```
 
 Do not set `KDIVE_STACK_SKEW_POLICY=strict` here: its admission check reads one worker, so
@@ -3263,23 +3263,28 @@ else
 fi
 ```
 
-A run that records coverage evidence (R3 to R8) has three steps around the test command. Write
-the bindings after the images are staged:
+A run that records coverage evidence (R3 to R8, and the debugger cells of R9) has these steps
+around the test command. Write the bindings after the images are staged. Every file goes into a
+new directory outside the checkout: a new file in the checkout makes it dirty, and the cells
+then fail with `dirty-checkout`.
 
 ```bash
-uv run python -m <bindings command of the run> --candidate "$sha" --out inputs.json
+export KDIVE_ARTIFACT_DIR=$(mktemp -d -p "$HOME/kdive-proof")  # one new directory for each run
+out=$KDIVE_ARTIFACT_DIR
+uv run python -m <bindings command of the run> --candidate "$sha" --out "$out/inputs.json"
 uv run python -m pytest -m live_stack <test selection of the run>
 uv run python -m tests.integration.live_stack.evidence assemble \
-  "$KDIVE_ARTIFACT_DIR/coverage-evidence" --candidate "$sha" --out results.json
-uv run python -m scripts.coverage_campaign qualify --inputs inputs.json --results results.json
+  "$out/coverage-evidence" --candidate "$sha" --out "$out/results.json"
+uv run python -m scripts.coverage_campaign qualify \
+  --inputs "$out/inputs.json" --results "$out/results.json"
 ```
 
 `qualify` exits 1, because most required cells are not in these runs. Read the rows of the
 cells that the run recorded: each must be qualified. A required cell on another host or guest
 release fails with `release-os-mismatch`. A skipped or `blocked` test is not a pass.
 
-Keep for every run, outside the repository and private: the full command output with its exit
-code, `inputs.json`, `results.json`, the `qualify` output and `$KDIVE_ARTIFACT_DIR`.
+Keep for every run, private: the full command output with its exit code, the `qualify` output
+and the whole `$KDIVE_ARTIFACT_DIR`, which holds `inputs.json` and `results.json`.
 
 ### ppc64le: POWER pseries guests with KVM-HV
 
@@ -3310,13 +3315,24 @@ Proves: a clean Fedora 44 host installs by the documented commands, boots a Fedo
 with the pinned kernel, and does both again after a second setup. The manual form of the same
 installation is [Fedora 44 clean install](../install.md#fedora-44-clean-install).
 
-Prerequisites: a clean host, the controller checkout, and the bundle. Cut the bundle on the
-host where the fixture verifies, then copy it to the controller:
+Prerequisites: a clean host, the controller checkout, and the kernel bundle. Keep the bundle
+and the run directories outside every checkout.
+
+Cut the bundle on a native build host of the same architecture, before R1. It can be the proof
+host before its reinstallation; then copy the bundle away first. The host needs `uv`, a clean
+checkout at the candidate and a kernel build toolchain (`git gcc make flex bison openssl-devel
+elfutils-libelf-devel dwarves bc perl`):
 
 ```bash
+export KDIVE_FIXTURE_ROOT=$HOME/kfix
+python3 scripts/kernel_fixtures.py build --baseline longterm --arch "$(uname -m)" \
+  --source "$KDIVE_FIXTURE_ROOT/src-longterm" --output "$KDIVE_FIXTURE_ROOT/longterm" \
+  --jobs "$(nproc)"
 uv run python -m scripts.host_install_proof bundle \
   --fixture "$KDIVE_FIXTURE_ROOT/longterm" --output "$bundle"
 ```
+
+Copy the bundle to the controller.
 
 Run, on the controller:
 
@@ -3424,7 +3440,15 @@ uv run python -m pytest -m live_stack tests/integration/test_orchestration_fault
 
 Expected: 1 passed; the cell qualified. Then check that
 `scripts/live-stack/worker-lifecycle.sh status` shows both slots running, every `/readyz`
-answers 200, and no new `kdive-` domain is left.
+answers 200, and no new `kdive-` domain is left:
+
+```bash
+scripts/live-stack/worker-lifecycle.sh status
+for port in 9464 9465 9466 9470; do   # server, worker slot 1, reconciler, worker slot 2
+  curl -s -o /dev/null -w "$port %{http_code}\n" "http://127.0.0.1:$port/readyz"
+done
+virsh -c "$KDIVE_LIBVIRT_URI" list --all --name
+```
 
 ### R9: switched-off features are refused
 
@@ -3553,21 +3577,17 @@ only.
 | Restore and list, ppc64le | `systems.restore` `{"system_id":SYSTEM,"name":"s1","start_paused":false}`, `systems.list_snapshots` `{"system_id":SYSTEM}`, `systems.delete_snapshot` `{"system_id":SYSTEM,"name":"s1"}` | `snapshot` |
 | Resume, ppc64le | `control.power` `{"system_id":SYSTEM,"action":"resume"}` | `snapshots` |
 | Device add, ppc64le | `systems.plug_device` `{"system_id":SYSTEM,"kind":"disk","size_gb":1}` | `hotplug:disk` |
-| Device remove, ppc64le | `systems.list_devices` `{"system_id":SYSTEM}`, `systems.unplug_device` and `systems.force_unplug_device` `{"system_id":SYSTEM,"device_id":"00000000-0000-0000-0000-000000000000"}` | `hotplug` |
+| Device remove, ppc64le | `systems.list_devices` `{"system_id":SYSTEM}`, `systems.unplug_device` `{"system_id":SYSTEM,"device_id":"00000000-0000-0000-0000-000000000000"}` | `hotplug` |
+| Forced device remove, ppc64le | `systems.force_unplug_device` with the same arguments | `forced_unplug` |
 | Fault injection, ppc64le | `faultinject.inspect` `{"system_id":SYSTEM}`, `faultinject.set` `{"system_id":SYSTEM,"knob":"failslab","probability":1,"times":1}`, `faultinject.reset` `{"system_id":SYSTEM}` | `fault_injection` |
 | Live drgn, ppc64le | `debug.start_session` `{"run_id":RUN,"transport":"drgn-live"}` | `debug_transport:drgn-live` |
 
-For fadump on ppc64le, request a second Allocation and call `systems.provision` with the
-profile of the script plus `"fadump": true` under `local-libvirt`: expect capability `fadump`
-and no System. For the capture methods on ppc64le, crash the System last
-(`control.force_crash` `{"system_id":SYSTEM}`) and call `vmcore.fetch` with
-`{"run_id":RUN,"method":"host_dump"}` and then `"fadump"`: expect
-`capture_method:host_dump` and `capture_method:fadump`. Take a new state record after the
-crash, before these two calls.
-
 External boot needs an installed provider authority, which the R1 host does not have, so there
 is no request to make here. CI covers that refusal
-(`tests/services/external_boot/test_route_admission.py`).
+(`tests/services/external_boot/test_route_admission.py`). Live `introspect.run` and
+`introspect.script` need a `drgn-live` session, which ppc64le refuses, so there is no request to
+make for them either. `remote-libvirt` hosts also refuse provisioning; this proof has no remote
+host, and CI covers that refusal (`tests/providers/core/test_availability.py`).
 
 On ppc64le with KVM-HV, GDB refuses these with `not_implemented`. Start a session with
 `debug.start_session` `{"run_id":RUN,"transport":"gdbstub"}`, halt the guest with
@@ -3579,6 +3599,27 @@ On ppc64le with KVM-HV, GDB refuses these with `not_implemented`. Start a sessio
 | `debug.set_watchpoint` | `watchpoint_unsupported` |
 | `debug.load_module_symbols` `{"session_id":…,"module":"loop"}` | `module_memory_unsupported` |
 | `debug.read_memory` `{"session_id":…,"address":13837309855095848960,"byte_count":8}` (`0xc008000000000000`, outside the linear map, #4062) | `address_outside_linear_map` |
+
+End that session with `debug.end_session` `{"session_id":…}`.
+
+Then, on ppc64le, check fadump. It needs a second Allocation:
+
+```bash
+call allocations.request \
+  '{"project":"demo","vcpus":2,"memory_gb":4,"disk_gb":10,"resource":{"mode":"kind"}}'
+SECOND=...   # the object_id of that answer
+call systems.provision "{\"allocation_id\":\"$SECOND\",\"profile\":{\"schema_version\":1,
+  \"arch\":\"ppc64le\",\"vcpu\":2,\"memory_mb\":4096,\"disk_gb\":10,
+  \"boot_method\":\"direct-kernel\",\"kernel_source_ref\":\"$KDIVE_KERNEL_SRC\",
+  \"provider\":{\"local-libvirt\":{\"crashkernel\":\"512M\",\"debug\":{\"fadump\":true},
+  \"rootfs\":{\"kind\":\"local\",\"path\":\"$KDIVE_GUEST_IMAGE\"}}}}}"
+```
+
+Expected: capability `fadump`, and no new System. Last, check the capture methods on ppc64le.
+Crash the System with `control.force_crash` `{"system_id":SYSTEM}`, wait until `systems.get`
+shows `crashed`, take a new state record, and call `vmcore.fetch` with
+`{"run_id":RUN,"method":"host_dump"}` and then `"fadump"`: expect `capture_method:host_dump` and
+`capture_method:fadump`.
 
 The debugger refusals also have coverage cells (#3894). Run them on both architectures; on
 x86_64 the same selection proves that the tools work there. Bindings:
