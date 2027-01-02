@@ -134,7 +134,7 @@ def test_source_sequence_and_owned_cleanup(
         identity = RunIdentity(
             "b" * 40,
             contract.matrix_sha256,
-            "ubuntu:26.04",
+            "fedora:44",
             "x86_64",
             True,
             {"server": "b" * 40, "worker": "b" * 40, "reconciler": "b" * 40},

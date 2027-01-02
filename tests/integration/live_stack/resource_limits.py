@@ -118,9 +118,8 @@ from tests.integration.live_stack.spine import (
 
 RESOURCE_FAILURES = ("minimum-cpu-ram", "insufficient-disk", "slow-boot")
 PROJECT = "resource-limits"
-# The enterprise-family representative of each native architecture, the image the deep-lifecycle
-# cells boot.
-IMAGES = {"x86_64": "rocky-kdive-ready-10", "ppc64le": "rocky-kdive-ready-10-ppc64le"}
+# The Fedora 44 debug image of each native architecture, the one release 0.6.0 ships.
+IMAGES = {"x86_64": "fedora-kdive-ready-44", "ppc64le": "fedora-kdive-ready-44-ppc64le"}
 REMOTE_FAMILY = "enterprise"
 SMALL = Sizing(vcpu=1, memory_mb=1024, disk_gb=10, shape="small")
 # The bounded filesystem: far below any real rootfs plus the 1 GiB staging floor.

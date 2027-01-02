@@ -1293,7 +1293,7 @@ proved their outcome, `same-reproducer-config`, `debug-or-crash-evidence` and `c
 `tests/integration/test_resource_limits_live.py::test_local_resource_boundary` has one parameter
 for each `failure-resource/local-libvirt/<arch>/{minimum-cpu-ram,insufficient-disk,slow-boot}`
 cell of the host's architecture (`x86_64` or `ppc64le`). Every parameter uses that
-architecture's Rocky 10 image (`rocky-kdive-ready-10` or `rocky-kdive-ready-10-ppc64le`) and
+architecture's Fedora 44 image (`fedora-kdive-ready-44` or `fedora-kdive-ready-44-ppc64le`) and
 longterm fixture kernel, and proves its resource outcome plus `no-duplicates`,
 `protected-state` and `cleanup`. A ppc64le cell records the `kvm-hv` accelerator, so run it on a
 PowerNV host with `kvm_hv` loaded, not in an LPAR or nested guest:
@@ -1326,8 +1326,8 @@ sha=$(git rev-parse HEAD)
 export KDIVE_FIXTURE_ROOT=$HOME/kfix
 python3 scripts/kernel_fixtures.py build --baseline longterm --arch "$(uname -m)" \
   --source "$KDIVE_FIXTURE_ROOT/src-longterm" --output "$KDIVE_FIXTURE_ROOT/longterm" --jobs "$(nproc)"
-# On ppc64le build rocky-kdive-ready-10-ppc64le instead.
-examples/local-libvirt/build-image.sh rocky-kdive-ready-10
+# On ppc64le build fedora-kdive-ready-44-ppc64le instead.
+examples/local-libvirt/build-image.sh fedora-kdive-ready-44
 uv run python -m tests.integration.live_stack.resource_limits bindings --candidate "$sha" --out inputs.json
 export KDIVE_ARTIFACT_DIR=$(mktemp -d)
 # insufficient-disk uploads the staged image file; pytest sandboxes the XDG default inventory.
@@ -1357,7 +1357,7 @@ reading one in place.
 `tests/integration/test_orchestration_faults_live.py::test_local_orchestration_fault` has one
 parameter for each
 `failure-resource/local-libvirt/<arch>/{worker-interruption,lost-response,backing-service}` cell of
-the host's architecture. Each cell provisions that architecture's Rocky 10 image at the default
+the host's architecture. Each cell provisions that architecture's Fedora 44 image at the default
 shape on the direct provision path (a stack with no installed authority) and binds the longterm
 fixture kernel's inputs without booting it. The worker pause and the Postgres outage land in the
 provision's first boot, while the domain is running and attempt 1 still holds the job; the
@@ -3208,6 +3208,503 @@ kdump capture test completes in about 5 minutes. The
 is the last full fadump and kdump crash→capture proof on POWER9 under KVM-HV. The
 [platform support page](../platform-support.md#crash-capture-methods-by-arch) records the dated
 capture proofs.
+
+## 0.6.0 final proof
+
+Release 0.6.0 is proved by the ten runs below on each native architecture, x86_64 and ppc64le,
+on a clean Fedora 44 host with Fedora 44 guests. The full coverage matrix is not run for this
+release (see [coverage qualification](../../development/coverage-qualification.md) and
+[ADR-0883](../../adr/0883-minimum-0-6-0-architecture.md)). Recovery after a host reboot,
+competing paid capacity, and the loss of a worker during a capture or a teardown are proved in
+CI only; these runs do not prove them. The other resource-boundary and orchestration-fault cells
+(`insufficient-disk`, `slow-boot`, `lost-response`, `backing-service`) are not run either.
+
+### Rules for every run
+
+Run all ten on one exclusively assigned host per architecture, at one candidate revision. The
+candidate is a full commit SHA. Every checkout that runs a command must have that `HEAD` and an
+empty `git status --porcelain`. R1 leaves such a checkout at `~/kdive` on the host; run R2 to
+R10 there. Do not restart the stack during a run.
+
+Set this in the shell that brings the stack up and in every shell that runs a test:
+
+```bash
+cd ~/kdive
+source examples/local-libvirt/env.sh
+export PATH="$HOME/.local/bin:$PATH"
+sha=$(git rev-parse HEAD)
+export KDIVE_FIXTURE_ROOT=$HOME/kfix
+export KDIVE_KERNEL_SRC=$KDIVE_FIXTURE_ROOT/longterm
+export KDIVE_DEMO_WORKSPACE=$HOME/kdive-demo
+export KDIVE_WORKER_COUNT=2            # R8 needs two worker slots
+export KDIVE_DATABASE_URL="$KDIVE_HARNESS_DATABASE_URL"
+mkdir -p "$KDIVE_DEMO_WORKSPACE" "$HOME/kdive-proof"
+```
+
+With two worker slots, use the default skew policy: leave `KDIVE_STACK_SKEW_POLICY` unset
+(`unset KDIVE_STACK_SKEW_POLICY`). The `strict` admission check reads one worker, so with two
+slots it skips every test with `worker-inventory: unknown`. The default policy does not check
+the second slot. The evidence of R3 to R8 and of the R9 cells reads every slot and fails a
+deployed revision other than `HEAD`. R2 records no such evidence, so check every process by
+hand after each `demo-up.sh`, and keep the output:
+
+```bash
+git rev-parse HEAD
+for port in 9464 9465 9470 9466; do   # server, worker slot 1, worker slot 2, reconciler
+  curl -s "http://127.0.0.1:$port/readyz" |
+    python3 -c 'import json, sys; print(sys.argv[1], json.load(sys.stdin)["version"]["commit"])' "$port"
+done
+```
+
+Each of the four lines must show a commit that is a prefix of `HEAD`.
+
+Before R2, install the fixture build tools, build the six fixtures (their kernel sources are
+fetched into `$KDIVE_FIXTURE_ROOT`), build the two images and start the stack:
+
+```bash
+sudo dnf install -y flex bison openssl-devel dwarves bc perl
+for b in longterm stable case-1-broken case-1-fixed case-2-broken case-2-fixed; do
+  python3 scripts/kernel_fixtures.py build --baseline "$b" --arch "$(uname -m)" \
+    --source "$KDIVE_FIXTURE_ROOT/src-$b" --output "$KDIVE_FIXTURE_ROOT/$b" --jobs "$(nproc)"
+done
+examples/local-libvirt/demo-up.sh
+if [[ $(uname -m) == ppc64le ]]; then
+  examples/local-libvirt/build-image.sh fedora-kdive-ready-44-ppc64le
+else
+  examples/local-libvirt/build-image.sh fedora-kdive-ready-44
+  examples/local-libvirt/build-image.sh fedora-kdive-build-44
+fi
+```
+
+A run that records coverage evidence (R3 to R8, and the debugger cells of R9) has these steps
+around the test command. Write the bindings after the images are staged. Every file goes into a
+new directory outside the checkout: a new file in the checkout makes it dirty, and the cells
+then fail with `dirty-checkout`.
+
+```bash
+export KDIVE_ARTIFACT_DIR=$(mktemp -d -p "$HOME/kdive-proof")  # one new directory for each run
+out=$KDIVE_ARTIFACT_DIR
+uv run python -m <bindings command of the run> --candidate "$sha" --out "$out/inputs.json"
+uv run python -m pytest -m live_stack <test selection of the run>
+uv run python -m tests.integration.live_stack.evidence assemble \
+  "$out/coverage-evidence" --candidate "$sha" --out "$out/results.json"
+uv run python -m scripts.coverage_campaign qualify \
+  --inputs "$out/inputs.json" --results "$out/results.json"
+```
+
+A skipped test proves nothing: each run states its count, and the skipped count must be 0.
+Tests that `-k` leaves out show as `deselected`, which is expected.
+
+`qualify` exits 1, because most required cells are not in these runs. Read the rows of the
+cells that the run recorded: each must be qualified. A required cell on another host or guest
+release fails with `release-os-mismatch`. A `blocked` cell is not a pass.
+
+Keep for every run, private: the full command output with its exit code, the `qualify` output
+and the whole `$KDIVE_ARTIFACT_DIR`, which holds `inputs.json` and `results.json`.
+
+### ppc64le: POWER pseries guests with KVM-HV
+
+The same list applies. The differences are these.
+
+- The host is Fedora 44 ppc64le with native KVM-HV. Emulation and KVM-PR are not accepted.
+  Check this before R1, as below.
+- Before R1 the host **must** have: a fresh Fedora 44 installation, SSH with a pinned host key,
+  non-interactive `sudo`, `/dev/kvm`, and network access to the package repositories and the
+  KDIVE repository.
+- Before R1 the host **must not** have: `~/kdive`, `/var/lib/kdive`,
+  `/opt/kdive-live-worker-lifecycle` or any `kdive-live-worker*` unit. R1 stops with exit 3 and
+  `not-clean` if one is there. Do not build fixtures or images on the host before R1.
+- The controller for R1 is a separate machine with its own clean checkout at the candidate.
+  Do not run R1 from the host that it installs.
+- Cut the kernel bundle of R1 on a native ppc64le host, where the `longterm` fixture was built
+  and verifies in place.
+- The stack runs two worker slots (`KDIVE_WORKER_COUNT=2`).
+- R3 uses `crash` and drgn. `just prepare-local-libvirt-host` installs them; check
+  `crash --version` on the host before R3.
+- Use `fedora-kdive-ready-44-ppc64le` wherever a run names the Fedora image. R6 has one image,
+  not two.
+- R9 has more refusals than on x86_64.
+
+Check the host before R1. `/dev/kvm` alone is not enough, and neither is the accelerator in a
+record: KDIVE calls both KVM-HV and KVM-PR `kvm`
+([ADR-0712](../../adr/0712-debug-capability-table-refuses-single-step-and-watchpoints.md)), and a ppc64le cell then
+reads `kvm-hv`.
+
+```bash
+test -c /dev/kvm && echo "/dev/kvm present"
+lsmod | grep -E '^kvm_(hv|pr) '                 # must list kvm_hv and not kvm_pr
+grep -E '^(platform|model)' /proc/cpuinfo        # keep this output as evidence
+```
+
+The evidence so far comes from PowerNV (bare-metal) POWER9 hosts. A PowerVM partition has never
+been tried. A POWER9 PowerVM partition is not expected to offer KVM-HV: published support for
+KVM in a partition starts at Power10.
+
+### R1: clean and repeat installation
+
+Proves: a clean Fedora 44 host installs by the documented commands, boots a Fedora 44 guest
+with the pinned kernel, and does both again after a second setup. The manual form of the same
+installation is [Fedora 44 clean install](../install.md#fedora-44-clean-install).
+
+Prerequisites: a clean host, the controller checkout, and the kernel bundle. Keep the bundle
+and the run directories outside every checkout.
+
+Cut the bundle on a native build host of the same architecture, before R1. It can be the proof
+host before its reinstallation; then copy the bundle away first. The host needs `uv`, a clean
+checkout at the candidate and a kernel build toolchain (`git gcc make flex bison openssl-devel
+elfutils-libelf-devel dwarves bc perl`):
+
+```bash
+export KDIVE_FIXTURE_ROOT=$HOME/kfix
+python3 scripts/kernel_fixtures.py build --baseline longterm --arch "$(uname -m)" \
+  --source "$KDIVE_FIXTURE_ROOT/src-longterm" --output "$KDIVE_FIXTURE_ROOT/longterm" \
+  --jobs "$(nproc)"
+uv run python -m scripts.host_install_proof bundle \
+  --fixture "$KDIVE_FIXTURE_ROOT/longterm" --output "$bundle"
+```
+
+Copy the bundle to the controller.
+
+A fresh host has no container engine, and ppc64le also has no Rust toolchain. Both are the
+operator's duty ([Fedora 44 clean install](../install.md#fedora-44-clean-install)), so the
+runner takes them as a file that it runs first:
+
+```bash
+cat > "$prerequisites" <<'EOF'
+set -euo pipefail
+sudo -n dnf install -y git curl moby-engine
+sudo -n systemctl enable --now docker
+sudo -n usermod -aG docker "$USER"
+if [ "$(uname -m)" = ppc64le ]; then
+  sudo -n dnf install -y gcc
+  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+fi
+EOF
+```
+
+Run, on the controller:
+
+```bash
+image=fedora-kdive-ready-44   # fedora-kdive-ready-44-ppc64le for a ppc64le host
+uv run python -m scripts.host_install_proof run --target "$user@$host" \
+  --known-hosts "$known_hosts" --family fedora --candidate "$(git rev-parse HEAD)" \
+  --bundle "$bundle" --guest-image "$image" --output "$run_dir" \
+  --operator-prerequisites "$prerequisites"
+uv run python -m scripts.host_install_proof merge --output "$merged" "$run_dir"
+uv run python -m scripts.coverage_campaign qualify --inputs "$merged/inputs.json" \
+  --results "$merged/results.json"
+```
+
+Expected: `run` exits 0 and the `host-install/local-libvirt/<arch>/fedora` cell is qualified.
+Keep: the whole run directory ([contents](../../development/coverage-qualification.md#host-installation-producer)).
+
+### R2: the full workflow over the wire
+
+Proves: allocate, provision, upload a build, install, boot, read with GDB, refuse a crash
+without the role, crash, capture with kdump, analyze offline with drgn, and release.
+
+```bash
+uv run python -m pytest -v -m live_stack tests/integration/test_live_stack.py \
+  -k test_spine_over_the_wire
+```
+
+Expected: 1 passed, 0 skipped. The header must name the candidate for `server`, `reconciler`
+and `worker`; `worker-inventory=unknown` is expected with two slots. Keep: the output.
+
+### R3: crash analysis
+
+Proves: `postmortem.crash` on a captured kdump core, through the direct and gateway exposures.
+Bindings: `tests.integration.live_stack.tool_cells bindings --kernel-baseline longterm`.
+
+```bash
+uv run python -m pytest -m live_stack tests/integration/test_capture_tool_cells_live.py \
+  -k "postmortem.crash and local-libvirt and functional and not recovery"
+```
+
+Expected: 2 passed, 0 skipped; both cells qualified.
+
+### R4: deep lifecycle on Fedora guests
+
+Proves: both pinned kernel baselines install and boot on the Fedora 44 guest, load a module,
+keep the SSH key, and release with owned cleanup. Also part of #3847 on ppc64le.
+Bindings: `tests.integration.live_stack.deep_lifecycle bindings`.
+
+```bash
+uv run python -m pytest -m live_stack tests/integration/test_deep_lifecycle_live.py -k fedora
+```
+
+Expected: 2 passed (`longterm` and `stable`), 0 skipped; both cells qualified.
+
+### R5: broken and fixed kernel corpus
+
+Proves: two real kernel defects reproduce on the broken revision and not on the fixed one.
+Bindings: `tests.integration.live_stack.kernel_corpus bindings`.
+
+```bash
+uv run python -m pytest -m live_stack tests/integration/test_kernel_corpus_live.py
+```
+
+Expected: 4 passed, 0 skipped; all four cells qualified. On ppc64le this is also the native check of
+#3875 and part of #3847: case-1 is judged by the dentry bucket count (1 broken, 2 fixed), not by
+a crash, and case-2 needs files under `/proc/bus/pci` in the guest. An empty directory records
+the cell `blocked`.
+
+### R6: image smoke
+
+Proves: the Fedora 44 catalog images of the host's architecture boot and pass the image checks.
+Bindings: `tests.integration.live_stack.image_smoke bindings`.
+
+```bash
+uv run python -m pytest -m live_stack tests/integration/test_image_smoke_live.py \
+  -k "fedora-kdive-ready-44 or fedora-kdive-build-44"
+```
+
+Expected: 2 passed on x86_64, 1 passed on ppc64le (#3847), 0 skipped.
+
+### R7: diagnostic SysRq
+
+Proves: `control.diagnostic_sysrq` writes the requested report to the console.
+Bindings: `tests.integration.live_stack.tool_cells bindings --kernel-baseline longterm`.
+
+```bash
+uv run python -m pytest -m live_stack tests/integration/test_control_tool_cells_live.py \
+  -k "diagnostic_sysrq and local-libvirt and functional and not recovery"
+```
+
+Expected: 2 passed, 0 skipped; both cells qualified. On ppc64le this is the native check of #3881.
+
+### R8: loss of a worker and recovery
+
+Proves: a paused worker keeps its job, and after a worker is killed the reconciler closes its
+change and another worker finishes it. It does not prove recovery of a killed provision
+(#3922). Bindings:
+`tests.integration.live_stack.resource_limits bindings --failures orchestration`.
+Prerequisites: those of the
+[orchestration-fault cells](#local-orchestration-fault-cells-3117).
+
+```bash
+uv run python -m pytest -m live_stack tests/integration/test_orchestration_faults_live.py \
+  -k "test_local_orchestration_fault and worker-interruption"
+```
+
+Expected: 1 passed, 0 skipped; the cell qualified. Then check that
+`scripts/live-stack/worker-lifecycle.sh status` shows both slots running, every `/readyz`
+answers 200, and no new `kdive-` domain is left:
+
+```bash
+scripts/live-stack/worker-lifecycle.sh status
+for port in 9464 9465 9466 9470; do   # server, worker slot 1, reconciler, worker slot 2
+  curl -s -o /dev/null -w "$port %{http_code}\n" "http://127.0.0.1:$port/readyz"
+done
+virsh -c "$KDIVE_LIBVIRT_URI" list --all --name
+```
+
+### R9: switched-off features are refused
+
+Proves: each feature that 0.6.0 switched off is refused, and the refusal changes nothing. The
+table is `src/kdive/providers/core/availability.py`. Get a booted System to aim at. This keeps
+it until you release it:
+
+```bash
+export KDIVE_TOKEN=$(examples/local-libvirt/mint-token.sh)
+export KDIVE_SERVER_URL=$KDIVE_STACK_BASE_URL
+uv run python - <<'PY'
+import asyncio, os, platform
+
+from kdive.domain.platform.arch_traits import arch_traits
+from kdive.mcp.dev_harness import LiveStackClient
+from tests.integration.live_stack import spine
+
+
+async def main() -> None:
+    arch, project = platform.machine(), os.environ.get("KDIVE_PROJECT", "demo")
+    async with LiveStackClient.over_http(
+        os.environ["KDIVE_STACK_BASE_URL"], os.environ["KDIVE_TOKEN"]
+    ) as client:
+        async def call(name: str, **args: object):
+            return spine.ok(await spine.scalar(client, name, **args), name)
+
+        allocation = await call(
+            "allocations.request",
+            project=project,
+            vcpus=2,
+            memory_gb=2,
+            disk_gb=spine.LOCAL_ALLOCATION_DISK_GB,
+            resource={"mode": "kind"},
+        )
+        profile = {
+            "schema_version": 1,
+            "arch": arch,
+            "vcpu": 2,
+            "memory_mb": 2048,
+            "disk_gb": spine.LOCAL_ALLOCATION_DISK_GB,
+            "boot_method": "direct-kernel",
+            "kernel_source_ref": os.environ["KDIVE_KERNEL_SRC"],
+            "provider": {
+                "local-libvirt": {
+                    "rootfs": {"kind": "local", "path": os.environ["KDIVE_GUEST_IMAGE"]},
+                    "crashkernel": arch_traits(arch).default_crashkernel,
+                    "destructive_ops": ["force_crash"],
+                    "debug": {"gdbstub": True},
+                }
+            },
+        }
+        system = await spine.provision_to_ready(
+            client, allocation_id=allocation.object_id, profile=profile, phase_name="provision"
+        )
+        investigation = await call("investigations.open", project=project, title="refusals")
+        run = await call(
+            "runs.create",
+            investigation_id=investigation.object_id,
+            system_id=system,
+            build_profile=spine.build_profile(arch),
+        )
+        await spine.build_and_upload_kernel(
+            client,
+            run_id=run.object_id,
+            arch=arch,
+            with_vmlinux=True,
+            require_kdump=True,
+            root_fs="ext4",
+        )
+        for step in ("runs.install", "runs.boot"):
+            job = await call(step, run_id=run.object_id)
+            await spine.drain_job(client, step, job.object_id)
+        print(f"ALLOCATION={allocation.object_id} SYSTEM={system} RUN={run.object_id}")
+
+
+asyncio.run(main())
+PY
+```
+
+Set `SYSTEM`, `RUN` and `ALLOCATION` from its last line. `kdivectl tool call` cannot reach
+these tools with this token, so call each one with this function, as `call <tool>
+'<arguments>'`:
+
+```bash
+call() {
+  uv run python - "$@" <<'PY'
+import asyncio, json, os, sys
+
+from kdive.mcp.dev_harness import LiveStackClient
+
+
+async def main() -> None:
+    url, token = os.environ["KDIVE_STACK_BASE_URL"], os.environ["KDIVE_TOKEN"]
+    async with LiveStackClient.over_http(url, token) as client:
+        answer = await client.call_tool(sys.argv[1], **json.loads(sys.argv[2]))
+    for item in answer if isinstance(answer, list) else [answer]:
+        print(item.model_dump_json())
+
+
+asyncio.run(main())
+PY
+}
+```
+
+The client warns that a tool is `not listed by server`; that is expected.
+
+Around the refusals, record the state and compare it:
+
+```bash
+state() {
+  call systems.get "{\"system_id\":\"$SYSTEM\"}"
+  call jobs.list '{}'
+  virsh -c "$KDIVE_LIBVIRT_URI" dumpxml "kdive-$SYSTEM" | sha256sum
+}
+```
+
+Every refusal below is `configuration_error` with `data.reason` `capability_unsupported` and
+the `data.capability` named. Traffic capture is switched off on both architectures; it was
+switched off in 0.6.0 and needs a redesign before it returns. The other rows apply to ppc64le
+only.
+
+| Feature | Tool and arguments | `data.capability` |
+|---|---|---|
+| Traffic capture | `control.capture_traffic` `{"run_id":RUN,"duration_s":10}` | `traffic_capture` |
+| Snapshot, ppc64le | `systems.snapshot` `{"system_id":SYSTEM,"name":"s1","include_memory":false}` | `snapshot` |
+| Restore and list, ppc64le | `systems.restore` `{"system_id":SYSTEM,"name":"s1","start_paused":false}`, `systems.list_snapshots` `{"system_id":SYSTEM}`, `systems.delete_snapshot` `{"system_id":SYSTEM,"name":"s1"}` | `snapshot` |
+| Resume, ppc64le | `control.power` `{"system_id":SYSTEM,"action":"resume"}` | `snapshots` |
+| Device add, ppc64le | `systems.plug_device` `{"system_id":SYSTEM,"kind":"disk","size_gb":1}` | `hotplug:disk` |
+| Device remove, ppc64le | `systems.list_devices` `{"system_id":SYSTEM}`, `systems.unplug_device` `{"system_id":SYSTEM,"device_id":"00000000-0000-0000-0000-000000000000"}` | `hotplug` |
+| Forced device remove, ppc64le | `systems.force_unplug_device` with the same arguments | `forced_unplug` |
+| Fault injection, ppc64le | `faultinject.inspect` `{"system_id":SYSTEM}`, `faultinject.set` `{"system_id":SYSTEM,"knob":"failslab","probability":1,"times":1}`, `faultinject.reset` `{"system_id":SYSTEM}` | `fault_injection` |
+| Live drgn, ppc64le | `debug.start_session` `{"run_id":RUN,"transport":"drgn-live"}` | `debug_transport:drgn-live` |
+
+External boot needs an installed provider authority, which the R1 host does not have, so there
+is no request to make here. CI covers that refusal
+(`tests/services/external_boot/test_route_admission.py`). Live `introspect.run` and
+`introspect.script` need a `drgn-live` session, which ppc64le refuses, so there is no request to
+make for them either. `remote-libvirt` hosts also refuse provisioning; this proof has no remote
+host, and CI covers that refusal (`tests/providers/core/test_availability.py`).
+
+On ppc64le with KVM-HV, GDB refuses these with `not_implemented`. Start a session with
+`debug.start_session` `{"run_id":RUN,"transport":"gdbstub"}`, halt the guest with
+`debug.interrupt`, and use its `session_id`:
+
+| Request | `data.code` |
+|---|---|
+| `debug.advance` with `mode` `into`, `over` or `instruction` | `single_step_unsupported` |
+| `debug.set_watchpoint` | `watchpoint_unsupported` |
+| `debug.load_module_symbols` `{"session_id":…,"module":"loop"}` | `module_memory_unsupported` |
+| `debug.read_memory` `{"session_id":…,"address":13837309855095848960,"byte_count":8}` (`0xc008000000000000`, outside the linear map, #4062) | `address_outside_linear_map` |
+
+End that session with `debug.end_session` `{"session_id":…}`.
+
+Then, on ppc64le, check the capture methods. Crash the System with `control.force_crash`
+`{"system_id":SYSTEM}`, wait until `systems.get` shows `crashed`, take a new state record, and
+call `vmcore.fetch` with `{"run_id":RUN,"method":"host_dump"}` and then `"fadump"`: expect
+`capture_method:host_dump` and `capture_method:fadump`.
+
+Every refusal has the code above, and `state` prints the same System record and domain digest
+before and after it, with no new job. Then remove the System, on both architectures: call
+`systems.teardown` `{"system_id":SYSTEM}`, wait until `systems.get` shows `torn_down`, and call
+`allocations.release` `{"allocation_id":ALLOCATION}`. A release without the teardown leaves the
+staged kernel, and R10 then fails. Do this before the next two checks: a local host takes one
+Allocation at a time by default.
+
+Then, on ppc64le, check fadump with a second Allocation:
+
+```bash
+call allocations.request \
+  '{"project":"demo","vcpus":2,"memory_gb":4,"disk_gb":10,"resource":{"mode":"kind"}}'
+SECOND=...   # the object_id of that answer
+call systems.provision "{\"allocation_id\":\"$SECOND\",\"profile\":{\"schema_version\":1,
+  \"arch\":\"ppc64le\",\"vcpu\":2,\"memory_mb\":4096,\"disk_gb\":10,
+  \"boot_method\":\"direct-kernel\",\"kernel_source_ref\":\"$KDIVE_KERNEL_SRC\",
+  \"provider\":{\"local-libvirt\":{\"crashkernel\":\"512M\",\"debug\":{\"fadump\":true},
+  \"rootfs\":{\"kind\":\"local\",\"path\":\"$KDIVE_GUEST_IMAGE\"}}}}}"
+```
+
+Expected: capability `fadump`, and no System. Release it with `allocations.release`
+`{"allocation_id":SECOND}`.
+
+The debugger refusals also have coverage cells (#3894). Run them on both architectures; on
+x86_64 the same selection proves that the tools work there. Bindings:
+`tests.integration.live_stack.tool_cells bindings --kernel-baseline longterm`.
+
+```bash
+uv run python -m pytest -m live_stack tests/integration/test_debug_tool_cells_live.py \
+  -k "(debug.advance or debug.set_watchpoint or debug.list_watchpoints or debug.clear_watchpoint or debug.list_modules or debug.load_module_symbols) and local-libvirt and functional and not recovery"
+```
+
+Expected: 12 passed, 0 skipped; all 12 cells qualified.
+
+Keep: each command with its answer and both state records.
+
+### R10: removal
+
+Proves: removing the stack leaves no KDIVE domain and no staging file.
+
+```bash
+examples/local-libvirt/demo-down.sh --wipe --yes
+virsh -c "$KDIVE_LIBVIRT_URI" list --all --name
+sudo -n find /var/lib/kdive/install /var/lib/kdive/rootfs-uploads /var/lib/kdive/pcap -mindepth 1
+sudo -n find /var/lib/kdive -name '*-overlay.qcow2'
+```
+
+Expected: every command exits 0, no listed domain starts with `kdive-`, and both `find`
+commands print nothing. Keep: the output.
 
 ## The shared harness
 

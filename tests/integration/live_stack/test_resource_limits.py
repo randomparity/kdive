@@ -67,10 +67,13 @@ def test_unit_callers_do_not_read_the_host(monkeypatch: pytest.MonkeyPatch, host
     assert {c.guest_arch for c in _limits("local-libvirt")} == {"x86_64"}
 
 
-def test_images_name_a_catalog_image_of_each_native_arch() -> None:
+def test_images_name_the_fedora_44_debug_image_of_each_native_arch() -> None:
     catalog = rl.load_rootfs_catalog()
+    assert set(rl.IMAGES) == {"x86_64", "ppc64le"}
     for arch, name in rl.IMAGES.items():
-        assert catalog[name].arch == arch
+        entry = catalog[name]
+        assert (entry.distro, entry.version, entry.arch) == ("fedora", "44", arch)
+        assert entry.kind == "debug"
 
 
 @pytest.mark.parametrize("arch", ["x86_64", "ppc64le"])
@@ -113,12 +116,12 @@ def test_provider_accelerator_without_kvm_is_tcg(monkeypatch: pytest.MonkeyPatch
 
 
 def _bind(tmp_path: Path, arch: str, failures: tuple[str, ...]) -> InputBindings:
-    image = tmp_path / "rocky.qcow2"
+    image = tmp_path / "fedora.qcow2"
     image.write_bytes(b"qcow")
     return rl.bindings(
         "a" * 40,
         root=tmp_path,
-        host_os="rocky:10",
+        host_os="fedora:44",
         host_arch=arch,
         matrix="b" * 64,
         staged=lambda _name: image,
@@ -391,7 +394,7 @@ def test_unmount_refuses_while_the_filesystem_holds_anything(
 
 
 def test_bindings_bind_every_local_cell_and_leave_unbuilt_inputs_null(tmp_path: Path) -> None:
-    image = tmp_path / "rocky.qcow2"
+    image = tmp_path / "fedora.qcow2"
     image.write_bytes(b"qcow")
 
     def unbuilt(*_a: object) -> tuple[Path, dict[str, object]]:
@@ -400,7 +403,7 @@ def test_bindings_bind_every_local_cell_and_leave_unbuilt_inputs_null(tmp_path: 
     inputs = rl.bindings(
         "a" * 40,
         root=tmp_path,
-        host_os="rocky:10",
+        host_os="fedora:44",
         host_arch="x86_64",
         matrix="b" * 64,
         staged=lambda _name: image,
@@ -408,7 +411,7 @@ def test_bindings_bind_every_local_cell_and_leave_unbuilt_inputs_null(tmp_path: 
     )
     assert set(inputs.cells) == {c.id for c in _limits("local-libvirt")}
     for context in inputs.cells.values():
-        assert (context.guest_os, context.accelerator) == ("rocky:10", "kvm")
+        assert (context.guest_os, context.accelerator) == ("fedora:44", "kvm")
         assert context.image_sha256 == rl.file_sha256(image)
         assert context.kernel_build_id is None
 
@@ -449,9 +452,9 @@ def test_a_host_without_the_uploads_directory_is_blocked(
 
 _HEAD = "a" * 40
 _CONTEXT = {
-    "host_os": "rocky:10.2",
+    "host_os": "fedora:44",
     "host_arch": "x86_64",
-    "guest_os": "rocky:10",
+    "guest_os": "fedora:44",
     "guest_arch": "x86_64",
     "accelerator": "kvm",
     "image_sha256": "1" * 64,
@@ -465,7 +468,7 @@ _CONTEXT = {
 
 def _record(run: CellRun, contract: Contract) -> Evidence:
     roles = {"server": _HEAD, "worker": _HEAD, "reconciler": _HEAD}
-    identity = RunIdentity(_HEAD, contract.matrix_sha256, "rocky:10.2", "x86_64", True, roles)
+    identity = RunIdentity(_HEAD, contract.matrix_sha256, "fedora:44", "x86_64", True, roles)
     return build_record(
         run.cell,
         identity,
